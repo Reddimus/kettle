@@ -3264,9 +3264,11 @@ impl App {
                 kettle_config::keybinds::ui_hint_label(&self.cfg.keybinds, &action)
             })
         });
+        let (text, suffix) = super::chrome::tooltip_with_shortcut(label, shortcut.as_deref());
         Some(ChromeTooltip {
             target: crate::tooltip::TooltipTarget::Media(lane.pane, hit),
-            text: shortcut.map_or_else(|| label.to_owned(), |key| format!("{label}  {key}")),
+            text,
+            suffix,
             anchor: Some(button),
             rect: button,
         })

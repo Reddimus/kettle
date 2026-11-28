@@ -138,6 +138,7 @@ impl App {
         }
         if let Some(tip) = shown_strip_tooltip(ws, bar, &self.strip_tooltip_context(ws, bar), now) {
             bar.tooltip = Some(tip.text);
+            bar.tooltip_suffix = tip.suffix;
             bar.tooltip_anchor = tip.anchor;
         }
     }
@@ -156,6 +157,7 @@ impl App {
             .filter(|tip| shown == Some(tip.target))
         {
             bar.tooltip = Some(tip.text);
+            bar.tooltip_suffix = tip.suffix;
             bar.tooltip_anchor = tip.anchor;
         }
     }
@@ -230,6 +232,7 @@ impl App {
                 new_tab_shortcut: None,
                 settings_shortcut: None,
                 tooltip: None,
+                tooltip_suffix: None,
                 tooltip_anchor: None,
                 in_titlebar: ws.macos_titlebar_tabs,
                 linux_header: ws.linux_titlebar,
@@ -385,13 +388,10 @@ impl App {
                 if i == active && !recording_notice.is_empty() {
                     full_label = format!("{recording_notice} {full_label}");
                 }
-                // A lone title-bar tab stands for the window's title: its
-                // go-to-tab key would go nowhere.
-                let hint = if ws.macos_titlebar_tabs && n == 1 {
-                    None
-                } else {
-                    tab_goto_hint(&self.cfg.keybinds, i)
-                };
+                // Horizontal tabs omit inline go-to-tab hints so titles stay
+                // centered and uncluttered; hovering a tab shows its shortcut
+                // in the tooltip, and `{n}` in `tab-format` remains available.
+                let hint: Option<String> = None;
                 let cell_w = self.overlay_text_cell_width(ws);
                 let cell_w = if ws.macos_titlebar_tabs {
                     cell_w
@@ -464,6 +464,7 @@ impl App {
                 &self.ui_text,
             ),
             tooltip: None,
+            tooltip_suffix: None,
             tooltip_anchor: None,
             in_titlebar: ws.macos_titlebar_tabs,
             linux_header: ws.linux_titlebar,
@@ -650,6 +651,7 @@ impl App {
                 &self.ui_text,
             ),
             tooltip: None,
+            tooltip_suffix: None,
             tooltip_anchor: None,
             in_titlebar: false,
             linux_header: false,
@@ -1274,11 +1276,32 @@ pub(super) fn chrome_button_description(
 pub(super) struct ChromeTooltip {
     pub(super) target: crate::tooltip::TooltipTarget,
     pub(super) text: String,
+    pub(super) suffix: Option<String>,
     pub(super) anchor: Option<kettle_render::Rect4>,
     /// Where the pointer names this control: a press hides its tooltip
     /// until the pointer leaves this. Everywhere in it, and nowhere outside
     /// it, the pointer names this target.
     pub(super) rect: kettle_render::Rect4,
+}
+
+/// Canonical trailing shortcut suffix kept visible after an ellipsis when a
+/// tooltip truncates.
+pub(super) fn tooltip_suffix(shortcut: Option<&str>) -> Option<String> {
+    shortcut
+        .filter(|key| !key.is_empty())
+        .map(|key| format!("  {key}"))
+}
+
+/// Pair a tooltip label with its optional trailing shortcut suffix.
+pub(super) fn tooltip_with_shortcut(
+    label: impl Into<String>,
+    shortcut: Option<&str>,
+) -> (String, Option<String>) {
+    let label = label.into();
+    match tooltip_suffix(shortcut) {
+        Some(suffix) => (format!("{label}{suffix}"), Some(suffix)),
+        None => (label, None),
+    }
 }
 
 /// Where a tab names its own title: the whole tab but its close button,
@@ -1328,10 +1351,11 @@ pub(super) fn strip_tooltip_target(
     {
         return None;
     }
-    let strip = |target, text, rect| {
+    let strip = |target, text, suffix, rect| {
         Some(ChromeTooltip {
             target,
             text,
+            suffix,
             anchor: None,
             rect,
         })
@@ -1340,6 +1364,7 @@ pub(super) fn strip_tooltip_target(
         return strip(
             TooltipTarget::WindowControl(button.action),
             button.label.clone(),
+            None,
             button.rect,
         );
     }
@@ -1347,6 +1372,7 @@ pub(super) fn strip_tooltip_target(
         return strip(
             TooltipTarget::NewTabMenu,
             tr.text(kettle_i18n::Text::A11yMainMenu).into(),
+            None,
             bar.new_tab_menu,
         );
     }
@@ -1363,23 +1389,28 @@ pub(super) fn strip_tooltip_target(
         ws.hovered_new_tab.then_some(NewTabHoverTarget::Plus)
     };
     let Some(target) = target else {
-        return cut_tab_title_tooltip(ws, bar, context);
+        return tab_title_tooltip(ws, bar, context);
     };
     let shortcut = chrome_button_shortcut(bindings, target);
     let text = new_tab_tooltip(Some(target), tr, shortcut.as_deref())?;
+    let suffix = (target != NewTabHoverTarget::Menu)
+        .then(|| tooltip_suffix(shortcut.as_deref()))
+        .flatten();
     let (target, rect) = match target {
         NewTabHoverTarget::Menu => (TooltipTarget::NewTabMenu, bar.new_tab_menu),
         NewTabHoverTarget::Plus => (TooltipTarget::NewTab, bar.new_tab),
         NewTabHoverTarget::Settings => (TooltipTarget::Settings, bar.settings),
         NewTabHoverTarget::Search => (TooltipTarget::Search, bar.search),
     };
-    strip(target, text, rect)
+    strip(target, text, suffix, rect)
 }
 
-/// The tab under the pointer, off its close button, when the strip shows
-/// its title shortened: the tooltip names the whole title. A lone title-bar
-/// title stands for the window and has none.
-fn cut_tab_title_tooltip(
+/// The tab under the pointer, off its close button, when hovering it has
+/// something to reveal: on a multi-tab strip with a go-to-tab binding, the
+/// full title followed by that shortcut; otherwise, the full title when the
+/// strip shortened it. A lone title-bar title stands for the window and has
+/// none.
+fn tab_title_tooltip(
     ws: &WindowState,
     bar: &TabBar,
     context: &StripTooltipContext<'_>,
@@ -1393,15 +1424,26 @@ fn cut_tab_title_tooltip(
     if seg.close.2 > 0.0 && rect_contains(seg.close, x, y) {
         return None;
     }
-    kettle_render::tab_segment_label_cut(
+    let full_title = seg.path.as_deref().unwrap_or(&seg.title);
+    let shortcut = (bar.segments.len() > 1)
+        .then(|| tab_goto_hint(context.bindings, seg.idx))
+        .flatten();
+    let (text, suffix) = if let Some(key) = shortcut {
+        tooltip_with_shortcut(full_title, Some(&key))
+    } else if kettle_render::tab_segment_label_cut(
         seg,
         context.tab_format,
         context.tab_cell_width,
         &bar.recording_notice,
-    )
-    .then(|| ChromeTooltip {
+    ) {
+        (full_title.to_owned(), None)
+    } else {
+        return None;
+    };
+    Some(ChromeTooltip {
         target: crate::tooltip::TooltipTarget::TabTitle(seg.idx),
-        text: seg.path.as_deref().unwrap_or(&seg.title).to_owned(),
+        text,
+        suffix,
         anchor: Some(seg.rect),
         rect: tab_title_region(seg),
     })
@@ -1436,13 +1478,15 @@ fn scroll_arrow_tooltip(
     let label = tr.text(label);
     let shortcut =
         action.and_then(|action| kettle_config::keybinds::ui_hint_label(bindings, &action));
+    let (text, suffix) = tooltip_with_shortcut(label, shortcut.as_deref());
     Some(ChromeTooltip {
         target: if forward {
             TooltipTarget::ScrollForward
         } else {
             TooltipTarget::ScrollBack
         },
-        text: shortcut.map_or_else(|| label.to_owned(), |key| format!("{label}  {key}")),
+        text,
+        suffix,
         anchor: Some(rect),
         rect,
     })
@@ -1471,7 +1515,7 @@ pub(super) fn new_tab_tooltip(
         NewTabHoverTarget::Settings => tr.text(kettle_i18n::Text::SettingsA11yTitle),
         NewTabHoverTarget::Search => tr.text(kettle_i18n::Text::A11yHeaderFind),
     };
-    Some(shortcut.map_or_else(|| label.into(), |key| format!("{label}  {key}")))
+    Some(tooltip_with_shortcut(label, shortcut).0)
 }
 
 /// Split the trailing new-tab button into `(arrow_left, plus_right)`
@@ -2505,10 +2549,10 @@ pub(super) fn titlebar_tear_off_grab_x(
     f64::from(tab.0) + in_tab.clamp(f64::from(margin), f64::from((tab.2 - margin).max(margin)))
 }
 
-/// The shortcut shown on tab `index`: whatever key the bindings give "go to
-/// tab N" (Cmd+N on macOS and Alt+N elsewhere by default, or the user's own),
-/// so the tab bar teaches the shortcut on every platform. Only the first nine
-/// tabs have one.
+/// The shortcut shown in the tooltip for tab `index`: whatever key the
+/// bindings give "go to tab N" (Cmd+N on macOS and Alt+N elsewhere by
+/// default, or the user's own), so the tab bar teaches the shortcut on every
+/// platform. Only the first nine tabs have one.
 pub(super) fn tab_goto_hint(
     bindings: &kettle_config::keybinds::Bindings,
     index: usize,

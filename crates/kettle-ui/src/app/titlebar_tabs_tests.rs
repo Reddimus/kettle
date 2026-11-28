@@ -275,7 +275,7 @@ fn a_lone_macos_titlebar_tab_is_centered_with_split_drag_lanes() {
     assert!(body.contains(
         "iflone_title{letwindow_width=band.0+band.2;content.title=centered_title_lane(content.title,window_width*0.5);}"
     ));
-    assert!(body.contains("lethint=ifws.macos_titlebar_tabs&&n==1{None}"));
+    assert!(body.contains("lethint:Option<String>=None;"));
 }
 
 /// Every title-bar strip keeps empty drag space between its controls and tabs

@@ -1596,6 +1596,9 @@ pub struct TabBar {
     pub settings_shortcut: Option<String>,
     /// Localized action and live shortcut for the currently hovered control.
     pub tooltip: Option<String>,
+    /// Trailing shortcut suffix (for example `"  ⌘1"`) kept visible after an
+    /// ellipsis when [`Self::tooltip`] must truncate to fit the window.
+    pub tooltip_suffix: Option<String>,
     /// The control `tooltip` hangs from when it is not one of the strip's
     /// own buttons, which the renderer finds from their hover state: an
     /// overflow arrow, a tab whose title is cut, or a media viewer's button.
@@ -1736,6 +1739,7 @@ impl TabBar {
             new_tab_shortcut: None,
             settings_shortcut: None,
             tooltip: None,
+            tooltip_suffix: None,
             tooltip_anchor: None,
             in_titlebar: false,
             linux_header: false,
