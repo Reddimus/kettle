@@ -2807,22 +2807,25 @@ fn multi_tab_hover_tooltip_includes_shortcut_for_uncut_and_cut_titles() {
     let key0 = tab_goto_hint(&defaults, 0).expect("default tab 1 binding");
     let key1 = tab_goto_hint(&defaults, 1).expect("default tab 2 binding");
 
-    // Uncut short title on a bound tab shows `{title}  {key}`.
+    // Uncut short title on a bound tab shows `{title}  {key}` and carries suffix.
     let tip0 = probe(&mut ws, &bar, &context, 30.0).expect("uncut bound tab");
     assert_eq!(tip0.target, crate::tooltip::TooltipTarget::TabTitle(0));
     assert_eq!(tip0.text, format!("~  {key0}"));
+    assert_eq!(tip0.suffix, Some(format!("  {key0}")));
     assert_eq!(tip0.anchor, Some(bar.segments[0].rect));
     assert_eq!(tip0.rect, tab_title_region(&bar.segments[0]));
 
-    // Truncated title on a bound tab shows `{full_title}  {key}`.
+    // Truncated title on a bound tab shows `{full_title}  {key}` and carries suffix.
     let tip1 = probe(&mut ws, &bar, &context, 150.0).expect("cut bound tab");
     assert_eq!(tip1.target, crate::tooltip::TooltipTarget::TabTitle(1));
     assert_eq!(tip1.text, format!("{long}  {key1}"));
+    assert_eq!(tip1.suffix, Some(format!("  {key1}")));
 
     // Tabs beyond 9 have no go-to-tab shortcut: uncut has no tooltip, cut shows only title.
     assert_eq!(probe(&mut ws, &bar, &context, 270.0), None);
     let tip10 = probe(&mut ws, &bar, &context, 390.0).expect("cut 11th tab");
     assert_eq!(tip10.text, long);
+    assert_eq!(tip10.suffix, None);
 
     // Close button and lone_title never show a tab tooltip.
     assert_eq!(probe(&mut ws, &bar, &context, 105.0), None);
@@ -2838,12 +2841,9 @@ fn multi_tab_hover_tooltip_includes_shortcut_for_uncut_and_cut_titles() {
         ..context
     };
     assert_eq!(probe(&mut ws, &bar, &unbound_ctx, 30.0), None);
-    assert_eq!(
-        probe(&mut ws, &bar, &unbound_ctx, 150.0)
-            .map(|tip| tip.text)
-            .as_deref(),
-        Some(format!("{long}  {key1}").as_str())
-    );
+    let tip1_unbound = probe(&mut ws, &bar, &unbound_ctx, 150.0).expect("cut tab 1");
+    assert_eq!(tip1_unbound.text, format!("{long}  {key1}"));
+    assert_eq!(tip1_unbound.suffix, Some(format!("  {key1}")));
 }
 
 /// Hovering a single-tab strip only shows a tooltip when the title is cut,
@@ -2886,18 +2886,12 @@ fn single_tab_hover_tooltip_only_shows_when_title_is_cut() {
     assert_eq!(strip_tooltip_target(&ws, &uncut, &context), None);
 
     let cut = make_bar(long, None);
-    assert_eq!(
-        strip_tooltip_target(&ws, &cut, &context)
-            .map(|tip| tip.text)
-            .as_deref(),
-        Some(long)
-    );
+    let cut_tip = strip_tooltip_target(&ws, &cut, &context).expect("cut single tab");
+    assert_eq!(cut_tip.text, long);
+    assert_eq!(cut_tip.suffix, None);
 
     let folder = make_bar("kettle-ui", Some("~/Repos/kettle/crates/kettle-ui"));
-    assert_eq!(
-        strip_tooltip_target(&ws, &folder, &context)
-            .map(|tip| tip.text)
-            .as_deref(),
-        Some("~/Repos/kettle/crates/kettle-ui")
-    );
+    let folder_tip = strip_tooltip_target(&ws, &folder, &context).expect("folder single tab");
+    assert_eq!(folder_tip.text, "~/Repos/kettle/crates/kettle-ui");
+    assert_eq!(folder_tip.suffix, None);
 }

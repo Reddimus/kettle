@@ -365,17 +365,15 @@ pub(crate) fn tooltip_max_lines(
         .max(1.0) as usize
 }
 
-/// The most times [`shape_tooltip`] shortens a text before it gives up on
-/// keeping any of it.
-const TOOLTIP_CUTS: usize = 64;
-
 /// Shape `text` into `buffer`, wrapped at the width it is given, in at most
 /// `max_lines` lines. A longer text keeps what its first lines hold, cut
-/// between graphemes, and ends with an ellipsis.
+/// between graphemes, and ends with an ellipsis, preserving an optional
+/// trailing shortcut `suffix` when present at the end of `text`.
 pub(crate) fn shape_tooltip<'a>(
     font_system: &mut glyphon::FontSystem,
     buffer: &mut glyphon::Buffer,
     text: &str,
+    suffix: Option<&str>,
     attrs: &glyphon::Attrs<'a>,
     emoji_family: Option<&'a str>,
     max_lines: usize,
@@ -390,27 +388,44 @@ pub(crate) fn shape_tooltip<'a>(
     if shape(buffer, text) <= max_lines {
         return;
     }
-    // Where the last line that fits ends, in the one line a tooltip is.
+    let suffix = suffix
+        .filter(|s| !s.is_empty() && text.ends_with(s))
+        .unwrap_or("");
+    let body = &text[..text.len() - suffix.len()];
+    // Where the last line that fits ends, within the non-suffix body.
     let mut end = buffer
         .layout_runs()
         .nth(max_lines - 1)
         .filter(|run| run.line_i == 0)
         .and_then(|run| run.glyphs.iter().map(|glyph| glyph.end).max())
         .unwrap_or(0)
-        .min(text.len());
-    while !text.is_char_boundary(end) {
+        .min(body.len());
+    while !body.is_char_boundary(end) {
         end -= 1;
     }
-    let mut kept = text[..end].trim_end().to_owned();
-    for _ in 0..TOOLTIP_CUTS {
-        if shape(buffer, &format!("{kept}\u{2026}")) <= max_lines {
-            return;
+    let full_kept = body[..end].trim_end();
+    if shape(buffer, &format!("{full_kept}\u{2026}{suffix}")) <= max_lines {
+        return;
+    }
+    let starts: Vec<usize> = full_kept.grapheme_indices(true).map(|(i, _)| i).collect();
+    let (mut lo, mut hi, mut best) = (0usize, starts.len(), None);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = format!("{}\u{2026}{suffix}", full_kept[..starts[mid]].trim_end());
+        if shape(buffer, &candidate) <= max_lines {
+            best = Some(mid);
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
-        let Some((at, _)) = kept.grapheme_indices(true).next_back() else {
-            break;
-        };
-        kept.truncate(at);
-        kept.truncate(kept.trim_end().len());
+    }
+    if let Some(best) = best {
+        let candidate = format!("{}\u{2026}{suffix}", full_kept[..starts[best]].trim_end());
+        shape(buffer, &candidate);
+        return;
+    }
+    if !suffix.is_empty() && shape(buffer, suffix.trim_start()) <= max_lines {
+        return;
     }
     shape(buffer, "\u{2026}");
 }
@@ -3167,11 +3182,19 @@ mod scroll_arrow_tests {
         let title: String = "WWWWWW ".repeat(80).chars().take(511).collect();
         let attrs = glyphon::Attrs::new();
         let anchor = (100.0, 0.0, 120.0, 28.0);
-        shape_tooltip(&mut fonts, &mut buffer, &title, &attrs, None, usize::MAX);
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            &title,
+            None,
+            &attrs,
+            None,
+            usize::MAX,
+        );
         let whole = buffer.layout_runs().count();
         let max = tooltip_max_lines(anchor, surface, line, 1.0);
         assert!(whole > max, "the fixture is longer than the room: {whole}");
-        shape_tooltip(&mut fonts, &mut buffer, &title, &attrs, None, max);
+        shape_tooltip(&mut fonts, &mut buffer, &title, None, &attrs, None, max);
         let lines = buffer.layout_runs().count();
         assert!(lines >= 1 && lines <= max, "{lines} of {max}");
         let shown: String = buffer.lines.iter().map(|line| line.text()).collect();
@@ -3187,12 +3210,12 @@ mod scroll_arrow_tests {
         // Hung from a control low in the window it goes above, as clear.
         let low = (100.0, 132.0, 120.0, 28.0);
         let max = tooltip_max_lines(low, surface, line, 1.0);
-        shape_tooltip(&mut fonts, &mut buffer, &title, &attrs, None, max);
+        shape_tooltip(&mut fonts, &mut buffer, &title, None, &attrs, None, max);
         let lines = buffer.layout_runs().count();
         let (_, y, _, h) = tooltip_rect(low, surface, (width, line * lines as f32), 1.0);
         assert!(y >= 0.0 && y + h <= low.1, "covers the control: {y} {h}");
         // A short text is shown whole.
-        shape_tooltip(&mut fonts, &mut buffer, "New Tab", &attrs, None, max);
+        shape_tooltip(&mut fonts, &mut buffer, "New Tab", None, &attrs, None, max);
         assert_eq!(buffer.lines[0].text(), "New Tab");
         let src: String = crate::production_source().split_whitespace().collect();
         assert!(src.contains(
@@ -3201,6 +3224,82 @@ mod scroll_arrow_tests {
         assert!(src.contains(
             "tab_strip::shape_tooltip(&mutself.font_system,&mutself.tab_tooltip_buffer,"
         ));
+    }
+
+    /// Long titles with a bound go-to-tab shortcut keep that suffix visible
+    /// after the ellipsis when the tooltip wraps and truncates.
+    #[test]
+    fn a_long_tooltip_keeps_its_shortcut_suffix_after_the_ellipsis() {
+        let mut fonts = glyphon::FontSystem::new();
+        let (line, surface) = (17.5, (420.0, 160.0));
+        let mut buffer = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13.0, line));
+        buffer.set_size(Some(surface.0 - 16.0), None);
+        let title: String = "WWWWWW ".repeat(80).chars().take(511).collect();
+        let attrs = glyphon::Attrs::new();
+        let anchor = (100.0, 0.0, 120.0, 28.0);
+        let max = tooltip_max_lines(anchor, surface, line, 1.0);
+
+        for sfx in ["  \u{2318}2", "  Alt+2"] {
+            let full = format!("{title}{sfx}");
+            shape_tooltip(&mut fonts, &mut buffer, &full, Some(sfx), &attrs, None, max);
+            let lines = buffer.layout_runs().count();
+            assert!(lines >= 1 && lines <= max, "{lines} of {max}");
+            let shown: String = buffer.lines.iter().map(|l| l.text()).collect();
+            let expected_end = format!("\u{2026}{sfx}");
+            let kept = shown
+                .strip_suffix(&expected_end)
+                .unwrap_or_else(|| panic!("expected suffix {expected_end:?} in {shown:?}"));
+            assert!(title.starts_with(kept) && kept.len() > 100, "{shown:?}");
+            let width = buffer
+                .layout_runs()
+                .map(|run| run.line_w)
+                .fold(0.0, f32::max);
+            let (_, y, _, h) = tooltip_rect(anchor, surface, (width, line * lines as f32), 1.0);
+            assert!(y >= anchor.1 + anchor.3, "covers the tab at {y}");
+            assert!(y + h <= surface.1, "leaves the window: {}", y + h);
+        }
+
+        // Literal trailing text without an explicit suffix truncates normally.
+        let with_literal_tail = format!("{title}  tail");
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            &with_literal_tail,
+            None,
+            &attrs,
+            None,
+            max,
+        );
+        let literal_shown: String = buffer.lines.iter().map(|l| l.text()).collect();
+        assert!(literal_shown.ends_with('\u{2026}'));
+        assert!(!literal_shown.ends_with("  tail"));
+
+        // On an ultra-narrow single-line box where ellipsis + suffix wraps,
+        // fall back to showing the trimmed shortcut itself.
+        buffer.set_size(None, None);
+        crate::fonts::set_chrome_text(&mut buffer, "\u{2318}2", &attrs, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        let key_w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        crate::fonts::set_chrome_text(&mut buffer, "\u{2026}  \u{2318}2", &attrs, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        let both_w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        assert!(both_w > key_w);
+        buffer.set_size(Some((key_w + both_w) * 0.5), None);
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            "Long tab title  \u{2318}2",
+            Some("  \u{2318}2"),
+            &attrs,
+            None,
+            1,
+        );
+        assert_eq!(buffer.layout_runs().count(), 1);
+        assert_eq!(buffer.lines[0].text(), "\u{2318}2");
+
+        let src: String = crate::production_source().split_whitespace().collect();
+        assert!(src.contains("self.tab_tooltip_suffix!=tabbar.tooltip_suffix"));
+        assert!(src.contains("tabbar.tooltip_suffix.as_deref(),"));
     }
 
     /// Finding 5 of the second 6.0 review: a long title's tooltip should use
@@ -3236,6 +3335,7 @@ mod scroll_arrow_tests {
             &mut fonts,
             &mut buffer,
             &title,
+            None,
             &glyphon::Attrs::new(),
             None,
             max,

@@ -713,6 +713,7 @@ pub struct Renderer {
     new_tab_arrow_buffer: TextBuffer,
     tab_tooltip_buffer: TextBuffer,
     tab_tooltip_text: String,
+    tab_tooltip_suffix: Option<String>,
     /// The line cap, wrap width and text size the tooltip was shaped for.
     tab_tooltip_fit: (usize, u32, u32),
     /// The Settings gear's coverage at its last side length, so a frame
@@ -1066,6 +1067,7 @@ impl Renderer {
                 invalidate_pane_titlebar_texts(&mut self.pane_titlebar_texts);
                 self.tab_texts.clear();
                 self.tab_tooltip_text.clear();
+                self.tab_tooltip_suffix = None;
                 self.tab_tooltip_fit = (0, 0, 0);
                 self.tab_close_text.clear();
                 self.tabbar_text.clear();
@@ -3227,16 +3229,21 @@ impl Renderer {
                 wrap_width.to_bits(),
                 tab_metrics.font_size.to_bits(),
             );
-            if self.tab_tooltip_text != *text || self.tab_tooltip_fit != fit {
+            if self.tab_tooltip_text != *text
+                || self.tab_tooltip_suffix != tabbar.tooltip_suffix
+                || self.tab_tooltip_fit != fit
+            {
                 tab_strip::shape_tooltip(
                     &mut self.font_system,
                     &mut self.tab_tooltip_buffer,
                     text,
+                    tabbar.tooltip_suffix.as_deref(),
                     &Attrs::new().family(Family::Name(&family)),
                     self.emoji_family,
                     max_lines,
                 );
                 self.tab_tooltip_text.clone_from(text);
+                self.tab_tooltip_suffix.clone_from(&tabbar.tooltip_suffix);
                 self.tab_tooltip_fit = fit;
             }
             self.tab_tooltip_buffer
@@ -6052,6 +6059,7 @@ impl Renderer {
             self.tab_close_text.hash(&mut h);
             self.new_tab_arrow_text.hash(&mut h);
             tabbar.tooltip.hash(&mut h);
+            tabbar.tooltip_suffix.hash(&mut h);
             self.tab_tooltip_fit.hash(&mut h);
             self.scroll_left_text.hash(&mut h);
             self.scroll_right_text.hash(&mut h);

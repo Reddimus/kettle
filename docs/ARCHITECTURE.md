@@ -4769,7 +4769,7 @@ starfield or transparent background, and past the cap, the text is best effort.
 At the default 0.86 that raises three mid-tone themes, five on macOS. The search
 bar, which was 98% opaque, is drawn opaque over a translucent terminal in the
 colour it has over the theme's background, so its labels do not depend on the
-backdrop. Horizontal tabs show configured go-to-tab shortcuts in hover tooltips rather than inline hint lanes, so titles stay centered whether focused or unfocused (vertical tabs still show inline hints when focused). These labels are swept over every bundled
+backdrop. Horizontal tabs show configured go-to-tab shortcuts in hover tooltips rather than inline hint lanes, so titles stay centered whether focused or unfocused. These labels are swept over every bundled
 theme at 0.86, 0.7, 0.43, 0.99 and opaque in `chrome_contrast_sweep_tests`.
 The tab accent bar, the jump-to-bottom pill's fill and terminal text, including
 `minimum-contrast`, are still resolved against the opaque colour.
