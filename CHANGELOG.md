@@ -6,19 +6,6 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ## [Unreleased]
 
-### Changed
-
-- In the macOS title bar strip (`macos-titlebar-style = tabs`), tabs are now
-  centered horizontally on the window midline between symmetric end reserves and
-  split drag lanes (moving Settings into the `+ ▾` dropdown so the titlebar
-  drops the separate gear button). In the GNOME Wayland header
-  (`linux-titlebar-style = tabs`), a single-tab window keeps the compact 46
-  logical pixel header with a centered title, while opening two or more tabs
-  adds a 36 logical pixel full-width tab row below it so equal-width tabs line
-  up cleanly with pane splits regardless of window-button layout. In both
-  strips, active and hovered tabs paint as rounded inset pills and a one-point
-  hairline runs unbroken along the bottom of each strip row.
-
 ## [6.0.0] — 2026-11-27
 
 ### Added
@@ -450,6 +437,30 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   within the same 2048 retained commands.
 
 ### Changed
+
+- In the macOS title bar strip (`macos-titlebar-style = tabs`), tabs are now
+  centered horizontally on the window midline between symmetric end reserves and
+  split drag lanes (moving Settings into the `+ ▾` dropdown so the titlebar
+  drops the separate gear button). In the GNOME Wayland header
+  (`linux-titlebar-style = tabs`), a single-tab window keeps the compact 46
+  logical pixel header with a centered title, while opening two or more tabs
+  adds a 36 logical pixel full-width tab row below it so equal-width tabs line
+  up cleanly with pane splits regardless of window-button layout. In both
+  strips, active and hovered tabs paint as rounded inset pills and a one-point
+  hairline runs unbroken along the bottom of each strip row.
+
+- Horizontal tabs no longer reserve an inline lane for `Cmd+1`–`Cmd+9` or
+  `Alt+1`–`Alt+9` shortcut hints, keeping tab titles centered and leaving room
+  for longer labels across platforms. Hovering a tab in a multi-tab strip shows
+  its full title and configured go-to-tab shortcut in the tooltip (preserving
+  the trailing shortcut after the ellipsis when a long title truncates), and
+  `{n}` in `tab-format` remains available for opt-in permanent tab numbers.
+
+- Settings boolean toggles now render fixed-size symbol switches (46×24 points
+  at the default 14 px font: vertical bar when on, open ring when off, and a
+  hollow track with an adjacent status word when unavailable) instead of
+  text-width `On`/`Off` chips, keeping control widths uniform across languages
+  and contrast-checked across bundled themes.
 
 - The first window appears sooner. On Linux with an NVIDIA GPU under GNOME,
   launch to the compositor's first frame went from 377 to 314 ms (median

@@ -3,10 +3,11 @@
 The default macOS chrome uses tabs in the titlebar (`macos-titlebar-style = tabs`).
 Historical native caption captures below cover `macos-titlebar-style = native`.
 Acceptance checks both styles: light/dark and custom chrome backgrounds,
-traffic-light clearance, a one-tab window whose tab starts the strip and fills
-it up to the 48 pt drag lane with `tab-bar = auto` (dragging and
-double-clicking that tab act on the window), several tabs splitting the strip
-evenly, an overflowing strip scrolling between `‹ ›` with the drag lane kept,
+traffic-light clearance, a one-tab window whose centered tab sits between
+symmetric end reserves and split drag lanes with `tab-bar = auto` (dragging and
+double-clicking that tab act on the window), several tabs centered and
+splitting their lane evenly, an overflowing strip scrolling between `‹ ›` with
+the side drag lanes kept,
 the held widths after closing tabs with the pointer, resize, fullscreen,
 empty-space dragging and the system double-click preference, then tab reorder,
 tear-off and re-dock.
@@ -62,8 +63,10 @@ validation and universal packaging checks for the 6.0-era bundle.
 - Dock magnification and Cmd-Tab app switcher (icon assets match verified
   bundle resources).
 - Physical Intel and mixed-DPI displays.
-- Re-capture after `#964` and `#965` (neither touches window chrome, blur or
-  material rendering).
+- Re-capture after `#964`, `#965`, `#975`, `#968`, and `#970` (GitHub Actions
+  `macOS native fullscreen and caption` and live macOS `ui_geometry` checks
+  verified `#968` and `#970`, while full composited macOS sign-off stays
+  required before tagging).
 
 ## 5.9.0 preflight - 2026-11-03
 
