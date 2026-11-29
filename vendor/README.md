@@ -308,7 +308,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
     cursor's row up to the right edge, leaving the cells, cursor and grapheme
     state the per-character path would. A pending wrap, insert mode, a
     non-ASCII charset, a wide cell in the way or a Prepend before the run
-    sends the next character down the per-character path. A differential
+    sends the next character down the per-character path. When writing into
+    an unoccupied clean tail (`column >= row.occ`) without cell extras, it
+    skips per-cell wide scans and `extra` clones. A differential
     test compares the two over random escapes, margins, wide and combining
     text, with and without clustering.
   - Sinhala al-lakuna + ZWJ + consonant continuations are a terminal tailoring
@@ -534,7 +536,8 @@ cosmic-text release that contains both commits.
   default preserves legacy scalar repetition while Kettle can repeat a cell's
   complete retained cluster.
   Ground-state text goes out in runs: `Perform::print_ascii` receives each
-  run of printable ASCII (`0x20..=0x7e`) and `Handler::input_ascii` takes it
+  run of printable ASCII (`0x20..=0x7e`) found via an 8-byte word scan, and
+  `Handler::input_ascii` takes it
   from the ANSI performer. Both default to the old character-at-a-time
   `print`/`input`, so other performers and handlers see no change.
   SGR 53 and 55 dispatch explicit Overline and CancelOverline attributes.

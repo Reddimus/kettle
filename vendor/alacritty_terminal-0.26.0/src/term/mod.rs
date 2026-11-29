@@ -1242,14 +1242,22 @@ impl<T> Term<T> {
         let history_size = self.history_size();
         let mut delta = num_lines as i32 - old_lines as i32;
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
-        delta = cmp::min(cmp::max(delta, min_delta), cmp::min(history_size, history_pull) as i32);
+        delta = cmp::min(
+            cmp::max(delta, min_delta),
+            cmp::min(history_size, history_pull) as i32,
+        );
         self.vi_mode_cursor.point.line += delta;
 
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
-        let (active_pull, inactive_pull) =
-            if is_alt { (usize::MAX, history_pull) } else { (history_pull, usize::MAX) };
-        self.grid.resize_pulling_history(!is_alt, num_lines, num_cols, active_pull);
-        self.inactive_grid.resize_pulling_history(is_alt, num_lines, num_cols, inactive_pull);
+        let (active_pull, inactive_pull) = if is_alt {
+            (usize::MAX, history_pull)
+        } else {
+            (history_pull, usize::MAX)
+        };
+        self.grid
+            .resize_pulling_history(!is_alt, num_lines, num_cols, active_pull);
+        self.inactive_grid
+            .resize_pulling_history(is_alt, num_lines, num_cols, inactive_pull);
 
         // Invalidate selection and tabs only when necessary.
         if old_cols != num_cols {
@@ -2429,26 +2437,66 @@ impl<T: EventListener> Term<T> {
             return 0;
         }
         let taken = run.len().min(right - start.column.0);
-        let template = &self.grid.cursor.template;
-        let (fg, bg, extra) = (template.fg, template.bg, template.extra.clone());
-        let mut flags = template.flags | Flags::DRAWN;
-        if self.grapheme_clustering {
-            flags |= Flags::GRAPHEME;
-        }
+        let (fg, bg, flags, extra) = {
+            let template = &self.grid.cursor.template;
+            let mut flags = template.flags | Flags::DRAWN;
+            if self.grapheme_clustering {
+                flags |= Flags::GRAPHEME;
+            }
+            (
+                template.fg,
+                template.bg,
+                flags,
+                template.extra.as_ref().map(Arc::clone),
+            )
+        };
         let row = &mut self.grid[start.line];
+        // Sample `row.occ` and the untouched tail sentinel before `IndexMut` raises `row.occ`.
+        let tail_clean = start.column.0 >= row.occ
+            && row.last().is_some_and(|cell| {
+                !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+                    && cell.extra.is_none()
+            });
         let cells = &mut row[start.column..start.column + taken];
-        if cells.iter().any(|cell| {
-            cell.flags
-                .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
-        }) {
+        if !tail_clean
+            && cells.iter().any(|cell| {
+                cell.flags
+                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+            })
+        {
             return 0;
         }
-        for (cell, &byte) in cells.iter_mut().zip(run) {
-            cell.c = byte as char;
-            cell.fg = fg;
-            cell.bg = bg;
-            cell.flags = flags;
-            cell.extra.clone_from(&extra);
+        match extra {
+            Some(extra) => {
+                for (cell, &byte) in cells.iter_mut().zip(run) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                    cell.extra = Some(Arc::clone(&extra));
+                }
+            }
+            None if tail_clean => {
+                for (cell, &byte) in cells.iter_mut().zip(run) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                }
+            }
+            None => {
+                for (cell, &byte) in cells.iter_mut().zip(run) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                    if cell.extra.is_some() {
+                        cell.extra = None;
+                    }
+                }
+            }
         }
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
@@ -2464,7 +2512,14 @@ impl<T: EventListener> Term<T> {
             self.grapheme_base_seen = true;
             self.last_grapheme.clear();
             self.last_grapheme.push(c);
-            self.grapheme_template = self.grid.cursor.template.clone();
+            if self.grapheme_template.extra.is_none() && self.grid.cursor.template.extra.is_none() {
+                self.grapheme_template.c = self.grid.cursor.template.c;
+                self.grapheme_template.fg = self.grid.cursor.template.fg;
+                self.grapheme_template.bg = self.grid.cursor.template.bg;
+                self.grapheme_template.flags = self.grid.cursor.template.flags;
+            } else {
+                self.grapheme_template = self.grid.cursor.template.clone();
+            }
             self.grapheme_anchor = Some(GraphemeAnchor {
                 point: last,
                 after: self.grid.cursor.point,
@@ -6524,7 +6579,11 @@ mod tests {
         let mut term = Term::new(Config::default(), &size, VoidListener);
         let mut parser: ansi::Processor = ansi::Processor::new();
         parser.advance(&mut term, "\u{754c}a".as_bytes());
-        assert!(term.grid[Line(0)][Column(0)].flags.contains(Flags::WRAPLINE));
+        assert!(
+            term.grid[Line(0)][Column(0)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        );
         assert_eq!(term.grid[Line(1)][Column(0)].c, 'a');
     }
 
@@ -6589,7 +6648,10 @@ mod tests {
             if alternate {
                 parser.advance(&mut term, b"\x1b[?1049h");
             }
-            parser.advance(&mut term, "abcd\u{754c}e\r\n\u{1f44d}\x1b[D\x1b[D".as_bytes());
+            parser.advance(
+                &mut term,
+                "abcd\u{754c}e\r\n\u{1f44d}\x1b[D\x1b[D".as_bytes(),
+            );
             term.resize(TermSize::new(1, 3));
             let grid = &term.grid;
             for line in grid.topmost_line().0..=grid.bottommost_line().0 {

@@ -734,10 +734,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         while at < bytes.len() {
             // Runs of printable ASCII, the bulk of terminal output, go out
             // whole; everything else one character at a time as before.
-            let run = bytes[at..]
-                .iter()
-                .position(|byte| !(0x20..=0x7e).contains(byte))
-                .unwrap_or(bytes.len() - at);
+            let run = printable_ascii_prefix_len(&bytes[at..]);
             if run > 0 {
                 performer.print_ascii(&text[at..at + run]);
                 at += run;
@@ -863,6 +860,42 @@ pub trait Perform {
     fn terminated(&self) -> bool {
         false
     }
+}
+
+/// Length of the leading run of printable ASCII bytes (`0x20..=0x7e`).
+///
+/// Scans an 8-byte word at a time when possible: for each byte `b` in the
+/// word, bit 7 of `b | (b.wrapping_sub(0x20)) | (b.wrapping_add(0x01))`
+/// is clear if and only if every preceding lane and `b` are in `0x20..=0x7e`,
+/// so any non-printable byte in the word makes `non_printable != 0`.
+#[inline]
+fn printable_ascii_prefix_len(bytes: &[u8]) -> usize {
+    let mut checked = 0;
+    while checked + 8 <= bytes.len() {
+        let w = u64::from_ne_bytes([
+            bytes[checked],
+            bytes[checked + 1],
+            bytes[checked + 2],
+            bytes[checked + 3],
+            bytes[checked + 4],
+            bytes[checked + 5],
+            bytes[checked + 6],
+            bytes[checked + 7],
+        ]);
+        let non_printable = (w
+            | w.wrapping_sub(0x2020_2020_2020_2020)
+            | w.wrapping_add(0x0101_0101_0101_0101))
+            & 0x8080_8080_8080_8080;
+        if non_printable != 0 {
+            break;
+        }
+        checked += 8;
+    }
+    let tail = bytes[checked..]
+        .iter()
+        .position(|byte| !(0x20..=0x7e).contains(byte))
+        .unwrap_or(bytes.len() - checked);
+    checked + tail
 }
 
 #[cfg(all(test, not(feature = "std")))]
@@ -1578,5 +1611,22 @@ mod tests {
         assert_eq!(dispatcher.dispatched.len(), 2);
         assert_eq!(dispatcher.dispatched[0], Sequence::Execute(0x18));
         assert_eq!(dispatcher.dispatched[1], Sequence::Execute(0x1A));
+    }
+
+    #[test]
+    fn printable_ascii_prefix_len_matches_scalar_across_all_bytes_and_offsets() {
+        for offset in 0..=16 {
+            for byte in 0u8..=u8::MAX {
+                let mut buf = vec![b'x'; 24];
+                buf[offset] = byte;
+                let expected =
+                    buf.iter().position(|b| !(0x20..=0x7E).contains(b)).unwrap_or(buf.len());
+                assert_eq!(
+                    printable_ascii_prefix_len(&buf),
+                    expected,
+                    "offset={offset} byte={byte:#04x}"
+                );
+            }
+        }
     }
 }

@@ -597,3 +597,28 @@ fn skipping_plain_runs_matches_byte_at_a_time_stripping() {
         assert_eq!(tracked, fast, "{input:?}");
     }
 }
+
+#[test]
+fn skip_plain_word_scan_matches_scalar_across_all_bytes_and_offsets() {
+    let naive_skip = |slice: &[u8]| -> usize {
+        slice
+            .iter()
+            .position(|&byte| byte >= 0x80 || matches!(byte, 0x1b | 0x18 | 0x1a))
+            .unwrap_or(slice.len())
+    };
+    for byte in 0u8..=255 {
+        for pos in 0..=24 {
+            let mut buf = vec![b'a'; 32];
+            buf[pos] = byte;
+            let mut parser = ControlParser::new();
+            assert_eq!(
+                parser.skip_plain(&buf),
+                naive_skip(&buf),
+                "byte={byte:#04x} pos={pos}"
+            );
+        }
+    }
+    let long_plain = vec![b'z'; 128];
+    let mut parser = ControlParser::new();
+    assert_eq!(parser.skip_plain(&long_plain), 128);
+}

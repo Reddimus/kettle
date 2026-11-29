@@ -121,6 +121,70 @@ pub enum Chunk {
     Completion(CompletionUpdate),
 }
 
+/// Borrowed view over a [`Chunk`] emitted by [`Extractor::feed_with_slices`].
+///
+/// Plain pass-through runs borrow directly from the caller's read buffer when no
+/// earlier prefix is pending, avoiding intermediate `Vec<u8>` allocations and
+/// copies on throughput-heavy streams.
+#[derive(Debug)]
+pub enum ChunkRef<'a> {
+    /// Bytes to forward to the terminal engine unchanged.
+    Pass(&'a [u8]),
+    /// Bytes for the terminal engine only.
+    Terminal(&'a [u8]),
+    /// Original bytes for raw output consumers only.
+    Raw(&'a [u8]),
+    /// Control/image/semantic chunk that already owns any payload it needs.
+    Other(Box<Chunk>),
+}
+
+trait FeedSink {
+    fn on_owned(&mut self, ext: &mut Extractor, chunk: Chunk);
+    fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]);
+}
+
+struct OwnedSink<F>(F);
+
+impl<F: FnMut(&mut Extractor, Chunk)> FeedSink for OwnedSink<F> {
+    fn on_owned(&mut self, ext: &mut Extractor, chunk: Chunk) {
+        (self.0)(ext, chunk);
+    }
+
+    fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]) {
+        (self.0)(ext, Chunk::Pass(slice.to_vec()));
+    }
+}
+
+struct SliceSink<F>(F);
+
+impl<F: for<'s> FnMut(&mut Extractor, ChunkRef<'s>)> FeedSink for SliceSink<F> {
+    fn on_owned(&mut self, ext: &mut Extractor, chunk: Chunk) {
+        match chunk {
+            Chunk::Pass(mut buf) => {
+                (self.0)(ext, ChunkRef::Pass(&buf));
+                buf.clear();
+                if ext.pass.is_empty() && buf.capacity() > ext.pass.capacity() {
+                    ext.pass = buf;
+                }
+            }
+            Chunk::Terminal(mut buf) => {
+                (self.0)(ext, ChunkRef::Terminal(&buf));
+                buf.clear();
+                if ext.escape_controls.is_empty() && buf.capacity() > ext.escape_controls.capacity()
+                {
+                    ext.escape_controls = buf;
+                }
+            }
+            Chunk::Raw(buf) => (self.0)(ext, ChunkRef::Raw(&buf)),
+            other => (self.0)(ext, ChunkRef::Other(Box::new(other))),
+        }
+    }
+
+    fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]) {
+        (self.0)(ext, ChunkRef::Pass(slice));
+    }
+}
+
 /// One process-budgeted graphics control string deferred by DEC 2026.
 pub struct DeferredGraphics {
     bytes: Vec<u8>,
@@ -288,6 +352,24 @@ impl PrivateOutputFilter {
         if capture {
             output.reserve(input.len());
         }
+        self.feed_impl(input, capture, |slice| output.extend_from_slice(slice));
+        output
+    }
+
+    /// Stream non-private output slices directly to `on_raw` without allocating
+    /// a copy of the buffer. Equivalent to `feed(input, true)` when the sink
+    /// only needs to inspect each emitted slice synchronously.
+    pub fn observe<F>(&mut self, input: &[u8], on_raw: F)
+    where
+        F: FnMut(&[u8]),
+    {
+        self.feed_impl(input, true, on_raw);
+    }
+
+    fn feed_impl<F>(&mut self, input: &[u8], capture: bool, mut on_slice: F)
+    where
+        F: FnMut(&[u8]),
+    {
         let mut index = 0usize;
         while index < input.len() {
             if matches!(self.mode, OutputFilterMode::Ground) && self.recovery_private_prefix > 0 {
@@ -326,15 +408,15 @@ impl PrivateOutputFilter {
             match self.mode {
                 OutputFilterMode::Ground => match memchr::memchr(0x1b, &input[index..]) {
                     Some(offset) => {
-                        if capture {
-                            output.extend_from_slice(&input[index..index + offset]);
+                        if capture && offset > 0 {
+                            on_slice(&input[index..index + offset]);
                         }
                         index += offset + 1;
                         self.mode = OutputFilterMode::Escape;
                     }
                     None => {
-                        if capture {
-                            output.extend_from_slice(&input[index..]);
+                        if capture && index < input.len() {
+                            on_slice(&input[index..]);
                         }
                         break;
                     }
@@ -344,15 +426,20 @@ impl PrivateOutputFilter {
                     index += 1;
                     if escape_continues(byte) {
                         if capture {
-                            output.extend(self.escape_prefix.hold(byte));
+                            let held = self.escape_prefix.hold(byte);
+                            if !held.is_empty() {
+                                on_slice(&held);
+                            }
                         }
                     } else if byte == b']' {
                         self.mode = OutputFilterMode::CompletionPrefix { matched: 0 };
                     } else {
                         let prefix = self.escape_prefix.take(false, capture);
                         if capture {
-                            output.extend(prefix);
-                            output.push(byte);
+                            if !prefix.is_empty() {
+                                on_slice(&prefix);
+                            }
+                            on_slice(&[byte]);
                         }
                         self.mode = OutputFilterMode::Ground;
                     }
@@ -364,8 +451,8 @@ impl PrivateOutputFilter {
                         let next = matched + 1;
                         self.mode = if next == completion::PREFIX.len() {
                             let controls = self.escape_prefix.take(true, capture);
-                            if capture {
-                                output.extend(controls);
+                            if capture && !controls.is_empty() {
+                                on_slice(&controls);
                             }
                             self.private_tail_len = 0;
                             OutputFilterMode::Completion {
@@ -384,15 +471,19 @@ impl PrivateOutputFilter {
                     // the mismatch point begin the next control string.
                     let prefix = self.escape_prefix.take(false, capture);
                     if capture {
-                        output.extend(prefix);
-                        output.push(b']');
-                        output.extend_from_slice(&completion::PREFIX[..matched]);
+                        if !prefix.is_empty() {
+                            on_slice(&prefix);
+                        }
+                        on_slice(b"]");
+                        if matched > 0 {
+                            on_slice(&completion::PREFIX[..matched]);
+                        }
                     }
                     if byte == 0x1b {
                         self.mode = OutputFilterMode::Escape;
                     } else {
                         if capture {
-                            output.push(byte);
+                            on_slice(&[byte]);
                         }
                         self.mode = OutputFilterMode::Ground;
                     }
@@ -559,7 +650,6 @@ impl PrivateOutputFilter {
                 }
             }
         }
-        output
     }
 
     fn note_recovery_private(&mut self, consumed: &[u8]) {
@@ -949,7 +1039,7 @@ impl Extractor {
 
     /// Consume a saved graphics control at its synchronized-output marker.
     /// Reuse its allocation and lease without disturbing the live PTY parser.
-    pub fn replay_graphics_with<F>(&mut self, graphics: DeferredGraphics, mut handle: F)
+    pub fn replay_graphics_with<F>(&mut self, graphics: DeferredGraphics, handle: F)
     where
         F: FnMut(&mut Self, Chunk),
     {
@@ -980,8 +1070,9 @@ impl Extractor {
             defer_graphics: false,
         };
         let mut out = Vec::with_capacity(1);
-        self.dispatch_seq(bytes, Some(reservation), context, &mut out, &mut handle);
-        self.handle_pending_chunks(&mut out, &mut handle);
+        let mut sink = OwnedSink(handle);
+        self.dispatch_seq(bytes, Some(reservation), context, &mut out, &mut sink);
+        self.handle_pending_chunks(&mut out, &mut sink);
     }
 
     /// Apply a metadata-only quota plan to both screen namespaces. The core
@@ -1045,10 +1136,32 @@ impl Extractor {
     /// next APC preserves wire order when delete and re-place/re-transmit
     /// commands arrive in one PTY read. Quota feedback likewise releases the
     /// chosen registry owners before the same APC admits its decoded pixels.
-    pub fn feed_with<F>(&mut self, input: &[u8], mut handle: F)
+    pub fn feed_with<F>(&mut self, input: &[u8], handle: F)
     where
         F: FnMut(&mut Self, Chunk),
     {
+        let mut sink = OwnedSink(handle);
+        self.feed_with_impl::<false, _>(input, &mut sink);
+    }
+
+    /// Streaming zero-copy variant of [`Self::feed_with`].
+    ///
+    /// Emits borrowed [`ChunkRef::Pass`] slices directly from `input` when no
+    /// buffered pass bytes are pending and recycles internal `self.pass` /
+    /// `self.escape_controls` capacities after owned chunk callbacks return.
+    pub fn feed_with_slices<F>(&mut self, input: &[u8], handle: F)
+    where
+        F: for<'s> FnMut(&mut Self, ChunkRef<'s>),
+    {
+        let mut sink = SliceSink(handle);
+        self.feed_with_impl::<true, _>(input, &mut sink);
+    }
+
+    fn feed_with_impl<const SLICE_FAST_PATH: bool, S: FeedSink>(
+        &mut self,
+        input: &[u8],
+        sink: &mut S,
+    ) {
         // `finish_seq` and `flush_pass` each emit at most two chunks. Reusing
         // a tiny staging Vec keeps their established, heavily-tested parsing
         // paths intact while still handing chunks off at sequence boundaries.
@@ -1090,17 +1203,32 @@ impl Extractor {
                         let b = input[i];
                         i += 1;
                         self.esc_pending = false;
-                        self.dispatch_escape_follower(b, &mut out, &mut handle);
+                        self.dispatch_escape_follower(b, &mut out, sink);
                     } else {
                         // Bulk path: everything up to the next ESC is plain.
                         match memchr::memchr(0x1b, &input[i..]) {
                             Some(off) => {
-                                self.pass.extend_from_slice(&input[i..i + off]);
+                                if SLICE_FAST_PATH
+                                    && off >= 512
+                                    && self.pass.is_empty()
+                                    && self.escape_controls.is_empty()
+                                {
+                                    sink.on_pass_slice(self, &input[i..i + off]);
+                                } else {
+                                    self.pass.extend_from_slice(&input[i..i + off]);
+                                }
                                 self.esc_pending = true;
                                 i += off + 1;
                             }
                             None => {
-                                self.pass.extend_from_slice(&input[i..]);
+                                if SLICE_FAST_PATH
+                                    && self.pass.is_empty()
+                                    && self.escape_controls.is_empty()
+                                {
+                                    sink.on_pass_slice(self, &input[i..]);
+                                } else {
+                                    self.pass.extend_from_slice(&input[i..]);
+                                }
                                 break;
                             }
                         }
@@ -1113,8 +1241,8 @@ impl Extractor {
                         if b == b'\\' {
                             i += 1;
                             self.term = SeqTerminator::EscSt;
-                            self.finish_seq(&mut out, &mut handle);
-                            self.handle_pending_chunks(&mut out, &mut handle);
+                            self.finish_seq(&mut out, sink);
+                            self.handle_pending_chunks(&mut out, sink);
                             continue;
                         }
                         // CAN/SUB cancel here too. An ESC arriving mid-string
@@ -1138,7 +1266,7 @@ impl Extractor {
                             let pair = &pair[..if b == 0x1b { 1 } else { 2 }];
                             let consumed = self.consume_seq_bytes(pair);
                             match consumed {
-                                0 => self.dispatch_escape_follower(b, &mut out, &mut handle),
+                                0 => self.dispatch_escape_follower(b, &mut out, sink),
                                 1 if self.mode == Mode::Pass
                                     && self.recovery_private_prefix > 0 =>
                                 {
@@ -1152,7 +1280,7 @@ impl Extractor {
                                 1 => i -= 1,
                                 _ => {}
                             }
-                            self.handle_pending_chunks(&mut out, &mut handle);
+                            self.handle_pending_chunks(&mut out, sink);
                             continue;
                         }
                         // OSC, DCS passthrough, and APC strings all leave their
@@ -1162,8 +1290,8 @@ impl Extractor {
                         // immediate while over-limit discard is active too.
                         i += 1;
                         self.cancel_seq();
-                        self.dispatch_escape_follower(b, &mut out, &mut handle);
-                        self.handle_pending_chunks(&mut out, &mut handle);
+                        self.dispatch_escape_follower(b, &mut out, sink);
+                        self.handle_pending_chunks(&mut out, sink);
                         continue;
                     } else {
                         // Bulk path: sequence bytes run to the next ESC, raw
@@ -1232,7 +1360,7 @@ impl Extractor {
                                     } else {
                                         SeqTerminator::C1St
                                     };
-                                    self.finish_seq(&mut out, &mut handle);
+                                    self.finish_seq(&mut out, sink);
                                 }
                             }
                             None => {
@@ -1243,18 +1371,15 @@ impl Extractor {
                     }
                 }
             }
-            self.handle_pending_chunks(&mut out, &mut handle);
+            self.handle_pending_chunks(&mut out, sink);
         }
         self.flush_pass(&mut out);
-        self.handle_pending_chunks(&mut out, &mut handle);
+        self.handle_pending_chunks(&mut out, sink);
     }
 
-    fn handle_pending_chunks<F>(&mut self, out: &mut Vec<Chunk>, handle: &mut F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
+    fn handle_pending_chunks<S: FeedSink>(&mut self, out: &mut Vec<Chunk>, sink: &mut S) {
         for chunk in out.drain(..) {
-            handle(self, chunk);
+            sink.on_owned(self, chunk);
         }
     }
 
@@ -1282,10 +1407,7 @@ impl Extractor {
     ///
     /// Two synchronized graphics frames in one PTY read, the ordinary case for
     /// an animation, are enough to trigger this.
-    fn dispatch_escape_follower<F>(&mut self, b: u8, out: &mut Vec<Chunk>, handle: &mut F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
+    fn dispatch_escape_follower<S: FeedSink>(&mut self, b: u8, out: &mut Vec<Chunk>, sink: &mut S) {
         if escape_continues(b) {
             if escape_executes(b) {
                 if self.raw_tap {
@@ -1326,7 +1448,7 @@ impl Extractor {
         self.flush_pass(out);
         // Drain here, not at the bottom of the loop: `handle` must see a parser
         // that is between sequences, not one part-way into opening this string.
-        self.handle_pending_chunks(out, handle);
+        self.handle_pending_chunks(out, sink);
         self.mode = mode;
         self.begin_seq();
         self.seq_prefix = std::mem::take(&mut self.escape_prefix.bytes);
@@ -1619,10 +1741,7 @@ impl Extractor {
         self.term = SeqTerminator::EscSt;
     }
 
-    fn finish_seq<F>(&mut self, out: &mut Vec<Chunk>, handle: &mut F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
+    fn finish_seq<S: FeedSink>(&mut self, out: &mut Vec<Chunk>, sink: &mut S) {
         if self.discarding_seq {
             self.reset_discard();
             return;
@@ -1636,19 +1755,17 @@ impl Extractor {
             defer_graphics: self.defer_graphics,
         };
         self.private_completion = false;
-        self.dispatch_seq(seq, reservation, context, out, handle);
+        self.dispatch_seq(seq, reservation, context, out, sink);
     }
 
-    fn dispatch_seq<F>(
+    fn dispatch_seq<S: FeedSink>(
         &mut self,
         mut seq: Vec<u8>,
         mut seq_reservation: Option<GraphicsReservation>,
         mut context: SequenceContext,
         out: &mut Vec<Chunk>,
-        handle: &mut F,
-    ) where
-        F: FnMut(&mut Self, Chunk),
-    {
+        sink: &mut S,
+    ) {
         let mode = context.mode;
         let terminator = context.terminator;
 
@@ -1876,7 +1993,7 @@ impl Extractor {
                             terminal_only = self.raw_tap;
                             out.push(Chunk::DeleteImages(delete));
                             let epoch = self.graphics_epoch;
-                            self.handle_pending_chunks(out, handle);
+                            self.handle_pending_chunks(out, sink);
                             // A reentrant reset, screen change, or newer command
                             // supersedes this upload; never restore stale work.
                             if epoch.is_none() || epoch != self.graphics_epoch {
@@ -1901,7 +2018,7 @@ impl Extractor {
                                 }
                                 out.push(Chunk::ImageQuota(request));
                                 let epoch = self.graphics_epoch;
-                                self.handle_pending_chunks(out, handle);
+                                self.handle_pending_chunks(out, sink);
                                 if epoch.is_none() || epoch != self.graphics_epoch {
                                     return;
                                 }
@@ -5678,5 +5795,85 @@ mod animation_graphics_reply_tests {
             &[255, 0, 0, 255, 0, 0, 255, 255],
         );
         assert_eq!(budget.retained_cpu_bytes(), 16);
+    }
+
+    #[test]
+    fn private_output_filter_observe_matches_feed_across_chunk_splits() {
+        use super::PrivateOutputFilter;
+        let mut stream = Vec::from(&b"plain\x1b]0;public\x07more\x1b]"[..]);
+        stream.extend_from_slice(crate::completion::PREFIX);
+        stream.extend_from_slice(b"secret\x1b\\after\x1bP1q#0;2\x1b\\end");
+        let stream = stream.as_slice();
+        let mut expected = PrivateOutputFilter::default();
+        let expected_bytes = expected.feed(stream, true);
+        assert!(
+            !expected_bytes
+                .windows(b"secret".len())
+                .any(|window| window == b"secret"),
+            "private completion payload must be stripped"
+        );
+        assert!(
+            expected_bytes
+                .windows(b"public".len())
+                .any(|window| window == b"public"),
+            "public OSC output must remain visible"
+        );
+
+        for chunk_size in [1, 3, 7, 16, stream.len()] {
+            let mut f_feed = PrivateOutputFilter::default();
+            let mut f_obs = PrivateOutputFilter::default();
+            let mut got_feed = Vec::new();
+            let mut got_obs = Vec::new();
+            for chunk in stream.chunks(chunk_size) {
+                got_feed.extend(f_feed.feed(chunk, true));
+                f_obs.observe(chunk, |slice| got_obs.extend_from_slice(slice));
+            }
+            assert_eq!(got_obs, expected_bytes, "chunk_size={chunk_size}");
+            assert_eq!(got_obs, got_feed, "chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
+    fn extractor_feed_with_slices_matches_feed_with_and_recycles_pass_buffer() {
+        use super::ChunkRef;
+        let mut stream = vec![b'A'; 700];
+        stream.extend_from_slice(b"\x1b]0;title\x07");
+        stream.extend_from_slice(b"\x1b[31mshort\x1b[0m");
+        stream.extend(std::iter::repeat_n(b'B', 900));
+        stream.extend_from_slice(b"\x1b_Ga=t,i=41,q=2,f=24,s=1,v=1;AAAA\x1b\\tail");
+
+        let collect_owned = |input: &[u8], chunk_size: usize| -> (Vec<u8>, Vec<u8>) {
+            let mut ex = Extractor::new();
+            let mut pass = Vec::new();
+            let mut replies = Vec::new();
+            for piece in input.chunks(chunk_size) {
+                ex.feed_with(piece, |_, chunk| match chunk {
+                    Chunk::Pass(b) | Chunk::Terminal(b) => pass.extend_from_slice(&b),
+                    Chunk::GraphicsReply(r) => replies.extend_from_slice(r.encode().as_bytes()),
+                    _ => {}
+                });
+            }
+            (pass, replies)
+        };
+
+        let (want_pass, want_replies) = collect_owned(&stream, stream.len());
+        for chunk_size in [1, 13, 64, 512, stream.len()] {
+            let mut ex = Extractor::new();
+            let mut got_pass = Vec::new();
+            let mut got_replies = Vec::new();
+            for piece in stream.chunks(chunk_size) {
+                ex.feed_with_slices(piece, |_, chunk| match chunk {
+                    ChunkRef::Pass(b) | ChunkRef::Terminal(b) => got_pass.extend_from_slice(b),
+                    ChunkRef::Raw(_) => {}
+                    ChunkRef::Other(other) => {
+                        if let Chunk::GraphicsReply(r) = *other {
+                            got_replies.extend_from_slice(r.encode().as_bytes());
+                        }
+                    }
+                });
+            }
+            assert_eq!(got_pass, want_pass, "chunk_size={chunk_size}");
+            assert_eq!(got_replies, want_replies, "chunk_size={chunk_size}");
+        }
     }
 }

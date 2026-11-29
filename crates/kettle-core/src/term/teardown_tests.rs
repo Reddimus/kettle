@@ -1700,8 +1700,9 @@ fn pty_recycle_keeps_the_full_read_buffer_length() {
     let source = super::production_source();
     assert!(!source.contains("buffer.truncate(n)"));
     assert!(source.contains("private_output_filter.feed(&buffer[..n], tap_raw)"));
+    assert!(source.contains("private_output_filter.observe(&buffer[..n]"));
     assert!(source.contains("if from_child { &buffer[..n] } else { &[] }"));
-    assert!(source.contains("extractor.feed_with(child_bytes"));
+    assert!(source.contains("extractor.feed_with_slices(child_bytes"));
 }
 
 /// Regression guard (runtime). Dropping a `Terminal` whose

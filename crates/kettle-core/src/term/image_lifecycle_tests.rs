@@ -2402,6 +2402,36 @@ fn history_pruning_cache_distinguishes_equal_origins_in_each_buffer() {
 }
 
 #[test]
+fn image_history_pruner_keyed_path_reports_empty_registry_when_origin_changes() {
+    let images: Images = Arc::new(Mutex::new(vec![placement(0), placement(5)]));
+    let mut pruner = ImageHistoryPruner::default();
+
+    // At origin 0, both placements survive.
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 0), &images),
+        Some(true)
+    );
+    assert_eq!(images.lock().unwrap().len(), 2);
+
+    // Unchanged key skips locking/pruning and leaves state undecided (None).
+    assert_eq!(pruner.prune_if_changed_with_key((false, 0), &images), None);
+
+    // Advancing origin past placement(0) keeps placement(5).
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 2), &images),
+        Some(true)
+    );
+    assert_eq!(images.lock().unwrap().len(), 1);
+
+    // Advancing origin past placement(5) empties the registry and reports false.
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 6), &images),
+        Some(false)
+    );
+    assert!(images.lock().unwrap().is_empty());
+}
+
+#[test]
 fn selected_frame_playback_rebases_the_core_clock() {
     for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();

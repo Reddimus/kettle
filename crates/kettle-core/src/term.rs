@@ -30,8 +30,8 @@ use anyhow::{Context, Result};
 use kettle_vt::kitty::{Delete as KittyDelete, DeleteTarget as KittyDeleteTarget, PlacementKey};
 use kettle_vt::placeholder::{self, CellDiacritics, RawCell};
 use kettle_vt::{
-    Chunk, CompletionList, CompletionUpdate, DeferredGraphics, Extractor, PrivateOutputFilter,
-    Progress, PromptKind,
+    Chunk, ChunkRef, CompletionList, CompletionUpdate, DeferredGraphics, Extractor,
+    PrivateOutputFilter, Progress, PromptKind,
 };
 use portable_pty::{CommandBuilder, PtySize};
 
@@ -49,6 +49,12 @@ pub(crate) mod fuzzing;
 
 const PTY_READ_BUFFER_BYTES: usize = 64 * 1024;
 const PTY_PUMP_QUEUE_DEPTH: usize = 4;
+#[cfg(unix)]
+const PTY_COALESCE_TRIGGER_BYTES: usize = 1024;
+#[cfg(unix)]
+const PTY_COALESCE_WAIT_NS: libc::c_long = 200_000;
+#[cfg(unix)]
+const PTY_COALESCE_MAX_READS: usize = 64;
 #[cfg(test)]
 mod test_input {
     pub(super) type Sender = crossbeam_channel::Sender<Option<(u64, Vec<u8>, usize)>>;
@@ -1048,6 +1054,111 @@ impl UnixPtyWatcher {
         self.wait_fallback(master_fd, deadline)
     }
 
+    /// Briefly wait for additional immediate PTY bytes to coalesce 1 KiB kernel
+    /// reads without delaying interactive small writes or child teardown.
+    fn wait_coalesce(&self, _master_fd: RawFd) -> io::Result<Option<UnixStartupWake>> {
+        #[cfg(target_os = "linux")]
+        if let Some(pidfd) = &self.pidfd {
+            let mut fds = [
+                libc::pollfd {
+                    fd: _master_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: pidfd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let timeout = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: PTY_COALESCE_WAIT_NS as _,
+            };
+            // SAFETY: fds is exclusively writable for fds.len() pollfd entries
+            // and timeout is valid through ppoll.
+            let result = unsafe {
+                libc::ppoll(fds.as_mut_ptr(), fds.len() as _, &timeout, std::ptr::null())
+            };
+            if result == 0 {
+                return Ok(None);
+            }
+            if result < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+            let output = fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
+            let child_exit = fds[1].revents != 0;
+            return Ok(match (output, child_exit) {
+                (true, true) => Some(UnixStartupWake::OutputAndChildExit),
+                (true, false) => Some(UnixStartupWake::Output),
+                (false, true) => Some(UnixStartupWake::ChildExit),
+                (false, false) => None,
+            });
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(queue) = &self.kqueue {
+            // SAFETY: kevent contains integer and raw-pointer fields; zero is a
+            // valid initial value for each.
+            let mut events: [libc::kevent; 2] = unsafe { std::mem::zeroed() };
+            let timeout = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: PTY_COALESCE_WAIT_NS as _,
+            };
+            // SAFETY: queue is owned; events has room for two records and timeout
+            // lives through the call.
+            let count = unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as i32,
+                    &timeout,
+                )
+            };
+            if count == 0 {
+                return Ok(None);
+            }
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+            let mut output = false;
+            let mut child_exit = false;
+            for event in events.iter().take(count as usize) {
+                let flags = event.flags;
+                let data = event.data;
+                if flags & libc::EV_ERROR != 0 && data != 0 {
+                    return Err(io::Error::from_raw_os_error(data as i32));
+                }
+                let filter = event.filter;
+                if filter == libc::EVFILT_READ {
+                    output = true;
+                }
+                if filter == libc::EVFILT_PROC {
+                    let fflags = event.fflags;
+                    child_exit |= fflags & libc::NOTE_EXIT != 0;
+                }
+            }
+            return Ok(match (output, child_exit) {
+                (true, true) => Some(UnixStartupWake::OutputAndChildExit),
+                (true, false) => Some(UnixStartupWake::Output),
+                (false, true) => Some(UnixStartupWake::ChildExit),
+                (false, false) => None,
+            });
+        }
+
+        Ok(None)
+    }
+
     fn wait_fallback(
         &mut self,
         master_fd: RawFd,
@@ -1111,6 +1222,24 @@ fn poll_timeout_ms_until(deadline: std::time::Instant) -> i32 {
         .as_millis()
         .saturating_add(1)
         .min(i32::MAX as u128) as i32
+}
+
+#[cfg(unix)]
+fn record_unix_child_exit(
+    reader_child_exit_at: &Mutex<Option<std::time::Instant>>,
+    child_exit_deadline: &mut Option<std::time::Instant>,
+) {
+    // The direct child is gone, but a daemonized descendant may still own the
+    // slave. Record the bounded drain window without consuming the wait
+    // status. The retained slave is released at the top of the loop, once the
+    // master is empty, so the child's tail is read before any last close.
+    let observed = std::time::Instant::now();
+    if let Ok(mut slot) = reader_child_exit_at.lock()
+        && slot.is_none()
+    {
+        *slot = Some(observed);
+    }
+    child_exit_deadline.get_or_insert(observed + PTY_CHILD_EXIT_EOF_TIMEOUT);
 }
 
 /// Kettle's own descriptor for a pane's PTY slave, shared by the pump and the
@@ -1730,7 +1859,7 @@ struct ImageHistoryPruner {
 }
 
 impl ImageHistoryPruner {
-    fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) {
+    fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) -> bool {
         let key = {
             let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             (
@@ -1739,11 +1868,16 @@ impl ImageHistoryPruner {
                 term.grid().history_origin(),
             )
         };
+        self.prune_if_changed_with_key(key, images).unwrap_or(true)
+    }
+
+    fn prune_if_changed_with_key(&mut self, key: (bool, u64), images: &Images) -> Option<bool> {
         if self.last_key == Some(key) {
-            return;
+            return None;
         }
-        prune(images, key.1);
+        let non_empty = crate::images::prune_and_report_non_empty(images, key.1);
         self.last_key = Some(key);
+        Some(non_empty)
     }
 }
 
@@ -2322,6 +2456,7 @@ fn send_graphics_reply(proxy: &EventProxy, reply: kettle_vt::kitty::GraphicsRepl
     proxy.send_event(TermEvent::PtyWrite(reply.encode()));
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn chunk_needs_graphics_gate(chunk: &Chunk) -> bool {
     // Pass bytes are not graphics-free: LF, CSI scrolling/erase, alternate
     // screen switches, and RIS can all commit GraphicsEvents. Hold the gate
@@ -2340,6 +2475,14 @@ fn chunk_needs_graphics_gate(chunk: &Chunk) -> bool {
             | Chunk::DeferredGraphics(_)
             | Chunk::Prompt(_)
     )
+}
+
+fn chunk_ref_needs_graphics_gate(chunk: &ChunkRef<'_>) -> bool {
+    match chunk {
+        ChunkRef::Pass(_) | ChunkRef::Terminal(_) => true,
+        ChunkRef::Raw(_) => false,
+        ChunkRef::Other(chunk) => chunk_needs_graphics_gate(chunk),
+    }
 }
 
 /// How long a completion list stays on screen after a keystroke that is about
@@ -3060,6 +3203,46 @@ fn finish_deferred_sync(context: &mut SyncGraphicsContext<'_>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn publish_raw_output(
+    mut raw_output: Vec<u8>,
+    logging: bool,
+    log_active: &AtomicBool,
+    log_generation: &AtomicU64,
+    session_log_filter: &mut SessionLogFilter,
+    log_strip_ansi: &Mutex<bool>,
+    session_log: &Mutex<Option<AsyncFileWriter>>,
+    output_tx: Option<&PtyOutputSender>,
+) {
+    let stripped = session_log_filter.strip_if(&raw_output, logging);
+    // Publish at most once per PTY read. OSC-heavy output can produce thousands
+    // of parser chunks, while the logger and recorder queues are intentionally
+    // bounded in read-sized messages. Kettle's private completion OSC is the
+    // only data removed by `PrivateOutputFilter`.
+    if logging
+        && let Ok(mut guard) = session_log.lock()
+        && let Some(writer) = guard.as_mut()
+    {
+        let strip = log_strip_ansi.lock().map(|value| *value).unwrap_or(false);
+        let filtered = if strip {
+            stripped.unwrap_or_default()
+        } else if output_tx.is_some() {
+            raw_output.clone()
+        } else {
+            std::mem::take(&mut raw_output)
+        };
+        if writer.try_write(filtered).is_err() {
+            log_generation.fetch_add(1, Ordering::AcqRel);
+            log_active.store(false, Ordering::Release);
+        }
+    }
+    if let Some(tx) = output_tx
+        && !raw_output.is_empty()
+    {
+        tx.send(raw_output);
+    }
+}
+
 /// Parse a session-restore seed into a fresh terminal, then arm the restore
 /// clear guard at the row below the divider so a shell's startup `clear` does
 /// not push the restored rows out of view. Windows stays unarmed: ConPTY
@@ -3085,6 +3268,12 @@ fn disarm_restore_guard_at_prompt(boundary: &command_marks::Boundary, term: &mut
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdvanceOutcome {
+    pruner_key: (bool, u64),
+    graphics_touched: bool,
+}
+
 /// Advance terminal bytes and replay deferred graphics at their exact
 /// synchronized-output byte offsets.
 fn advance_terminal_bytes(
@@ -3092,8 +3281,8 @@ fn advance_terminal_bytes(
     term: &SharedTerm,
     bytes: &[u8],
     context: &mut SyncGraphicsContext<'_>,
-) {
-    advance_terminal_bytes_with_commit_hook(processor, term, bytes, context, |_| {});
+) -> AdvanceOutcome {
+    advance_terminal_bytes_with_commit_hook(processor, term, bytes, context, |_| {})
 }
 
 /// Testable form of [`advance_terminal_bytes`] exposing the real boundary
@@ -3105,8 +3294,8 @@ fn advance_terminal_bytes_with_commit_hook(
     bytes: &[u8],
     context: &mut SyncGraphicsContext<'_>,
     after_text_commit: impl FnOnce(&GraphicsEventBatch),
-) {
-    let batch = {
+) -> AdvanceOutcome {
+    let (batch, pruner_key) = {
         let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
@@ -3122,15 +3311,27 @@ fn advance_terminal_bytes_with_commit_hook(
                 context.extractor,
             );
         });
-        term.take_graphics_events()
+        let key = (
+            term.mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
+            term.grid().history_origin(),
+        );
+        (term.take_graphics_events(), key)
     };
     after_text_commit(&batch);
+    let graphics_touched = batch.overflowed
+        || !batch.events.is_empty()
+        || batch.alternate_screen != *context.active_alternate;
     let sync_pending = processor.sync_timeout().sync_timeout().is_some();
     apply_sync_dispatch(SyncGraphicsDispatch::Batch(batch), context);
     if sync_pending {
         context.extractor.set_graphics_deferred(true);
     } else {
         finish_deferred_sync(context);
+    }
+    AdvanceOutcome {
+        pruner_key,
+        graphics_touched,
     }
 }
 
@@ -3221,6 +3422,22 @@ fn forward_pty_buffer_or_drain(
     read_len: usize,
     child_exit_deadline: &mut Option<std::time::Instant>,
 ) -> PtyPumpSend {
+    if drain_output.load(Ordering::Acquire) {
+        return PtyPumpSend::Drain(buffer);
+    }
+    match raw_tx.try_send(Some((generation, buffer, read_len))) {
+        Ok(()) => return PtyPumpSend::Forwarded,
+        Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+            return PtyPumpSend::Disconnected;
+        }
+        Err(crossbeam_channel::TrySendError::Full(Some((_, returned, _)))) => {
+            buffer = returned;
+        }
+        Err(crossbeam_channel::TrySendError::Full(None)) => {
+            unreachable!("PTY pump only forwards populated chunks");
+        }
+    }
+
     let delivery_started = std::time::Instant::now();
     let result = loop {
         if drain_output.load(Ordering::Acquire) {
@@ -3287,8 +3504,10 @@ fn receive_parser_input(
 
     loop {
         let deadline = processor.sync_timeout().sync_timeout();
-        let now = std::time::Instant::now();
-        if deadline.is_some_and(|deadline| now >= deadline) {
+        let now = deadline.map(|_| std::time::Instant::now());
+        if let (Some(deadline), Some(now)) = (deadline, now)
+            && now >= deadline
+        {
             force_sync_update_flush(processor, context);
             continue;
         }
@@ -3330,7 +3549,7 @@ fn receive_parser_input(
             (None, Some(deadline)) => crossbeam_channel::select! {
                 recv(raw_rx) -> chunk => Received::Pty(chunk),
                 recv(local_source) -> request => Received::Local(request),
-                default(deadline.saturating_duration_since(now)) => Received::Timeout,
+                default(deadline.saturating_duration_since(now.expect("checked when deadline is Some"))) => Received::Timeout,
             },
             (None, None) => crossbeam_channel::select! {
                 recv(raw_rx) -> chunk => Received::Pty(chunk),
@@ -6375,23 +6594,10 @@ impl Terminal {
                                                 lifecycle_watcher.wait(reader_poll_fd, None)
                                             };
                                         let mut record_child_exit = || {
-                                            // The direct child is gone, but a
-                                            // daemonized descendant may still
-                                            // own the slave. Record the bounded
-                                            // drain window without consuming
-                                            // the wait status. The retained
-                                            // slave is released at the top of
-                                            // the loop, once the master is
-                                            // empty, so the child's tail is
-                                            // read before any last close.
-                                            let observed = std::time::Instant::now();
-                                            if let Ok(mut slot) = reader_child_exit_at.lock()
-                                                && slot.is_none()
-                                            {
-                                                *slot = Some(observed);
-                                            }
-                                            child_exit_deadline
-                                                .get_or_insert(observed + PTY_CHILD_EXIT_EOF_TIMEOUT);
+                                            record_unix_child_exit(
+                                                &reader_child_exit_at,
+                                                &mut child_exit_deadline,
+                                            );
                                         };
                                         match lifecycle_wake {
                                             Ok(Some(UnixStartupWake::Output)) => {}
@@ -6505,17 +6711,75 @@ impl Terminal {
                                             if !RETAIN_SLAVE_UNTIL_DRAINED {
                                                 release_slave(&retained_slave);
                                             }
-                                            // Publish activity before this chunk can block behind
-                                            // either the parser queue or a lossless raw-output
-                                            // subscriber. ConPTY completion must not treat that
-                                            // hidden work as a quiet transport.
+                                            // Publish activity before coalescing waits so local
+                                            // requests (Reset/echo) sample a generation ahead of
+                                            // these already-read bytes and cannot overtake them.
                                             let read_generation = pump_progress.mark_chunk_read();
+                                            #[cfg(unix)]
+                                            let total = {
+                                                let mut total = n;
+                                                let coalesce = child_exit_deadline.is_none()
+                                                    && n >= PTY_COALESCE_TRIGGER_BYTES;
+                                                #[cfg(test)]
+                                                let coalesce = coalesce && pump_gate.is_none();
+                                                if coalesce {
+                                                    let mut reads = 1usize;
+                                                    while total < buffer.len()
+                                                        && reads < PTY_COALESCE_MAX_READS
+                                                        && !pump_stop.load(Ordering::Relaxed)
+                                                        && !pump_drain_output.load(Ordering::Acquire)
+                                                    {
+                                                        let exiting = match lifecycle_watcher
+                                                            .wait_coalesce(reader_poll_fd)
+                                                        {
+                                                            Ok(Some(UnixStartupWake::Output)) => {
+                                                                false
+                                                            }
+                                                            Ok(Some(
+                                                                UnixStartupWake::OutputAndChildExit,
+                                                            )) => {
+                                                                record_unix_child_exit(
+                                                                    &reader_child_exit_at,
+                                                                    &mut child_exit_deadline,
+                                                                );
+                                                                true
+                                                            }
+                                                            Ok(Some(
+                                                                UnixStartupWake::ChildExit,
+                                                            )) => {
+                                                                record_unix_child_exit(
+                                                                    &reader_child_exit_at,
+                                                                    &mut child_exit_deadline,
+                                                                );
+                                                                break;
+                                                            }
+                                                            Ok(None) | Err(_) => break,
+                                                        };
+                                                        match reader.read(&mut buffer[total..]) {
+                                                            Ok(more) if more > 0 => {
+                                                                total += more;
+                                                                reads += 1;
+                                                                if exiting
+                                                                    || more
+                                                                        < PTY_COALESCE_TRIGGER_BYTES
+                                                                {
+                                                                    break;
+                                                                }
+                                                            }
+                                                            Ok(_) | Err(_) => break,
+                                                        }
+                                                    }
+                                                }
+                                                total
+                                            };
+                                            #[cfg(not(unix))]
+                                            let total = n;
                                             match forward_pty_buffer_or_drain(
                                                 &raw_tx,
                                                 &pump_drain_output,
                                                 read_generation,
                                                 buffer,
-                                                n,
+                                                total,
                                                 &mut child_exit_deadline,
                                             ) {
                                                 PtyPumpSend::Forwarded => {}
@@ -6547,6 +6811,7 @@ impl Terminal {
                         drop(reader_ready_tx);
                     }
                     let mut image_pruner = ImageHistoryPruner::default();
+                    let mut images_may_exist = false;
                     let mut deferred_graphics = DeferredGraphicsJournal::new();
                     deferred_graphics.command_marks = Some(command_marks.clone());
                     let mut local_output_rx = local_output_rx;
@@ -6561,6 +6826,7 @@ impl Terminal {
                         let received = {
                             let mut apply_sync_graphics =
                                 |dispatch: SyncGraphicsDispatch<'_>| {
+                                images_may_exist = true;
                                 let finishes_sync =
                                     matches!(&dispatch, SyncGraphicsDispatch::Batch(_));
                                 let generation = graphics_reflow_generation
@@ -6642,31 +6908,20 @@ impl Terminal {
                         };
                         match received {
                             None => {
-                                let final_raw = private_output_filter.finish(true);
+                                let logging = log_active.load(Ordering::Relaxed);
+                                let tap_raw = logging || output_tx.is_some();
+                                let final_raw = private_output_filter.finish(tap_raw);
                                 if !final_raw.is_empty() {
-                                    let logging = log_active.load(Ordering::Relaxed);
-                                    let stripped = session_log_filter.strip_if(&final_raw, logging);
-                                    if logging
-                                        && let Ok(mut guard) = session_log.lock()
-                                        && let Some(writer) = guard.as_mut()
-                                    {
-                                        let strip = log_strip_ansi
-                                            .lock()
-                                            .map(|value| *value)
-                                            .unwrap_or(false);
-                                        let filtered = if strip {
-                                            stripped.unwrap_or_default()
-                                        } else {
-                                            final_raw.clone()
-                                        };
-                                        if writer.try_write(filtered).is_err() {
-                                            log_generation.fetch_add(1, Ordering::AcqRel);
-                                            log_active.store(false, Ordering::Release);
-                                        }
-                                    }
-                                    if let Some(tx) = &output_tx {
-                                        tx.send(final_raw);
-                                    }
+                                    publish_raw_output(
+                                        final_raw,
+                                        logging,
+                                        &log_active,
+                                        &log_generation,
+                                        &mut session_log_filter,
+                                        &log_strip_ansi,
+                                        &session_log,
+                                        output_tx.as_ref(),
+                                    );
                                 }
                                 proxy.send_event_exit();
                                 break;
@@ -6694,40 +6949,28 @@ impl Terminal {
                                 // Track control state even without a writer, so enabling
                                 // stripped logging mid-sequence cannot expose its payload.
                                 // Local output never reaches the log or recorder.
-                                let tap_raw = true;
-                                let raw_output = if from_child {
-                                    private_output_filter.feed(&buffer[..n], tap_raw)
-                                } else {
-                                    Vec::new()
-                                };
-                                if !raw_output.is_empty() {
-                                    let logging = log_active.load(Ordering::Relaxed);
-                                    let stripped = session_log_filter.strip_if(&raw_output, logging);
-                                    // Publish at most once per PTY read. OSC-heavy output can
-                                    // produce thousands of parser chunks, while the logger and
-                                    // recorder queues are intentionally bounded in read-sized
-                                    // messages. Kettle's private completion OSC is the only data
-                                    // removed by `PrivateOutputFilter`.
-                                    if logging
-                                        && let Ok(mut guard) = session_log.lock()
-                                        && let Some(writer) = guard.as_mut()
-                                    {
-                                        let strip = log_strip_ansi
-                                            .lock()
-                                            .map(|value| *value)
-                                            .unwrap_or(false);
-                                        let filtered = if strip {
-                                            stripped.unwrap_or_default()
-                                        } else {
-                                            raw_output.clone()
-                                        };
-                                        if writer.try_write(filtered).is_err() {
-                                            log_generation.fetch_add(1, Ordering::AcqRel);
-                                            log_active.store(false, Ordering::Release);
+                                let logging = log_active.load(Ordering::Relaxed);
+                                let tap_raw = logging || output_tx.is_some();
+                                if from_child {
+                                    if tap_raw {
+                                        let raw_output =
+                                            private_output_filter.feed(&buffer[..n], tap_raw);
+                                        if !raw_output.is_empty() {
+                                            publish_raw_output(
+                                                raw_output,
+                                                logging,
+                                                &log_active,
+                                                &log_generation,
+                                                &mut session_log_filter,
+                                                &log_strip_ansi,
+                                                &session_log,
+                                                output_tx.as_ref(),
+                                            );
                                         }
-                                    }
-                                    if let Some(tx) = &output_tx {
-                                        tx.send(raw_output);
+                                    } else {
+                                        private_output_filter.observe(&buffer[..n], |slice| {
+                                            let _ = session_log_filter.strip_if(slice, false);
+                                        });
                                     }
                                 }
                                 // Raw consumers are handled once above; parser chunks now serve
@@ -6735,13 +6978,13 @@ impl Terminal {
                                 // Local output skips the extractor; see below.
                                 let child_bytes: &[u8] =
                                     if from_child { &buffer[..n] } else { &[] };
+                                let mut pruner_key: Option<(bool, u64)> = None;
                                 extractor.set_raw_tap(false);
-                                extractor.feed_with(child_bytes, |extractor, chunk| {
-                                    let chunk = match chunk {
-                                        Chunk::Raw(_) => return,
-                                        chunk => chunk,
-                                    };
-                                    let graphics_related = chunk_needs_graphics_gate(&chunk);
+                                extractor.feed_with_slices(child_bytes, |extractor, chunk| {
+                                    if matches!(chunk, ChunkRef::Raw(_)) {
+                                        return;
+                                    }
+                                    let graphics_related = chunk_ref_needs_graphics_gate(&chunk);
                                     let _graphics_guard = graphics_related.then(|| {
                                         graphics_gate
                                             .lock()
@@ -6760,9 +7003,9 @@ impl Terminal {
                                             observed_reflow_generation = generation;
                                         }
                                     }
-                                    match chunk {
-                                        Chunk::GraphicsReply(reply) => send_graphics_reply(&proxy, reply),
-                                        Chunk::Pass(bytes) | Chunk::Terminal(bytes) => {
+                                    let chunk = match chunk {
+                                        ChunkRef::Raw(_) => return,
+                                        ChunkRef::Pass(bytes) | ChunkRef::Terminal(bytes) => {
                                             let mut sync_graphics = SyncGraphicsContext {
                                                 active_alternate: &mut active_alternate,
                                                 deferred: &mut deferred_graphics,
@@ -6784,17 +7027,31 @@ impl Terminal {
                                                 },
                                                 extractor,
                                             };
-                                            advance_terminal_bytes(
+                                            let outcome = advance_terminal_bytes(
                                                 &mut processor,
                                                 &term,
-                                                &bytes,
+                                                bytes,
                                                 &mut sync_graphics,
                                             );
+                                            pruner_key = Some(outcome.pruner_key);
+                                            if outcome.graphics_touched {
+                                                images_may_exist = true;
+                                            }
+                                            return;
+                                        }
+                                        ChunkRef::Other(chunk) => *chunk,
+                                    };
+                                    match chunk {
+                                        Chunk::GraphicsReply(reply) => send_graphics_reply(&proxy, reply),
+                                        Chunk::Pass(_) | Chunk::Terminal(_) => {
+                                            unreachable!("handled by slice arm above");
                                         }
                                         Chunk::DeferredGraphics(graphics) => {
+                                            images_may_exist = true;
                                             deferred_graphics.defer(&mut processor, graphics);
                                         }
                                         Chunk::ImageQuota(request) => {
+                                            images_may_exist = true;
                                             apply_image_quota(
                                                 request,
                                                 GraphicsActionContext {
@@ -6810,6 +7067,8 @@ impl Terminal {
                                             );
                                         }
                                         Chunk::Image(mut placed) => {
+                                            images_may_exist = true;
+                                            pruner_key = None;
                                             let key = placed.id.map(|id| (id, placed.placement_id));
                                             let completion = placed.completion.take();
                                             let result = place_image(&term, &images, &relatives, &shared_geometry, &mut processor, placed, extractor);
@@ -7089,6 +7348,8 @@ impl Terminal {
                                             );
                                         }
                                         chunk @ (Chunk::RelativePlacement { .. } | Chunk::VirtualImage { .. }) => {
+                                            images_may_exist = true;
+                                            pruner_key = None;
                                             let mut current = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                                             apply_graphics_chunk_at(
                                                 &mut current,
@@ -7359,12 +7620,16 @@ impl Terminal {
                                         },
                                         extractor: &mut extractor,
                                     };
-                                    advance_terminal_bytes(
+                                    let outcome = advance_terminal_bytes(
                                         &mut processor,
                                         &term,
                                         &buffer[..n],
                                         &mut sync_graphics,
                                     );
+                                    pruner_key = Some(outcome.pruner_key);
+                                    if outcome.graphics_touched {
+                                        images_may_exist = true;
+                                    }
                                 }
                                 if other_processor.is_some() {
                                     let reset = term.lock()
@@ -7375,7 +7640,17 @@ impl Terminal {
                                         observed_input_reset = reset;
                                     }
                                 }
-                                image_pruner.prune_if_changed(&term, &images);
+                                if images_may_exist
+                                    && let Some(non_empty) = match pruner_key {
+                                        Some(key) => {
+                                            image_pruner.prune_if_changed_with_key(key, &images)
+                                        }
+                                        None => Some(image_pruner.prune_if_changed(&term, &images)),
+                                    }
+                                    && !non_empty
+                                {
+                                    images_may_exist = false;
+                                }
                                 // Local buffers are not the pump's 64 KiB read
                                 // buffers and were never counted as reads.
                                 if from_child {
