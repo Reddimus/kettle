@@ -52,11 +52,12 @@ actually run. Record skipped checks and the reason.
   `docs/TESTING.md`.
 - Keep GitHub PRs, documents, and comments clear, easy to follow, and as short
   as reasonably possible without sacrificing quality.
-- Write for a reviewer reading the change for the first time. Omit local-only
-  context (machine names, scratch paths, internal tool workflows, or prior
-  session state) unless it directly explains the change.
-- Include videos, GIFs, screenshots, or Mermaid diagrams whenever they clarify
-  UI changes, state flows, or architecture faster than prose alone.
+- Write from the perspective of another contributor, reviewer, or user reading
+  it for the first time. Omit local-only context (machine names, scratch paths,
+  personal tool workflows, or prior session state) unless directly relevant to
+  the writing.
+- Include videos, GIFs, images, or Mermaid diagrams whenever they serve as
+  helpful visual aids.
 
 ## Code Review Rules
 
