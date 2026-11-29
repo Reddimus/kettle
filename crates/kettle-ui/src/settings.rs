@@ -5198,3 +5198,22 @@ mod cpu_gpu_pin_tests {
         assert_eq!(read(&cfg, field, &en), "Mesa test adapter (not detected)");
     }
 }
+
+#[cfg(test)]
+mod keybind_action_key_tests {
+    use super::*;
+
+    #[test]
+    fn is_keybind_action_key_matches_exactly_keybind_fields_in_catalogue() {
+        for cat in categories(&[]) {
+            for field in &cat.fields {
+                assert_eq!(
+                    is_keybind_action_key(field.key),
+                    matches!(field.kind, FieldKind::Keybind { .. }),
+                    "mismatch for field {:?}",
+                    field.key
+                );
+            }
+        }
+    }
+}

@@ -1293,6 +1293,7 @@ impl App {
                 (Text::ConfirmTitleClosePane, Text::ConfirmButtonClosePane)
             }
             ConfirmAction::RebindKeybind { .. }
+            | ConfirmAction::ResetKeybind { .. }
             | ConfirmAction::Paste { .. }
             | ConfirmAction::ReplaceSshHost { .. }
             | ConfirmAction::RemoveSshHost { .. } => return false,
@@ -1434,6 +1435,9 @@ impl App {
                 action_name,
             } => {
                 self.apply_keybind_rebind(trig, act, action_name);
+            }
+            ConfirmAction::ResetKeybind { action_name } => {
+                self.perform_reset_keybind(ws, action_name);
             }
             action @ (ConfirmAction::ReplaceSshHost { .. }
             | ConfirmAction::RemoveSshHost { .. }) => {
@@ -1945,72 +1949,34 @@ impl App {
         act: Action,
         action_name: &str,
     ) -> bool {
-        let label = trig.label();
-        let stale: Vec<String> = self
-            .cfg
-            .keybinds
-            .iter()
-            .filter(|(t, v)| **v == act && **t != trig)
-            .map(|(t, _)| t.label())
-            .collect();
-        self.cfg.keybinds.retain(|_, v| *v != act);
-        self.cfg.keybinds.insert(trig, act);
-        // The saved line makes this the user's chord on the next reload; mark
-        // it now so `keybind-yield` treats it the same way this session.
-        self.cfg.keybinds_declared.insert(trig);
-        // Persist: unbind the old chord(s), then bind the new one. This
-        // also naturally covers stealing a chord from another action —
-        // appending `trig=action_name` after any earlier `trig=<other>`
-        // line means the last-one-wins reload resolves `trig` to the new
-        // action, matching the live HashMap `insert` above.
         let path = self
             .config_path
             .clone()
             .or_else(kettle_config::Config::default_path);
-        let saved = persist_keybind_rebind(path.as_deref(), &stale, &label, action_name);
-        if !saved {
-            fire_notify(
-                self.ui_text
-                    .text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
-                self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-            );
+        let applied = apply_keybind_rebind_with(
+            &mut self.cfg,
+            path.as_deref(),
+            &self.ui_text,
+            trig,
+            act,
+            action_name,
+        );
+        if applied {
+            self.sync_macos_menu(None);
         }
-        saved
+        applied
     }
 
     pub(super) fn apply_keybind_unbind(&mut self, act: Action) -> bool {
-        let mut stale: Vec<String> = self
-            .cfg
-            .keybinds
-            .iter()
-            .filter(|(_, v)| **v == act)
-            .map(|(t, _)| t.label())
-            .collect();
-        stale.sort();
-        if stale.is_empty() {
-            return true;
-        }
-        self.cfg.keybinds.retain(|t, v| {
-            if *v == act {
-                self.cfg.keybinds_declared.insert(*t);
-                false
-            } else {
-                true
-            }
-        });
         let path = self
             .config_path
             .clone()
             .or_else(kettle_config::Config::default_path);
-        let saved = persist_keybind_unbind(path.as_deref(), &stale);
-        if !saved {
-            fire_notify(
-                self.ui_text
-                    .text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
-                self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-            );
+        let applied = apply_keybind_unbind_with(&mut self.cfg, path.as_deref(), &self.ui_text, act);
+        if applied {
+            self.sync_macos_menu(None);
         }
-        saved
+        applied
     }
 
     /// Keyboard routing while the settings overlay is open.
@@ -2118,44 +2084,20 @@ impl App {
                     if let Some(stolen_from) =
                         self.cfg.keybinds.get(&trig).filter(|v| **v != act).cloned()
                     {
-                        let chord_label = trig.label();
-                        let stolen_name =
-                            crate::settings::confirmation_action_label(&stolen_from, &self.ui_text);
-                        let new_name =
-                            crate::settings::confirmation_action_label(&act, &self.ui_text);
-                        let body = if stolen_name == new_name {
-                            self.ui_text
-                                .text(kettle_i18n::Text::ConfirmRebindGeneric)
-                                .to_string()
-                        } else {
-                            self.ui_text.confirm_rebind_body(&stolen_name, &new_name)
-                        };
+                        let target = act.clone();
                         self.install_confirm_dialog(
                             ws,
-                            ConfirmDialogState {
-                                heading: self.ui_text.confirm_rebind_title(&chord_label),
-                                body,
-                                buttons: vec![
-                                    ConfirmButton::Cancel,
-                                    ConfirmButton::Confirm {
-                                        label: self
-                                            .ui_text
-                                            .text(kettle_i18n::Text::ConfirmButtonReassign)
-                                            .to_string(),
-                                        destructive: false,
-                                    },
-                                ],
-                                focus_idx: 0,
-                                scroll: 0,
-                                armed_press: None,
-                                space_pressed: None,
-                                paste: None,
-                                on_confirm: ConfirmAction::RebindKeybind {
+                            keybind_conflict_dialog(
+                                &trig.label(),
+                                &stolen_from,
+                                &target,
+                                &self.ui_text,
+                                ConfirmAction::RebindKeybind {
                                     trig,
                                     act,
                                     action_name: action,
                                 },
-                            },
+                            ),
                         );
                     } else {
                         self.apply_keybind_rebind(trig, act, action);
@@ -2489,6 +2431,16 @@ impl App {
     }
 
     fn reset_keybind_field(&mut self, ws: &mut WindowState, action_name: &'static str) {
+        if let Some(dialog) =
+            keybind_reset_conflict_dialog(&self.cfg.keybinds, &self.ui_text, action_name)
+        {
+            self.install_confirm_dialog(ws, dialog);
+            return;
+        }
+        self.perform_reset_keybind(ws, action_name);
+    }
+
+    fn perform_reset_keybind(&mut self, ws: &mut WindowState, action_name: &'static str) {
         let Some(path) = self
             .config_path
             .clone()
@@ -3441,6 +3393,7 @@ pub(super) fn lone_pane_in_scope(
             _ => None,
         },
         ConfirmAction::RebindKeybind { .. }
+        | ConfirmAction::ResetKeybind { .. }
         | ConfirmAction::Paste { .. }
         | ConfirmAction::ReplaceSshHost { .. }
         | ConfirmAction::RemoveSshHost { .. } => None,
@@ -4113,6 +4066,9 @@ pub enum ConfirmAction {
         act: Action,
         action_name: &'static str,
     },
+    /// Finish a Settings keybind reset that would reclaim a default chord
+    /// currently bound to a different action.
+    ResetKeybind { action_name: &'static str },
     /// Save `new_target` under the existing SSH host `name`, which the
     /// launcher showed connecting to `old_target`. The write refuses if the
     /// file no longer holds `old_target` for the name.
@@ -4501,22 +4457,179 @@ pub(super) fn persist_keybind_rebind(
     }
 }
 
-pub(super) fn persist_keybind_unbind(path: Option<&std::path::Path>, stale: &[String]) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeybindSaveOutcome {
+    Saved,
+    NotDurable,
+    Failed,
+}
+
+pub(super) fn persist_keybind_unbind_outcome(
+    path: Option<&std::path::Path>,
+    stale: &[String],
+) -> KeybindSaveOutcome {
     let Some(path) = path else {
         log::warn!(
             "apply_keybind_unbind: no config path resolved \
              (set $XDG_CONFIG_HOME or pass --config)"
         );
-        return false;
+        return KeybindSaveOutcome::Failed;
     };
 
     match kettle_config::unbind_keybinds(path, stale) {
-        Ok(_) => true,
+        Ok(Some(saved)) if saved.not_durable.is_some() => KeybindSaveOutcome::NotDurable,
+        Ok(_) => KeybindSaveOutcome::Saved,
         Err(e) => {
             log::warn!("unbind_keybinds({stale:?}) failed: {e}");
-            false
+            KeybindSaveOutcome::Failed
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn persist_keybind_unbind(path: Option<&std::path::Path>, stale: &[String]) -> bool {
+    matches!(
+        persist_keybind_unbind_outcome(path, stale),
+        KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable
+    )
+}
+
+pub(super) fn apply_keybind_rebind_with(
+    cfg: &mut kettle_config::Config,
+    path: Option<&std::path::Path>,
+    ui_text: &kettle_i18n::Translator,
+    trig: Trigger,
+    act: Action,
+    action_name: &str,
+) -> bool {
+    let label = trig.label();
+    let stale: Vec<String> = cfg
+        .keybinds
+        .iter()
+        .filter(|(t, v)| **v == act && **t != trig)
+        .map(|(t, _)| t.label())
+        .collect();
+    // Persist first so live keybinds and the macOS menu bar never drift ahead
+    // of disk when the config write fails or is rejected.
+    if !persist_keybind_rebind(path, &stale, &label, action_name) {
+        fire_notify(
+            ui_text.text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
+            ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
+        );
+        return false;
+    }
+    cfg.keybinds.retain(|_, v| *v != act);
+    cfg.keybinds.insert(trig, act);
+    cfg.keybinds_declared.insert(trig);
+    true
+}
+
+pub(super) fn apply_keybind_unbind_with(
+    cfg: &mut kettle_config::Config,
+    path: Option<&std::path::Path>,
+    ui_text: &kettle_i18n::Translator,
+    act: Action,
+) -> bool {
+    let mut stale: Vec<String> = cfg
+        .keybinds
+        .iter()
+        .filter(|(_, v)| **v == act)
+        .map(|(t, _)| t.label())
+        .collect();
+    stale.sort();
+    if stale.is_empty() {
+        return true;
+    }
+    match persist_keybind_unbind_outcome(path, &stale) {
+        KeybindSaveOutcome::Failed => {
+            fire_notify(
+                ui_text.text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
+                ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
+            );
+            false
+        }
+        outcome @ (KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable) => {
+            cfg.keybinds.retain(|t, v| {
+                if *v == act {
+                    cfg.keybinds_declared.insert(*t);
+                    false
+                } else {
+                    true
+                }
+            });
+            if outcome == KeybindSaveOutcome::NotDurable {
+                fire_notify(
+                    ui_text.text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+                    ui_text.text(kettle_i18n::Text::NotifyBodySettingNotDurable),
+                );
+            }
+            true
+        }
+    }
+}
+
+fn keybind_conflict_dialog(
+    chord_label: &str,
+    stolen_from: &Action,
+    target: &Action,
+    ui_text: &kettle_i18n::Translator,
+    on_confirm: ConfirmAction,
+) -> ConfirmDialogState {
+    let stolen_name = crate::settings::confirmation_action_label(stolen_from, ui_text);
+    let new_name = crate::settings::confirmation_action_label(target, ui_text);
+    let body = if stolen_name == new_name {
+        ui_text
+            .text(kettle_i18n::Text::ConfirmRebindGeneric)
+            .to_string()
+    } else {
+        ui_text.confirm_rebind_body(&stolen_name, &new_name)
+    };
+    ConfirmDialogState {
+        heading: ui_text.confirm_rebind_title(chord_label),
+        body,
+        buttons: vec![
+            ConfirmButton::Cancel,
+            ConfirmButton::Confirm {
+                label: ui_text
+                    .text(kettle_i18n::Text::ConfirmButtonReassign)
+                    .to_string(),
+                destructive: false,
+            },
+        ],
+        focus_idx: 0,
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        on_confirm,
+    }
+}
+
+pub(super) fn keybind_reset_conflict_dialog(
+    keybinds: &kettle_config::Bindings,
+    ui_text: &kettle_i18n::Translator,
+    action_name: &'static str,
+) -> Option<ConfirmDialogState> {
+    let act = Action::from_name(action_name)?;
+    let mut conflicts: Vec<(String, Action)> = kettle_config::keybinds::defaults()
+        .into_iter()
+        .filter(|(_, default_act)| *default_act == act)
+        .filter_map(|(trig, _)| {
+            keybinds
+                .get(&trig)
+                .filter(|bound| **bound != act)
+                .map(|bound| (trig.label(), bound.clone()))
+        })
+        .collect();
+    conflicts.sort_by(|a, b| a.0.cmp(&b.0));
+    let (chord_label, stolen_from) = conflicts.into_iter().next()?;
+    Some(keybind_conflict_dialog(
+        &chord_label,
+        &stolen_from,
+        &act,
+        ui_text,
+        ConfirmAction::ResetKeybind { action_name },
+    ))
 }
 
 /// The modal text fields `dispatch_ui_key` can drive, in the precedence the

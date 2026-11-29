@@ -1628,3 +1628,91 @@ fn settings_page_keys_take_the_rows_in_view_from_the_layout() {
     ));
     assert!(body.contains("nav.visible_rows=visible_rows;"));
 }
+
+#[test]
+fn keybind_unbind_persists_before_live_mutation_and_syncs_menu() {
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let trig = Trigger::new(Mods::CTRL | Mods::SHIFT, Key::Char('c'));
+    cfg.keybinds.insert(trig, Action::Copy);
+    let before = cfg.keybinds.clone();
+
+    // Failing persistence (no resolved path) leaves live bindings unchanged.
+    assert!(!super::apply_keybind_unbind_with(
+        &mut cfg,
+        None,
+        &tr,
+        Action::Copy
+    ));
+    assert_eq!(cfg.keybinds, before);
+
+    // Valid persistence writes `unbind`, updates live bindings, and marks declared.
+    let dir = kettle_test_support::private_tempdir("kettle-unbind-live-");
+    let path = dir.path().join("config");
+    std::fs::write(&path, "").unwrap();
+    assert!(super::apply_keybind_unbind_with(
+        &mut cfg,
+        Some(&path),
+        &tr,
+        Action::Copy
+    ));
+    assert!(cfg.keybinds.values().all(|v| *v != Action::Copy));
+    assert!(cfg.keybinds_declared.contains(&trig));
+    let disk = std::fs::read_to_string(&path).unwrap();
+    assert!(disk.contains("unbind"), "{disk}");
+
+    // Both live rebind and unbind handlers refresh the macOS menu bar after commit.
+    let src = production_source();
+    for fn_name in ["fn apply_keybind_rebind(", "fn apply_keybind_unbind("] {
+        let body = src
+            .split(fn_name)
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .expect(fn_name);
+        assert!(
+            body.contains("self.sync_macos_menu(None)"),
+            "{fn_name} must refresh macOS menus"
+        );
+    }
+}
+
+#[test]
+fn keybind_reset_with_conflicting_default_opens_confirm_dialog() {
+    use super::ConfirmAction;
+    use kettle_config::Action;
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let toggle_zoom_default = kettle_config::keybinds::defaults()
+        .into_iter()
+        .find_map(|(trig, act)| (act == Action::ToggleZoom).then_some(trig))
+        .expect("default ToggleZoom binding");
+
+    // Moving ToggleZoom off its default without assigning it elsewhere resets directly.
+    cfg.keybinds.retain(|_, v| *v != Action::ToggleZoom);
+    assert!(super::keybind_reset_conflict_dialog(&cfg.keybinds, &tr, "toggle_zoom").is_none());
+
+    // Giving ToggleZoom's default trigger to Copy raises ResetKeybind confirmation.
+    cfg.keybinds.insert(toggle_zoom_default, Action::Copy);
+    let dialog = super::keybind_reset_conflict_dialog(&cfg.keybinds, &tr, "toggle_zoom")
+        .expect("conflicting default must prompt before stealing chord");
+    assert_eq!(dialog.focus_idx, 0);
+    assert!(matches!(
+        dialog.on_confirm,
+        ConfirmAction::ResetKeybind {
+            action_name: "toggle_zoom"
+        }
+    ));
+
+    // Confirm dispatch executes perform_reset_keybind.
+    let src = production_source();
+    let dispatch = src
+        .split("fn dispatch_confirm_action_arms(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("dispatch_confirm_action_arms");
+    assert!(dispatch.contains("ConfirmAction::ResetKeybind { action_name }"));
+    assert!(dispatch.contains("self.perform_reset_keybind(ws, action_name)"));
+}

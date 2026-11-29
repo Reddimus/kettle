@@ -2902,6 +2902,13 @@ fn without_config_keys(text: &str, keys: &[&str]) -> Option<String> {
 }
 
 fn without_config_lines(text: &str, mut remove: impl FnMut(&str) -> bool) -> Option<String> {
+    without_config_lines_in_sections(text, |line, _| remove(line))
+}
+
+fn without_config_lines_in_sections(
+    text: &str,
+    mut remove: impl FnMut(&str, bool) -> bool,
+) -> Option<String> {
     #[derive(PartialEq)]
     enum Line {
         Kept,
@@ -2916,7 +2923,7 @@ fn without_config_lines(text: &str, mut remove: impl FnMut(&str) -> bool) -> Opt
             let kind = if line.trim().starts_with('[') {
                 section.enter(parse::section_header(line.trim()));
                 Line::Kept
-            } else if section.applies() && remove(line) {
+            } else if section.applies() && remove(line, section.in_keybindings()) {
                 Line::Removed
             } else if line.is_empty() {
                 Line::Empty
@@ -2982,14 +2989,15 @@ pub fn rebind_keybind(
 }
 
 /// Unbind each chord in `stale` in one atomic edit.
-pub fn unbind_keybinds(path: &Path, stale: &[String]) -> std::io::Result<PathBuf> {
+pub fn unbind_keybinds(path: &Path, stale: &[String]) -> std::io::Result<Option<ConfigSaved>> {
     if stale.is_empty() {
-        return Ok(path.to_path_buf());
+        return Ok(None);
     }
     let edit = ConfigEdit::begin(path)?;
     let bindings: Vec<(&str, &str)> = stale.iter().map(|old| (old.as_str(), "unbind")).collect();
     let out = with_keybinds(&edit.document.text, &bindings)?;
-    edit.commit(&out)
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+        .map(Some)
 }
 
 /// Restore the default keybindings for `action_name` in one atomic edit.
@@ -3013,18 +3021,28 @@ pub fn reset_keybind(path: &Path, action_name: &str) -> std::io::Result<Option<C
         .collect();
     let edit = ConfigEdit::begin(path)?;
     let existing = &edit.document.text;
-    let stripped = without_config_lines(existing, |line| {
-        parse_line_key(line).is_some_and(|key| normalize_key(key) == "keybind")
-            && line
-                .split_once('=')
-                .and_then(|(_, value)| value.rsplit_once('='))
-                .is_some_and(|(trigger, action)| {
-                    let rhs = action.trim();
-                    keybinds::Action::from_name(rhs).as_ref() == Some(&act)
-                        || (rhs.eq_ignore_ascii_case("unbind")
-                            && keybinds::parse_trigger(trigger.trim())
-                                .is_some_and(|t| default_triggers.contains(&t)))
-                })
+    let stripped = without_config_lines_in_sections(existing, |line, in_keybindings| {
+        let Some(key) = parse_line_key(line) else {
+            return false;
+        };
+        let Some((_, raw_value)) = line.split_once('=') else {
+            return false;
+        };
+        if normalize_key(key) == "keybind" {
+            let value = parse::unquote(raw_value.trim());
+            value.rsplit_once('=').is_some_and(|(trigger, action)| {
+                let rhs = action.trim();
+                keybinds::Action::from_name(rhs).as_ref() == Some(&act)
+                    || (keybinds::is_unbind_token(rhs)
+                        && keybinds::parse_trigger(trigger.trim())
+                            .is_some_and(|t| default_triggers.contains(&t)))
+            })
+        } else if in_keybindings && keybinds::Action::from_name(key).as_ref() == Some(&act) {
+            let value = parse::unquote(raw_value.trim());
+            value.is_empty() || keybinds::parse_trigger(value).is_some()
+        } else {
+            false
+        }
     })
     .unwrap_or_else(|| existing.clone());
 
@@ -3121,7 +3139,7 @@ fn with_keybinds(existing: &str, bindings: &[(&str, &str)]) -> std::io::Result<S
             && parse_line_key(line).is_some_and(|k| normalize_key(k) == "keybind")
             && line
                 .split_once('=')
-                .and_then(|(_, v)| v.rsplit_once('='))
+                .and_then(|(_, v)| parse::unquote(v.trim()).rsplit_once('='))
                 .and_then(|(t, _)| keybinds::parse_trigger(t.trim()))
                 .is_some_and(|trigger| wanted.contains(&trigger));
         if !drop {
@@ -14565,6 +14583,39 @@ split_horiz = <Control><Shift>j
             .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
             .collect();
         assert_eq!(actual_set, default_set);
+
+        // Quoted keybinds, unbind aliases (`none`/`ignore`/empty), and Terminator
+        // `[keybindings]` lines targeting the action must all clear cleanly, while
+        // `[global_config]\nfull_screen = ...` outside `[keybindings]` stays intact.
+        let mixed = concat!(
+            "full_screen = true\n",
+            "keybind = \"Ctrl+Alt+Z=toggle_zoom\"\n",
+            "keybind = \"Ctrl+Shift+X=none\"\n",
+            "[keybindings]\n",
+            "toggle_zoom = \"<Control><Alt>m\"\n",
+            "full_screen = \"\"\n",
+        );
+        write_private_fixture(&path, mixed);
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let after_zoom = std::fs::read_to_string(&path).unwrap();
+        assert!(after_zoom.contains("full_screen = true\n"));
+        assert!(after_zoom.contains("full_screen = \"\"\n"));
+        assert!(!after_zoom.contains("Ctrl+Alt+Z"));
+        assert!(!after_zoom.contains("toggle_zoom"));
+        assert!(!after_zoom.contains("Ctrl+Shift+X=none"));
+
+        assert!(
+            super::reset_keybind(&path, "toggle_fullscreen")
+                .unwrap()
+                .is_some()
+        );
+        let after_fs = std::fs::read_to_string(&path).unwrap();
+        assert!(after_fs.contains("full_screen = true\n"));
+        assert!(!after_fs.contains("full_screen = \"\"\n"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
