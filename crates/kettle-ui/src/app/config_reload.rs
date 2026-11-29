@@ -554,6 +554,13 @@ impl App {
         // picker's own Contrast button saves while it previews, and the file
         // watcher reloads outside any window event.
         self.sync_theme_preview(ws);
+        if let Some(nav) = ws.settings_nav.as_mut() {
+            nav.reconcile(
+                &crate::settings::categories(&self.gpu_choices),
+                &self.cfg,
+                &self.ui_text,
+            );
+        }
         if !self.cfg.macos_cursor_blink_layer && !ws.blink_layer.is_active() {
             Self::retire_cursor_layer(ws);
         }

@@ -2974,18 +2974,39 @@ pub fn append_keybind(path: &Path, trigger: &str, action: &str) -> std::io::Resu
 /// Bind `trigger` to `action` and unbind each `stale` chord in one atomic
 /// edit, so the file never keeps the unbinds without the new binding, for
 /// example when the new binding would take it past the size cap.
+fn prepare_rebind_keybind(
+    path: &Path,
+    stale: &[String],
+    trigger: &str,
+    action: &str,
+) -> std::io::Result<(ConfigEdit, String)> {
+    let edit = ConfigEdit::begin(path)?;
+    let mut bindings: Vec<(&str, &str)> =
+        stale.iter().map(|old| (old.as_str(), "unbind")).collect();
+    bindings.push((trigger, action));
+    let out = with_keybinds(&edit.document.text, &bindings)?;
+    Ok((edit, out))
+}
+
 pub fn rebind_keybind(
     path: &Path,
     stale: &[String],
     trigger: &str,
     action: &str,
 ) -> std::io::Result<PathBuf> {
-    let edit = ConfigEdit::begin(path)?;
-    let mut bindings: Vec<(&str, &str)> =
-        stale.iter().map(|old| (old.as_str(), "unbind")).collect();
-    bindings.push((trigger, action));
-    let out = with_keybinds(&edit.document.text, &bindings)?;
+    let (edit, out) = prepare_rebind_keybind(path, stale, trigger, action)?;
     edit.commit(&out)
+}
+
+/// Like [`rebind_keybind`], reporting whether durability directory sync succeeded.
+pub fn rebind_keybind_reporting(
+    path: &Path,
+    stale: &[String],
+    trigger: &str,
+    action: &str,
+) -> std::io::Result<ConfigSaved> {
+    let (edit, out) = prepare_rebind_keybind(path, stale, trigger, action)?;
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
 }
 
 /// Unbind each chord in `stale` in one atomic edit.

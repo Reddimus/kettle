@@ -2117,6 +2117,9 @@ pub fn holds_default(cfg: &Config, field: &Field) -> bool {
                     .filter_map(|(t, v)| (v == act).then_some(t))
                     .collect();
                 actual == default
+                    && default
+                        .iter()
+                        .all(|trig| !cfg.keybinds_declared.contains(trig))
             })
         }
         _ => true,
@@ -5215,5 +5218,35 @@ mod keybind_action_key_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn redeclared_default_keybind_marks_dirty_and_resets_cleanly() {
+        let cats = categories(&[]);
+        let field = cats
+            .iter()
+            .flat_map(|cat| &cat.fields)
+            .find(|field| field.key == "goto_split:left")
+            .expect("goto_split:left field in Settings");
+        let target =
+            kettle_config::Action::from_name("goto_split:left").expect("goto_split:left resolves");
+        let default_trigger = kettle_config::keybinds::defaults()
+            .into_iter()
+            .find_map(|(trig, act)| (act == target).then_some(trig))
+            .expect("default goto_split:left trigger");
+
+        let explicit = format!("keybind = {}=goto_split:left\n", default_trigger.label());
+        let cfg = Config::parse_text(&explicit);
+        assert!(cfg.keybinds_declared.contains(&default_trigger));
+        assert!(!holds_default(&cfg, field));
+        assert_eq!(reset_state(&cfg, field), Some(true));
+
+        let dir = kettle_test_support::private_tempdir("kettle-settings-reset-declared-");
+        let path = dir.path().join("config");
+        std::fs::write(&path, &explicit).unwrap();
+        kettle_config::reset_keybind(&path, "goto_split:left").unwrap();
+        let reloaded = Config::parse_text(&std::fs::read_to_string(&path).unwrap());
+        assert!(holds_default(&reloaded, field));
+        assert_eq!(reset_state(&reloaded, field), Some(false));
     }
 }

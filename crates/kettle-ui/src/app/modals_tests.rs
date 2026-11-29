@@ -678,6 +678,31 @@ fn failed_settings_saves_do_not_claim_session_application_or_discard_text() {
             "{function} must not claim an unsaved edit was applied for this session"
         );
     }
+    let free_fn_body = |name: &str| {
+        source
+            .split(&format!("fn {name}("))
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap()
+    };
+    for function in [
+        "apply_keybind_rebind_with",
+        "apply_keybind_rebind_outcome",
+        "apply_keybind_unbind_with",
+        "finish_keybind_save",
+    ] {
+        let body = free_fn_body(function);
+        assert!(
+            !body.contains("Text::NotifyBodyNotSaved"),
+            "{function} must not claim a failed keybind edit was applied for this session"
+        );
+    }
+    assert!(
+        free_fn_body("finish_keybind_save").contains("Text::NotifyBodySettingNotApplied"),
+        "failed keybind edits must use NotifyBodySettingNotApplied"
+    );
     let body = finding_body(source, "settings_text_key");
     let enter = body
         .split("Key::Named(NamedKey::Enter)")
@@ -1715,4 +1740,165 @@ fn keybind_reset_with_conflicting_default_opens_confirm_dialog() {
         .expect("dispatch_confirm_action_arms");
     assert!(dispatch.contains("ConfirmAction::ResetKeybind { action_name }"));
     assert!(dispatch.contains("self.perform_reset_keybind(ws, action_name)"));
+}
+
+#[test]
+fn apply_keybind_rebind_outcome_applies_on_not_durable_and_skips_failed() {
+    use super::{
+        KeybindSaveOutcome, apply_keybind_rebind_outcome, persist_keybind_rebind_outcome,
+    };
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let trig = Trigger::new(Mods::CTRL | Mods::SHIFT, Key::Char('y'));
+    let before = cfg.keybinds.clone();
+    let before_declared = cfg.keybinds_declared.clone();
+
+    assert!(!apply_keybind_rebind_outcome(
+        &mut cfg,
+        &tr,
+        KeybindSaveOutcome::Failed,
+        trig,
+        Action::Copy,
+    ));
+    assert_eq!(cfg.keybinds, before);
+    assert_eq!(cfg.keybinds_declared, before_declared);
+
+    assert!(apply_keybind_rebind_outcome(
+        &mut cfg,
+        &tr,
+        KeybindSaveOutcome::NotDurable,
+        trig,
+        Action::Copy,
+    ));
+    assert_eq!(cfg.keybinds.get(&trig), Some(&Action::Copy));
+    assert!(cfg.keybinds_declared.contains(&trig));
+
+    let dir = kettle_test_support::private_tempdir("kettle-rebind-cap-");
+    let path = dir.path().join("config");
+    let mut original = String::from("keybind = Ctrl+Alt+R=new_tab\n#");
+    original.push_str(&"x".repeat(1024 * 1024 - original.len() - 1));
+    original.push('\n');
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(
+        persist_keybind_rebind_outcome(Some(&path), &[], "Ctrl+Alt+Y", "new_tab"),
+        KeybindSaveOutcome::Failed
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn keybind_reset_conflict_dialog_surfaces_every_conflicting_chord_and_action() {
+    use kettle_config::Action;
+    use kettle_i18n::{Language, Translator};
+
+    let mut cfg = kettle_config::Config::default();
+    let mut defaults: Vec<_> = kettle_config::keybinds::defaults()
+        .into_iter()
+        .filter(|(_, act)| *act == Action::IncreaseFontSize)
+        .map(|(trig, _)| trig)
+        .collect();
+    defaults.sort_by_key(|trig| trig.label());
+    assert!(
+        defaults.len() >= 2,
+        "IncreaseFontSize must have multiple defaults"
+    );
+    cfg.keybinds.insert(defaults[0], Action::Copy);
+    cfg.keybinds.insert(defaults[1], Action::Paste);
+
+    for lang in [Language::En, Language::Es] {
+        let tr = Translator::new(lang);
+        let dialog =
+            super::keybind_reset_conflict_dialog(&cfg.keybinds, &tr, "increase_font_size")
+                .expect("multiple conflicts must open confirm dialog");
+        assert!(dialog.heading.contains(&defaults[0].label()));
+        assert!(dialog.heading.contains(&defaults[1].label()));
+        assert!(dialog.body.contains(&defaults[0].label()));
+        assert!(dialog.body.contains(&defaults[1].label()));
+        let copy = crate::settings::confirmation_action_label(&Action::Copy, &tr);
+        let paste = crate::settings::confirmation_action_label(&Action::Paste, &tr);
+        let target = crate::settings::confirmation_action_label(&Action::IncreaseFontSize, &tr);
+        assert!(dialog.body.contains(&copy), "missing {copy:?} in {}", dialog.body);
+        assert!(dialog.body.contains(&paste), "missing {paste:?} in {}", dialog.body);
+        assert!(dialog.body.contains(&target), "missing {target:?} in {}", dialog.body);
+    }
+}
+
+#[test]
+fn keybind_mutations_reconcile_settings_nav_and_block_hidden_rows() {
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let cats = crate::settings::categories(&[]);
+    let split_act = Action::from_name("split_right").unwrap();
+    let close_act = Action::from_name("close_pane").unwrap();
+    let split_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('r'));
+    let close_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('w'));
+    cfg.keybinds.retain(|_, act| *act != split_act && *act != close_act);
+    cfg.keybinds.insert(split_trig, split_act.clone());
+    cfg.keybinds.insert(close_trig, close_act);
+
+    let (sr_cat, sr_fld) = cats
+        .iter()
+        .enumerate()
+        .find_map(|(ci, cat)| {
+            cat.fields
+                .iter()
+                .position(|f| f.key == "split_right")
+                .map(|fi| (ci, fi))
+        })
+        .expect("split_right field");
+
+    let prefix = format!("{}+", split_trig.label().rsplit_once('+').unwrap().0);
+    let mut nav = crate::settings::SettingsNav {
+        query: prefix.into(),
+        category: sr_cat,
+        field: sr_fld,
+        ..Default::default()
+    };
+    nav.reconcile(&cats, &cfg, &tr);
+    let before = nav.visible_fields_for(&cats, &cfg, &tr);
+    assert!(before.contains(&(sr_cat, sr_fld)));
+    assert!(before.len() >= 2);
+    nav.category = sr_cat;
+    nav.field = sr_fld;
+
+    cfg.keybinds.retain(|_, act| *act != split_act);
+    nav.reconcile(&cats, &cfg, &tr);
+    let after = nav.visible_fields_for(&cats, &cfg, &tr);
+    assert!(!after.contains(&(sr_cat, sr_fld)));
+    assert_eq!((nav.category, nav.field), after[0]);
+
+    let src = production_source();
+    let settings_key = src
+        .split("fn settings_key(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("settings_key");
+    assert_eq!(
+        settings_key.matches("self.reconcile_settings_nav(ws)").count(),
+        2,
+        "both unbind and direct rebind must reconcile SettingsNav"
+    );
+    assert!(settings_key.contains("Some(RowCommand::Value(value)) if row_visible"));
+    assert!(settings_key.contains("Some(RowCommand::Reset) if row_visible"));
+
+    let dispatch = src
+        .split("fn dispatch_confirm_action_arms(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("dispatch_confirm_action_arms");
+    assert!(dispatch.contains("self.reconcile_settings_nav(ws)"));
+
+    let reset_selected = finding_body(&src, "settings_reset_selected");
+    assert!(reset_selected.contains("visible_fields_for"));
+
+    let reload = src
+        .split("fn apply_reloaded_config(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("apply_reloaded_config");
+    assert!(reload.contains("nav.reconcile("));
 }

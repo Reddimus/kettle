@@ -23,8 +23,8 @@ pub(crate) fn decode_bytes(
         .ok_or(DecodeError::NoSpace)?
         .max(1);
     let reservation = budget
-        .reserve_transient_cpu_checked(cap)
-        .map_err(DecodeError::from_reserve)?;
+        .reserve_transient_cpu(cap)
+        .ok_or(DecodeError::NoSpace)?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(cap)

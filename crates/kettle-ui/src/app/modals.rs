@@ -1435,6 +1435,11 @@ impl App {
                 action_name,
             } => {
                 self.apply_keybind_rebind(trig, act, action_name);
+                self.reconcile_settings_nav(ws);
+                ws.accessibility_pending = true;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
             }
             ConfirmAction::ResetKeybind { action_name } => {
                 self.perform_reset_keybind(ws, action_name);
@@ -1979,6 +1984,22 @@ impl App {
         applied
     }
 
+    pub(super) fn reconcile_settings_nav(&mut self, ws: &mut WindowState) {
+        let cats = crate::settings::categories(&self.gpu_choices);
+        if let Some(nav) = ws.settings_nav.as_mut() {
+            nav.reconcile(&cats, &self.cfg, &self.ui_text);
+        }
+        for other in self.windows.values_mut() {
+            if let Some(nav) = other.settings_nav.as_mut() {
+                nav.reconcile(&cats, &self.cfg, &self.ui_text);
+                other.accessibility_pending = true;
+                if let Some(window) = &other.window {
+                    window.request_redraw();
+                }
+            }
+        }
+    }
+
     /// Keyboard routing while the settings overlay is open.
     /// ↑/↓ move between fields, Tab/Shift+Tab switch category, ←/→ change the
     /// focused field's value, Space/Enter activate (toggle / cycle forward),
@@ -2056,6 +2077,7 @@ impl App {
                     n.capturing = false;
                     n.capture_refused = false;
                 }
+                self.reconcile_settings_nav(ws);
                 ws.accessibility_pending = true;
                 if let Some(window) = &ws.window {
                     window.request_redraw();
@@ -2072,6 +2094,7 @@ impl App {
                     self.refuse_settings_chord(ws);
                     return;
                 }
+                let mut direct_rebind = false;
                 if let Some(action) = crate::settings::keybind_action(&cats[cat].fields[fld])
                     && let Some(act) = Action::from_name(action)
                 {
@@ -2101,10 +2124,18 @@ impl App {
                         );
                     } else {
                         self.apply_keybind_rebind(trig, act, action);
+                        direct_rebind = true;
                     }
                 }
                 if let Some(n) = ws.settings_nav.as_mut() {
                     n.capturing = false;
+                }
+                if direct_rebind {
+                    self.reconcile_settings_nav(ws);
+                    ws.accessibility_pending = true;
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
                 }
             }
             return;
@@ -2123,6 +2154,10 @@ impl App {
         cat = nav.category.min(cats.len() - 1);
         fld = nav.field.min(cats[cat].fields.len().saturating_sub(1));
         (nav.category, nav.field) = (cat, fld);
+        let row_visible = nav.query.is_empty()
+            || nav
+                .visible_fields_for(&cats, &self.cfg, &self.ui_text)
+                .contains(&(cat, fld));
         use crate::settings::RowCommand;
         // `dispatch_ui_key` sends Space as a character.
         let command = if confirmation_space_key(key) {
@@ -2137,15 +2172,15 @@ impl App {
             }
             Some(RowCommand::Move(to)) => nav.move_focus(&cats, &self.cfg, to),
             Some(RowCommand::Category(next)) => nav.switch_category(&cats, &self.cfg, next),
-            Some(RowCommand::Value(value)) => {
+            Some(RowCommand::Value(value)) if row_visible => {
                 if let Some(dir) =
                     crate::settings::value_key_dir(&self.cfg, &cats[cat].fields[fld], value)
                 {
                     self.settings_adjust(ws, &cats, cat, fld, dir);
                 }
             }
-            Some(RowCommand::Reset) => self.settings_reset(ws, &cats, cat, fld),
-            None => {}
+            Some(RowCommand::Reset) if row_visible => self.settings_reset(ws, &cats, cat, fld),
+            Some(RowCommand::Value(_) | RowCommand::Reset) | None => {}
         }
     }
 
@@ -2480,11 +2515,11 @@ impl App {
     /// button in the accessibility tree does. Nothing while search, a chord
     /// capture or an inline edit holds the keyboard, as for Delete.
     pub(super) fn settings_reset_selected(&mut self, ws: &mut WindowState) {
-        let Some((cat, fld)) = ws
+        let Some((cat, fld, query_empty)) = ws
             .settings_nav
             .as_ref()
             .filter(|nav| !nav.search_focused && !nav.capturing)
-            .map(|nav| (nav.category, nav.field))
+            .map(|nav| (nav.category, nav.field, nav.query.is_empty()))
         else {
             return;
         };
@@ -2492,9 +2527,15 @@ impl App {
             return;
         }
         let cats = crate::settings::categories(&self.gpu_choices);
-        if cats
-            .get(cat)
-            .is_some_and(|category| fld < category.fields.len())
+        let visible = query_empty
+            || ws.settings_nav.as_ref().is_some_and(|nav| {
+                nav.visible_fields_for(&cats, &self.cfg, &self.ui_text)
+                    .contains(&(cat, fld))
+            });
+        if visible
+            && cats
+                .get(cat)
+                .is_some_and(|category| fld < category.fields.len())
         {
             self.settings_reset(ws, &cats, cat, fld);
         }
@@ -4434,27 +4475,51 @@ pub(super) fn reset_modal_results(ws: &mut WindowState) {
     }
 }
 
+fn keybind_save_outcome(
+    result: std::io::Result<Option<kettle_config::ConfigSaved>>,
+    op: &str,
+) -> KeybindSaveOutcome {
+    match result {
+        Ok(Some(saved)) if saved.not_durable.is_some() => KeybindSaveOutcome::NotDurable,
+        Ok(_) => KeybindSaveOutcome::Saved,
+        Err(e) => {
+            log::warn!("{op} failed: {e}");
+            KeybindSaveOutcome::Failed
+        }
+    }
+}
+
+pub(super) fn persist_keybind_rebind_outcome(
+    path: Option<&std::path::Path>,
+    stale: &[String],
+    label: &str,
+    action_name: &str,
+) -> KeybindSaveOutcome {
+    let Some(path) = path else {
+        log::warn!(
+            "apply_keybind_rebind: no config path resolved \
+             (set $XDG_CONFIG_HOME or pass --config)"
+        );
+        return KeybindSaveOutcome::Failed;
+    };
+
+    keybind_save_outcome(
+        kettle_config::rebind_keybind_reporting(path, stale, label, action_name).map(Some),
+        &format!("rebind_keybind({label}={action_name})"),
+    )
+}
+
+#[cfg(test)]
 pub(super) fn persist_keybind_rebind(
     path: Option<&std::path::Path>,
     stale: &[String],
     label: &str,
     action_name: &str,
 ) -> bool {
-    let Some(path) = path else {
-        log::warn!(
-            "apply_keybind_rebind: no config path resolved \
-             (set $XDG_CONFIG_HOME or pass --config)"
-        );
-        return false;
-    };
-
-    match kettle_config::rebind_keybind(path, stale, label, action_name) {
-        Ok(_) => true,
-        Err(e) => {
-            log::warn!("rebind_keybind({label}={action_name}) failed: {e}");
-            false
-        }
-    }
+    matches!(
+        persist_keybind_rebind_outcome(path, stale, label, action_name),
+        KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4476,14 +4541,10 @@ pub(super) fn persist_keybind_unbind_outcome(
         return KeybindSaveOutcome::Failed;
     };
 
-    match kettle_config::unbind_keybinds(path, stale) {
-        Ok(Some(saved)) if saved.not_durable.is_some() => KeybindSaveOutcome::NotDurable,
-        Ok(_) => KeybindSaveOutcome::Saved,
-        Err(e) => {
-            log::warn!("unbind_keybinds({stale:?}) failed: {e}");
-            KeybindSaveOutcome::Failed
-        }
-    }
+    keybind_save_outcome(
+        kettle_config::unbind_keybinds(path, stale),
+        &format!("unbind_keybinds({stale:?})"),
+    )
 }
 
 #[cfg(test)]
@@ -4492,6 +4553,46 @@ pub(super) fn persist_keybind_unbind(path: Option<&std::path::Path>, stale: &[St
         persist_keybind_unbind_outcome(path, stale),
         KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable
     )
+}
+
+fn finish_keybind_save(
+    ui_text: &kettle_i18n::Translator,
+    outcome: KeybindSaveOutcome,
+    apply_live: impl FnOnce(),
+) -> bool {
+    match outcome {
+        KeybindSaveOutcome::Failed => {
+            fire_notify(
+                ui_text.text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
+                ui_text.text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            );
+            false
+        }
+        KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable => {
+            apply_live();
+            if outcome == KeybindSaveOutcome::NotDurable {
+                fire_notify(
+                    ui_text.text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+                    ui_text.text(kettle_i18n::Text::NotifyBodySettingNotDurable),
+                );
+            }
+            true
+        }
+    }
+}
+
+pub(super) fn apply_keybind_rebind_outcome(
+    cfg: &mut kettle_config::Config,
+    ui_text: &kettle_i18n::Translator,
+    outcome: KeybindSaveOutcome,
+    trig: Trigger,
+    act: Action,
+) -> bool {
+    finish_keybind_save(ui_text, outcome, || {
+        cfg.keybinds.retain(|_, v| *v != act);
+        cfg.keybinds.insert(trig, act);
+        cfg.keybinds_declared.insert(trig);
+    })
 }
 
 pub(super) fn apply_keybind_rebind_with(
@@ -4511,17 +4612,8 @@ pub(super) fn apply_keybind_rebind_with(
         .collect();
     // Persist first so live keybinds and the macOS menu bar never drift ahead
     // of disk when the config write fails or is rejected.
-    if !persist_keybind_rebind(path, &stale, &label, action_name) {
-        fire_notify(
-            ui_text.text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
-            ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-        );
-        return false;
-    }
-    cfg.keybinds.retain(|_, v| *v != act);
-    cfg.keybinds.insert(trig, act);
-    cfg.keybinds_declared.insert(trig);
-    true
+    let outcome = persist_keybind_rebind_outcome(path, &stale, &label, action_name);
+    apply_keybind_rebind_outcome(cfg, ui_text, outcome, trig, act)
 }
 
 pub(super) fn apply_keybind_unbind_with(
@@ -4540,32 +4632,17 @@ pub(super) fn apply_keybind_unbind_with(
     if stale.is_empty() {
         return true;
     }
-    match persist_keybind_unbind_outcome(path, &stale) {
-        KeybindSaveOutcome::Failed => {
-            fire_notify(
-                ui_text.text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
-                ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-            );
-            false
-        }
-        outcome @ (KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable) => {
-            cfg.keybinds.retain(|t, v| {
-                if *v == act {
-                    cfg.keybinds_declared.insert(*t);
-                    false
-                } else {
-                    true
-                }
-            });
-            if outcome == KeybindSaveOutcome::NotDurable {
-                fire_notify(
-                    ui_text.text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
-                    ui_text.text(kettle_i18n::Text::NotifyBodySettingNotDurable),
-                );
+    let outcome = persist_keybind_unbind_outcome(path, &stale);
+    finish_keybind_save(ui_text, outcome, || {
+        cfg.keybinds.retain(|t, v| {
+            if *v == act {
+                cfg.keybinds_declared.insert(*t);
+                false
+            } else {
+                true
             }
-            true
-        }
-    }
+        });
+    })
 }
 
 fn keybind_conflict_dialog(
@@ -4622,14 +4699,58 @@ pub(super) fn keybind_reset_conflict_dialog(
         })
         .collect();
     conflicts.sort_by(|a, b| a.0.cmp(&b.0));
-    let (chord_label, stolen_from) = conflicts.into_iter().next()?;
-    Some(keybind_conflict_dialog(
-        &chord_label,
-        &stolen_from,
-        &act,
-        ui_text,
-        ConfirmAction::ResetKeybind { action_name },
-    ))
+    if conflicts.is_empty() {
+        return None;
+    }
+    if conflicts.len() == 1 {
+        let (chord_label, stolen_from) = conflicts.into_iter().next()?;
+        return Some(keybind_conflict_dialog(
+            &chord_label,
+            &stolen_from,
+            &act,
+            ui_text,
+            ConfirmAction::ResetKeybind { action_name },
+        ));
+    }
+    let chords = conflicts
+        .iter()
+        .map(|(label, _)| label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let new_name = crate::settings::confirmation_action_label(&act, ui_text);
+    let lines: Vec<String> = conflicts
+        .iter()
+        .map(|(chord_label, stolen_from)| {
+            let stolen_name = crate::settings::confirmation_action_label(stolen_from, ui_text);
+            if stolen_name == new_name {
+                format!(
+                    "{chord_label}: {}",
+                    ui_text.text(kettle_i18n::Text::ConfirmRebindGeneric)
+                )
+            } else {
+                ui_text.confirm_rebind(chord_label, &stolen_name, &new_name)
+            }
+        })
+        .collect();
+    Some(ConfirmDialogState {
+        heading: ui_text.confirm_rebind_title(&chords),
+        body: lines.join("\n"),
+        buttons: vec![
+            ConfirmButton::Cancel,
+            ConfirmButton::Confirm {
+                label: ui_text
+                    .text(kettle_i18n::Text::ConfirmButtonReassign)
+                    .to_string(),
+                destructive: false,
+            },
+        ],
+        focus_idx: 0,
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        on_confirm: ConfirmAction::ResetKeybind { action_name },
+    })
 }
 
 /// The modal text fields `dispatch_ui_key` can drive, in the precedence the

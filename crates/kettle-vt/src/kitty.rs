@@ -1180,28 +1180,14 @@ impl KittyState {
         let mut predecoded = None;
         if kv.get("m").map(String::as_str) != Some("1") {
             let temporary = self.budget.query_scope();
-            match crate::decode_base64::decode(payload, &temporary).and_then(
-                |(raw, reservation)| {
+            let Ok(img) =
+                crate::decode_base64::decode(payload, &temporary).and_then(|(raw, reservation)| {
                     decode_raw_with_budget(kv.clone(), raw, reservation, &temporary)
-                },
-            ) {
-                Ok(img) => {
-                    predecoded = Some(img);
-                }
-                Err(DecodeError::InvalidImage | DecodeError::NoSpace) => return None,
-                Err(DecodeError::ProcessNoSpace { needed }) => {
-                    let old_bytes = self.stored_image_cpu_bytes(id);
-                    let process_cpu_used = self.budget.process_cpu_bytes();
-                    if old_bytes == 0
-                        || process_cpu_used
-                            .saturating_sub(old_bytes)
-                            .saturating_add(needed)
-                            > self.budget.limits().process_cpu_bytes
-                    {
-                        return None;
-                    }
-                }
-            }
+                })
+            else {
+                return None;
+            };
+            predecoded = Some(img);
         }
         let delete = Delete {
             target: DeleteTarget::Image {
@@ -1947,17 +1933,6 @@ impl KittyState {
         });
     }
 
-    fn stored_image_cpu_bytes(&self, id: u32) -> usize {
-        self.store
-            .get(&id)
-            .map_or(0, ImageData::byte_len)
-            .saturating_add(
-                self.frames
-                    .get(&id)
-                    .map_or(0, |frames| frames.iter().map(|f| f.img.byte_len()).sum()),
-            )
-    }
-
     fn free_image_data(&mut self, id: u32) {
         self.store.remove(&id);
         self.image_metadata.remove(&id);
@@ -2322,8 +2297,8 @@ fn inflate_bounded_with_budget(
         return Err(DecodeError::InvalidImage);
     }
     let mut reservation = budget
-        .reserve_transient_cpu_checked(cap)
-        .map_err(DecodeError::from_reserve)?;
+        .reserve_transient_cpu(cap)
+        .ok_or(DecodeError::NoSpace)?;
     let mut decoder = flate2::read::ZlibDecoder::new(compressed);
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -2343,8 +2318,8 @@ fn inflate_bounded_with_budget(
             let _moving = if out.capacity() > 0 {
                 Some(
                     budget
-                        .reserve_transient_cpu_checked(out.capacity())
-                        .map_err(DecodeError::from_reserve)?,
+                        .reserve_transient_cpu(out.capacity())
+                        .ok_or(DecodeError::NoSpace)?,
                 )
             } else {
                 None
@@ -2395,7 +2370,7 @@ fn decode_with_budget(control: &str, b64: &str, budget: &GraphicsBudget) -> Opti
 fn decode_status(error: DecodeError) -> CommandStatus {
     match error {
         DecodeError::InvalidImage => CommandStatus::InvalidImage,
-        DecodeError::NoSpace | DecodeError::ProcessNoSpace { .. } => CommandStatus::NoSpace,
+        DecodeError::NoSpace => CommandStatus::NoSpace,
     }
 }
 
@@ -2425,8 +2400,8 @@ fn decode_raw_with_budget(
             // Compact only after releasing compressed input. The old capacity
             // stays charged during the copy, including for raw RGBA ownership.
             let tight_reservation = budget
-                .reserve_transient_cpu_checked(inflated.len())
-                .map_err(DecodeError::from_reserve)?;
+                .reserve_transient_cpu(inflated.len())
+                .ok_or(DecodeError::NoSpace)?;
             let mut tight = Vec::new();
             tight
                 .try_reserve_exact(inflated.len())
@@ -2455,8 +2430,8 @@ fn decode_raw_with_budget(
                 return Err(DecodeError::InvalidImage);
             }
             let reservation = budget
-                .reserve_image_cpu_checked(bytes)
-                .map_err(DecodeError::from_reserve)?;
+                .reserve_image_cpu(bytes)
+                .ok_or(DecodeError::NoSpace)?;
             ImageData::from_reserved(w, h, raw, reservation).ok_or(DecodeError::InvalidImage)
         }
         "24" => {
@@ -2482,8 +2457,8 @@ fn decode_raw_with_budget(
             }
             let rgba_len = rgba_bytes(w, h).ok_or(DecodeError::InvalidImage)?;
             let reservation = budget
-                .reserve_image_cpu_checked(rgba_len)
-                .map_err(DecodeError::from_reserve)?;
+                .reserve_image_cpu(rgba_len)
+                .ok_or(DecodeError::NoSpace)?;
             let mut rgba = Vec::new();
             rgba.try_reserve_exact(rgba_len)
                 .map_err(|_| DecodeError::NoSpace)?;
@@ -4828,18 +4803,42 @@ mod tests {
             "cross-terminal process CPU pressure must not evict term1's image"
         );
 
-        // Same-terminal full process budget where freeing old_id lets the
-        // 64-byte replacement fit must still retire and succeed.
-        let solo_budget = crate::GraphicsBudget::isolated(limits).unwrap();
-        let pad_budget = solo_budget.terminal_scope();
-        let mut solo = KittyState::new(solo_budget);
+        // Under process pressure (`process_cpu_bytes: 200`, 64-byte stored image,
+        // 30 bytes held elsewhere), a corrupt replacement `f=100;AAAA` whose decode
+        // scratch exceeds available process memory must be refused WITHOUT deleting
+        // the existing image or its placements.
+        let pressure_budget = crate::GraphicsBudget::isolated(limits).unwrap();
+        let other_term = pressure_budget.terminal_scope();
+        let mut pressure = KittyState::new(pressure_budget);
         let zero_64 = "AAAA".repeat(21) + "AA==";
         let ones_64 = "////".repeat(21) + "/w==";
-        solo.feed(&format!("a=t,i=44,f=32,s=4,v=4;{zero_64}"));
-        assert_eq!(solo.image(44).unwrap().byte_len(), 64);
-        let _pad = pad_budget.reserve_image_cpu(20).unwrap();
-        solo.feed(&format!("a=t,i=44,f=32,s=4,v=4;{ones_64}"));
-        assert_eq!(solo.image(44).unwrap().rgba.as_slice(), &[255; 64]);
+        pressure.feed(&format!("a=t,i=44,f=32,s=4,v=4;{zero_64}"));
+        pressure.feed("a=p,i=44,p=1,U=1,c=1,r=1");
+        assert_eq!(pressure.image(44).unwrap().byte_len(), 64);
+        let _held_elsewhere = other_term.reserve_image_cpu(30).unwrap();
+        let corrupt = Command::parse("a=t,i=44,f=100;AAAA").unwrap();
+        assert!(pressure.retire_retransmission(&corrupt).is_none());
+        pressure.feed("a=t,i=44,f=100;AAAA");
+        assert_eq!(pressure.image(44).unwrap().rgba.as_slice(), &[0; 64]);
+        assert!(pressure.virtual_placement(44, 1).is_some());
+
+        // Under a tight per-terminal `retained_bytes` quota (`64`) with room in
+        // `process_cpu_bytes` (`256`), predecoding in `query_scope` still lets a
+        // valid 64-byte single-command replacement retire and succeed.
+        let tight_limits = crate::GraphicsLimits {
+            image_bytes: 64,
+            retained_bytes: 64,
+            animation_bytes: 64,
+            transient_cpu_bytes: 192,
+            process_cpu_bytes: 256,
+            ..crate::GraphicsLimits::default()
+        };
+        let solo_budget = crate::GraphicsBudget::isolated(tight_limits).unwrap();
+        let mut solo = KittyState::new(solo_budget);
+        solo.feed(&format!("a=t,i=45,f=32,s=4,v=4;{zero_64}"));
+        assert_eq!(solo.image(45).unwrap().byte_len(), 64);
+        solo.feed(&format!("a=t,i=45,f=32,s=4,v=4;{ones_64}"));
+        assert_eq!(solo.image(45).unwrap().rgba.as_slice(), &[255; 64]);
     }
     #[test]
     fn retransmission_preserves_other_partial_uploads_and_cancels_its_partial_frame() {
