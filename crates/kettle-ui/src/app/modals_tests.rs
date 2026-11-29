@@ -1902,3 +1902,79 @@ fn keybind_mutations_reconcile_settings_nav_and_block_hidden_rows() {
         .expect("apply_reloaded_config");
     assert!(reload.contains("nav.reconcile("));
 }
+
+#[test]
+fn settings_nav_reconcile_cancels_capture_when_focus_moves_or_hides() {
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let cats = crate::settings::categories(&[]);
+    let find_field = |key: &str| {
+        cats.iter()
+            .enumerate()
+            .find_map(|(ci, cat)| {
+                cat.fields
+                    .iter()
+                    .position(|f| f.key == key)
+                    .map(|fi| (ci, fi))
+            })
+            .unwrap()
+    };
+    let (sr_cat, sr_fld) = find_field("split_right");
+    let (cp_cat, cp_fld) = find_field("close_pane");
+
+    let split_act = Action::from_name("split_right").unwrap();
+    let close_act = Action::from_name("close_pane").unwrap();
+    let split_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('r'));
+    let close_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('w'));
+    let prefix = format!("{}+", split_trig.label().rsplit_once('+').unwrap().0);
+    let close_only_query = close_trig.label();
+    cfg.keybinds
+        .retain(|_, act| *act != split_act && *act != close_act);
+    cfg.keybinds.insert(split_trig, split_act.clone());
+    cfg.keybinds.insert(close_trig, close_act.clone());
+
+    // Sibling capture on split_right stays active on no-op reconcile, then cancels
+    // if unbinding split_right shifts focus to close_pane.
+    let mut nav = crate::settings::SettingsNav {
+        query: prefix.into(),
+        category: sr_cat,
+        field: sr_fld,
+        capturing: true,
+        capture_refused: true,
+        ..Default::default()
+    };
+    nav.reconcile(&cats, &cfg, &tr);
+    assert_eq!((nav.category, nav.field), (sr_cat, sr_fld));
+    assert!(nav.capturing);
+    assert!(nav.capture_refused);
+
+    cfg.keybinds.retain(|_, act| *act != split_act);
+    nav.reconcile(&cats, &cfg, &tr);
+    assert_eq!((nav.category, nav.field), (cp_cat, cp_fld));
+    assert!(!nav.capturing);
+    assert!(!nav.capture_refused);
+
+    // Capturing the only remaining search match also cancels when that match disappears.
+    let mut only_nav = crate::settings::SettingsNav {
+        query: close_only_query.into(),
+        category: cp_cat,
+        field: cp_fld,
+        capturing: true,
+        capture_refused: true,
+        ..Default::default()
+    };
+    only_nav.reconcile(&cats, &cfg, &tr);
+    assert_eq!(
+        only_nav.visible_fields_for(&cats, &cfg, &tr),
+        vec![(cp_cat, cp_fld)]
+    );
+    assert!(only_nav.capturing);
+
+    cfg.keybinds.retain(|_, act| *act != close_act);
+    only_nav.reconcile(&cats, &cfg, &tr);
+    assert!(only_nav.visible_fields_for(&cats, &cfg, &tr).is_empty());
+    assert!(!only_nav.capturing);
+    assert!(!only_nav.capture_refused);
+}

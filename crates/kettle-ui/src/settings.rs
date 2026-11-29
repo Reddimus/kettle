@@ -781,6 +781,7 @@ impl SettingsNav {
     }
 
     pub fn reconcile(&mut self, cats: &[Category], cfg: &Config, tr: &Translator) {
+        let before = (self.category, self.field);
         if self.query.is_empty() {
             // Cleared from its field, the search chose nothing: the focus
             // goes back to where it began, not to a match of a query
@@ -805,6 +806,10 @@ impl SettingsNav {
         {
             self.category = category;
             self.field = field;
+        }
+        if (self.category, self.field) != before || !fields.contains(&(self.category, self.field)) {
+            self.capturing = false;
+            self.capture_refused = false;
         }
     }
 
