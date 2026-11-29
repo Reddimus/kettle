@@ -6711,9 +6711,13 @@ impl Terminal {
                                             if !RETAIN_SLAVE_UNTIL_DRAINED {
                                                 release_slave(&retained_slave);
                                             }
-                                            let mut total = n;
+                                            // Publish activity before coalescing waits so local
+                                            // requests (Reset/echo) sample a generation ahead of
+                                            // these already-read bytes and cannot overtake them.
+                                            let read_generation = pump_progress.mark_chunk_read();
                                             #[cfg(unix)]
-                                            {
+                                            let total = {
+                                                let mut total = n;
                                                 let coalesce = child_exit_deadline.is_none()
                                                     && n >= PTY_COALESCE_TRIGGER_BYTES;
                                                 #[cfg(test)]
@@ -6766,12 +6770,10 @@ impl Terminal {
                                                         }
                                                     }
                                                 }
-                                            }
-                                            // Publish activity before this chunk can block behind
-                                            // either the parser queue or a lossless raw-output
-                                            // subscriber. ConPTY completion must not treat that
-                                            // hidden work as a quiet transport.
-                                            let read_generation = pump_progress.mark_chunk_read();
+                                                total
+                                            };
+                                            #[cfg(not(unix))]
+                                            let total = n;
                                             match forward_pty_buffer_or_drain(
                                                 &raw_tx,
                                                 &pump_drain_output,

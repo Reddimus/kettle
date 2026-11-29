@@ -5800,9 +5800,24 @@ mod animation_graphics_reply_tests {
     #[test]
     fn private_output_filter_observe_matches_feed_across_chunk_splits() {
         use super::PrivateOutputFilter;
-        let stream = b"plain\x1b]0;public\x07more\x1b]777;kettle;completion;secret\x1b\\after\x1bP1q#0;2\x1b\\end";
+        let mut stream = Vec::from(&b"plain\x1b]0;public\x07more\x1b]"[..]);
+        stream.extend_from_slice(crate::completion::PREFIX);
+        stream.extend_from_slice(b"secret\x1b\\after\x1bP1q#0;2\x1b\\end");
+        let stream = stream.as_slice();
         let mut expected = PrivateOutputFilter::default();
         let expected_bytes = expected.feed(stream, true);
+        assert!(
+            !expected_bytes
+                .windows(b"secret".len())
+                .any(|window| window == b"secret"),
+            "private completion payload must be stripped"
+        );
+        assert!(
+            expected_bytes
+                .windows(b"public".len())
+                .any(|window| window == b"public"),
+            "public OSC output must remain visible"
+        );
 
         for chunk_size in [1, 3, 7, 16, stream.len()] {
             let mut f_feed = PrivateOutputFilter::default();
