@@ -26,10 +26,14 @@ very first launch (creating throttle state only), then checks daily in the
 background and installs newer signed releases for your next launch:
 
 ```ini
-update-policy = auto    # download & stage silently for next launch (default)
-update-policy = notify  # show an in-window toast without installing
-update-policy = off     # disable automatic update checks
-update-check-interval-hours = 24  # minimum 1 hour
+# default: install in the background, use on the next launch
+update-policy = auto
+# announce updates without installing
+update-policy = notify
+# disable automatic update checks
+update-policy = off
+# minimum check interval in hours (default 24 = daily)
+update-check-interval-hours = 24
 ```
 
 - **Notices:** Each release's available, installed, or failed state announces
