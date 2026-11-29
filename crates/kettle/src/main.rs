@@ -807,9 +807,7 @@ fn main() -> anyhow::Result<()> {
         // directory, and writes the embedded default — refusing to clobber an
         // existing config so a non-technical user can't accidentally wipe
         // their settings.
-        let path = resolve_config_path(&cli).ok_or_else(|| {
-            anyhow::anyhow!("could not resolve a config path (no HOME / XDG / APPDATA?)")
-        })?;
+        let path = resolve_write_default_config_path(&cli)?;
         match write_default_config(&path, resolved_config_trust(&cli))? {
             DefaultConfigWrite::Written => {
                 println!("Wrote a default config to {}.", path.display());
@@ -1591,14 +1589,28 @@ fn open_remote_command_file(path: &std::path::Path) -> std::io::Result<std::fs::
 /// `--list-keybinds`, `--list-ssh-hosts`, `--config-path`,
 /// `--screenshot`) so they all honor `--profile` uniformly.
 fn resolve_config_path(cli: &Cli) -> Option<std::path::PathBuf> {
-    cli.config
-        .clone()
-        .or_else(|| {
-            cli.profile
-                .as_deref()
-                .and_then(kettle_config::Config::path_for_profile)
-        })
-        .or_else(kettle_config::Config::default_path)
+    if let Some(path) = &cli.config {
+        return Some(path.clone());
+    }
+    if let Some(name) = cli.profile.as_deref() {
+        return kettle_config::Config::path_for_profile(name);
+    }
+    kettle_config::Config::default_path()
+}
+
+fn resolve_write_default_config_path(cli: &Cli) -> anyhow::Result<std::path::PathBuf> {
+    if cli.config.is_none()
+        && let Some(name) = cli.profile.as_deref()
+    {
+        if kettle_config::Config::default_path().is_none() {
+            anyhow::bail!("could not resolve a config path (no HOME / XDG / APPDATA?)");
+        }
+        return kettle_config::Config::path_for_profile(name)
+            .ok_or_else(|| anyhow::anyhow!("--profile {name}: not a usable profile name"));
+    }
+    resolve_config_path(cli).ok_or_else(|| {
+        anyhow::anyhow!("could not resolve a config path (no HOME / XDG / APPDATA?)")
+    })
 }
 
 /// Whether this launch runs beside the main Kettle process: a profile or
@@ -4337,5 +4349,43 @@ mod quick_terminal_cli_tests {
         assert_eq!(json["action"], "toggle_quick_terminal");
         assert!(json["launch_id"].is_string());
         assert_eq!(json["activation_token"], "desktop-issued-token");
+    }
+
+    #[test]
+    fn write_default_config_validates_profile_argument() {
+        // `Config::path_for_profile("")` returns `None`; previously
+        // `--write-default-config --profile ""` fell through to the default
+        // config path instead of failing.
+        let cli =
+            Cli::try_parse_from(["kettle", "--write-default-config", "--profile", ""]).unwrap();
+        let err = resolve_write_default_config_path(&cli).unwrap_err();
+        assert!(
+            err.to_string().contains("not a usable profile name"),
+            "{err}"
+        );
+        let fresh =
+            Cli::try_parse_from(["kettle", "--write-default-config", "--profile", "fresh-p"])
+                .unwrap();
+        if let Ok(resolved) = resolve_write_default_config_path(&fresh) {
+            assert!(
+                resolved
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains("fresh-p")),
+                "{resolved:?}"
+            );
+        }
+        let explicit = Cli::try_parse_from([
+            "kettle",
+            "--write-default-config",
+            "--config",
+            "/tmp/custom.config",
+            "--profile",
+            "",
+        ])
+        .unwrap();
+        assert_eq!(
+            resolve_write_default_config_path(&explicit).unwrap(),
+            std::path::PathBuf::from("/tmp/custom.config")
+        );
     }
 }
