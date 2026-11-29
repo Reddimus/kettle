@@ -761,34 +761,59 @@ impl Renderer {
                 })
                 .await
                 .map_err(|e| anyhow!("device: {e:?}"))?;
-            let gpu = GpuContext {
+            Self::preview_with_device(
                 instance,
                 adapter,
                 device,
                 queue,
-                gpu_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                gpu_fault: std::sync::Arc::new(std::sync::Mutex::new(None)),
-                recovery_wake: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            };
-            let mut alpha_modes = vec![wgpu::CompositeAlphaMode::Opaque];
-            if translucent_surface {
-                alpha_modes.push(wgpu::CompositeAlphaMode::PostMultiplied);
-            }
-            Self::with_gpu(
-                gpu,
-                None,
-                wgpu::TextureFormat::Rgba8UnormSrgb,
-                alpha_modes,
-                wgpu::PresentMode::AutoVsync,
                 width,
                 height,
                 scale,
+                translucent_surface,
                 cfg,
-                None,
-                PipelineThreads::Allowed,
             )
             .map(Some)
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn preview_with_device(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        width: u32,
+        height: u32,
+        scale: f32,
+        translucent_surface: bool,
+        cfg: &Config,
+    ) -> Result<Renderer> {
+        let gpu = GpuContext {
+            instance,
+            adapter,
+            device,
+            queue,
+            gpu_lost: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            gpu_fault: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            recovery_wake: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        };
+        let mut alpha_modes = vec![wgpu::CompositeAlphaMode::Opaque];
+        if translucent_surface {
+            alpha_modes.push(wgpu::CompositeAlphaMode::PostMultiplied);
+        }
+        Self::with_gpu(
+            gpu,
+            None,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            alpha_modes,
+            wgpu::PresentMode::AutoVsync,
+            width,
+            height,
+            scale,
+            cfg,
+            None,
+            PipelineThreads::Allowed,
+        )
     }
 
     /// Shared tail of every constructor, once a GPU and (for a window) a
@@ -1294,6 +1319,8 @@ impl Renderer {
             pane_titlebar_buffers: Vec::new(),
             tab_buffers: Vec::new(),
             tab_hint_buffers: Vec::new(),
+            tab_peek_badge_buffers: Vec::new(),
+            tab_peek_badge_texts: Vec::new(),
             hint_buffers: Vec::new(),
             pane_status_buffers: Vec::new(),
             context_menu_buffers: Vec::new(),

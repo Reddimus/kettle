@@ -114,6 +114,102 @@ pub fn horizontal_tab_content_layout(
     }
 }
 
+/// Compact shortcut overlay pill anchored inside the leading edge of a
+/// visible horizontal tab, vertically aligned with its title lane. Painted over
+/// the tab surface when holding a go-to-tab modifier so resting tabs never
+/// reserve inline hint width or shift titles.
+pub fn tab_peek_badge_rect(
+    segment: Rect4,
+    inset_pill: bool,
+    label: &str,
+    cell: (f32, f32),
+    scale: f32,
+) -> Option<Rect4> {
+    let (sx, sy, sw, sh) = segment;
+    let scale = scale.max(0.5);
+    if label.is_empty()
+        || !sx.is_finite()
+        || !sy.is_finite()
+        || !sw.is_finite()
+        || !sh.is_finite()
+        || sx < -1000.0
+        || sw <= 0.0
+        || sh <= 0.0
+    {
+        return None;
+    }
+    let base = if inset_pill {
+        tab_pill_rect(segment, scale)
+    } else {
+        segment
+    };
+    let (bx, by, bw, bh) = base;
+    let (vert_top, vert_h) = if inset_pill {
+        tab_pill_text_span(sy, sh, scale, false)
+    } else {
+        (by, bh)
+    };
+    let lead = (if inset_pill { 5.0 } else { 6.0 } * scale).round();
+    let pad_x = (5.0 * scale).round().max(3.0);
+    let pad_y = (1.5 * scale).round().max(1.0);
+    let text_w = (display_width(label).max(1) as f32 * cell.0.max(1.0)).ceil();
+    let pill_h = (cell.1.max(1.0) + pad_y * 2.0)
+        .min((vert_h - 2.0 * scale).max(1.0))
+        .round()
+        .max(1.0);
+    let pill_w = (text_w + pad_x * 2.0).max(pill_h).round();
+    if lead + pill_w + (4.0 * scale).round() > bw {
+        return None;
+    }
+    let x = (bx + lead).round();
+    let y = (vert_top + (vert_h - pill_h) * 0.5).round();
+    Some((x, y, pill_w, pill_h))
+}
+
+/// Contrast-verified accent fill and WCAG AA text ink for one tab peek badge
+/// over `tab_background` (`tab_backing`).
+pub(crate) fn tab_peek_badge_colors(
+    theme: &kettle_config::Theme,
+    accent: Rgb,
+    tab_background: Rgb,
+    tab_backing: crate::color::Backing,
+    colors: &mut crate::chrome::Colors,
+) -> (Rgb, Rgb) {
+    let chip = crate::color::with_min_contrast_on_backing(
+        crate::color::with_min_contrast(accent, tab_background, 1.8),
+        tab_backing,
+        1.8,
+    );
+    let on_ink = if crate::color::contrast_ratio(theme.foreground, chip)
+        >= crate::color::contrast_ratio(theme.background, chip)
+    {
+        theme.foreground
+    } else {
+        theme.background
+    };
+    let text = colors.text(on_ink, chip);
+    (chip, text)
+}
+
+/// Rounded pill quad for one tab peek badge blended smoothly from
+/// `tab_background` to `fill` by `alpha` (`0.0..=1.0`).
+pub(crate) fn push_tab_peek_badge_quads(
+    quads: &mut Vec<QuadInstance>,
+    badge: Rect4,
+    fill: Rgb,
+    tab_background: Rgb,
+    alpha: f32,
+    scale: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let painted = crate::color::over(tab_background, fill, f64::from(alpha), false);
+    let radius = (badge.3 * 0.35).min(6.0 * scale.max(0.5));
+    rounded_fill(quads, badge, radius, (true, true), (painted, 1.0), None);
+}
+
 /// Where a tab's `kind` activity marker draws: a box of [`marker_side`]
 /// device pixels whose right edge leaves the lane's gap before the title text
 /// at `label_left`, centred on the title line. `None` when the box would not
@@ -3778,5 +3874,85 @@ mod inset_pill_tests {
                 "{scale}x: Row 1 stays uniform header chrome"
             );
         }
+    }
+
+    #[test]
+    fn tab_peek_badge_fits_inside_inset_pill_and_handles_fade_alphas() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let segment = (78.0 * scale, 0.0, 180.0 * scale, 32.0 * scale);
+            let cell = (8.0 * scale, 16.0 * scale);
+            let pill = tab_pill_rect(segment, scale);
+            let (_, clear_h) = tab_pill_text_span(segment.1, segment.3, scale, false);
+
+            for (inset, label) in [(true, "1"), (false, "9"), (true, "F1")] {
+                let badge = tab_peek_badge_rect(segment, inset, label, cell, scale)
+                    .unwrap_or_else(|| panic!("badge {label} inset={inset} at {scale}x"));
+                if inset {
+                    assert!(badge.0 >= pill.0 && badge.0 + badge.2 <= pill.0 + pill.2);
+                    assert!(badge.1 >= pill.1 && badge.1 + badge.3 <= pill.1 + pill.3);
+                    assert!(badge.3 <= clear_h);
+                } else {
+                    assert_eq!(badge.0, (segment.0 + 6.0 * scale).round());
+                }
+                assert!(badge.2 >= badge.3);
+
+                let tab_bg = Rgb::new(0x1a, 0x1b, 0x26);
+                let fill = Rgb::new(0x7a, 0xa2, 0xf7);
+                let mut zero_q = Vec::new();
+                push_tab_peek_badge_quads(&mut zero_q, badge, fill, tab_bg, 0.0, scale);
+                assert!(zero_q.is_empty(), "0ms fade emits no badge quads");
+
+                let mut mid_q = Vec::new();
+                push_tab_peek_badge_quads(&mut mid_q, badge, fill, tab_bg, 0.5, scale);
+                assert!(!mid_q.is_empty());
+
+                let mut full_q = Vec::new();
+                push_tab_peek_badge_quads(&mut full_q, badge, fill, tab_bg, 1.0, scale);
+                assert!(!full_q.is_empty());
+                assert!(full_q.iter().all(|q| q.color[3] == 1.0));
+                assert_ne!(mid_q[mid_q.len() / 2].color, full_q[full_q.len() / 2].color);
+            }
+
+            let parked = (-100_000.0, 0.0, 180.0 * scale, 32.0 * scale);
+            assert_eq!(tab_peek_badge_rect(parked, true, "1", cell, scale), None);
+            let narrow = (0.0, 0.0, 12.0 * scale, 32.0 * scale);
+            assert_eq!(tab_peek_badge_rect(narrow, true, "1", cell, scale), None);
+            assert_eq!(tab_peek_badge_rect(segment, true, "", cell, scale), None);
+        }
+    }
+
+    #[test]
+    fn tab_peek_badge_colors_meet_wcag_aa_across_all_bundled_themes() {
+        let mut colors = crate::chrome::Colors::default();
+        let mut failures = Vec::new();
+        for name in kettle_config::Theme::list() {
+            let theme = kettle_config::Theme::by_name(name);
+            let tab_bg = theme.background;
+            let backing = crate::color::Backing::opaque(tab_bg);
+            for accent in [
+                theme.accent,
+                theme.palette[3],
+                theme.palette[4],
+                theme.background,
+                theme.foreground,
+            ] {
+                let (fill, ink) =
+                    tab_peek_badge_colors(&theme, accent, tab_bg, backing, &mut colors);
+                let chip_ratio = crate::color::contrast_ratio(fill, tab_bg);
+                if chip_ratio < 1.8 - 0.05 {
+                    failures.push(format!("{name} chip={accent:?}: {chip_ratio:.3}:1"));
+                }
+                let text_ratio = crate::color::contrast_ratio(ink, fill);
+                if text_ratio < crate::chrome::TEXT_CONTRAST {
+                    failures.push(format!("{name} text={accent:?}: {text_ratio:.3}:1"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} badge contrast failures: {}",
+            failures.len(),
+            failures.into_iter().take(10).collect::<Vec<_>>().join("; ")
+        );
     }
 }

@@ -2895,3 +2895,90 @@ fn single_tab_hover_tooltip_only_shows_when_title_is_cut() {
     assert_eq!(folder_tip.text, "~/Repos/kettle/crates/kettle-ui");
     assert_eq!(folder_tip.suffix, None);
 }
+
+#[test]
+fn tab_hint_peek_fades_from_0ms_to_255ms_and_snaps_under_reduced_motion() {
+    use crate::window_state::{TAB_HINT_PEEK_FADE, TAB_HINT_PEEK_STEP, TabHintPeek};
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let mut peek = TabHintPeek::default();
+    assert!(peek.is_hidden());
+    assert_eq!(peek.alpha(t0, false), 0.0);
+
+    peek.begin(t0);
+    assert!(peek.is_active());
+    assert_eq!(peek.alpha(t0, false), 0.0);
+    let (redraw, wake) = peek.poll(t0, false);
+    assert!(!redraw);
+    assert_eq!(wake, Some(t0 + TAB_HINT_PEEK_STEP));
+
+    let mid = t0 + Duration::from_millis(128);
+    let (redraw, wake) = peek.poll(mid, false);
+    assert!(redraw);
+    assert!(wake.is_some());
+    let mid_alpha = peek.alpha(mid, false);
+    assert!(
+        (mid_alpha - (128.0 / 255.0)).abs() < 0.01,
+        "mid alpha {mid_alpha}"
+    );
+
+    let done = t0 + TAB_HINT_PEEK_FADE;
+    let (redraw, wake) = peek.poll(done, false);
+    assert!(redraw);
+    assert_eq!(wake, None);
+    assert_eq!(peek, TabHintPeek::Visible);
+    assert_eq!(peek.alpha(done, false), 1.0);
+
+    // Suppress hides visible badges without resetting back to Hidden until released.
+    assert!(peek.suppress());
+    assert!(peek.is_suppressed());
+    assert_eq!(peek.alpha(done, false), 0.0);
+    assert!(!peek.suppress());
+    assert!(!peek.reset());
+    assert!(peek.is_hidden());
+
+    // Reduced motion keeps alpha = 0 until 255ms, then snaps with a single wake.
+    let mut reduced = TabHintPeek::default();
+    reduced.begin(t0);
+    assert_eq!(reduced.alpha(mid, true), 0.0);
+    let (redraw, wake) = reduced.poll(mid, true);
+    assert!(!redraw);
+    assert_eq!(wake, Some(done));
+    let (redraw, wake) = reduced.poll(done, true);
+    assert!(redraw);
+    assert_eq!(wake, None);
+    assert_eq!(reduced.alpha(done, true), 1.0);
+}
+
+#[test]
+fn tab_peek_labels_follow_live_rebinds_and_exact_modifiers() {
+    use super::chrome::tab_peek_label_for_held_mods;
+    use kettle_config::keybinds::{Action, Key, Mods, Trigger};
+
+    let mut bindings = kettle_config::keybinds::defaults();
+    assert_eq!(
+        tab_peek_label_for_held_mods(&bindings, Mods::ALT, 0).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        tab_peek_label_for_held_mods(&bindings, Mods::ALT, 8).as_deref(),
+        Some("9")
+    );
+    assert_eq!(tab_peek_label_for_held_mods(&bindings, Mods::ALT, 9), None);
+    assert_eq!(tab_peek_label_for_held_mods(&bindings, Mods::empty(), 0), None);
+
+    bindings.insert(Trigger::new(Mods::CTRL, Key::F(1)), Action::GotoTab(0));
+    assert_eq!(
+        tab_peek_label_for_held_mods(&bindings, Mods::CTRL, 0).as_deref(),
+        Some("F1")
+    );
+    // Exact modifier match: Ctrl+Shift must not inherit Ctrl+F1.
+    assert_eq!(
+        tab_peek_label_for_held_mods(&bindings, Mods::CTRL | Mods::SHIFT, 0),
+        None
+    );
+
+    bindings.retain(|_, action| !matches!(action, Action::GotoTab(2)));
+    assert_eq!(tab_peek_label_for_held_mods(&bindings, Mods::ALT, 2), None);
+}

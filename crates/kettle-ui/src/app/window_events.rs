@@ -185,6 +185,7 @@ impl App {
                 // cursor icon so the affordance updates the moment Ctrl
                 // is pressed/released over a link.
                 self.sync_cursor_icon(ws);
+                self.sync_tab_hint_peek(ws, std::time::Instant::now());
             }
             // Terminator parity: winit CursorLeft/Entered events transition the
             // detach FSM. CursorLeft → DraggingOutside; CursorEntered →
@@ -344,6 +345,14 @@ impl App {
                 }
                 self.update_search_hover(ws);
                 self.track_settings_hover(ws);
+                if !ws.tab_hint_peek.is_hidden()
+                    && self.hovered_link_at_cursor(ws).is_some()
+                    && link_click_opens(self.cfg.link_single_click, ws.mods)
+                    && ws.tab_hint_peek.suppress()
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
+                }
                 if ws.selecting {
                     note_selection_drag_motion(ws);
                 }
@@ -660,6 +669,11 @@ impl App {
                 if bcode == 0 {
                     ws.scrollback_pill_press = None;
                     ws.cancel_strip_presses();
+                }
+                if ws.tab_hint_peek.suppress()
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
                 }
                 // Likewise a program still noted as holding this button gets
                 // the release it missed, and the press is Kettle's own
@@ -1510,6 +1524,7 @@ impl App {
                     self.end_lane_resize(ws);
                     // The keyboard goes back to the terminal.
                     self.exit_preview_focus(ws);
+                    ws.tab_hint_peek.reset();
                 }
                 // Non-interactive UI-state marker (OS-driven focus
                 // change — a transition the PTY output stream can't show).
@@ -1740,6 +1755,11 @@ impl App {
                 if key_dismisses_link_hover(event.state, &event.logical_key, event.physical_key) {
                     dismiss_link_hover(ws);
                     self.dismiss_selection_hint(ws);
+                    if ws.tab_hint_peek.suppress()
+                        && let Some(window) = &ws.window
+                    {
+                        window.request_redraw();
+                    }
                 }
                 // A key press returns focus from a card that assistive
                 // technology focused to the pane, where the key goes.

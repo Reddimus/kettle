@@ -986,6 +986,20 @@ impl App {
             })
             .flatten();
 
+        let (tab_peek_redraw, tab_peek_wait) = if ws.tab_hint_peek.is_active() {
+            if !render_hidden && self.tab_hint_peek_eligible(ws, false) {
+                let (redraw, wake) = ws.tab_hint_peek.poll(now, !motion_allowed);
+                let wait = wake.map(|due| {
+                    due.saturating_duration_since(now)
+                        .max(std::time::Duration::from_millis(1))
+                });
+                (redraw, wait)
+            } else {
+                (ws.tab_hint_peek.reset(), None)
+            }
+        } else {
+            (false, None)
+        };
         let micro_anim_active =
             settings_toggle_active || prompt_highlight_anim || scrollbar_ease_active;
         let micro_anim_finished = !render_hidden
@@ -1021,7 +1035,9 @@ impl App {
                 || completion_hide_due
                 || completion_hide_wait.is_some()
                 || micro_anim_active
-                || micro_anim_finished,
+                || micro_anim_finished
+                || tab_peek_redraw
+                || tab_peek_wait.is_some(),
             ime_preedit: ws.ime_preedit.is_some(),
             modal_steady: cursor_held_steady(ws),
             work_pending: coalesce_due
@@ -1064,6 +1080,7 @@ impl App {
             || completion_hide_due
             || micro_anim_due
             || micro_anim_finished
+            || tab_peek_redraw
             || theme_schedule_due)
             && let Some(w) = &ws.window
         {
@@ -1084,6 +1101,9 @@ impl App {
             blink_wait,
         );
         if let Some(next) = micro_anim_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = tab_peek_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = prompt_static_wait {

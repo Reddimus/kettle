@@ -600,6 +600,113 @@ pub(crate) enum PointerPreview {
 /// How long "No hints here" stays on its pane.
 pub(crate) const NO_HINTS_NOTICE_LIFETIME: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Modifier-hold duration over which horizontal tab peek badges fade from
+/// transparent (`0.0`) to opaque (`1.0`).
+pub(crate) const TAB_HINT_PEEK_FADE: std::time::Duration = std::time::Duration::from_millis(255);
+
+/// Frame step while fading horizontal tab peek badges in (`~60 fps`).
+pub(crate) const TAB_HINT_PEEK_STEP: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// State machine driving the modifier-hold tab number badge fade (`0..255 ms`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabHintPeek {
+    #[default]
+    Hidden,
+    FadingIn {
+        started: std::time::Instant,
+        next_frame: std::time::Instant,
+    },
+    Visible,
+    Suppressed,
+}
+
+impl TabHintPeek {
+    /// Start fading in tab peek badges from `now`.
+    pub(crate) fn begin(&mut self, now: std::time::Instant) {
+        *self = Self::FadingIn {
+            started: now,
+            next_frame: (now + TAB_HINT_PEEK_STEP).min(now + TAB_HINT_PEEK_FADE),
+        };
+    }
+
+    /// Suppress badges until modifiers are released (e.g. after pressing a key
+    /// or hovering an actionable link). Returns `true` when visible badges hid.
+    pub(crate) fn suppress(&mut self) -> bool {
+        let was_visible = matches!(self, Self::FadingIn { .. } | Self::Visible);
+        if !matches!(self, Self::Hidden) {
+            *self = Self::Suppressed;
+        }
+        was_visible
+    }
+
+    /// Return to `Hidden` (used when modifiers are released or focus leaves).
+    /// Returns `true` when visible badges cleared.
+    pub(crate) fn reset(&mut self) -> bool {
+        let was_visible = matches!(self, Self::FadingIn { .. } | Self::Visible);
+        *self = Self::Hidden;
+        was_visible
+    }
+
+    pub(crate) fn is_hidden(self) -> bool {
+        matches!(self, Self::Hidden)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_suppressed(self) -> bool {
+        matches!(self, Self::Suppressed)
+    }
+
+    /// `true` only while actively fading in and needing timer wakeups.
+    pub(crate) fn is_active(self) -> bool {
+        matches!(self, Self::FadingIn { .. })
+    }
+
+    /// Advance fade state at `now`, returning `(needs_redraw, next_wake)`.
+    /// Under `reduced_motion`, skips intermediate frames and snaps at `255 ms`.
+    pub(crate) fn poll(
+        &mut self,
+        now: std::time::Instant,
+        reduced_motion: bool,
+    ) -> (bool, Option<std::time::Instant>) {
+        let Self::FadingIn {
+            started,
+            next_frame,
+        } = self
+        else {
+            return (false, None);
+        };
+        let due = *started + TAB_HINT_PEEK_FADE;
+        if now >= due {
+            *self = Self::Visible;
+            return (true, None);
+        }
+        if reduced_motion {
+            return (false, Some(due));
+        }
+        if now >= *next_frame {
+            *next_frame = (now + TAB_HINT_PEEK_STEP).min(due);
+            return (true, Some(*next_frame));
+        }
+        (false, Some(*next_frame))
+    }
+
+    /// Current badge opacity (`0.0..=1.0`) at `now`.
+    pub(crate) fn alpha(self, now: std::time::Instant, reduced_motion: bool) -> f32 {
+        match self {
+            Self::Hidden | Self::Suppressed => 0.0,
+            Self::Visible => 1.0,
+            Self::FadingIn { started, .. } => {
+                if reduced_motion {
+                    0.0
+                } else {
+                    let elapsed = now.saturating_duration_since(started).as_secs_f32();
+                    (elapsed / TAB_HINT_PEEK_FADE.as_secs_f32()).clamp(0.0, 1.0)
+                }
+            }
+        }
+    }
+}
+
 /// The pane status that says quick select found nothing to label, so the
 /// key that asked for it does not seem to do nothing.
 #[derive(Debug, Default)]
@@ -1784,6 +1891,8 @@ pub(crate) struct WindowState {
     pub(crate) mouse_override_hint: MouseOverrideHint,
     /// "No hints here" after quick select found nothing; see `NoHintsNotice`.
     pub(crate) no_hints_notice: NoHintsNotice,
+    /// Modifier-hold tab number badge fade state; see `TabHintPeek`.
+    pub(crate) tab_hint_peek: TabHintPeek,
     /// The open picker's scroll, pointer and preview state; see `PickerView`.
     pub(crate) picker_view: PickerView,
     /// The first `Resized` after window creation is the initial
@@ -1850,6 +1959,7 @@ impl WindowState {
 
     pub(crate) fn install_preview_overlay(&mut self, overlay: crate::media::Overlay) {
         self.dragging_split = None;
+        self.tab_hint_peek.suppress();
         // The viewer takes the pointer: a title-bar button held under it
         // does not act on its release, even once the viewer has closed.
         self.cancel_strip_presses();
@@ -2246,6 +2356,7 @@ impl WindowState {
             resize_overlay_label: None,
             mouse_override_hint: MouseOverrideHint::default(),
             no_hints_notice: NoHintsNotice::default(),
+            tab_hint_peek: TabHintPeek::default(),
             picker_view: PickerView::default(),
             seen_first_resize: false,
             spawned_at: std::time::Instant::now(),

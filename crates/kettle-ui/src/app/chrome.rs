@@ -267,6 +267,7 @@ impl App {
                 scroll_right: (0.0, 0.0, 0.0, 0.0),
                 hovered_scroll_left: false,
                 hovered_scroll_right: false,
+                peek_badges: Vec::new(),
             };
         }
         let labels = ws.mux.tab_labels(&self.ui_text);
@@ -520,7 +521,9 @@ impl App {
             scroll_right: to_btn(layout.arrow_right),
             hovered_scroll_left: ws.hovered_scroll_arrow == Some(false),
             hovered_scroll_right: ws.hovered_scroll_arrow == Some(true),
+            peek_badges: Vec::new(),
         };
+        bar.peek_badges = self.horizontal_tab_peek_badges(ws, &bar);
         self.attach_strip_tooltip(ws, &mut bar);
         bar
     }
@@ -710,6 +713,7 @@ impl App {
             scroll_right: arrow(layout.plus.saturating_sub(1)),
             hovered_scroll_left: ws.hovered_scroll_arrow == Some(false),
             hovered_scroll_right: ws.hovered_scroll_arrow == Some(true),
+            peek_badges: Vec::new(),
         };
         self.attach_strip_tooltip(ws, &mut bar);
         bar
@@ -2600,4 +2604,147 @@ pub(super) fn tab_render_activity(
             }
         })
         .unwrap_or(RenderTabActivity::Normal)
+}
+
+/// Keycap badge text for tab `index` (`0..9`) under the exact held modifier
+/// set `held`, respecting user keybind overrides (e.g. `"1"` for `Cmd+1` or
+/// `Alt+1`, `"F1"` for `Ctrl+F1`).
+pub(super) fn tab_peek_label_for_held_mods(
+    bindings: &kettle_config::keybinds::Bindings,
+    held: kettle_config::keybinds::Mods,
+    index: usize,
+) -> Option<String> {
+    if held.is_empty() || index >= 9 {
+        return None;
+    }
+    let action = Action::GotoTab(index as u8);
+    bindings
+        .iter()
+        .filter(|(trigger, bound)| *bound == &action && trigger.mods == held)
+        .filter_map(|(trigger, _)| {
+            let full = trigger.label();
+            let keypart = if full.ends_with("++") || full == "+" {
+                "+"
+            } else {
+                full.rsplit('+').next().unwrap_or("")
+            };
+            (!keypart.is_empty()).then(|| keypart.to_string())
+        })
+        .min_by_key(|keypart| {
+            let alnum = keypart.len() == 1 && keypart.chars().all(|c| c.is_ascii_alphanumeric());
+            (!alnum, keypart.len(), keypart.clone())
+        })
+}
+
+impl App {
+    /// Whether `ws` may currently display modifier-hold horizontal tab peek
+    /// badges. Only checks `hovered_link_at_cursor` when `check_link_hover` is
+    /// requested (event-driven; never called from `about_to_wait_inner`).
+    pub(super) fn tab_hint_peek_eligible(&self, ws: &WindowState, check_link_hover: bool) -> bool {
+        if !ws.window_focused
+            || self.any_modal_open(ws)
+            || ws.context_menu.is_some()
+            || ws.editing_title.is_some()
+            || ws.confirm_dialog.is_some()
+            || self.cfg.tab_bar_pos.is_vertical()
+            || ws.mux.tabs.len() <= 1
+            || self.tab_bar_h(ws) <= 0.0
+        {
+            return false;
+        }
+        let held = super::keyboard::to_mods(ws.mods);
+        if held.is_empty() {
+            return false;
+        }
+        let limit = ws.mux.tabs.len().min(9);
+        let any_bound = (0..limit)
+            .any(|idx| tab_peek_label_for_held_mods(&self.cfg.keybinds, held, idx).is_some());
+        if !any_bound {
+            return false;
+        }
+        if check_link_hover
+            && self.hovered_link_at_cursor(ws).is_some()
+            && super::links::link_click_opens(self.cfg.link_single_click, ws.mods)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Synchronize `ws.tab_hint_peek` after modifier changes or eligibility
+    /// transitions. Arms a `0..255 ms` fade-in when entering eligibility.
+    pub(super) fn sync_tab_hint_peek(&mut self, ws: &mut WindowState, now: std::time::Instant) {
+        let held = super::keyboard::to_mods(ws.mods);
+        let limit = ws.mux.tabs.len().min(9);
+        let has_mod_match = !held.is_empty()
+            && (0..limit)
+                .any(|idx| tab_peek_label_for_held_mods(&self.cfg.keybinds, held, idx).is_some());
+        if !has_mod_match {
+            if ws.tab_hint_peek.reset()
+                && let Some(window) = &ws.window
+            {
+                window.request_redraw();
+            }
+            return;
+        }
+        if !self.tab_hint_peek_eligible(ws, true) {
+            if ws.tab_hint_peek.suppress()
+                && let Some(window) = &ws.window
+            {
+                window.request_redraw();
+            }
+            return;
+        }
+        if ws.tab_hint_peek.is_hidden() {
+            ws.tab_hint_peek.begin(now);
+        }
+    }
+
+    fn horizontal_tab_peek_badges(
+        &self,
+        ws: &WindowState,
+        bar: &TabBar,
+    ) -> Vec<kettle_render::TabPeekBadge> {
+        let alpha = ws
+            .tab_hint_peek
+            .alpha(std::time::Instant::now(), !self.motion_allowed());
+        if alpha <= 0.0 || bar.lone_title || !self.tab_hint_peek_eligible(ws, false) {
+            return Vec::new();
+        }
+        let held = super::keyboard::to_mods(ws.mods);
+        let scale = ws
+            .window
+            .as_deref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let line_h = self.overlay_text_line_height(ws);
+        let text_scale = if ws.macos_titlebar_tabs {
+            kettle_render::titlebar_tab_text_scale(
+                bar.tab_row_height(),
+                line_h,
+                scale,
+                !bar.lone_title,
+            )
+        } else {
+            1.0
+        };
+        let cell = (
+            self.overlay_text_cell_width(ws) * text_scale,
+            line_h * text_scale,
+        );
+        let inset_pill = bar.in_titlebar || bar.linux_header;
+        bar.segments
+            .iter()
+            .filter_map(|seg| {
+                let label = tab_peek_label_for_held_mods(&self.cfg.keybinds, held, seg.idx)?;
+                let rect =
+                    kettle_render::tab_peek_badge_rect(seg.rect, inset_pill, &label, cell, scale)?;
+                Some(kettle_render::TabPeekBadge {
+                    idx: seg.idx,
+                    rect,
+                    label,
+                    alpha,
+                })
+            })
+            .collect()
+    }
 }

@@ -118,6 +118,121 @@ pub fn capture_png(
     capture_png_with(cfg, cols, rows, out, DebugScene::Default)
 }
 
+/// Offscreen preview helper rendering one live `TabBar` frame through Kettle's
+/// active renderer pipeline into `out`. Used by documentation and visual-panel
+/// examples (`render_tab_peek_frames`) without exposing `Overlay::Default`.
+#[doc(hidden)]
+pub fn render_tab_bar_preview_to_png(
+    cfg: &Config,
+    tabs: &crate::TabBar,
+    focused: bool,
+    width: u32,
+    height: u32,
+    scale: f32,
+    out: &std::path::Path,
+) -> Result<()> {
+    let mut renderer = if crate::preferred_backend(cfg).backend == RendererBackend::Gpu {
+        pollster::block_on(async {
+            let Ok((instance, adapter)) = resolve_headless_adapter(cfg, "preview-renderer").await
+            else {
+                return Ok(None);
+            };
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    label: Some("kettle-preview-renderer"),
+                    required_limits: live_device_limits(adapter.limits()),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| anyhow!("device: {e:?}"))?;
+            super::Renderer::preview_with_device(
+                instance, adapter, device, queue, width, height, scale, false, cfg,
+            )
+            .map(Some)
+        })?
+    } else {
+        None
+    };
+    if renderer.is_none() {
+        renderer = Some(super::Renderer::new_cpu_offscreen(
+            width, height, scale, cfg, None,
+        )?);
+    }
+    let mut renderer = renderer.ok_or_else(|| anyhow!("failed to build preview renderer"))?;
+    let tr = Translator::new(cfg.language.resolve(kettle_i18n::os_locale));
+    let overlay = crate::Overlay {
+        text_field: None,
+        tr,
+        search: None,
+        highlights: Vec::new(),
+        links: Vec::new(),
+        hint_labels: Vec::new(),
+        hint_bounds: Vec::new(),
+        pane_statuses: Vec::new(),
+        ime_preedit: None,
+        completion: None,
+        media_paste_receipt: None,
+        media_lanes: Vec::new(),
+        media_viewer_rect: None,
+        media_pointer: None,
+        media_scrubbing: false,
+        card_hover: None,
+        ssh_query: None,
+        ssh_hint: String::new(),
+        ssh_status: None,
+        palette_query: None,
+        palette_hint: String::new(),
+        layout_picker_query: None,
+        layout_picker_hint: String::new(),
+        theme_picker_query: None,
+        theme_picker_hint: String::new(),
+        edit_title: None,
+        window_focused: focused,
+        window_opaque: false,
+        scrollbar_active: false,
+        scrollbar_hovered_pane: None,
+        scrollback_pill_hovered: None,
+        scrollback_pill_pressed: None,
+        cursor_visible: false,
+        context_menu: None,
+        context_menu_parents: Vec::new(),
+        confirm_dialog: None,
+        settings: None,
+        resize_overlay: None,
+        resize_overlay_text: None,
+        update_toast: None,
+        notices: Vec::new(),
+        prompt_jump_highlights: Vec::new(),
+        scrollbar_ease: Vec::new(),
+        pane_drop_hint: None,
+    };
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    renderer
+        .set_pending_screenshot(crate::ScreenshotRequest {
+            out_path: out.to_path_buf(),
+            output_policy: crate::ScreenshotOutputPolicy::UserSelected,
+            crop: None,
+            completion: Some(tx),
+            cancellation: None,
+            recovery_wake: None,
+        })
+        .map_err(|_| anyhow!("preview capture request rejected"))?;
+    let _ = renderer.render_frame_with_status_and_pre_present(
+        &[],
+        tabs,
+        cfg,
+        &overlay,
+        &crate::StatusBar::hidden(),
+        || {},
+    )?;
+    rx.recv_timeout(std::time::Duration::from_secs(30))?
+        .map_err(|err| anyhow!("{err}"))?;
+    Ok(())
+}
+
 /// Render a screenshot PNG; returns the **actual** (cols, rows) used after
 /// the texture-limit cap so the CLI can report what was rendered
 /// rather than what was requested (which can differ when the user asks for

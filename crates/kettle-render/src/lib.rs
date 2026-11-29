@@ -55,8 +55,8 @@ mod settings;
 mod tab_strip;
 mod terminal;
 pub use tab_strip::{
-    HorizontalTabContent, activity_lane, horizontal_tab_content_layout, tab_text_scale,
-    titlebar_tab_text_scale,
+    HorizontalTabContent, activity_lane, horizontal_tab_content_layout, tab_peek_badge_rect,
+    tab_text_scale, titlebar_tab_text_scale,
 };
 mod theme;
 mod theme_picker;
@@ -80,7 +80,7 @@ use batching::{
 };
 pub use capture::{
     DebugScene, capture_png, capture_png_with, capture_png_with_annotation, offscreen_selftest,
-    offscreen_selftest_with_config,
+    offscreen_selftest_with_config, render_tab_bar_preview_to_png,
 };
 #[cfg(test)]
 use capture::{SCREENSHOT_DEMO_VERSION, screenshot_meter, screenshot_text_buffer};
@@ -148,13 +148,13 @@ pub use overlays::{
     ContextMenu, ContextMenuRow, HintLabel, ImePreedit, MediaPasteReceiptGeometry,
     MediaPasteReceiptHit, MediaPasteReceiptKind, MediaPasteReceiptOverlay, MenuStatus, MenuToggle,
     NotificationGeometry, Overlay, PromptJumpHighlightOverlay, StatusBar, TabActivity, TabBar,
-    TabSeg, TitleEditOverlay, UpdateToastGeometry, UpdateToastHit, UpdateToastOverlay,
-    WindowControl, WindowControlButton, context_menu_row_rects, format_media_size, hint_label_rect,
-    media_paste_receipt_geometry, menu, menu_option_row, menu_row_chars, menu_row_description_left,
-    menu_row_option, notification_geometry, notification_geometry_with_notices,
-    persistent_notice_geometry, persistent_notice_geometry_at_bottom, tab_drag,
-    theme_picker_prefix, title_edit_prefix, toast_text_rows, update_toast_columns,
-    update_toast_geometry,
+    TabPeekBadge, TabSeg, TitleEditOverlay, UpdateToastGeometry, UpdateToastHit,
+    UpdateToastOverlay, WindowControl, WindowControlButton, context_menu_row_rects,
+    format_media_size, hint_label_rect, media_paste_receipt_geometry, menu, menu_option_row,
+    menu_row_chars, menu_row_description_left, menu_row_option, notification_geometry,
+    notification_geometry_with_notices, persistent_notice_geometry,
+    persistent_notice_geometry_at_bottom, tab_drag, theme_picker_prefix, title_edit_prefix,
+    toast_text_rows, update_toast_columns, update_toast_geometry,
 };
 use overlays::{
     MAX_LANE_IMAGES, NEW_TAB_MENU_GLYPH, NEW_TAB_PLUS_GLYPH, context_menu_panel_width,
@@ -652,6 +652,8 @@ pub struct Renderer {
     pane_titlebar_buffers: Vec<TextBuffer>,
     tab_buffers: Vec<TextBuffer>,
     tab_hint_buffers: Vec<TextBuffer>,
+    tab_peek_badge_buffers: Vec<TextBuffer>,
+    tab_peek_badge_texts: Vec<String>,
     hint_buffers: Vec<TextBuffer>,
     pane_status_buffers: Vec<TextBuffer>,
     /// One text buffer per row of the right-click context menu. Reused
@@ -1068,6 +1070,7 @@ impl Renderer {
                 self.card_label_texts.clear();
                 invalidate_pane_titlebar_texts(&mut self.pane_titlebar_texts);
                 self.tab_texts.clear();
+                self.tab_peek_badge_texts.clear();
                 self.tab_tooltip_text.clear();
                 self.tab_tooltip_suffix = None;
                 self.tab_tooltip_fit = (0, 0, 0);
@@ -3099,6 +3102,37 @@ impl Renderer {
                 }
                 buf.shape_until_scroll(&mut self.font_system, false);
             }
+            while self.tab_peek_badge_buffers.len() < tabbar.peek_badges.len() {
+                self.tab_peek_badge_buffers
+                    .push(TextBuffer::new(&mut self.font_system, tab_metrics));
+            }
+            self.tab_peek_badge_buffers
+                .truncate(tabbar.peek_badges.len());
+            self.tab_peek_badge_texts.truncate(tabbar.peek_badges.len());
+            for (pi, badge) in tabbar.peek_badges.iter().enumerate() {
+                if badge.alpha <= 0.0 {
+                    continue;
+                }
+                let buf = &mut self.tab_peek_badge_buffers[pi];
+                buf.set_metrics(tab_metrics);
+                buf.set_size(Some((badge.rect.2 + 8.0).max(1.0)), None);
+                if self.tab_peek_badge_texts.get(pi).map(String::as_str)
+                    != Some(badge.label.as_str())
+                {
+                    buf.set_text(
+                        &badge.label,
+                        &Attrs::new().family(Family::Name(&family)),
+                        Shaping::Advanced,
+                        None,
+                    );
+                    if pi < self.tab_peek_badge_texts.len() {
+                        self.tab_peek_badge_texts[pi].clone_from(&badge.label);
+                    } else {
+                        self.tab_peek_badge_texts.push(badge.label.clone());
+                    }
+                }
+                buf.shape_until_scroll(&mut self.font_system, false);
+            }
             if !tabbar.lone_title
                 && let Some(title_rect) = tabbar.header_title_rect
                 && title_rect.2 > 0.0
@@ -4976,6 +5010,11 @@ impl Renderer {
                 .layout_runs()
                 .next()
                 .map_or(tab_cw, |run| run.line_w);
+            let badge_accent = if tabbar.broadcast {
+                theme.palette[3]
+            } else {
+                self.ui_accent(cfg, theme)
+            };
             for (bi, s) in tabbar.segments.iter().enumerate() {
                 let (tx, ty_px, tw, th) = s.title_rect;
                 // A lone GNOME-header title sits on the header, centred on
@@ -5038,13 +5077,28 @@ impl Renderer {
                     &self.tab_texts[bi],
                     (tab_cw, tab_ch),
                 );
+                let peek_badge = if overlay.window_focused {
+                    tabbar
+                        .peek_badges
+                        .iter()
+                        .enumerate()
+                        .find(|(_, b)| b.idx == s.idx && b.alpha > 0.0)
+                } else {
+                    None
+                };
+                let safe_left_after_badge = peek_badge
+                    .map(|(_, badge)| badge.rect.0 + badge.rect.2 + (3.0 * self.scale).round());
+                let title_left_bound = safe_left_after_badge
+                    .filter(|&safe| centered_left < safe)
+                    .map_or(tx as i32, |safe| (tx as i32).max(safe.ceil() as i32))
+                    .min((tx + tw) as i32);
                 areas.push(TextArea {
                     buffer: &self.tab_buffers[bi],
                     left: centered_left,
                     top: label_top,
                     scale: 1.0,
                     bounds: TextBounds {
-                        left: tx as i32,
+                        left: title_left_bound,
                         top: ty_px as i32,
                         right: (tx + tw) as i32,
                         bottom: (ty_px + th) as i32,
@@ -5077,6 +5131,7 @@ impl Renderer {
                         s.activity,
                         self.scale,
                     )
+                    && !safe_left_after_badge.is_some_and(|safe| marker.0 < safe)
                     && let Some(ink) = chrome::activity_ink(theme, s.activity)
                 {
                     let ink =
@@ -5090,6 +5145,47 @@ impl Renderer {
                         (ink, tab_background),
                         &mut self.tab_bell_mask,
                     );
+                }
+                if let Some((pi, badge)) = peek_badge
+                    && let Some(buf) = self.tab_peek_badge_buffers.get(pi)
+                {
+                    let (badge_fill, badge_ink) = tab_strip::tab_peek_badge_colors(
+                        theme,
+                        badge_accent,
+                        tab_background,
+                        tab_backing,
+                        &mut self.chrome_colors,
+                    );
+                    tab_strip::push_tab_peek_badge_quads(
+                        &mut quads,
+                        badge.rect,
+                        badge_fill,
+                        tab_background,
+                        badge.alpha,
+                        self.scale,
+                    );
+                    let label_w = buf
+                        .layout_runs()
+                        .map(|r| r.line_w)
+                        .fold(0.0_f32, f32::max)
+                        .min(badge.rect.2);
+                    let label_left = badge.rect.0 + ((badge.rect.2 - label_w) * 0.5).max(0.0);
+                    let label_top = badge.rect.1 + ((badge.rect.3 - tab_ch) * 0.5).max(0.0);
+                    let alpha_u8 = (badge.alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    areas.push(TextArea {
+                        buffer: buf,
+                        left: label_left,
+                        top: label_top,
+                        scale: 1.0,
+                        bounds: text_bounds_for_rect(badge.rect),
+                        default_color: GColor::rgba(
+                            badge_ink.r,
+                            badge_ink.g,
+                            badge_ink.b,
+                            alpha_u8,
+                        ),
+                        custom_glyphs: &[],
+                    });
                 }
                 // `✕` close glyph — separate text area so we can color
                 // it independently of the title. Bright on hover, dim
@@ -6237,6 +6333,16 @@ impl Renderer {
             self.header_title_key.hash(&mut h);
             for segment in &tabbar.segments {
                 segment.hint.as_ref().map(|(_, text)| text).hash(&mut h);
+            }
+            tabbar.peek_badges.len().hash(&mut h);
+            for badge in &tabbar.peek_badges {
+                badge.idx.hash(&mut h);
+                badge.label.hash(&mut h);
+                badge.alpha.to_bits().hash(&mut h);
+                badge.rect.0.to_bits().hash(&mut h);
+                badge.rect.1.to_bits().hash(&mut h);
+                badge.rect.2.to_bits().hash(&mut h);
+                badge.rect.3.to_bits().hash(&mut h);
             }
             self.tabbar_text.hash(&mut h);
             self.status_bar_text.hash(&mut h);
