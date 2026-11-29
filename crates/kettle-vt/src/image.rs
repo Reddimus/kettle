@@ -15,10 +15,24 @@ pub const MAX_IMAGE_DIM: u32 = 8192;
 /// pathological shapes; the byte cap limits any one retained image to 64 MiB.
 pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DecodeError {
     InvalidImage,
     NoSpace,
+    ProcessNoSpace { needed: usize },
+}
+
+impl DecodeError {
+    pub(crate) fn from_reserve(err: crate::graphics_limits::ReserveError) -> Self {
+        match err {
+            crate::graphics_limits::ReserveError::Process { needed } => {
+                Self::ProcessNoSpace { needed }
+            }
+            crate::graphics_limits::ReserveError::Scope
+            | crate::graphics_limits::ReserveError::Transient
+            | crate::graphics_limits::ReserveError::Image => Self::NoSpace,
+        }
+    }
 }
 
 /// A decoded image plus placement metadata (kitty image/placement ids +
@@ -318,8 +332,8 @@ impl ImageData {
             decode_cap
         };
         let _scratch = budget
-            .reserve_transient_cpu(scratch)
-            .ok_or(DecodeError::NoSpace)?;
+            .reserve_transient_cpu_checked(scratch)
+            .map_err(DecodeError::from_reserve)?;
         let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|_| DecodeError::InvalidImage)?;
@@ -348,8 +362,8 @@ impl ImageData {
             return Err(DecodeError::InvalidImage);
         }
         let output = budget
-            .reserve_image_cpu(expected)
-            .ok_or(DecodeError::NoSpace)?;
+            .reserve_image_cpu_checked(expected)
+            .map_err(DecodeError::from_reserve)?;
         let img = image::DynamicImage::from_decoder(decoder)
             .map_err(|_| DecodeError::InvalidImage)?
             .into_rgba8();

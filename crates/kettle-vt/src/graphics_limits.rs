@@ -171,6 +171,15 @@ impl Default for GraphicsBudget {
     }
 }
 
+/// Why a storage reservation attempt was rejected by a graphics account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReserveError {
+    Process { needed: usize },
+    Scope,
+    Transient,
+    Image,
+}
+
 impl GraphicsBudget {
     pub(crate) fn next_image_order(&self) -> Option<u64> {
         let counter = &self.scope.image_order;
@@ -212,6 +221,10 @@ impl GraphicsBudget {
 
     pub(crate) fn retained_cpu_bytes(&self) -> usize {
         self.scope.cpu.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn process_cpu_bytes(&self) -> usize {
+        self.process.cpu.load(Ordering::Acquire)
     }
 
     pub fn limits(&self) -> GraphicsLimits {
@@ -284,10 +297,17 @@ impl GraphicsBudget {
 
     /// Reserve retained CPU image memory in both this terminal and the process.
     pub(crate) fn reserve_image_cpu(&self, bytes: usize) -> Option<GraphicsReservation> {
+        self.reserve_image_cpu_checked(bytes).ok()
+    }
+
+    pub(crate) fn reserve_image_cpu_checked(
+        &self,
+        bytes: usize,
+    ) -> Result<GraphicsReservation, ReserveError> {
         if bytes == 0 || bytes > self.limits.image_bytes {
-            return None;
+            return Err(ReserveError::Image);
         }
-        self.reserve(Resource::Cpu, bytes, true)
+        self.reserve_checked(Resource::Cpu, bytes, true)
     }
 
     /// Reserve retained CPU storage that is not an image, such as a
@@ -302,10 +322,17 @@ impl GraphicsBudget {
 
     /// Reserve short-lived decode/escape storage in this terminal and process.
     pub fn reserve_transient_cpu(&self, bytes: usize) -> Option<GraphicsReservation> {
+        self.reserve_transient_cpu_checked(bytes).ok()
+    }
+
+    pub(crate) fn reserve_transient_cpu_checked(
+        &self,
+        bytes: usize,
+    ) -> Result<GraphicsReservation, ReserveError> {
         if bytes == 0 {
-            return None;
+            return Err(ReserveError::Transient);
         }
-        self.reserve(Resource::Cpu, bytes, false)
+        self.reserve_checked(Resource::Cpu, bytes, false)
     }
 
     /// Reserve short-lived renderer storage in the process GPU account only.
@@ -345,19 +372,28 @@ impl GraphicsBudget {
         bytes: usize,
         retained: bool,
     ) -> Option<GraphicsReservation> {
+        self.reserve_checked(resource, bytes, retained).ok()
+    }
+
+    fn reserve_checked(
+        &self,
+        resource: Resource,
+        bytes: usize,
+        retained: bool,
+    ) -> Result<GraphicsReservation, ReserveError> {
         let process_limit = match resource {
             Resource::Cpu => self.limits.process_cpu_bytes,
             Resource::Gpu => self.limits.process_gpu_bytes,
         };
         let process_counter = counter(&self.process, resource);
         if !try_add(process_counter, bytes, process_limit) {
-            return None;
+            return Err(ReserveError::Process { needed: bytes });
         }
         if retained {
             let scope_counter = counter(&self.scope, resource);
             if !try_add(scope_counter, bytes, self.limits.retained_bytes) {
                 subtract(process_counter, bytes);
-                return None;
+                return Err(ReserveError::Scope);
             }
         }
         if matches!(resource, Resource::Cpu) && !retained {
@@ -367,7 +403,7 @@ impl GraphicsBudget {
                 self.limits.transient_cpu_bytes,
             ) {
                 subtract(process_counter, bytes);
-                return None;
+                return Err(ReserveError::Transient);
             }
             #[cfg(test)]
             self.transient.peak.fetch_max(
@@ -375,7 +411,7 @@ impl GraphicsBudget {
                 Ordering::AcqRel,
             );
         }
-        Some(GraphicsReservation {
+        Ok(GraphicsReservation {
             budget: self.clone(),
             resource,
             bytes,
