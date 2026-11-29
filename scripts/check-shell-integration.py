@@ -447,6 +447,61 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
                 "Bash command markers included prompt processing or split a command: "
                 f"{prompt!r}: {marks!r}; stderr={result.stderr!r}"
             )
+    # Re-sourcing kettle.bash must stay idempotent and keep __kettle_prompt_ready
+    # excluded from DEBUG trapping and PROMPT_COMMAND/PS1 duplication.
+    idempotent_program = (
+        'PS1=\'\'\n'
+        'source "$1"\n'
+        'source "$1"\n'
+        'printf "PS1_COUNT=%s\\n" "$(grep -o "133;B" <<<"$PS1" | wc -l | tr -d " ")"\n'
+        'printf KETTLE_IDEM_CMD; true\n'
+        "exit 0\n"
+    )
+    idem = subprocess.run(
+        [
+            executable, "--noprofile", "--norc", "-i", "-s", "--",
+            str(INTEGRATION / "kettle.bash"),
+        ],
+        input=idempotent_program.encode("ascii"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=10,
+        check=False,
+    )
+    if (
+        idem.returncode != 0
+        or b"PS1_COUNT=1" not in idem.stdout
+        or idem.stdout.count(b"\x1b]133;C\x07") != 4
+        or idem.stdout.count(b"\x1b]133;A;") != 4
+        or idem.stderr.count(b"\x1b]133;B\x07") != 4
+    ):
+        raise RuntimeError(
+            "Bash re-sourcing duplicated hooks/PS1 or emitted spurious 133;C: "
+            f"rc={idem.returncode} stdout={idem.stdout!r} stderr={idem.stderr!r}"
+        )
+    # Empty-label candidates are skipped and `$selected` remaps to emitted index.
+    completion_probe = run(
+        [
+            executable,
+            "--noprofile",
+            "--norc",
+            "-c",
+            r"""PS1=''; source "$1"
+               kettle_completion_show completion bash 0 "" desc0 real desc1
+               kettle_completion_show completion bash 1 "" desc0 real desc1""",
+            "fixture",
+            str(INTEGRATION / "kettle.bash"),
+        ],
+        "Bash completion skips empty labels and remaps selected",
+        timeout=10,
+    )
+    if (
+        b"1;show;1;completion;;bash;real;desc1\x07" not in completion_probe
+        or b"1;show;2;completion;0;bash;real;desc1\x07" not in completion_probe
+    ):
+        raise RuntimeError(
+            f"Unexpected bash completion output: {completion_probe!r}"
+        )
     print("Bash command timing markers fixture: PASS")
 
 

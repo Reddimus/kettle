@@ -91,7 +91,8 @@ __kettle_completion_encode() {
 kettle_completion_show() {
   local LC_ALL=C kind="${1:-completion}" source="${2:-bash}" selected="$3"
   shift 3 || return
-  local payload body='' label description addition count=0
+  local payload body='' label description addition emitted_selected=''
+  local count=0 input_index=0
   case "$kind" in
     completion|prediction) ;;
     *) kind=completion ;;
@@ -105,19 +106,20 @@ kettle_completion_show() {
     __kettle_completion_encode "$1" 64 label
     __kettle_completion_encode "$2" 256 description
     shift 2
+    (( input_index++ ))
     [[ -n "$label" ]] || continue
     addition=";$label;$description"
     (( 128 + ${#source} + ${#body} + ${#addition} <= 30000 )) || break
     body+="$addition"
+    if [[ -n "$selected" ]] && (( 10#$selected == input_index - 1 )); then
+      emitted_selected=$count
+    fi
     (( count++ ))
   done
   if (( count == 0 )); then
     kettle_completion_clear
   else
-    if [[ -n "$selected" ]] && (( 10#$selected >= count )); then
-      selected=''
-    fi
-    payload="777;kettle-completion;1;show;$__kettle_completion_generation;$kind;$selected;$source$body"
+    payload="777;kettle-completion;1;show;$__kettle_completion_generation;$kind;$emitted_selected;$source$body"
     printf '\033]%s\007' "$payload"
   fi
 }
@@ -216,14 +218,18 @@ __kettle_prompt_ready() {
 # worse than doing nothing, since bash below 5.1 ignores an array-valued
 # PROMPT_COMMAND entirely.
 # shellcheck disable=SC2128,SC2178 # The fallback arm is specifically scalar.
-case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
-  "declare -a"*) PROMPT_COMMAND=(__kettle_pc "${PROMPT_COMMAND[@]}" __kettle_prompt_ready) ;;
-  *) PROMPT_COMMAND="__kettle_pc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"$'\n__kettle_prompt_ready' ;;
-esac
-PS1='\[\033]133;B\007\]'"$PS1"
-__kettle_command_ready=0
-trap 'if [[ ${__kettle_command_ready:-0} == 1 && $BASH_COMMAND != __kettle_pc &&
-    $BASH_COMMAND != __kettle_correlation_arm && ${FUNCNAME[0]-} != __kettle_correlation_arm ]]; then
+if [[ -z ${__kettle_shell_integration_installed-} ]]; then
+  __kettle_shell_integration_installed=1
+  case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+    "declare -a"*) PROMPT_COMMAND=(__kettle_pc "${PROMPT_COMMAND[@]}" __kettle_prompt_ready) ;;
+    *) PROMPT_COMMAND="__kettle_pc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"$'\n__kettle_prompt_ready' ;;
+  esac
+  PS1='\[\033]133;B\007\]'"$PS1"
   __kettle_command_ready=0
-  __kettle_command_begin
-fi' DEBUG
+  trap 'if [[ ${__kettle_command_ready:-0} == 1 && $BASH_COMMAND != __kettle_pc &&
+      $BASH_COMMAND != __kettle_prompt_ready &&
+      $BASH_COMMAND != __kettle_correlation_arm && ${FUNCNAME[0]-} != __kettle_correlation_arm ]]; then
+    __kettle_command_ready=0
+    __kettle_command_begin
+  fi' DEBUG
+fi
