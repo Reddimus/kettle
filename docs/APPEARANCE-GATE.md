@@ -34,10 +34,8 @@ validation and universal packaging checks for the 6.0-era bundle.
   blur off), `opaque-blur` (opacity 1.0, blur on), `custom-bg`, `light-start`
   (cold light theme under system Dark) and `borderless`, plus resize,
   fullscreen round trips, two-tab/one-tab transitions and live light/dark
-  toggles. All 35 recorded one-tab geometries match the current spec (the tab
-  starts the strip and keeps a 48 pt drag lane); 7 older script assertions
-  failed only because the script still checked the superseded centred lone-tab
-  layout.
+  toggles. (Those `9d1e754e9` captures predated the centered titlebar-tab spec
+  introduced in PR #968 and are superseded by final 6.0.0 native captures.)
 - **Visual review (83 composited captures across 23 review items):** Material
   reaches both rounded top corners cleanly without seams or clear strips in
   `default`, `opaque` and `opaque-blur`; `borderless` stays visible across

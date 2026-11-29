@@ -26,12 +26,12 @@ releases remain authoritative for what has actually shipped.
   formula and Arch `PKGBUILD` from verified archives so their checksums cannot
   refer to a different version.
 
-## Planned platform transition
+## Platform transition
 
-- `v3.3.0` is the final Windows-supported release. It retains the Windows
-  archive, installer, and signed update target and teaches installed clients to
+- `v3.3.0` was the final Windows-supported release. It retained the Windows
+  archive, installer, and signed update target and taught installed clients to
   explain the later missing target.
-- `v4.0.0` removes Windows distribution support. Retained Windows CI is compile
+- `v4.0.0` removed Windows distribution support. Retained Windows CI is compile
   and regression coverage for conditional code, not a package or support claim.
 
 ## Release eras
@@ -55,6 +55,16 @@ releases remain authoritative for what has actually shipped.
   keyboard text selection, package-template lockstep, bounded/private recording
   retention, graphics-resource accounting, hardened control/MCP and durable
   state boundaries, and restartable installer-owned updates.
+- `v4.0.0` to `v4.9.0` (2026-08-24 to 2026-10-02): Unix-first transition,
+  Wayland clipboard and primary-selection hardening, macOS native titlebar and
+  material support, Lua sandbox hardening, scrollback search, and `kettle ctl`/`mcp`.
+- `v5.0.0` to `v5.9.0` (2026-10-11 to 2026-11-03): multilingual UI (`en`/`es`),
+  Settings panel, sandboxed `kettle-media-worker` (Mermaid, SVG, raster, PDF,
+  video preview/sound), shell completion cards, and GNOME client header bars.
+- `v6.0.0` (2026-11-27): Linux CPU shared-memory default renderer, quick
+  terminal with Wayland GlobalShortcuts portal, macOS centered titlebar tabs and
+  two-row GNOME header tabs, compact scrollback rows, micro-animations, and
+  expanded keybind/theme/navigation UX.
 
 ## Maintainer checks
 

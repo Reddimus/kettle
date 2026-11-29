@@ -5,7 +5,7 @@ Windows-supported release, and the PowerShell benchmark suite is available in
 the [`v3.3.0` source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
 Kettle 4.0 keeps the macOS and Linux comparators in the current checkout.
 
-## Unreleased — first-window GPU init on Linux (NVIDIA)
+## v6.0.0 — first-window GPU init on Linux (NVIDIA)
 
 Measured on 2026-11-18 on an Ubuntu 26.04.1 host with GNOME Shell 50.1, an
 NVIDIA RTX 2080 (driver 595.99.02) and an i9-10900K. Each run was a cold
@@ -67,7 +67,7 @@ on `main`, and the setup after the device 43.8 against 77.1 ms. A screenshot
   caches, macOS and Windows were not measured. Adapter and device setup is
   still 214 ms of the 314.
 
-## Unreleased — compact scrollback rows (Linux)
+## v6.0.0 — compact scrollback rows (Linux)
 
 History rows stop storing the blank cells that end them (see
 [Scrollback row storage](ARCHITECTURE.md#scrollback-row-storage)). Measured

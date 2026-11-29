@@ -99,6 +99,7 @@ Before requesting review, check that:
 | `crates/kettle-media-worker` | Worker executable, containment, playback and limits |
 | `crates/kettle-media-render` | Raster/SVG/diagram decoding in the worker |
 | `crates/kettle-media-native` | Native video and trusted FFmpeg/ffprobe runs |
+| `crates/kettle-test-support` | Shared test fixtures and workspace drift guards |
 | `scripts/`, `packaging/`, `.github/` | Local tools, distribution assets and CI |
 
 [Architecture](docs/ARCHITECTURE.md) describes crate boundaries and invariants.
