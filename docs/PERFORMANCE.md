@@ -1,9 +1,10 @@
 # Performance
 
-Windows measurements on this page are historical. Kettle 3.3.0 is the final
-Windows-supported release, and the PowerShell benchmark suite is available in
-the [`v3.3.0` source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
-Kettle 4.0 keeps the macOS and Linux comparators in the current checkout.
+Benchmark numbers below record their Kettle version, host hardware, and run
+conditions. See **Reproducing** and **Methodology** below to run local
+comparisons; Kettle 4.0+ maintains macOS and Linux comparators in-tree, while
+Windows results remain archival from the
+[v3.3.0 source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
 
 ## 5.0.0 — release checks
 
