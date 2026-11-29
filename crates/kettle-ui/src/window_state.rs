@@ -1109,6 +1109,77 @@ impl TitlebarStrip {
     }
 }
 
+/// How long a Settings toggle switch animates between states.
+pub(crate) const SETTINGS_TOGGLE_ANIM_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(140);
+/// How long a prompt-jump arrival wash stays visible.
+pub(crate) const PROMPT_JUMP_HIGHLIGHT_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(450);
+/// How long an Auto scrollbar eases between rest and active states.
+pub(crate) const SCROLLBAR_EASE_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(120);
+
+/// Active prompt-jump row highlight state for one pane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PromptJumpHighlight {
+    pub(crate) row: u64,
+    pub(crate) started: std::time::Instant,
+    pub(crate) reduce_motion: bool,
+}
+
+/// Active scrollbar rest/active transition for one pane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollbarEase {
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+    pub(crate) started: std::time::Instant,
+}
+
+impl ScrollbarEase {
+    pub(crate) fn value_at(self, now: std::time::Instant) -> Option<f32> {
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed >= SCROLLBAR_EASE_DURATION {
+            return None;
+        }
+        let u = elapsed.as_secs_f32() / SCROLLBAR_EASE_DURATION.as_secs_f32();
+        let eased = crate::motion::ease_out_cubic(u);
+        Some(self.from + (self.to - self.from) * eased)
+    }
+}
+
+pub(crate) fn settings_toggle_value_at(
+    from: f32,
+    to: f32,
+    started: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<f32> {
+    let elapsed = now.saturating_duration_since(started);
+    if elapsed >= SETTINGS_TOGGLE_ANIM_DURATION {
+        return None;
+    }
+    let u = elapsed.as_secs_f32() / SETTINGS_TOGGLE_ANIM_DURATION.as_secs_f32();
+    let eased = crate::motion::ease_out_cubic(u);
+    Some(from + (to - from) * eased)
+}
+
+pub(crate) fn prompt_jump_alpha_at(
+    highlight: PromptJumpHighlight,
+    motion_allowed: bool,
+    now: std::time::Instant,
+) -> Option<f32> {
+    let elapsed = now.saturating_duration_since(highlight.started);
+    if elapsed >= PROMPT_JUMP_HIGHLIGHT_DURATION {
+        return None;
+    }
+    if highlight.reduce_motion || !motion_allowed {
+        Some(0.14)
+    } else {
+        let u = elapsed.as_secs_f32() / PROMPT_JUMP_HIGHLIGHT_DURATION.as_secs_f32();
+        let eased = crate::motion::ease_out_cubic(u);
+        Some(0.22 * (1.0 - eased))
+    }
+}
+
 pub(crate) struct WindowState {
     /// Stable per-window sequence number (1-based, process-lifetime unique).
     /// Exposed to agents via the ctl API and used as the map key. Never
@@ -1563,6 +1634,7 @@ pub(crate) struct WindowState {
     pub(crate) last_blink: std::time::Instant,
     pub(crate) term_animation_active: bool,
     pub(crate) term_animation_tick_at: Option<std::time::Instant>,
+    pub(crate) micro_animation_tick_at: Option<std::time::Instant>,
     /// The last keystroke, paste, focus change, or settings change. The cursor
     /// stops blinking `cursor-blink-timeout` after it. Output does not count.
     pub(crate) last_blink_activity: std::time::Instant,
@@ -1574,6 +1646,15 @@ pub(crate) struct WindowState {
     /// Entries are dropped by the idle loop once `BELL_FLASH_DURATION` has
     /// passed, so a pane that closes mid-flash cannot leak one.
     pub(crate) bell_flashes: std::collections::HashMap<u64, std::time::Instant>,
+    /// Active Settings switch transitions keyed by setting key (`from, to, started`).
+    pub(crate) settings_toggle_anims:
+        std::collections::HashMap<&'static str, (f32, f32, std::time::Instant)>,
+    /// Active prompt-jump arrival washes keyed by pane id.
+    pub(crate) prompt_jump_highlights: std::collections::HashMap<u64, PromptJumpHighlight>,
+    /// Active scrollbar ease transitions keyed by pane id.
+    pub(crate) scrollbar_ease: std::collections::HashMap<u64, ScrollbarEase>,
+    /// Last seen discrete scrollbar active state per pane, for transition detection.
+    pub(crate) last_scrollbar_targets: std::collections::HashMap<u64, bool>,
     /// The pane whose unanswered focused bell the last repaint was asked to
     /// mark (`Mux::focused_bell_pane`), so a change repaints once.
     pub(crate) focused_bell_drawn: Option<u64>,
@@ -2124,10 +2205,15 @@ impl WindowState {
             last_blink: std::time::Instant::now(),
             term_animation_active: false,
             term_animation_tick_at: None,
+            micro_animation_tick_at: None,
             last_blink_activity: std::time::Instant::now(),
             blink_layer: crate::cursor_blink::BlinkLayer::default(),
             cursor_exit_log: crate::cursor_exit_log::CursorExitLog::default(),
             bell_flashes: std::collections::HashMap::new(),
+            settings_toggle_anims: std::collections::HashMap::new(),
+            prompt_jump_highlights: std::collections::HashMap::new(),
+            scrollbar_ease: std::collections::HashMap::new(),
+            last_scrollbar_targets: std::collections::HashMap::new(),
             focused_bell_drawn: None,
             last_paint: None,
             output_pacer: OutputPaintPacer::default(),

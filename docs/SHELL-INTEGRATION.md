@@ -70,7 +70,8 @@ releases ended in 3.3.0. WSL shells need manual setup inside their distribution.
 ## Completed-command marks
 
 Completed commands with an OSC 133 D exit status leave a tick along the right
-edge of the terminal, over the scrollbar track: a thin green tick for success
+edge of the terminal, over the scrollbar track (and a slim left-gutter status
+indicator inside horizontal padding when present): a thin green tick for success
 (exit code 0), a thicker red tick for failure. On a drawn scrollbar a tick
 takes a lighter or darker shade of its colour where needed to stand out from
 the channel and the background, or from the thumb where it crosses it, and is

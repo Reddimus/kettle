@@ -1119,3 +1119,156 @@ fn reduced_motion_reaches_the_background_before_it_is_scheduled_or_drawn() {
         .expect("sync_background_motion");
     assert!(sync.contains("renderer.set_background_motion(self.motion_allowed(), now);"));
 }
+
+#[test]
+fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    // Settings toggle ease finishes at 140 ms.
+    assert!(crate::window_state::settings_toggle_value_at(0.0, 1.0, start, start).is_some());
+    let mid = crate::window_state::settings_toggle_value_at(
+        0.0,
+        1.0,
+        start,
+        start + Duration::from_millis(70),
+    )
+    .expect("midpoint toggle ease");
+    assert!(mid > 0.5 && mid < 1.0, "cubic ease-out at halfway: {mid}");
+    assert_eq!(
+        crate::window_state::settings_toggle_value_at(
+            0.0,
+            1.0,
+            start,
+            start + crate::window_state::SETTINGS_TOGGLE_ANIM_DURATION,
+        ),
+        None
+    );
+
+    // Prompt jump fades over 450 ms with motion allowed and stays flat static under reduce-motion.
+    let animated = crate::window_state::PromptJumpHighlight {
+        row: 42,
+        started: start,
+        reduce_motion: false,
+    };
+    let reduced = crate::window_state::PromptJumpHighlight {
+        row: 42,
+        started: start,
+        reduce_motion: true,
+    };
+    let a0 = crate::window_state::prompt_jump_alpha_at(animated, true, start).unwrap();
+    let a1 = crate::window_state::prompt_jump_alpha_at(
+        animated,
+        true,
+        start + Duration::from_millis(225),
+    )
+    .unwrap();
+    assert!(a0 > a1 && a1 > 0.0);
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(
+            animated,
+            false,
+            start + Duration::from_millis(100),
+        ),
+        Some(0.14),
+        "live reduced-motion toggle must snap active prompt washes to static tint"
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(reduced, true, start),
+        Some(0.14)
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(reduced, true, start + Duration::from_millis(300)),
+        Some(0.14)
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(
+            reduced,
+            true,
+            start + crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
+        ),
+        None
+    );
+
+    // Scrollbar ease finishes cleanly at 120 ms.
+    let ease = crate::window_state::ScrollbarEase {
+        from: 0.0,
+        to: 1.0,
+        started: start,
+    };
+    assert!(ease.value_at(start + Duration::from_millis(60)).is_some());
+    assert_eq!(
+        ease.value_at(start + crate::window_state::SCROLLBAR_EASE_DURATION),
+        None
+    );
+
+    // Scheduling keeps reduced-motion prompt wash out of continuous redraws and paces micro-animations.
+    let src = production_source();
+    let wait = src
+        .split("fn about_to_wait_inner(")
+        .nth(1)
+        .expect("about_to_wait_inner");
+    assert!(wait.contains("!h.reduce_motion"));
+    assert!(wait.contains("if let Some(next) = prompt_static_wait"));
+    assert!(
+        wait.contains("terminal_animation_tick(micro_anim_active, now, &mut ws.micro_animation_tick_at)")
+    );
+    assert!(wait.contains("|| micro_anim_due"));
+
+    // Hidden scrollbars and inactive tabs must not populate `scrollbar_ease`.
+    let (mux, panes) = title_test_tab_mux(2);
+    // Tab 1 is now active; pane `panes[0]` sits in inactive tab 0 with history.
+    {
+        let mut term = mux.panes[&panes[0]].term.term.lock().unwrap();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *term, &"row\r\n".repeat(40).into_bytes());
+        term.scroll_display(alacritty_terminal::grid::Scroll::Delta(1));
+    }
+    let mut ws = WindowState::new(1, mux);
+    super::sync_scrollbar_ease_with(&mut ws, kettle_config::ScrollbarMode::Auto, true, start);
+    assert!(ws.scrollbar_ease.is_empty());
+
+    // Switch back to tab 0 so the scrolled pane is active, then verify clearing history and `Never` cancel ramps.
+    assert!(ws.mux.focus_pane(panes[0]));
+    super::sync_scrollbar_ease_with(&mut ws, kettle_config::ScrollbarMode::Auto, true, start);
+    assert_eq!(ws.last_scrollbar_targets.get(&panes[0]).copied(), Some(true));
+    ws.mux.panes[&panes[0]]
+        .term
+        .term
+        .lock()
+        .unwrap()
+        .grid_mut()
+        .scroll_display(alacritty_terminal::grid::Scroll::Bottom);
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Auto,
+        true,
+        start + Duration::from_millis(10),
+    );
+    assert!(ws.scrollbar_ease.contains_key(&panes[0]));
+    ws.mux.panes[&panes[0]]
+        .term
+        .term
+        .lock()
+        .unwrap()
+        .grid_mut()
+        .clear_history();
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Auto,
+        true,
+        start + Duration::from_millis(20),
+    );
+    assert!(ws.scrollbar_ease.is_empty());
+    assert!(!ws.last_scrollbar_targets.contains_key(&panes[0]));
+
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Never,
+        true,
+        start + Duration::from_millis(30),
+    );
+    assert!(ws.scrollbar_ease.is_empty());
+    assert!(ws.last_scrollbar_targets.is_empty());
+    ws.mux.kill_children();
+}

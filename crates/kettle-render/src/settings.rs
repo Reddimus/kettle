@@ -435,6 +435,9 @@ pub struct SettingsRow {
     /// so its control keeps one width while the value changes. `0` sizes it
     /// to the value shown.
     pub value_cols: usize,
+    /// Optional normalized toggle position in `0.0..=1.0` while an interactive
+    /// switch ease animation is in flight.
+    pub toggle_progress: Option<f32>,
 }
 
 impl SettingsRow {
@@ -1645,6 +1648,13 @@ pub(crate) fn settings_row_surfaces(
 ) -> Vec<SettingsSurface> {
     let switch = matches!(data.control, SettingsControl::Toggle(_));
     let on = switch && settings_knob_on_right(data) && !data.unavailable;
+    let switch_t = if switch && !data.unavailable {
+        data.toggle_progress
+            .map_or(if on { 1.0 } else { 0.0 }, |p| p.clamp(0.0, 1.0))
+    } else {
+        0.0
+    };
+    let switch_active = switch && !data.unavailable && switch_t >= 0.5;
     let well = matches!(data.control, SettingsControl::Value | SettingsControl::Text);
     // A switch or a choice under the pointer moves its own fill, so it
     // answers the pointer on the focused row too, whose fill stays.
@@ -1652,12 +1662,15 @@ pub(crate) fn settings_row_surfaces(
         hover,
         Some(SettingsHover::Choice(index) | SettingsHover::Switch(index)) if index == row.index
     );
-    let resting = match (switch, data.unavailable, on, well) {
-        (true, true, _, _) => bg,
-        (true, false, true, _) => palette.switch_on,
-        (true, false, false, _) => palette.well,
-        (false, _, _, true) => palette.well,
-        (false, _, _, false) => bg,
+    let resting = match (switch, data.unavailable, data.toggle_progress, on, well) {
+        (true, true, _, _, _) => bg,
+        (true, false, Some(_), _, _) => {
+            super::color::over(palette.well, palette.switch_on, f64::from(switch_t), false)
+        }
+        (true, false, None, true, _) => palette.switch_on,
+        (true, false, None, false, _) => palette.well,
+        (false, _, _, _, true) => palette.well,
+        (false, _, _, _, false) => bg,
     };
     let fill = if pressed && !well {
         settings_pressable(resting)
@@ -1752,7 +1765,7 @@ pub(crate) fn settings_row_surfaces(
     } else if switch {
         // On, the solid track needs an outline only where an extreme accent/row
         // combination leaves it below `SWITCH_CONTRAST` against the row fill.
-        let (stroke, width) = if on {
+        let (stroke, width) = if switch_active {
             let need = super::color::contrast_ratio(fill, row_around) < SWITCH_CONTRAST;
             (switch_stroke, if need { scale } else { 0.0 })
         } else {
@@ -1767,12 +1780,17 @@ pub(crate) fn settings_row_surfaces(
         let d = settings_switch_thumb(h, scale);
         let inset = 3.0 * scale;
         let (left, right) = (x + inset, (x + w - d - inset).max(x + inset));
-        // The symbol sits where the thumb goes in the other state.
-        let (thumb_x, symbol_x) = if settings_knob_on_right(data) {
-            (right, left)
+        let thumb_x = if data.unavailable {
+            if settings_knob_on_right(data) {
+                right
+            } else {
+                left
+            }
         } else {
-            (left, right)
+            left + (right - left) * switch_t
         };
+        let symbol_on_right = thumb_x < (left + right) * 0.5;
+        let symbol_x = if symbol_on_right { right } else { left };
         let middle = y + h / 2.0;
         let thumb = (thumb_x, middle - d / 2.0, d, d);
         if data.unavailable {
@@ -1781,12 +1799,12 @@ pub(crate) fn settings_row_surfaces(
                 super::color::with_min_contrast(switch_stroke, fill, super::chrome::ICON_CONTRAST);
             shape(thumb, fill, ring, 1.5 * scale, d / 2.0);
         } else {
-            let ink = if on {
+            let ink = if switch_active {
                 palette.switch_thumb
             } else {
                 palette.switch_off_ink
             };
-            if on {
+            if switch_active {
                 // A one-pixel shadow under the thumb lifts it off the track.
                 let shadow = super::color::over(fill, Rgb::new(0, 0, 0), 0.25, false);
                 shape(
@@ -1800,11 +1818,11 @@ pub(crate) fn settings_row_surfaces(
             shape(thumb, ink, ink, 0.0, d / 2.0);
             let stroke = settings_switch_stroke(scale);
             let size = settings_switch_symbol(h).max(2.0 * stroke);
-            let symbol_w = if on { stroke } else { size };
-            let (free_start, free_end) = if settings_knob_on_right(data) {
-                (x + inset, thumb.0)
-            } else {
+            let symbol_w = if switch_active { stroke } else { size };
+            let (free_start, free_end) = if symbol_on_right {
                 (thumb.0 + d, x + w - inset)
+            } else {
+                (x + inset, thumb.0)
             };
             let min_x = (free_start + scale).ceil();
             let max_x = (free_end - symbol_w - scale).floor();
@@ -1813,7 +1831,7 @@ pub(crate) fn settings_row_surfaces(
                     .round()
                     .clamp(min_x, max_x);
                 let sy = (middle - size / 2.0).round();
-                if on {
+                if switch_active {
                     shape((sx, sy, stroke, size), ink, ink, 0.0, stroke / 2.0);
                 } else {
                     shape((sx, sy, size, size), fill, ink, stroke, size / 2.0);

@@ -605,6 +605,9 @@ impl App {
                 id,
                 p.term.history_rows_pushed_by_last_resize(),
             );
+            if p.term.history_rows_pushed_by_last_resize().is_none() {
+                ws.prompt_jump_highlights.remove(&id);
+            }
             if let Err(error) = resized {
                 native_resize_failed = true;
                 log::warn!(

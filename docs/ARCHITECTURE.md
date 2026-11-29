@@ -6469,12 +6469,18 @@ changes from earlier user snippets. Zsh wrappers accept readable text or compile
 
 The core reader stores bounded known command outcomes separately from prompt
 navigation, anchored to primary-grid document rows at command start. The UI
-captures outcomes into render snapshots. `scrollbar::command_tick_rect` places
-a tick across the scrollbar's column. `kettle_render::pane_scrollbar_geometry`
-gives that column, the thumb and the pointer's hit strip to rendering, the
-pointer, AccessKit and control diagnostics alike, so each sees the bar as it
-is painted, widened or not. Terminal grid, text hit tests and IME layout do
-not change.
+captures outcomes into render snapshots and returns target monotonic prompt rows
+from `Terminal::jump_to_prompt_row` so prompt jumps trigger a bounded 450 ms
+arrival wash (or a wake-once static tint under `reduce-motion`) without shifting
+text layout. `scrollbar::command_tick_rect` places a tick across the scrollbar's
+column alongside a 2 px left-gutter exit-status bar on visible command rows
+(contrast-checked theme green on zero, red on non-zero). Settings switches and
+`auto` scrollbars ease via cubic ease-out (`140 ms` / `120 ms`) when motion is
+allowed and snap with zero idle wakeups once settled; the resize chip remains
+static and wake-once. `kettle_render::pane_scrollbar_geometry` gives that
+column, the thumb and the pointer's hit strip to rendering, the pointer,
+AccessKit and control diagnostics alike, so each sees the bar as it is painted,
+widened or not. Terminal grid, text hit tests and IME layout do not change.
 
 ## Process exits and persistent chrome notices
 

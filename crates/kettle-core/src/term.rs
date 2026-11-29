@@ -5649,6 +5649,7 @@ fn rebase_prompt_marks_after_column_reflow(
 
 /// Prune marks that have left the retained grid, then find the display offset
 /// of the adjacent prompt (see [`prompt_navigation_target`]).
+#[cfg(test)]
 fn prompt_navigation_offset(
     ring: &mut std::collections::VecDeque<u64>,
     history_origin: u64,
@@ -5657,11 +5658,30 @@ fn prompt_navigation_offset(
     display_offset: usize,
     previous: bool,
 ) -> Option<usize> {
+    prompt_navigation_offset_with_row(
+        ring,
+        history_origin,
+        history_size,
+        screen_lines,
+        display_offset,
+        previous,
+    )
+    .map(|(_, offset)| offset)
+}
+
+fn prompt_navigation_offset_with_row(
+    ring: &mut std::collections::VecDeque<u64>,
+    history_origin: u64,
+    history_size: usize,
+    screen_lines: usize,
+    display_offset: usize,
+    previous: bool,
+) -> Option<(u64, usize)> {
     let retained_end = history_origin
         .saturating_add(history_size as u64)
         .saturating_add(screen_lines as u64);
     ring.retain(|mark| *mark >= history_origin && *mark < retained_end);
-    prompt_navigation_target(
+    prompt_navigation_target_with_row(
         ring,
         history_origin,
         history_size,
@@ -5683,6 +5703,25 @@ fn prompt_navigation_target(
     display_offset: usize,
     previous: bool,
 ) -> Option<usize> {
+    prompt_navigation_target_with_row(
+        ring,
+        history_origin,
+        history_size,
+        screen_lines,
+        display_offset,
+        previous,
+    )
+    .map(|(_, offset)| offset)
+}
+
+fn prompt_navigation_target_with_row(
+    ring: &std::collections::VecDeque<u64>,
+    history_origin: u64,
+    history_size: usize,
+    screen_lines: usize,
+    display_offset: usize,
+    previous: bool,
+) -> Option<(u64, usize)> {
     let screen_top = history_origin.saturating_add(history_size as u64);
     let retained_end = screen_top.saturating_add(screen_lines as u64);
     let retained = ring
@@ -5698,7 +5737,7 @@ fn prompt_navigation_target(
     }?;
 
     let offset = screen_top.saturating_sub(target).min(history_size as u64);
-    Some(usize::try_from(offset).unwrap_or(history_size))
+    Some((target, usize::try_from(offset).unwrap_or(history_size)))
 }
 
 #[derive(Clone, Copy)]
@@ -8657,39 +8696,40 @@ impl Terminal {
         (cursor_row < screen_lines && prompt_row <= cursor_row).then_some((prompt_row, cursor_row))
     }
 
-    /// Scroll to the adjacent retained OSC 133 prompt.
+    /// Scroll to the adjacent retained OSC 133 prompt, returning `true` when
+    /// a destination prompt existed.
+    pub fn jump_to_prompt(&self, previous: bool) -> bool {
+        self.jump_to_prompt_row(previous).is_some()
+    }
+
+    /// Scroll to the adjacent retained OSC 133 prompt, returning the target
+    /// monotonic prompt row when a destination existed.
     ///
     /// The term and prompt ring are locked in the same order as the reader
     /// thread (`Term` then prompt ring), giving the navigation decision a
     /// consistent history-origin snapshot without a deadlock inversion.
-    pub fn jump_to_prompt(&self, previous: bool) -> bool {
-        let Ok(mut term) = self.term.lock() else {
-            return false;
-        };
+    pub fn jump_to_prompt_row(&self, previous: bool) -> Option<u64> {
+        let mut term = self.term.lock().ok()?;
         if term
             .mode()
             .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
         {
-            return false;
+            return None;
         }
         let grid = term.grid();
         let history_origin = grid.history_origin();
         let history_size = grid.history_size();
         let screen_lines = grid.screen_lines();
         let display_offset = grid.display_offset();
-        let Ok(mut marks) = self.prompts.lock() else {
-            return false;
-        };
-        let Some(new_offset) = prompt_navigation_offset(
+        let mut marks = self.prompts.lock().ok()?;
+        let (target_row, new_offset) = prompt_navigation_offset_with_row(
             &mut marks,
             history_origin,
             history_size,
             screen_lines,
             display_offset,
             previous,
-        ) else {
-            return false;
-        };
+        )?;
         drop(marks);
 
         let delta = if new_offset >= display_offset {
@@ -8700,7 +8740,7 @@ impl Terminal {
         if delta != 0 {
             term.scroll_display(alacritty_terminal::grid::Scroll::Delta(delta));
         }
-        true
+        Some(target_row)
     }
 
     fn resolve_animation_frames<'a>(

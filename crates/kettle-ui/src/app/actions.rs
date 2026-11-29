@@ -1033,8 +1033,22 @@ impl App {
             }
             Action::JumpPrevPrompt | Action::JumpNextPrompt => {
                 let prev = matches!(action, Action::JumpPrevPrompt);
-                if let Some(p) = ws.mux.focused() {
-                    p.term.jump_to_prompt(prev);
+                let reduce_motion = !self.motion_allowed();
+                if let Some(pane_id) = ws.mux.active_focus()
+                    && let Some(p) = ws.mux.panes.get_mut(&pane_id)
+                    && let Some(row) = p.term.jump_to_prompt_row(prev)
+                {
+                    ws.prompt_jump_highlights.insert(
+                        pane_id,
+                        crate::window_state::PromptJumpHighlight {
+                            row,
+                            started: std::time::Instant::now(),
+                            reduce_motion,
+                        },
+                    );
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
                 }
             }
             // From a chord or the palette: the newest command's output. The

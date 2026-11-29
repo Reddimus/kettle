@@ -690,6 +690,11 @@ pub struct Overlay {
     pub update_toast: Option<UpdateToastOverlay>,
     /// Persistent notices use the same painter and geometry as update toasts.
     pub notices: Vec<UpdateToastOverlay>,
+    /// Visual arrival wash after jumping to an OSC 133 prompt row.
+    pub prompt_jump_highlights: Vec<PromptJumpHighlightOverlay>,
+    /// Per-pane scrollbar ease factor in `(0.0, 1.0)` while transitioning
+    /// between rest and active states.
+    pub scrollbar_ease: Vec<(u64, f32)>,
     /// Terminator parity (drag a terminal elsewhere in its tab): `Some(rect)`
     /// while a live pane drag has a drop target latched. The rect is the half
     /// of the target pane the dropped terminal would take, washed in accent
@@ -697,6 +702,15 @@ pub struct Overlay {
     /// [`TabBar::insert_marker`], so the renderer never has to know how splits
     /// are laid out.
     pub pane_drop_hint: Option<Rect4>,
+}
+
+/// Arrival wash projected over the destination prompt row after jumping to a
+/// prompt mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PromptJumpHighlightOverlay {
+    pub pane: u64,
+    pub row: u64,
+    pub alpha: f32,
 }
 
 impl Overlay {

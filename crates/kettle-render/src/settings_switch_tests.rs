@@ -744,3 +744,45 @@ fn a_reaching_accent_keeps_its_own_colour() {
     assert_eq!(switch_on_colors(bg, accent, true), (accent, white));
     assert_eq!(switch_on_colors(bg, accent, false), (accent, white));
 }
+
+#[test]
+fn toggle_progress_interpolates_thumb_between_off_and_on_positions() {
+    let mut colors = chrome::Colors::default();
+    let theme = Theme::by_name("TokyoNight Night");
+    let palette = settings_colors(&theme, theme.accent, true, &mut colors);
+    let tr = Translator::new(Language::En);
+    let set = switches(&tr);
+    let scale = 1.0_f32;
+    let layout = settings_layout(&set, (8.4, 17.5), (1280.0, 820.0), 8.4, scale);
+    let row = &layout.rows[0];
+    let d = settings_switch_thumb(row.chip_rect.3, scale);
+    let find_thumb = |progress: Option<f32>, on: bool| {
+        let mut data = set.rows[0].clone();
+        data.control = SettingsControl::Toggle(on);
+        data.toggle_progress = progress;
+        let surfaces = settings_row_surfaces(
+            row,
+            &data,
+            &palette,
+            theme.background,
+            (SettingsRowFill::Panel, None),
+            scale,
+        );
+        let thumb_y = row.chip_rect.1 + row.chip_rect.3 / 2.0 - d / 2.0;
+        let track_fill = surfaces[0].fill;
+        let thumb_rect = surfaces
+            .iter()
+            .map(|s| s.rect)
+            .find(|r| {
+                (r.2 - d).abs() < 0.01 && (r.3 - d).abs() < 0.01 && (r.1 - thumb_y).abs() < 0.01
+            })
+            .expect("thumb rect");
+        (track_fill, thumb_rect.0)
+    };
+    let (off_fill, off_x) = find_thumb(None, false);
+    let (mid_fill, mid_x) = find_thumb(Some(0.5), true);
+    let (on_fill, on_x) = find_thumb(None, true);
+    assert!(off_x < mid_x && mid_x < on_x, "{off_x} < {mid_x} < {on_x}");
+    assert_ne!(mid_fill, off_fill);
+    assert_ne!(mid_fill, on_fill);
+}

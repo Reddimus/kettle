@@ -41,8 +41,8 @@ use labels::overlay_label_cols;
 pub use scrollback::{
     HistoryView, KeptHistoryLabel, PaneScrollbar, ScrollbackPill, ScrollbackPillHint,
     ScrollbackPillState, ScrollbarState, kept_history_label, pane_scrollbar_geometry,
-    scrollback_pill, scrollback_pill_hint, scrollbar_draw_width, scrollbar_hit_rect,
-    scrollbar_hit_width,
+    pane_scrollbar_geometry_eased, scrollback_pill, scrollback_pill_hint, scrollbar_draw_width,
+    scrollbar_hit_rect, scrollbar_hit_width,
 };
 mod text_field;
 pub use text_field::{
@@ -147,13 +147,14 @@ pub use overlays::{
     ConfirmDialogButton, ConfirmDialogDetail, ConfirmDialogFinding, ConfirmDialogOverlay,
     ContextMenu, ContextMenuRow, HintLabel, ImePreedit, MediaPasteReceiptGeometry,
     MediaPasteReceiptHit, MediaPasteReceiptKind, MediaPasteReceiptOverlay, MenuStatus, MenuToggle,
-    NotificationGeometry, Overlay, StatusBar, TabActivity, TabBar, TabSeg, TitleEditOverlay,
-    UpdateToastGeometry, UpdateToastHit, UpdateToastOverlay, WindowControl, WindowControlButton,
-    context_menu_row_rects, format_media_size, hint_label_rect, media_paste_receipt_geometry, menu,
-    menu_option_row, menu_row_chars, menu_row_description_left, menu_row_option,
-    notification_geometry, notification_geometry_with_notices, persistent_notice_geometry,
-    persistent_notice_geometry_at_bottom, tab_drag, theme_picker_prefix, title_edit_prefix,
-    toast_text_rows, update_toast_columns, update_toast_geometry,
+    NotificationGeometry, Overlay, PromptJumpHighlightOverlay, StatusBar, TabActivity, TabBar,
+    TabSeg, TitleEditOverlay, UpdateToastGeometry, UpdateToastHit, UpdateToastOverlay,
+    WindowControl, WindowControlButton, context_menu_row_rects, format_media_size, hint_label_rect,
+    media_paste_receipt_geometry, menu, menu_option_row, menu_row_chars, menu_row_description_left,
+    menu_row_option, notification_geometry, notification_geometry_with_notices,
+    persistent_notice_geometry, persistent_notice_geometry_at_bottom, tab_drag,
+    theme_picker_prefix, title_edit_prefix, toast_text_rows, update_toast_columns,
+    update_toast_geometry,
 };
 use overlays::{
     MAX_LANE_IMAGES, NEW_TAB_MENU_GLYPH, NEW_TAB_PLUS_GLYPH, context_menu_panel_width,
@@ -2012,14 +2013,20 @@ impl Renderer {
         let mut drawn_cards = std::mem::take(&mut self.drawn_cards);
         drawn_cards.clear();
         self.drawn_bidi.clear();
-        let scrollbar_colors = self
-            .chrome_colors
-            .scrollbar(theme, self.config.format.is_srgb());
+        let linear = self.config.format.is_srgb();
+        let scrollbar_colors = self.chrome_colors.scrollbar(theme, linear);
         let scale = self.scale;
+        let pane_bar_ease = |pane_id: u64| -> Option<f32> {
+            overlay
+                .scrollbar_ease
+                .iter()
+                .find(|(id, _)| *id == pane_id)
+                .map(|&(_, t)| t)
+        };
         let pane_bar = |pv: &PaneView<'_>| {
             let interacting = overlay.scrollbar_hovered_pane == Some(pv.id)
                 || (pv.focused && overlay.scrollbar_active);
-            pane_scrollbar_geometry(
+            scrollback::pane_scrollbar_geometry_eased(
                 pv.terminal,
                 scale,
                 cfg,
@@ -2027,6 +2034,7 @@ impl Renderer {
                 pv.snap.history_size,
                 pv.snap.display_offset,
                 interacting,
+                pane_bar_ease(pv.id),
             )
         };
         // A lone pane is outlined while broadcast reaches it: this window
@@ -2357,12 +2365,14 @@ impl Renderer {
                 // same geometry and a larger invisible hit strip. The
                 // two-state look needs no fade timer or idle redraws.
                 let bar = pane_bar(pv);
+                let ease = pane_bar_ease(pv.id);
                 if bar.channel {
                     // The channel runs above and below the thumb, not under
                     // it, so a translucent thumb shows over the background
                     // alone, as its colour was resolved.
                     let (x, top, w, h) = bar.track_rect;
-                    let (ink, alpha) = scrollbar_colors.track(bar.state, bar.opaque);
+                    let (ink, alpha) =
+                        scrollbar_colors.track_eased(bar.state, ease, bar.opaque, linear);
                     let (gap_top, gap_bottom) = bar
                         .thumb_rect
                         .map_or((top + h, top + h), |(_, y, _, th)| (y, y + th));
@@ -2373,7 +2383,8 @@ impl Renderer {
                     }
                 }
                 if let Some((x, y, w, h)) = bar.thumb_rect {
-                    let (ink, alpha) = scrollbar_colors.thumb(bar.state, bar.opaque);
+                    let (ink, alpha) =
+                        scrollbar_colors.thumb_eased(bar.state, ease, bar.opaque, linear);
                     over.push(rect(x, y, w, h, ink, alpha));
                 }
             }
@@ -2387,6 +2398,9 @@ impl Renderer {
         // bar (`never`, or `auto` before any history) a tick lies on the
         // background alone and keeps its palette colour, solid, as before.
         for pv in panes {
+            if pv.snap.alt_screen {
+                continue;
+            }
             let bar = pane_bar(pv);
             let column = (bar.track_rect.0, bar.track_rect.2);
             for mark in &pv.snap.command_marks {
@@ -2614,6 +2628,78 @@ impl Renderer {
             let alpha = bell_flash_alpha(theme, cfg, pv.bell_flash);
             if alpha > 0.0 {
                 quads.push(rect(rx, ry, rw, rh, theme.foreground, alpha));
+            }
+        }
+        // Prompt-jump arrival wash sits under the text pass like visual bell so
+        // prompt glyphs remain sharp while guiding the eye to the destination row.
+        for highlight in &overlay.prompt_jump_highlights {
+            let alpha = highlight.alpha.clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let Some(pv) = panes.iter().find(|pv| pv.id == highlight.pane) else {
+                continue;
+            };
+            if pv.snap.alt_screen {
+                continue;
+            }
+            let grid_origin = pane_grid_origin(pv.terminal, (pad_x, pad_y));
+            let Some(row_y) =
+                geometry::visible_abs_row_y(pv.snap, highlight.row, grid_origin.1, ch)
+            else {
+                continue;
+            };
+            let top = row_y.max(pv.terminal.1);
+            let bottom = (row_y + ch).min(pv.terminal.1 + pv.terminal.3);
+            if bottom > top && pv.terminal.2 > 0.0 {
+                let accent = self.ui_accent(cfg, theme);
+                quads.push(rect(
+                    pv.terminal.0,
+                    top,
+                    pv.terminal.2,
+                    bottom - top,
+                    accent,
+                    alpha,
+                ));
+            }
+        }
+        // Visible OSC 133 command exit-status indicator: a crisp left-gutter
+        // bar in `quads` (under glyphs) clamped to `pad_x` so narrow/zero
+        // horizontal padding never obscures column-0 characters.
+        for pv in panes {
+            if pv.snap.alt_screen || pv.snap.command_marks.is_empty() {
+                continue;
+            }
+            let gutter_w = (2.0 * self.scale)
+                .round()
+                .max(1.0)
+                .min(pad_x.max(0.0))
+                .min(pv.terminal.2);
+            if gutter_w <= 0.0 {
+                continue;
+            }
+            let grid_origin = pane_grid_origin(pv.terminal, (pad_x, pad_y));
+            let pane_bg = color::pane_background(theme, &pv.snap.colors);
+            let ok_color =
+                color::with_min_contrast(theme.palette[2], pane_bg, chrome::ICON_CONTRAST);
+            let err_color =
+                color::with_min_contrast(theme.palette[1], pane_bg, chrome::ICON_CONTRAST);
+            let term_bottom = pv.terminal.1 + pv.terminal.3;
+            for mark in &pv.snap.command_marks {
+                let Some(row_y) = geometry::visible_abs_row_y(pv.snap, mark.row, grid_origin.1, ch)
+                else {
+                    continue;
+                };
+                let top = row_y.max(pv.terminal.1);
+                let bottom = (row_y + ch).min(term_bottom);
+                if bottom > top {
+                    let color = if mark.exit_code == 0 {
+                        ok_color
+                    } else {
+                        err_color
+                    };
+                    quads.push(rect(pv.terminal.0, top, gutter_w, bottom - top, color, 1.0));
+                }
             }
         }
 
