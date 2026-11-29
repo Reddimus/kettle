@@ -1528,7 +1528,10 @@ impl Extractor {
                     self.bail(room);
                     return false;
                 }
-                let _ = self.reserve_seq_bytes(new_len);
+                if !self.reserve_seq_bytes(self.seq.capacity().max(new_len)) {
+                    self.bail(room);
+                    return false;
+                }
             }
         } else if new_len > UNMETERED_SEQ_BYTES
             && self.seq_reservation.is_none()
@@ -1916,18 +1919,27 @@ impl Extractor {
             else {
                 return;
             };
+            // DeferredGraphics retains `seq`'s heap allocation until replay, so
+            // the reservation must cover `seq.capacity()` (not just `raw_len`).
+            let charge = raw_len.max(seq.capacity());
             let mut reservation = match seq_reservation {
-                Some(reservation) => reservation,
+                Some(mut reservation) => {
+                    if !reservation.try_grow_to(charge) {
+                        return;
+                    }
+                    reservation
+                }
                 None => {
-                    let Some(reservation) = self.budget.reserve_transient_cpu(raw_len) else {
+                    let Some(reservation) = self.budget.reserve_transient_cpu(charge) else {
                         return;
                     };
                     reservation
                 }
             };
-            if !reservation.try_grow_to(raw_len)
-                || seq.try_reserve_exact(2 + terminator_len).is_err()
-            {
+            if seq.try_reserve_exact(2 + terminator_len).is_err() {
+                return;
+            }
+            if seq.capacity() > charge && !reservation.try_grow_to(seq.capacity()) {
                 return;
             }
             let payload_len = seq.len();
@@ -2287,7 +2299,7 @@ impl Extractor {
                     return;
                 };
                 if let Some(reservation) = seq_reservation.as_mut()
-                    && !reservation.try_grow_to(pass_len)
+                    && !reservation.try_grow_to(pass_len.max(seq.capacity()))
                 {
                     return;
                 }
@@ -6019,5 +6031,80 @@ mod animation_graphics_reply_tests {
         drop(out);
         drop(tight_ex);
         assert_eq!(tight_budget.usage(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn deferred_graphics_reservation_covers_retained_capacity() {
+        let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits {
+            transient_cpu_bytes: 256 * 1024,
+            ..crate::GraphicsLimits::default()
+        })
+        .unwrap();
+        let mut ex = Extractor::with_budget(budget.clone());
+        ex.set_graphics_deferred(true);
+
+        let stream_deferred = |ex: &mut Extractor, id: u32| -> Option<super::DeferredGraphics> {
+            let header = format!("\x1b_Ga=t,i={id},f=32,s=1,v=1;");
+            assert!(ex.feed(header.as_bytes()).is_empty());
+            let total = 70 * 1024;
+            let step = 4096;
+            let mut sent = 0;
+            while sent < total {
+                let len = (total - sent).min(step);
+                let chunk = vec![b'A'; len];
+                assert!(ex.feed(&chunk).is_empty());
+                sent += len;
+            }
+            ex.feed(b"\x1b\\")
+                .into_iter()
+                .find_map(|chunk| match chunk {
+                    Chunk::DeferredGraphics(graphics) => Some(graphics),
+                    _ => None,
+                })
+        };
+
+        let first = stream_deferred(&mut ex, 1).expect("first deferred graphics must succeed");
+        let first_cap = first.bytes.capacity();
+        assert!(
+            first_cap > first.as_bytes().len(),
+            "geometric growth should leave spare capacity: cap={first_cap}, len={}",
+            first.as_bytes().len()
+        );
+        assert_eq!(budget.transient_usage().0, first_cap);
+
+        let mut held = vec![first];
+        let mut rejected = false;
+        for id in 2..=6 {
+            if let Some(graphics) = stream_deferred(&mut ex, id) {
+                held.push(graphics);
+            } else {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(
+            rejected,
+            "repeated deferred graphics must eventually hit transient_cpu_bytes limit"
+        );
+        let total_cap: usize = held.iter().map(|graphics| graphics.bytes.capacity()).sum();
+        assert!(
+            total_cap <= budget.limits().transient_cpu_bytes,
+            "retained capacity {total_cap} exceeded transient budget {}",
+            budget.limits().transient_cpu_bytes
+        );
+        assert_eq!(budget.transient_usage().0, total_cap);
+
+        // Replay the first deferred string and drop the remainder; all budget must return.
+        ex.set_graphics_deferred(false);
+        let mut replayed = Vec::new();
+        let mut iter = held.into_iter();
+        if let Some(first) = iter.next() {
+            ex.replay_graphics_with(first, |_, chunk| replayed.push(chunk));
+        }
+        drop(replayed);
+        drop(iter);
+        drop(ex);
+        assert_eq!(budget.transient_usage().0, 0);
+        assert_eq!(budget.usage(), (0, 0, 0, 0));
     }
 }
