@@ -178,11 +178,13 @@ impl SearchCountScan {
         }
         let edge = SearchPoint::new(term.bottommost_line().0, term.last_column().0);
         let remaining = MAX_SEARCH_MATCHES.saturating_sub(self.spans.len());
-        let batch = self.compiled.find_in_range(
+        let batch = self.compiled.find_in_range_impl(
             term,
             SearchBounds::new(self.cursor, edge),
             SearchDirection::Forward,
             remaining.min(512),
+            true,
+            || false,
         );
         self.spans.extend(batch.matches);
         self.limited |= batch.accuracy_limited;
@@ -205,6 +207,9 @@ impl SearchCountScan {
         if self.spans.len() == MAX_SEARCH_MATCHES && !self.complete {
             self.complete = true;
             self.limited = true;
+        }
+        if self.complete {
+            self.compiled.clear_progress();
         }
     }
 
@@ -645,6 +650,21 @@ impl CompiledSearch {
         bounds: SearchBounds,
         direction: SearchDirection,
         max_matches: usize,
+        should_cancel: F,
+    ) -> SearchBatch
+    where
+        F: FnMut() -> bool,
+    {
+        self.find_in_range_impl(term, bounds, direction, max_matches, false, should_cancel)
+    }
+
+    fn find_in_range_impl<T, F>(
+        &mut self,
+        term: &Term<T>,
+        bounds: SearchBounds,
+        direction: SearchDirection,
+        max_matches: usize,
+        resume_on_limit: bool,
         mut should_cancel: F,
     ) -> SearchBatch
     where
@@ -771,13 +791,20 @@ impl CompiledSearch {
                         }
                         matches.push(span);
                         if matches.len() == limit {
+                            let accuracy_limited = progress.haystack.truncated;
+                            let continuation = if resume_on_limit {
+                                self.forward_progress = Some(progress);
+                                Some(frontier)
+                            } else {
+                                None
+                            };
                             return SearchBatch {
                                 matches,
                                 cancelled: false,
                                 exhausted: false,
                                 truncated: true,
-                                accuracy_limited: progress.haystack.truncated,
-                                continuation: None,
+                                accuracy_limited,
+                                continuation,
                             };
                         }
                     }
@@ -3055,5 +3082,69 @@ mod tests {
             anchor_span_after_output(&mut compiled, &term, scrollback_hit, prev_history)
                 .expect("scrollback match still shifts uniformly");
         assert!(shifted_hist.start.line < scrollback_hit.start.line);
+    }
+
+    #[test]
+    fn search_count_scan_preserves_progress_across_512_match_boundary_and_combining_marks() {
+        // Put 511 single-cell `x` matches before `xa` + combining acute `\u{0301}`
+        // on one long row. Match #512 is `xa` ending on the base cell carrying
+        // `\u{0301}`, and match #513 is `\u{0301}` on that exact same cell.
+        let mut term = empty_term(600, 1);
+        for col in 0..511 {
+            term.grid_mut()[Line(0)][Column(col)].c = 'x';
+        }
+        term.grid_mut()[Line(0)][Column(511)].c = 'x';
+        term.grid_mut()[Line(0)][Column(512)].c = 'a';
+        term.grid_mut()[Line(0)][Column(512)].push_zerowidth('\u{0301}');
+
+        let compiled = CompiledSearch::compile("xa|\u{0301}|x", CaseSensitivity::Always)
+            .unwrap()
+            .unwrap();
+        let token = SearchScanToken::capture(&term, 0, 0);
+        let mut count = SearchCountScan::new(compiled, token, SearchPoint::new(0, 0));
+        count.advance(&term);
+        assert_eq!(count.spans.len(), 512);
+        assert!(!count.complete);
+        count.advance(&term);
+        assert!(count.complete);
+        assert_eq!(count.spans.len(), 513);
+        assert_eq!(
+            count.spans[511],
+            SearchSpan::new(SearchPoint::new(0, 511), SearchPoint::new(0, 512))
+        );
+        assert_eq!(
+            count.spans[512],
+            SearchSpan::new(SearchPoint::new(0, 512), SearchPoint::new(0, 512))
+        );
+
+        // Soft-wrapped logical line of 2048 `'a'`s across 16 rows completes in a
+        // linear number of ticks (5 batches max = 4 full 512 batches + final empty).
+        let mut wrapped = empty_term(128, 16);
+        for row in 0..16 {
+            for col in 0..128 {
+                wrapped.grid_mut()[Line(row)][Column(col)].c = 'a';
+            }
+            if row < 15 {
+                wrapped.grid_mut()[Line(row)][Column(127)]
+                    .flags
+                    .insert(Flags::WRAPLINE);
+            }
+        }
+        let compiled = CompiledSearch::compile("a", CaseSensitivity::Always)
+            .unwrap()
+            .unwrap();
+        let token = SearchScanToken::capture(&wrapped, 0, 0);
+        let mut scan = SearchCountScan::new(compiled, token, SearchPoint::new(0, 0));
+        let mut ticks = 0usize;
+        while !scan.complete {
+            scan.advance(&wrapped);
+            ticks += 1;
+            assert!(
+                ticks <= 10,
+                "rescanning should not multiply ticks ({ticks})"
+            );
+        }
+        assert_eq!(scan.spans.len(), 2048);
+        assert!(!scan.limited);
     }
 }
