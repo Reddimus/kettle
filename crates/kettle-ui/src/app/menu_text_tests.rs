@@ -413,6 +413,11 @@ fn preferences_radios_and_check_boxes_carry_their_state() {
         [
             spoken("● Confirm close: always", "Confirm close: always", true),
             spoken(
+                "○ Confirm close: when a command is running",
+                "Confirm close: when a command is running",
+                false
+            ),
+            spoken(
                 "○ Confirm close: running programs or multiple terminals",
                 "Confirm close: running programs or multiple terminals",
                 false
@@ -470,6 +475,10 @@ fn preferences_radios_and_check_boxes_carry_their_state() {
         ("● Scrollbar hidden", A::SetScrollbarNever),
         ("● Confirm close: always", A::SetAskBeforeClosingAlways),
         (
+            "○ Confirm close: when a command is running",
+            A::SetAskBeforeClosingBusy,
+        ),
+        (
             "○ Confirm close: running programs or multiple terminals",
             A::SetAskBeforeClosingBusyOrMultiple,
         ),
@@ -515,12 +524,14 @@ fn every_close_confirmation_mode_is_a_radio_that_is_on_when_configured() {
     use kettle_config::AskBeforeClosing;
     let modes = [
         AskBeforeClosing::Always,
+        AskBeforeClosing::Busy,
         AskBeforeClosing::BusyOrMultiple,
         AskBeforeClosing::MultipleTerminals,
         AskBeforeClosing::Never,
     ];
     let names = [
         "Confirm close: always",
+        "Confirm close: when a command is running",
         "Confirm close: running programs or multiple terminals",
         "Confirm close: multiple terminals",
         "Confirm close: never",

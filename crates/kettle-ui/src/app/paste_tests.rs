@@ -2663,6 +2663,7 @@ fn vim_y_never_chooses_a_paste_that_can_run_lines() {
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     };
     assert_eq!(key_outcome(&close, "y", M::empty(), false), O::Activate(1));
 }
@@ -2984,6 +2985,7 @@ fn focus_walks_the_link_then_the_buttons_and_arrows_follow_the_layout() {
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     };
     assert_eq!(
         key_outcome(&close, "Down", M::empty(), false),

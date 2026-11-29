@@ -57,6 +57,7 @@ fn field(kind: ModalKind) -> WindowState {
                 armed_press: None,
                 space_pressed: None,
                 paste: None,
+                dont_ask_again: None,
             })
         }
     }

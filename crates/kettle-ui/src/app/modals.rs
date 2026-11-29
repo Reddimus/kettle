@@ -627,13 +627,32 @@ impl App {
     }
 
     pub(super) fn resolve_confirm_button(&mut self, ws: &mut WindowState, index: usize) {
+        if toggle_confirm_checkbox(ws, index) {
+            ws.wheel.reset();
+            ws.lane_wheel.reset();
+            ws.accessibility_pending = true;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+            return;
+        }
+        let persist_never = ws
+            .confirm_dialog
+            .as_ref()
+            .is_some_and(|d| d.dont_ask_again == Some(true));
         match answer_confirm_stop(ws, index) {
             None => {}
             Some(ConfirmFollowUp::Settings(key)) => {
                 self.open_settings(ws);
                 self.focus_settings_key(ws, key);
             }
-            Some(ConfirmFollowUp::Dispatch(action)) => self.dispatch_confirm_action(ws, action),
+            Some(ConfirmFollowUp::Dispatch(action)) => {
+                if should_persist_never_on_confirm(&action, persist_never) {
+                    self.cfg.ask_before_closing = kettle_config::AskBeforeClosing::Never;
+                    let _ = self.persist_pref("ask-before-closing", "never");
+                }
+                self.dispatch_confirm_action(ws, action);
+            }
         }
         ws.wheel.reset();
         ws.lane_wheel.reset();
@@ -1257,22 +1276,37 @@ impl App {
         busy: usize,
         on_confirm: ConfirmAction,
     ) -> bool {
-        let lone_pane = lone_pane_in_scope(ws, scope, &on_confirm);
+        let panes = panes_in_close_scope(ws, &on_confirm);
         let configured_shell = self.cfg.shell.as_deref();
-        // One PTY sample decides whether to ask and names what would stop.
+        // Lazy PTY sample across all closed panes; short-circuits on the first busy pane.
         let sample = std::cell::OnceCell::new();
-        let sample_job = || {
+        let sample_job = || -> (LonePaneJob, Option<u32>) {
             *sample.get_or_init(|| {
-                lone_pane.and_then(|id| ws.mux.panes.get(&id)).map_or(
-                    (LonePaneJob::Unknown, None),
-                    |pane| {
-                        if pane.held {
-                            (LonePaneJob::Idle, None)
-                        } else {
-                            sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell)
+                let mut fallback = if panes.is_empty() {
+                    LonePaneJob::Unknown
+                } else {
+                    LonePaneJob::Idle
+                };
+                for &id in &panes {
+                    let Some(pane) = ws.mux.panes.get(&id) else {
+                        if fallback == LonePaneJob::Idle {
+                            fallback = LonePaneJob::Unknown;
                         }
-                    },
-                )
+                        continue;
+                    };
+                    if pane.held {
+                        continue;
+                    }
+                    let (job, pid) =
+                        sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell);
+                    if job == LonePaneJob::Busy {
+                        return (LonePaneJob::Busy, pid);
+                    }
+                    if job == LonePaneJob::Unknown {
+                        fallback = LonePaneJob::Unknown;
+                    }
+                }
+                (fallback, None)
             })
         };
         let prompt =
@@ -1280,9 +1314,7 @@ impl App {
         if !prompt {
             return false;
         }
-        // The busy program's name only, never its arguments. It is private:
-        // neither it nor the body is logged, and ctl diagnostics carry only
-        // the dialog's rectangles and button labels.
+        // Program name only (never args, never logged).
         #[cfg(unix)]
         let program = if scope == 1 {
             sample_job().1.and_then(|pid| {
@@ -1340,6 +1372,7 @@ impl App {
                 armed_press: None,
                 space_pressed: None,
                 paste: None,
+                dont_ask_again: Some(false),
             },
         );
         if let Some(w) = &ws.window {
@@ -3247,31 +3280,24 @@ pub(super) fn close_needs_prompt(
     policy: kettle_config::AskBeforeClosing,
     scope: usize,
     busy: usize,
-    lone_job: impl FnOnce() -> LonePaneJob,
+    any_job: impl FnOnce() -> LonePaneJob,
 ) -> bool {
     if busy > 0 && policy.should_prompt(scope) {
         return true;
     }
-    scope == 1 && policy.asks_for_busy_single_pane() && lone_job() == LonePaneJob::Busy
+    policy.asks_for_busy() && any_job() == LonePaneJob::Busy
 }
 
-/// Whether the titlebar ✕ or Alt+F4 consults `ask-before-closing` at all.
-///
-/// Those gestures are OS window-destroy requests, not Kettle commands. A
-/// window of several panes closes without asking unless the policy is
-/// `always`, because the OSC 133 busy count calls every shell without
-/// integration busy and would put a question on nearly every such window.
-/// A one-pane window under `busy-or-multiple` is decided by the PTY in
-/// [`close_needs_prompt`], which has no such false positive, so the gesture
-/// asks exactly when a program would die: a job the pane's shell started, or
-/// the pane's own program when that is not an interactive shell (a pane
-/// started as `vim` or `ssh`).
+/// Whether the titlebar ✕ or Alt+F4 consults `ask-before-closing`.
+/// `Busy` (default) samples actual PTY foreground jobs across all panes in
+/// `confirm_close`, so idle multi-pane windows close immediately.
 pub(super) fn titlebar_close_consults_policy(
     policy: kettle_config::AskBeforeClosing,
     scope: usize,
 ) -> bool {
-    policy == kettle_config::AskBeforeClosing::Always
-        || (scope == 1 && policy.asks_for_busy_single_pane())
+    use kettle_config::AskBeforeClosing;
+    matches!(policy, AskBeforeClosing::Always | AskBeforeClosing::Busy)
+        || (scope == 1 && policy == AskBeforeClosing::BusyOrMultiple)
 }
 
 /// What the PTY says about the one pane a close would take.
@@ -3434,6 +3460,7 @@ pub(super) fn busy_job_pid(
 
 /// The pane a one-pane close would take, named by the confirm action so it is
 /// the pane the gesture pointed at.
+#[cfg(test)]
 pub(super) fn lone_pane_in_scope(
     ws: &WindowState,
     scope: usize,
@@ -3442,25 +3469,30 @@ pub(super) fn lone_pane_in_scope(
     if scope != 1 {
         return None;
     }
+    let panes = panes_in_close_scope(ws, on_confirm);
+    match panes.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    }
+}
+
+/// Panes that `on_confirm` would close.
+pub(super) fn panes_in_close_scope(ws: &WindowState, on_confirm: &ConfirmAction) -> Vec<u64> {
     match on_confirm {
-        ConfirmAction::ClosePane(id) => Some(*id),
-        ConfirmAction::CloseTabHolding(anchor) => match anchor.as_slice() {
-            [id] => Some(*id),
-            _ => None,
-        },
-        ConfirmAction::CloseOtherTabs { panes, .. } => match panes.as_slice() {
-            [id] => Some(*id),
-            _ => None,
-        },
-        ConfirmAction::CloseWindow { .. } => match ws.mux.panes.keys().collect::<Vec<_>>()[..] {
-            [id] => Some(*id),
-            _ => None,
-        },
+        ConfirmAction::ClosePane(id) => vec![*id],
+        ConfirmAction::CloseTabHolding(anchor) => ws
+            .mux
+            .tab_index_of_any_pane(anchor)
+            .and_then(|idx| ws.mux.tabs.get(idx))
+            .map(|tab| tab.root.leaf_ids())
+            .unwrap_or_else(|| anchor.clone()),
+        ConfirmAction::CloseOtherTabs { panes, .. } => panes.clone(),
+        ConfirmAction::CloseWindow { .. } => ws.mux.panes.keys().copied().collect(),
         ConfirmAction::RebindKeybind { .. }
         | ConfirmAction::ResetKeybind { .. }
         | ConfirmAction::Paste { .. }
         | ConfirmAction::ReplaceSshHost { .. }
-        | ConfirmAction::RemoveSshHost { .. } => None,
+        | ConfirmAction::RemoveSshHost { .. } => Vec::new(),
     }
 }
 
@@ -3871,6 +3903,36 @@ pub(super) fn confirm_stop_action(
     }
 }
 
+/// Toggles the optional "Don't ask again" checkbox when `index` targets it.
+pub(super) fn toggle_confirm_checkbox(ws: &mut WindowState, index: usize) -> bool {
+    let Some(dialog) = ws
+        .confirm_dialog
+        .as_mut()
+        .filter(|d| d.checkbox_stop() == Some(index))
+    else {
+        return false;
+    };
+    dialog.dont_ask_again = Some(!dialog.dont_ask_again.unwrap_or(false));
+    dialog.armed_press = None;
+    dialog.space_pressed = None;
+    true
+}
+
+/// Whether confirming `action` should persist `ask-before-closing = never`.
+pub(super) fn should_persist_never_on_confirm(
+    action: &ConfirmAction,
+    dont_ask_checked: bool,
+) -> bool {
+    dont_ask_checked
+        && matches!(
+            action,
+            ConfirmAction::CloseWindow { .. }
+                | ConfirmAction::CloseTabHolding(_)
+                | ConfirmAction::CloseOtherTabs { .. }
+                | ConfirmAction::ClosePane(_)
+        )
+}
+
 /// What the app still does after a stop has answered the question.
 #[derive(Debug)]
 pub(super) enum ConfirmFollowUp {
@@ -4012,11 +4074,16 @@ pub(super) fn confirm_dialog_overlay(
         pressed_idx: dialog.space_pressed,
         scroll: dialog.scroll,
         detail: paste.map(|paste| paste.detail.clone()),
+        dont_ask_again: dialog.dont_ask_again,
+        dont_ask_again_label: dialog
+            .dont_ask_again
+            .map(|_| tr.text(kettle_i18n::Text::ConfirmDontAskAgain).to_string()),
+        dont_ask_again_hovered: false,
     }
 }
 
-/// The focus stop under the pointer: a button, or the link at
-/// `ConfirmDialogLayout::link_stop`.
+/// The focus stop under the pointer: a button, the link at
+/// `ConfirmDialogLayout::link_stop`, or the checkbox at `checkbox_stop`.
 pub(super) fn confirm_dialog_button_hit(
     layout: &kettle_render::ConfirmDialogLayout,
     px: f32,
@@ -4029,6 +4096,10 @@ pub(super) fn confirm_dialog_button_hit(
         .or_else(|| {
             let link = layout.link_stop()?;
             rect_contains(layout.stop_rect(link)?, px, py).then_some(link)
+        })
+        .or_else(|| {
+            let checkbox = layout.checkbox_stop()?;
+            rect_contains(layout.stop_rect(checkbox)?, px, py).then_some(checkbox)
         })
 }
 
@@ -4202,6 +4273,8 @@ pub struct ConfirmDialogState {
     /// What only a paste question has: its preview, findings, policy link,
     /// access keys and recommended choice.
     pub paste: Option<Box<PasteQuestion>>,
+    /// Close confirmations show a "Don't ask again" checkbox (`Some(checked)`).
+    pub dont_ask_again: Option<bool>,
 }
 
 /// The parts of a Confirm paste dialog beyond a heading, a body and buttons.
@@ -4228,9 +4301,17 @@ impl ConfirmDialogState {
             .map(|_| self.buttons.len())
     }
 
-    /// Buttons plus the link.
+    /// Focus stop of the optional "Don't ask again" checkbox.
+    pub(super) fn checkbox_stop(&self) -> Option<usize> {
+        self.dont_ask_again
+            .map(|_| self.buttons.len() + usize::from(self.link_stop().is_some()))
+    }
+
+    /// Buttons, link, and optional checkbox.
     pub(super) fn stop_count(&self) -> usize {
-        self.buttons.len() + usize::from(self.link_stop().is_some())
+        self.buttons.len()
+            + usize::from(self.link_stop().is_some())
+            + usize::from(self.dont_ask_again.is_some())
     }
 
     /// The button a bare `y` (`vim-menu-nav`) answers with, if any.
@@ -4701,6 +4782,7 @@ fn keybind_conflict_dialog(
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
         on_confirm,
     }
 }
@@ -4772,6 +4854,7 @@ pub(super) fn keybind_reset_conflict_dialog(
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
         on_confirm: ConfirmAction::ResetKeybind { action_name },
     })
 }

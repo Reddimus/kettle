@@ -2609,6 +2609,7 @@ pub(super) fn text_paste_confirmation(
             access_keys,
             recommended,
         })),
+        dont_ask_again: None,
     }
 }
 

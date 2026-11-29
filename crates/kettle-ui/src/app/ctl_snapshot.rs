@@ -280,6 +280,12 @@ pub(super) fn confirmation_json(
                 "access_key": detail.link_access_key,
             },
         })),
+        "dont_ask_again": dialog.dont_ask_again.zip(geometry.checkbox).map(|(checked, cb_rect)| serde_json::json!({
+            "rect": rect_json(cb_rect),
+            "checked": checked,
+            "hovered": dialog.dont_ask_again_hovered,
+            "focused": geometry.checkbox_stop() == Some(dialog.focus_idx),
+        })),
     })
 }
 

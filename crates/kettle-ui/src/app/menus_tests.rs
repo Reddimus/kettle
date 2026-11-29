@@ -284,6 +284,7 @@ fn preferences_submenu_contains_all_user_facing_toggles() {
         Action::ToggleCopyOnSelect,
         Action::ToggleMouseHide,
         Action::SetAskBeforeClosingAlways,
+        Action::SetAskBeforeClosingBusy,
         Action::SetAskBeforeClosingBusyOrMultiple,
         Action::SetAskBeforeClosingMultiple,
         Action::SetAskBeforeClosingNever,
@@ -310,6 +311,7 @@ fn preferences_submenu_contains_all_user_facing_toggles() {
             Action::ToggleCopyOnSelect => "toggle_copy_on_select",
             Action::ToggleMouseHide => "toggle_mouse_hide",
             Action::SetAskBeforeClosingAlways => "set_ask_before_closing_always",
+            Action::SetAskBeforeClosingBusy => "set_ask_before_closing_busy",
             Action::SetAskBeforeClosingBusyOrMultiple => {
                 "set_ask_before_closing_busy_or_multiple"
             }
@@ -1911,6 +1913,7 @@ fn confirm_close_radio_labels_do_not_single_out_the_titlebar() {
         let tr = kettle_i18n::Translator::new(language);
         for text in [
             Text::MenuPrefConfirmAlways,
+            Text::MenuPrefConfirmBusy,
             Text::MenuPrefConfirmBusyOrMultiple,
             Text::MenuPrefConfirmMultiple,
             Text::MenuPrefConfirmNever,

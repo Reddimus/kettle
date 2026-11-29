@@ -3999,6 +3999,11 @@ pub(super) fn preferences_submenu(
             Action::SetAskBeforeClosingAlways,
         ),
         (
+            AskBeforeClosing::Busy,
+            T::MenuPrefConfirmBusy,
+            Action::SetAskBeforeClosingBusy,
+        ),
+        (
             AskBeforeClosing::BusyOrMultiple,
             T::MenuPrefConfirmBusyOrMultiple,
             Action::SetAskBeforeClosingBusyOrMultiple,
@@ -4275,6 +4280,7 @@ fn compact_preferences(
                     | Action::SetScrollbarAuto
                     | Action::SetScrollbarNever => Some(0),
                     Action::SetAskBeforeClosingAlways
+                    | Action::SetAskBeforeClosingBusy
                     | Action::SetAskBeforeClosingBusyOrMultiple
                     | Action::SetAskBeforeClosingMultiple
                     | Action::SetAskBeforeClosingNever => Some(1),

@@ -1616,6 +1616,7 @@ fn the_strip_under_a_modal_shows_no_hover() {
             armed_press: None,
             space_pressed: None,
             paste: None,
+            dont_ask_again: None,
         }
     }
     type Open = fn(&mut crate::window_state::WindowState);

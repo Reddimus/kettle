@@ -755,14 +755,19 @@ fn paste_confirmation_enter_activates_each_of_three_buttons() {
 fn a_lone_busy_pane_prompts_only_under_the_default_policy() {
     use kettle_config::AskBeforeClosing;
     let default = kettle_config::Config::default().ask_before_closing;
+    assert_eq!(default, AskBeforeClosing::Busy);
     assert!(super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Busy));
     assert!(!super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Idle));
     assert!(!super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Unknown));
     // OSC 133 calling the pane idle does not hide a job the PTY can see.
     assert!(super::close_needs_prompt(default, 1, 0, || super::LonePaneJob::Busy));
-    // Several panes keep the count rule and never ask the PTY.
-    assert!(super::close_needs_prompt(default, 2, 1, || unreachable!()));
+    // Multi-pane closes under default Busy prompt iff any pane runs a command.
+    assert!(super::close_needs_prompt(default, 2, 1, || super::LonePaneJob::Busy));
+    assert!(!super::close_needs_prompt(default, 2, 2, || super::LonePaneJob::Idle));
     assert!(!super::close_needs_prompt(default, 3, 0, || super::LonePaneJob::Idle));
+
+    // BusyOrMultiple keeps the legacy multi-pane short-circuit.
+    assert!(super::close_needs_prompt(AskBeforeClosing::BusyOrMultiple, 2, 1, || unreachable!()));
 
     for (policy, single_busy) in [
         (AskBeforeClosing::Never, false),
@@ -781,11 +786,8 @@ fn a_lone_busy_pane_prompts_only_under_the_default_policy() {
     assert!(!super::close_needs_prompt(AskBeforeClosing::Never, 5, 5, || super::LonePaneJob::Busy));
 }
 
-/// The titlebar ✕ and Alt+F4 ask for a one-pane window that runs a program
-/// under the default policy, as Terminal.app and iTerm2 do on their close
-/// button, and only then: an idle or unreadable lone pane closes at once, a
-/// window of several panes still closes without asking unless the policy is
-/// `always`, and `multiple-terminals` and `never` keep the old exemption.
+/// Under the default `busy` policy, the titlebar ✕ and Alt+F4 check the PTY
+/// across every pane and ask only when a running command would die.
 #[test]
 fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     use super::LonePaneJob::{Busy, Idle, Unknown};
@@ -799,8 +801,10 @@ fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     assert!(titlebar(default, 1, 0, Busy));
     assert!(!titlebar(default, 1, 1, Idle));
     assert!(!titlebar(default, 1, 1, Unknown));
-    assert!(!titlebar(default, 3, 3, Busy), "several panes close without asking");
+    assert!(!titlebar(default, 3, 3, Idle), "idle multi-pane windows close without asking");
+    assert!(titlebar(default, 3, 0, Busy), "multi-pane windows with a running command ask");
 
+    assert!(!titlebar(AskBeforeClosing::BusyOrMultiple, 3, 3, Busy));
     assert!(titlebar(AskBeforeClosing::Always, 1, 1, Idle));
     assert!(titlebar(AskBeforeClosing::Always, 3, 1, Idle));
     for policy in [AskBeforeClosing::MultipleTerminals, AskBeforeClosing::Never] {
@@ -809,10 +813,7 @@ fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     }
 }
 
-/// The titlebar close of a real one-pane window reaches the PTY question for
-/// that pane, and a second tab takes it out of reach again. `confirm_close`
-/// samples the pane `lone_pane_in_scope` names, so a `None` here would turn
-/// every titlebar close into an unread pane that never asks.
+/// Titlebar close collects every pane in scope so `Busy` can inspect all of them.
 #[cfg(unix)]
 #[test]
 fn a_one_pane_windows_titlebar_close_samples_its_pane() {
@@ -831,14 +832,20 @@ fn a_one_pane_windows_titlebar_close_samples_its_pane() {
     assert_eq!(scope, 1);
     assert!(super::titlebar_close_consults_policy(cfg.ask_before_closing, scope));
     assert_eq!(super::lone_pane_in_scope(&ws, scope, &close), Some(only));
+    assert_eq!(super::panes_in_close_scope(&ws, &close), vec![only]);
 
     ws.mux
         .new_tab_with(&cfg, 80, 24, 8, 16, waker, &argv, None)
         .expect("spawn a second pane");
     let (scope, _) = super::window_close_scope(&ws);
     assert_eq!(scope, 2);
-    assert!(!super::titlebar_close_consults_policy(cfg.ask_before_closing, scope));
+    assert!(super::titlebar_close_consults_policy(cfg.ask_before_closing, scope));
+    assert!(!super::titlebar_close_consults_policy(
+        kettle_config::AskBeforeClosing::BusyOrMultiple,
+        scope,
+    ));
     assert_eq!(super::lone_pane_in_scope(&ws, scope, &close), None);
+    assert_eq!(super::panes_in_close_scope(&ws, &close).len(), 2);
 }
 
 #[test]
@@ -851,13 +858,12 @@ fn confirm_close_decides_through_the_shared_policy() {
         .split("\n    }\n")
         .next()
         .unwrap();
+    assert!(body.contains("panes_in_close_scope(ws, &on_confirm)"));
     assert!(body.contains("close_needs_prompt(self.cfg.ask_before_closing, scope, busy"));
     assert!(body.contains("sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell)"));
     assert!(!body.contains("should_prompt("), "the decision lives in close_needs_prompt");
-    // The body, which may name a program, is built in one place and never
-    // logged.
     assert!(body.contains("close_dialog_body(&self.ui_text, &on_confirm, scope, program.as_deref())"));
-    // A one-pane close names the program from the sample that decided it.
+    assert!(body.contains("dont_ask_again: Some(false)"));
     let compact = body.split_whitespace().collect::<String>();
     assert!(compact.contains(
         "letprogram=ifscope==1{sample_job().1.and_then(|pid|{busy_program_label(pid,kettle_remote::process_argv,"
@@ -1579,6 +1585,7 @@ fn settings_hover_shows_only_where_a_click_acts() {
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     });
     assert!(!settings_hover_shows(&ws), "a dialog covers the panel");
     ws.confirm_dialog = None;
@@ -2015,6 +2022,7 @@ fn confirm_dialog_and_context_menu_cancel_ime_preedit_and_claim_ime_owner() {
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     });
     assert!(ws.ime_preedit.is_none());
     assert_eq!(
@@ -2042,4 +2050,63 @@ fn confirm_dialog_and_context_menu_cancel_ime_preedit_and_claim_ime_owner() {
         current_ime_owner(&ws),
         crate::window_state::ImePreeditOwner::Other
     );
+}
+
+#[test]
+fn dont_ask_again_checkbox_hits_toggles_and_only_persists_on_confirm() {
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    let make_dialog = |checked: bool| super::ConfirmDialogState {
+        heading: "Close this tab?".into(),
+        body: "The program vim is still running.".into(),
+        buttons: vec![
+            super::ConfirmButton::Cancel,
+            super::ConfirmButton::Confirm {
+                label: "Close tab".into(),
+                destructive: true,
+            },
+        ],
+        focus_idx: 0,
+        on_confirm: super::ConfirmAction::CloseTabHolding(vec![1]),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: Some(checked),
+    };
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.confirm_dialog = Some(make_dialog(false));
+
+    let dialog_state = ws.confirm_dialog.as_ref().unwrap();
+    assert_eq!(dialog_state.stop_count(), 3);
+    assert_eq!(dialog_state.checkbox_stop(), Some(2));
+    let overlay_view = super::confirm_dialog_overlay(dialog_state, &tr);
+    let layout = kettle_render::ConfirmDialogLayout::new(
+        (1280.0, 800.0),
+        (8.0, 16.0),
+        1.0,
+        &overlay_view,
+    );
+    let (cx, cy, cw, ch) = layout.checkbox.expect("checkbox geometry");
+    assert_eq!(
+        super::confirm_dialog_button_hit(&layout, cx + cw * 0.5, cy + ch * 0.5),
+        Some(2)
+    );
+
+    assert!(super::toggle_confirm_checkbox(&mut ws, 2));
+    assert_eq!(ws.confirm_dialog.as_ref().unwrap().dont_ask_again, Some(true));
+    assert!(super::toggle_confirm_checkbox(&mut ws, 2));
+    assert_eq!(ws.confirm_dialog.as_ref().unwrap().dont_ask_again, Some(false));
+    assert!(super::toggle_confirm_checkbox(&mut ws, 2));
+
+    let mut cancel_ws = WindowState::new(1, Mux::new());
+    cancel_ws.confirm_dialog = Some(make_dialog(true));
+    assert!(super::answer_confirm_stop(&mut cancel_ws, 0).is_none());
+    assert!(cancel_ws.confirm_dialog.is_none());
+
+    let Some(super::ConfirmFollowUp::Dispatch(action)) = super::answer_confirm_stop(&mut ws, 1)
+    else {
+        panic!("expected close action dispatch");
+    };
+    assert!(super::should_persist_never_on_confirm(&action, true));
+    assert!(!super::should_persist_never_on_confirm(&action, false));
 }

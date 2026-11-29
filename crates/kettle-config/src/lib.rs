@@ -907,20 +907,16 @@ pub use kettle_ctl::AgentServer;
 /// `ask_before_closing`): when to show the close-confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AskBeforeClosing {
-    /// Always show the dialog, even with one pane (Terminator's
-    /// most-cautious mode).
+    /// Always show the dialog, even with one idle pane.
     Always,
-    /// `busy-or-multiple`, the default: everything `MultipleTerminals` asks,
-    /// and also a close of a single pane while a program is running in it:
-    /// a job its shell started, such as `sleep` or an editor (Terminal.app
-    /// and iTerm2 ask there too), or the pane's own program when that is not
-    /// an idle interactive shell, such as a pane started as `vim` or `ssh`.
-    /// It is a mode of its own so that an explicit `multiple-terminals` keeps
-    /// meaning exactly what it did.
+    /// `busy` (the default): ask when a running foreground command or non-shell
+    /// job is active in any pane being closed; idle shells close immediately.
     #[default]
+    Busy,
+    /// `busy-or-multiple`: ask when multiple non-idle panes would close or a
+    /// command is running in a closed pane.
     BusyOrMultiple,
-    /// Show the dialog only when ≥2 panes/tabs would be killed.
-    /// Terminator's default, and Kettle's before `BusyOrMultiple`.
+    /// Show the dialog only when >=2 non-idle panes would be closed.
     MultipleTerminals,
     /// Never show the dialog. Close immediately.
     Never,
@@ -1196,21 +1192,11 @@ pub fn resolve_theme_for_mode(
 }
 
 impl AskBeforeClosing {
-    /// Evaluate the scope-count portion of close-confirmation policy; the UI separately
-    /// handles idle scopes.
-    ///
-    /// Matrix:
-    ///   - `Never`              → never prompt
-    ///   - `Always`             → always prompt
-    ///   - `MultipleTerminals`  → prompt iff scope_count > 1
-    ///   - `BusyOrMultiple`     → prompt iff scope_count > 1; a single pane
-    ///     is decided by [`asks_for_busy_single_pane`](Self::asks_for_busy_single_pane)
-    ///
-    /// kettle-ui's `confirm_close` uses this to decide whether a close
-    /// action prompts.
+    /// Scope-count part of the close-confirmation policy; active command checks
+    /// run in `kettle-ui` via [`asks_for_busy`](Self::asks_for_busy).
     pub fn should_prompt(self, scope_count: usize) -> bool {
         match self {
-            AskBeforeClosing::Never => false,
+            AskBeforeClosing::Never | AskBeforeClosing::Busy => false,
             AskBeforeClosing::Always => true,
             AskBeforeClosing::MultipleTerminals | AskBeforeClosing::BusyOrMultiple => {
                 scope_count > 1
@@ -1218,12 +1204,12 @@ impl AskBeforeClosing {
         }
     }
 
-    /// Whether closing exactly one pane asks while a program is running in
-    /// it: a job its shell started, or the pane's own program when that is
-    /// not an idle interactive shell. kettle-ui decides that from the PTY at
-    /// close time; only `BusyOrMultiple` asks it.
-    pub fn asks_for_busy_single_pane(self) -> bool {
-        self == AskBeforeClosing::BusyOrMultiple
+    /// Whether closing should check for an active non-shell foreground command.
+    pub fn asks_for_busy(self) -> bool {
+        matches!(
+            self,
+            AskBeforeClosing::Busy | AskBeforeClosing::BusyOrMultiple
+        )
     }
 }
 
@@ -3869,7 +3855,7 @@ impl Default for Config {
             add_kettle_to_path: AddKettleToPath::Auto,
             preview_lane_side: PreviewLaneSide::Bottom,
             media_open_mode: MediaOpenMode::Overlay,
-            ask_before_closing: AskBeforeClosing::BusyOrMultiple,
+            ask_before_closing: AskBeforeClosing::Busy,
             close_button_on_tab: true,
             new_tab_after_current_tab: false,
             title_at_bottom: false,
@@ -4890,6 +4876,10 @@ impl Config {
                 "ask-before-closing" | "ask_before_closing" => matches!(
                     v.to_ascii_lowercase().as_str(),
                     "always"
+                        | "busy"
+                        | "running"
+                        | "when-running"
+                        | "when_running"
                         | "never"
                         | "multiple"
                         | "multiple-terminals"
@@ -5964,6 +5954,9 @@ impl Config {
                 "ask-before-closing" | "ask_before_closing" => {
                     cfg.ask_before_closing = match e.value.to_ascii_lowercase().as_str() {
                         "always" => AskBeforeClosing::Always,
+                        "busy" | "running" | "when-running" | "when_running" => {
+                            AskBeforeClosing::Busy
+                        }
                         "never" => AskBeforeClosing::Never,
                         // Explicit so `--check-config` can tell a real value from
                         // a typo instead of silently mapping
@@ -5974,7 +5967,7 @@ impl Config {
                         "busy-or-multiple" | "busy_or_multiple" => AskBeforeClosing::BusyOrMultiple,
                         // A typo gets the default, as an absent key does;
                         // `--check-config` reports it.
-                        _ => AskBeforeClosing::BusyOrMultiple,
+                        _ => AskBeforeClosing::Busy,
                     };
                 }
                 "close-button-on-tab" | "close_button_on_tab" => {
@@ -9654,7 +9647,7 @@ cell-height = 1.2\n";
         let d = Config::default();
         assert!(!d.login_shell);
         assert_eq!(d.exit_action, ExitAction::CloseOnSuccess);
-        assert_eq!(d.ask_before_closing, AskBeforeClosing::BusyOrMultiple);
+        assert_eq!(d.ask_before_closing, AskBeforeClosing::Busy);
         assert!(Config::parse_text("login-shell = true").login_shell);
         assert!(Config::parse_text("login_shell = true").login_shell);
         // The boolean field retains legacy spellings and adds auto.
@@ -12706,13 +12699,17 @@ split_horiz = <Control><Shift>j
         assert!(!MultipleTerminals.should_prompt(1));
         assert!(MultipleTerminals.should_prompt(2));
         assert!(MultipleTerminals.should_prompt(100));
-        assert!(!MultipleTerminals.asks_for_busy_single_pane());
-        assert!(!Always.asks_for_busy_single_pane());
-        assert!(!Never.asks_for_busy_single_pane());
-        // BusyOrMultiple: the same count rule, plus the busy single pane.
+        assert!(!MultipleTerminals.asks_for_busy());
+        assert!(!Always.asks_for_busy());
+        assert!(!Never.asks_for_busy());
+        // Busy: never prompts for scope alone, asks iff a closed pane runs a command.
+        assert!(!Busy.should_prompt(1));
+        assert!(!Busy.should_prompt(2));
+        assert!(Busy.asks_for_busy());
+        // BusyOrMultiple: the same count rule as MultipleTerminals, plus busy panes.
         assert!(!BusyOrMultiple.should_prompt(1));
         assert!(BusyOrMultiple.should_prompt(2));
-        assert!(BusyOrMultiple.asks_for_busy_single_pane());
+        assert!(BusyOrMultiple.asks_for_busy());
     }
 
     /// Drift guard. Terminator's `tab_position` is kettle's

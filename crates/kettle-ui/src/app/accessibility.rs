@@ -835,6 +835,7 @@ impl App {
             dialog.body.hash(&mut hasher);
             dialog.scroll.hash(&mut hasher);
             dialog.focus_idx.hash(&mut hasher);
+            dialog.dont_ask_again.hash(&mut hasher);
             for button in &dialog.buttons {
                 button.label.hash(&mut hasher);
                 button.destructive.hash(&mut hasher);
@@ -3349,6 +3350,21 @@ pub(super) fn modal_accessibility_projection(
             projection.nodes.push((id, node));
             Some(id)
         });
+        let checkbox =
+            layout.checkbox_stop().and_then(|stop| {
+                let checked = dialog.dont_ask_again?;
+                let id = accessibility_modal_id(1, stop + 1);
+                let mut cb = Node::new(Role::CheckBox);
+                cb.set_label(dialog.dont_ask_again_label.clone().unwrap_or_else(|| {
+                    tr.text(kettle_i18n::Text::ConfirmDontAskAgain).to_string()
+                }));
+                cb.set_toggled(accesskit::Toggled::from(checked));
+                cb.set_bounds(bounds(layout.stop_rect(stop)?));
+                cb.add_action(AccessibilityAction::Focus);
+                cb.add_action(AccessibilityAction::Click);
+                projection.nodes.push((id, cb));
+                Some(id)
+            });
         let mut node = Node::new(Role::AlertDialog);
         node.set_label(dialog.heading.clone());
         node.set_description(match &dialog.detail {
@@ -3362,6 +3378,7 @@ pub(super) fn modal_accessibility_projection(
         }
         node.set_children(
             link.into_iter()
+                .chain(checkbox)
                 .chain(buttons.iter().copied())
                 .collect::<Vec<_>>(),
         );
@@ -3370,6 +3387,8 @@ pub(super) fn modal_accessibility_projection(
         projection.nodes.push((container_id, node));
         projection.focus = if link.is_some() && layout.link_stop() == Some(dialog.focus_idx) {
             link
+        } else if checkbox.is_some() && layout.checkbox_stop() == Some(dialog.focus_idx) {
+            checkbox
         } else {
             buttons
                 .get(dialog.focus_idx.min(buttons.len().saturating_sub(1)))

@@ -5705,26 +5705,14 @@ exposes a modal alert dialog, its heading,
 description, and buttons; background nodes and queued background actions are
 excluded until the question closes.
 
-The presentation follows the
-[GNOME confirmation-dialog guidance](https://developer.gnome.org/hig/patterns/feedback/dialogs.html):
-closing a running terminal process has no reliable undo, so an explicit question
-is appropriate. Keep passive notifications separate from confirmations. The
-existing `ask-before-closing` policy and integrated-shell idle detection decide
-when a question appears. Under the default `busy-or-multiple`, a close of exactly
-one pane also asks the PTY at that moment: `Terminal::foreground_job` compares
-`tcgetpgrp` on the master with the spawned child's process group. The pane is
-idle only while an interactive shell owns the terminal at its prompt: the child
-itself, judged by its current argv, or for a wrapper that does not `exec`, the
-shell leading the foreground group. A child that is not an interactive shell
-(`vim`, `ssh` or a script started as the pane's command, or a non-interactive
-wrapper running commands in its own group) is busy while it owns the terminal,
-and so is any other group under a shell child (`close_needs_prompt`,
-`lone_pane_job` and `classify_lone_pane_job` in `kettle-ui/src/app/modals.rs`).
-The background process snapshot is not used for this, because it can be older
-than a job started a moment ago. The titlebar
-close and Alt+F4 (`WindowEvent::CloseRequested`) reach that question only when
-`titlebar_close_consults_policy` allows it: under `always`, or for a one-pane
-window under `busy-or-multiple`.
+Closing uses `ask-before-closing` and samples each closed pane's PTY at close
+time (`Terminal::foreground_job` compares master `tcgetpgrp` against child/leader
+process groups in `modals.rs::sample_lone_pane_job`). Under the default `busy`
+mode, idle shells close without asking across single panes, splits, and multiple
+tabs; only panes actively running a non-shell command prompt, and close dialogs
+offer a **Don't ask again** checkbox that persists `ask-before-closing = never`
+on confirmation. `WindowEvent::CloseRequested` gates through
+`titlebar_close_consults_policy`.
 
 Use the tab rectangles produced by `App::tab_bar` for painting, hit-testing and
 reorder targets. Do not reconstruct tab indices from an independently calculated

@@ -188,6 +188,7 @@ pub fn description(field: &Field) -> Text {
         Text::SettingsFieldCopyOnSelect => Text::SettingsDescriptionFieldCopyOnSelect,
         Text::SettingsFieldPasteProtection => Text::SettingsDescriptionFieldPasteProtection,
         Text::SettingsFieldOsc52 => Text::SettingsDescriptionFieldOsc52,
+        Text::SettingsFieldAskBeforeClosing => Text::SettingsDescriptionFieldAskBeforeClosing,
         Text::SettingsFieldCursorBlink => Text::SettingsDescriptionFieldCursorBlink,
         Text::SettingsFieldCursorBlinkTimeout => Text::SettingsDescriptionFieldCursorBlinkTimeout,
         Text::SettingsFieldCursorShape => Text::SettingsDescriptionFieldCursorShape,
@@ -1488,6 +1489,24 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                                 Label::Text(T::SettingsValueCopyAndRead),
                             ],
                         ),
+                        choice(
+                            T::SettingsFieldAskBeforeClosing,
+                            "ask-before-closing",
+                            &[
+                                "busy",
+                                "busy-or-multiple",
+                                "multiple-terminals",
+                                "always",
+                                "never",
+                            ],
+                            &[
+                                Label::Text(T::SettingsValueWhenRunning),
+                                Label::Text(T::SettingsValueRunningOrMultiple),
+                                Label::Text(T::SettingsValueMultipleTerminals),
+                                Label::Text(T::SettingsValueAlways),
+                                Label::Text(T::SettingsValueNever),
+                            ],
+                        ),
                     ],
                 ),
             ],
@@ -2402,6 +2421,14 @@ fn read_choice(cfg: &Config, key: &str) -> String {
             kettle_config::Osc52::Copy => "copy",
             kettle_config::Osc52::Paste => "paste",
             kettle_config::Osc52::Both => "both",
+        }
+        .to_string(),
+        "ask-before-closing" => match cfg.ask_before_closing {
+            kettle_config::AskBeforeClosing::Always => "always",
+            kettle_config::AskBeforeClosing::Busy => "busy",
+            kettle_config::AskBeforeClosing::BusyOrMultiple => "busy-or-multiple",
+            kettle_config::AskBeforeClosing::MultipleTerminals => "multiple-terminals",
+            kettle_config::AskBeforeClosing::Never => "never",
         }
         .to_string(),
         "update-policy" => match cfg.update_policy {
@@ -4879,6 +4906,7 @@ mod hierarchy_tests {
                     "copy-trim-whitespace",
                     "paste-protection",
                     "osc52",
+                    "ask-before-closing",
                 ],
             ),
             (

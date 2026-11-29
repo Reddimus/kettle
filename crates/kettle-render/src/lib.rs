@@ -6104,6 +6104,7 @@ impl Renderer {
             let mut colors = confirm::ConfirmTextColors {
                 text: gc(foreground),
                 link: gc(detail_colors.link),
+                checkbox_check: gc(foreground),
                 buttons: Vec::with_capacity(layout.buttons.len()),
             };
             let focus = confirm::focus_ring_color(theme, window_accent, dialog);
@@ -6154,6 +6155,36 @@ impl Renderer {
                         2.0 * layout.unit,
                     );
                 }
+            }
+            if let (Some(checked), Some(hit_rect), Some(box_rect)) =
+                (dialog.dont_ask_again, layout.checkbox, layout.checkbox_box)
+            {
+                let (fill, stroke, check_ink) =
+                    confirm::checkbox_colors(theme, accent, checked, dialog.dont_ask_again_hovered);
+                shape(
+                    box_rect,
+                    fill,
+                    1.0,
+                    stroke,
+                    1.0,
+                    3.0 * layout.unit,
+                    layout.unit,
+                );
+                if layout.checkbox_stop() == Some(dialog.focus_idx)
+                    && hit_rect.2 > 0.0
+                    && hit_rect.3 > 0.0
+                {
+                    shape(
+                        focus_ring(hit_rect, 3.0 * layout.unit),
+                        black,
+                        0.0,
+                        focus,
+                        1.0,
+                        4.0 * layout.unit,
+                        2.0 * layout.unit,
+                    );
+                }
+                colors.checkbox_check = gc(check_ink);
             }
             for (index, &rect) in layout.buttons.iter().enumerate() {
                 let (fill, label) = confirm::button_colors(theme, accent, dialog, index);

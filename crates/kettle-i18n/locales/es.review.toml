@@ -1300,6 +1300,14 @@ menu_a11y_tab = "draft"
 menu_close_other_tabs = "draft"
 confirm_title_close_other_tabs = "draft"
 confirm_button_close_other_tabs = "draft"
+menu_pref_confirm_busy = "draft"
+palette_set_ask_before_closing_busy = "draft"
+confirm_dont_ask_again = "draft"
+settings_field_ask_before_closing = "draft"
+settings_description_field_ask_before_closing = "draft"
+settings_value_when_running = "draft"
+settings_value_running_or_multiple = "draft"
+settings_value_multiple_terminals = "draft"
 
 [second-pass]
 keys = [
@@ -1583,4 +1591,5 @@ keys = [
     "scrollback_kept_lines",
     "confirm_title_close_other_tabs",
     "confirm_button_close_other_tabs",
+    "confirm_dont_ask_again",
 ]

@@ -51,6 +51,7 @@ fn confirm_dialog_accessibility_focuses_the_selected_button() {
             ],
             focus_idx: 1,
             detail: None,
+            ..Default::default()
         }),
         ..kettle_render::Overlay::default()
     };
@@ -100,6 +101,7 @@ fn confirmation_accessibility_bounds_follow_chrome_metrics() {
             ],
             focus_idx: 0,
             detail: None,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -2217,6 +2219,7 @@ fn close_question_reads_the_cleaned_program_name() {
             ],
             focus_idx: 0,
             detail: None,
+            ..Default::default()
         }),
         ..Default::default()
     };

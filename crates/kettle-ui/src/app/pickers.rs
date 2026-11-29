@@ -2261,6 +2261,7 @@ pub(super) fn ssh_remove_dialog(
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     }
 }
 
@@ -2293,6 +2294,7 @@ pub(super) fn ssh_replace_dialog(
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     }
 }
 

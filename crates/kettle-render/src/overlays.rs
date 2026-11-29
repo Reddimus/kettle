@@ -1035,6 +1035,10 @@ pub struct ConfirmDialogOverlay {
     pub scroll: usize,
     /// Structured content below the body: what a paste would send.
     pub detail: Option<ConfirmDialogDetail>,
+    /// Optional "Don't ask again" checkbox shown above the buttons on close prompts.
+    pub dont_ask_again: Option<bool>,
+    pub dont_ask_again_label: Option<String>,
+    pub dont_ask_again_hovered: bool,
 }
 
 /// Paint-side button shape. Destructive buttons use a warning accent;

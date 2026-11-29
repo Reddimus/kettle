@@ -253,6 +253,11 @@ pub fn grouped_commands() -> Vec<(PaletteGroup, Text, Action)> {
         ),
         (
             G::Settings,
+            T::PaletteSetAskBeforeClosingBusy,
+            SetAskBeforeClosingBusy,
+        ),
+        (
+            G::Settings,
             T::PaletteSetAskBeforeClosingBusyOrMultiple,
             SetAskBeforeClosingBusyOrMultiple,
         ),
@@ -858,6 +863,7 @@ mod tests {
             SetScrollbarAuto,
             SetScrollbarNever,
             SetAskBeforeClosingAlways,
+            SetAskBeforeClosingBusy,
             SetAskBeforeClosingBusyOrMultiple,
             SetAskBeforeClosingMultiple,
             SetAskBeforeClosingNever,
@@ -1026,6 +1032,7 @@ mod tests {
                 | SetScrollbarAuto
                 | SetScrollbarNever
                 | SetAskBeforeClosingAlways
+                | SetAskBeforeClosingBusy
                 | SetAskBeforeClosingBusyOrMultiple
                 | SetAskBeforeClosingMultiple
                 | SetAskBeforeClosingNever

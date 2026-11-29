@@ -822,6 +822,10 @@ impl App {
                 self.cfg.ask_before_closing = kettle_config::AskBeforeClosing::Always;
                 self.persist_pref("ask-before-closing", "always");
             }
+            Action::SetAskBeforeClosingBusy => {
+                self.cfg.ask_before_closing = kettle_config::AskBeforeClosing::Busy;
+                self.persist_pref("ask-before-closing", "busy");
+            }
             Action::SetAskBeforeClosingBusyOrMultiple => {
                 self.cfg.ask_before_closing = kettle_config::AskBeforeClosing::BusyOrMultiple;
                 self.persist_pref("ask-before-closing", "busy-or-multiple");

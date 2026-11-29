@@ -570,6 +570,7 @@ pub enum Action {
     /// it was set, which is Preferences — not a third button on a destructive
     /// one-line prompt.
     SetAskBeforeClosingAlways,
+    SetAskBeforeClosingBusy,
     SetAskBeforeClosingBusyOrMultiple,
     SetAskBeforeClosingMultiple,
     SetAskBeforeClosingNever,
@@ -970,6 +971,7 @@ pub fn action_names() -> Vec<&'static str> {
         "set_scrollbar_auto",
         "set_scrollbar_never",
         "set_ask_before_closing_always",
+        "set_ask_before_closing_busy",
         "set_ask_before_closing_busy_or_multiple",
         "set_ask_before_closing_multiple",
         "set_ask_before_closing_never",
@@ -1312,6 +1314,9 @@ impl Action {
             "set_scrollbar_never" | "set-scrollbar-never" | "scrollbar_never" => SetScrollbarNever,
             "set_ask_before_closing_always" | "set-ask-before-closing-always" => {
                 SetAskBeforeClosingAlways
+            }
+            "set_ask_before_closing_busy" | "set-ask-before-closing-busy" => {
+                SetAskBeforeClosingBusy
             }
             "set_ask_before_closing_busy_or_multiple"
             | "set-ask-before-closing-busy-or-multiple" => SetAskBeforeClosingBusyOrMultiple,
