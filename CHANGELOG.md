@@ -6,7 +6,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ## [Unreleased]
 
-## [6.0.0] — 2026-11-27
+## [6.0.0] — 2026-11-29
 
 ### Added
 
@@ -178,18 +178,17 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   group. The checkmark also follows a group scope that ends because its last
   pane closed.
 
-- On macOS, the title bar shows a Settings gear before a joined `+ ▾`
-  new-tab button, so Settings is one click away in every window. Clicking it
-  opens Settings, as Cmd+, does; its tooltip names whichever key opens
-  Settings, and screen readers call it Settings (Configuración in Spanish).
-  The gear sits apart from `+ ▾`, which do not move, and it hides only when
-  the window is too narrow to keep a tab (between its scroll buttons, once
-  the tabs overflow) and room to drag the window beside it. On macOS the
-  `▾` menu lists shells, New Window with Profile, layouts and SSH, leaving
-  Settings, the command palette and About to the gear and the menu bar.
-  Screen readers name each control as its tooltip does and meet them in
-  screen order. Windows and Linux keep Settings in
-  their `▾` and `≡` menus.
+- Interactive Settings › Keybinds editor controls (`#981`): click/Enter/Space
+  capture and rebind, Backspace/Delete unbind, Reset to defaults with full
+  multi-chord conflict confirmation, search by action, config name, bound
+  chord, or **Unbound**, and live macOS menu bar shortcut sync.
+
+- Scrollbar match ticks for search results (`#979`), plus a 2 px left-gutter
+  command exit-status bar and bounded 450 ms prompt-jump arrival wash (shown as
+  a static tint under `reduce-motion`) (`#980`).
+
+- Command palette natural-language synonyms (for example, `shortcuts`,
+  `dark mode`, `clear`) (`#979`).
 
 - Making the font larger or smaller, or resetting it, from the keyboard,
   the menus or Ctrl+scroll shows the new size and the grid it leaves, such
@@ -461,6 +460,21 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   hollow track with an adjacent status word when unavailable) instead of
   text-width `On`/`Off` chips, keeping control widths uniform across languages
   and contrast-checked across bundled themes.
+
+- Hot PTY read coalescing and slice-based zero-copy VT extraction reduce
+  steady-state copies and heap churn under heavy output (`#978`).
+
+- Settings boolean switches (`140 ms`) and `auto` overlay scrollbars (`120 ms`)
+  ease smoothly via cubic ease-out when motion is allowed and snap immediately
+  with zero idle wakeups once settled or under `reduce-motion` (`#980`).
+
+- Active search matches now anchor across scrollback growth, and modal overlays
+  (Settings, command palette, pickers, confirm dialogs) own keyboard focus and
+  hide the underlying terminal cursor (`#979`, `#980`).
+
+- Contributor docs, PR templates, CI supply-chain and fuzz lockfile auditing
+  (`fuzz/Cargo.lock`), helper scripts, CLI help, and man page (`kettle.1`)
+  synchronized with 6.0.0 (`#977`, `#984`).
 
 - The first window appears sooner. On Linux with an NVIDIA GPU under GNOME,
   launch to the compositor's first frame went from 377 to 314 ms (median
@@ -1027,6 +1041,23 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Security
 
+- Bracketed paste marker scrubbing preserves the opening `\x1b[200~` header
+  across dropped C1/control bytes, and one-line paste previews strip Unicode C1
+  controls and bidi formatting characters (`#982`).
+
+- Sandboxed Lua VMs (`Safe` / `Restricted`) disable `string.dump` and reject
+  precompiled bytecode chunks across both Lua `load()` and Rust entry points
+  (`#982`).
+
+- Remote session detection (`ssh`, container runtimes) rejects empty or
+  leading-dash host/user/container tokens and stops option parsing after `--`
+  (`#982`).
+
+- Animated WebP preflight checks the unrounded `ANMF` chunk chain on odd-sized
+  chunks, `SliceSink` caps retained scratch capacity with geometric
+  sequence-buffer growth, and `DeferredGraphics` charges its full retained
+  buffer capacity against `transient_cpu_bytes` (`#982`).
+
 - A Kettle built for a Unix other than Linux or macOS, which Kettle does not
   ship, now refuses to start a program in a pane. On those systems it could
   not find every file it had open, so a file left open above a limit that was
@@ -1126,6 +1157,23 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   values.
 
 ### Fixed
+
+- Single-command invalid Kitty `a=t` retransmissions preserve existing image
+  data without emitting spurious `DeleteImages`, while predecoding single
+  retransmits against the transient budget (`#981`).
+
+- macOS `AudioQueue` output stores callback userdata as `NonNull<Freed>` instead
+  of `Box<Freed>` to avoid aliasing UB with the callback thread (`#982`).
+
+- Search batching preserves forward progress across 512-match boundaries and
+  combining marks, Linux `/proc` scans treat `PermissionDenied` and `ESRCH` as
+  unavailable without failing sibling panes, `cursor_patch` checks every
+  non-modal scene layer, confirmation dialogs and context menus cancel active
+  IME composition, `kettle-ctl` releases activation slots via an RAII guard on
+  handler panic, macOS updater canonicalizes bundle executables, `kettle-console`
+  detaches quick-terminal launches, `--write-default-config` validates
+  `--profile`, and `kettle.bash` sourcing is idempotent and `set -e`-safe when
+  skipping empty completion labels (`#983`).
 
 - A one-column terminal grid shows a wide character as a blank instead of
   crashing, and narrowing a grid to one column no longer hangs.
@@ -1486,9 +1534,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - `run_command` no longer reports its output truncated when all that lay past the 512 KiB cap was blank space.
 
 - On macOS, title-bar buttons no longer drag the window. AppKit moved the
-  window with any press in the title bar, so a press on the Settings gear,
-  `▾`, `+` or a tab's close button that was dragged off came back over the
-  button with the window, and a release there opened Settings. Dragging a
+  window with any press in the title bar, so a press on `▾`, `+` or a tab's
+  close button that was dragged off came back over the button with the window,
+  and a release there opened it instead of acting cleanly. Dragging a
   tab in a window with several tabs moved the window too, instead of
   reordering the tab or tearing it off. Empty title-bar space and a lone
   tab still move the window, and a double-click on empty space still zooms

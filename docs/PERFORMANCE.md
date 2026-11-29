@@ -5,6 +5,87 @@ Windows-supported release, and the PowerShell benchmark suite is available in
 the [`v3.3.0` source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
 Kettle 4.0 keeps the macOS and Linux comparators in the current checkout.
 
+## v6.0.0 — final candidate checks (2026-11-29)
+
+Measured on release build `68fa3888129a` (`kettle 6.0.0`, post-`#978`–`#983`).
+
+### Release artifact sizes
+
+| Platform | Binary | Size (bytes) |
+|---|---|---:|
+| macOS arm64 | `kettle` (`--release`) | 31,217,808 |
+| macOS arm64 | `kettle-media-worker` (`--profile media-worker`) | 31,376,432 |
+| Linux x86_64 | `kettle` (`--release`) | 43,529,544 |
+| Linux x86_64 | `kettle-media-worker` (`--profile media-worker`) | 38,063,920 |
+
+### VT extractor throughput (`cargo bench --locked -p kettle-vt --bench extract`)
+
+Criterion medians (100 samples, 64 KiB chunks):
+
+| Benchmark | Apple M5 Max (`macOS 27.3`, `load1 9.46`) | Intel i9-10900K (`Linux 7.0.0`, `load1 2.81`) |
+|---|---|---|
+| `extractor_feed/plain_flood` | 24.107 µs (40.510 GiB/s) | 36.947 µs (26.432 GiB/s) |
+| `extractor_feed/sgr_heavy` | 1.0687 ms (935.71 MiB/s) | 1.4236 ms (702.45 MiB/s) |
+| `extractor_feed/osc_spam` | 24.039 ms (41.599 MiB/s) | 7.7056 ms (129.78 MiB/s) |
+| `extractor_feed/non_ascii_flood` | 23.530 µs (41.505 GiB/s) | 36.002 µs (27.127 GiB/s) |
+| `kitty_delete/max_depth_relative_chain` | 26.868 µs | 43.165 µs |
+
+### macOS peer comparison (loaded host, non-countable)
+
+Measured with `scripts/perf/macos-standing.py --wait-quiet 0 --allow-noisy`
+using an isolated ad-hoc signed bundle copy on `Mac17,6` (Apple M5 Max, macOS
+27.3 `26C5047e`, 120×36 grid, default configs, fd soft limit 256; 5 startup
+rounds, 3 idle/flood-memory/vtebench rounds). Because the host was under active
+load (`load_start` 15.09, limit 2.0, with `rustc` and `swift-frontend` active),
+this session is marked **`countable: false`** (not a quiet-load standing).
+
+- **Startup (5 rounds):** `window_ms` median **181.81 ms** (`179.92–194.78`,
+  1/5: Alacritty 198.58, WezTerm 206.99, Ghostty 233.99, kitty 320.28; lower in
+  5/5); `child_ms` median **90.03 ms** (`84.50–91.68`, 1/5: WezTerm 130.05,
+  Ghostty 156.09, Alacritty 185.03, kitty 299.60; lower in 5/5).
+- **Idle (3 rounds):** Windows were not activated frontmost (`frontmost: 0/3`
+  for all five terminals), so standing idle metrics report `-`. Unfocused raw
+  medians: Kettle `0.0067%` CPU, `0.70/s` wakeups, `39.49 MiB` footprint
+  (`39.41–39.58`; Alacritty `38.59`, WezTerm `48.88`, kitty `63.95`, Ghostty
+  `234.92`).
+- **32 MiB flood memory (3 rounds):** Kettle peaked at `396.42 MiB` mid-flood
+  (WezTerm 262.33, kitty 286.99, Ghostty 290.30, Alacritty 371.88), then
+  settled to **77.55 MiB** at +3 s (1/5 median: Alacritty 79.00, WezTerm 81.83,
+  Ghostty 242.25, kitty 286.91; lower in 2/3) and **70.69 MiB** at +20 s
+  (1/5 in 3/3 rounds: Alacritty 71.78, WezTerm 74.95, kitty 82.02, Ghostty
+  238.74).
+- **vtebench (3 rounds, loaded host):** Geometric mean Kettle **17.3 ms** (3/5:
+  Ghostty 11.3, Alacritty 14.3, Kettle 17.3, kitty 21.4, WezTerm 44.0).
+- **Skipped on macOS:** Countable quiet-load standing (`load >= 2.0`),
+  `just macos-avsync`, and `--workloads latency` (no Screen Recording grant in
+  this session).
+
+### Linux headless Wayland comparison (quiet load, Ubuntu 26.04)
+
+Measured on `Tower` (i9-10900K, RTX 2080 driver `595.99.02`, Ubuntu Linux
+`7.0.0-44-generic`):
+
+- **`scripts/bench.sh` (`load1 2.18`):** `--version` × 5: `0.00 s` (`8.2–8.7 MB`
+  peak RSS); `--screenshot` × 5: `0.19, 0.07, 0.07, 0.07, 0.07 s`
+  (`18.3–18.8 MB` peak RSS); `--screenshot-menu` × 5: `0.07 s × 5`
+  (`18.8–19.1 MB` peak RSS).
+- **Private headless GNOME Wayland (`1600x1000`, 5 interleaved rounds, `load1 0.79 -> 1.11`):**
+  comparing `renderer = auto` (`CPU, presenting with wl_shm`) vs
+  `renderer = gpu` (Vulkan RTX 2080), medians with min–max range:
+
+| Metric | `renderer = auto` (CPU/`wl_shm`) | `renderer = gpu` (NVIDIA Vulkan) |
+|---|---:|---:|
+| `ctl` ready (`ctl_ms`) | **643.6 ms** (602.1–667.0) | 980.5 ms (959.9–984.6) |
+| First frame (`first_frame_ms`) | **652.7 ms** (609.5–674.6) | 977.8 ms (957.3–982.0) |
+| Shell prompt ready (`ready_ms`) | **645.6 ms** (604.2–669.2) | 982.6 ms (962.2–986.9) |
+| Idle PSS 3 s after launch | **35.77 MiB** (35.66–35.98) | 147.19 MiB (146.81–147.67) |
+| PSS 4 s after `seq 1 100000` | **39.22 MiB** (38.68–39.62) | 151.12 MiB (150.68–151.71) |
+| Growth from `seq` | **+3.56 MiB** (2.91–3.69) | +3.93 MiB (3.88–4.04) |
+| 50 MiB ASCII `cat` end-to-end | 0.510 s (0.509–0.511) | 0.510 s (0.410–0.511) |
+
+- **Skipped on Linux:** `scripts/perf/linux-compare.sh` (`hyperfine` and
+  `ghostty` are not installed on the Linux host).
+
 ## v6.0.0 — first-window GPU init on Linux (NVIDIA)
 
 Measured on 2026-11-18 on an Ubuntu 26.04.1 host with GNOME Shell 50.1, an

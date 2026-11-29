@@ -18,6 +18,49 @@ before the release-cut pull request merges. Unit and image tests can prove the
 material policy; they cannot prove what AppKit actually draws. This file records
 each run, including what did not run and why.
 
+## 6.0.0 final candidate check - 2026-11-29
+
+macOS 27.3 (`26C5047e`, Apple M5 Max) and Ubuntu 26.04 Linux (`7.0.0-44-generic`,
+CPU/`wl_shm` headless Weston). Verified the release binaries built from
+`68fa3888129a` (plus test-only update `c67706af3` to `scripts/check-live-ui-smoke.py`).
+
+### Passed
+
+- **macOS renderer UI state & geometry verification:**
+  `scripts/capture-ui-states.py --geometry-only` passed `assert_geometry` across
+  all 14 `(state, theme)` combinations (`default`, `tabs`, `splits`,
+  `search-matches`, `palette-query`, `settings`, `theme-picker` in both
+  `dark` and `light`), followed by crisp `kettle ctl screenshot` captures and
+  visual inspection of `default`, `default-light`, `tabs`, `search-matches`
+  (scrollbar match ticks `#979`), `settings` (symbol switches `#975`),
+  `settings-keybinds` (chord search/`Unbind`/`Reset` `#981`), and `exit-gutter`
+  (left 2 px exit-status gutter bars and right exit ticks `#980`).
+- **macOS live smokes & updater smoke:** `split-exit-resize`,
+  `text-presentation`, `line-edit-chords`, `search-history`, `bell-flash`, and
+  `theme-picker` (after updating `theme-picker` to step down past `theme-mode`
+  and open the grouped `Appearance` submenu) passed on `target/release/kettle`.
+  `just macos-update-smoke` (`a_published_archive_extracts_verifies_and_swaps_for_real`)
+  passed against `v5.9.0`. GitHub Actions `macOS native fullscreen and caption`
+  passed on `68fa38881`.
+- **Linux headless Wayland CPU/`wl_shm` matrix:**
+  `scripts/run-ui-states-wayland.py` captured all 80 PNGs (`en`/`es`,
+  `dark`/`light`, `default`/`narrow`), plus additional isolated Weston captures
+  for `settings-keybinds` and `exit-gutter`, with visual inspection confirming
+  consistent layout, switches (including `Window blur: Unavailable`), search
+  scrollbar ticks, Keybinds controls, and 2 px command exit-status gutters.
+
+### Not run
+
+- **Live composited AppKit `screencapture` sign-off:** A read-only
+  `screencapture -x` probe failed (`could not create image from display`;
+  Screen Recording permission denied in this automation session), so live
+  composited desktop captures after `#968`, `#970`, `#975`, `#980`, `#981`, and
+  `#983` remain required on the maintainer's interactive session before tagging.
+- Live Reduce Transparency toggle (covered by portable policy unit tests).
+- Physical Dock magnification and `Cmd-Tab` app switcher.
+- Physical Intel and mixed-DPI displays.
+- Final pre-tag signed universal macOS build rehearsal and upgrade check on `main`.
+
 ## 6.0.0 preflight - 2026-11-27
 
 macOS 27.3, Apple silicon, 1920x1080 at 1x. Native composited captures ran on
