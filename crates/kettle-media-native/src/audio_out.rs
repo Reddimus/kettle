@@ -66,9 +66,10 @@ struct Freed {
 pub struct Output {
     queue: AudioQueueRef,
     timeline: AudioQueueTimelineRef,
-    /// Boxed so the callback's pointer to it stays put; dropped only after
-    /// the queue is disposed.
-    freed: Box<Freed>,
+    /// Heap-allocated independently of `Output` so the callback's pointer stays
+    /// valid without `Box` uniqueness invalidation; reclaimed only after the
+    /// queue is disposed.
+    freed: NonNull<Freed>,
     started: bool,
     /// The device's latency as last asked, and when.
     latency: Cell<Option<(Duration, Instant)>>,
@@ -109,19 +110,21 @@ impl Output {
             mBitsPerChannel: 32,
             mReserved: 0,
         };
-        let mut freed = Box::new(Freed {
+        let freed = NonNull::new(Box::into_raw(Box::new(Freed {
             buffers: [std::ptr::null_mut(); BUFFERS],
             free: [const { Buffer::new() }; BUFFERS],
-        });
+        })))
+        .expect("Box::into_raw returns a non-null pointer");
         let mut queue: AudioQueueRef = std::ptr::null_mut();
         // SAFETY: the format and the out pointer are valid for the call; the
-        // user data is the boxed `Freed`, which outlives the queue (see
+        // user data is the heap-allocated `Freed`, which outlives the queue
+        // (reclaimed on early error here or after `AudioQueueDispose` in
         // `Drop`); no run loop: the queue calls back on its own thread.
         let status = unsafe {
             AudioQueueNewOutput(
                 NonNull::from(&format),
                 Some(given_back),
-                std::ptr::from_mut::<Freed>(&mut freed).cast(),
+                freed.as_ptr().cast(),
                 None,
                 None,
                 0,
@@ -129,6 +132,11 @@ impl Output {
             )
         };
         if status != 0 || queue.is_null() {
+            // SAFETY: `AudioQueueNewOutput` failed to create a queue, so no
+            // callback can fire and `freed` has no remaining aliases.
+            unsafe {
+                drop(Box::from_raw(freed.as_ptr()));
+            }
             return Err(Unavailable);
         }
         let mut output = Self {
@@ -148,7 +156,11 @@ impl Output {
             if status != 0 || buffer.is_null() {
                 return Err(Unavailable);
             }
-            output.freed.buffers[index] = buffer;
+            // SAFETY: the queue has not started yet, so no callback is reading
+            // `buffers[index]`.
+            unsafe {
+                (*output.freed.as_ptr()).buffers[index] = buffer;
+            }
         }
         // SAFETY: as above.
         let status =
@@ -162,19 +174,25 @@ impl Output {
 
     /// A buffer the queue has given back, now taken to be filled.
     pub fn take_free(&self) -> Option<usize> {
-        self.freed.free.iter().position(Buffer::take)
+        // SAFETY: `freed` outlives `self` and only its atomics are touched
+        // concurrently by the AudioQueue callback.
+        let freed = unsafe { self.freed.as_ref() };
+        freed.free.iter().position(Buffer::take)
     }
 
     /// Fill buffer `index`, taken with [`Self::take_free`], with `samples`
     /// (interleaved stereo, at most `BUFFER_FRAMES` frames), and queue it
     /// after every buffer queued before it.
     pub fn enqueue(&mut self, index: usize, samples: &[f32]) -> Result<(), Unavailable> {
-        let buffer = *self.freed.buffers.get(index).ok_or(Unavailable)?;
+        // SAFETY: `freed` is valid for the lifetime of `self`; `buffers` is
+        // immutable after initialization and `free` is atomic.
+        let freed = unsafe { self.freed.as_ref() };
+        let buffer = *freed.buffers.get(index).ok_or(Unavailable)?;
         let frames = samples.len() / CHANNELS;
         if frames == 0 || frames > BUFFER_FRAMES || !samples.len().is_multiple_of(CHANNELS) {
             return Err(Unavailable);
         }
-        if !self.freed.free[index].enqueue() {
+        if !freed.free[index].enqueue() {
             return Err(Unavailable);
         }
         let bytes = size_of_val(samples);
@@ -192,7 +210,7 @@ impl Output {
         // SAFETY: as above; linear PCM needs no packet descriptions.
         let status = unsafe { AudioQueueEnqueueBuffer(self.queue, buffer, 0, std::ptr::null()) };
         if status != 0 {
-            self.freed.free[index].release();
+            freed.free[index].release();
             return Err(Unavailable);
         }
         Ok(())
@@ -355,10 +373,11 @@ fn property<T: Plain>(object: AudioObjectID, selector: u32, scope: u32) -> Optio
 impl Drop for Output {
     fn drop(&mut self) {
         // SAFETY: the queue is live and disposed once, immediately: no
-        // callback runs after this returns, so `freed` may then go. Its
-        // buffers and timeline go with it.
+        // callback runs after this returns, so `freed` has no remaining
+        // aliases and can be reclaimed. Its buffers and timeline go with it.
         unsafe {
             AudioQueueDispose(self.queue, true);
+            drop(Box::from_raw(self.freed.as_ptr()));
         }
     }
 }
