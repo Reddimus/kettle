@@ -1500,6 +1500,7 @@ pub(super) fn theme_picker_footer(
         height: 0.0,
         min_columns: (0, 0),
         cell: (0.0, 0.0),
+        hovered: None,
     };
     footer.min_columns = kettle_render::theme_footer_min_columns(&footer, tr);
     footer
@@ -1694,6 +1695,12 @@ pub(super) fn open_picker_menu(
     {
         row.prelit = true;
     }
+    if let Some(footer) = menu.picker_footer.as_mut() {
+        footer.hovered = ws
+            .picker_view
+            .footer_hover
+            .filter(|_| ws.native_pointer.is_some());
+    }
     Some(menu)
 }
 
@@ -1803,6 +1810,20 @@ pub(super) fn theme_footer_press(
         Some(FooterPress::Slot(slot))
     } else {
         rect_contains(layout.rect, x, y).then_some(FooterPress::Footer)
+    }
+}
+
+/// Which clickable theme-picker footer control lies under `cursor`, if any.
+pub(super) fn theme_footer_hover(
+    menu: &ContextMenu,
+    tr: &kettle_i18n::Translator,
+    cell: (f32, f32),
+    cursor: winit::dpi::PhysicalPosition<f64>,
+) -> Option<kettle_render::FooterHover> {
+    match theme_footer_press(menu, tr, cell, cursor)? {
+        FooterPress::Contrast => Some(kettle_render::FooterHover::Contrast),
+        FooterPress::Slot(slot) => Some(kettle_render::FooterHover::Slot(slot)),
+        FooterPress::Footer => None,
     }
 }
 
@@ -1925,11 +1946,18 @@ fn hover_theme_preview(ws: &mut WindowState, moved: bool, on_row: bool) {
     };
 }
 
-/// The pointer left the window: a theme preview still waiting for it to
-/// rest is dropped, as when it leaves the row.
+/// The pointer left the window: drop any pending hover preview, prelight,
+/// and footer hover highlight so nothing stays lit after exit.
 pub(super) fn picker_pointer_left(ws: &mut WindowState) {
     if let crate::window_state::PointerPreview::At(_) = ws.picker_view.pointer_preview {
         ws.picker_view.pointer_preview = crate::window_state::PointerPreview::Held;
+    }
+    let cleared_prelight = ws.picker_view.prelight.take().is_some();
+    let cleared_footer = ws.picker_view.footer_hover.take().is_some();
+    if (cleared_prelight || cleared_footer)
+        && let Some(window) = &ws.window
+    {
+        window.request_redraw();
     }
 }
 
@@ -2155,6 +2183,17 @@ impl App {
         };
         // The theme picker's footer takes its own presses: its contrast
         // button steps the setting, and the rest of it is part of the card.
+        if matches!(event, PickerPointer::Hover) {
+            let hovered = ws
+                .native_pointer
+                .and_then(|_| theme_footer_hover(&menu, &self.ui_text, cell, ws.cursor));
+            if hovered != ws.picker_view.footer_hover {
+                ws.picker_view.footer_hover = hovered;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
+            }
+        }
         if matches!(event, PickerPointer::Press)
             && let Some(press) = theme_footer_press(&menu, &self.ui_text, cell, ws.cursor)
         {

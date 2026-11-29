@@ -2122,6 +2122,19 @@ impl App {
                 .or_else(|| rect_contains(geometry.rect, x, y).then_some(CursorIcon::Default))
         });
         let media_receipt_hover = media_receipt_action_hovered.then_some(CursorIcon::Pointer);
+        let settings_hover_icon = self
+            .settings_overlay_projection(ws)
+            .and_then(|set| self.settings_hover(ws, &set))
+            .map(|_| CursorIcon::Pointer);
+        let theme_footer_hover_icon = (ws.theme_picker_input.is_some()
+            && ws.context_menu.is_none()
+            && ws.native_pointer.is_some())
+        .then(|| {
+            let menu = self.picker_menu(ws)?;
+            super::pickers::theme_footer_hover(&menu, &self.ui_text, self.menu_cell(ws), ws.cursor)
+                .map(|_| CursorIcon::Pointer)
+        })
+        .flatten();
         // A settled card under the pointer takes a click: the pointing hand.
         let card_hover = self.note_card_hover(ws).then_some(CursorIcon::Pointer);
         let chrome =
@@ -2165,7 +2178,9 @@ impl App {
             .or(confirm_hover)
             .or(modal_text_hover)
             .or(search_hover)
-            .or(media_receipt_hover);
+            .or(media_receipt_hover)
+            .or(settings_hover_icon)
+            .or(theme_footer_hover_icon);
         // The jump button under the pointer, where a press would reach it:
         // it takes the hand and paints its hover fill, repainted only as the
         // pointer enters or leaves it. Whatever covers it here also takes

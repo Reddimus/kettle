@@ -29,6 +29,9 @@ pub struct SettingsOverlay {
     /// What the pointer is over, for its hover feedback alone: the keyboard
     /// focus never follows it. `None` without a pointer over the panel.
     pub hover: Option<SettingsHover>,
+    /// Row index at the top of the panel when scrolled by wheel; `None`
+    /// keeps the focused row in view.
+    pub scroll_offset: Option<usize>,
 }
 
 /// What the pointer is over in the Settings panel ([`SettingsLayout::hover_at`]).
@@ -39,8 +42,12 @@ pub enum SettingsHover {
     Row(usize),
     /// A choice row's ‹ value › control.
     Choice(usize),
+    /// A choice row's left (`-1`) or right (`1`) chevron stepper.
+    ChoiceStep(usize, i32),
     /// A switch row's switch.
     Switch(usize),
+    /// An editable value, text or keybind chip.
+    Value(usize),
     /// A row's Reset chip, while it can reset the row.
     Reset(usize),
     /// A category in the sidebar or strip other than the open one.
@@ -53,9 +60,12 @@ impl SettingsHover {
     /// The row the pointer is over, on its body or one of its controls.
     pub fn row(self) -> Option<usize> {
         match self {
-            Self::Row(index) | Self::Choice(index) | Self::Switch(index) | Self::Reset(index) => {
-                Some(index)
-            }
+            Self::Row(index)
+            | Self::Choice(index)
+            | Self::ChoiceStep(index, _)
+            | Self::Switch(index)
+            | Self::Value(index)
+            | Self::Reset(index) => Some(index),
             Self::Category(_) | Self::Arrow(_) => None,
         }
     }
@@ -502,6 +512,7 @@ pub struct SettingsLayout {
     pub footer: Vec<(String, Rect4)>,
     pub empty_rect: Rect4,
     pub first_row: usize,
+    pub max_first: usize,
     pub scale: f32,
     pub line: f32,
     pub text_cw: f32,
@@ -654,15 +665,44 @@ impl SettingsLayout {
             {
                 SettingsHover::Reset(row.index)
             } else if data.control == SettingsControl::Choice && contains(row.chip_rect, cursor) {
-                SettingsHover::Choice(row.index)
+                if let Some(dir) = self.choice_click_direction(row.index, cursor) {
+                    SettingsHover::ChoiceStep(row.index, dir)
+                } else {
+                    SettingsHover::Choice(row.index)
+                }
             } else if matches!(data.control, SettingsControl::Toggle(_))
                 && contains(row.chip_rect, cursor)
             {
                 SettingsHover::Switch(row.index)
+            } else if matches!(data.control, SettingsControl::Value | SettingsControl::Text)
+                && contains(row.chip_rect, cursor)
+            {
+                SettingsHover::Value(row.index)
             } else {
                 SettingsHover::Row(row.index)
             },
         )
+    }
+
+    /// Click direction (`-1` on `‹`, `1` on `›`, `None` in the middle) for a
+    /// `Choice` row's chip at `cursor`.
+    pub fn choice_click_direction(&self, row_index: usize, cursor: (f32, f32)) -> Option<i32> {
+        let row = self.rows.iter().find(|row| row.index == row_index)?;
+        if !contains(row.chip_rect, cursor) {
+            return None;
+        }
+        let (x, _, w, _) = row.chip_rect;
+        if w <= 0.0 {
+            return None;
+        }
+        let zone = (2.5 * self.text_cw).max(w * 0.28).min(w * 0.40);
+        if cursor.0 < x + zone {
+            Some(-1)
+        } else if cursor.0 >= x + w - zone {
+            Some(1)
+        } else {
+            None
+        }
     }
 
     fn category_page(&self, direction: i32) -> Option<usize> {
@@ -674,6 +714,31 @@ impl SettingsLayout {
             None
         }
     }
+}
+
+/// Vertical scrollbar thumb on the right edge of the Settings content pane when
+/// the active category or search results overflow the viewport.
+pub fn settings_scrollbar_thumb(layout: &SettingsLayout, total_rows: usize) -> Option<Rect4> {
+    if layout.max_first == 0 || layout.rows.len() >= total_rows {
+        return None;
+    }
+    let first = layout.rows.first()?;
+    let last = layout.rows.last()?;
+    let track_top = first.rect.1;
+    let track_bottom = last.rect.1 + last.rect.3;
+    let track_h = (track_bottom - track_top).max(1.0);
+    let thumb_w = (4.0 * layout.scale).max(2.0);
+    let inset_right = 4.0 * layout.scale;
+    if layout.content_rect.2 <= thumb_w + inset_right * 2.0 {
+        return None;
+    }
+    let x = layout.content_rect.0 + layout.content_rect.2 - thumb_w - inset_right;
+    let thumb_h = (track_h * (layout.rows.len() as f32 / total_rows as f32))
+        .max(16.0 * layout.scale)
+        .min(track_h);
+    let fraction = (layout.first_row.min(layout.max_first) as f32) / (layout.max_first as f32);
+    let y = track_top + (track_h - thumb_h) * fraction;
+    Some((x, y, thumb_w, thumb_h))
 }
 
 /// A switch's track `(width, height)` for a control slot `control_h` tall:
@@ -1039,22 +1104,30 @@ pub fn settings_layout(
         .any(|(i, _)| !set.heading(i).is_empty())
         && available + 0.01 >= row_h + heading_h;
     let focused = set.focused_row.min(set.rows.len().saturating_sub(1));
+    let last = set.rows.len().saturating_sub(1);
     let group_h = if grouped { heading_h } else { 0.0 };
-    let mut first = focused;
-    let mut used = row_h + group_h;
-    while first > 0 {
-        let extra = row_h
-            + if grouped && set.heading(first - 1) != set.heading(first) {
-                group_h
-            } else {
-                0.0
-            };
-        if used + extra > available {
-            break;
+    let first_for = |target: usize| {
+        let mut first = target;
+        let mut used = row_h + group_h;
+        while first > 0 {
+            let extra = row_h
+                + if grouped && set.heading(first - 1) != set.heading(first) {
+                    group_h
+                } else {
+                    0.0
+                };
+            if used + extra > available {
+                break;
+            }
+            used += extra;
+            first -= 1;
         }
-        used += extra;
-        first -= 1;
-    }
+        first
+    };
+    let max_first = first_for(last);
+    let first = set
+        .scroll_offset
+        .map_or_else(|| first_for(focused), |offset| offset.min(max_first));
     let mut y = rows_top;
     let mut rows = Vec::new();
     let mut groups = Vec::new();
@@ -1204,6 +1277,7 @@ pub fn settings_layout(
         footer,
         empty_rect: (inner.0, rows_top, inner.2, line),
         first_row: first,
+        max_first,
     };
     layout.scale_rects(scale);
     layout
@@ -1563,6 +1637,12 @@ pub(crate) fn settings_text_color(
         SettingsTextKind::Value(_) if set.hover == Some(SettingsHover::Choice(index)) => {
             settings_pressable(bg)
         }
+        SettingsTextKind::Value(_) if matches!(set.hover, Some(SettingsHover::ChoiceStep(hovered, _)) if hovered == index) => {
+            settings_pressable(bg)
+        }
+        SettingsTextKind::Value(_) if !switch && set.hover == Some(SettingsHover::Value(index)) => {
+            settings_pressable(palette.well)
+        }
         SettingsTextKind::Reset(_) if set.hover == Some(SettingsHover::Reset(index)) => {
             settings_pressable(bg)
         }
@@ -1662,6 +1742,11 @@ pub(crate) fn settings_row_surfaces(
         hover,
         Some(SettingsHover::Choice(index) | SettingsHover::Switch(index)) if index == row.index
     );
+    let well_hovered = hover == Some(SettingsHover::Value(row.index));
+    let choice_step = match hover {
+        Some(SettingsHover::ChoiceStep(index, dir)) if index == row.index => Some(dir),
+        _ => None,
+    };
     let resting = match (switch, data.unavailable, data.toggle_progress, on, well) {
         (true, true, _, _, _) => bg,
         (true, false, Some(_), _, _) => {
@@ -1672,7 +1757,7 @@ pub(crate) fn settings_row_surfaces(
         (false, _, _, _, true) => palette.well,
         (false, _, _, _, false) => bg,
     };
-    let fill = if pressed && !well {
+    let fill = if (pressed && !well) || well_hovered {
         settings_pressable(resting)
     } else {
         resting
@@ -1774,6 +1859,19 @@ pub(crate) fn settings_row_surfaces(
         shape(row.chip_rect, fill, stroke, width, row.chip_rect.3 / 2.0);
     } else {
         shape(row.chip_rect, fill, control, scale, 4.0 * scale);
+    }
+    if let Some(dir) = choice_step {
+        let (x, y, w, h) = row.chip_rect;
+        let zone = h.max(w * 0.28).min(w * 0.40);
+        let sx = if dir < 0 { x } else { x + w - zone };
+        let step_rect = (
+            sx + scale,
+            y + scale,
+            (zone - 2.0 * scale).max(0.0),
+            (h - 2.0 * scale).max(0.0),
+        );
+        let step_fill = settings_pressable(bg);
+        shape(step_rect, step_fill, step_fill, 0.0, 3.0 * scale);
     }
     if switch {
         let (x, y, w, h) = row.chip_rect;

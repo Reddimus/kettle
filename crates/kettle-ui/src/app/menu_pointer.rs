@@ -33,7 +33,7 @@ pub(super) const SUBMENU_OPEN_DELAY: std::time::Duration = std::time::Duration::
 /// How long an open submenu holds while the pointer crosses other rows of its
 /// parent: from the pointer's last motion while it heads for the submenu, and
 /// from the moment it turned away otherwise.
-pub(super) const SUBMENU_SWITCH_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+pub(super) const SUBMENU_SWITCH_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// Pointer state an open menu keeps between hover events. It lives beside
 /// the menu in [`ContextMenuSession`] and starts afresh with every menu.
@@ -334,6 +334,11 @@ fn hover_row(
 /// it as well as beside it. A pointer on or in the submenu is not aiming.
 fn aims_at(from: (f32, f32), to: (f32, f32), (x, y, w, h): kettle_render::Rect4) -> bool {
     if w <= 0.0 || h <= 0.0 || (x..=x + w).contains(&from.0) && (y..=y + h).contains(&from.1) {
+        return false;
+    }
+    // Nearly vertical movement across parent rows tolerates <= 2 px horizontal
+    // trackpad jitter so moving down a menu does not latch the submenu aim triangle.
+    if (to.0 - from.0).abs() <= 2.0 && (to.1 - from.1).abs() > 2.0 {
         return false;
     }
     let toward = |p: (f32, f32)| (p.0 - from.0, p.1 - from.1);

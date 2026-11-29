@@ -417,3 +417,61 @@ fn a_switch_under_the_pointer_answers_it_on_the_focused_row() {
         );
     }
 }
+
+#[test]
+fn choice_chevrons_and_overflow_scrollbar_thumb_work_cleanly() {
+    use super::settings::settings_scrollbar_thumb;
+
+    let mut set = hover_panel();
+    let layout = settings_layout(&set, (8.4, 17.5), (1280.0, 820.0), 8.4, 1.0);
+    let choice_row = layout.rows.iter().find(|r| r.index == 0).unwrap();
+    let (cx, cy, cw, ch) = choice_row.chip_rect;
+    let mid_y = cy + ch * 0.5;
+    assert_eq!(
+        layout.choice_click_direction(0, (cx + 2.0, mid_y)),
+        Some(-1)
+    );
+    assert_eq!(
+        layout.choice_click_direction(0, (cx + cw * 0.5, mid_y)),
+        None
+    );
+    assert_eq!(
+        layout.choice_click_direction(0, (cx + cw - 2.0, mid_y)),
+        Some(1)
+    );
+    assert_eq!(
+        layout.hover_at(&set, (cx + 2.0, mid_y)),
+        Some(SettingsHover::ChoiceStep(0, -1))
+    );
+    assert_eq!(
+        layout.hover_at(&set, (cx + cw - 2.0, mid_y)),
+        Some(SettingsHover::ChoiceStep(0, 1))
+    );
+    let value_row = layout.rows.iter().find(|r| r.index == 2).unwrap();
+    assert_eq!(
+        layout.hover_at(&set, center(value_row.chip_rect)),
+        Some(SettingsHover::Value(2))
+    );
+    // 4 rows fit easily at 1280x820 -> no scrollbar thumb.
+    assert_eq!(settings_scrollbar_thumb(&layout, set.rows.len()), None);
+
+    // 20 rows overflow the panel -> scrollbar thumb appears and moves with scroll_offset.
+    for i in 4..20 {
+        set.rows.push(SettingsRow {
+            label: format!("Setting {i}"),
+            value: "Value".into(),
+            description: "Description".into(),
+            category: 2,
+            ..Default::default()
+        });
+    }
+    let top_layout = settings_layout(&set, (8.4, 17.5), (900.0, 480.0), 8.4, 1.0);
+    assert!(top_layout.max_first > 0);
+    let top_thumb = settings_scrollbar_thumb(&top_layout, set.rows.len()).expect("thumb at top");
+    set.scroll_offset = Some(top_layout.max_first + 99);
+    let bottom_layout = settings_layout(&set, (8.4, 17.5), (900.0, 480.0), 8.4, 1.0);
+    assert_eq!(bottom_layout.first_row, bottom_layout.max_first);
+    let bottom_thumb =
+        settings_scrollbar_thumb(&bottom_layout, set.rows.len()).expect("thumb at bottom");
+    assert!(bottom_thumb.1 > top_thumb.1);
+}

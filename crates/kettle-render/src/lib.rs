@@ -61,10 +61,11 @@ pub use tab_strip::{
 mod theme;
 mod theme_picker;
 pub use theme_picker::{
-    FooterInk, FooterLine, FooterRun, MINIMUM_CONTRAST_STEPS, Readability, ThemeFollow,
-    ThemeFooterLayout, ThemePickerFooter, ThemeSlot, contrast_button_text, minimum_contrast_token,
-    step_minimum_contrast, theme_follow_label, theme_footer_description, theme_footer_height,
-    theme_footer_layout, theme_footer_min_columns, theme_footer_slots, theme_readability,
+    FooterHover, FooterInk, FooterLine, FooterRun, MINIMUM_CONTRAST_STEPS, Readability,
+    ThemeFollow, ThemeFooterLayout, ThemePickerFooter, ThemeSlot, contrast_button_text,
+    minimum_contrast_token, step_minimum_contrast, theme_follow_label, theme_footer_description,
+    theme_footer_height, theme_footer_layout, theme_footer_min_columns, theme_footer_slots,
+    theme_readability,
 };
 
 use background::{BgImageAnim, BgImageWorker, background_clock, starfield_time};
@@ -201,7 +202,7 @@ pub use settings::{
     SettingsControl, SettingsHintLine, SettingsHit, SettingsHover, SettingsLayout, SettingsOverlay,
     SettingsPanelGeometry, SettingsResetChip, SettingsRow, SettingsRowGeometry,
     settings_control_height, settings_hit_test, settings_hit_test_with_text_width, settings_layout,
-    settings_panel_geometry, settings_switch_size, settings_value_rect,
+    settings_panel_geometry, settings_scrollbar_thumb, settings_switch_size, settings_value_rect,
 };
 pub use terminal::{HighlightRect, LinkRect, PaintedCard, PaneBroadcast, PaneView};
 use terminal::{
@@ -5930,6 +5931,16 @@ impl Renderer {
                     border,
                     0.0,
                     0.0,
+                );
+            }
+            if let Some(thumb) = settings::settings_scrollbar_thumb(&layout, set.rows.len()) {
+                shape(
+                    thumb,
+                    palette.description,
+                    0.45,
+                    palette.description,
+                    0.0,
+                    thumb.2 * 0.5 / self.scale,
                 );
             }
             let items = settings_text_items(set, &layout, text_cw);

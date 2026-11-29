@@ -2110,3 +2110,19 @@ fn dont_ask_again_checkbox_hits_toggles_and_only_persists_on_confirm() {
     assert!(super::should_persist_never_on_confirm(&action, true));
     assert!(!super::should_persist_never_on_confirm(&action, false));
 }
+
+#[test]
+fn settings_scroll_offset_clears_on_keyboard_navigation_and_category_switch() {
+    let cats = crate::settings::categories(&[]);
+    let cfg = kettle_config::Config::default();
+    let mut nav = crate::settings::SettingsNav {
+        scroll_offset: Some(4),
+        ..Default::default()
+    };
+    nav.move_focus(&cats, &cfg, crate::settings::RowMove::Next);
+    assert_eq!(nav.scroll_offset, None);
+
+    nav.scroll_offset = Some(3);
+    nav.switch_category(&cats, &cfg, true);
+    assert_eq!(nav.scroll_offset, None);
+}

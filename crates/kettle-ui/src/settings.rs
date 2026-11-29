@@ -538,6 +538,8 @@ pub struct SettingsNav {
     /// page keys move by that, less one for context. `0` before Settings
     /// has a layout.
     pub(crate) visible_rows: usize,
+    /// Wheel scroll offset (`first_row`); `None` keeps `field` in view.
+    pub(crate) scroll_offset: Option<usize>,
 }
 
 /// Fold Spanish precomposed and decomposed accents without changing stored text.
@@ -581,6 +583,7 @@ impl SettingsNav {
         self.capturing = false;
         self.category = category;
         self.field = field;
+        self.scroll_offset = None;
         true
     }
 
@@ -602,6 +605,7 @@ impl SettingsNav {
                 self.category = index;
                 self.field = nearest_enabled_field(cfg, &cats[index].fields, self.field, -1);
                 self.capturing = false;
+                self.scroll_offset = None;
             }
             kettle_render::SettingsHit::Field(index) | kettle_render::SettingsHit::Reset(index) => {
                 return self.focus_result(cats, cfg, tr, index);
@@ -647,6 +651,7 @@ impl SettingsNav {
         if matches!(key, Key::Named(NamedKey::Escape)) {
             if !self.query.is_empty() {
                 self.query = Default::default();
+                self.scroll_offset = None;
                 self.reconcile(cats, cfg, tr);
                 return SearchRoute::Handled;
             }
@@ -657,6 +662,7 @@ impl SettingsNav {
                 key,
                 Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
             ) {
+                self.scroll_offset = None;
                 self.reconcile(cats, cfg, tr);
                 if !self.visible_fields_for(cats, cfg, tr).is_empty() {
                     self.search_focused = false;
@@ -664,6 +670,7 @@ impl SettingsNav {
                     // No result to move into: Tab leaves the search for the
                     // next category after the row the search began on.
                     self.query = Default::default();
+                    self.scroll_offset = None;
                     self.reconcile(cats, cfg, tr);
                     self.search_focused = false;
                     return SearchRoute::Pass;
@@ -811,6 +818,7 @@ impl SettingsNav {
         if (self.category, self.field) != before || !fields.contains(&(self.category, self.field)) {
             self.capturing = false;
             self.capture_refused = false;
+            self.scroll_offset = None;
         }
     }
 
@@ -848,6 +856,7 @@ impl SettingsNav {
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(fields.len() as isize) as usize;
         (self.category, self.field) = fields[next];
+        self.scroll_offset = None;
     }
 
     /// Move `delta` results in painted order, as the page in view counts
@@ -869,6 +878,7 @@ impl SettingsNav {
         let next = page_target(&applies, current, delta);
         if applies[next] {
             (self.category, self.field) = fields[next];
+            self.scroll_offset = None;
         }
     }
 
@@ -900,6 +910,7 @@ impl SettingsNav {
             RowMove::HalfDown => page(half, true),
             RowMove::HalfUp => page(half, false),
         };
+        self.scroll_offset = None;
     }
 
     /// The rows Page Up/Page Down move through `count` rows or results: a
@@ -930,6 +941,7 @@ impl SettingsNav {
     pub(crate) fn clear_query(&mut self) {
         self.query = Default::default();
         self.search_origin = None;
+        self.scroll_offset = None;
     }
 
     /// Open the next (or previous) category on its first row, leaving any
@@ -947,6 +959,7 @@ impl SettingsNav {
             (category + count - 1) % count
         };
         self.field = nearest_enabled_field(cfg, &cats[self.category].fields, 0, 1);
+        self.scroll_offset = None;
     }
 }
 

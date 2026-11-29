@@ -569,6 +569,28 @@ impl App {
         })
     }
 
+    pub(super) fn track_confirm_hover(&mut self, ws: &mut WindowState) {
+        self.track_confirm_hover_at(ws, ws.native_pointer);
+    }
+
+    pub(super) fn track_confirm_hover_at(
+        &mut self,
+        ws: &mut WindowState,
+        pointer: Option<winit::dpi::PhysicalPosition<f64>>,
+    ) {
+        let hover = pointer.and_then(|pointer| {
+            self.confirmation_layout(ws).and_then(|layout| {
+                confirm_dialog_button_hit(&layout, pointer.x as f32, pointer.y as f32)
+            })
+        });
+        if hover != ws.confirm_hover {
+            ws.confirm_hover = hover;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     pub(super) fn confirm_mouse_press(
         &mut self,
         ws: &mut WindowState,
@@ -728,6 +750,7 @@ impl App {
         ws.wheel.reset();
         ws.lane_wheel.reset();
         cancel_active_ime_composition(ws);
+        ws.confirm_hover = None;
         ws.confirm_dialog = Some(dialog);
         ws.accessibility_pending = true;
     }
@@ -892,6 +915,7 @@ impl App {
                 .text(kettle_i18n::Text::SettingsSearchPlaceholder)
                 .to_string(),
             no_matches: tr.text(kettle_i18n::Text::SettingsNoMatches).to_string(),
+            scroll_offset: nav.scroll_offset,
             rows: nav
                 .visible_fields_for(&cats, &self.cfg, tr)
                 .iter()
@@ -1124,6 +1148,15 @@ impl App {
         if ws.settings_text_edit.is_some()
             || ws.settings_nav.as_ref().is_some_and(|nav| nav.capturing)
         {
+            if is_click {
+                ws.settings_text_edit = None;
+                if let Some(nav) = ws.settings_nav.as_mut() {
+                    nav.capturing = false;
+                    nav.capture_refused = false;
+                }
+                end_modal_composition(ws);
+                ws.accessibility_pending = true;
+            }
             if let Some(w) = &ws.window {
                 w.request_redraw();
             }
@@ -1134,6 +1167,22 @@ impl App {
         };
         let (mx, my) = (ws.cursor.x as f32, ws.cursor.y as f32);
         let layout = self.settings_layout_for(ws, &set);
+        if !is_click && rect_contains(layout.content_rect, mx, my) && layout.max_first > 0 {
+            if let Some(nav) = ws.settings_nav.as_mut() {
+                let cur = nav.scroll_offset.unwrap_or(layout.first_row);
+                let next = cur
+                    .saturating_add_signed(-(dir.signum() as isize))
+                    .min(layout.max_first);
+                if next != cur || nav.scroll_offset != Some(next) {
+                    nav.scroll_offset = Some(next);
+                    ws.accessibility_pending = true;
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
         // Off a primary click, the Reset chip is part of its row.
         let hit = match layout.pointer_hit((mx, my), (!is_click).then_some(dir)) {
             kettle_render::SettingsHit::Reset(index)
@@ -1209,14 +1258,24 @@ impl App {
                     self.settings_reset(ws, &cats, cat, f);
                 }
             }
-            kettle_render::SettingsHit::Field(f) => {
+            kettle_render::SettingsHit::Field(visible_idx) => {
+                let choice_dir = if is_click && dir == 1 {
+                    layout.choice_click_direction(visible_idx, (mx, my))
+                } else {
+                    None
+                };
+                let chip_hit = layout
+                    .rows
+                    .iter()
+                    .find(|row| row.index == visible_idx)
+                    .is_some_and(|row| rect_contains(row.chip_rect, mx, my));
                 let cats = crate::settings::categories(&self.gpu_choices);
                 let identity = ws.settings_nav.as_mut().and_then(|nav| {
                     nav.apply_hit(
                         &cats,
                         &self.cfg,
                         &self.ui_text,
-                        kettle_render::SettingsHit::Field(f),
+                        kettle_render::SettingsHit::Field(visible_idx),
                     )
                 });
                 if let Some((cat, f)) = identity {
@@ -1232,7 +1291,7 @@ impl App {
                         // Keybind + text rows ACTIVATE on click (dir 0 — capture /
                         // open prompt); a wheel just focuses them. A click on the
                         // Theme row opens the theme picker, and a wheel steps it.
-                        // Other value rows cycle.
+                        // Choice chevron clicks step left (-1) or right (+1).
                         let field = &cats[cat].fields[f];
                         let activate =
                             crate::settings::is_keybind(field) || crate::settings::is_text(field);
@@ -1242,8 +1301,14 @@ impl App {
                             }
                         } else if is_click && crate::settings::opens_theme_picker(field) {
                             self.settings_adjust(ws, &cats, cat, f, 0);
+                        } else if !is_click
+                            && (matches!(field.kind, crate::settings::FieldKind::Toggle)
+                                || !chip_hit)
+                        {
+                            // Never flip switches on wheel, and only step non-toggle
+                            // values when the wheel lands directly inside their chip.
                         } else {
-                            self.settings_adjust(ws, &cats, cat, f, dir);
+                            self.settings_adjust(ws, &cats, cat, f, choice_dir.unwrap_or(dir));
                         }
                     }
                 }
@@ -3968,6 +4033,7 @@ pub(super) fn answer_confirm_stop(ws: &mut WindowState, index: usize) -> Option<
 /// delivered or refused on its own terms afterwards.
 pub(super) fn cancel_confirm_dialog_in(ws: &mut WindowState) {
     ws.confirm_dialog = None;
+    ws.confirm_hover = None;
     ws.wheel.reset();
     ws.lane_wheel.reset();
     ws.accessibility_pending = true;

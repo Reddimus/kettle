@@ -533,9 +533,11 @@ impl App {
             let mut overlay = confirm_dialog_overlay(dialog, tr);
             if let Some(layout) = self.confirmation_layout(ws) {
                 let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                overlay.hover_idx = ws
-                    .native_pointer
-                    .and_then(|_| confirm_dialog_button_hit(&layout, x, y));
+                let hover = ws.native_pointer.map_or(ws.confirm_hover, |pointer| {
+                    confirm_dialog_button_hit(&layout, pointer.x as f32, pointer.y as f32)
+                });
+                overlay.hover_idx = hover.filter(|&index| index < overlay.buttons.len());
+                overlay.dont_ask_again_hovered = hover.is_some() && hover == layout.checkbox_stop();
                 if overlay.pressed_idx.is_none() {
                     overlay.pressed_idx = confirm_release_target(dialog.armed_press, &layout, x, y);
                 }

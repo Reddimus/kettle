@@ -579,6 +579,8 @@ pub(crate) struct PickerView {
     /// Where a theme the pointer selected stands on its way to the window's
     /// preview; see `PointerPreview`.
     pub(crate) pointer_preview: PointerPreview,
+    /// Clickable target hovered inside the theme picker's footer.
+    pub(crate) footer_hover: Option<kettle_render::FooterHover>,
 }
 
 /// A theme picker selection the pointer made, which the window previews only
@@ -1624,6 +1626,8 @@ pub(crate) struct WindowState {
     pub(crate) confirm_dialog: Option<ConfirmDialogState>,
     /// A modal press owns its release even if a key dismisses the dialog first.
     pub(crate) confirm_pointer_release: bool,
+    /// Button or checkbox stop hovered in the open confirm dialog.
+    pub(crate) confirm_hover: Option<usize>,
     pub(crate) window_focused: bool,
     /// The pane that held the keyboard at the last focus-report
     /// reconciliation (DEC mode 1004), whether or not it asked for reports,
@@ -2278,6 +2282,7 @@ impl WindowState {
             pending_resize: false,
             confirm_dialog: None,
             confirm_pointer_release: false,
+            confirm_hover: None,
             window_focused: true,
             focus_observed_pane: None,
             os_focus_known: false,

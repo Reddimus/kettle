@@ -29,6 +29,7 @@ fn footer(sample: &str, follow: ThemeFollow, editing: Option<ThemeSlot>) -> Them
         height: theme_footer_height(17.0, true, 2),
         min_columns: (0, 0),
         cell: (8.4, 17.0),
+        hovered: None,
     }
 }
 
@@ -556,4 +557,30 @@ fn choosing_the_other_side_repaints_its_underline() {
         "the light side shows no underline"
     );
 }
+}
+
+#[test]
+fn footer_hover_highlights_contrast_button_and_slot_chips() {
+    use super::theme_picker::{FooterHover, footer_colors, footer_surfaces, theme_footer_layout};
+    let theme = Theme::by_name("TokyoNight Night");
+    let mut colors = crate::chrome::Colors::default();
+    let mut f = footer(
+        "TokyoNight Night",
+        ThemeFollow::System,
+        Some(ThemeSlot::Dark),
+    );
+    let fc = footer_colors(&f, &theme, theme.accent, &mut colors);
+    let layout = theme_footer_layout(&f, &EN, (10.0, 400.0, 520.0), (8.4, 17.0));
+    let idle = footer_surfaces(&layout, &f, &fc, 1.0);
+    assert_eq!(idle.last().unwrap().fill, [0.0; 4]);
+
+    f.hovered = Some(FooterHover::Contrast);
+    let contrast_hovered = footer_surfaces(&layout, &f, &fc, 1.0);
+    assert_eq!(contrast_hovered.len(), idle.len());
+    assert!(contrast_hovered.last().unwrap().fill[3] > 0.0);
+
+    f.hovered = Some(FooterHover::Slot(ThemeSlot::Light));
+    let slot_hovered = footer_surfaces(&layout, &f, &fc, 1.0);
+    assert_eq!(slot_hovered.len(), idle.len() + 1);
+    assert!(slot_hovered.last().unwrap().fill[3] > 0.0);
 }

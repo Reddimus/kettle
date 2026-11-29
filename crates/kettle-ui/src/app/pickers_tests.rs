@@ -2429,11 +2429,15 @@ fn the_hover_preview_waits_for_rest_and_drops_when_the_pointer_leaves_the_row() 
     // A wiggle on a row already previewed starts nothing.
     move_to(&mut ws, menu.anchor.0 + 31.0, row_y(target));
     assert_eq!(ws.picker_view.pointer_preview, PointerPreview::None);
-    // Out of the window: the wait is dropped too.
+    // Out of the window: the wait is dropped too, along with prelight & footer hover.
     let other = if target == menu.scroll_offset { target + 1 } else { menu.scroll_offset };
+    ws.picker_view.prelight = Some(other);
+    ws.picker_view.footer_hover = Some(kettle_render::FooterHover::Contrast);
     move_to(&mut ws, menu.anchor.0 + 20.0, row_y(other));
     waiting(&ws);
     picker_pointer_left(&mut ws);
+    assert_eq!(ws.picker_view.prelight, None);
+    assert_eq!(ws.picker_view.footer_hover, None);
     assert_eq!(ws.picker_view.pointer_preview, PointerPreview::Held);
     assert_eq!(poll_theme_hover_preview(&mut ws, later), ThemeHoverPreview::Idle);
     // A key previews at once.

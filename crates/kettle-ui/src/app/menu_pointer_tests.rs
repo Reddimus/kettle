@@ -291,17 +291,17 @@ fn leaving_the_aim_switches_after_the_delay() {
     assert_eq!(cascade.hover(pane, (90.0, 44.0), 10), MenuHoverEffect::None);
     assert!(cascade.split_still_open());
     assert_eq!(
-        cascade.hover(pane, (90.0, 46.0), 200),
+        cascade.hover(pane, (90.0, 46.0), 100),
         MenuHoverEffect::None
     );
     assert!(
         cascade.split_still_open(),
         "motion off the aim does not reset the wait"
     );
-    // 300 ms after it turned away, Pane takes over and, having waited
+    // 150 ms after it turned away, Pane takes over and, having waited
     // longer than a dwell, opens its own submenu at once.
     assert_eq!(
-        cascade.hover(pane, (90.0, 47.0), 310),
+        cascade.hover(pane, (90.0, 47.0), 160),
         MenuHoverEffect::OpenSubmenu(1)
     );
     assert!(cascade.menu.drill_stack.is_empty());
@@ -318,15 +318,29 @@ fn resting_on_another_parent_row_switches_to_it() {
         MenuHoverEffect::None
     );
     assert_eq!(
-        cascade.hover(pane, (120.0, 36.0), 16 + 299),
+        cascade.hover(pane, (120.0, 36.0), 16 + 149),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
     assert_eq!(
-        cascade.hover(pane, (120.0, 36.0), 16 + 300),
+        cascade.hover(pane, (120.0, 36.0), 16 + 150),
         MenuHoverEffect::OpenSubmenu(1)
     );
     assert!(cascade.menu.drill_stack.is_empty());
+}
+
+#[test]
+fn vertical_jitter_across_parent_rows_does_not_hold_aim_open() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    assert_eq!(cascade.hover(pane, (90.0, 36.0), 10), MenuHoverEffect::None);
+    // Vertical descent with <= 2 px horizontal jitter toward the submenu is still vertical.
+    assert_eq!(cascade.hover(pane, (91.5, 44.0), 90), MenuHoverEffect::None);
+    assert!(cascade.split_still_open());
+    assert_eq!(
+        cascade.hover(pane, (92.0, 52.0), 165),
+        MenuHoverEffect::OpenSubmenu(1)
+    );
 }
 
 #[test]
@@ -682,13 +696,13 @@ fn an_open_submenu_closes_once_the_pointer_has_left_every_panel() {
         MenuHoverEffect::None
     );
     assert_eq!(
-        cascade.hover(MenuHit::Outside, (420.0, 300.0), 32 + 299),
+        cascade.hover(MenuHit::Outside, (420.0, 300.0), 32 + 149),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open(), "not before the delay");
     // The scheduler's look at the delay's end closes it.
     assert_eq!(
-        cascade.hover(MenuHit::Outside, (420.0, 300.0), 32 + 300),
+        cascade.hover(MenuHit::Outside, (420.0, 300.0), 32 + 150),
         MenuHoverEffect::Redraw
     );
     assert!(cascade.menu.drill_stack.is_empty(), "the submenu closed");
@@ -818,16 +832,16 @@ fn moving_along_the_submenus_edge_line_away_from_it_is_not_aiming() {
         MenuHoverEffect::None
     );
     let row_below = MenuHit::ParentRow { depth: 0, index: 7 };
-    for (after, y) in [(16, 212.0), (200, 220.0)] {
+    for (after, y) in [(16, 212.0), (120, 220.0)] {
         assert_eq!(
             hover(&mut menu, row_below, (204.0, y), after),
             MenuHoverEffect::None
         );
     }
     assert_eq!(
-        hover(&mut menu, row_below, (204.0, 228.0), 350),
+        hover(&mut menu, row_below, (204.0, 228.0), 170),
         MenuHoverEffect::OpenSubmenu(7),
-        "300 ms after it turned away, the row below takes over"
+        "150 ms after it turned away, the row below takes over"
     );
 }
 

@@ -2468,6 +2468,10 @@ impl App {
         // but it must not retarget the physical cursor or unrelated tab-bar
         // hover state. Only a native CursorMoved event owns those affordances.
         self.update_media_paste_receipt_hover(ws);
+        if ws.confirm_dialog.is_some() {
+            self.track_confirm_hover_at(ws, Some(ws.cursor));
+        }
+        self.track_settings_hover(ws);
     }
 
     pub(super) fn ctl_mouse_press(

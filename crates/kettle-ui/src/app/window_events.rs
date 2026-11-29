@@ -276,6 +276,7 @@ impl App {
                 if let Some(dialog) = ws.confirm_dialog.as_mut() {
                     dialog.armed_press = None;
                 }
+                ws.confirm_hover = None;
                 let prev = std::mem::take(&mut ws.detach_drag);
                 ws.detach_drag = prev.on_cursor_leave_window();
                 if ws.selecting
@@ -345,6 +346,7 @@ impl App {
                 }
                 self.update_search_hover(ws);
                 self.track_settings_hover(ws);
+                self.track_confirm_hover(ws);
                 if !ws.tab_hint_peek.is_hidden()
                     && self.hovered_link_at_cursor(ws).is_some()
                     && link_click_opens(self.cfg.link_single_click, ws.mods)
