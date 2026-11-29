@@ -1156,21 +1156,35 @@ fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
         started: start,
         reduce_motion: true,
     };
-    let a0 = crate::window_state::prompt_jump_alpha_at(animated, start).unwrap();
-    let a1 = crate::window_state::prompt_jump_alpha_at(animated, start + Duration::from_millis(225))
-        .unwrap();
+    let a0 = crate::window_state::prompt_jump_alpha_at(animated, true, start).unwrap();
+    let a1 = crate::window_state::prompt_jump_alpha_at(
+        animated,
+        true,
+        start + Duration::from_millis(225),
+    )
+    .unwrap();
     assert!(a0 > a1 && a1 > 0.0);
     assert_eq!(
-        crate::window_state::prompt_jump_alpha_at(reduced, start),
+        crate::window_state::prompt_jump_alpha_at(
+            animated,
+            false,
+            start + Duration::from_millis(100),
+        ),
+        Some(0.14),
+        "live reduced-motion toggle must snap active prompt washes to static tint"
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(reduced, true, start),
         Some(0.14)
     );
     assert_eq!(
-        crate::window_state::prompt_jump_alpha_at(reduced, start + Duration::from_millis(300)),
+        crate::window_state::prompt_jump_alpha_at(reduced, true, start + Duration::from_millis(300)),
         Some(0.14)
     );
     assert_eq!(
         crate::window_state::prompt_jump_alpha_at(
             reduced,
+            true,
             start + crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
         ),
         None
@@ -1188,7 +1202,7 @@ fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
         None
     );
 
-    // Scheduling keeps reduced-motion prompt wash out of continuous redraws.
+    // Scheduling keeps reduced-motion prompt wash out of continuous redraws and paces micro-animations.
     let src = production_source();
     let wait = src
         .split("fn about_to_wait_inner(")
@@ -1196,6 +1210,10 @@ fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
         .expect("about_to_wait_inner");
     assert!(wait.contains("!h.reduce_motion"));
     assert!(wait.contains("if let Some(next) = prompt_static_wait"));
+    assert!(
+        wait.contains("terminal_animation_tick(micro_anim_active, now, &mut ws.micro_animation_tick_at)")
+    );
+    assert!(wait.contains("|| micro_anim_due"));
 
     // Hidden scrollbars and inactive tabs must not populate `scrollbar_ease`.
     let (mux, panes) = title_test_tab_mux(2);
@@ -1210,7 +1228,7 @@ fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
     super::sync_scrollbar_ease_with(&mut ws, kettle_config::ScrollbarMode::Auto, true, start);
     assert!(ws.scrollbar_ease.is_empty());
 
-    // Switch back to tab 0 so the scrolled pane is active, then verify `Never` clears it.
+    // Switch back to tab 0 so the scrolled pane is active, then verify clearing history and `Never` cancel ramps.
     assert!(ws.mux.focus_pane(panes[0]));
     super::sync_scrollbar_ease_with(&mut ws, kettle_config::ScrollbarMode::Auto, true, start);
     assert_eq!(ws.last_scrollbar_targets.get(&panes[0]).copied(), Some(true));
@@ -1228,11 +1246,27 @@ fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
         start + Duration::from_millis(10),
     );
     assert!(ws.scrollbar_ease.contains_key(&panes[0]));
+    ws.mux.panes[&panes[0]]
+        .term
+        .term
+        .lock()
+        .unwrap()
+        .grid_mut()
+        .clear_history();
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Auto,
+        true,
+        start + Duration::from_millis(20),
+    );
+    assert!(ws.scrollbar_ease.is_empty());
+    assert!(!ws.last_scrollbar_targets.contains_key(&panes[0]));
+
     super::sync_scrollbar_ease_with(
         &mut ws,
         kettle_config::ScrollbarMode::Never,
         true,
-        start + Duration::from_millis(20),
+        start + Duration::from_millis(30),
     );
     assert!(ws.scrollbar_ease.is_empty());
     assert!(ws.last_scrollbar_targets.is_empty());

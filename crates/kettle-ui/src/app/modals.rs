@@ -918,7 +918,8 @@ impl App {
                         } else {
                             crate::settings::field_value_cols(&self.cfg, f, tr)
                         },
-                        toggle_progress: if matches!(f.kind, crate::settings::FieldKind::Toggle)
+                        toggle_progress: if self.motion_allowed()
+                            && matches!(f.kind, crate::settings::FieldKind::Toggle)
                             && !context.unavailable(f)
                         {
                             let now = std::time::Instant::now();

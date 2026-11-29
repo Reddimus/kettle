@@ -741,7 +741,7 @@ pub fn pane_scrollbar_geometry(
 /// `0.0..=1.0` smoothly widening an `Auto` scrollbar between resting and active
 /// widths during pointer/scroll transitions.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn pane_scrollbar_geometry_eased(
+pub fn pane_scrollbar_geometry_eased(
     terminal: Rect4,
     scale: f32,
     cfg: &kettle_config::Config,

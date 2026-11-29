@@ -41,8 +41,8 @@ use labels::overlay_label_cols;
 pub use scrollback::{
     HistoryView, KeptHistoryLabel, PaneScrollbar, ScrollbackPill, ScrollbackPillHint,
     ScrollbackPillState, ScrollbarState, kept_history_label, pane_scrollbar_geometry,
-    scrollback_pill, scrollback_pill_hint, scrollbar_draw_width, scrollbar_hit_rect,
-    scrollbar_hit_width,
+    pane_scrollbar_geometry_eased, scrollback_pill, scrollback_pill_hint, scrollbar_draw_width,
+    scrollbar_hit_rect, scrollbar_hit_width,
 };
 mod text_field;
 pub use text_field::{

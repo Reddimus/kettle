@@ -241,11 +241,17 @@ pub(super) fn sync_scrollbar_ease_with(
         let Ok(term) = pane.term.term.try_lock() else {
             continue;
         };
-        let scrollable = term.grid().history_size() > 0;
+        let alt_screen = term.mode().contains(kettle_core::TermMode::ALT_SCREEN);
+        let scrollable = !alt_screen && term.grid().history_size() > 0;
         let off = term.grid().display_offset();
         drop(term);
+        if !scrollable {
+            ws.scrollbar_ease.remove(&id);
+            ws.last_scrollbar_targets.remove(&id);
+            continue;
+        }
         let interacting = hover == Some(id) || (active_focus == Some(id) && dragging);
-        let target = scrollable && (off > 0 || interacting);
+        let target = off > 0 || interacting;
         if !motion_allowed {
             ws.scrollbar_ease.remove(&id);
             ws.last_scrollbar_targets.insert(id, target);
@@ -554,11 +560,16 @@ impl App {
             .map(|(_, rect, dir, before)| crate::mux::pane_drop_preview(rect, dir, before));
         let card_hover = ws.card_hover;
         let micro_now = std::time::Instant::now();
+        let motion_allowed = self.motion_allowed();
         let prompt_jump_highlights: Vec<kettle_render::PromptJumpHighlightOverlay> = ws
             .prompt_jump_highlights
             .iter()
             .filter_map(|(&pane, &highlight)| {
-                let alpha = crate::window_state::prompt_jump_alpha_at(highlight, micro_now)?;
+                let alpha = crate::window_state::prompt_jump_alpha_at(
+                    highlight,
+                    motion_allowed,
+                    micro_now,
+                )?;
                 Some(kettle_render::PromptJumpHighlightOverlay {
                     pane,
                     row: highlight.row,
@@ -566,11 +577,14 @@ impl App {
                 })
             })
             .collect();
-        let scrollbar_ease: Vec<(u64, f32)> = ws
-            .scrollbar_ease
-            .iter()
-            .filter_map(|(&pane, &ease)| Some((pane, ease.value_at(micro_now)?)))
-            .collect();
+        let scrollbar_ease: Vec<(u64, f32)> = if motion_allowed {
+            ws.scrollbar_ease
+                .iter()
+                .filter_map(|(&pane, &ease)| Some((pane, ease.value_at(micro_now)?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let s = &ws.search;
         // Both literals list every field: a defaulted overlay would paint
         // English and drop state such as the pane drop hint.

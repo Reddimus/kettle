@@ -1188,7 +1188,23 @@ pub(super) fn pane_scrollbar(
 ) -> kettle_render::PaneScrollbar {
     let interacting = ws.scrollbar_hover == Some(pane)
         || (ws.mux.active_focus() == Some(pane) && ws.scrollbar_drag_offset.is_some());
-    kettle_render::pane_scrollbar_geometry(terminal, scale, cfg, rows, hist, off, interacting)
+    let ease = (cfg.reduce_motion != kettle_config::ReduceMotion::On)
+        .then(|| {
+            ws.scrollbar_ease
+                .get(&pane)
+                .and_then(|ramp| ramp.value_at(std::time::Instant::now()))
+        })
+        .flatten();
+    kettle_render::pane_scrollbar_geometry_eased(
+        terminal,
+        scale,
+        cfg,
+        rows,
+        hist,
+        off,
+        interacting,
+        ease,
+    )
 }
 
 /// Whether the pointer is on a scrollbar's hit strip, edges included.

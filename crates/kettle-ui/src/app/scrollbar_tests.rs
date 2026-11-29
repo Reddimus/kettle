@@ -276,3 +276,27 @@ fn a_release_after_the_pointer_left_lights_no_bar() {
         "fnscrollbar_hover_pointer(ws:&WindowState)->Option<(f32,f32)>{ws.native_pointer.map(|p|(p.xasf32,p.yasf32))}"
     ));
 }
+
+#[test]
+fn pane_scrollbar_shares_active_auto_ease_width() {
+    let cfg = Config {
+        scrollbar: ScrollbarMode::Auto,
+        ..Config::default()
+    };
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.scrollbar_hover = Some(PANE);
+    ws.scrollbar_ease.insert(
+        PANE,
+        crate::window_state::ScrollbarEase {
+            from: 0.0,
+            to: 1.0,
+            started: std::time::Instant::now() - std::time::Duration::from_millis(40),
+        },
+    );
+    let eased = pane_scrollbar(&cfg, &ws, PANE, terminal(1.0), 1.0, (ROWS, HISTORY, 0));
+    assert!(
+        eased.track_rect.2 > 6.0 && eased.track_rect.2 < 10.0,
+        "eased Auto bar width should interpolate between rest (6px) and active (10px), got {}",
+        eased.track_rect.2
+    );
+}

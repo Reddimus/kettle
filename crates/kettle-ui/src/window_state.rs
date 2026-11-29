@@ -1164,13 +1164,14 @@ pub(crate) fn settings_toggle_value_at(
 
 pub(crate) fn prompt_jump_alpha_at(
     highlight: PromptJumpHighlight,
+    motion_allowed: bool,
     now: std::time::Instant,
 ) -> Option<f32> {
     let elapsed = now.saturating_duration_since(highlight.started);
     if elapsed >= PROMPT_JUMP_HIGHLIGHT_DURATION {
         return None;
     }
-    if highlight.reduce_motion {
+    if highlight.reduce_motion || !motion_allowed {
         Some(0.14)
     } else {
         let u = elapsed.as_secs_f32() / PROMPT_JUMP_HIGHLIGHT_DURATION.as_secs_f32();
@@ -1633,6 +1634,7 @@ pub(crate) struct WindowState {
     pub(crate) last_blink: std::time::Instant,
     pub(crate) term_animation_active: bool,
     pub(crate) term_animation_tick_at: Option<std::time::Instant>,
+    pub(crate) micro_animation_tick_at: Option<std::time::Instant>,
     /// The last keystroke, paste, focus change, or settings change. The cursor
     /// stops blinking `cursor-blink-timeout` after it. Output does not count.
     pub(crate) last_blink_activity: std::time::Instant,
@@ -2203,6 +2205,7 @@ impl WindowState {
             last_blink: std::time::Instant::now(),
             term_animation_active: false,
             term_animation_tick_at: None,
+            micro_animation_tick_at: None,
             last_blink_activity: std::time::Instant::now(),
             blink_layer: crate::cursor_blink::BlinkLayer::default(),
             cursor_exit_log: crate::cursor_exit_log::CursorExitLog::default(),
