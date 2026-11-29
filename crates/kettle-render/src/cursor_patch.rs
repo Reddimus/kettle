@@ -2653,8 +2653,8 @@ mod tests {
             );
         }
 
-        // ConfirmDialogOverlay draws through `rounded_surfaces`, so placing it over
-        // the cursor must fail eligibility with `Overlap`.
+        // A non-modal surface drawn through `rounded_surfaces` (such as a media
+        // transport pill) overlapping the cursor must fail eligibility with `Overlap`.
         let _serialized = gpu_test_guard();
         let Some((mut renderer, mut cfg)) = crate::headless_tests::renderer(800, 600) else {
             return;
@@ -2664,35 +2664,24 @@ mod tests {
         let panes = [pane(&snap_grid, 800, 600)];
         capture(&mut renderer, &cfg, &panes, &focused(false));
         assert!(renderer.cursor_patch_for_tests(&cfg).is_ok());
-        let mut overlay = focused(false);
-        overlay.confirm_dialog = Some(crate::ConfirmDialogOverlay {
-            heading: "Close window?".into(),
-            body: "Close window and terminate running processes?".into(),
-            buttons: vec![
-                crate::ConfirmDialogButton {
-                    label: "Cancel".into(),
-                    destructive: false,
-                    neutral: false,
-                    access_key: None,
-                },
-                crate::ConfirmDialogButton {
-                    label: "Close".into(),
-                    destructive: true,
-                    neutral: false,
-                    access_key: None,
-                },
-            ],
-            focus_idx: 0,
-            hover_idx: None,
-            pressed_idx: None,
-            scroll: 0,
-            detail: None,
-        });
-        capture(&mut renderer, &cfg, &panes, &overlay);
+        let overlap = crate::rounded_surface::RoundedSurface {
+            pos: [0.0, 0.0],
+            size: [800.0, 600.0],
+            fill: [1.0, 1.0, 1.0, 0.5],
+            stroke: [0.0; 4],
+            params: [8.0, 0.0, 0.0, 0.0],
+        };
+        renderer
+            .rounded_surfaces
+            .upload(renderer.device.handle(), [800.0, 600.0], &[overlap]);
         assert_eq!(
             renderer.cursor_patch_for_tests(&cfg).err(),
             Some(CursorPatchIneligible::Overlap)
         );
+        renderer
+            .rounded_surfaces
+            .upload(renderer.device.handle(), [800.0, 600.0], &[]);
+        assert!(renderer.cursor_patch_for_tests(&cfg).is_ok());
     }
 
     /// The combine's sRGB decode and re-encode returns every byte, for the
