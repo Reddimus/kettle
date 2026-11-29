@@ -2967,15 +2967,6 @@ impl App {
                     .map(|(_, rect)| rect)
             })
         };
-        if !full_window && crop.is_none() {
-            let _ = reply.send(Response::err(
-                req.id,
-                ec::BUSY,
-                self.ui_text
-                    .text(kettle_i18n::Text::CtlScreenshotPaneNotVisible),
-            ));
-            return;
-        }
         // A pane in a background tab or behind another pane's zoom has no
         // rectangle to crop; refuse rather than capture the whole window.
         if !full_window && crop.is_none() {

@@ -47,6 +47,27 @@ pub(super) fn cancel_modal_pointer_composition(
     }
 }
 
+pub(super) fn cancel_active_ime_composition(ws: &mut WindowState) {
+    if ws.ime_preedit.is_some() {
+        let window = ws.window.clone();
+        cancel_modal_pointer_composition(
+            ws,
+            |allowed| {
+                if let Some(window) = &window {
+                    window.set_ime_allowed(allowed);
+                }
+            },
+            || {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = &window {
+                    discard_native_marked_text(window);
+                }
+            },
+        );
+        ws.ime_preedit = None;
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn discard_native_marked_text(window: &winit::window::Window) {
     use objc2_app_kit::NSView;
@@ -686,6 +707,7 @@ impl App {
         self.exit_preview_focus(ws);
         ws.wheel.reset();
         ws.lane_wheel.reset();
+        cancel_active_ime_composition(ws);
         ws.confirm_dialog = Some(dialog);
         ws.accessibility_pending = true;
     }

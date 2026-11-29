@@ -1654,8 +1654,8 @@ fn settings_page_keys_take_the_rows_in_view_from_the_layout() {
     assert!(body.contains("nav.visible_rows=visible_rows;"));
 }
 
-#[test]
-fn keybind_unbind_persists_before_live_mutation_and_syncs_menu() {
+    #[test]
+    fn keybind_unbind_persists_before_live_mutation_and_syncs_menu() {
     use kettle_config::{Action, Key, Mods, Trigger};
 
     let mut cfg = kettle_config::Config::default();
@@ -1977,4 +1977,69 @@ fn settings_nav_reconcile_cancels_capture_when_focus_moves_or_hides() {
     assert!(only_nav.visible_fields_for(&cats, &cfg, &tr).is_empty());
     assert!(!only_nav.capturing);
     assert!(!only_nav.capture_refused);
+}
+
+#[test]
+fn confirm_dialog_and_context_menu_cancel_ime_preedit_and_claim_ime_owner() {
+    use super::ime::{current_ime_owner, update_ime_preedit};
+    use super::modals::cancel_active_ime_composition;
+    use super::{ConfirmAction, ConfirmButton, ConfirmDialogState};
+
+    let src = production_source();
+    for fn_name in ["install_confirm_dialog", "show_context_menu"] {
+        let body = finding_body(&src, fn_name);
+        assert!(
+            body.contains("cancel_active_ime_composition(ws);"),
+            "{fn_name} must cancel active IME preedit before claiming input"
+        );
+    }
+
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.search.open = true;
+    assert_eq!(
+        current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Search
+    );
+    assert!(update_ime_preedit(&mut ws, "nihao".into(), Some((5, 5))));
+    assert!(ws.ime_preedit.is_some());
+
+    // Opening a confirmation dialog cancels active IME preedit and outranks Search.
+    cancel_active_ime_composition(&mut ws);
+    ws.confirm_dialog = Some(ConfirmDialogState {
+        heading: "Confirm".into(),
+        body: String::new(),
+        buttons: vec![ConfirmButton::Cancel],
+        focus_idx: 0,
+        on_confirm: ConfirmAction::ClosePane(1),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+    });
+    assert!(ws.ime_preedit.is_none());
+    assert_eq!(
+        current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other
+    );
+
+    // Same for context_menu stacked over open Search.
+    ws.confirm_dialog = None;
+    assert!(update_ime_preedit(&mut ws, "ka".into(), None));
+    cancel_active_ime_composition(&mut ws);
+    ws.context_menu = Some(super::ContextMenuState {
+        origin: super::MenuOrigin::Other,
+        anchor: (0.0, 0.0),
+        anchor_scale: 1.0,
+        items: Vec::new(),
+        highlight: 0,
+        drill_stack: Vec::new(),
+        scroll_offset: 0,
+        typeahead_buf: String::new(),
+        typeahead_until: None,
+    });
+    assert!(ws.ime_preedit.is_none());
+    assert_eq!(
+        current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other
+    );
 }

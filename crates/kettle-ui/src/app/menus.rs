@@ -838,6 +838,7 @@ impl App {
         }) {
             self.abandon_torn_drag(Some(ws));
         }
+        super::modals::cancel_active_ime_composition(ws);
 
         let items = filter_disabled(items);
         let highlight = items.iter().position(item_is_dispatchable).unwrap_or(0);
