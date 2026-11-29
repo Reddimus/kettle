@@ -106,7 +106,7 @@ kettle_completion_show() {
     __kettle_completion_encode "$1" 64 label
     __kettle_completion_encode "$2" 256 description
     shift 2
-    (( input_index++ ))
+    (( ++input_index ))
     [[ -n "$label" ]] || continue
     addition=";$label;$description"
     (( 128 + ${#source} + ${#body} + ${#addition} <= 30000 )) || break
@@ -114,7 +114,7 @@ kettle_completion_show() {
     if [[ -n "$selected" ]] && (( 10#$selected == input_index - 1 )); then
       emitted_selected=$count
     fi
-    (( count++ ))
+    (( ++count ))
   done
   if (( count == 0 )); then
     kettle_completion_clear

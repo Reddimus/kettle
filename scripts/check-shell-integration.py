@@ -479,16 +479,18 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
             "Bash re-sourcing duplicated hooks/PS1 or emitted spurious 133;C: "
             f"rc={idem.returncode} stdout={idem.stdout!r} stderr={idem.stderr!r}"
         )
-    # Empty-label candidates are skipped and `$selected` remaps to emitted index.
+    # Empty-label candidates are skipped and `$selected` remaps to emitted index,
+    # even under `set -e` (including an all-empty list that clears).
     completion_probe = run(
         [
             executable,
             "--noprofile",
             "--norc",
             "-c",
-            r"""PS1=''; source "$1"
+            r"""PS1=''; source "$1"; set -e
                kettle_completion_show completion bash 0 "" desc0 real desc1
-               kettle_completion_show completion bash 1 "" desc0 real desc1""",
+               kettle_completion_show completion bash 1 "" desc0 real desc1
+               kettle_completion_show completion bash '' "" desc""",
             "fixture",
             str(INTEGRATION / "kettle.bash"),
         ],
@@ -498,6 +500,7 @@ def check_bash_command_markers(executable: str, version: bytes) -> None:
     if (
         b"1;show;1;completion;;bash;real;desc1\x07" not in completion_probe
         or b"1;show;2;completion;0;bash;real;desc1\x07" not in completion_probe
+        or b"1;clear;4\x07" not in completion_probe
     ):
         raise RuntimeError(
             f"Unexpected bash completion output: {completion_probe!r}"

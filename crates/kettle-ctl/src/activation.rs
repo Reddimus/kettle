@@ -2061,7 +2061,7 @@ mod tests {
         .unwrap();
 
         for _ in 0..MAX_ACTIVE_CLIENTS {
-            let _ = activate_or_elect_at(request(None), &paths);
+            let _ = request_activation(&paths.endpoint, &request(None));
         }
         assert!(
             panics.load(std::sync::atomic::Ordering::SeqCst) >= MAX_ACTIVE_CLIENTS,

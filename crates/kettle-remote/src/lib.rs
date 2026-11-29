@@ -1419,11 +1419,7 @@ impl LinuxProcessTree {
                             }
                         }
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-                        ) => {}
+                    Err(error) if is_proc_unavailable(&error) => {}
                     Err(_) => complete = false,
                 }
             }
@@ -1504,6 +1500,16 @@ enum ProcFileRead {
 }
 
 #[cfg(target_os = "linux")]
+fn is_proc_unavailable(error: &std::io::Error) -> bool {
+    // `<asm-generic/errno-base.h>`: universal across Linux architectures.
+    const LINUX_ESRCH: i32 = 3;
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+    ) || error.raw_os_error() == Some(LINUX_ESRCH)
+}
+
+#[cfg(target_os = "linux")]
 fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> ProcFileRead {
     use std::io::Read;
 
@@ -1514,14 +1520,7 @@ fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> Proc
     }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return ProcFileRead::Unavailable;
-        }
+        Err(error) if is_proc_unavailable(&error) => return ProcFileRead::Unavailable,
         Err(_) => return ProcFileRead::Incomplete,
     };
     let mut bytes = Vec::with_capacity(usize::try_from(limit.min(8192)).unwrap_or(8192));
@@ -1529,11 +1528,7 @@ fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> Proc
     let result = reader.read_to_end(&mut bytes);
     *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
     if let Err(error) = result {
-        if matches!(
-            error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-        ) || error.raw_os_error() == Some(libc::ESRCH)
-        {
+        if is_proc_unavailable(&error) {
             ProcFileRead::Unavailable
         } else {
             ProcFileRead::Incomplete
@@ -4115,11 +4110,6 @@ mod tests {
     fn linux_proc_scanner_treats_permission_denied_child_as_unavailable() {
         use std::os::unix::fs::PermissionsExt;
 
-        // Root bypasses DAC 0o000 permissions.
-        // SAFETY: `geteuid()` has no preconditions or side effects.
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
         let root = std::env::temp_dir().join(format!(
             "kettle-proc-eacces-{}-{}",
             std::process::id(),
@@ -4146,6 +4136,14 @@ mod tests {
         let locked_children = p21_task.join("children");
         std::fs::write(&locked_children, b"").unwrap();
         std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Root / CAP_DAC_OVERRIDE bypasses 0o000 permissions; skip if still readable.
+        if std::fs::File::open(&locked_children).is_ok() {
+            let _ =
+                std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
 
         let mut tree = LinuxProcessTree::default();
         let complete = tree.refresh_from(&root, &[10, 20]);
