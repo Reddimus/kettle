@@ -163,14 +163,19 @@ impl<F: for<'s> FnMut(&mut Extractor, ChunkRef<'s>)> FeedSink for SliceSink<F> {
             Chunk::Pass(mut buf) => {
                 (self.0)(ext, ChunkRef::Pass(&buf));
                 buf.clear();
-                if ext.pass.is_empty() && buf.capacity() > ext.pass.capacity() {
+                if ext.pass.is_empty()
+                    && buf.capacity() > ext.pass.capacity()
+                    && buf.capacity() <= MAX_SEQ_RESYNC_BYTES
+                {
                     ext.pass = buf;
                 }
             }
             Chunk::Terminal(mut buf) => {
                 (self.0)(ext, ChunkRef::Terminal(&buf));
                 buf.clear();
-                if ext.escape_controls.is_empty() && buf.capacity() > ext.escape_controls.capacity()
+                if ext.escape_controls.is_empty()
+                    && buf.capacity() > ext.escape_controls.capacity()
+                    && buf.capacity() <= MAX_SEQ_RESYNC_BYTES
                 {
                     ext.escape_controls = buf;
                 }
@@ -1468,6 +1473,22 @@ impl Extractor {
         self.completion_prefix = Some(0);
     }
 
+    fn reserve_seq_bytes(&mut self, bytes: usize) -> bool {
+        if bytes <= UNMETERED_SEQ_BYTES {
+            self.seq_reservation = None;
+            return true;
+        }
+        if let Some(r) = self.seq_reservation.as_mut() {
+            r.try_grow_to(bytes)
+        } else {
+            let Some(r) = self.budget.reserve_transient_cpu(bytes) else {
+                return false;
+            };
+            self.seq_reservation = Some(r);
+            true
+        }
+    }
+
     fn append_seq(&mut self, bytes: &[u8]) -> bool {
         if bytes.is_empty() {
             return true;
@@ -1487,21 +1508,32 @@ impl Extractor {
         // only the short resync window, which would resume ground state
         // inside the payload and paint the rest of it as text.
         let room = limit - self.seq.len();
-        if new_len > UNMETERED_SEQ_BYTES {
-            if let Some(r) = self.seq_reservation.as_mut() {
-                if !r.try_grow_to(new_len) {
+        if new_len > self.seq.capacity() {
+            let mut target = if self.seq.is_empty() {
+                new_len
+            } else {
+                new_len
+                    .max(self.seq.capacity().saturating_mul(2).max(256))
+                    .min(limit)
+            };
+            if !self.reserve_seq_bytes(target) {
+                if target == new_len || !self.reserve_seq_bytes(new_len) {
                     self.bail(room);
                     return false;
                 }
-            } else {
-                let Some(r) = self.budget.reserve_transient_cpu(new_len) else {
+                target = new_len;
+            }
+            if self.seq.try_reserve_exact(target - self.seq.len()).is_err() {
+                if target == new_len || self.seq.try_reserve_exact(bytes.len()).is_err() {
                     self.bail(room);
                     return false;
-                };
-                self.seq_reservation = Some(r);
+                }
+                let _ = self.reserve_seq_bytes(new_len);
             }
-        }
-        if self.seq.try_reserve_exact(bytes.len()).is_err() {
+        } else if new_len > UNMETERED_SEQ_BYTES
+            && self.seq_reservation.is_none()
+            && !self.reserve_seq_bytes(self.seq.capacity().max(new_len))
+        {
             self.bail(room);
             return false;
         }
@@ -5910,5 +5942,82 @@ mod animation_graphics_reply_tests {
                 "{body}: root pixels must survive failed replacement"
             );
         }
+    }
+
+    #[test]
+    fn slice_sink_does_not_retain_oversized_pass_or_terminal_buffers() {
+        fn noop_sink(_: &mut Extractor, _: super::ChunkRef<'_>) {}
+        let mut ex = Extractor::isolated();
+        let mut sink = super::SliceSink(noop_sink);
+        let oversized_pass = vec![b'x'; super::MAX_SEQ_RESYNC_BYTES + 1024];
+        super::FeedSink::on_owned(&mut sink, &mut ex, Chunk::Pass(oversized_pass));
+        assert!(
+            ex.pass.capacity() <= super::MAX_SEQ_RESYNC_BYTES,
+            "oversized pass buffer retained: {}",
+            ex.pass.capacity()
+        );
+
+        let oversized_term = vec![0x1bu8; super::MAX_SEQ_RESYNC_BYTES + 64];
+        super::FeedSink::on_owned(&mut sink, &mut ex, Chunk::Terminal(oversized_term));
+        assert!(
+            ex.escape_controls.capacity() <= super::MAX_SEQ_RESYNC_BYTES,
+            "oversized terminal control buffer retained: {}",
+            ex.escape_controls.capacity()
+        );
+    }
+
+    #[test]
+    fn append_seq_grows_geometrically_across_small_chunks_without_breaking_budget() {
+        let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits::default()).unwrap();
+        let mut ex = Extractor::with_budget(budget.clone());
+        let total = 512 * 1024;
+        let step = 4 * 1024;
+        assert!(ex.feed(b"\x1b]0;").is_empty());
+        let mut caps = Vec::new();
+        for _ in 0..(total / step) {
+            let chunk = vec![b'a'; step];
+            assert!(ex.feed(&chunk).is_empty());
+            let cap = ex.seq.capacity();
+            if caps.last().copied() != Some(cap) {
+                caps.push(cap);
+            }
+        }
+        // Geometric growth hits ~11 reallocations for 512 KiB in 4 KiB slices rather than 128 linear ones.
+        assert!(
+            caps.len() <= 16,
+            "expected geometric capacity growth, got {} reallocations: {caps:?}",
+            caps.len()
+        );
+        let out = ex.feed(b"\x07");
+        assert_eq!(out.len(), 1);
+        assert!(matches!(&out[0], Chunk::Pass(p) if p.len() == 4 + total + 1));
+        drop(out);
+        drop(ex);
+        assert_eq!(budget.usage(), (0, 0, 0, 0));
+
+        // Exact-fit fallback: when transient budget allows `new_len` but not 2x `capacity`.
+        let small_limits = crate::GraphicsLimits {
+            transient_cpu_bytes: super::UNMETERED_SEQ_BYTES + 16 * 1024,
+            ..crate::GraphicsLimits::default()
+        };
+        let tight_budget = crate::GraphicsBudget::isolated(small_limits).unwrap();
+        let mut tight_ex = Extractor::with_budget(tight_budget.clone());
+        let first = vec![b'b'; super::UNMETERED_SEQ_BYTES + 1];
+        let mut start = b"\x1b]0;".to_vec();
+        start.extend_from_slice(&first);
+        assert!(tight_ex.feed(&start).is_empty());
+        // Adding 4 KiB keeps total under UNMETERED + 16 KiB, whereas 2x capacity exceeds it;
+        // exact-fit fallback must still succeed instead of bailing.
+        let extra = vec![b'c'; 4096];
+        assert!(tight_ex.feed(&extra).is_empty());
+        let out = tight_ex.feed(b"\x07");
+        assert_eq!(out.len(), 1);
+        assert!(matches!(
+            &out[0],
+            Chunk::Pass(p) if p.len() == 4 + first.len() + extra.len() + 1
+        ));
+        drop(out);
+        drop(tight_ex);
+        assert_eq!(tight_budget.usage(), (0, 0, 0, 0));
     }
 }
