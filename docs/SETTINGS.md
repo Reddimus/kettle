@@ -1,305 +1,200 @@
 # Settings overlay
 
-kettle has a built-in **Settings** panel so you can change the common options
-without editing a config file. Open it with **`Ctrl + ,`** or
-**right-click → Settings…**.
+Kettle includes a visual **Settings** panel for everyday customization without
+editing config files. Open it with `Ctrl+,` (`Cmd+,` on macOS) or right-click
+→ **Settings…**.
 
-The centered window has a category sidebar and a search field. The right pane
-shows the category title, a short description under each option, and a value
-control. On/Off switches show their state with a knob as well as the label,
-choices have arrows, and quantities
-show their units. A control keeps one width while its value changes. The
-highlighted option has a bar at its left edge as well as a tint. An option
-you have changed shows a **Reset** button beside its value; the highlighted
-option shows it dimmed when it already holds its default. Where a row is
-too narrow for the word, Reset shows as an anticlockwise-arrow icon, and on
-the narrowest rows it is left out (Delete still resets). Below a panel width
-of 640 pixels, categories become a
-horizontal strip above the options. When categories overflow, click the left
-or right overflow arrow, or scroll over the strip, to page toward earlier or
-later categories. The selected category stays visible. Long labels, descriptions
-and values shorten with an ellipsis.
+A search bar and category sidebar sit alongside the options pane (on narrow
+windows under 640 px, categories become a scrollable horizontal strip). Changed
+settings display a **Reset** control beside them—or an arrow icon on narrow
+rows—and highlighted rows show its label dimmed when already at default.
 
 ## Finding an option
 
-Click **Search settings**, or press **Cmd+F** on macOS or **Ctrl+F** elsewhere.
-With `vim-menu-nav` enabled, **/** also focuses the search field. Type to match
-labels, descriptions or config keys across every category. Matching ignores
-case and Spanish accents. Results stay grouped by category; **Enter** or
-**Down** moves from the search field into the results. Normal navigation and
-value editing work there too. A search with no matches shows **No settings
-match**. **Esc** clears the query; another **Esc** closes Settings. Clicking a
-category clears the search and opens that category. Focusing Search through
-assistive technology cancels any pending keybinding capture.
+Click **Search settings** or press `Cmd+F` (`Ctrl+F` on Linux) to search by
+label, description, or config key across every category, ignoring case and
+Spanish accents. With `vim-menu-nav` enabled, `/` also focuses search.
+
+- Press `Enter` or `Down` to move into matching results and edit them directly.
+- Press `Esc` to clear the query, or `Esc` again to close Settings (clicking a
+  category clears search and switches pages).
+- Focusing Search via a screen reader cancels any pending keybinding capture.
 
 ## Navigating
 
 | Key | Action |
-|---|---|
-| ↑ / ↓ | Move between options (skips options that don't apply) |
-| ← / → | Change the highlighted option |
-| Delete / Backspace | Reset the highlighted setting to its default, as its Reset button does (not the theme, GPU, shortcut or text rows) |
-| Space / Enter | Toggle / cycle the highlighted option; on the Theme row, open the theme picker |
-| Tab / Shift+Tab | Next / previous category |
-| Esc | Clear a search query, or close if the query is empty |
+| --- | --- |
+| `↑` / `↓` | Move between options (skips unavailable rows) |
+| `←` / `→` | Step or toggle the highlighted value |
+| `Delete` / `Backspace` | Reset the highlighted option (except Theme, GPU, Keybinds, and text rows) |
+| `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
+| `Tab` / `Shift+Tab` | Next / previous category |
+| `Esc` | Clear search query, or close Settings |
 
-The panel is also fully **mouse-driven**: **left-click** a row to cycle its
-value forward, **right-click** to cycle back, **scroll-wheel** over a row to
-adjust it, **left-click Reset** to restore a changed row's default, **click
-a category** to switch pages, and **click outside** the panel to close. A
-right-click or the wheel over Reset acts on the row as anywhere else on it.
-Screen readers get one Reset button for the highlighted row, named for the
-row and the default it restores ("Reset Font size to 14 px") and marked
-unavailable while the row holds that default. (A keybind row starts capture on click, the image-path row opens
-an inline text prompt, and the Theme row opens the theme picker.)
+Every control is also mouse-driven: left-click cycles forward, right-click
+cycles backward, scrolling over a row adjusts it, **Reset** restores defaults,
+and clicking outside closes the panel. Screen readers expose a dedicated Reset
+button on the active row naming its default value.
 
-With **`vim-menu-nav`** on (the default), the panel also takes vim keys:
-`j`/`k` move between options, `h`/`l` change the highlighted option, `g`/`G`
-jump to the first/last option, and `Ctrl+d`/`Ctrl+u` move half a page. The
-same scheme works in the right-click context menu and the new-tab dropdown,
-where `h` closes or pops a submenu and `l` drills in or activates. `y`/`n`
-answer confirm dialogs. In the Confirm paste dialog `y` only takes Paste
-without controls, and only when that text cannot run a command by itself:
-every receiving program has bracketed paste on, or the text is one line.
-Otherwise `y` does nothing, so a letter typed ahead cannot run anything.
-Text-input overlays with a selection (palette, search, layout picker) step
-with `Ctrl+j`/`Ctrl+k` (or `Ctrl+n`/`Ctrl+p`) so plain letters keep typing. Turn it off with `vim-menu-nav = false`.
+- **Vim navigation (`vim-menu-nav = true` by default):** Use `j`/`k` to move,
+  `h`/`l` to adjust values (or step into/out of menus), `g`/`G` to jump to the
+  top/bottom, and `Ctrl+d`/`Ctrl+u` to page. `y`/`n` answer confirmation
+  dialogs (guarded in [paste confirmation](CLIPBOARD-AND-PASTE.md#keyboard-and-screen-reader-access)),
+  and `Ctrl+j`/`Ctrl+k` or `Ctrl+n`/`Ctrl+p` step inside text-entry pickers.
 
-Changes are written to your config file, shown by `kettle --config-path`. Most
-apply immediately. A failed save reports that the setting was not applied; an inline
-text edit stays open so you can retry. GPU changes apply after restarting Kettle. Completion changes
-apply to new shells. Text / Rendering has a Grapheme clustering toggle (on by
-default); it applies only to new terminals. Its Built-in box drawing toggle (on
-by default, `builtin-box-drawing`) applies at once. Opacity, background type, and blur apply at once
-when the window can already show them; only an opaque window turning translucent, or blur turned on in
-a window opened without it, needs a new window.
-The footer lists the keys, each beside what it does, with a dot between one
-key and the next; a narrow window wraps the list between keys. Below it, the
-footer shows dependencies for the focused row and pending changes. Notes
-keep reserved space below scrolling fields when space permits. In short windows,
-the panel reduces spacing and hides the repeated category title to retain the
-focused option. At the shortest supported heights, Search and categories share
-one header row, and result group headings give way to the editable option.
+## When changes apply
 
-Labels and display values use sentence case. Theme and GPU names retain their
-spelling. Quantities use a space before the unit, for example `13 px`, `6 px`,
-`120 MB`, `24 h`, and `10 s`. Percentages use `99%`. Config tokens do not change.
-Labels and descriptions sit to the left of the value controls. The active
-category uses the same selection highlight as menus. Search, category controls,
-and the right pane footer stay in place while the focused option scrolls into
-view. The panel uses 72% of the window width (560-980 pixels) and 78% of its
-height (360-760 pixels), with at least 16 pixels of margin on each side.
+Settings write straight to your config file (`kettle --config-path`). If saving
+fails, the change does not apply and inline editors stay open to retry.
+
+- Most changes take effect immediately across open panes.
+- **Applies on restart:** Graphics backend/device changes (`GPU`) and `Language`.
+- **Applies to new shells or panes:** `Completion overlay` and `Agents` shell
+  hooks (`Grapheme clustering` applies to new panes).
+- **Window backdrop limits:** Switching an opaque window to translucent, or
+  enabling `Window blur` on a window created without it, requires a new window.
+
+A compact footer pairs available shortcuts with actions and displays dependency
+notes, pending-restart warnings, and active GPU details, adapting spacing on
+short windows down to 120 px height.
 
 ## What's in the panel
 
-**Appearance**
+### Appearance
 
 | Option | Config key | Notes |
-|---|---|---|
-| Appearance | `theme-mode` | Follow system (default), Light, Dark or Fixed theme. Fixed theme keeps the current palette; existing configs with `theme` alone remain fixed |
-| Theme | `theme`, `light-theme` or `dark-theme` | curated list: Kettle's default pair (TokyoNight Night, Kettle Day) and the most popular themes; ←/→ and the wheel live-preview each, stepping through the popular themes of the current theme's appearance (dark or light) from one look to the most similar next. Enter, Space or a click opens the [theme picker](#theme-picker), which searches the full 500+-theme bundle. `NextTheme`/`PrevTheme` and a `theme =` line in your config reach every theme too |
-| Minimum contrast | `minimum-contrast` | Off (default) · 3 · 4.5 · 7, each a ratio to 1; lifts terminal text colours toward white or black until each reads at that ratio on its background. A ratio set by hand in the config (such as 2.5) shows as it is until you step it. The theme picker's **Contrast:** button steps the same values |
-| Font size | `font-size` | 6–72 px |
-| Background opacity | `background-opacity` | 20–100% (stored as 0.0–1.0) |
-| Window blur | `window-blur` | native backdrop blur where the window system supports it; changing the startup surface requires a new window. Where the session cannot blur (GNOME and other Wayland compositors without KWin's blur protocol, X11 including KDE Plasma on X11, and Windows without its system backdrop, such as Windows 10), the switch reads **Unavailable** instead of On, unfilled with a hollow knob, the row says "This session cannot blur; saved setting: On. Opacity still applies.", the footer drops its blur hint on this row and Background opacity, and background opacity still works. The switch still turns blur off. On Wayland, for the moment (at most half a second) while Kettle asks the compositor, it reads **Checking…** rather than On |
-| Window padding | `window-padding-x` | 0–40 px |
-| Cursor shape | `cursor-style` | Block · Bar · Underline; applies to running panes immediately |
-| Unfocused cursor | `cursor-unfocused-style` | Hollow (default) · Hidden · Unchanged; windows and inactive split panes; applies live |
-| Cursor blink | `cursor-blink` | On / Off |
-| Stop blinking after | `cursor-blink-timeout` | 0–3600 s in 5 s steps; `0` never stops. Dimmed while blink is off |
-| Show pane titlebars | `show-titlebar` | On / Off |
+| --- | --- | --- |
+| Appearance | `theme-mode` | `Follow system` (default), `Light`, `Dark`, or `Fixed theme`. |
+| Theme | `theme`, `light-theme`, `dark-theme` | Cycle curated matching themes with `←`/`→`, or open the [Theme picker](#theme-picker) for all 500+ themes. |
+| Minimum contrast | `minimum-contrast` | `Off` · `3` · `4.5` · `7`. Lifts terminal text colors to meet WCAG contrast against the background (custom values show until stepped). |
+| Font size | `font-size` | `6–72 px`. |
+| Background opacity | `background-opacity` | `20–100%` (stored as `0.0–1.0`). |
+| Window blur | `window-blur` | Native backdrop blur where supported; reads **Unavailable** (hollow knob) on X11, GNOME/unsupported Wayland, or Windows 10 while keeping opacity working. |
+| Window padding | `window-padding-x` | `0–40 px` (writes both X and Y). |
+| Cursor shape | `cursor-style` | `Block` · `Bar` · `Underline` (live). |
+| Unfocused cursor | `cursor-unfocused-style` | `Hollow` (default) · `Hidden` · `Unchanged` (live). |
+| Cursor blink | `cursor-blink` | `On` / `Off`. |
+| Stop blinking after | `cursor-blink-timeout` | `0–3600 s` in 5 s steps (`0` never stops). |
+| Show pane titlebars | `show-titlebar` | `On` / `Off`. |
 
-**Background** — options that don't apply to the chosen type are dimmed
-and skipped; the page dims its backdrop so the **live** wallpaper previews around
-the panel. See [BACKGROUNDS.md](BACKGROUNDS.md).
+### Background
 
-| Option | Config key | Notes |
-|---|---|---|
-| Background | `background-type` | Solid color · Image · Starfield (animated) · Transparent |
-| Image file | `background-image` | the wallpaper path — **editable inline** here (Enter to open the prompt, type a path, Enter to save). Only for `image` |
-| Animation | `background-animation` | Always (default) · When focused · Off — how a starfield / animated image plays |
-| Interface bar color | `chrome-background` | Theme · Automatic (from wallpaper) · Black · White |
-
-**Behavior**
+Unavailable rows dim automatically and the panel dims its backdrop so
+wallpapers and animated starfields preview live behind it. See
+[BACKGROUNDS.md](BACKGROUNDS.md).
 
 | Option | Config key | Notes |
-|---|---|---|
-| Language | `language` | Automatic · English · Español; each language is named in itself. Applies when Kettle restarts, and the footer says so once the choice differs from the running language |
-| Scrollbar | `scrollbar` | Hidden · Automatic · Always |
-| Completion overlay | `completion-overlay` | Automatic · Off; applies to new shells |
-| Scrollbar width | `scrollbar-width` | 2–40 px — the overlay scrollbar's thumb/track width |
-| Bell | `bell` | Off · Visual flash · Attention · Visual flash and attention. Visual also marks the active tab while a bell in the pane you are looking at is unanswered |
-| Scrollback lines | `scrollback` | 0–100000 |
-| Scrollback memory | `scrollback-bytes` | 0–1024 MB; 0 disables the byte cap |
-| Copy on selection | `copy-on-select` | On / Off; its description lists Option/Alt-drag for blocks and Shift-click to extend |
-| Trim trailing spaces on copy | `copy-trim-whitespace` | On (default) drops trailing whitespace at each copied line's end. Off copies the selection exactly as displayed |
-| Paste protection | `paste-protection` | Automatic (default) · Always · Off: when Kettle asks before pasting text. The Confirm paste dialog's "Paste settings…" link opens Settings on this row |
-| Clipboard access by programs | `osc52` | Off · Copy only (default) · Read only · Copy and read: what OSC 52 lets a program in a pane do with the clipboard. Read only and Copy and read let a remote program read it |
-| Hide mouse while typing | `mouse-hide-while-typing` | On / Off |
-| Focus mode | `focus` | Click to focus · Follows mouse · System default |
-| Updates | `update-policy` | Off · Notify · Install automatically (config default: `auto`) |
-| Update check interval | `update-check-interval-hours` | 1–720 h — how often the background check runs (default 24 = daily) |
-| Vim menu navigation | `vim-menu-nav` | On / Off — hjkl & friends in menus/overlays (see [Navigating](#navigating)) |
+| --- | --- | --- |
+| Background | `background-type` | `Solid color` · `Image` · `Starfield` (animated) · `Transparent`. |
+| Image file | `background-image` | Inline path editor (`Enter` to edit/save; only for `image`). |
+| Animation | `background-animation` | `Always` · `When focused` · `Off`. |
+| Interface bar color | `chrome-background` | `Theme` · `Automatic` (from wallpaper) · `Black` · `White`. |
 
-**Sessions**
+### Behavior
 
 | Option | Config key | Notes |
-|---|---|---|
-| Restore session | `restore-session` | Automatic: macOS window settings; restores on Linux; off on Windows. On and Off override this |
-| Restored output lines | `restore-scrollback-lines` | 0–10000 per pane, default 1000; 0 removes saved output. Primary screen plus scrollback, 8 MiB total |
-| Save remote output | `restore-scrollback-remote` | Off by default; opt in to storing remote output locally |
+| --- | --- | --- |
+| Language | `language` | `Automatic` · `English` · `Español` (applies on restart). |
+| Scrollbar | `scrollbar` | `Hidden` · `Automatic` · `Always`. |
+| Completion overlay | `completion-overlay` | `Automatic` · `Off` (applies to new shells). |
+| Scrollbar width | `scrollbar-width` | `2–40 px`. |
+| Bell | `bell` | `Off` · `Visual flash` · `Attention` · `Visual flash and attention` (marks tab until answered). |
+| Scrollback lines | `scrollback` | `0–100000`. |
+| Scrollback memory | `scrollback-bytes` | `0–1024 MB` (`0` disables byte cap; default `64 MB` alongside 10,000 lines). |
+| Copy on selection | `copy-on-select` | `On` / `Off`. |
+| Trim trailing spaces on copy | `copy-trim-whitespace` | `On` (default) drops line-end trailing spaces. |
+| Paste protection | `paste-protection` | `Automatic` · `Always` · `Off` ([Clipboard and paste](CLIPBOARD-AND-PASTE.md#paste-protection)). |
+| Clipboard access by programs | `osc52` | `Off` · `Copy only` · `Read only` · `Copy and read` ([OSC 52](CLIPBOARD-AND-PASTE.md#clipboard-access-by-programs-osc-52)). |
+| Hide mouse while typing | `mouse-hide-while-typing` | `On` / `Off`. |
+| Focus mode | `focus` | `Click to focus` · `Follows mouse` · `System default`. |
+| Updates | `update-policy` | `Off` · `Notify` · `Install automatically` (default `auto`). |
+| Update check interval | `update-check-interval-hours` | `1–720 h` (default `24 h`). |
+| Vim menu navigation | `vim-menu-nav` | `On` / `Off`. |
 
-See [Session restore](SESSION-RESTORE.md) for what survives and its privacy limits.
-
-**Search**
-
-| Option | Config key | Notes |
-|---|---|---|
-| Wrap at boundaries | `search-wrap` | On / Off — when on, Next after the last result wraps to the first (and Previous wraps in reverse) |
-| Case mode | `search-case-sensitive` | **Smart** (ignore case until uppercase) · **Match** (always case-sensitive) · **Ignore** (always case-insensitive) |
-| Invert default direction | `invert-search` | On / Off — flips `Enter` to backward and `Shift+Enter` to forward; explicit Next / Previous do not change |
-
-These are the same persistent controls shown in the `Ctrl+Shift+F` bottom bar.
-The bar also has Previous, Next, and Close controls and a grapheme-aware editor.
-It accepts strict Rust regular expressions up to 4096 UTF-8 bytes and reports a
-compact state instead of an eager global match count. Valid expressions beyond
-the engine-size ceiling show **Pattern too complex**. **Results limited** means
-a pathological logical line, output-interrupted explicit navigation, or the
-65,536-span nearby projection made ordering uncertain; ordinary work-budget
-yields resume without that warning. See
-[CONFIG.md#scrollback-search](CONFIG.md#scrollback-search) for shortcuts,
-history-scan bounds, and TUI behavior.
-
-**Tabs**
+### Sessions
 
 | Option | Config key | Notes |
-|---|---|---|
-| Tab bar | `tab-bar` | Hidden · Automatic (multiple tabs) · Always |
-| Tab bar position | `tab-bar-position` | Top · Bottom (Left/Right vertical bars are config-only for now) |
-| Minimum tab width | `tab-min-width` | 40–600 px — tabs fill the bar evenly; below this the bar overflows and scrolls |
-| Scrollable tab bar | `scroll-tabbar` | On / Off — `‹ ›` arrows + wheel scroll when tabs overflow |
-| Close button on tabs | `close-button-on-tab` | On / Off |
-| Detachable tabs | `detachable-tabs` | On / Off — drag a tab out into its own window |
+| --- | --- | --- |
+| Restore session | `restore-session` | `Automatic` (macOS setting / Linux on / Windows off) · `On` · `Off`. |
+| Restored output lines | `restore-scrollback-lines` | `0–10000` per pane (default `1000`, `8 MiB` total; `0` clears saved output). |
+| Save remote output | `restore-scrollback-remote` | `On` / `Off` (default `Off` for SSH/container privacy). |
 
-**Graphics**
+See [Session restore](SESSION-RESTORE.md) for privacy rules and save timing.
 
-| Option | Config key | Notes |
-|---|---|---|
-| GPU preference | `gpu-power-preference` | Automatic · Low power (integrated) · High performance. **Default: Automatic** (platform/wgpu chooses). Pick `high` only when you want dedicated-GPU render headroom on hybrid hardware |
-| GPU device | `gpu-device-id` + `gpu-vendor-id` + `gpu-name` | Pin a *specific* detected GPU, or **Automatic**. The list is the GPUs found on this machine |
-| GPU backend | `gpu-backend` | Automatic · DirectX 12 · Vulkan · Metal · OpenGL |
-| Force software rendering | `gpu-force-software` | On / Off — debugging fallback (slow) |
-
-A footer line shows the **Active GPU** in use right now. GPU changes take effect
-on the **next launch** (the GPU/surface graph can't hot-swap), so the panel shows
-"Restart Kettle or open a new window to apply pending changes." after an edit
-that requires a restart or new window. The pending flag does not record the
-cause, so selecting Graphics does not change that wording. GPU edits require a
-full restart. The GPU picker persists the selection per application.
-
-**Agents**
+### Search
 
 | Option | Config key | Notes |
-|---|---|---|
-| Agent previews | `agent-display` | On / Off — lets AI agents show media in Kettle without reading the screen or typing. Turning it on applies at once, also for agents already connected; turning it off applies when Kettle restarts |
-| Codex previews | `agent-display-codex` | On / Off: zsh and fish started in a new pane define `codex`, which starts Codex with Kettle's display server. Needs agent previews; a `codex` function you define or can autoload still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with |
-| agy previews | `agent-display-agy` | On / Off — enables Kettle's explicitly installed agy display plugin. Install with `kettle agent-setup --agent agy --install`, then start a new agy session. Visual artifacts reach the media shelf; agy does not support Kettle inline hook cards. Needs agent previews |
-| Add kettle to PATH | `add-kettle-to-path` | Automatic / Off — a new pane on macOS or Linux whose `PATH` has no `kettle` gets this Kettle's folder appended, after your commands. Panes already open keep theirs |
-| Claude Code previews | `agent-display-claude-code` | On / Off: Claude Code started in a new pane gets Kettle's plugin. On Linux, Kettle also offers a `claude` launch function for cards. Needs agent previews; a `claude` function you define or can autoload still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with |
+| --- | --- | --- |
+| Wrap at boundaries | `search-wrap` | `On` / `Off`. |
+| Case mode | `search-case-sensitive` | `Smart` (sensitive if uppercase) · `Match` · `Ignore`. |
+| Invert default direction | `invert-search` | `On` / `Off` (flips `Enter` and `Shift+Enter` only). |
 
-The footer explains the row's effect right now: what turning it on or off does;
-that a restart is needed to turn previews off; that a launch option
-(`--agent-display off`, or `--agent-server off` alone) keeps them off; that
-`agent-server = full` already includes previews; or that Kettle could not start
-its agent server. On the Claude Code row it says what the setting applies to,
-that agent previews must be on, or why new panes get no plugin: Claude Code's
-managed settings forbid plugins from the environment, Kettle is running from
-a temporary translocated copy, Kettle could not write or check its plugin, or
-the system cannot run the check yet. Agent control itself (`agent-server`)
-stays in the config file, because it grants reading and typing and applies at
-launch.
+These mirror the persistent search-bar defaults (`Ctrl+Shift+F`), while the
+bar's own **Regex** toggle (`Alt+R`, `Cmd+Alt+R` on macOS) switches per search.
+See [CONFIG.md#scrollback-search](CONFIG.md#scrollback-search) for scan limits.
 
-**Keybinds** — rebind common actions interactively. Each row shows the chord
-currently bound to that action; press **Enter** on a row, then press the new
-chord you want (any modifier combination). It binds immediately (replacing the
-action's previous chord) and is saved to your config as a `keybind = …` line. Press **Esc** to cancel a capture. Covered
-actions: split right/down, close pane, new/next/previous tab, search, command
-palette, open settings, zoom pane, copy, paste.
+### Tabs
 
-## Beyond the panel
+| Option | Config key | Notes |
+| --- | --- | --- |
+| Tab bar | `tab-bar` | `Hidden` · `Automatic` · `Always`. |
+| Tab bar position | `tab-bar-position` | `Top` · `Bottom` (Left/Right side strips are config-only). |
+| Minimum tab width | `tab-min-width` | `40–600 px` (scrolls below this threshold). |
+| Scrollable tab bar | `scroll-tabbar` | `On` / `Off` (`‹ ›` buttons and wheel scrolling on overflow). |
+| Close button on tabs | `close-button-on-tab` | `On` / `Off`. |
+| Detachable tabs | `detachable-tabs` | `On` / `Off` (cross-window tab tear-off). |
 
-The panel covers the most-used options; kettle has many more config keys
-(themes, colors, keybinds, shell command, SSH hosts, triggers, plugins, …).
-For those, edit the config file directly — the full reference is in
-[CONFIG.md](CONFIG.md). You can jump straight to it from kettle with
-**right-click → Preferences ▸ Advanced… (open config with default app)**.
-The pre-negotiation Enter fallback `modify-other-keys = auto|always|off` is one of
-these config-only options; edits still reload immediately for every open pane.
+### Graphics
 
-### Theme picker
+| Option | Config key | Notes |
+| --- | --- | --- |
+| GPU preference | `gpu-power-preference` | `Automatic` (default) · `Low power` · `High performance`. |
+| GPU device | `gpu-device-id`, `gpu-vendor-id`, `gpu-name` | Pin a detected GPU or `Automatic`. |
+| GPU backend | `gpu-backend` | `Automatic` · `DirectX 12` · `Vulkan` · `Metal` · `OpenGL`. |
+| Force software rendering | `gpu-force-software` | `On` / `Off` (slow debugging fallback). |
 
-The theme picker lists every bundled theme. Type part of a name to filter them,
-or move with ↑/↓; the window wears the selected theme while you browse. Enter
-keeps it and writes it to your config file, and Esc puts back the theme you
-started with, or, if the system or the schedule switched sides while the
-picker was open, that side's theme. The prompt names the side a pick saves
-to: **light theme:** or **dark theme:**. Following the system saves a pick
-to the active side and keeps following. Forced Light/Dark modes also update their own side; Fixed
-theme writes `theme`, and there Tab and Shift+Tab move down and up a row. With
-`theme-schedule` set, the schedule picks the side, so a pick saves to the side
-it wears now, whatever the mode. To change the other side's theme, press Tab
-or Shift+Tab (the hint reads "Tab: light theme" or "Tab: dark theme", and a
-narrow header leaves that part out first), or click its name on the status
-line under the list: the list moves to that side's theme, clearing anything
-typed, and the window previews it, and Enter (shown as "save for light
-appearance" or "save for dark appearance") writes `light-theme` or
-`dark-theme` only and puts the window back on the theme it wore. Esc still
-puts back the theme you started
-with. With nothing typed, the themes of your current theme's appearance come
-first, each followed by the most similar one, so the arrows never jump
-between a dark and a light palette until the end of the list; each
-row says whether its theme is dark or light and shows a strip of its colours
-(background, text and six accent colours), and your current theme is ticked.
-When the window is too narrow for every row's strip, no row shows one, so names
-are never shortened for it. Open it from the Settings **Theme** row (Enter or a
-click), **right-click → Theme…**, the command palette's **Choose theme…**, or
-the bindable `open_theme_picker` action. Opened from Settings, it covers the
-panel and returns to it when it closes.
+The footer shows your **Active GPU**; GPU changes take effect on full restart.
 
-Under the list, a sample card shows the highlighted theme as the terminal
-would draw it: a prompt, an `ls -l` listing, a diff and all 16 palette
-colours, in the theme's own colours with your colour overrides and
-`minimum-contrast` applied. Its last line reads the contrast of the theme's
-text and of its least readable palette colour (slots 1-7 and 9-15) against
-its background, with that colour's swatch and number; a warning dot follows
-when it is below 3:1, and with a minimum contrast set it also counts the
-colours the terminal lifts. Below the card, a status line says how the theme is
-chosen (**Follow system**, **Follow schedule** when `theme-schedule` is set,
-Light, Dark or Fixed theme) and names the dark and the light theme, with a
-dot and an underline on the side a pick saves to (a click on a side chooses
-it; a screen reader offers both as radio buttons in one group); a fixed theme
-shows only **Theme:**. The **Contrast:** button on it (a button to a screen
-reader too) steps `minimum-contrast` through Off, 3:1, 4.5:1 and 7:1 and
-saves it at once, like the Settings row. It is not part of the preview: Esc
-puts back the theme only, not the contrast. The footer gives way so the list
-keeps at least four rows: on a short window the card is left out first, then
-one status line. A window too narrow for them leaves them out rather than
-cutting them, except that a long mode label (such as Spanish "Seguir el
-sistema" beside "Contraste: Desactivado") is shortened with "…" to make room
-for the button on a narrow picker. The list shows up to 14 rows, and a
-screen reader reads the card and status as one line.
+### Agents
 
-> **Tip:** for keybinds beyond the curated list (or to unbind a default),
-> edit the config file directly (`keybind = ctrl+shift+e = split_right`,
-> `keybind = ctrl+shift+e = unbind`) and check your effective bindings any
-> time with `kettle --list-keybinds`.
+| Option | Config key | Notes |
+| --- | --- | --- |
+| Agent previews | `agent-display` | `On` / `Off`. Master switch for media cards/shelf (`agent-server = full` implies this). Turning on applies immediately; turning off needs a restart. |
+| Codex previews | `agent-display-codex` | `On` / `Off`. Defines a `codex` wrapper in new `zsh`/`fish` panes (user-defined `codex` functions still win; see [AGENT.md](AGENT.md#wrapping-your-own-claude-or-codex-function)). |
+| agy previews | `agent-display-agy` | `On` / `Off`. Enables the native agy display plugin after `kettle agent-setup --agent agy --install` (shelf previews only). |
+| Add kettle to PATH | `add-kettle-to-path` | `Automatic` / `Off`. Appends Kettle's directory to `PATH` in new panes when missing (skipped for translocated macOS copies). |
+| Claude Code previews | `agent-display-claude-code` | `On` / `Off`. Injects Kettle's plugin into new Claude Code panes (and a `claude` function on Linux; respects managed policies). |
 
-While Settings or a picker is open, the transient window-size chip is hidden.
-Picker cards reduce their outer spacing on short windows so the query header
-and at least one result remain visible down to a 120-pixel window height.
+The full `agent-server` permission setting stays config-only because it controls
+screen reading and key injection at startup. See [AGENT.md](AGENT.md).
 
-The default **Scrollback memory** is **64 MB** per pane. The separate default
-**Scrollback lines** cap remains 10,000; either cap can trim the oldest history.
-The search bar's **Regex** button (`Alt+R` on Linux and Windows, `Cmd+Alt+R`
-on macOS) changes the current search between regex and literal text without
-changing a saved preference.
+### Keybinds
+
+Select any action (`split right/down`, `close pane`, `tabs`, `search`,
+`palette`, `settings`, `zoom`, `copy`, `paste`), press `Enter`, then press your
+desired shortcut chord (`Esc` cancels capture). Changes write `keybind = …`
+lines directly to config. For extra actions or unbinding defaults, edit your
+config file ([CONFIG.md](CONFIG.md)) and run `kettle --list-keybinds`.
+
+## Theme picker
+
+Open the interactive theme picker from **Settings → Appearance → Theme**,
+right-click → **Theme…**, the command palette (**Choose theme…**), or
+`open_theme_picker`.
+
+- **Browse and preview:** Type to filter all 500+ bundled themes or step with
+  `↑`/`↓` to preview them live across the window. Themes matching your current
+  dark/light polarity appear first, sorted by similarity; each row shows its
+  color palette strip when space permits. Press `Enter` to save or `Esc` to
+  revert.
+- **Light, dark, and scheduled themes:** In `Follow system`, `Light`, `Dark`, or
+  scheduled mode (`theme-schedule`), picks save to `light-theme` or `dark-theme`
+  for the active side. Press `Tab`/`Shift+Tab` (or click the theme name in the
+  bottom status line) to edit and preview the opposite side directly, or switch
+  **Appearance** to `Fixed theme` to save `theme` (`Tab` steps rows there).
+- **Preview card and Contrast button:** Below the list (omitted on very short
+  windows so at least four rows stay visible), a sample terminal card renders a
+  prompt, `ls -l`, diff, and all 16 palette colors with your overrides applied,
+  plus readability contrast ratios. Click **Contrast:** on the bottom bar to
+  step `minimum-contrast` (`Off` / `3:1` / `4.5:1` / `7:1`) immediately (`Esc`
+  reverts the theme, not the contrast step).

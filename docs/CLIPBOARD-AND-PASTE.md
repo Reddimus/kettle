@@ -1,0 +1,139 @@
+# Clipboard, selection, links, and paste
+
+## Selecting and copying text
+
+| Gesture | Action |
+| --- | --- |
+| Drag | Select text. Drag past the top or bottom edge to scroll through history. |
+| Double- or triple-click | Select a word or path, or a whole line. |
+| `Option+drag` (macOS) or `Alt+drag` | Select a rectangular block. |
+| `Shift+click` (then drag) | Extend from the anchor or start a selection, bypassing app mouse reporting. Combine with `Option`/`Alt` for a block. |
+| `Shift+right-click` | Extend to the pointer when clicking outside the selection; right-clicking inside opens the context menu. |
+
+By default (`copy-on-select = true`), releasing a drag—or double- or
+triple-clicking—copies text to the clipboard right away (and updates `PRIMARY`
+for middle-click paste on Linux). To copy manually, use `Cmd+C` on macOS,
+`Ctrl+Shift+C`, **Copy** in the menu, or vi-mode yank. With nothing selected,
+explicit copy leaves the clipboard untouched unless `smart-copy = false`.
+
+- **Whitespace and wrapping:** Stream selections join soft-wrapped lines, while
+  blocks keep each row's column slice separate. Trailing spaces are trimmed by
+  default; set `copy-trim-whitespace = false` to preserve them.
+- **Safety and appearance:** Selections larger than 16 MiB leave the clipboard
+  unchanged. Unfocused windows use a neutral highlight and, by default, a steady
+  hollow cursor unless the running program hides it. Find all copy and cursor
+  options in **Settings → Behavior** and **Settings → Appearance**.
+
+## Links and quick-select hints
+
+`Cmd+click` (macOS) or `Ctrl+click` opens a detected URL or path; set
+`link-single-click = true` to open with a plain click. Hovering a link shows a
+hand cursor, an accent underline, and a destination tooltip displaying the open
+gesture. Detected URLs and paths stay unstyled at rest unless
+`link-underline = always` adds a subtle line, while explicit OSC 8 hyperlinks
+keep a dotted underline. Selecting across a link hides hover decoration on the
+selected portion.
+
+When links or paths are visible on screen, press `Ctrl+Shift+H` (or choose
+**Quick-select hints** from the palette or menu) to overlay short key labels:
+
+- Type a label to open a URL or copy a path/token.
+- Hold `Shift` on the final key to invert the action (copy a URL, or open a
+  local path or inline card). Press `Esc` to cancel.
+- Labels avoid obscuring text whenever blank margin space is available, and skip
+  ratios (`a/b`), counters (`158/158`), and words like `read/write`.
+
+## Smart pasting
+
+Press `Cmd+V` on macOS or `Ctrl+Shift+V` on Linux (the window must be focused).
+Kettle checks the clipboard in the same priority order on every platform:
+
+1. **Copied files (`paste-files = on`):** Inserts shell-quoted local paths.
+   Turning this off ignores copied file lists—including plain-text path
+   fallbacks added by file managers—though explicit drag-and-drop still inserts
+   paths. Kettle never uploads files or alters their lifetime.
+2. **Text:** Takes priority over images so spreadsheet cells paste as text.
+3. **Bitmap images (`paste-images = on`):** Saves clipboard screenshots as
+   private PNGs in an owner-only folder under the system temp directory (such as
+   `$TMPDIR/kettle-paste-*/0001.png`, or Local App Data on Windows) and inserts
+   the quoted path. Sessions retain up to 64 PNGs / 256 MiB until exit and sweep
+   stale folders from dead processes on startup. Note that remote shells cannot
+   access local temporary paths automatically.
+
+Accepted image and video pastes display a temporary preview receipt. Click its
+body to inspect the image without typing into the pane; closing the receipt
+keeps the temporary PNG, and new media pastes or typing dismiss the card.
+Disable receipts with `paste-image-preview = false` and
+`paste-video-preview = false`.
+
+### Linux and Wayland limits
+
+On Wayland, Kettle reads text, file lists (`text/uri-list` or GNOME's
+`x-special/gnome-copied-files`), and PNGs directly over the compositor
+connection, using XWayland only as a fallback for `PRIMARY` middle-click when the
+compositor lacks `primary-selection`. X11 enforces the same caps and two-second
+read deadline:
+
+| Format | Limit and fallback behavior |
+| --- | --- |
+| Text | 4 MiB max. |
+| Copied files | 1 MiB and 32 local paths max. HTTP/SFTP links and remote `file:` URIs fall back to plain text; malformed or oversized lists paste nothing and show a notice when `paste-files = on`. |
+| PNG | 64 MiB encoded, capped before pixel allocation at 16,384 px per side and 256 MiB decoded. Images are re-encoded cleanly without source metadata. Unreadable images paste nothing and show a notice. |
+
+## Paste protection
+
+Configure `paste-protection` in your config file or **Settings → Behavior**:
+
+| Policy | When Kettle asks for confirmation |
+| --- | --- |
+| `auto` (default) | Text contains a line break or control character (other than `Tab`) while any writable pane lacks bracketed paste, **or** text contains a bracketed-paste end marker (`ESC[201~` / `CSI 201~`) in any mode. |
+| `always` | Any line break (`CR`/`LF`) or bracketed-paste end marker, even inside bracketed paste. |
+| `off` | Never ask before pasting. |
+
+- **Preview and findings:** The dialog shows up to three lines and 160 columns,
+  rendering control characters as outlined ASCII badges (`ESC`, `BEL`, `DEL`,
+  `^C`, `CSI`, `U+202E`). If a severe control falls farther down, an ellipsis
+  jumps directly to it so leading text cannot hide an escape payload. Below the
+  preview, counts and up to four findings explain what each sequence would do,
+  and a **Paste settings…** link lets you change the policy immediately without
+  pasting.
+- **Mode safety:** Whichever choice you pick, Kettle strips bracketed-paste end
+  markers (`ESC[201~` / `CSI 201~`) and removes embedded `ESC` plus signal bytes
+  (`0x03`, `0x1A`, `0x1C`, and `0x19` on macOS) inside bracketed payloads so a
+  shell cannot be interrupted mid-paste. If a pane leaves bracketed paste while
+  the dialog is open, unsafe confirmation choices abort and reopen the prompt.
+
+| Choice | What reaches the terminal |
+| --- | --- |
+| **Cancel** | Sends nothing (focused by default). |
+| **Paste without controls** | Recommended when controls appear. Strips C0 controls (except `Tab`/`CR`/`LF`), `DEL`, C1 controls, Unicode direction marks/overrides, and complete `ESC`/`CSI`/`OSC` sequences (unterminated sequences consume to the end). |
+| **Paste as one line** | Replaces line endings and non-`Tab` ASCII controls with spaces (escaped payload text can remain). |
+| **Paste** | Sends the original text under normal rules. Highlighted in red if controls reach the pane or an end marker was present. |
+
+### Keyboard and screen-reader access
+
+The dialog scales between 480 and 800 units, stacks buttons cleanly when
+narrow, and never creates a text-input caret.
+
+- Use `Tab`/`Shift+Tab`, arrow keys, `Enter`, and `Esc` to navigate, and
+  `PageUp`/`PageDown`/`Home`/`End` to scroll long text.
+- On Linux, `Alt` plus the underlined letter triggers each action (`C`/`W`/`O`/`P`/`S`
+  in English, `C`/`S`/`U`/`P`/`G` in Spanish, matched by active keyboard layout).
+- With `vim-menu-nav`, `N` cancels, `H`/`L` move focus, and `Y` selects **Paste
+  without controls** only when recommended and single-line or bracketed so
+  accidental typeahead cannot run a command.
+- Screen readers receive an alert dialog announcing the reason, counts,
+  findings, active policy, and spoken control names.
+
+## Clipboard access by programs (OSC 52)
+
+Programs can interact with the clipboard via OSC 52, governed by `osc52` in
+**Settings → Behavior**: `copy` (default, write-only), `paste` (read-only),
+`both`, or `off`. Note that enabling reads lets remote programs inspect your
+clipboard.
+
+When `osc52-notify = true` (default), successful writes show a dismissible
+status announcement at most once every five seconds per pane, naming the
+foreground program (sanitized, up to 32 columns, omitted at an idle shell prompt)
+without ever exposing clipboard contents. Blocked attempts display one notice
+pointing to the setting. Set `osc52-notify = false` to silence write notices.

@@ -1,52 +1,29 @@
 # Configuration reference
 
-Kettle uses a simple **`key = value` grammar**: one entry per line, the
-first `=` splits key and value, surrounding whitespace is trimmed, only
-full-line `#` comments are allowed (a `#` inside a value is part of the value,
-so hex colors work), and some keys may repeat.
+Locate your configuration file with `kettle --config-path`, or validate your
+settings and print resolved defaults with `kettle --check-config`.
 
-**Type notes.** `bool` keys accept the standard aliases (case-insensitive):
-`true` / `yes` / `on` / `1` / `enabled` / `enable` / `y` for true,
-and `false` / `no` / `off` / `0` / `disabled` / `disable` / `n` for false.
-Unrecognized values keep the current setting and surface in `--check-config`.
-Numeric keys with documented ranges
-(`font-size`, `background-opacity`, `unfocused-split-opacity`,
-`scroll-multiplier`, `minimum-contrast`, `cursor-blink-interval`,
-`cursor-blink-timeout`) clamp at parse-time *and* flag out-of-range values via
-`--check-config` and the in-window config notice.
-
-Config path: kettle first probes `$XDG_CONFIG_HOME/kettle/config` (honored on
-every OS). Failing that, the fallback is per-OS: on Unix/macOS
-`~/.config/kettle/config`, and on Windows `%APPDATA%\kettle\config`. On Windows a
-stray `HOME` (Git Bash / MSYS / WSL-interop all export one) is **intentionally
-ignored** so a Start-menu launch and a shell launch read the same config — set
-`XDG_CONFIG_HOME` if you genuinely want `~/.config` on Windows. Always run
-`kettle --config-path` for the authoritative resolved location, or
-`kettle --check-config` to validate it (resolved settings + any unrecognized
-keys). Default and `--profile` configs are loaded only through directory chains
-that another local principal cannot modify; Kettle-owned directories left too
-permissive by an older release are repaired first. The file is **watched and
-reloaded live** only under the same trust policy, and a refused reload keeps the
-last known-good settings active. `--config FILE` is the deliberate exception:
-supplying an exact path is an explicit trust grant for project-local or shared
-configuration, while the regular-file and 1 MiB size checks still apply.
+Kettle checks `$XDG_CONFIG_HOME/kettle/config` first on every platform, falling
+back to `~/.config/kettle/config` on Unix/macOS and `%APPDATA%\kettle\config` on
+Windows (ignoring MSYS/WSL `HOME` so desktop and shell launches match). Default
+and `--profile` configs require non-world/group-writable parent directories (Kettle
+repairs overly permissive Kettle directories before loading) and reload live on
+save, keeping the previous valid configuration if a reload fails. Passing
+`--config FILE` trusts that explicit path within a 1 MiB regular-file limit.
 
 ### Syntax
 
-One `key = value` per line. The first `=` splits the pair, surrounding
-whitespace is trimmed, and a `#` at the start of a line comments the whole
-line out (a `#` inside a value is part of the value, so hex colours work).
-
-Keys may be written with `-` or `_`; the two are the same key, so
-`scroll-on-output` and `scroll_on_output` both work.
-
-**One matched pair of surrounding quotes is stripped from a value.** This lets
-quoted colors and numbers parse as expected instead of treating the quote as
-part of the value. Only the
-outermost pair goes, and only when both ends are the same character — so
-`"a'` is left alone and inner quotes survive for values that legitimately
-contain them, such as a shell command. If you need a value that really does
-begin and end with a quote, add a second pair.
+- Write one `key = value` per line (`=` splits key and value; surrounding
+  whitespace trims; repeatable keys append).
+- Lines starting with `#` are comments (`#` inside a value is literal, so `#rrggbb`
+  colors work).
+- Hyphens and underscores are interchangeable (`scroll-on-output` equals
+  `scroll_on_output`).
+- One matched outer quote pair (`"..."` or `'...'`) is stripped; mismatched or
+  inner quotes stay intact. Wrap twice to keep literal outer quotes.
+- Booleans accept `true`/`yes`/`on`/`1`/`enabled`/`enable`/`y` and
+  `false`/`no`/`off`/`0`/`disabled`/`disable`/`n` (case-insensitive). Out-of-range
+  numeric values clamp at parse time and flag diagnostics in `--check-config`.
 
 ### Colour values
 
@@ -97,7 +74,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `cursor-style-blink` (`cursor-blink`, `cursor_blink`) | bool | `true` | Cursor blinks while the window is focused. After anything that restarts the blink (typing, a click in the terminal, focus; see `cursor-blink-timeout`) the cursor stays visible for one whole blink period, twice `cursor-blink-interval`, before it first goes dark, so it never disappears half a second after you touch the terminal. The short alias `cursor-blink` is the spelling the right-click Preferences submenu writes back |
 | `bell` | `off`\|`visual`\|`attention`\|`both` | `both` | What `BEL` does. `visual`: the pane that rang flashes (unless `reduce-motion` holds motion back), and a bell in the pane you are looking at marks the active tab with a bell until you answer it: the next key, IME commit or paste that pane takes, a click in it, or focus moving to another pane or tab. Switching to another app and back does not clear it. With no tab strip to show it (one tab under `tab-bar = auto` off the macOS and GNOME titlebars, or `tab-bar = off`), the window title starts with `[!] ` (the bell emoji on macOS) instead. `attention`: window attention (taskbar/dock urgency) while the window is unfocused. Bells in background tabs and panes are marked in every mode; see [Notifications](#notifications) |
 | `bell-flash-intensity` (`bell_flash_intensity`) | float 0–1 | `0.03` | Peak strength of the visual-bell flash as a step of CIE L\* lightness (a fraction of the 0–100 scale): `0.03` lifts a dark theme's background by 3 L\* and dips a light theme's by 3 L\* on the frame the bell rings, then eases out to nothing over 300 ms. Only the pane that rang flashes, under its text. Defined perceptually rather than as an alpha because the renderer blends in linear light, where one alpha reads very differently per theme (a `0.10` alpha would be a +22 L\* jump on TokyoNight). The most frequent bell in practice is an empty Tab completion, which does not warrant more than a barely-there cue; raise this (`0.06`–`0.10`) for a stronger flash, `1` paints the foreground solid, or set `0` to drop the flash while keeping window attention and the tab/titlebar bell marks. Full-pane flashes are also the part of a terminal most likely to affect a photosensitive user |
-| `osc52-notify` | bool | `true` | Show a dismissible notice after a successful OSC 52 write, at most once every five seconds per pane. Counts Unicode code points after sanitising internal markers and applying the size limit. On macOS and Linux the notice names the pane's foreground program when it is known and is not a shell at its prompt: the name only, sanitised, at most 32 columns. `false` silences successful-write notices; denied reads and writes each still show one policy notice per pane, named the same way and pointing at the Settings row. The name is the foreground program's, which is not necessarily the sender. See [Pasting](../README.md#pasting) |
+| `osc52-notify` | bool | `true` | Announce successful OSC 52 clipboard writes at most once every five seconds per pane (`false` silences write notices; blocked reads and writes always notify once per pane). Names the foreground program safely without exposing clipboard text. See [OSC 52 clipboard access](CLIPBOARD-AND-PASTE.md#clipboard-access-by-programs-osc-52) |
 | `osc52` (`clipboard`) | `off`\|`copy`\|`paste`\|`both` | `copy` | OSC 52 clipboard policy. `copy` allows programs to set the clipboard but **not** read it (a remote read is a clipboard-exfiltration risk); `paste`/`both` enable read. Target `c` uses the regular clipboard; target `p`/`s` uses Linux PRIMARY without cross-target fallback (platforms without a separate selection use their one clipboard). DA1 advertises clipboard extension `52` only when writes are enabled and the platform clipboard is available; live reload updates that advertisement for existing panes. Live in Settings > Behavior > Clipboard access by programs (Off, Copy only, Read only, Copy and read) |
 | `macos-option-as-alt` | `none`\|`left`\|`right`\|`both` | `none` | Selects which macOS Option key behaves as terminal Alt **for keys that produce text**. `none` preserves normal macOS composition on both sides, so Option-produced symbols and accented characters reach the PTY without a Meta/ESC prefix. Keys that compose no character — Return, Backspace, Delete, the arrows, Home/End, Page Up/Down, Insert and the F-keys — always carry `Alt` to the PTY, on every setting and from either side, because there is no composition for the policy to protect: `⌥⌫` is `ESC DEL` (readline's `backward-kill-word`), `⌥←`/`⌥→` are word-wise motions, and `⌥↩` is Alt+Return, the newline chord in Codex, Claude Code and zsh's emacs keymap. kitty draws the same line. A selected side uses the unmodified key character and keeps `Alt` for keybinds, legacy xterm encoding, Kitty keyboard encoding, and modifier parameters. Ctrl+Option and Cmd+Option chords keep `Alt` in every mode, matching macOS's suppression of Option composition for those chords — they keep it for keybind matching and Kitty encoding; a Cmd-bearing chord has no legacy PTY encoding and is not written at all (see [`TERMINAL-CLIENT-COMPATIBILITY.md`](TERMINAL-CLIENT-COMPATIBILITY.md)). Applies to existing windows on live reload. The key remains parseable but is reported inert on non-macOS platforms so one shared config works everywhere |
 | `modify-other-keys` (`modify_other_keys`) | `auto`\|`always`\|`off` | `auto` | Controls only Kettle's modified-Enter fallback before an application queries or sets a keyboard protocol. `auto` recognizes Codex, Claude Code, Gemini, and OpenCode. On Unix/macOS it requires noncanonical input and a fresh foreground process-group match to either the direct launch identity or the background process snapshot. On Windows it requires a running command with one unambiguous shell-child branch containing a recognized composer, or a direct composer launch; helper forks below that composer are supported. Nested shells, readline/libedit programs, SSH/WSL transports, wrappers, and snapshots without a recognized composer receive plain Enter, preventing the literal `;2;13~` suffix an unsolicited xterm sequence can leave behind. Use `always` for an unrecognized or unobservable client, including one inside SSH/WSL; legacy `enter` is its alias. `off` removes the fallback. All modes still honor application-selected xterm levels and Kitty CSI-u, which take precedence. Reloads live, and GUI, control-plane `send_keys`, and broadcast input evaluate the policy separately for each target pane |
@@ -113,8 +90,8 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `record-max-files` | positive integer | `50` | Kettle-owned casts kept in the managed recording directory; oldest unlocked pruned first |
 | `record-max-directory-bytes` | bytes with optional `K`/`M`/`G`, `KiB`/`MiB`/`GiB` | `5368709120` (5 GiB) | Total budget for Kettle-owned casts in that directory, pruned oldest-first. Minimum `1048576` (1 MiB): retention deletes to fit, so a bare `500` meaning 500 MB would wipe the directory, and is rejected instead |
 | `tab-bar` | `off`\|`auto`\|`always` | `auto` | When the tab bar is shown (`auto` = only with >1 tab, except the macOS and Wayland client titlebar strips which always show a title). In Kettle's GNOME header a lone tab is drawn as a plain window title; `always` keeps it drawn as a tab |
-| `macos-titlebar-style` | `tabs`\|`native` | `tabs` | macOS only; ignored elsewhere. `tabs` puts a top tab strip in a transparent native titlebar with a full-size content view and hidden native title. The strip follows the titlebar height (AppKit measurement, at least 28 pt), clears the traffic lights (measured, or 78 pt), and centres a single tab as the window title. It stays visible with `tab-bar = auto`, including fullscreen. Empty strip space drags the window; double-click follows macOS's zoom/minimize/do-nothing preference (zoom when unset). `tab-bar = off`, a position other than `top`, or `borderless = true` retains the previous native/borderless behavior. Config reload updates decorated windows; `native` restores the separate AppKit caption |
-| `linux-titlebar-style` | `tabs`\|`native` | `tabs` | Linux Wayland only. On desktops whose compositor offers no server-side decorations (GNOME and other Mutter-based desktops, read from `XDG_CURRENT_DESKTOP`), Kettle draws a 46 logical pixel header: the new-tab `+` first (after any window buttons placed on the left), then a single centred title or the tabs, then the main menu `≡` and the minimize, maximize/restore, close buttons. With one tab the title is plain header text, as in other GNOME header bars: no tab surface, accent line, close button or shortcut hint. Screen readers still find it as the selected tab, a second tab brings the tabs back, and `tab-bar = always` keeps the tab look. `≡` is drawn as a 16 logical pixel symbolic icon, not a font glyph. A 1 logical pixel hairline, at least 1.5:1 against the header and the terminal, runs along the bottom of the header except under an active tab, which joins the terminal. Other Wayland desktops (KDE, wlroots compositors) keep the frame winit negotiates with the compositor, and X11 keeps the window manager frame. `native` uses winit's existing titleless Adwaita CSD. As on macOS, `tab-bar = off`, a position other than `top`, or `borderless = true` retains native/borderless behavior. Reload updates existing windows. Empty header space and a lone title drag; double-click within 400 ms toggles maximize; right-click opens the compositor window menu; middle-click does nothing. A 6 logical pixel inner edge band resizes with directional cursors; maximized and fullscreen windows have no resize band. The header has square outer corners. GNOME's `org.gnome.desktop.wm.preferences button-layout` is read through the existing desktop Settings portal, including left/right placement and omitted buttons; when unavailable or malformed, the default right-side minimize, maximize/restore, close order is used. The strip follows the current terminal-derived chrome colors; 28-point controls share the New Tab hover/pressed fills. Unfocused titles and control glyphs dim with at least 3:1 contrast (4.5:1 when focused) |
+| `macos-titlebar-style` | `tabs`\|`native` | `tabs` | macOS only: integrate top tabs into the transparent native titlebar (`tabs`) or restore a separate AppKit titlebar (`native`). See [Platform titlebars](#platform-titlebars) |
+| `linux-titlebar-style` | `tabs`\|`native` | `tabs` | Linux Wayland only: draw Kettle's GNOME header with integrated tabs (`tabs`) or use winit's titleless Adwaita frame (`native`). See [Platform titlebars](#platform-titlebars) |
 | `tab-bar-position` (`tab-position`) | `top`\|`bottom`\|`left`\|`right`\|`hidden` | `top` | Where the tab bar sits. `left`/`right` render a **vertical** tab strip (its width is `tab-bar-width`); when its tabs don't fit the window's height it scrolls with `⌃ ⌄` buttons and the mouse wheel, keeping the active tab in view. `hidden` forces the bar off regardless of `tab-bar` |
 | `tab-bar-width` | float 40–600 px | `180` | Width of the vertical tab strip when `tab-bar-position = left`/`right`. Clamped `[40, 600]`; ignored for `top`/`bottom` bars |
 | `tab-min-width` | float 40–600 px | `120` | Minimum width of a horizontal tab segment. Outside a titlebar, tabs divide and fill the bar evenly. Titlebar tabs cap their width to leave empty space for native window dragging. Once tabs would shrink below this minimum, the bar overflows and (with `scroll-tabbar`) scrolls. Clamped `[40, 600]` |
@@ -565,7 +542,7 @@ table. For example, `show-titlebar` and `show_titlebar` are equivalent.
 | `link-single-click` | bool | `false` | Single-click opens URLs (default needs `Ctrl`/`Cmd`+click). Hover shows the destination and the current opening gesture; the pill clears on pointer exit, scrolling, typing or focus loss |
 | `link-underline` (alias `link_underline`) | `hover`\|`always` | `hover` | When detected URLs and paths are underlined. `hover` draws no line at rest and the solid accent line while the pointer is over the link; `always` also draws a thin, dim line at rest. Explicit OSC 8 links keep their dotted resting line in both modes, since their text need not look like a link. Hover, the destination pill, the opening gesture and quick-select hints are the same in both modes. Applies live |
 | `disable-mouse-paste` | bool | `false` | Block middle-click paste |
-| `paste-protection` | enum | `auto` | `auto` confirms text containing CR/LF, C0 controls other than TAB, DEL or C1 controls when any writable recipient has not enabled bracketed paste, and text carrying a bracketed-paste end marker (`ESC [ 201 ~`, or `201~` after the one-character CSI U+009B) in any mode. `always` confirms every multi-line paste, including bracketed mode, and the same marker. `off` never confirms. The dialog's first sentence says why it asked and names the marker it found. It previews at most three lines and 160 columns with each control spelled in ASCII (`ESC`, `^C`, `CSI`, `U+202E`; a tab is not flagged), moving the preview to the most serious control when that lies further down, and lists up to four kinds of control with what each does in the current mode (one Kettle removes whichever button is chosen says so). When a recipient turns bracketed paste off between the question and the answer, a choice that would send a line break or a control is not acted on: Kettle asks again for the new mode. Text-direction formatting characters are listed and removed by Paste without controls, but do not by themselves make Kettle ask. It offers Cancel (focused initially), Paste without controls (only when controls exist, and recommended then; removes whole escape sequences and controls while preserving TAB/CR/LF), Paste as one line and Paste, in one row when the window allows and stacked otherwise, with Alt+letter access keys on Linux and Windows. A "Paste settings…" link pastes nothing and opens Settings on this key's row. All modes remove both bracketed-paste markers, in either form; bracketed paste also drops every other ESC byte and the signal bytes 0x03, 0x1A and 0x1C (and 0x19 on macOS). Live in Settings > Behavior > Paste protection. See [Pasting](../README.md#pasting) |
+| `paste-protection` | enum | `auto` | Confirm unbracketed pastes containing line breaks or control characters (`auto`), every multi-line paste (`always`), or never (`off`). Bracketed-paste end markers (`ESC[201~` / `CSI 201~`) always trigger confirmation unless `off`. Live in **Settings → Behavior → Paste protection**. See [Paste protection](CLIPBOARD-AND-PASTE.md#paste-protection) |
 | `clipboard-paste-protection` | bool | — | Retired legacy key; accepted and ignored. Use `paste-protection` for the current policy |
 | `putty-paste-style` | bool | `false` | Right-click pastes instead of opening the context menu. By default it uses the same PRIMARY-first source as middle-click paste on Linux and falls back to the regular clipboard on platforms without PRIMARY |
 | `putty-paste-style-source-clipboard` | bool | `false` | When `putty-paste-style = true`, source right-click paste from the regular system clipboard instead of Linux PRIMARY |
@@ -696,8 +673,9 @@ and padding included. Blocks copy one selected column slice per row, separated b
 newlines, without joining wrapped rows. Stream selections join soft wraps.
 Copy uses a conservative 16 MiB byte budget; a selection that exceeds it
 leaves the clipboard unchanged.
-See [Selecting text](../README.md#selecting-text) for mouse modifiers and copy
-rules, and [Settings](SETTINGS.md) for live cursor and copy controls.
+See [Selecting and copying text](CLIPBOARD-AND-PASTE.md#selecting-and-copying-text)
+for mouse modifiers and copy rules, and [Settings](SETTINGS.md) for live cursor
+and copy controls.
 
 A pane scrolled into history shows a bottom-right **↓ 1,234 lines** button.
 Click it to return that pane to live output. After the count it shows the key
@@ -1271,8 +1249,8 @@ keyboard focus from the terminal; tab-selection shortcuts remain available.
 
 ## Profiles and named layouts in the UI
 
-See [Sessions, profiles and layouts](../README.md#sessions-profiles-and-layouts)
-and the [getting started guide](GETTING-STARTED.md#profiles-layouts-and-ssh)
+See [Profiles, layouts, and SSH](GETTING-STARTED.md#profiles-layouts-and-ssh)
+and [Session restore](SESSION-RESTORE.md)
 for the new-tab menu, macOS Shell menu and command palette routes. Profile
 choices follow `kettle --list-profiles` from the default config directory's
 `profiles/*.config`, including when launched with `--config FILE`. They launch
@@ -1288,3 +1266,24 @@ configured targets, and `ssh-config-hosts` adds the aliases in `~/.ssh/config`
 (see [SSH launcher](#ssh-launcher)). Save names accept 1–128 ASCII letters, digits, `.`, `_` and
 `-`, except `.` and `..`. Restore policy remains controlled by `restore-session`
 and the launch flags described above.
+
+## Platform titlebars
+
+- **macOS (`macos-titlebar-style = tabs`):** Integrates the tab bar into the
+  transparent AppKit titlebar (matching the measured bar height, at least 28 pt,
+  and clearing the traffic lights). With one tab, the centered title shows
+  while keeping the bar visible under `tab-bar = auto`, including fullscreen.
+  Empty strip space drags the window; double-clicking follows macOS's zoom or
+  minimize preference. Setting `native` restores a separate AppKit caption, and
+  `tab-bar = off`, non-top positions, or `borderless = true` retain their normal
+  frames. Config reloads update live windows.
+- **Linux / GNOME Wayland (`linux-titlebar-style = tabs`):** On compositors
+  without server-side decorations (GNOME and Mutter desktops reported via
+  `XDG_CURRENT_DESKTOP`), Kettle draws a 46 px header containing the New Tab
+  control, centered title (or tabs when multiple exist or `tab-bar = always`),
+  the menu icon, and minimize/maximize/close controls styled and ordered per
+  `org.gnome.desktop.wm.preferences button-layout` from the desktop portal.
+  Dragging empty space moves the window, double-clicking maximizes,
+  right-clicking opens the window menu, and a 6 px inner border handles
+  resizing when unmaximized. KDE, wlroots compositors, and X11 retain their own
+  window frames, and `native` selects winit's titleless Adwaita header.
