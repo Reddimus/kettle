@@ -1735,7 +1735,8 @@ pub(crate) fn read_bundle_version(info_plist: &Path) -> Result<semver::Version, 
 /// The app bundle `executable` sits in, by path shape alone: no signature
 /// check, so it is cheap enough for startup.
 pub(crate) fn bundle_of(executable: &Path) -> Option<PathBuf> {
-    match enclosing_bundle(executable) {
+    let executable = executable.canonicalize().ok()?;
+    match enclosing_bundle(&executable) {
         BundleShape::Bundle(bundle) => Some(bundle),
         _ => None,
     }
