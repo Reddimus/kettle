@@ -177,13 +177,14 @@ pub use screenshot::{
 use screenshot::{ScreenshotWorker, unpremultiply_rgba8};
 #[cfg(test)]
 use screenshot::{persist_screenshot_file, persist_screenshot_file_with_flush};
+pub use search::{
+    MAX_SEARCH_MATCH_TICKS, SearchBarGeometry, SearchCaseMode, SearchControl, SearchEditorCluster,
+    SearchMatchTick, SearchOverlay, SearchStatus, search_bar_columns, search_bar_geometry,
+    search_match_label,
+};
 use search::{
     SEARCH_FOCUSED_FILL_ALPHA, SEARCH_SEGMENTS, cluster_spans, cluster_stops, search_bar_segments,
     search_editor_body, segment_clusters, shape_search_segment, stop_x,
-};
-pub use search::{
-    SearchBarGeometry, SearchCaseMode, SearchControl, SearchEditorCluster, SearchOverlay,
-    SearchStatus, search_bar_columns, search_bar_geometry, search_match_label,
 };
 #[cfg(test)]
 use search::{
@@ -2165,6 +2166,7 @@ impl Renderer {
                 pane_inactive_amount(pv, panes.len(), cfg),
                 &family,
                 overlay.window_focused,
+                overlay.window_focused && pv.focused && !overlay.modal_owns_focus(),
                 pv.focused && overlay.ime_preedit.is_some(),
                 if pane_has_search {
                     &overlay.highlights
@@ -2409,6 +2411,102 @@ impl Renderer {
                     let (ink, alpha) =
                         scrollbar_colors.tick_paint(bar.state, on, success, bar.opaque);
                     over.push(rect(x, y, w, h, ink, alpha));
+                }
+            }
+            if let Some(search) = &overlay.search
+                && search.target_pane == Some(pv.id)
+                && !search.match_ticks.is_empty()
+            {
+                let total = pv.snap.history_size + pv.snap.screen_lines;
+                let linear = self.config.format.is_srgb();
+                let accent = self.ui_accent(cfg, theme);
+                let match_ink = theme.palette[3];
+                let unfocused_pair = if bar.channel {
+                    Some([
+                        scrollbar_colors.custom_tick_paint(
+                            bar.state,
+                            scrollback::TickSurface::Channel,
+                            match_ink,
+                            theme.background,
+                            linear,
+                            bar.opaque,
+                        ),
+                        scrollbar_colors.custom_tick_paint(
+                            bar.state,
+                            scrollback::TickSurface::Thumb,
+                            match_ink,
+                            theme.background,
+                            linear,
+                            bar.opaque,
+                        ),
+                    ])
+                } else {
+                    None
+                };
+                let focused_pair = if bar.channel {
+                    Some([
+                        scrollbar_colors.custom_tick_paint(
+                            bar.state,
+                            scrollback::TickSurface::Channel,
+                            accent,
+                            theme.background,
+                            linear,
+                            bar.opaque,
+                        ),
+                        scrollbar_colors.custom_tick_paint(
+                            bar.state,
+                            scrollback::TickSurface::Thumb,
+                            accent,
+                            theme.background,
+                            linear,
+                            bar.opaque,
+                        ),
+                    ])
+                } else {
+                    None
+                };
+                let mut draw_search_tick = |match_tick: SearchMatchTick| {
+                    let Some(tick) = kettle_core::scrollbar::search_tick_rect(
+                        pv.terminal,
+                        column,
+                        self.scale,
+                        pv.snap.history_origin,
+                        total,
+                        match_tick.row,
+                        match_tick.focused,
+                    ) else {
+                        return;
+                    };
+                    if !bar.channel {
+                        let [x, y, w, h] = tick;
+                        let color = if match_tick.focused {
+                            accent
+                        } else {
+                            match_ink
+                        };
+                        over.push(rect(x, y, w, h, color, 1.0));
+                        return;
+                    }
+                    let pair = if match_tick.focused {
+                        focused_pair
+                            .as_ref()
+                            .expect("bar channel colors initialized")
+                    } else {
+                        unfocused_pair
+                            .as_ref()
+                            .expect("bar channel colors initialized")
+                    };
+                    for ((x, y, w, h), on) in scrollback::tick_pieces(tick, bar.thumb_rect) {
+                        let (ink, alpha) = pair[on as usize];
+                        over.push(rect(x, y, w, h, ink, alpha));
+                    }
+                };
+                // Draw regular match ticks first so the focused match renders cleanly above them.
+                for &match_tick in search.match_ticks.iter().filter(|tick| !tick.focused) {
+                    draw_search_tick(match_tick);
+                }
+                for &match_tick in search.match_ticks.iter().filter(|tick| tick.focused) {
+                    draw_search_tick(match_tick);
                 }
             }
         }

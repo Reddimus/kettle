@@ -301,6 +301,67 @@ impl SearchScanToken {
     }
 }
 
+/// Snapshot the screen mode, monotonic row counter, and partial-scroll
+/// generation used to anchor a focused search match across non-reflow PTY output.
+pub fn term_history_state<T>(term: &Term<T>) -> (bool, u64, u64) {
+    (
+        term.mode().contains(crate::TermMode::ALT_SCREEN),
+        term.grid()
+            .history_origin()
+            .saturating_add(term.grid().history_size() as u64),
+        term.partial_scroll_generation(),
+    )
+}
+
+/// Shift `prev_span` by the non-reflow scrollback growth since `prev_history`
+/// and verify the compiled query still produces that exact match on `term`.
+/// Rejects screen-row shifts if a partial scroll region moved since `prev_history`
+/// because fixed header/footer rows outside the region do not move with history.
+pub fn anchor_span_after_output<T>(
+    compiled: &mut CompiledSearch,
+    term: &Term<T>,
+    prev_span: SearchSpan,
+    prev_history: (bool, u64, u64),
+) -> Option<(SearchSpan, (bool, u64, u64))> {
+    let current_history = term_history_state(term);
+    if prev_history.0 != current_history.0 || current_history.1 < prev_history.1 {
+        return None;
+    }
+    let delta_u64 = current_history.1 - prev_history.1;
+    if delta_u64 > 0 && prev_span.end.line >= 0 && prev_history.2 != current_history.2 {
+        return None;
+    }
+    let delta = i32::try_from(delta_u64).ok()?;
+    let start_line = prev_span.start.line.checked_sub(delta)?;
+    let end_line = prev_span.end.line.checked_sub(delta)?;
+    let shifted = SearchSpan::new(
+        SearchPoint::new(start_line, prev_span.start.column),
+        SearchPoint::new(end_line, prev_span.end.column),
+    );
+    let top_line = term.topmost_line().0;
+    let bottom_line = term.bottommost_line().0;
+    let last_column = term.last_column().0;
+    if shifted.start.line < top_line
+        || shifted.end.line > bottom_line
+        || shifted.start.column > last_column
+        || shifted.end.column > last_column
+    {
+        return None;
+    }
+    compiled.clear_progress();
+    let result = compiled.find_in_range(
+        term,
+        SearchBounds::new(shifted.start, shifted.end),
+        SearchDirection::Forward,
+        64,
+    );
+    compiled.clear_progress();
+    if result.accuracy_limited || !result.matches.contains(&shifted) {
+        return None;
+    }
+    Some((shifted, current_history))
+}
+
 /// Expand a forward scan endpoint to a soft-wrapped logical-line boundary,
 /// while imposing a physical-line ceiling so a hostile/no-newline stream
 /// cannot turn one UI event into an unbounded history walk.
@@ -2941,5 +3002,58 @@ mod tests {
                 "{pattern}: Previous"
             );
         }
+    }
+
+    #[test]
+    fn anchor_span_verifies_late_match_on_long_wrapped_line_without_256_cap() {
+        let mut term = empty_term(20, 4);
+        // Wrap a single 320-cell logical line across 16 physical rows so the late
+        // match sits beyond the 256th hit on that logical line.
+        feed(&mut term, &"a".repeat(320));
+        let mut compiled = CompiledSearch::compile("a", CaseSensitivity::Always)
+            .unwrap()
+            .unwrap();
+        let all = search_with(&term, "a", CaseSensitivity::Always);
+        assert_eq!(all.len(), 320);
+        let late = all[290];
+        let prev_history = term_history_state(&term);
+        feed(&mut term, "\r\nb\r\nc\r\n");
+        let delta = i32::try_from(term_history_state(&term).1 - prev_history.1).unwrap();
+        assert!(delta > 0);
+        let (anchored, _) =
+            anchor_span_after_output(&mut compiled, &term, late, prev_history).expect("anchored");
+        assert_eq!(anchored.start.line, late.start.line - delta);
+        assert_eq!(anchored.start.column, late.start.column);
+    }
+
+    #[test]
+    fn anchor_span_rejects_screen_row_when_partial_scroll_region_active() {
+        let mut term = empty_term(24, 5);
+        feed(
+            &mut term,
+            "hist0\r\nhist1\r\nrow0\r\nrow1\r\nfooter_hit\r\nfooter_hit\r\n",
+        );
+        // Place a copy of `footer_hit` inside the fixed bottom rows (lines 3..=4).
+        feed(
+            &mut term,
+            "\x1b[2J\x1b[1;1Htop_one\r\nmid\r\nmid2\r\nfooter_hit\r\nfooter_hit",
+        );
+        let mut compiled = CompiledSearch::compile("footer_hit", CaseSensitivity::Always)
+            .unwrap()
+            .unwrap();
+        let all = search_with(&term, "footer_hit", CaseSensitivity::Always);
+        let scrollback_hit = *all.iter().find(|s| s.start.line < 0).unwrap();
+        let footer_hit = *all.iter().find(|s| s.start.line == 4).unwrap();
+        let prev_history = term_history_state(&term);
+        // Set DECSTBM rows 1..=3 (keeping rows 4..=5 fixed) and scroll row 1 into history.
+        feed(&mut term, "\x1b[1;3r\x1b[3;1H\n\n");
+        assert!(
+            anchor_span_after_output(&mut compiled, &term, footer_hit, prev_history).is_none(),
+            "fixed footer row must not shift when partial scroll region moved history"
+        );
+        let (shifted_hist, _) =
+            anchor_span_after_output(&mut compiled, &term, scrollback_hit, prev_history)
+                .expect("scrollback match still shifts uniformly");
+        assert!(shifted_hist.start.line < scrollback_hit.start.line);
     }
 }

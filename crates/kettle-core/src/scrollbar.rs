@@ -171,6 +171,30 @@ mod tests {
     }
 }
 
+fn tick_rect_at_row(
+    terminal: (f32, f32, f32, f32),
+    column: (f32, f32),
+    scale: f32,
+    origin: u64,
+    total: usize,
+    row: u64,
+    logical_height: f32,
+) -> Option<[f32; 4]> {
+    let (x, y, w, h) = terminal;
+    let rel = row.checked_sub(origin)?;
+    if total == 0 || rel >= total as u64 || w <= 0.0 || h <= 0.0 || scale <= 0.0 {
+        return None;
+    }
+    let width = column.1.min(w);
+    if width.is_nan() || width <= 0.0 {
+        return None;
+    }
+    let left = column.0.max(x).min(x + w - width);
+    let height = (logical_height * scale).min(h);
+    let top = ((rel as f32 + 0.5) / total as f32 * h - height / 2.0).clamp(0.0, h - height);
+    Some([left, y + top, width, height])
+}
+
 /// Command tick rectangle in physical pixels. This overlay never moves the
 /// terminal grid. Failure ticks are thicker as well as differently colored.
 /// `column` is the scrollbar's column, its left edge and width, so a tick
@@ -183,19 +207,31 @@ pub fn command_tick_rect(
     total: usize,
     mark: crate::term::CommandMark,
 ) -> Option<[f32; 4]> {
-    let (x, y, w, h) = terminal;
-    let row = mark.row.checked_sub(origin)?;
-    if total == 0 || row >= total as u64 || w <= 0.0 || h <= 0.0 || scale <= 0.0 {
-        return None;
-    }
-    let width = column.1.min(w);
-    if width.is_nan() || width <= 0.0 {
-        return None;
-    }
-    let left = column.0.max(x).min(x + w - width);
-    let height = ((if mark.exit_code == 0 { 2.0 } else { 4.0 }) * scale).min(h);
-    let top = ((row as f32 + 0.5) / total as f32 * h - height / 2.0).clamp(0.0, h - height);
-    Some([left, y + top, width, height])
+    let logical_height = if mark.exit_code == 0 { 2.0 } else { 4.0 };
+    tick_rect_at_row(
+        terminal,
+        column,
+        scale,
+        origin,
+        total,
+        mark.row,
+        logical_height,
+    )
+}
+
+/// Search match tick rectangle in physical pixels. The focused match renders
+/// thicker than surrounding match ticks without moving the terminal grid.
+pub fn search_tick_rect(
+    terminal: (f32, f32, f32, f32),
+    column: (f32, f32),
+    scale: f32,
+    origin: u64,
+    total: usize,
+    row: u64,
+    focused: bool,
+) -> Option<[f32; 4]> {
+    let logical_height = if focused { 3.0 } else { 2.0 };
+    tick_rect_at_row(terminal, column, scale, origin, total, row, logical_height)
 }
 
 #[cfg(test)]
@@ -254,6 +290,22 @@ mod command_tick_tests {
                 )
                 .is_none()
             );
+            let unfocused_search =
+                search_tick_rect(rect, column, scale, 500, 100, 520, false).unwrap();
+            let focused_search =
+                search_tick_rect(rect, column, scale, 500, 100, 520, true).unwrap();
+            assert_eq!(unfocused_search[3], 2.0 * scale);
+            assert_eq!(focused_search[3], 3.0 * scale);
+            assert!(
+                unfocused_search[1] >= rect.1
+                    && unfocused_search[1] + unfocused_search[3] <= rect.1 + rect.3
+            );
+            assert!(
+                focused_search[1] >= rect.1
+                    && focused_search[1] + focused_search[3] <= rect.1 + rect.3
+            );
+            assert!(search_tick_rect(rect, column, scale, 500, 100, 499, true).is_none());
+            assert!(search_tick_rect(rect, column, scale, 500, 100, 600, false).is_none());
         }
     }
 }

@@ -1467,3 +1467,204 @@ fn closing_search_takes_back_only_what_the_lane_pushed() {
         "a result on the alternate screen must not limit the primary screen's rows"
     );
 }
+
+#[test]
+fn non_reflow_output_anchors_focused_match_and_clears_on_eviction_overwrite_or_alt_screen() {
+    use alacritty_terminal::{
+        index::{Column, Line},
+        vte::ansi::Processor,
+    };
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    let mut parser: Processor = Default::default();
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(24, 10));
+        term.grid_mut().update_history(50);
+        parser.advance(&mut *term, "alpha\r\n".repeat(4).as_bytes());
+        parser.advance(&mut *term, b"target_one\r\n");
+        parser.advance(&mut *term, "omega\r\n".repeat(4).as_bytes());
+        parser.advance(&mut *term, b"target_one\r\n");
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("target_one", 1024);
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+
+    App::update_search_for_pane(&mut ws, pane, 1);
+    let initial = ws.search.focused.expect("initial focused match");
+    assert_eq!(ws.search.revealed_focus, Some(initial));
+
+    // Appending non-reflow lines pushes history up and shifts the match row negatively
+    // while keeping focused and revealed_focus anchored without restarting the scan.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, "trailing\r\n".repeat(3).as_bytes());
+    }
+    App::update_search_for_pane(&mut ws, pane, 2);
+    let anchored = ws.search.focused.expect("anchored match after output");
+    assert_eq!(anchored.start.line, initial.start.line - 3);
+    assert_eq!(anchored.end.line, initial.end.line - 3);
+    assert_eq!(ws.search.revealed_focus, Some(anchored));
+
+    // Stepping during new live output continues from the anchored match.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"more\r\n");
+    }
+    App::search_step_match_in(&mut ws, false);
+    if ws.search.background.is_some() {
+        App::update_search_for_pane(&mut ws, pane, 3);
+    }
+    let stepped = ws.search.focused.expect("stepped match");
+    assert_ne!(stepped, anchored);
+
+    // Overwriting the matched cells clears the stale anchor.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        for (idx, ch) in "xxxxxxxxxx".chars().enumerate() {
+            term.grid_mut()[Line(stepped.start.line)][Column(idx)].c = ch;
+        }
+    }
+    App::update_search_for_pane(&mut ws, pane, 4);
+    assert_ne!(ws.search.focused, Some(stepped));
+
+    // Entering alt-screen discards primary-grid anchors.
+    App::update_search_for_pane(&mut ws, pane, 5);
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"alt_needle\r\n");
+    }
+    ws.search.editor = crate::search_input::SearchEditor::default();
+    ws.search.editor.insert("alt_needle", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 6);
+    assert!(ws.search.focused.is_some());
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"\x1b[?1049h\x1b[H");
+    }
+    App::update_search_for_pane(&mut ws, pane, 7);
+    assert!(ws.search.focused.is_none());
+
+    // Scrollback eviction clears the evicted primary-screen anchor.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"\x1b[?1049l");
+        parser.advance(&mut *term, b"evict_me\r\n");
+    }
+    ws.search.editor = crate::search_input::SearchEditor::default();
+    ws.search.editor.insert("evict_me", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 8);
+    assert!(ws.search.focused.is_some());
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, "flood\r\n".repeat(80).as_bytes());
+    }
+    App::update_search_for_pane(&mut ws, pane, 9);
+    assert!(ws.search.focused.is_none());
+}
+
+#[test]
+fn collect_search_match_ticks_bounds_dedups_and_keeps_focused() {
+    let mut spans = Vec::new();
+    for line in -500..150 {
+        spans.push(kettle_core::SearchSpan::new(
+            kettle_core::SearchPoint::new(line, 0),
+            kettle_core::SearchPoint::new(line, 3),
+        ));
+        // Duplicate same-row match should collapse into a single tick.
+        if line % 7 == 0 {
+            spans.push(kettle_core::SearchSpan::new(
+                kettle_core::SearchPoint::new(line, 6),
+                kettle_core::SearchPoint::new(line, 9),
+            ));
+        }
+    }
+    let focused = kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(-37, 6),
+        kettle_core::SearchPoint::new(-37, 9),
+    );
+    let ticks = super::redraw::collect_search_match_ticks(
+        Some(&spans),
+        true,
+        &[],
+        Some(focused),
+        1_000,
+        500,
+    );
+    assert_eq!(ticks.len(), kettle_render::MAX_SEARCH_MATCH_TICKS);
+    assert!(ticks.windows(2).all(|w| w[0].row < w[1].row));
+    assert!(
+        ticks.contains(&kettle_render::SearchMatchTick {
+            row: 1_000 + 500 - 37,
+            focused: true,
+        }),
+        "focused match row must always survive bounded stride sampling"
+    );
+    assert_eq!(ticks.iter().filter(|t| t.focused).count(), 1);
+
+    // Partial background count scans must preserve visible viewport match ticks.
+    let old_scrollback = vec![kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(-200, 0),
+        kettle_core::SearchPoint::new(-200, 3),
+    )];
+    let viewport_hit = vec![kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(2, 0),
+        kettle_core::SearchPoint::new(2, 3),
+    )];
+    let merged = super::redraw::collect_search_match_ticks(
+        Some(&old_scrollback),
+        false,
+        &viewport_hit,
+        None,
+        1_000,
+        500,
+    );
+    assert_eq!(merged.len(), 2);
+    assert!(merged.iter().any(|t| t.row == 1_502));
+}
+
+#[test]
+fn search_step_match_in_anchored_fast_path_clears_stale_visible_and_preserves_focus() {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    let mut parser: Processor = Default::default();
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(24, 10));
+        term.grid_mut().update_history(50);
+        parser.advance(&mut *term, b"hit_one\r\nalpha\r\nhit_one\r\n");
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("hit_one", 1024);
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 1);
+    App::update_search_for_pane(&mut ws, pane, 1);
+    ws.search.background = None;
+    let first_focus = ws.search.focused.expect("initial focus");
+    assert!(!ws.search.visible.is_empty());
+    assert!(ws.search.visible_key.is_some());
+
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"more\r\nmore\r\n");
+    }
+    App::search_step_match_in(&mut ws, false);
+    assert!(ws.search.visible_key.is_none());
+    assert!(ws.search.visible.is_empty());
+    while ws.search.background.is_some() {
+        App::update_search_for_pane(&mut ws, pane, 2);
+    }
+    let next_focus = ws.search.focused.expect("stepped focus");
+    assert_ne!(next_focus, first_focus);
+}

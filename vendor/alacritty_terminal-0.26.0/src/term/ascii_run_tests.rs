@@ -59,7 +59,11 @@ fn term(clustering: bool, runs: bool) -> Term<VoidListener> {
 }
 
 fn assert_same(fast: &Term<VoidListener>, slow: &Term<VoidListener>, input: &str) {
-    assert_eq!(fast.grid.history_size(), slow.grid.history_size(), "{input:?}");
+    assert_eq!(
+        fast.grid.history_size(),
+        slow.grid.history_size(),
+        "{input:?}"
+    );
     let top = -(fast.grid.history_size() as i32);
     for line in top..fast.grid.screen_lines() as i32 {
         for column in 0..fast.grid.columns() {

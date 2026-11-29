@@ -732,6 +732,7 @@ impl Renderer {
         inactive: f32,
         family: &str,
         window_focused: bool,
+        cursor_focused: bool,
         composing: bool,
         search_highlights: &[HighlightRect],
         links: &[LinkRect],
@@ -756,6 +757,7 @@ impl Renderer {
             inactive,
             family,
             window_focused,
+            cursor_focused,
             composing,
             search_highlights,
             links,
@@ -784,6 +786,7 @@ impl Renderer {
         inactive: f32,
         family: &str,
         window_focused: bool,
+        cursor_focused: bool,
         composing: bool,
         search_highlights: &[HighlightRect],
         links: &[LinkRect],
@@ -959,7 +962,6 @@ impl Renderer {
         } else {
             shape
         };
-        let cursor_focused = window_focused && pv.focused;
         let shape = unfocused_cursor_shape(shape, cursor_focused, cfg.cursor_unfocused_style);
         let cvrow = cp.line.0 + display_off;
         // Built in its on phase whatever the blink phase: the off phase skips

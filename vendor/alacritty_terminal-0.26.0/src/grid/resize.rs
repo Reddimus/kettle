@@ -46,7 +46,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if lines > self.lines {
                     self.append_lines(lines);
                 }
-            },
+            }
             Ordering::Greater => self.shrink_lines(lines),
             Ordering::Equal => (),
         }
