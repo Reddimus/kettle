@@ -282,6 +282,33 @@ Kettle.new.install
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("invalid stable version", result.stderr)
 
+    def test_remote_query_failure_is_not_missing_tag(self) -> None:
+        source = (ROOT / "scripts/check-package-templates.sh").read_text(encoding="utf-8")
+        marker = 'tag="v${version}"\nremote="https://github.com/${repo}.git"\n'
+        start = source.index(marker)
+        end = source.index('if [ "$MODE" = "auto" ]; then')
+        snippet = source[start + len(marker) : end]
+        for mode in ("auto", "require-release"):
+            for status in (2, 128):
+                with self.subTest(mode=mode, status=status):
+                    command = (
+                        f"MODE={mode}\nrepo=Reddimus/kettle\nversion=1.0.0\n"
+                        'fail() { echo "$*" >&2; exit 1; }\n'
+                        f'git() {{ echo remote-diagnostic >&2; return {status}; }}\n'
+                        + snippet
+                    )
+                    result = subprocess.run(
+                        ["bash", "-ec", command],
+                        capture_output=True, text=True, check=False,
+                    )
+                    expected = 0 if (mode == "auto" and status == 2) else 1
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if status == 128:
+                        self.assertIn("remote-diagnostic", result.stderr)
+                        self.assertIn("git exit 128", result.stderr)
+                    elif mode == "require-release":
+                        self.assertIn("does not exist", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

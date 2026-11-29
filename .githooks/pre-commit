@@ -2,13 +2,12 @@
 # kettle — pre-commit hook (opt-in)
 #
 # Runs the local-only quality gate kettle's CONTRIBUTING.md
-# recommends ("a green `just gauntlet` locally is the same gate
-# every PR runs on every OS"). Skips the gate for commits that
-# touch ONLY paths Rust code doesn't depend on at compile time
-# (CHANGELOG.md, README.md, docs/*, packaging/*, .github/*,
-# .githooks/*, NOTICE, LICENSE, SECURITY.md, CODE_OF_CONDUCT.md,
-# CONTRIBUTING.md, deny.toml, .gitignore) so doc-only / CI-only /
-# license-only edits stay fast, except for inputs embedded by builds or tests.
+# Keep doc-only / CI-only / license-only commits fast by skipping the heavy
+# Rust gate when ONLY unembedded paths change (CHANGELOG.md, docs/*,
+# packaging/*, .github/*, .githooks/*, NOTICE, LICENSE, SECURITY.md,
+# CODE_OF_CONDUCT.md, CONTRIBUTING.md, deny.toml, .gitignore), except for
+# inputs embedded by builds or tests. Hook and shell script edits still run
+# the shell linter first so `.githooks/*` changes are always checked.
 #
 # Paths NOT excluded (and thus trigger the gauntlet):
 #   - crates/**/*.rs
@@ -35,7 +34,24 @@
 
 set -euo pipefail
 
-# Detect doc-only commits (skip the heavy gate for them).
+# If any shell scripts or hooks are touched, run shellcheck against them BEFORE
+# the doc-only early exit so hook-only commits are still shellcheck-verified.
+# Exclude deleted paths from direct linters, and use an array so a legal path
+# containing spaces remains one argument.
+shell_changes=()
+while IFS= read -r -d '' path; do
+    case "$path" in
+        scripts/*.sh|.githooks/*.sh|.githooks/pre-commit)
+            shell_changes+=("$path")
+            ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+if [ "${#shell_changes[@]}" -gt 0 ] && command -v shellcheck >/dev/null 2>&1; then
+    echo "pre-commit: running shellcheck on ${shell_changes[*]}..." >&2
+    shellcheck "${shell_changes[@]}"
+fi
+
+# Detect doc-only commits (skip the heavy Rust gate for them).
 # Include D (deletions) in the filter — a commit that
 # ONLY deletes .rs files would otherwise skip the gate, but
 # deleting code can break the build (lost call site, broken
@@ -44,11 +60,14 @@ set -euo pipefail
 non_doc=$(git diff --cached --name-only --no-renames --diff-filter=ACMD \
     | while IFS= read -r path; do
         case "$path" in
-            README.md|docs/kettle.example.config|docs/CONFIG.md|docs/AGENT.md|docs/SHELL-INTEGRATION.md|docs/examples/init.lua|\
-            packaging/linux/kettle-256.png|packaging/linux/kettle-light-256.png|packaging/linux/kettle.desktop|\
-            packaging/linux/kettle.1|packaging/macos/Info.plist|packaging/windows/kettle.ico)
+            README.md|CONTRIBUTING.md|SECURITY.md|.github/workflows/ci.yml|\
+            docs/kettle.example.config|docs/CONFIG.md|docs/AGENT.md|docs/SHELL-INTEGRATION.md|\
+            docs/SETTINGS.md|docs/MEDIA-PROTOCOL.md|docs/INSTALL.md|docs/examples/init.lua|\
+            docs/licenses/tokyonight.nvim/LICENSE|docs/licenses/tokyonight.nvim/README.md|\
+            packaging/nix/README.md|packaging/linux/kettle-256.png|packaging/linux/kettle-light-256.png|\
+            packaging/linux/kettle.desktop|packaging/linux/kettle.1|packaging/macos/Info.plist|packaging/windows/kettle.ico)
                 printf '%s\n' "$path" ;;
-            CHANGELOG.md|docs/*|packaging/*|.github/*|.githooks/*|NOTICE|LICENSE|SECURITY.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|deny.toml|.gitignore)
+            CHANGELOG.md|docs/*|packaging/*|.github/*|.githooks/*|NOTICE|LICENSE|CODE_OF_CONDUCT.md|deny.toml|.gitignore)
                 ;;
             *) printf '%s\n' "$path" ;;
         esac
@@ -64,24 +83,6 @@ fi
 # linter taking 30-90s on a cold cache, not a hung hook.
 # Warm-cache incremental rebuilds finish in <5s.
 start_sec=$(date +%s)
-
-# If any shell scripts are touched, run shellcheck against those shell scripts
-# only. The old directory-only filter also passed scripts/*.py and *.ps1 to
-# the linter, so an unrelated Python/PowerShell edit failed before the real
-# gate started. Exclude deleted paths from direct linters, and use an array so
-# a legal path containing spaces remains one argument.
-shell_changes=()
-while IFS= read -r -d '' path; do
-    case "$path" in
-        scripts/*.sh|.githooks/*.sh|.githooks/pre-commit)
-            shell_changes+=("$path")
-            ;;
-    esac
-done < <(git diff --cached --name-only --diff-filter=ACMR -z)
-if [ "${#shell_changes[@]}" -gt 0 ] && command -v shellcheck >/dev/null 2>&1; then
-    echo "pre-commit: running shellcheck on ${shell_changes[*]}..." >&2
-    shellcheck "${shell_changes[@]}"
-fi
 
 echo "pre-commit: running cargo fmt --check + cargo clippy + cargo test + cargo doc ..." >&2
 cargo fmt --all --check
