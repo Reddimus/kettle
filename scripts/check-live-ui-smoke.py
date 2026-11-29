@@ -20435,11 +20435,11 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
                 raise SystemExit("theme-picker smoke: the kept theme was not written to the config file")
             time.sleep(0.1)
 
-        # Settings: Enter on the Theme row, the first row of the first
-        # category, opens the picker over the panel.
+        # Settings: Appearance (`theme-mode`) is row 0; Down moves to the
+        # Theme row, where Enter opens the picker over the panel.
         live.json_ctl("perform_action", {"action": "open_settings"})
         time.sleep(0.3)
-        keys(live, "enter")
+        keys(live, "down", "enter")
         geo = picker(live, "from-settings")
         if not modal_open(geo, "theme_picker") or geo.get("settings") is not None:
             raise SystemExit(
@@ -20456,12 +20456,16 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
         my = float(surface["height"]) / 2  # type: ignore[index]
         live.ctl("send_mouse", params={"event": "click", "x": mx, "y": my, "button": "right"})
         time.sleep(0.3)
+        appearance_row = visible_context_row(reveal_context_row(live, "Appearance"), "Appearance")
+        ax, ay = rect_center(appearance_row["rect"])  # type: ignore[index]
+        live.ctl("send_mouse", params={"event": "click", "x": ax, "y": ay, "button": "left"})
+        time.sleep(0.3)
         reveal_context_row(live, "Theme…")
         menu = picker(live, "menu").get("context_menu")
         rows = menu.get("rows", []) if isinstance(menu, dict) else []
         labels = [str(row.get("label", "")) for row in rows if isinstance(row, dict)]
         if "Theme…" not in labels:
-            raise SystemExit(f"theme-picker smoke: the context menu has no Theme… row: {labels}")
+            raise SystemExit(f"theme-picker smoke: the Appearance submenu has no Theme… row: {labels}")
 
     (out / "analysis.json").write_text(
         json.dumps({"stepped": stepped, "typed": typed}, indent=2) + "\n"
