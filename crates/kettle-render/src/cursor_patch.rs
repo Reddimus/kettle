@@ -986,6 +986,7 @@ impl Renderer {
     /// crop exactly. A menu surface's bounds include its whole shadow.
     fn inexact_draws_touch(&self, near: PixelBox) -> bool {
         for pipeline in [
+            &self.rounded_surfaces,
             &self.toast_surfaces,
             &self.menu_surfaces,
             &self.menu_swatch_surfaces,
@@ -1018,6 +1019,10 @@ impl Renderer {
             .card_posters
             .as_ref()
             .is_some_and(|posters| any_rect_touches(posters.drawn_rects()))
+            || self
+                .lane_img
+                .as_ref()
+                .is_some_and(|lanes| any_rect_touches(lanes.drawn_rects()))
             || any_rect_touches(self.imgs.drawn_rects())
             || any_rect_touches(self.media_receipt_img.drawn_rects())
             || self
@@ -1034,6 +1039,9 @@ impl Renderer {
             .all(|quad| quad_is_snap_stable_near(quad, near))
             && [
                 &self.pane_bases,
+                &self.pane_dimming,
+                &self.text_decorations,
+                &self.lane_quads,
                 &self.card_base,
                 &self.card_cursors,
                 &self.card_decoration,
@@ -2594,6 +2602,96 @@ mod tests {
         assert!(
             renderer.cursor_patch_for_tests(&cfg).is_ok(),
             "dismissal clears the overlap"
+        );
+    }
+
+    #[test]
+    fn cursor_patch_checks_cover_every_scene_layer() {
+        let src = production_source();
+        let inexact = src
+            .split("fn inexact_draws_touch(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn quads_are_snap_stable_near(").next())
+            .expect("inexact_draws_touch body");
+        let snap = src
+            .split("fn quads_are_snap_stable_near(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn encode_cursor_patch(").next())
+            .expect("quads_are_snap_stable_near body");
+
+        for field in [
+            "rounded_surfaces",
+            "toast_surfaces",
+            "menu_surfaces",
+            "menu_swatch_surfaces",
+            "card_posters",
+            "lane_img",
+            "imgs",
+            "media_receipt_img",
+            "pane_outlines",
+        ] {
+            assert!(
+                inexact.contains(field),
+                "inexact_draws_touch omitted layer {field}"
+            );
+        }
+        for field in [
+            "pane_bases",
+            "pane_dimming",
+            "text_decorations",
+            "lane_quads",
+            "card_base",
+            "card_cursors",
+            "card_decoration",
+            "overlay_quads",
+            "ime_quads",
+            "menu_quads",
+        ] {
+            assert!(
+                snap.contains(field),
+                "quads_are_snap_stable_near omitted layer {field}"
+            );
+        }
+
+        // ConfirmDialogOverlay draws through `rounded_surfaces`, so placing it over
+        // the cursor must fail eligibility with `Overlap`.
+        let _serialized = gpu_test_guard();
+        let Some((mut renderer, mut cfg)) = crate::headless_tests::renderer(800, 600) else {
+            return;
+        };
+        let snap_grid = snapshot_of(80, 24, b"\x1b[12;40Hx\x1b[12;40H");
+        stabilize_padding(&renderer, &mut cfg, &snap_grid);
+        let panes = [pane(&snap_grid, 800, 600)];
+        capture(&mut renderer, &cfg, &panes, &focused(false));
+        assert!(renderer.cursor_patch_for_tests(&cfg).is_ok());
+        let mut overlay = focused(false);
+        overlay.confirm_dialog = Some(crate::ConfirmDialogOverlay {
+            heading: "Close window?".into(),
+            body: "Close window and terminate running processes?".into(),
+            buttons: vec![
+                crate::ConfirmDialogButton {
+                    label: "Cancel".into(),
+                    destructive: false,
+                    neutral: false,
+                    access_key: None,
+                },
+                crate::ConfirmDialogButton {
+                    label: "Close".into(),
+                    destructive: true,
+                    neutral: false,
+                    access_key: None,
+                },
+            ],
+            focus_idx: 0,
+            hover_idx: None,
+            pressed_idx: None,
+            scroll: 0,
+            detail: None,
+        });
+        capture(&mut renderer, &cfg, &panes, &overlay);
+        assert_eq!(
+            renderer.cursor_patch_for_tests(&cfg).err(),
+            Some(CursorPatchIneligible::Overlap)
         );
     }
 
