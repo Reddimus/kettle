@@ -46,6 +46,36 @@ fn pty_tail_child() {
 #[cfg(target_os = "macos")]
 const STOP_OUTPUT_ONLY: &str = "KETTLE_TEST_PTY_STOP_OUTPUT";
 
+/// Set for a child run of [`pty_burst_tail_child`].
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const BURST_CHILD: &str = "KETTLE_TEST_PTY_BURST_CHILD";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const BURST_LINES: usize = 2500;
+
+/// The child half that emits >128 KiB of deterministic numbered lines across
+/// multiple coalesced reads and exits immediately.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn pty_burst_tail_child() {
+    use std::io::Write as _;
+    if std::env::var_os(BURST_CHILD).is_none() {
+        return;
+    }
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+    writeln!(out, "<BURST-START>").unwrap();
+    for i in 0..BURST_LINES {
+        writeln!(
+            out,
+            "line-{i:05}-0123456789abcdef0123456789abcdef0123456789abcdef"
+        )
+        .unwrap();
+    }
+    writeln!(out, "<BURST-END>").unwrap();
+    out.flush().unwrap();
+    std::process::exit(0);
+}
+
 /// The child half that only suspends its terminal's output, as Ctrl+S
 /// does, and exits, leaving output stopped for the shell that ran it.
 #[cfg(target_os = "macos")]
@@ -307,4 +337,48 @@ echo tail; : > "$2"; exit 0"#;
         process_state(pid).is_none()
     });
     assert!(holding(), "the holder ended with the shell");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_large_child_burst_preserves_every_byte_across_coalesced_reads_before_exit() {
+    let argv = [
+        std::env::current_exe().unwrap().to_str().unwrap().into(),
+        "--exact".into(),
+        "term::pty_tail_tests::pty_burst_tail_child".into(),
+        "--nocapture".into(),
+        "--quiet".into(),
+    ];
+    let (pane, output_rx) = pane_running(&argv, &[(BURST_CHILD.into(), "1".into())], None);
+    let mut captured = Vec::new();
+    wait_until("the burst reader never finished", || {
+        captured.extend(output_rx.try_iter().flatten());
+        pane.take_exited()
+    });
+    wait_until("the burst child never exited", || {
+        pane.child_exit_code().is_some()
+    });
+    captured.extend(output_rx.try_iter().flatten());
+    assert_eq!(pane.child_exit_code(), Some(0));
+    assert_eq!(pane.pty_read_status(), super::PtyReadStatus::Eof);
+
+    let text = String::from_utf8(captured).expect("UTF-8 burst output");
+    let normalized = text.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == "<BURST-START>")
+        .expect("missing <BURST-START> marker");
+    let end = lines
+        .iter()
+        .position(|line| *line == "<BURST-END>")
+        .expect("missing <BURST-END> marker");
+    let payload = &lines[start + 1..end];
+    assert_eq!(payload.len(), BURST_LINES);
+    for (i, line) in payload.iter().enumerate() {
+        assert_eq!(
+            *line,
+            format!("line-{i:05}-0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+    }
 }

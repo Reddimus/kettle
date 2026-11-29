@@ -348,6 +348,12 @@ pub type Animations = Arc<Mutex<HashMap<u32, AnimEntry>>>;
 
 /// Drop placements that have scrolled far above the retained history.
 pub fn prune(images: &Images, oldest_abs: u64) {
+    let _ = prune_and_report_non_empty(images, oldest_abs);
+}
+
+/// Drop placements that have scrolled far above the retained history and report
+/// whether any placements remain (conservative `true` if the lock is poisoned).
+pub(crate) fn prune_and_report_non_empty(images: &Images, oldest_abs: u64) -> bool {
     if let Ok(mut v) = images.lock() {
         v.retain(|p| {
             p.cell_rows != 0
@@ -360,6 +366,9 @@ pub fn prune(images: &Images, oldest_abs: u64) {
             let drop = v.len() - limit;
             v.drain(0..drop);
         }
+        !v.is_empty()
+    } else {
+        true
     }
 }
 
