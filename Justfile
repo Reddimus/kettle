@@ -132,12 +132,14 @@ deny:
     cargo deny check licenses sources bans
     cargo deny --manifest-path vendor/Cargo.toml check licenses sources bans
 
-# RustSec advisory coverage for both committed lock graphs. The product graph
-# retains narrowly guarded upstream exceptions; the vendor graph has no
-# product exceptions. Missing cargo-audit is a hard command failure.
+# RustSec advisory coverage for all three committed lock graphs. The product
+# graph retains narrowly guarded upstream exceptions; the vendor and fuzz
+# graphs have no product exceptions. Missing cargo-audit is a hard command
+# failure.
 audit: lru-scope dbus-scope
     cargo audit --deny warnings --db target/advisory-db --url https://github.com/RustSec/advisory-db.git --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
     cargo audit --deny warnings --db target/advisory-db --url https://github.com/RustSec/advisory-db.git --file vendor/Cargo.lock
+    cargo audit --deny warnings --db target/advisory-db --url https://github.com/RustSec/advisory-db.git --file fuzz/Cargo.lock
 
 # `cargo shear` — finds declared dependencies (normal, dev and build) that no
 # code uses, and Rust files no module includes. CI runs it in

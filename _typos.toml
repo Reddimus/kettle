@@ -20,10 +20,7 @@ extend-exclude = [
 [default.extend-words]
 # Protocol, platform and API names.
 PN = "PN"          # DEC parameter notation, `CSI Pn ...`
-Pn = "Pn"
-DECID = "DECID"    # DEC identify-terminal sequence
-decid = "decid"
-BA = "BA"          # Windows SDDL alias for Administrators
+decid = "decid"    # DEC identify-terminal sequence
 numer = "numer"    # mach_timebase_info and image delay fields
 Flate = "Flate"    # PDF filter name
 UE = "UE"
@@ -36,20 +33,17 @@ shs = "shs"        # a URL scheme in link-detection tests
 noe = "noe"        # PowerShell -noe(xit) abbreviation
 clonable = "clonable"
 unparseable = "unparseable"
-Unparseable = "Unparseable"
 seeked = "seeked"  # the media `seeked` event
 mis = "mis"        # mis-parse, mis-grid
 nd = "nd"          # ordinal suffix
 # Deliberate fragments and misspelled inputs in tests.
 iy = "iy"
-Iy = "Iy"
 caf = "caf"
 gam = "gam"
 alph = "alph"
-ALPH = "ALPH"
 ine = "ine"
 fo = "fo"
-ba = "ba"
+ba = "ba"          # Windows SDDL alias for Administrators and test fragments
 abd = "abd"
 sohw = "sohw"
 ths = "ths"

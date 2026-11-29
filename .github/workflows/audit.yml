@@ -73,6 +73,8 @@ jobs:
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
       - name: Audit vendor validation graph without product exceptions
         run: cargo audit --deny warnings --file vendor/Cargo.lock
+      - name: Audit fuzz graph without product exceptions
+        run: cargo audit --deny warnings --file fuzz/Cargo.lock
 
   trusted-audit:
     name: cargo audit (${{ matrix.workspace.name }})
@@ -92,6 +94,8 @@ jobs:
             path: .
           - name: vendor-validation
             path: vendor
+          - name: fuzz
+            path: fuzz
     # Budget cap. cargo-audit completes in <2 min; 10 min
     # is 5× headroom for a slow advisory-DB fetch.
     timeout-minutes: 10
@@ -129,8 +133,8 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           ignore: RUSTSEC-2026-0253,RUSTSEC-2026-0370,RUSTSEC-2026-0371,RUSTSEC-2026-0372
           working-directory: ${{ matrix.workspace.path }}
-      - name: Audit vendor validation graph without product exceptions
-        if: matrix.workspace.name == 'vendor-validation'
+      - name: Audit isolated lockfile without product exceptions
+        if: matrix.workspace.name != 'product'
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -141,6 +145,6 @@ jobs:
       - name: Enforce product audit result
         if: matrix.workspace.name == 'product'
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
-      - name: Enforce vendor validation audit result
-        if: matrix.workspace.name == 'vendor-validation'
-        run: cargo audit --deny warnings --file vendor/Cargo.lock
+      - name: Enforce isolated lockfile audit result
+        if: matrix.workspace.name != 'product'
+        run: cargo audit --deny warnings --file ${{ matrix.workspace.path }}/Cargo.lock
