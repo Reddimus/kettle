@@ -64,7 +64,7 @@ assistive technology cancels any pending keybinding capture.
 | Page Up / Page Down | Move a page: the options in view, less one |
 | ← / → | Change the highlighted option; ← turns a switch off and → turns it on |
 | Shift+← / Shift+→ | Change a number ten steps at a time |
-| Delete / Backspace | Reset the highlighted setting to its default, as its Reset button does (not the theme, GPU, shortcut or text rows) |
+| Delete / Backspace | Reset the highlighted setting to its default, as its Reset button does (not the theme, GPU, quick-terminal hotkey or text rows) |
 | Space / Enter | Toggle / cycle the highlighted option; on the Theme row, open the theme picker. Numbers change with the arrows only |
 | Tab / Shift+Tab | Next / previous category |
 | Esc | Clear a search query, or close if the query is empty |
@@ -153,7 +153,8 @@ Bundled-family field labels, headings and the title use the bundled bold face
 on the first Settings frame. Custom font families depend on their installed
 faces. Number and text values have filled wells; choices retain outlines.
 Reset shares an outline with its number or choice, while switches keep a
-four-logical-pixel gap. Free text and shortcut fields have no Reset.
+four-logical-pixel gap. Free text, Theme, GPU pin, and the quick-terminal
+hotkey have no Reset.
 
 ## What's in the panel
 
@@ -325,31 +326,26 @@ launch.
 
 ### Keybinds
 
-Rebind common actions interactively. Each row shows the chord
-currently bound to that action, the one the menus and the command palette
-show (on macOS the Cmd chord where the action has one); press **Enter** on a row, then press the new
-chord you want (any modifier combination). It binds immediately (replacing the
-action's previous chord) and is saved to your config as a `keybind = …` line. Press **Esc** to cancel a capture.
-A key pressed without a modifier is refused (a Keybinds row takes a bare F-key
-or Menu key): the row reads **Add a modifier, Esc to cancel** and keeps
-waiting. Covered
-actions are grouped in this order:
+Rebind common actions interactively and search them by name, config action,
+bound chord, or **Unbound**. Each row shows the chord currently bound to that
+action, matching the menus and command palette (on macOS the `Cmd` chord where
+available). Press **Enter**, **Space**, or click a row, then press the new chord
+you want. Pressing **Backspace** or **Delete** without modifiers while capturing
+unbinds the action; pressing **Delete** or **Backspace** while highlighted (or
+clicking **Reset**) restores Kettle's default chords for that action. Rebinding to
+a chord already owned by another action opens a confirmation dialog instead of
+stealing it silently. Pressing **Esc** cancels capture, and a non-F/Menu key
+without a modifier shows **Add a modifier, Esc to cancel**.
 
-#### Panes
+Actions are grouped across panes, tabs, tools, scrolling, text size, and
+clipboard:
 
-Split right, Split down, Close pane, Zoom pane.
-
-#### Tabs
-
-New tab, Next tab, Previous tab.
-
-#### Tools
-
-Search, Command palette, Open settings.
-
-#### Clipboard
-
-Copy, Paste.
+- **Panes:** Split right, Split down, Close pane, Zoom pane, Focus left pane, Focus right pane, Focus pane above, Focus pane below, Equalize splits
+- **Tabs:** New tab, Close tab, Next tab, Previous tab, New window, Close window
+- **Tools:** Search, Command palette, Open settings, Theme picker, Connect via SSH, Quick-select hints, Toggle Vi mode, Reload config
+- **Scrolling:** Previous prompt, Next prompt, Clear scrollback
+- **Text size:** Increase font size, Decrease font size, Reset font size
+- **Clipboard:** Copy, Paste, Select all
 
 ## Beyond the panel
 

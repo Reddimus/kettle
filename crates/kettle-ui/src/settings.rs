@@ -232,17 +232,37 @@ pub fn description(field: &Field) -> Text {
         Text::SettingsFieldVimMenuNav => Text::SettingsDescriptionFieldVimMenuNav,
         Text::SettingsFieldWindowBlur => Text::SettingsDescriptionFieldWindowBlur,
         Text::SettingsFieldWindowPadding => Text::SettingsDescriptionFieldWindowPadding,
+        Text::SettingsKeybindClearScrollback => Text::SettingsDescriptionKeybindClearScrollback,
         Text::SettingsKeybindClosePane => Text::SettingsDescriptionKeybindClosePane,
+        Text::SettingsKeybindCloseTab => Text::SettingsDescriptionKeybindCloseTab,
+        Text::SettingsKeybindCloseWindow => Text::SettingsDescriptionKeybindCloseWindow,
         Text::SettingsKeybindCommandPalette => Text::SettingsDescriptionKeybindCommandPalette,
         Text::SettingsKeybindCopy => Text::SettingsDescriptionKeybindCopy,
+        Text::SettingsKeybindDecreaseFontSize => Text::SettingsDescriptionKeybindDecreaseFontSize,
+        Text::SettingsKeybindEqualizeSplits => Text::SettingsDescriptionKeybindEqualizeSplits,
+        Text::SettingsKeybindFocusDown => Text::SettingsDescriptionKeybindFocusDown,
+        Text::SettingsKeybindFocusLeft => Text::SettingsDescriptionKeybindFocusLeft,
+        Text::SettingsKeybindFocusRight => Text::SettingsDescriptionKeybindFocusRight,
+        Text::SettingsKeybindFocusUp => Text::SettingsDescriptionKeybindFocusUp,
+        Text::SettingsKeybindHintMode => Text::SettingsDescriptionKeybindHintMode,
+        Text::SettingsKeybindIncreaseFontSize => Text::SettingsDescriptionKeybindIncreaseFontSize,
+        Text::SettingsKeybindJumpNextPrompt => Text::SettingsDescriptionKeybindJumpNextPrompt,
+        Text::SettingsKeybindJumpPrevPrompt => Text::SettingsDescriptionKeybindJumpPrevPrompt,
+        Text::SettingsKeybindNewSsh => Text::SettingsDescriptionKeybindNewSsh,
         Text::SettingsKeybindNewTab => Text::SettingsDescriptionKeybindNewTab,
+        Text::SettingsKeybindNewWindow => Text::SettingsDescriptionKeybindNewWindow,
         Text::SettingsKeybindNextTab => Text::SettingsDescriptionKeybindNextTab,
         Text::SettingsKeybindOpenSettings => Text::SettingsDescriptionKeybindOpenSettings,
+        Text::SettingsKeybindOpenThemePicker => Text::SettingsDescriptionKeybindOpenThemePicker,
         Text::SettingsKeybindPaste => Text::SettingsDescriptionKeybindPaste,
         Text::SettingsKeybindPreviousTab => Text::SettingsDescriptionKeybindPreviousTab,
+        Text::SettingsKeybindReloadConfig => Text::SettingsDescriptionKeybindReloadConfig,
+        Text::SettingsKeybindResetFontSize => Text::SettingsDescriptionKeybindResetFontSize,
+        Text::SettingsKeybindSelectAll => Text::SettingsDescriptionKeybindSelectAll,
         Text::SettingsKeybindSplitDown => Text::SettingsDescriptionKeybindSplitDown,
         Text::SettingsKeybindSplitRight => Text::SettingsDescriptionKeybindSplitRight,
         Text::SettingsKeybindStartSearch => Text::SettingsDescriptionKeybindStartSearch,
+        Text::SettingsKeybindToggleViMode => Text::SettingsDescriptionKeybindToggleViMode,
         Text::SettingsKeybindToggleZoom => Text::SettingsDescriptionKeybindToggleZoom,
         _ => unreachable!("settings field lacks a description"),
     }
@@ -455,19 +475,25 @@ pub fn row_value(
     }
 }
 
+/// Whether Reset covers `field` (`false` for the theme, GPU pin,
+/// quick-terminal hotkey, and free text).
+pub fn supports_reset(field: &Field) -> bool {
+    default_value(field).is_some() || matches!(field.kind, FieldKind::Keybind { .. })
+}
+
 /// Whether Reset covers `field` (`None` where it does not: the theme, the
-/// GPU pin, shortcuts, free text, and a row that does not apply now), and if
-/// so whether it would change anything.
+/// GPU pin, the quick-terminal hotkey, free text, and a row that does not
+/// apply now), and if so whether it would change anything.
 pub fn reset_state(cfg: &Config, field: &Field) -> Option<bool> {
     if field_disabled(cfg, field.key) {
         return None;
     }
-    default_value(field).map(|_| !holds_default(cfg, field))
+    supports_reset(field).then(|| !holds_default(cfg, field))
 }
 
 /// The value a row's Reset restores, as the row shows values.
 pub fn default_display(field: &Field, tr: &Translator) -> Option<String> {
-    default_value(field).map(|_| read(&Config::default(), field, tr))
+    supports_reset(field).then(|| read(&Config::default(), field, tr))
 }
 
 /// What a pointer event on a row's Reset chip does. Only a primary click
@@ -631,7 +657,7 @@ impl SettingsNav {
                 Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
             ) {
                 self.reconcile(cats, cfg, tr);
-                if !self.visible_fields(cats, tr).is_empty() {
+                if !self.visible_fields_for(cats, cfg, tr).is_empty() {
                     self.search_focused = false;
                 } else if matches!(key, Key::Named(NamedKey::Tab)) {
                     // No result to move into: Tab leaves the search for the
@@ -648,7 +674,7 @@ impl SettingsNav {
         if self.query.is_empty() {
             return SearchRoute::Pass;
         }
-        let count = self.visible_fields(cats, tr).len();
+        let count = self.visible_fields_for(cats, cfg, tr).len();
         if count == 0 {
             return if matches!(key, Key::Named(NamedKey::Tab)) {
                 SearchRoute::Pass
@@ -688,8 +714,20 @@ impl SettingsNav {
         SearchRoute::Handled
     }
 
-    /// Stable catalogue identities, grouped in catalogue order during search.
+    /// Test convenience wrapper over [`Self::visible_fields_for`] using default config.
+    #[cfg(test)]
     pub fn visible_fields(&self, cats: &[Category], tr: &Translator) -> Vec<(usize, usize)> {
+        self.visible_fields_for(cats, &Config::default(), tr)
+    }
+
+    /// Stable catalogue identities, grouped in catalogue order during search,
+    /// including matching bound chords and `"Unbound"` states against `cfg`.
+    pub fn visible_fields_for(
+        &self,
+        cats: &[Category],
+        cfg: &Config,
+        tr: &Translator,
+    ) -> Vec<(usize, usize)> {
         let query = search_fold(self.query.text());
         cats.iter()
             .enumerate()
@@ -703,7 +741,7 @@ impl SettingsNav {
                         let matched = if query.is_empty() {
                             cat == self.category
                         } else {
-                            [
+                            let base = [
                                 tr.text(value.label),
                                 tr.text(description(value)),
                                 value.key,
@@ -714,7 +752,27 @@ impl SettingsNav {
                                 },
                             ]
                             .iter()
-                            .any(|text| search_fold(text).contains(query))
+                            .any(|text| search_fold(text).contains(query));
+                            base || (is_keybind(value)
+                                && (search_fold(&read(cfg, value, tr)).contains(query)
+                                    || match &value.kind {
+                                        FieldKind::Keybind { action } => {
+                                            kettle_config::Action::from_name(action).is_some_and(
+                                                |act| {
+                                                    cfg.keybinds.iter().any(|(trig, bound)| {
+                                                        *bound == act
+                                                            && (search_fold(&trig.label())
+                                                                .contains(query)
+                                                                || search_fold(&trig.ui_label(
+                                                                    cfg!(target_os = "macos"),
+                                                                ))
+                                                                .contains(query))
+                                                    })
+                                                },
+                                            )
+                                        }
+                                        _ => false,
+                                    }))
                         };
                         matched.then_some((cat, field))
                     })
@@ -723,6 +781,7 @@ impl SettingsNav {
     }
 
     pub fn reconcile(&mut self, cats: &[Category], cfg: &Config, tr: &Translator) {
+        let before = (self.category, self.field);
         if self.query.is_empty() {
             // Cleared from its field, the search chose nothing: the focus
             // goes back to where it began, not to a match of a query
@@ -738,7 +797,7 @@ impl SettingsNav {
         } else if self.search_origin.is_none() {
             self.search_origin = Some((self.category, self.field));
         }
-        let fields = self.visible_fields(cats, tr);
+        let fields = self.visible_fields_for(cats, cfg, tr);
         if !fields.contains(&(self.category, self.field))
             && let Some(&(category, field)) = fields
                 .iter()
@@ -747,6 +806,10 @@ impl SettingsNav {
         {
             self.category = category;
             self.field = field;
+        }
+        if (self.category, self.field) != before || !fields.contains(&(self.category, self.field)) {
+            self.capturing = false;
+            self.capture_refused = false;
         }
     }
 
@@ -758,7 +821,7 @@ impl SettingsNav {
         tr: &Translator,
         index: usize,
     ) -> Option<(usize, usize)> {
-        let (category, field) = *self.visible_fields(cats, tr).get(index)?;
+        let (category, field) = *self.visible_fields_for(cats, cfg, tr).get(index)?;
         if field_disabled(cfg, cats[category].fields[field].key) {
             return None;
         }
@@ -771,7 +834,7 @@ impl SettingsNav {
 
     pub fn move_result(&mut self, cats: &[Category], cfg: &Config, tr: &Translator, delta: isize) {
         let fields: Vec<_> = self
-            .visible_fields(cats, tr)
+            .visible_fields_for(cats, cfg, tr)
             .into_iter()
             .filter(|&(c, f)| !field_disabled(cfg, cats[c].fields[f].key))
             .collect();
@@ -790,7 +853,7 @@ impl SettingsNav {
     /// them, stopping at the first and the last and landing on a result
     /// that applies (see [`page_target`]).
     pub fn page_result(&mut self, cats: &[Category], cfg: &Config, tr: &Translator, delta: isize) {
-        let fields = self.visible_fields(cats, tr);
+        let fields = self.visible_fields_for(cats, cfg, tr);
         let applies: Vec<bool> = fields
             .iter()
             .map(|&(c, f)| !field_disabled(cfg, cats[c].fields[f].key))
@@ -1555,14 +1618,22 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                         keybind(T::SettingsKeybindSplitDown, "split_down"),
                         keybind(T::SettingsKeybindClosePane, "close_pane"),
                         keybind(T::SettingsKeybindToggleZoom, "toggle_zoom"),
+                        keybind(T::SettingsKeybindFocusLeft, "goto_split:left"),
+                        keybind(T::SettingsKeybindFocusRight, "goto_split:right"),
+                        keybind(T::SettingsKeybindFocusUp, "goto_split:up"),
+                        keybind(T::SettingsKeybindFocusDown, "goto_split:down"),
+                        keybind(T::SettingsKeybindEqualizeSplits, "equalize_splits"),
                     ],
                 ),
                 (
                     T::SettingsGroupTabs,
                     vec![
                         keybind(T::SettingsKeybindNewTab, "new_tab"),
+                        keybind(T::SettingsKeybindCloseTab, "close_tab"),
                         keybind(T::SettingsKeybindNextTab, "next_tab"),
                         keybind(T::SettingsKeybindPreviousTab, "previous_tab"),
+                        keybind(T::SettingsKeybindNewWindow, "new_window"),
+                        keybind(T::SettingsKeybindCloseWindow, "close_window"),
                     ],
                 ),
                 (
@@ -1571,6 +1642,27 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                         keybind(T::SettingsKeybindStartSearch, "start_search"),
                         keybind(T::SettingsKeybindCommandPalette, "command_palette"),
                         keybind(T::SettingsKeybindOpenSettings, "open_settings"),
+                        keybind(T::SettingsKeybindOpenThemePicker, "open_theme_picker"),
+                        keybind(T::SettingsKeybindNewSsh, "new_ssh"),
+                        keybind(T::SettingsKeybindHintMode, "hint_mode"),
+                        keybind(T::SettingsKeybindToggleViMode, "toggle_vi_mode"),
+                        keybind(T::SettingsKeybindReloadConfig, "reload_config"),
+                    ],
+                ),
+                (
+                    T::SettingsGroupScrolling,
+                    vec![
+                        keybind(T::SettingsKeybindJumpPrevPrompt, "jump_to_prompt_prev"),
+                        keybind(T::SettingsKeybindJumpNextPrompt, "jump_to_prompt_next"),
+                        keybind(T::SettingsKeybindClearScrollback, "clear_scrollback"),
+                    ],
+                ),
+                (
+                    T::SettingsGroupTextSize,
+                    vec![
+                        keybind(T::SettingsKeybindIncreaseFontSize, "increase_font_size"),
+                        keybind(T::SettingsKeybindDecreaseFontSize, "decrease_font_size"),
+                        keybind(T::SettingsKeybindResetFontSize, "reset_font_size"),
                     ],
                 ),
                 (
@@ -1578,6 +1670,7 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                     vec![
                         keybind(T::SettingsKeybindCopy, "copy"),
                         keybind(T::SettingsKeybindPaste, "paste"),
+                        keybind(T::SettingsKeybindSelectAll, "select_all"),
                     ],
                 ),
             ],
@@ -2016,6 +2109,24 @@ pub fn holds_default(cfg: &Config, field: &Field) -> bool {
             exact_number(cfg, field.key) == exact_number(&defaults, field.key)
                 && (field.key != "window-padding-x" || cfg.padding_y == defaults.padding_y)
         }
+        FieldKind::Keybind { action } => {
+            kettle_config::Action::from_name(action).is_some_and(|act| {
+                let actual: std::collections::HashSet<_> = cfg
+                    .keybinds
+                    .iter()
+                    .filter(|(_, v)| **v == act)
+                    .map(|(t, _)| *t)
+                    .collect();
+                let default: std::collections::HashSet<_> = kettle_config::keybinds::defaults()
+                    .into_iter()
+                    .filter_map(|(t, v)| (v == act).then_some(t))
+                    .collect();
+                actual == default
+                    && default
+                        .iter()
+                        .all(|trig| !cfg.keybinds_declared.contains(trig))
+            })
+        }
         _ => true,
     }
 }
@@ -2050,6 +2161,45 @@ pub fn keybind_action(field: &Field) -> Option<&'static str> {
     }
 }
 
+/// Whether `key` belongs to one of the configurable rows in Settings > Keybinds.
+pub(crate) fn is_keybind_action_key(key: &str) -> bool {
+    matches!(
+        key,
+        "split_right"
+            | "split_down"
+            | "close_pane"
+            | "toggle_zoom"
+            | "goto_split:left"
+            | "goto_split:right"
+            | "goto_split:up"
+            | "goto_split:down"
+            | "equalize_splits"
+            | "new_tab"
+            | "close_tab"
+            | "next_tab"
+            | "previous_tab"
+            | "new_window"
+            | "close_window"
+            | "start_search"
+            | "command_palette"
+            | "open_settings"
+            | "open_theme_picker"
+            | "new_ssh"
+            | "hint_mode"
+            | "toggle_vi_mode"
+            | "reload_config"
+            | "jump_to_prompt_prev"
+            | "jump_to_prompt_next"
+            | "clear_scrollback"
+            | "increase_font_size"
+            | "decrease_font_size"
+            | "reset_font_size"
+            | "copy"
+            | "paste"
+            | "select_all"
+    )
+}
+
 /// A safe localized label for confirmation copy. Payloads and raw action names
 /// must never enter a prompt through the debug or CLI action formatter.
 pub(crate) fn confirmation_action_label(action: &kettle_config::Action, tr: &Translator) -> String {
@@ -2058,18 +2208,35 @@ pub(crate) fn confirmation_action_label(action: &kettle_config::Action, tr: &Tra
         Action::SplitRight => Text::SettingsKeybindSplitRight,
         Action::SplitDown => Text::SettingsKeybindSplitDown,
         Action::ClosePane => Text::SettingsKeybindClosePane,
+        Action::ToggleZoom => Text::SettingsKeybindToggleZoom,
+        Action::FocusLeft => Text::SettingsKeybindFocusLeft,
+        Action::FocusRight => Text::SettingsKeybindFocusRight,
+        Action::FocusUp => Text::SettingsKeybindFocusUp,
+        Action::FocusDown => Text::SettingsKeybindFocusDown,
+        Action::EqualizeSplits => Text::SettingsKeybindEqualizeSplits,
         Action::NewTab => Text::SettingsKeybindNewTab,
+        Action::CloseTab => Text::SettingsKeybindCloseTab,
         Action::NextTab => Text::SettingsKeybindNextTab,
         Action::PrevTab => Text::SettingsKeybindPreviousTab,
+        Action::NewWindow => Text::SettingsKeybindNewWindow,
+        Action::CloseWindow => Text::SettingsKeybindCloseWindow,
         Action::StartSearch => Text::SettingsKeybindStartSearch,
         Action::CommandPalette => Text::SettingsKeybindCommandPalette,
         Action::OpenSettings => Text::SettingsKeybindOpenSettings,
-        Action::ToggleZoom => Text::SettingsKeybindToggleZoom,
+        Action::OpenThemePicker => Text::SettingsKeybindOpenThemePicker,
+        Action::OpenSsh => Text::SettingsKeybindNewSsh,
+        Action::HintMode => Text::SettingsKeybindHintMode,
+        Action::ToggleViMode => Text::SettingsKeybindToggleViMode,
+        Action::ReloadConfig => Text::SettingsKeybindReloadConfig,
+        Action::JumpPrevPrompt => Text::SettingsKeybindJumpPrevPrompt,
+        Action::JumpNextPrompt => Text::SettingsKeybindJumpNextPrompt,
+        Action::ClearHistory => Text::SettingsKeybindClearScrollback,
+        Action::IncreaseFontSize => Text::SettingsKeybindIncreaseFontSize,
+        Action::DecreaseFontSize => Text::SettingsKeybindDecreaseFontSize,
+        Action::ResetFontSize => Text::SettingsKeybindResetFontSize,
         Action::Copy => Text::SettingsKeybindCopy,
         Action::Paste => Text::SettingsKeybindPaste,
-        Action::CloseTab => Text::PaletteCloseTab,
-        Action::CloseWindow => Text::PaletteCloseWindow,
-        Action::NewWindow => Text::PaletteNewWindow,
+        Action::SelectAll => Text::SettingsKeybindSelectAll,
         Action::SendText(_) => Text::ConfirmActionSendText,
         _ => Text::ConfirmActionCustom,
     };
@@ -4716,20 +4883,40 @@ mod hierarchy_tests {
             ),
             (
                 Text::SettingsCategoryKeybinds,
-                vec![0, 4, 7, 10],
+                vec![0, 9, 15, 23, 26, 29],
                 vec![
                     "split_right",
                     "split_down",
                     "close_pane",
                     "toggle_zoom",
+                    "goto_split:left",
+                    "goto_split:right",
+                    "goto_split:up",
+                    "goto_split:down",
+                    "equalize_splits",
                     "new_tab",
+                    "close_tab",
                     "next_tab",
                     "previous_tab",
+                    "new_window",
+                    "close_window",
                     "start_search",
                     "command_palette",
                     "open_settings",
+                    "open_theme_picker",
+                    "new_ssh",
+                    "hint_mode",
+                    "toggle_vi_mode",
+                    "reload_config",
+                    "jump_to_prompt_prev",
+                    "jump_to_prompt_next",
+                    "clear_scrollback",
+                    "increase_font_size",
+                    "decrease_font_size",
+                    "reset_font_size",
                     "copy",
                     "paste",
+                    "select_all",
                 ],
             ),
         ] {
@@ -4905,7 +5092,13 @@ mod hierarchy_geometry_tests {
             } else {
                 assert!(is_keybind(field));
                 assert_eq!(keybind_action(field), Some("toggle_zoom"));
-                assert_eq!(reset_state(&cfg, field), None);
+                assert_eq!(reset_state(&cfg, field), Some(false));
+                let rebound = Config::parse_text(
+                    "keybind = ctrl+shift+x=unbind\nkeybind = ctrl+alt+z=toggle_zoom",
+                );
+                assert_eq!(reset_state(&rebound, field), Some(true));
+                let unbound = Config::parse_text("keybind = ctrl+shift+x=unbind");
+                assert_eq!(reset_state(&unbound, field), Some(true));
             }
             nav.query = if key == "show-titlebar" {
                 "show-titlebar"
@@ -4914,9 +5107,61 @@ mod hierarchy_geometry_tests {
             }
             .into();
             nav.reconcile(&cats, &cfg, &tr);
-            assert_eq!(nav.visible_fields(&cats, &tr), vec![focused]);
+            assert_eq!(nav.visible_fields_for(&cats, &cfg, &tr), vec![focused]);
             assert_eq!(nav.focus_result(&cats, &cfg, &tr, 0), Some(focused));
         }
+    }
+
+    #[test]
+    fn keybinds_search_matches_bound_chords_and_unbound_labels() {
+        let cats = categories(&[]);
+        let mut nav = SettingsNav::default();
+        let default_cfg = Config::default();
+
+        // Default bound chord searches find their action row in EN and ES.
+        nav.query = "ctrl+shift+x".into();
+        let tr_en = Translator::new(Language::En);
+        let hits = nav.visible_fields_for(&cats, &default_cfg, &tr_en);
+        assert!(
+            hits.iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom"),
+            "searching by Ctrl+Shift+X should match toggle_zoom"
+        );
+
+        // Custom rebound chord and Unbound label both match live config state.
+        let custom_cfg = Config::parse_text(
+            "keybind = ctrl+shift+x=unbind\nkeybind = ctrl+alt+z=toggle_zoom\nkeybind = f11=unbind",
+        );
+        nav.query = if cfg!(target_os = "macos") {
+            "ctrl+opt+z"
+        } else {
+            "ctrl+alt+z"
+        }
+        .into();
+        let custom_hits = nav.visible_fields_for(&cats, &custom_cfg, &tr_en);
+        assert!(
+            custom_hits
+                .iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom")
+        );
+
+        let unbound_cfg = Config::parse_text("keybind = ctrl+shift+x=unbind");
+        nav.query = "unbound".into();
+        let unbound_en = nav.visible_fields_for(&cats, &unbound_cfg, &tr_en);
+        assert!(
+            unbound_en
+                .iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom")
+        );
+
+        let tr_es = Translator::new(Language::Es);
+        nav.query = "sin asignar".into();
+        let unbound_es = nav.visible_fields_for(&cats, &unbound_cfg, &tr_es);
+        assert!(
+            unbound_es
+                .iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom")
+        );
     }
 }
 
@@ -4959,5 +5204,54 @@ mod cpu_gpu_pin_tests {
             assert_eq!(row_description(field, context.clone(), &cfg, tr), note);
         }
         assert_eq!(read(&cfg, field, &en), "Mesa test adapter (not detected)");
+    }
+}
+
+#[cfg(test)]
+mod keybind_action_key_tests {
+    use super::*;
+
+    #[test]
+    fn is_keybind_action_key_matches_exactly_keybind_fields_in_catalogue() {
+        for cat in categories(&[]) {
+            for field in &cat.fields {
+                assert_eq!(
+                    is_keybind_action_key(field.key),
+                    matches!(field.kind, FieldKind::Keybind { .. }),
+                    "mismatch for field {:?}",
+                    field.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn redeclared_default_keybind_marks_dirty_and_resets_cleanly() {
+        let cats = categories(&[]);
+        let field = cats
+            .iter()
+            .flat_map(|cat| &cat.fields)
+            .find(|field| field.key == "goto_split:left")
+            .expect("goto_split:left field in Settings");
+        let target =
+            kettle_config::Action::from_name("goto_split:left").expect("goto_split:left resolves");
+        let default_trigger = kettle_config::keybinds::defaults()
+            .into_iter()
+            .find_map(|(trig, act)| (act == target).then_some(trig))
+            .expect("default goto_split:left trigger");
+
+        let explicit = format!("keybind = {}=goto_split:left\n", default_trigger.label());
+        let cfg = Config::parse_text(&explicit);
+        assert!(cfg.keybinds_declared.contains(&default_trigger));
+        assert!(!holds_default(&cfg, field));
+        assert_eq!(reset_state(&cfg, field), Some(true));
+
+        let dir = kettle_test_support::private_tempdir("kettle-settings-reset-declared-");
+        let path = dir.path().join("config");
+        std::fs::write(&path, &explicit).unwrap();
+        kettle_config::reset_keybind(&path, "goto_split:left").unwrap();
+        let reloaded = Config::parse_text(&std::fs::read_to_string(&path).unwrap());
+        assert!(holds_default(&reloaded, field));
+        assert_eq!(reset_state(&reloaded, field), Some(false));
     }
 }

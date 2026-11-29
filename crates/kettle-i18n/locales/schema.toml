@@ -1599,8 +1599,17 @@ context = "crates/kettle-ui/src/app.rs settings_hints: footer key hint, after g/
 [messages.settings_hint_field]
 context = "crates/kettle-ui/src/app.rs settings_hints: footer key hint, after ↑↓: move between rows. Lowercase, one or two words."
 
+[messages.settings_keybind_clear_scrollback]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `clear_scrollback` action."
+
 [messages.settings_keybind_close_pane]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `close_pane` action."
+
+[messages.settings_keybind_close_tab]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `close_tab` action."
+
+[messages.settings_keybind_close_window]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `close_window` action."
 
 [messages.settings_keybind_command_palette]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `command_palette` action."
@@ -1608,8 +1617,44 @@ context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `
 [messages.settings_keybind_copy]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `copy` action."
 
+[messages.settings_keybind_decrease_font_size]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `decrease_font_size` action."
+
+[messages.settings_keybind_equalize_splits]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `equalize_splits` action."
+
+[messages.settings_keybind_focus_down]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:down` action."
+
+[messages.settings_keybind_focus_left]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:left` action."
+
+[messages.settings_keybind_focus_right]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:right` action."
+
+[messages.settings_keybind_focus_up]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:up` action."
+
+[messages.settings_keybind_hint_mode]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `hint_mode` action."
+
+[messages.settings_keybind_increase_font_size]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `increase_font_size` action."
+
+[messages.settings_keybind_jump_next_prompt]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `jump_to_prompt_next` action."
+
+[messages.settings_keybind_jump_prev_prompt]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `jump_to_prompt_prev` action."
+
+[messages.settings_keybind_new_ssh]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `new_ssh` action."
+
 [messages.settings_keybind_new_tab]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `new_tab` action."
+
+[messages.settings_keybind_new_window]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `new_window` action."
 
 [messages.settings_keybind_next_tab]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `next_tab` action."
@@ -1617,11 +1662,23 @@ context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `
 [messages.settings_keybind_open_settings]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `open_settings` action."
 
+[messages.settings_keybind_open_theme_picker]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `open_theme_picker` action."
+
 [messages.settings_keybind_paste]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `paste` action."
 
 [messages.settings_keybind_previous_tab]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `previous_tab` action."
+
+[messages.settings_keybind_reload_config]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `reload_config` action."
+
+[messages.settings_keybind_reset_font_size]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `reset_font_size` action."
+
+[messages.settings_keybind_select_all]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `select_all` action."
 
 [messages.settings_keybind_split_down]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `split_down` action."
@@ -1631,6 +1688,9 @@ context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `
 
 [messages.settings_keybind_start_search]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `start_search` action."
+
+[messages.settings_keybind_toggle_vi_mode]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `toggle_vi_mode` action."
 
 [messages.settings_keybind_toggle_zoom]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `toggle_zoom` action."
@@ -1701,6 +1761,9 @@ context = "Settings footer after saving a renderer or GPU policy change that app
 
 [messages.settings_note_gpu_discovery_skipped]
 context = "GPU device row description when the CPU renderer is active and adapter discovery was skipped."
+
+[messages.settings_note_keybind_actions]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: footer hint shown when a Keybinds row has focus."
 
 [messages.settings_note_restart]
 context = "crates/kettle-ui/src/app.rs settings_footer_note: a change needs a new renderer."
@@ -2504,7 +2567,16 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_field_window_padding]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_clear_scrollback]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_close_pane]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_close_tab]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_close_window]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_command_palette]
@@ -2513,7 +2585,43 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_keybind_copy]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_decrease_font_size]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_equalize_splits]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_down]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_left]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_right]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_up]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_hint_mode]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_increase_font_size]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_jump_next_prompt]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_jump_prev_prompt]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_new_ssh]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_new_tab]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_new_window]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_next_tab]
@@ -2522,10 +2630,22 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_keybind_open_settings]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_open_theme_picker]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_paste]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_previous_tab]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_reload_config]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_reset_font_size]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_select_all]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_split_down]
@@ -2535,6 +2655,9 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_start_search]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_toggle_vi_mode]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_toggle_zoom]
@@ -3643,4 +3766,7 @@ context = "Settings section heading; not a focusable field or search term."
 context = "Settings section heading; not a focusable field or search term."
 
 [messages.settings_group_tools]
+context = "Settings section heading; not a focusable field or search term."
+
+[messages.settings_group_text_size]
 context = "Settings section heading; not a focusable field or search term."

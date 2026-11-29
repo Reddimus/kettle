@@ -2895,13 +2895,26 @@ fn append_config_line(out: &mut String, key: &str, value: &str, line_ending: &st
 /// file. A line of spaces or tabs is the user's, as are further empty lines
 /// and those the file ends with after other content.
 fn without_config_keys(text: &str, keys: &[&str]) -> Option<String> {
+    let needles: Vec<String> = keys.iter().map(|key| normalize_key(key)).collect();
+    without_config_lines(text, |line| {
+        parse_line_key(line).is_some_and(|key| needles.contains(&normalize_key(key)))
+    })
+}
+
+fn without_config_lines(text: &str, mut remove: impl FnMut(&str) -> bool) -> Option<String> {
+    without_config_lines_in_sections(text, |line, _| remove(line))
+}
+
+fn without_config_lines_in_sections(
+    text: &str,
+    mut remove: impl FnMut(&str, bool) -> bool,
+) -> Option<String> {
     #[derive(PartialEq)]
     enum Line {
         Kept,
         Empty,
         Removed,
     }
-    let needles: Vec<String> = keys.iter().map(|key| normalize_key(key)).collect();
     let mut section = parse::Section::default();
     let mut lines: Vec<(&str, Line)> = text
         .split_inclusive('\n')
@@ -2910,9 +2923,7 @@ fn without_config_keys(text: &str, keys: &[&str]) -> Option<String> {
             let kind = if line.trim().starts_with('[') {
                 section.enter(parse::section_header(line.trim()));
                 Line::Kept
-            } else if section.applies()
-                && parse_line_key(line).is_some_and(|key| needles.contains(&normalize_key(key)))
-            {
+            } else if section.applies() && remove(line, section.in_keybindings()) {
                 Line::Removed
             } else if line.is_empty() {
                 Line::Empty
@@ -2963,18 +2974,140 @@ pub fn append_keybind(path: &Path, trigger: &str, action: &str) -> std::io::Resu
 /// Bind `trigger` to `action` and unbind each `stale` chord in one atomic
 /// edit, so the file never keeps the unbinds without the new binding, for
 /// example when the new binding would take it past the size cap.
+fn prepare_rebind_keybind(
+    path: &Path,
+    stale: &[String],
+    trigger: &str,
+    action: &str,
+) -> std::io::Result<(ConfigEdit, String)> {
+    let edit = ConfigEdit::begin(path)?;
+    let mut bindings: Vec<(&str, &str)> =
+        stale.iter().map(|old| (old.as_str(), "unbind")).collect();
+    bindings.push((trigger, action));
+    let out = with_keybinds(&edit.document.text, &bindings)?;
+    Ok((edit, out))
+}
+
 pub fn rebind_keybind(
     path: &Path,
     stale: &[String],
     trigger: &str,
     action: &str,
 ) -> std::io::Result<PathBuf> {
-    let edit = ConfigEdit::begin(path)?;
-    let mut bindings: Vec<(&str, &str)> =
-        stale.iter().map(|old| (old.as_str(), "unbind")).collect();
-    bindings.push((trigger, action));
-    let out = with_keybinds(&edit.document.text, &bindings)?;
+    let (edit, out) = prepare_rebind_keybind(path, stale, trigger, action)?;
     edit.commit(&out)
+}
+
+/// Like [`rebind_keybind`], reporting whether durability directory sync succeeded.
+pub fn rebind_keybind_reporting(
+    path: &Path,
+    stale: &[String],
+    trigger: &str,
+    action: &str,
+) -> std::io::Result<ConfigSaved> {
+    let (edit, out) = prepare_rebind_keybind(path, stale, trigger, action)?;
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+}
+
+/// Unbind each chord in `stale` in one atomic edit.
+pub fn unbind_keybinds(path: &Path, stale: &[String]) -> std::io::Result<Option<ConfigSaved>> {
+    if stale.is_empty() {
+        return Ok(None);
+    }
+    let edit = ConfigEdit::begin(path)?;
+    let bindings: Vec<(&str, &str)> = stale.iter().map(|old| (old.as_str(), "unbind")).collect();
+    let out = with_keybinds(&edit.document.text, &bindings)?;
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+        .map(Some)
+}
+
+/// Restore the default keybindings for `action_name` in one atomic edit.
+/// Removes explicit bindings for the action (and unbinds for its default
+/// chords) from active config sections, then appends minimal unbinds or
+/// default bindings only if remaining config lines still leave the action away
+/// from its defaults. Returns `None` when the file already yields the defaults.
+pub fn reset_keybind(path: &Path, action_name: &str) -> std::io::Result<Option<ConfigSaved>> {
+    validate_single_line("keybind action", action_name)?;
+    let Some(act) = keybinds::Action::from_name(action_name) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unknown keybind action: {action_name}"),
+        ));
+    };
+    let defaults = keybinds::defaults();
+    let default_triggers: HashSet<keybinds::Trigger> = defaults
+        .iter()
+        .filter(|(_, value)| **value == act)
+        .map(|(trigger, _)| *trigger)
+        .collect();
+    let edit = ConfigEdit::begin(path)?;
+    let existing = &edit.document.text;
+    let stripped = without_config_lines_in_sections(existing, |line, in_keybindings| {
+        let Some(key) = parse_line_key(line) else {
+            return false;
+        };
+        let Some((_, raw_value)) = line.split_once('=') else {
+            return false;
+        };
+        if normalize_key(key) == "keybind" {
+            let value = parse::unquote(raw_value.trim());
+            value.rsplit_once('=').is_some_and(|(trigger, action)| {
+                let rhs = action.trim();
+                keybinds::Action::from_name(rhs).as_ref() == Some(&act)
+                    || (keybinds::is_unbind_token(rhs)
+                        && keybinds::parse_trigger(trigger.trim())
+                            .is_some_and(|t| default_triggers.contains(&t)))
+            })
+        } else if in_keybindings && keybinds::Action::from_name(key).as_ref() == Some(&act) {
+            let value = parse::unquote(raw_value.trim());
+            value.is_empty() || keybinds::parse_trigger(value).is_some()
+        } else {
+            false
+        }
+    })
+    .unwrap_or_else(|| existing.clone());
+
+    let parsed = Config::parse_text(&stripped);
+    let current_triggers: HashSet<keybinds::Trigger> = parsed
+        .keybinds
+        .iter()
+        .filter(|(_, value)| **value == act)
+        .map(|(trigger, _)| *trigger)
+        .collect();
+    let out = if current_triggers == default_triggers {
+        stripped
+    } else {
+        let mut stale: Vec<String> = current_triggers
+            .difference(&default_triggers)
+            .map(|t| t.label())
+            .collect();
+        stale.sort();
+        let mut restore: Vec<String> = default_triggers
+            .difference(&current_triggers)
+            .map(|t| t.label())
+            .collect();
+        restore.sort();
+        let mut bindings: Vec<(&str, &str)> = stale
+            .iter()
+            .map(|label| (label.as_str(), "unbind"))
+            .collect();
+        bindings.extend(restore.iter().map(|label| (label.as_str(), action_name)));
+        with_keybinds(&stripped, &bindings)?
+    };
+    if out == *existing {
+        return Ok(None);
+    }
+    if Config::detect_malformed_values(&out).len() > Config::detect_malformed_values(existing).len()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "refusing to reset keybind {action_name}: it would introduce a malformed config value"
+            ),
+        ));
+    }
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+        .map(Some)
 }
 
 /// `existing` with the bindings added and any earlier bindings of the same
@@ -3027,7 +3160,7 @@ fn with_keybinds(existing: &str, bindings: &[(&str, &str)]) -> std::io::Result<S
             && parse_line_key(line).is_some_and(|k| normalize_key(k) == "keybind")
             && line
                 .split_once('=')
-                .and_then(|(_, v)| v.rsplit_once('='))
+                .and_then(|(_, v)| parse::unquote(v.trim()).rsplit_once('='))
                 .and_then(|(t, _)| keybinds::parse_trigger(t.trim()))
                 .is_some_and(|trigger| wanted.contains(&trigger));
         if !drop {
@@ -14372,6 +14505,153 @@ split_horiz = <Control><Shift>j
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn unbind_keybinds_and_reset_keybind_restore_clean_defaults() {
+        let dir = tempdir_for("keybind-unbind-reset");
+        let path = dir.join("config");
+        let base = "font-size = 15\n";
+        write_private_fixture(&path, base);
+
+        let default_chords: Vec<String> = keybinds::defaults()
+            .iter()
+            .filter(|(_, a)| **a == Action::ToggleZoom)
+            .map(|(t, _)| t.label())
+            .collect();
+        super::rebind_keybind(&path, &default_chords, "Ctrl+Alt+Z", "toggle_zoom").unwrap();
+        let after_rebind = Config::load_from(&path);
+        assert!(after_rebind.keybinds.values().all(|a| {
+            *a != Action::ToggleZoom
+                || after_rebind
+                    .keybinds
+                    .get(&keybinds::parse_trigger("Ctrl+Alt+Z").unwrap())
+                    == Some(a)
+        }));
+
+        let current_chords: Vec<String> = after_rebind
+            .keybinds
+            .iter()
+            .filter(|(_, a)| **a == Action::ToggleZoom)
+            .map(|(t, _)| t.label())
+            .collect();
+        super::unbind_keybinds(&path, &current_chords).unwrap();
+        let after_unbind = Config::load_from(&path);
+        assert!(
+            after_unbind
+                .keybinds
+                .values()
+                .all(|a| *a != Action::ToggleZoom)
+        );
+
+        // Reset after rebinding restores defaults cleanly and strips temporary lines.
+        let path_clean = dir.join("config-clean");
+        write_private_fixture(&path_clean, base);
+        super::rebind_keybind(&path_clean, &default_chords, "Ctrl+Alt+Z", "toggle_zoom").unwrap();
+        assert!(
+            super::reset_keybind(&path_clean, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(std::fs::read_to_string(&path_clean).unwrap(), base);
+        assert!(
+            super::reset_keybind(&path_clean, "toggle_zoom")
+                .unwrap()
+                .is_none()
+        );
+
+        // Reset after unbind restores default bindings too.
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let after_reset = Config::load_from(&path);
+        assert_eq!(
+            after_reset
+                .keybinds
+                .iter()
+                .filter(|(_, a)| **a == Action::ToggleZoom)
+                .map(|(t, _)| *t)
+                .collect::<std::collections::HashSet<_>>(),
+            keybinds::defaults()
+                .into_iter()
+                .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+                .collect::<std::collections::HashSet<_>>()
+        );
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_none()
+        );
+
+        // Under `keybind = clear`, reset explicitly restores defaults without disturbing `clear`.
+        let cleared = "keybind = clear\nkeybind = Ctrl+Alt+Z=toggle_zoom\n";
+        write_private_fixture(&path, cleared);
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let restored = Config::load_from(&path);
+        let default_set: std::collections::HashSet<_> = keybinds::defaults()
+            .into_iter()
+            .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+            .collect();
+        let actual_set: std::collections::HashSet<_> = restored
+            .keybinds
+            .into_iter()
+            .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+            .collect();
+        assert_eq!(actual_set, default_set);
+
+        // Quoted keybinds, unbind aliases (`none`/`ignore`/empty), and Terminator
+        // `[keybindings]` lines targeting the action must all clear cleanly, while
+        // `[global_config]\nfull_screen = ...` outside `[keybindings]` stays intact.
+        let mixed = concat!(
+            "full_screen = true\n",
+            "keybind = \"Ctrl+Alt+Z=toggle_zoom\"\n",
+            "keybind = \"Ctrl+Shift+X=none\"\n",
+            "[keybindings]\n",
+            "toggle_zoom = \"<Control><Alt>m\"\n",
+            "full_screen = \"\"\n",
+        );
+        write_private_fixture(&path, mixed);
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let after_zoom = std::fs::read_to_string(&path).unwrap();
+        assert!(after_zoom.contains("full_screen = true\n"));
+        assert!(after_zoom.contains("full_screen = \"\"\n"));
+        assert!(!after_zoom.contains("Ctrl+Alt+Z"));
+        assert!(!after_zoom.contains("toggle_zoom"));
+        assert!(!after_zoom.contains("Ctrl+Shift+X=none"));
+
+        assert!(
+            super::reset_keybind(&path, "toggle_fullscreen")
+                .unwrap()
+                .is_some()
+        );
+        let after_fs = std::fs::read_to_string(&path).unwrap();
+        assert!(after_fs.contains("full_screen = true\n"));
+        assert!(!after_fs.contains("full_screen = \"\"\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unbind_keybinds_at_size_cap_is_atomic() {
+        let dir = tempdir_for("keybind-unbind-size-cap");
+        let path = dir.join("config");
+        let mut original = String::from("keybind = Ctrl+Alt+R=copy\n#");
+        original.push_str(&"x".repeat(1024 * 1024 - original.len() - 1));
+        original.push('\n');
+        write_private_fixture(&path, &original);
+        assert!(super::unbind_keybinds(&path, &["Ctrl+Alt+R".into()]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

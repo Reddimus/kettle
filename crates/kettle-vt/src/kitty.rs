@@ -963,6 +963,9 @@ pub struct KittyState {
     anim: HashMap<u32, AnimationState>,
     /// Relative placements, keyed by `(image id, placement id)`.
     rel: HashMap<(u32, u32), RelativePlacement>,
+    /// Single-command retransmission image predecoded while checking validity
+    /// in `retire_retransmission`, consumed immediately by `feed_command`.
+    predecoded_retransmission: Option<(u32, ImageData)>,
     budget: GraphicsBudget,
 }
 
@@ -986,6 +989,7 @@ impl KittyState {
             frames: HashMap::new(),
             anim: HashMap::new(),
             rel: HashMap::new(),
+            predecoded_retransmission: None,
             budget,
         }
     }
@@ -1107,6 +1111,7 @@ impl KittyState {
     }
 
     pub(crate) fn retire_retransmission(&mut self, command: &Command<'_>) -> Option<Delete> {
+        self.predecoded_retransmission = None;
         let kv = &command.values;
         if self.is_query_control(kv)
             || !matches!(kv.get("a").map(String::as_str).unwrap_or("t"), "t" | "T")
@@ -1125,24 +1130,64 @@ impl KittyState {
             .frame_in_flight
             .as_ref()
             .is_some_and(|(frame_id, _)| *frame_id == id);
-        if kv.get("f").map(String::as_str) != Some("100")
-            && ["s", "v"].into_iter().any(|key| {
-                kv.get(key)
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .is_some_and(|dimension| dimension > crate::image::MAX_IMAGE_DIM)
-            })
-        {
+        if kv.get("t").is_some_and(|medium| medium != "d") {
             return None;
         }
+        match kv.get("f").map(String::as_str).unwrap_or("32") {
+            "100" => {}
+            fmt @ ("32" | "24") => {
+                let w = kv.get("s")?.parse::<u32>().ok()?;
+                let h = kv.get("v")?.parse::<u32>().ok()?;
+                if w == 0
+                    || h == 0
+                    || w > crate::image::MAX_IMAGE_DIM
+                    || h > crate::image::MAX_IMAGE_DIM
+                {
+                    return None;
+                }
+                let rgba_len = rgba_bytes(w, h)?;
+                if rgba_len > self.budget.limits().image_bytes {
+                    return None;
+                }
+                if fmt == "24" {
+                    u64::from(w)
+                        .checked_mul(u64::from(h))
+                        .and_then(|pixels| pixels.checked_mul(3))
+                        .and_then(|bytes| usize::try_from(bytes).ok())?;
+                }
+            }
+            _ => return None,
+        }
+        let payload = command.payload.trim();
         if self
             .budget
             .in_flight_usage()
             .0
             .saturating_sub(usize::from(cancels_frame))
             >= self.budget.limits().in_flight_slots
-            || !self.in_flight_append_fits(None, command.control, command.payload.trim())
+            || !self.in_flight_append_fits(None, command.control, payload)
         {
             return None;
+        }
+        // Single-command retransmissions carry their full payload in this frame,
+        // so validate decoding before retiring any previously stored image.
+        // Retiring only frees process CPU bytes (retained images/frames), never
+        // transient CPU or per-image limits, and cannot help when other
+        // terminals hold the rest of the process CPU budget.
+        // Multi-chunk transfers (`m=1`) must still retire on chunk 1 to reclaim
+        // quota before subsequent chunks arrive, while invalid chunk-1 headers
+        // were already rejected above.
+        let mut predecoded = None;
+        if kv.get("m").map(String::as_str) != Some("1") {
+            let temporary = self.budget.query_scope();
+            let Ok(img) =
+                crate::decode_base64::decode(payload, &temporary).and_then(|(raw, reservation)| {
+                    decode_raw_with_budget(kv.clone(), raw, reservation, &temporary)
+                })
+            else {
+                return None;
+            };
+            predecoded = Some(img);
         }
         let delete = Delete {
             target: DeleteTarget::Image {
@@ -1156,10 +1201,14 @@ impl KittyState {
         if cancels_frame {
             self.frame_in_flight = None;
         }
+        if let Some(img) = predecoded {
+            self.predecoded_retransmission = Some((id, img));
+        }
         Some(delete)
     }
 
     pub(crate) fn feed_command(&mut self, command: Command<'_>) -> CommandResult {
+        let predecoded = self.predecoded_retransmission.take();
         let Command {
             control,
             payload,
@@ -1461,6 +1510,30 @@ impl KittyState {
         if !self.in_flight_append_fits(self.in_flight.get(&id), control, payload) {
             self.in_flight.remove(&id);
             return CommandResult::refused(intent, CommandStatus::NoSpace);
+        }
+        if !more
+            && !self.in_flight.contains_key(&id)
+            && let Some((pre_id, mut img)) = predecoded
+            && pre_id == id
+        {
+            if kv.get("t").is_some_and(|medium| medium != "d") {
+                return CommandResult::refused(intent, CommandStatus::UnsupportedMedium);
+            }
+            let Some(created) = self.budget.next_image_order() else {
+                return CommandResult::refused(intent, CommandStatus::NoSpace);
+            };
+            if !img.stamp_kitty_creation(created) {
+                return CommandResult::refused(intent, CommandStatus::NoSpace);
+            }
+            self.pending_transmit = Some(PendingTransmit {
+                id,
+                first: kv,
+                z,
+                created,
+                img,
+                reply: intent,
+            });
+            return CommandResult::partial();
         }
         let accepted = {
             let budget = self.budget.clone();
@@ -4635,6 +4708,138 @@ mod tests {
         assert_eq!(state.image(26).unwrap().rgba.as_ptr(), pointer);
         assert_eq!(budget.usage().0, 8);
     }
+
+    #[test]
+    fn single_command_retransmission_predecodes_once_and_skips_invalid_payload() {
+        let mut state = KittyState::default();
+        state.feed("a=t,i=41,f=32,s=1,v=1;AQID/w==");
+        assert_eq!(state.image(41).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
+
+        // Invalid payload must not retire the existing image or populate cache.
+        state.feed("a=t,i=41,f=32,s=1,v=1;AQI=");
+        assert_eq!(state.image(41).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
+        assert!(state.predecoded_retransmission.is_none());
+
+        // Valid single-command retransmission caches its decoded ImageData and
+        // hands the exact allocation straight into PendingTransmit.
+        let cmd = Command::parse("a=t,i=41,f=32,s=1,v=1;BQYH/w==").unwrap();
+        assert!(state.retire_retransmission(&cmd).is_some());
+        let predecoded_key = state
+            .predecoded_retransmission
+            .as_ref()
+            .filter(|(id, _)| *id == 41)
+            .expect("single-command retransmission must stash predecoded image")
+            .1
+            .allocation_key();
+        let res = state.feed_command(cmd);
+        assert!(matches!(res.completion, CommandCompletion::Partial));
+        let pending = state.take_pending_transmit().expect("pending transmit");
+        assert_eq!(pending.img.allocation_key(), predecoded_key);
+        let done = state.complete_transmit(pending);
+        assert!(matches!(done.completion, CommandCompletion::Finished(_)));
+        assert!(state.predecoded_retransmission.is_none());
+        assert_eq!(state.image(41).unwrap().rgba.as_slice(), &[5, 6, 7, 255]);
+    }
+
+    #[test]
+    fn retransmission_does_not_retire_when_transient_cpu_is_exhausted() {
+        let limits = crate::GraphicsLimits {
+            image_bytes: 64,
+            retained_bytes: 128,
+            animation_bytes: 64,
+            transient_cpu_bytes: 128,
+            process_cpu_bytes: 256,
+            ..crate::GraphicsLimits::default()
+        };
+        let budget = crate::GraphicsBudget::isolated(limits).unwrap();
+        let mut state = KittyState::new(budget.clone());
+        state.feed("a=t,i=42,f=32,s=1,v=1;AQID/w==");
+        assert_eq!(state.image(42).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
+
+        let _held = budget.reserve_transient_cpu(128).unwrap();
+        assert!(
+            state
+                .retire_retransmission(&Command::parse("a=t,i=42,f=32,s=1,v=1;BQYH/w==").unwrap())
+                .is_none()
+        );
+        state.feed("a=t,i=42,f=32,s=1,v=1;BQYH/w==");
+        assert_eq!(
+            state.image(42).unwrap().rgba.as_slice(),
+            &[1, 2, 3, 255],
+            "exhausted transient budget must not retire old image"
+        );
+    }
+
+    #[test]
+    fn retransmission_respects_cross_terminal_process_cpu_pressure() {
+        // Other terminals hold 192 of 200 bytes while term1 holds 4; freeing
+        // term1's 4 bytes still cannot fit an 8-byte replacement (9-byte cap).
+        let limits = crate::GraphicsLimits {
+            image_bytes: 128,
+            retained_bytes: 128,
+            animation_bytes: 128,
+            transient_cpu_bytes: 192,
+            process_cpu_bytes: 200,
+            ..crate::GraphicsLimits::default()
+        };
+        let term1_budget = crate::GraphicsBudget::isolated(limits).unwrap();
+        let term2_budget = term1_budget.terminal_scope();
+        let term3_budget = term1_budget.terminal_scope();
+        let mut state1 = KittyState::new(term1_budget);
+        state1.feed("a=t,i=43,f=32,s=1,v=1;AQID/w==");
+        let _other2 = term2_budget.reserve_image_cpu(128).unwrap();
+        let _other3 = term3_budget.reserve_image_cpu(64).unwrap();
+        assert!(
+            state1
+                .retire_retransmission(
+                    &Command::parse("a=t,i=43,f=32,s=2,v=1;BQYH/wgJCv8=").unwrap()
+                )
+                .is_none()
+        );
+        state1.feed("a=t,i=43,f=32,s=2,v=1;BQYH/wgJCv8=");
+        assert_eq!(
+            state1.image(43).unwrap().rgba.as_slice(),
+            &[1, 2, 3, 255],
+            "cross-terminal process CPU pressure must not evict term1's image"
+        );
+
+        // Under process pressure (`process_cpu_bytes: 200`, 64-byte stored image,
+        // 30 bytes held elsewhere), a corrupt replacement `f=100;AAAA` whose decode
+        // scratch exceeds available process memory must be refused WITHOUT deleting
+        // the existing image or its placements.
+        let pressure_budget = crate::GraphicsBudget::isolated(limits).unwrap();
+        let other_term = pressure_budget.terminal_scope();
+        let mut pressure = KittyState::new(pressure_budget);
+        let zero_64 = "AAAA".repeat(21) + "AA==";
+        let ones_64 = "////".repeat(21) + "/w==";
+        pressure.feed(&format!("a=t,i=44,f=32,s=4,v=4;{zero_64}"));
+        pressure.feed("a=p,i=44,p=1,U=1,c=1,r=1");
+        assert_eq!(pressure.image(44).unwrap().byte_len(), 64);
+        let _held_elsewhere = other_term.reserve_image_cpu(30).unwrap();
+        let corrupt = Command::parse("a=t,i=44,f=100;AAAA").unwrap();
+        assert!(pressure.retire_retransmission(&corrupt).is_none());
+        pressure.feed("a=t,i=44,f=100;AAAA");
+        assert_eq!(pressure.image(44).unwrap().rgba.as_slice(), &[0; 64]);
+        assert!(pressure.virtual_placement(44, 1).is_some());
+
+        // Under a tight per-terminal `retained_bytes` quota (`64`) with room in
+        // `process_cpu_bytes` (`256`), predecoding in `query_scope` still lets a
+        // valid 64-byte single-command replacement retire and succeed.
+        let tight_limits = crate::GraphicsLimits {
+            image_bytes: 64,
+            retained_bytes: 64,
+            animation_bytes: 64,
+            transient_cpu_bytes: 192,
+            process_cpu_bytes: 256,
+            ..crate::GraphicsLimits::default()
+        };
+        let solo_budget = crate::GraphicsBudget::isolated(tight_limits).unwrap();
+        let mut solo = KittyState::new(solo_budget);
+        solo.feed(&format!("a=t,i=45,f=32,s=4,v=4;{zero_64}"));
+        assert_eq!(solo.image(45).unwrap().byte_len(), 64);
+        solo.feed(&format!("a=t,i=45,f=32,s=4,v=4;{ones_64}"));
+        assert_eq!(solo.image(45).unwrap().rgba.as_slice(), &[255; 64]);
+    }
     #[test]
     fn retransmission_preserves_other_partial_uploads_and_cancels_its_partial_frame() {
         let mut state = KittyState::default();
@@ -4691,5 +4896,62 @@ mod tests {
         assert_eq!(state.image(63).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
         state.feed("i=63,m=0;/w==");
         assert_eq!(state.image(63).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn invalid_retransmissions_preserve_existing_image_frames_and_placements() {
+        let seed = |id: u32| {
+            let mut state = KittyState::default();
+            state.feed(&format!("a=t,i={id},f=32,s=1,v=1;AQID/w=="));
+            state.feed(&format!("a=p,i={id},p=1,U=1,c=1,r=1"));
+            state.feed(&format!("a=f,i={id},f=32,s=1,v=1,z=37;AQID/w=="));
+            state.feed(&format!("a=a,i={id},s=3"));
+            state
+        };
+
+        for (label, body) in [
+            ("short f=32 payload", "a=t,i=64,f=32,s=1,v=1;AAAA"),
+            ("corrupt f=100 PNG", "a=t,i=64,f=100;AAAA"),
+            ("unknown format f=99", "a=t,i=64,f=99,s=1,v=1;AQID/w=="),
+            (
+                "unsupported medium t=f",
+                "a=t,i=64,t=f,f=32,s=1,v=1;AQID/w==",
+            ),
+            ("corrupt zlib o=z", "a=t,i=64,f=32,s=1,v=1,o=z;AAAA"),
+            ("invalid base64", "a=t,i=64,f=32,s=1,v=1;!!!"),
+            (
+                "chunk-1 unknown format f=99",
+                "a=t,i=64,m=1,f=99,s=1,v=1;AQID",
+            ),
+            (
+                "chunk-1 unsupported medium t=f",
+                "a=t,i=64,m=1,t=f,f=32,s=1,v=1;AQID",
+            ),
+            ("chunk-1 missing dimensions", "a=t,i=64,m=1,f=32;AQID"),
+            ("chunk-1 zero width", "a=t,i=64,m=1,f=32,s=0,v=1;AQID"),
+        ] {
+            let mut state = seed(64);
+            assert!(
+                state
+                    .retire_retransmission(&Command::parse(body).unwrap())
+                    .is_none(),
+                "{label}: invalid retransmission must not plan retirement"
+            );
+            state.feed(body);
+            assert_eq!(
+                state.image(64).expect(label).rgba.as_slice(),
+                &[1, 2, 3, 255],
+                "{label}: stored image pixels must remain intact"
+            );
+            assert_eq!(state.frames(64).len(), 1, "{label}: frames must remain");
+            assert!(
+                state.animation(64).is_some(),
+                "{label}: animation must remain"
+            );
+            assert!(
+                state.virtual_placement(64, 1).is_some(),
+                "{label}: virtual placement must remain"
+            );
+        }
     }
 }

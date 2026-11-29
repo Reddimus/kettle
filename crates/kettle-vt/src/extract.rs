@@ -5876,4 +5876,39 @@ mod animation_graphics_reply_tests {
             assert_eq!(got_replies, want_replies, "chunk_size={chunk_size}");
         }
     }
+
+    #[test]
+    fn extractor_invalid_retransmission_emits_no_delete_chunk_and_preserves_image() {
+        for (body, expected_error) in [
+            ("a=t,i=401,f=32,s=1,v=1;AAAA", "\x1b_Gi=401;EINVAL:"),
+            ("a=t,i=401,f=100;AAAA", "\x1b_Gi=401;EINVAL:"),
+            ("a=t,i=401,f=99,s=1,v=1;AQID/w==", "\x1b_Gi=401;EINVAL:"),
+            (
+                "a=t,i=401,t=f,f=32,s=1,v=1;AQID/w==",
+                "\x1b_Gi=401;ENOTSUP:",
+            ),
+            ("a=t,i=401,f=32,s=1,v=1,o=z;AAAA", "\x1b_Gi=401;EINVAL:"),
+        ] {
+            let mut extractor = root();
+            let mut deletions = 0;
+            let mut animations = 0;
+            let mut replies = Vec::new();
+            extractor.feed_with(
+                format!("\x1b_G{body}\x1b\\").as_bytes(),
+                |_, chunk| match chunk {
+                    Chunk::DeleteImages(_) => deletions += 1,
+                    Chunk::Animation { .. } => animations += 1,
+                    Chunk::GraphicsReply(reply) => replies.push(reply.encode()),
+                    _ => {}
+                },
+            );
+            assert_eq!(deletions, 0, "{body}: must not emit DeleteImages");
+            assert_error(&(replies, animations), expected_error);
+            assert_eq!(
+                extractor.kitty().image(401).unwrap().rgba.as_slice(),
+                &[255, 0, 0, 255, 0, 0, 255, 255],
+                "{body}: root pixels must survive failed replacement"
+            );
+        }
+    }
 }

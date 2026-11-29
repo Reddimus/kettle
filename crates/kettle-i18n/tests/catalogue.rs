@@ -460,7 +460,7 @@ fn settings_descriptions_are_short_and_translated() {
         }
     }
     assert_eq!(
-        descriptions, 68,
+        descriptions, 88,
         "every curated field and keybind has its own description"
     );
 }
