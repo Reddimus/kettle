@@ -62,6 +62,13 @@ For changes that need explanation, describe the bug, fix and test rationale in
 the commit body. Keep PRs focused enough to review as one change. Explain the
 trigger, resulting behavior and validation; name any remaining limitation.
 
+Write all GitHub PRs, documents, and comments so they are clear, easy to follow,
+and as short as reasonably possible without sacrificing quality. Write from the
+perspective of another contributor, reviewer, or user reading it for the first
+time, and omit local-only context unless it is directly relevant to the writing.
+Include videos, GIFs, images, or Mermaid diagrams whenever they serve as helpful
+visual aids.
+
 Before requesting review, check that:
 
 - the change stays within its intended scope and reuses the owning crate's APIs;
@@ -69,7 +76,9 @@ Before requesting review, check that:
 - help, README, docs, installer and desktop/man-page assets agree where affected;
 - user-visible changes have an `Unreleased` changelog entry;
 - required local checks pass, and native checks or skips are recorded;
-- the PR explains the user impact and any security or compatibility tradeoff.
+- the PR explains the user impact and any security or compatibility tradeoff;
+- PR text, docs, and comments are concise, free of irrelevant local context,
+  and include helpful visuals or diagrams where appropriate.
 
 ## Project layout
 

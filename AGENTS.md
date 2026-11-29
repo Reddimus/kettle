@@ -46,10 +46,18 @@ actually run. Record skipped checks and the reason.
 
 ## Documentation
 
-Keep user-visible flags and behavior synchronized across clap help, README,
-`docs/`, installer scripts, desktop/man-page assets, and tests. Architecture
-changes belong in `docs/ARCHITECTURE.md`; verification changes belong in
-`docs/TESTING.md`.
+- Keep user-visible flags and behavior synchronized across clap help, README,
+  `docs/`, installer scripts, desktop/man-page assets, and tests. Architecture
+  changes belong in `docs/ARCHITECTURE.md`; verification changes belong in
+  `docs/TESTING.md`.
+- Keep GitHub PRs, documents, and comments clear, easy to follow, and as short
+  as reasonably possible without sacrificing quality.
+- Write from the perspective of another contributor, reviewer, or user reading
+  it for the first time. Omit local-only context (machine names, scratch paths,
+  personal tool workflows, or prior session state) unless directly relevant to
+  the writing.
+- Include videos, GIFs, images, or Mermaid diagrams whenever they serve as
+  helpful visual aids.
 
 ## Code Review Rules
 

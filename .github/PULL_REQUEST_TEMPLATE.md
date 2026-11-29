@@ -1,7 +1,8 @@
 <!--
 Thanks for the PR! kettle lands one bounded change at a time (see
-CONTRIBUTING.md). This template mirrors that shape so any reader can
-reproduce your reasoning and verify the change without spelunking the diff.
+CONTRIBUTING.md). Keep PR text clear, concise, self-contained for a first-time
+reader, and free of irrelevant local context; include videos, GIFs, images, or
+Mermaid diagrams whenever they help.
 -->
 
 ## Summary
@@ -22,7 +23,8 @@ behind the change.
 Short description of the implementation. Where does the new logic live
 (pure helper? action handler? CLI surface?), and what wires it in?
 If you added a drift-guard test, mention which class of regression it
-catches.
+catches. Add a screenshot, GIF, video, or Mermaid diagram if it makes UI
+or flow changes faster to follow.
 -->
 
 ## Verification
