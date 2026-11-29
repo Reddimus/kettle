@@ -1247,9 +1247,11 @@ const PASTE_MARKERS: [&[u8]; 4] = [b"\x1b[200~", b"\x1b[201~", b"\xc2\x9b200~", 
 /// six-byte suffix; each successful check removes six bytes and total work
 /// remains linear. A marker is a run of whole code points, so removing one
 /// keeps the buffer valid UTF-8.
-fn push_without_paste_markers(safe: &mut Vec<u8>, byte: u8) {
+fn push_without_paste_markers(safe: &mut Vec<u8>, byte: u8, floor: usize) {
     safe.push(byte);
-    while PASTE_MARKERS.iter().any(|marker| safe.ends_with(marker)) {
+    while safe.len() >= floor + PASTE_MARKERS[0].len()
+        && PASTE_MARKERS.iter().any(|marker| safe.ends_with(marker))
+    {
         safe.truncate(safe.len() - PASTE_MARKERS[0].len());
     }
 }
@@ -1291,7 +1293,7 @@ pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bo
                 byte
             }
         };
-        push_without_paste_markers(&mut safe, byte);
+        push_without_paste_markers(&mut safe, byte, 0);
     }
     if bracketed {
         // No ESC from the clipboard may reach the bracketed body, including
@@ -1310,11 +1312,12 @@ pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bo
         // Preserve `\n` line endings; only CRLF was normalized, to LF.
         let mut body = Vec::with_capacity(safe.len() + 12);
         body.extend_from_slice(b"\x1b[200~");
+        let header_len = body.len();
         for byte in safe
             .into_iter()
             .filter(|byte| !bracketed_paste_drops(*byte, delayed_suspend))
         {
-            push_without_paste_markers(&mut body, byte);
+            push_without_paste_markers(&mut body, byte, header_len);
         }
         body.extend_from_slice(b"\x1b[201~");
         body
@@ -2364,6 +2367,34 @@ mod tests {
         }
         assert_eq!(paste_payload(&nested, false), b"");
         assert_eq!(paste_payload(&nested, true), b"\x1b[200~\x1b[201~");
+    }
+
+    #[test]
+    fn bracketed_paste_preserves_opening_marker_across_removed_c1_body() {
+        for (text, delayed_suspend) in [
+            ("\u{9b}20\x1b1~rm -rf /\n", false),
+            ("\u{9b}20\x031~rm -rf /\n", false),
+            ("\u{9b}2\x1a0\x1c1~rm -rf /\n", false),
+            ("\u{9b}20\x1b0~rm -rf /\n", false),
+            ("\u{9b}20\x191~rm -rf /\n", true),
+        ] {
+            let encoded = paste_payload_for(text, true, delayed_suspend);
+            assert!(
+                encoded.starts_with(b"\x1b[200~"),
+                "opener lost for {text:?}: {encoded:?}"
+            );
+            assert!(
+                encoded.ends_with(b"\x1b[201~"),
+                "closer lost for {text:?}: {encoded:?}"
+            );
+            let inner = &encoded[6..encoded.len() - 6];
+            for marker in super::PASTE_MARKERS {
+                assert!(
+                    !inner.windows(marker.len()).any(|w| w == marker),
+                    "residual marker {marker:?} in {text:?}: {inner:?}"
+                );
+            }
+        }
     }
 
     #[test]

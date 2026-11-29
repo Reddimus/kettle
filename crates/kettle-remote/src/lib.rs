@@ -2701,18 +2701,19 @@ pub fn detect_ssh(argv: &[String]) -> Option<RemoteContext> {
     options.unreproducible |= config_unreproducible;
     let host = target?.to_owned();
     let user = flag_user;
-    if host.is_empty() {
+    if host.is_empty() || host.starts_with('-') {
         return None;
     }
-    // SECURITY: reject any host/user that carries a control
-    // char or escapes the conservative per-field charset, so a token that could
-    // break out of the auto-executed Reconnect command never becomes a
-    // RemoteContext. The reconnect client receives these as literal arguments.
+    // SECURITY: reject any host/user that carries a control char, begins with
+    // `-` (which OpenSSH would interpret as a flag when spawned), or escapes
+    // the conservative per-field charset, so a token that could break out of
+    // the auto-executed Reconnect command never becomes a RemoteContext. The
+    // reconnect client receives these as literal arguments.
     if !field_is_safe(&host, SSH_HOST_EXTRA) {
         return None;
     }
     if let Some(u) = &user
-        && !field_is_safe(u, SSH_USER_EXTRA)
+        && (u.is_empty() || u.starts_with('-') || !field_is_safe(u, SSH_USER_EXTRA))
     {
         return None;
     }
@@ -2920,9 +2921,10 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
     // kubectl's namespace, `-u user` is a uid inside the container: whichever
     // of those names part of the ENDPOINT is captured, the rest are consumed
     // so their values never pass for the container itself.
+    let mut options_enabled = true;
     while i < argv.len() {
         let a = &argv[i];
-        if a == "--" {
+        if options_enabled && a == "--" {
             // What follows `--` is NOT the same thing for every CLI, and
             // guessing costs an endpoint:
             //
@@ -2944,10 +2946,11 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
             {
                 break;
             }
+            options_enabled = false;
             i += 1;
             continue;
         }
-        if let Some(flag) = a.strip_prefix("--") {
+        if options_enabled && let Some(flag) = a.strip_prefix("--") {
             i += apply_long_option(
                 flag,
                 argv.get(i + 1).map(String::as_str),
@@ -2956,7 +2959,8 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
             );
             continue;
         }
-        if let Some(bundle) = a.strip_prefix('-').filter(|rest| !rest.is_empty()) {
+        if options_enabled && let Some(bundle) = a.strip_prefix('-').filter(|rest| !rest.is_empty())
+        {
             i += apply_short_option(
                 runtime,
                 bundle,
@@ -2993,11 +2997,15 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
     if parse.implicit_name {
         return None;
     }
-    // SECURITY: reject a container token that carries a control char or
-    // escapes the conservative charset, so it can never become a RemoteContext
-    // whose reconnect command the caller spawns directly.
+    // SECURITY: reject an empty container token, a token starting with `-`
+    // (which the runtime would parse as a flag), or one that carries a control
+    // char or escapes the conservative charset, so it can never become a
+    // RemoteContext whose reconnect command the caller spawns directly.
     let container = parse.container?;
-    if !field_is_safe(&container, CONTAINER_EXTRA) {
+    if container.is_empty()
+        || container.starts_with('-')
+        || !field_is_safe(&container, CONTAINER_EXTRA)
+    {
         return None;
     }
     parse.options.executable = absolute_client_executable(&argv[0]);
@@ -3365,7 +3373,11 @@ pub fn clone_session_command(ctx: &RemoteContext) -> Option<SessionCommand> {
             user,
             options,
         } => {
-            if options.unreproducible || has_control_char(host) {
+            if options.unreproducible
+                || host.is_empty()
+                || host.starts_with('-')
+                || has_control_char(host)
+            {
                 return None;
             }
             if options
@@ -3403,7 +3415,7 @@ pub fn clone_session_command(ctx: &RemoteContext) -> Option<SessionCommand> {
                 }
             }
             let destination = if let Some(u) = user {
-                if has_control_char(u) {
+                if u.is_empty() || u.starts_with('-') || has_control_char(u) {
                     return None;
                 }
                 format!("{u}@{host}")
@@ -3424,6 +3436,8 @@ pub fn clone_session_command(ctx: &RemoteContext) -> Option<SessionCommand> {
                     .config
                     .as_deref()
                     .is_some_and(|path| !connection_path_is_absolute(path))
+                || container.is_empty()
+                || container.starts_with('-')
                 || has_control_char(container)
             {
                 return None;
@@ -8091,6 +8105,69 @@ mod tests {
                 let args = [program, "-NoExit", flag, "ZQB4AGkAdAAgADAA"].map(String::from);
                 assert!(shell_launch_is_interactive(&args), "{args:?}");
             }
+        }
+    }
+
+    #[test]
+    fn regression_leading_dash_host_user_or_container_is_rejected() {
+        for args in [
+            ["ssh", "-l", "-F.sshconfig", "box"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["ssh", "--", "-F.sshconfig"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["docker", "exec", "-it", "--", "-privileged", "/bin/sh"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["lxc-attach", "-n", "--privileged"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        ] {
+            if args[0] == "ssh" {
+                assert!(detect_ssh(&args).is_none(), "{args:?}");
+            } else {
+                assert!(detect_container(&args).is_none(), "{args:?}");
+            }
+        }
+
+        for context in [
+            RemoteContext::Ssh {
+                host: "-F.sshconfig".into(),
+                user: None,
+                options: SshOptions::default(),
+            },
+            RemoteContext::Ssh {
+                host: String::new(),
+                user: None,
+                options: SshOptions::default(),
+            },
+            RemoteContext::Ssh {
+                host: "box".into(),
+                user: Some("-oProxyCommand=id".into()),
+                options: SshOptions::default(),
+            },
+            RemoteContext::Ssh {
+                host: "box".into(),
+                user: Some(String::new()),
+                options: SshOptions::default(),
+            },
+            RemoteContext::Container {
+                runtime: ContainerRuntime::Docker,
+                container: "--privileged".into(),
+                options: ContainerOptions::default(),
+            },
+            RemoteContext::Container {
+                runtime: ContainerRuntime::Podman,
+                container: String::new(),
+                options: ContainerOptions::default(),
+            },
+        ] {
+            assert!(clone_session_command(&context).is_none(), "{context:?}");
         }
     }
 }

@@ -349,6 +349,9 @@ pub struct LuaEngine {
     /// own runaway and report success; this flag cannot be reached from Lua.
     budget_tripped: Arc<AtomicBool>,
     pattern_budget: Arc<crate::lua_pattern::Budget>,
+    /// Enforce `ChunkMode::Text` on Rust-side `load(...)` calls when the VM is
+    /// sandboxed (`Safe` / `Restricted`), refusing precompiled bytecode chunks.
+    text_only_chunks: bool,
 }
 
 impl LuaEngine {
@@ -481,6 +484,49 @@ impl LuaEngine {
             // loadfile / dofile read arbitrary files; deny.
             globals.set("loadfile", mlua::Value::Nil)?;
             globals.set("dofile", mlua::Value::Nil)?;
+            // Disallow dumping or loading precompiled Lua bytecode in sandboxed VMs.
+            if let Ok(string_tbl) = globals.get::<mlua::Table>("string") {
+                string_tbl.set("dump", mlua::Value::Nil)?;
+            }
+            let orig_load: mlua::Function = globals.get("load")?;
+            globals.set(
+                "load",
+                lua.create_function(
+                    move |lua_ctx, args: mlua::MultiValue| -> mlua::Result<mlua::MultiValue> {
+                        let items: Vec<mlua::Value> = args.into_iter().collect();
+                        let chunk = items.first().cloned().unwrap_or(mlua::Value::Nil);
+                        let chunkname = items.get(1).cloned().unwrap_or(mlua::Value::Nil);
+                        let mode = items.get(2).cloned().unwrap_or(mlua::Value::Nil);
+                        let has_env = items.len() >= 4;
+                        let env = items.get(3).cloned().unwrap_or(mlua::Value::Nil);
+                        match &mode {
+                            mlua::Value::Nil => {}
+                            mlua::Value::String(s) => {
+                                let bytes = s.as_bytes();
+                                if bytes.contains(&b'b') || !bytes.contains(&b't') {
+                                    return Ok(mlua::MultiValue::from_vec(vec![
+                                        mlua::Value::Nil,
+                                        mlua::Value::String(lua_ctx.create_string(
+                                            "attempt to load a binary chunk (mode is 't')",
+                                        )?),
+                                    ]));
+                                }
+                            }
+                            _ => {
+                                return Err(mlua::Error::RuntimeError(
+                                    "bad argument #3 to 'load' (string expected)".into(),
+                                ));
+                            }
+                        }
+                        let text_mode = lua_ctx.create_string("t")?;
+                        if has_env {
+                            orig_load.call((chunk, chunkname, text_mode, env))
+                        } else {
+                            orig_load.call((chunk, chunkname, text_mode))
+                        }
+                    },
+                )?,
+            )?;
             // package.loadlib loads native shared libraries → can
             // execute arbitrary code. Always nil in safe mode.
             if let Ok(pkg) = globals.get::<mlua::Table>("package") {
@@ -974,6 +1020,7 @@ impl LuaEngine {
             hook_fires,
             budget_tripped,
             pattern_budget,
+            text_only_chunks: !matches!(sandbox, LuaSandbox::Trusted),
         })
     }
 
@@ -1350,9 +1397,11 @@ impl LuaEngine {
     fn exec_open_file(&self, file: std::fs::File, path: &Path) -> Result<()> {
         let text = Self::read_script(file, path)?;
         self.arm_budget();
-        self.lua
-            .load(&text)
-            .set_name(path.display().to_string())
+        let mut chunk = self.lua.load(&text).set_name(path.display().to_string());
+        if self.text_only_chunks {
+            chunk = chunk.set_mode(mlua::chunk::ChunkMode::Text);
+        }
+        chunk
             .exec()
             .with_context(|| format!("execute lua script {}", path.display()))?;
         Ok(())
@@ -1364,9 +1413,11 @@ impl LuaEngine {
     /// `nil`.
     pub fn eval_str(&self, expr: &str) -> Result<String> {
         self.arm_budget();
-        let v: mlua::Value = self
-            .lua
-            .load(expr)
+        let mut chunk = self.lua.load(expr);
+        if self.text_only_chunks {
+            chunk = chunk.set_mode(mlua::chunk::ChunkMode::Text);
+        }
+        let v: mlua::Value = chunk
             .eval()
             .with_context(|| format!("eval lua expr {expr:?}"))?;
         match v {
@@ -3586,5 +3637,91 @@ mod tests {
         let cmds3 = eng.drain_commands();
         assert_eq!(cmds3.len(), 1);
         assert!(matches!(&cmds3[0], LuaCommand::SendText(s) if s == "post-drain"));
+    }
+
+    #[test]
+    fn sandbox_rejects_lua_bytecode_and_nils_string_dump() {
+        let trusted = LuaEngine::new_with_sandbox("Default", kettle_config::LuaSandbox::Trusted)
+            .expect("trusted");
+        let bytecode_hex = trusted
+            .eval_str(
+                "local d = string.dump(function() return 42 end) \
+                 return (d:gsub('.', function(c) return string.format('%02x', string.byte(c)) end))",
+            )
+            .expect("trusted string.dump");
+        // Trusted retains binary load capability.
+        assert_eq!(
+            trusted
+                .eval_str(&format!(
+                    "local bc = ('{bytecode_hex}'):gsub('..', function(h) return string.char(tonumber(h, 16)) end) \
+                     return assert(load(bc))()"
+                ))
+                .expect("trusted load bytecode"),
+            "42"
+        );
+
+        let dir = kettle_test_support::private_tempdir("kettle-lua-bytecode-");
+        let bc_script = dir.path().join("bin.lua");
+        std::fs::write(&bc_script, "\x1bLua\x54\x00").expect("write signature script");
+
+        for sandbox in [
+            kettle_config::LuaSandbox::Safe,
+            kettle_config::LuaSandbox::Restricted,
+        ] {
+            let eng = LuaEngine::new_with_sandbox("Default", sandbox).expect("sandbox");
+            assert_eq!(
+                eng.eval_str("return type(string.dump)").expect("dump type"),
+                "nil",
+                "{sandbox:?}: string.dump must be nil"
+            );
+            let res = eng
+                .eval_str(&format!(
+                    "local bc = ('{bytecode_hex}'):gsub('..', function(h) return string.char(tonumber(h, 16)) end) \
+                     local f1, e1 = load(bc) \
+                     local f2, e2 = load(bc, 'c', 'b') \
+                     local f3, e3 = load(bc, 'c', 'bt') \
+                     local sent = false \
+                     local f4, e4 = load(function() if not sent then sent = true; return bc end end) \
+                     assert(f1 == nil and type(e1) == 'string', 'omitted mode') \
+                     assert(f2 == nil and type(e2) == 'string', 'b mode') \
+                     assert(f3 == nil and type(e3) == 'string', 'bt mode') \
+                     assert(f4 == nil and type(e4) == 'string', 'reader mode') \
+                     return 'rejected'"
+                ))
+                .expect("load bytecode checks");
+            assert_eq!(res, "rejected", "{sandbox:?}");
+
+            // Text chunks preserve Lua's 3-arg vs 4-arg _ENV semantics.
+            assert_eq!(
+                eng.eval_str("return assert(load('return math.abs(-42)'))()")
+                    .expect("3-arg text load keeps globals"),
+                "42",
+                "{sandbox:?}"
+            );
+            assert_eq!(
+                eng.eval_str("return assert(load('return x', 'c', 't', { x = 7 }))()")
+                    .expect("4-arg custom env"),
+                "7",
+                "{sandbox:?}"
+            );
+            assert_eq!(
+                eng.eval_str("return tostring(assert(load('return math', 'c', 't', {}))())")
+                    .expect("4-arg empty env hides globals"),
+                "nil",
+                "{sandbox:?}"
+            );
+
+            // Rust entry points also refuse binary chunk headers.
+            let eval_err = eng.eval_str("\x1bLua\x54\x00").unwrap_err();
+            assert!(
+                format!("{eval_err:#}").contains("binary chunk"),
+                "{sandbox:?}: {eval_err:#}"
+            );
+            let file_err = eng.exec_file(&bc_script).unwrap_err();
+            assert!(
+                format!("{file_err:#}").contains("binary chunk"),
+                "{sandbox:?}: {file_err:#}"
+            );
+        }
     }
 }
