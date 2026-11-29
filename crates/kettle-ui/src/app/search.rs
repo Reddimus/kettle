@@ -169,13 +169,22 @@ impl App {
                             &term,
                             prev_span,
                             prev_history,
-                            MAX_LOGICAL_LINE_EXPANSION,
                         )
                     },
                 );
             ws.search.visible.clear();
             ws.search.visible_scan = None;
             ws.search.visible_key = None;
+            if anchored
+                && matches!(
+                    ws.search.status,
+                    kettle_render::SearchStatus::Start
+                        | kettle_render::SearchStatus::End
+                        | kettle_render::SearchStatus::Wrapped
+                )
+            {
+                ws.search.status = kettle_render::SearchStatus::Match;
+            }
             if !anchored {
                 ws.search.focused = None;
                 ws.search.focused_history_state = None;
@@ -1589,16 +1598,28 @@ impl App {
             && previous_token.query_revision == token.query_revision
             && previous_token.layout.columns == token.layout.columns
             && previous_token.layout.screen_lines == token.layout.screen_lines
+            && ws.search.background.is_none()
             && try_commit_anchored_focus(&mut ws.search, |prev_span, prev_history, compiled| {
                 kettle_core::search::anchor_span_after_output(
                     compiled,
                     &term,
                     prev_span,
                     prev_history,
-                    kettle_core::MAX_SEARCH_LOGICAL_LINE_CONTEXT,
                 )
             })
         {
+            ws.search.visible.clear();
+            ws.search.visible_scan = None;
+            ws.search.visible_key = None;
+            ws.search.visible_turn_pending = false;
+            if matches!(
+                ws.search.status,
+                kettle_render::SearchStatus::Start
+                    | kettle_render::SearchStatus::End
+                    | kettle_render::SearchStatus::Wrapped
+            ) {
+                ws.search.status = kettle_render::SearchStatus::Match;
+            }
             ws.search.scan_token = Some(token);
         }
         ws.search.set_scan_token(token);
@@ -2681,9 +2702,9 @@ fn try_commit_anchored_focus(
     search: &mut crate::search_input::SearchState,
     anchor: impl FnOnce(
         kettle_core::SearchSpan,
-        (bool, u64),
+        (bool, u64, u64),
         &mut kettle_core::CompiledSearch,
-    ) -> Option<(kettle_core::SearchSpan, (bool, u64))>,
+    ) -> Option<(kettle_core::SearchSpan, (bool, u64, u64))>,
 ) -> bool {
     let (Some(prev_span), Some(prev_history), Some(compiled)) = (
         search.focused,

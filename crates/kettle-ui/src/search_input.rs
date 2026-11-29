@@ -9,9 +9,10 @@ pub(crate) struct SearchState {
     pub(crate) highlight_compiled: Option<kettle_core::CompiledSearch>,
     pub(crate) compiled_revision: Option<u64>,
     pub(crate) focused: Option<kettle_core::SearchSpan>,
-    /// `(alt_screen, history_origin + history_size)` captured alongside
-    /// `focused` so non-reflow output can shift `focused` cleanly.
-    pub(crate) focused_history_state: Option<(bool, u64)>,
+    /// `(alt_screen, history_origin + history_size, partial_scroll_generation)`
+    /// captured alongside `focused` so non-reflow output can shift `focused` cleanly.
+    pub(crate) focused_history_state: Option<(bool, u64, u64)>,
+    pub(crate) tick_cache: std::cell::RefCell<Option<SearchTickCache>>,
     pub(crate) revealed_focus: Option<kettle_core::SearchSpan>,
     pub(crate) visible: Vec<kettle_core::SearchSpan>,
     pub(crate) visible_truncated: bool,
@@ -49,6 +50,24 @@ pub(crate) struct SearchState {
     pub(crate) searching_label_wake: Option<std::time::Instant>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SearchTickCacheKey {
+    pub(crate) count_token: Option<kettle_core::SearchScanToken>,
+    pub(crate) count_complete: bool,
+    pub(crate) count_len: usize,
+    pub(crate) visible_key: Option<VisibleSearchKey>,
+    pub(crate) visible_len: usize,
+    pub(crate) focused: Option<kettle_core::SearchSpan>,
+    pub(crate) history_origin: u64,
+    pub(crate) history_size: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SearchTickCache {
+    pub(crate) key: SearchTickCacheKey,
+    pub(crate) ticks: Vec<kettle_render::SearchMatchTick>,
+}
+
 /// How long the full scan waits for typing to pause.
 pub(crate) const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -66,6 +85,7 @@ impl Default for SearchState {
             compiled_revision: None,
             focused: None,
             focused_history_state: None,
+            tick_cache: std::cell::RefCell::new(None),
             revealed_focus: None,
             visible: Vec::new(),
             visible_truncated: false,

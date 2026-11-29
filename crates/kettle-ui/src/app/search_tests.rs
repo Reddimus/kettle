@@ -1592,6 +1592,7 @@ fn collect_search_match_ticks_bounds_dedups_and_keeps_focused() {
     );
     let ticks = super::redraw::collect_search_match_ticks(
         Some(&spans),
+        true,
         &[],
         Some(focused),
         1_000,
@@ -1607,4 +1608,63 @@ fn collect_search_match_ticks_bounds_dedups_and_keeps_focused() {
         "focused match row must always survive bounded stride sampling"
     );
     assert_eq!(ticks.iter().filter(|t| t.focused).count(), 1);
+
+    // Partial background count scans must preserve visible viewport match ticks.
+    let old_scrollback = vec![kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(-200, 0),
+        kettle_core::SearchPoint::new(-200, 3),
+    )];
+    let viewport_hit = vec![kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(2, 0),
+        kettle_core::SearchPoint::new(2, 3),
+    )];
+    let merged = super::redraw::collect_search_match_ticks(
+        Some(&old_scrollback),
+        false,
+        &viewport_hit,
+        None,
+        1_000,
+        500,
+    );
+    assert_eq!(merged.len(), 2);
+    assert!(merged.iter().any(|t| t.row == 1_502));
+}
+
+#[test]
+fn search_step_match_in_anchored_fast_path_clears_stale_visible_and_preserves_focus() {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    let mut parser: Processor = Default::default();
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(24, 10));
+        term.grid_mut().update_history(50);
+        parser.advance(&mut *term, b"hit_one\r\nalpha\r\nhit_one\r\n");
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("hit_one", 1024);
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 1);
+    App::update_search_for_pane(&mut ws, pane, 1);
+    ws.search.background = None;
+    let first_focus = ws.search.focused.expect("initial focus");
+    assert!(!ws.search.visible.is_empty());
+    assert!(ws.search.visible_key.is_some());
+
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"more\r\nmore\r\n");
+    }
+    App::search_step_match_in(&mut ws, false);
+    assert!(ws.search.visible_key.is_none());
+    assert!(ws.search.visible.is_empty());
+    while ws.search.background.is_some() {
+        App::update_search_for_pane(&mut ws, pane, 2);
+    }
+    let next_focus = ws.search.focused.expect("stepped focus");
+    assert_ne!(next_focus, first_focus);
 }

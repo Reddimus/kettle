@@ -714,6 +714,7 @@ impl Overlay {
             || self.edit_title.is_some()
             || !self.hint_labels.is_empty()
             || self.media_viewer_rect.is_some()
+            || self.context_menu.is_some()
     }
 
     /// The size chip's text while it shows: `resize_overlay_text`, or the

@@ -203,7 +203,11 @@ fn growth_limited_by_history_pull_adds_blank_lines_below() {
     assert_eq!(pulled.history_size(), 0);
 
     grid.resize_pulling_history(true, 4, 1, 0);
-    assert_eq!(column_text(&grid, 0), "cd..", "the lines below come back blank");
+    assert_eq!(
+        column_text(&grid, 0),
+        "cd..",
+        "the lines below come back blank"
+    );
     assert_eq!(column_text(&grid, -2), "abcd..");
     assert_eq!(grid.history_size(), 2);
     assert_eq!(grid.history_origin(), 0);
@@ -248,7 +252,11 @@ fn growth_limited_by_history_pull_keeps_a_full_history() {
         assert_eq!(id(&grid), before, "pull {pull}");
         let oldest = -(grid.history_size() as i32);
         let blanks = ".".repeat(3 - pull);
-        assert_eq!(column_text(&grid, oldest), format!("bcd{blanks}"), "pull {pull}");
+        assert_eq!(
+            column_text(&grid, oldest),
+            format!("bcd{blanks}"),
+            "pull {pull}"
+        );
         let viewport_top = -(grid.display_offset() as i32);
         assert_eq!(grid[Line(viewport_top)][Column(0)].c, 'b', "pull {pull}");
     }

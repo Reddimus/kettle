@@ -9366,6 +9366,41 @@ fn modal_focus_renders_unfocused_cursor_without_losing_selection_focus() {
         0,
         "hidden unfocused style must hide cursor when a modal owns focus"
     );
+
+    let standalone_menu = Overlay {
+        window_focused: true,
+        cursor_visible: false,
+        context_menu: Some(ContextMenu {
+            status: None,
+            picker_header_height: 0.0,
+            picker_footer: None,
+            anchor: (80.0, 20.0),
+            rows: vec![ContextMenuRow {
+                label: "Copy".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            highlight: 0,
+            scroll_offset: 0,
+            panel_w_clamped: 160.0,
+            panel_h_clamped: 0.0,
+            a11y_label: None,
+        }),
+        ..Overlay::default()
+    };
+    assert!(standalone_menu.modal_owns_focus());
+    cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hollow;
+    let menu_hollow = capture(
+        &mut renderer,
+        &cfg,
+        std::slice::from_ref(&view),
+        &standalone_menu,
+    );
+    assert!(
+        cursor_pixels(&menu_hollow, &cfg, &snap) > 10,
+        "standalone context menu must also draw the unfocused hollow cursor"
+    );
+    assert!(renderer.cursor_quad_range.is_none());
 }
 }
 

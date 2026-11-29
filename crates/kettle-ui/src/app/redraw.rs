@@ -20,16 +20,20 @@ pub(super) const ECHO_SETTLE_ENABLED: bool = cfg!(target_os = "macos");
 /// `now` inside the typing-echo window after the last keystroke?
 pub(super) fn collect_search_match_ticks(
     count_spans: Option<&[kettle_core::SearchSpan]>,
+    count_complete: bool,
     visible_spans: &[kettle_core::SearchSpan],
     focused: Option<kettle_core::SearchSpan>,
     history_origin: u64,
     history_size: usize,
 ) -> Vec<kettle_render::SearchMatchTick> {
-    let spans = match count_spans {
-        Some(spans) if !spans.is_empty() => spans,
-        _ => visible_spans,
+    let complete_count = count_complete.then_some(count_spans).flatten();
+    let use_complete_count = complete_count.is_some_and(|spans| !spans.is_empty());
+    let span_count = if use_complete_count {
+        complete_count.map_or(0, <[kettle_core::SearchSpan]>::len)
+    } else {
+        count_spans.map_or(0, <[kettle_core::SearchSpan]>::len) + visible_spans.len()
     };
-    if spans.is_empty() && focused.is_none() {
+    if span_count == 0 && focused.is_none() {
         return Vec::new();
     }
     let Ok(history_i64) = i64::try_from(history_size) else {
@@ -40,13 +44,27 @@ pub(super) fn collect_search_match_ticks(
         (rel >= 0).then(|| history_origin.saturating_add(rel as u64))
     };
     let focused_row = focused.and_then(|span| to_row(span.start.line));
-    let mut rows: Vec<(u64, bool)> = spans
-        .iter()
-        .filter_map(|span| {
-            let row = to_row(span.start.line)?;
-            Some((row, focused == Some(*span) || focused_row == Some(row)))
-        })
-        .collect();
+    let mut rows: Vec<(u64, bool)> =
+        Vec::with_capacity(span_count + usize::from(focused_row.is_some()));
+    if use_complete_count {
+        if let Some(spans) = complete_count {
+            for span in spans {
+                if let Some(row) = to_row(span.start.line) {
+                    rows.push((row, focused == Some(*span) || focused_row == Some(row)));
+                }
+            }
+        }
+    } else {
+        for span in count_spans
+            .into_iter()
+            .flatten()
+            .chain(visible_spans.iter())
+        {
+            if let Some(row) = to_row(span.start.line) {
+                rows.push((row, focused == Some(*span) || focused_row == Some(row)));
+            }
+        }
+    }
     if let Some(row) = focused_row {
         rows.push((row, true));
     }
@@ -84,6 +102,41 @@ pub(super) fn collect_search_match_ticks(
         indices.sort_unstable();
     }
     indices.into_iter().map(|i| deduped[i]).collect()
+}
+
+pub(super) fn collect_search_match_ticks_cached(
+    s: &crate::search_input::SearchState,
+    history_origin: u64,
+    history_size: usize,
+) -> Vec<kettle_render::SearchMatchTick> {
+    let key = crate::search_input::SearchTickCacheKey {
+        count_token: s.count_scan.as_ref().map(|scan| scan.token),
+        count_complete: s.count_scan.as_ref().is_some_and(|scan| scan.complete),
+        count_len: s.count_scan.as_ref().map_or(0, |scan| scan.spans.len()),
+        visible_key: s.visible_key,
+        visible_len: s.visible.len(),
+        focused: s.focused,
+        history_origin,
+        history_size,
+    };
+    if let Some(cached) = s.tick_cache.borrow().as_ref()
+        && cached.key == key
+    {
+        return cached.ticks.clone();
+    }
+    let ticks = collect_search_match_ticks(
+        s.count_scan.as_ref().map(|scan| scan.spans.as_slice()),
+        key.count_complete,
+        &s.visible,
+        s.focused,
+        history_origin,
+        history_size,
+    );
+    *s.tick_cache.borrow_mut() = Some(crate::search_input::SearchTickCache {
+        key,
+        ticks: ticks.clone(),
+    });
+    ticks
 }
 
 pub(super) fn typed_recently(
@@ -499,7 +552,7 @@ impl App {
             };
         }
         let mut highlights = Vec::new();
-        let mut match_ticks = Vec::new();
+        let mut tick_grid_state = None;
         if let Some(pane_id) = s.target_pane
             && let Some(pane) = ws.mux.panes.get(&pane_id)
             && let Ok(term) = pane.term.term.lock()
@@ -508,15 +561,7 @@ impl App {
             let display_offset = term.grid().display_offset();
             let screen_lines = term.screen_lines();
             let last_column = term.last_column().0;
-            let history_size = term.grid().history_size();
-            let history_origin = term.grid().history_origin();
-            match_ticks = collect_search_match_ticks(
-                s.count_scan.as_ref().map(|scan| scan.spans.as_slice()),
-                &s.visible,
-                s.focused,
-                history_origin,
-                history_size,
-            );
+            tick_grid_state = Some((term.grid().history_origin(), term.grid().history_size()));
             let offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
             let visible_top = -offset;
             let visible_bottom = i32::try_from(screen_lines.saturating_sub(1))
@@ -556,6 +601,11 @@ impl App {
                 }
             }
         }
+        let match_ticks = if let Some((history_origin, history_size)) = tick_grid_state {
+            collect_search_match_ticks_cached(s, history_origin, history_size)
+        } else {
+            Vec::new()
+        };
         let confirm_dialog = confirm_dialog_early;
         let mut search_query = s.query().to_string();
         let mut search_cursor = s.editor.cursor();

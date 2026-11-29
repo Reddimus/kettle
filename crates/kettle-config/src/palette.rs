@@ -398,10 +398,12 @@ impl PaletteLabel {
     }
 }
 
-/// Natural-language search aliases that help users find common actions by
-/// intent (zooming, version info, shortcuts, preferences, sessions) when
-/// few label rows match directly. Kept out of primary labels so exact label
-/// matches and existing highlighted positions are unchanged.
+/// Word-boundary intent aliases that help users find common actions by
+/// intent (zooming, version info, shortcuts, preferences, sessions) even when
+/// multiple unrelated label rows match strongly (such as `"preferences"`
+/// matching `"Preferences: …"` rows while still needing `Settings…`). Kept
+/// out of primary labels so exact label matches and highlighted positions are
+/// unchanged.
 fn search_synonyms(action: &Action, language: Language) -> &'static [&'static str] {
     use Action::*;
     match (action, language) {
@@ -466,6 +468,17 @@ fn fold_synonym_text(text: &str) -> String {
         .collect()
 }
 
+fn synonym_matches_word_boundary(syn_folded: &str, q_folded: &str) -> bool {
+    syn_folded.char_indices().any(|(idx, _)| {
+        let at_boundary = idx == 0
+            || syn_folded[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|prev| !prev.is_alphanumeric());
+        at_boundary && syn_folded[idx..].starts_with(q_folded)
+    })
+}
+
 fn search_synonyms_match(query: &str, action: &Action, language: Language, alias: bool) -> bool {
     let q_folded = fold_synonym_text(query.trim());
     if q_folded.chars().count() < DESCRIPTION_PASS_MIN_CHARS {
@@ -473,11 +486,11 @@ fn search_synonyms_match(query: &str, action: &Action, language: Language, alias
     }
     search_synonyms(action, language)
         .iter()
-        .any(|syn| fold_synonym_text(syn).contains(&q_folded))
+        .any(|syn| synonym_matches_word_boundary(&fold_synonym_text(syn), &q_folded))
         || (alias
             && search_synonyms(action, Language::En)
                 .iter()
-                .any(|syn| fold_synonym_text(syn).contains(&q_folded)))
+                .any(|syn| synonym_matches_word_boundary(&fold_synonym_text(syn), &q_folded)))
 }
 
 /// One row the palette ranks: its label, the action it runs, and whether
@@ -1733,5 +1746,14 @@ mod tests {
                 tr.language()
             );
         }
+        // Interior substrings must not trigger unrelated synonym rows.
+        assert!(!found("space", &EN).contains(&SaveLayout));
+        assert!(!search_synonyms_match(
+            "keys",
+            &ShowKeybinds,
+            Language::En,
+            false
+        ));
+        assert!(!found("form", &ES).contains(&About));
     }
 }

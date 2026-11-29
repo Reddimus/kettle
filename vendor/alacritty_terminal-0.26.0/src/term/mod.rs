@@ -417,6 +417,7 @@ pub struct Term<T> {
     may_have_partial_wraps: bool,
     conformance_level: u8,
     input_reset_generation: u64,
+    partial_scroll_generation: u64,
     keyboard_locked: bool,
     local_echo: bool,
     reverse_wrap: bool,
@@ -789,6 +790,7 @@ impl<T> Term<T> {
             may_have_partial_wraps: false,
             conformance_level: 5,
             input_reset_generation: 0,
+            partial_scroll_generation: 0,
             keyboard_locked: false,
             local_echo: false,
             reverse_wrap: false,
@@ -1295,6 +1297,12 @@ impl<T> Term<T> {
         self.input_reset_generation
     }
 
+    /// Monotonic counter incremented when scrolling inside a partial vertical or
+    /// horizontal margin region, where screen rows need not move uniformly with history.
+    pub fn partial_scroll_generation(&self) -> u64 {
+        self.partial_scroll_generation
+    }
+
     /// ANSI mode 2 inhibits keyboard-originated input.
     #[inline]
     pub fn keyboard_locked(&self) -> bool {
@@ -1444,6 +1452,21 @@ impl<T> Term<T> {
         })
     }
 
+    fn record_partial_scroll_if_needed(&mut self, origin: Line, lines: usize) {
+        let effective_lines = lines.min((self.scroll_region.end - origin).0.max(0) as usize);
+        if effective_lines == 0 {
+            return;
+        }
+        let columns = self.horizontal_region();
+        let partial_region = origin != Line(0)
+            || self.scroll_region.end != Line(self.screen_lines() as i32)
+            || columns.start != 0
+            || columns.end != self.columns();
+        if partial_region {
+            self.partial_scroll_generation = self.partial_scroll_generation.wrapping_add(1);
+        }
+    }
+
     /// Partial-width scrolls cannot rotate rows into history or rotate a whole-line selection.
     fn scroll_partial_region(&mut self, origin: Line, lines: usize, down: bool) -> bool {
         let columns = self.horizontal_region();
@@ -1532,6 +1555,7 @@ impl<T> Term<T> {
         if lines == 0 {
             return;
         }
+        self.record_partial_scroll_if_needed(origin, lines);
 
         if lines > 0 && self.scroll_partial_region(origin, lines, true) {
             return;
@@ -1585,6 +1609,7 @@ impl<T> Term<T> {
             lines,
             (self.scroll_region.end - self.scroll_region.start).0 as usize,
         );
+        self.record_partial_scroll_if_needed(origin, lines);
 
         if lines > 0 && self.scroll_partial_region(origin, lines, false) {
             return;
