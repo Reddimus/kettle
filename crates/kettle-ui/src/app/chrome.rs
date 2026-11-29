@@ -582,7 +582,7 @@ impl App {
         if ws.macos_titlebar_tabs && !ws.linux_titlebar {
             return (
                 crate::macos_symbols::rasterize_titlebar_symbol("plus", 13.0, scale),
-                crate::macos_symbols::rasterize_titlebar_symbol("chevron.down", 9.5, scale),
+                crate::macos_symbols::rasterize_titlebar_symbol("chevron.down", 10.5, scale),
             );
         }
         (None, None)

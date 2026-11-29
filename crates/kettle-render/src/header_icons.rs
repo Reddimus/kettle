@@ -108,9 +108,9 @@ fn icon_ink_styled(icon: HeaderIcon, x: f32, y: f32, yaru: bool) -> bool {
     match icon {
         HeaderIcon::TabNew => {
             if yaru {
-                in_outline(p, (1.5, 1.5, 14.5, 14.5), 2.5, 1.5)
-                    || segment_distance(p, (4.75, 8.0), (11.25, 8.0)) <= 0.8
-                    || segment_distance(p, (8.0, 4.75), (8.0, 11.25)) <= 0.8
+                in_outline(p, (1.5, 1.5, 13.5, 13.5), 2.5, 1.5)
+                    || segment_distance(p, (4.75, 7.5), (10.25, 7.5)) <= 0.78
+                    || segment_distance(p, (7.5, 4.75), (7.5, 10.25)) <= 0.78
             } else {
                 in_outline(p, (1.0, 1.0, 15.0, 15.0), 3.0, 2.0)
                     || ((4.0..=12.0).contains(&x) && (7.0..=9.0).contains(&y))
@@ -118,17 +118,26 @@ fn icon_ink_styled(icon: HeaderIcon, x: f32, y: f32, yaru: bool) -> bool {
             }
         }
         HeaderIcon::ChevronDown => {
-            let r = if yaru { 0.85 } else { 1.0 };
+            let r = if yaru { 0.9 } else { 1.0 };
             segment_distance(p, (4.0, 6.0), (8.0, 10.0)) <= r
                 || segment_distance(p, (8.0, 10.0), (12.0, 6.0)) <= r
         }
-        HeaderIcon::MainMenu => [3.0, 8.0, 13.0]
-            .into_iter()
-            .any(|row| capsule((2.0, row), (14.0, row))),
+        HeaderIcon::MainMenu => {
+            if yaru {
+                [3.5, 8.5, 13.5]
+                    .into_iter()
+                    .any(|row| segment_distance(p, (2.5, row), (13.5, row)) <= 0.78)
+            } else {
+                [3.0, 8.0, 13.0]
+                    .into_iter()
+                    .any(|row| capsule((2.0, row), (14.0, row)))
+            }
+        }
         HeaderIcon::Find => {
             let r = (x - 6.5).hypot(y - 6.5);
             if yaru {
-                (3.8..=5.2).contains(&r) || segment_distance(p, (10.3, 10.3), (14.0, 14.0)) <= 0.85
+                (3.55..=5.35).contains(&r)
+                    || segment_distance(p, (10.2, 10.2), (13.8, 13.8)) <= 0.85
             } else {
                 (3.5..=5.5).contains(&r) || segment_distance(p, (10.5, 10.5), (14.0, 14.0)) <= 1.1
             }
@@ -595,5 +604,24 @@ mod tests {
         assert_eq!(quads.len(), 3);
         assert_eq!(quads[0].pos, [14.0, 24.0]);
         assert_eq!(quads[0].size, [2.0, 1.0]);
+    }
+
+    #[test]
+    fn yaru_1x_icons_reach_full_peak_opacity() {
+        for icon in [
+            HeaderIcon::TabNew,
+            HeaderIcon::ChevronDown,
+            HeaderIcon::MainMenu,
+            HeaderIcon::Find,
+        ] {
+            let mask = header_icon_mask_styled(icon, 16, true);
+            assert_eq!(
+                mask.iter().copied().max(),
+                Some(255),
+                "{icon:?} at 16px Yaru should reach full peak opacity"
+            );
+        }
+        let tab = header_icon_mask_styled(HeaderIcon::TabNew, 16, true);
+        assert_eq!(tab[7 * 16 + 7], 255);
     }
 }

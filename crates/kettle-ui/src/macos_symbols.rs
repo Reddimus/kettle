@@ -204,6 +204,16 @@ fn rasterize_symbol_uncached(name: &str, size_pt: f32, scale: f32) -> Option<Sym
             alpha.push(row[x * 4 + 3]);
         }
     }
+    // Thin diagonal SF Symbols (e.g. 1x `chevron.down`) can peak below full
+    // coverage; stretch peak stroke alpha to 255 so ink contrast matches `+`.
+    if let Some(max_alpha) = alpha.iter().copied().max()
+        && (96..255).contains(&max_alpha)
+    {
+        let max_u32 = u32::from(max_alpha);
+        for a in &mut alpha {
+            *a = ((u32::from(*a) * 255 + max_u32 / 2) / max_u32).min(255) as u8;
+        }
+    }
     Some(SymbolMask {
         width,
         height,
@@ -227,12 +237,12 @@ mod tests {
         for scale in [1.0_f32, 2.0] {
             let plus = rasterize_symbol_uncached("plus", 13.0, scale).expect("plus symbol");
             assert!(plus.width >= 10 && plus.height >= 10);
-            assert!(plus.alpha.iter().copied().max().unwrap_or(0) >= 200);
+            assert_eq!(plus.alpha.iter().copied().max(), Some(255));
 
-            let chevron =
-                rasterize_symbol_uncached("chevron.down", 9.5, scale).expect("chevron.down symbol");
+            let chevron = rasterize_symbol_uncached("chevron.down", 10.5, scale)
+                .expect("chevron.down symbol");
             assert!(chevron.width >= 8 && chevron.height >= 4);
-            assert!(chevron.alpha.iter().copied().max().unwrap_or(0) >= 200);
+            assert_eq!(chevron.alpha.iter().copied().max(), Some(255));
 
             // Verify downward orientation: top half spans wider than the bottom tip.
             let active_rows: Vec<u32> = (0..chevron.height)

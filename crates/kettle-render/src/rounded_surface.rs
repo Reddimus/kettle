@@ -1,6 +1,10 @@
 //! Bounded filled and stroked rounded surfaces for ordered UI layers.
 use crate::upload::{RetainedBytes, UploadCounters, UploadCounts, write_buffer_if_changed};
 use bytemuck::{Pod, Zeroable};
+/// `params.z` mode that rounds only the surface's top corners (leaving bottom
+/// corners square), used by fullscreen modal scrims inside rounded CSD frames.
+pub(crate) const SHAPE_TOP_ROUNDED: f32 = 5.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct RoundedSurface {
@@ -47,7 +51,8 @@ fn linear(c:vec3<f32>) -> vec3<f32> {
  return select(c/12.92,pow((c+vec3<f32>(0.055))/vec3<f32>(1.055),vec3<f32>(2.4)),c>vec3<f32>(0.04045));
 }
 @fragment fn fs(in:Out) -> @location(0) vec4<f32> {
- let radius=clamp(in.params.x,0.0,min(in.size.x,in.size.y)*0.5);
+ let max_radius=clamp(in.params.x,0.0,min(in.size.x,in.size.y)*0.5);
+ let radius=select(max_radius,0.0,in.params.z==5.0 && in.local.y>in.size.y*0.5);
  let q=abs(in.local-in.size*0.5)-(in.size*0.5-vec2<f32>(radius));
  var distance=length(max(q,vec2<f32>(0.0)))+min(max(q.x,q.y),0.0)-radius;
  let p=(in.local-in.size*0.5)/(in.size*0.5);

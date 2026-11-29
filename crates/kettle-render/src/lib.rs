@@ -1704,7 +1704,7 @@ impl Renderer {
                         tabbar.new_tab_menu,
                         tabbar.hovered_new_tab_menu,
                         tabbar.pressed_new_tab_menu,
-                        false,
+                        tabbar.new_tab_menu_open,
                     ),
                     (
                         tabbar.new_tab,
@@ -5874,6 +5874,16 @@ impl Renderer {
                     a,
                 ]
             };
+            let rounded_top_backdrop = tabbar.linux_rounded_top_corners
+                && tabbar.height > 0.0
+                && cfg.tab_bar_pos == kettle_config::TabBarPos::Top;
+            settings_surfaces.push(modal_backdrop_surface(
+                rgba(theme.background, set.backdrop_alpha()),
+                rgba(theme.background, 0.0),
+                (sw, sh),
+                self.scale,
+                rounded_top_backdrop,
+            ));
             let mut shape = |r: Rect4, fill: Rgb, alpha, stroke: Rgb, border, radius| {
                 settings_surfaces.push(rounded_surface::RoundedSurface {
                     pos: [r.0, r.1],
@@ -5883,14 +5893,6 @@ impl Renderer {
                     params: [radius * self.scale, border * self.scale, 0.0, 0.0],
                 });
             };
-            shape(
-                (0.0, 0.0, sw, sh),
-                theme.background,
-                set.backdrop_alpha(),
-                theme.background,
-                0.0,
-                0.0,
-            );
             shape(layout.rect, theme.background, 1.0, border, 1.0, 6.0);
             if let Some(side) = layout.sidebar_rect {
                 shape(
@@ -6165,6 +6167,19 @@ impl Renderer {
                     alpha,
                 ]
             };
+            let black = Rgb::new(0, 0, 0);
+            if sw > 0.0 && sh > 0.0 {
+                let rounded_top_backdrop = tabbar.linux_rounded_top_corners
+                    && tabbar.height > 0.0
+                    && cfg.tab_bar_pos == kettle_config::TabBarPos::Top;
+                confirmation_surfaces.push(modal_backdrop_surface(
+                    rgba(black, 0.45),
+                    rgba(black, 0.0),
+                    (sw, sh),
+                    self.scale,
+                    rounded_top_backdrop,
+                ));
+            }
             let mut shape = |rect: Rect4,
                              fill: Rgb,
                              alpha: f32,
@@ -6182,8 +6197,6 @@ impl Renderer {
                     });
                 }
             };
-            let black = Rgb::new(0, 0, 0);
-            shape((0.0, 0.0, sw, sh), black, 0.45, black, 0.0, 0.0, 0.0);
             shape(
                 layout.rect,
                 theme.background,
@@ -7402,6 +7415,28 @@ mod pick_titlebar_bg_tests {
             pick_titlebar_bg(&cfg, &theme, cfg.resolved_accent(&theme), false, true),
             accent
         );
+    }
+}
+
+/// Build the fullscreen modal backdrop quad, rounding top outer corners on
+/// Linux CSD frames so dimming scrims never paint square notches past the header.
+fn modal_backdrop_surface(
+    fill: [f32; 4],
+    stroke: [f32; 4],
+    (sw, sh): (f32, f32),
+    scale: f32,
+    rounded_top: bool,
+) -> rounded_surface::RoundedSurface {
+    rounded_surface::RoundedSurface {
+        pos: [0.0, 0.0],
+        size: [sw, sh],
+        fill,
+        stroke,
+        params: if rounded_top {
+            [12.0 * scale, 0.0, rounded_surface::SHAPE_TOP_ROUNDED, 0.0]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        },
     }
 }
 

@@ -1124,7 +1124,7 @@ pub(crate) fn header_icon_buttons(bar: &TabBar) -> impl Iterator<Item = HeaderIc
             bar.new_tab_menu,
             bar.hovered_new_tab_menu,
             bar.pressed_new_tab_menu,
-            false,
+            bar.new_tab_menu_open,
         ),
     ]
     .into_iter()
@@ -2418,6 +2418,13 @@ mod tests {
                     (HeaderIcon::MainMenu, bar.new_tab_menu, false)
                 ]
             );
+            bar.new_tab_menu_open = true;
+            assert!(
+                header_icon_buttons(&bar)
+                    .find(|b| b.icon == HeaderIcon::MainMenu)
+                    .is_some_and(|b| b.toggled)
+            );
+            bar.new_tab_menu_open = false;
             assert!(main_menu_icon(&bar));
             let mut masks = IconMasks::default();
             for HeaderIconButton {
@@ -3062,7 +3069,7 @@ pub(crate) fn joined_new_tab_quads(
                 bar.hovered_new_tab_menu,
                 bar.pressed_new_tab_menu,
                 bar.new_tab_menu_open,
-                bar.hovered_new_tab || bar.hovered_new_tab_menu,
+                bar.hovered_new_tab || bar.hovered_new_tab_menu || bar.new_tab_menu_open,
                 true,
             )
         } else {
@@ -3072,7 +3079,9 @@ pub(crate) fn joined_new_tab_quads(
                 bar.hovered_linux_new_tab_split_menu,
                 bar.pressed_linux_new_tab_split_menu,
                 bar.linux_new_tab_split_menu_open,
-                bar.hovered_new_tab || bar.hovered_linux_new_tab_split_menu,
+                bar.hovered_new_tab
+                    || bar.hovered_linux_new_tab_split_menu
+                    || bar.linux_new_tab_split_menu_open,
                 false,
             )
         };
@@ -3128,7 +3137,7 @@ fn joined_group_fill_color(chrome: Rgb, foreground: Rgb) -> Rgb {
 }
 
 fn joined_group_fill(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Option<Rgb> {
-    (bar.hovered_new_tab || bar.hovered_new_tab_menu)
+    (bar.hovered_new_tab || bar.hovered_new_tab_menu || bar.new_tab_menu_open)
         .then(|| joined_group_fill_color(chrome, foreground))
 }
 
@@ -3170,7 +3179,9 @@ pub(crate) fn linux_split_plus_background(bar: &TabBar, chrome: Rgb, foreground:
         false,
     )
     .or_else(|| {
-        (bar.hovered_new_tab || bar.hovered_linux_new_tab_split_menu)
+        (bar.hovered_new_tab
+            || bar.hovered_linux_new_tab_split_menu
+            || bar.linux_new_tab_split_menu_open)
             .then(|| joined_group_fill_color(chrome, foreground))
     })
     .unwrap_or(chrome)
@@ -3185,7 +3196,9 @@ pub(crate) fn linux_split_menu_background(bar: &TabBar, chrome: Rgb, foreground:
         bar.linux_new_tab_split_menu_open,
     )
     .or_else(|| {
-        (bar.hovered_new_tab || bar.hovered_linux_new_tab_split_menu)
+        (bar.hovered_new_tab
+            || bar.hovered_linux_new_tab_split_menu
+            || bar.linux_new_tab_split_menu_open)
             .then(|| joined_group_fill_color(chrome, foreground))
     })
     .unwrap_or(chrome)
@@ -3229,11 +3242,16 @@ mod compact_header_tests {
             bar.new_tab_menu_open = true;
             let open = joined_new_tab_quads(&bar, bg, fg, scale);
             assert!(open.len() > idle.len());
-            assert!(
-                open[..open.len() - 1]
-                    .iter()
-                    .all(|q| q.pos[0] >= bar.new_tab_menu.0)
-            );
+            assert!(open.iter().any(|q| q.pos[0] <= bar.new_tab.0
+                && q.pos[0] + q.size[0] >= bar.new_tab_menu.0 + bar.new_tab_menu.2));
+            let toggled_fill = flat_button_fill(bg, fg, false, false, true).unwrap();
+            let toggled_color = rect(0.0, 0.0, 1.0, 1.0, toggled_fill, 1.0).color;
+            let toggled_quads: Vec<_> = open[..open.len() - 1]
+                .iter()
+                .filter(|q| q.color == toggled_color)
+                .collect();
+            assert!(!toggled_quads.is_empty());
+            assert!(toggled_quads.iter().all(|q| q.pos[0] >= bar.new_tab_menu.0));
         }
     }
 
@@ -3253,6 +3271,20 @@ mod compact_header_tests {
             bar.hovered_linux_new_tab_split_menu = true;
             let split = joined_new_tab_quads(&bar, bg, fg, scale);
             assert!(split.len() >= 3);
+            bar.hovered_linux_new_tab_split_menu = false;
+            bar.linux_new_tab_split_menu_open = true;
+            let split_open = joined_new_tab_quads(&bar, bg, fg, scale);
+            assert!(split_open.iter().any(|q| q.pos[0] <= bar.new_tab.0
+                && q.pos[0] + q.size[0]
+                    >= bar.linux_new_tab_split_menu.0 + bar.linux_new_tab_split_menu.2));
+            assert_eq!(
+                linux_split_plus_background(&bar, bg, fg),
+                joined_group_fill_color(bg, fg)
+            );
+            assert_eq!(
+                linux_split_menu_background(&bar, bg, fg),
+                flat_button_fill(bg, fg, false, false, true).unwrap()
+            );
             let hquads = horizontal_tab_quads(
                 &bar,
                 bar.band,
