@@ -7,8 +7,10 @@ pub(super) fn normalized_ime_preedit(
     (!text.is_empty()).then_some((text, selection))
 }
 
-fn current_ime_owner(ws: &WindowState) -> crate::window_state::ImePreeditOwner {
-    if ws.search.open {
+pub(super) fn current_ime_owner(ws: &WindowState) -> crate::window_state::ImePreeditOwner {
+    if ws.confirm_dialog.is_some() || ws.context_menu.is_some() {
+        crate::window_state::ImePreeditOwner::Other
+    } else if ws.search.open {
         crate::window_state::ImePreeditOwner::Search
     } else if modal_holds_cursor_steady(ws) {
         crate::window_state::ImePreeditOwner::Other

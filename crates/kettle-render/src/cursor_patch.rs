@@ -986,6 +986,7 @@ impl Renderer {
     /// crop exactly. A menu surface's bounds include its whole shadow.
     fn inexact_draws_touch(&self, near: PixelBox) -> bool {
         for pipeline in [
+            &self.rounded_surfaces,
             &self.toast_surfaces,
             &self.menu_surfaces,
             &self.menu_swatch_surfaces,
@@ -1018,6 +1019,10 @@ impl Renderer {
             .card_posters
             .as_ref()
             .is_some_and(|posters| any_rect_touches(posters.drawn_rects()))
+            || self
+                .lane_img
+                .as_ref()
+                .is_some_and(|lanes| any_rect_touches(lanes.drawn_rects()))
             || any_rect_touches(self.imgs.drawn_rects())
             || any_rect_touches(self.media_receipt_img.drawn_rects())
             || self
@@ -1034,6 +1039,9 @@ impl Renderer {
             .all(|quad| quad_is_snap_stable_near(quad, near))
             && [
                 &self.pane_bases,
+                &self.pane_dimming,
+                &self.text_decorations,
+                &self.lane_quads,
                 &self.card_base,
                 &self.card_cursors,
                 &self.card_decoration,
@@ -2595,6 +2603,85 @@ mod tests {
             renderer.cursor_patch_for_tests(&cfg).is_ok(),
             "dismissal clears the overlap"
         );
+    }
+
+    #[test]
+    fn cursor_patch_checks_cover_every_scene_layer() {
+        let src = production_source();
+        let inexact = src
+            .split("fn inexact_draws_touch(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn quads_are_snap_stable_near(").next())
+            .expect("inexact_draws_touch body");
+        let snap = src
+            .split("fn quads_are_snap_stable_near(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn encode_cursor_patch(").next())
+            .expect("quads_are_snap_stable_near body");
+
+        for field in [
+            "rounded_surfaces",
+            "toast_surfaces",
+            "menu_surfaces",
+            "menu_swatch_surfaces",
+            "card_posters",
+            "lane_img",
+            "imgs",
+            "media_receipt_img",
+            "pane_outlines",
+        ] {
+            assert!(
+                inexact.contains(field),
+                "inexact_draws_touch omitted layer {field}"
+            );
+        }
+        for field in [
+            "pane_bases",
+            "pane_dimming",
+            "text_decorations",
+            "lane_quads",
+            "card_base",
+            "card_cursors",
+            "card_decoration",
+            "overlay_quads",
+            "ime_quads",
+            "menu_quads",
+        ] {
+            assert!(
+                snap.contains(field),
+                "quads_are_snap_stable_near omitted layer {field}"
+            );
+        }
+
+        // A non-modal surface drawn through `rounded_surfaces` (such as a media
+        // transport pill) overlapping the cursor must fail eligibility with `Overlap`.
+        let _serialized = gpu_test_guard();
+        let Some((mut renderer, mut cfg)) = crate::headless_tests::renderer(800, 600) else {
+            return;
+        };
+        let snap_grid = snapshot_of(80, 24, b"\x1b[12;40Hx\x1b[12;40H");
+        stabilize_padding(&renderer, &mut cfg, &snap_grid);
+        let panes = [pane(&snap_grid, 800, 600)];
+        capture(&mut renderer, &cfg, &panes, &focused(false));
+        assert!(renderer.cursor_patch_for_tests(&cfg).is_ok());
+        let overlap = crate::rounded_surface::RoundedSurface {
+            pos: [0.0, 0.0],
+            size: [800.0, 600.0],
+            fill: [1.0, 1.0, 1.0, 0.5],
+            stroke: [0.0; 4],
+            params: [8.0, 0.0, 0.0, 0.0],
+        };
+        renderer
+            .rounded_surfaces
+            .upload(renderer.device.handle(), [800.0, 600.0], &[overlap]);
+        assert_eq!(
+            renderer.cursor_patch_for_tests(&cfg).err(),
+            Some(CursorPatchIneligible::Overlap)
+        );
+        renderer
+            .rounded_surfaces
+            .upload(renderer.device.handle(), [800.0, 600.0], &[]);
+        assert!(renderer.cursor_patch_for_tests(&cfg).is_ok());
     }
 
     /// The combine's sRGB decode and re-encode returns every byte, for the

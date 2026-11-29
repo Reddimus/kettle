@@ -2,8 +2,6 @@
 //! descriptors; live tab moves transfer ownership within one process.
 //! See docs/ARCHITECTURE.md, Detachable tabs.
 
-#![allow(dead_code)]
-
 use std::io;
 use std::os::unix::io::RawFd;
 use std::os::unix::net::UnixStream;
@@ -29,6 +27,7 @@ fn cmsg_buffer(fd_count: usize) -> io::Result<(Vec<u64>, u32, usize)> {
 
 /// Send the full payload and duplicate `fds` for the receiver, retaining ownership
 /// of the originals. I/O errors propagate; an error may follow a partial send.
+#[cfg(test)]
 pub fn send_fds(socket: &UnixStream, payload: &[u8], fds: &[RawFd]) -> io::Result<usize> {
     use std::os::unix::io::AsRawFd;
     if payload.is_empty() {

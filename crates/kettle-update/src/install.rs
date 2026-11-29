@@ -6941,31 +6941,9 @@ fn remove_new_backup_dir_checked(prefix: &Path, path: &Path) -> Result<(), Updat
                 path.display()
             )));
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt as _;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(UpdateError::Transaction(format!(
-                    "new backup path is a reparse point: {}",
-                    path.display()
-                )));
-            }
-        }
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let metadata = fs::symlink_metadata(entry.path())?;
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt as _;
-                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(UpdateError::Transaction(format!(
-                        "new backup cleanup entry is a reparse point: {}",
-                        entry.path().display()
-                    )));
-                }
-            }
             if entry.file_name() != BACKUP_MARKER_FILE || !metadata.file_type().is_file() {
                 return Err(UpdateError::Transaction(format!(
                     "new backup contains unexpected cleanup state: {}",

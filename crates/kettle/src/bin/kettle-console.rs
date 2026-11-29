@@ -48,7 +48,9 @@ fn target_executable() -> PathBuf {
 }
 
 fn should_wait(cli: &cli::Cli) -> bool {
-    cli.cmd.is_some()
+    cli.cmd
+        .as_ref()
+        .is_some_and(|cmd| !matches!(cmd, cli::Cmd::QuickTerminal))
         || cli.list_themes
         || cli.list_keybinds
         || cli.list_actions
@@ -113,6 +115,8 @@ mod tests {
         assert!(!should_wait(["--config", "update"]));
         assert!(!should_wait(["-e", "pwsh"]));
         assert!(!should_wait(["-e", "update"]));
+        assert!(!should_wait(["quick-terminal"]));
+        assert!(should_wait(["mcp"]));
     }
 
     /// `--new-process` (`crates/kettle/src/main.rs`'s explicit
