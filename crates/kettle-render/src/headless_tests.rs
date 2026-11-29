@@ -9622,3 +9622,158 @@ fn prompt_jump_wash_and_exit_status_gutter_bar_render_on_visible_rows() {
     }
 }
 }
+
+fn dense_settings_overlay(row_count: usize) -> SettingsOverlay {
+    let rows = (0..row_count)
+        .map(|i| SettingsRow {
+            label: format!("Setting row {i}"),
+            value: if i % 5 == 0 {
+                "Automatic".into()
+            } else {
+                "On".into()
+            },
+            group: format!("Group {}", i / 4),
+            category: 0,
+            control: if i % 5 == 0 {
+                SettingsControl::Choice
+            } else {
+                SettingsControl::Toggle(true)
+            },
+            reset: Some(i % 2 == 1),
+            value_cols: 10,
+            ..Default::default()
+        })
+        .collect();
+    SettingsOverlay {
+        categories: vec![
+            "Appearance".into(),
+            "Behavior".into(),
+            "Tabs".into(),
+            "Graphics".into(),
+        ],
+        label_cols: 18,
+        value_cols: 12,
+        active_category: 0,
+        rows,
+        focused_row: 0,
+        title: "Settings".into(),
+        hints: vec![("Esc".into(), "Close".into())],
+        search_placeholder: "Search".into(),
+        no_matches: "No matches".into(),
+        reset_label: "Reset".into(),
+        ..Default::default()
+    }
+}
+
+parity_scene! {
+fn settings_renders_all_cards_and_toggles_past_initial_capacity() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(1100, 960) else {
+        return;
+    };
+    let snap = snapshot_of(80, 24, b"settings backdrop");
+    let plain = capture(&mut renderer, &cfg, &[pane(&snap, 1100, 960)], &focused(true));
+
+    let set = dense_settings_overlay(20);
+    let (cw, ch) = (
+        renderer.overlay_text_cell_width(),
+        renderer.overlay_text_line_height(),
+    );
+    let layout = crate::settings_layout(
+        &set,
+        (cw, ch),
+        (1100.0, 960.0),
+        cw,
+        renderer.scale,
+    );
+    assert!(
+        layout.rows.len() >= 10,
+        "expected >= 10 visible rows so rounded surfaces exceed legacy limit 32, got {}",
+        layout.rows.len()
+    );
+
+    let mut overlay = focused(true);
+    overlay.settings = Some(set);
+    let shown = capture(&mut renderer, &cfg, &[pane(&snap, 1100, 960)], &overlay);
+    let count = renderer
+        .rounded_surfaces
+        .uploaded()
+        .expect("retained or cpu uploads")
+        .count();
+    assert!(
+        count > 32,
+        "expected > 32 rounded surfaces for dense Settings panel, got {count}"
+    );
+
+    let (cx, cy, _, _) = layout.content_rect;
+    let last_chip = layout.rows.last().expect("visible rows").chip_rect;
+    let probe_x = (last_chip.0 + last_chip.2 * 0.5) as u32;
+    let probe_y = (last_chip.1 + last_chip.3 * 0.5) as u32;
+    assert_ne!(
+        plain.get_pixel((cx + 8.0) as u32, (cy + 8.0) as u32),
+        shown.get_pixel((cx + 8.0) as u32, (cy + 8.0) as u32),
+        "Settings card surface must render even when instance count exceeds 32"
+    );
+    assert_ne!(
+        plain.get_pixel(probe_x, probe_y),
+        shown.get_pixel(probe_x, probe_y),
+        "last visible Settings control chip/toggle ({ch} line_h) must render"
+    );
+}
+}
+
+parity_scene! {
+fn rounded_surface_layer_grows_dynamically_above_default_capacity() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, _cfg)) = renderer(800, 600) else {
+        return;
+    };
+    let make_batch = |n: usize| -> Vec<crate::rounded_surface::RoundedSurface> {
+        (0..n)
+            .map(|i| crate::rounded_surface::RoundedSurface {
+                pos: [(i % 20) as f32 * 30.0, (i / 20) as f32 * 30.0],
+                size: [20.0, 20.0],
+                fill: [0.2, 0.4, 0.8, 1.0],
+                stroke: [1.0, 1.0, 1.0, 1.0],
+                params: [4.0, 1.0, 0.0, 0.0],
+            })
+            .collect()
+    };
+
+    let first = crate::rounded_surface::DEFAULT_CAPACITY + 12;
+    renderer
+        .rounded_surfaces
+        .upload(renderer.device.handle(), [800.0, 600.0], &make_batch(first));
+    assert_eq!(
+        renderer
+            .rounded_surfaces
+            .uploaded()
+            .expect("uploaded instances after first growth")
+            .count(),
+        first
+    );
+
+    let second = (crate::rounded_surface::DEFAULT_CAPACITY * 2) + 44;
+    renderer
+        .rounded_surfaces
+        .upload(renderer.device.handle(), [800.0, 600.0], &make_batch(second));
+    assert_eq!(
+        renderer
+            .rounded_surfaces
+            .uploaded()
+            .expect("uploaded instances after second growth")
+            .count(),
+        second
+    );
+
+    let over_cap = crate::rounded_surface::MAX_CAPACITY + 1;
+    renderer
+        .rounded_surfaces
+        .upload(renderer.device.handle(), [800.0, 600.0], &make_batch(over_cap));
+    let after_cap = renderer
+        .rounded_surfaces
+        .uploaded()
+        .map_or(0, |items| items.count());
+    assert_eq!(after_cap, 0, "oversized batch past MAX_CAPACITY must fail closed");
+}
+}

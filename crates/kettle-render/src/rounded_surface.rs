@@ -11,7 +11,11 @@ pub(crate) struct RoundedSurface {
     pub params: [f32; 4],
 }
 /// The surfaces a layer draws a frame unless it asks for another limit.
-pub(crate) const DEFAULT_CAPACITY: usize = 32;
+pub(crate) const DEFAULT_CAPACITY: usize = 128;
+
+/// Hard upper bound on rounded surfaces uploaded per pass so pathological
+/// scenes fail bounded rather than allocating unbounded GPU/CPU buffers.
+pub(crate) const MAX_CAPACITY: usize = 4096;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -206,7 +210,7 @@ impl RoundedSurfacePipeline {
     /// Writes only what changed since the last upload (see `upload.rs`).
     pub fn upload(
         &mut self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: [f32; 2],
         data: &[RoundedSurface],
@@ -221,10 +225,32 @@ impl RoundedSurfacePipeline {
             }),
             &self.counters,
         );
-        if data.len() > self.capacity {
-            log::warn!("rounded surface budget exceeded; skipping frame");
+        if data.len() > MAX_CAPACITY {
+            log::warn!(
+                "rounded surface budget exceeded ({} > {MAX_CAPACITY}); skipping frame",
+                data.len()
+            );
             self.count = 0;
             return;
+        }
+        if data.len() > self.capacity {
+            let grown = data.len().next_power_of_two().min(MAX_CAPACITY);
+            let bytes = grown
+                .checked_mul(std::mem::size_of::<RoundedSurface>())
+                .and_then(|n| u64::try_from(n).ok());
+            let Some(size) = bytes else {
+                log::warn!("rounded surface buffer size overflow; skipping frame");
+                self.count = 0;
+                return;
+            };
+            self.instances = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("kettle-rounded-surface-instances"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.capacity = grown;
+            self.instances_held.invalidate();
         }
         write_buffer_if_changed(
             queue,

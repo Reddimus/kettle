@@ -261,10 +261,22 @@ impl RoundedSurfaceLayer {
                 DeviceRef::Cpu,
             ) => {
                 instances.clear();
-                if data.len() > *capacity {
-                    log::warn!("rounded surface budget exceeded; skipping frame");
-                } else if u32::try_from(data.len()).is_ok() {
-                    instances.extend_from_slice(data);
+                if data.len() > crate::rounded_surface::MAX_CAPACITY {
+                    log::warn!(
+                        "rounded surface budget exceeded ({} > {}); skipping frame",
+                        data.len(),
+                        crate::rounded_surface::MAX_CAPACITY
+                    );
+                } else {
+                    if data.len() > *capacity {
+                        *capacity = data
+                            .len()
+                            .next_power_of_two()
+                            .min(crate::rounded_surface::MAX_CAPACITY);
+                    }
+                    if u32::try_from(data.len()).is_ok() {
+                        instances.extend_from_slice(data);
+                    }
                 }
             }
             _ => backend_mismatch(),
