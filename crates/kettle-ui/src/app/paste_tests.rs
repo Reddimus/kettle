@@ -1560,6 +1560,15 @@ fn paste_as_one_line_removes_execution_controls_and_keeps_tabs() {
         let text = super::paste_as_one_line(&(byte as char).to_string());
         assert_eq!(text.as_bytes(), if byte == b'\t' { b"\t" } else { b" " });
     }
+    // C1 controls are replaced with spaces; bidi format characters are stripped.
+    assert_eq!(
+        super::paste_as_one_line("a\u{0085}b\u{009b}201~\u{009d}c\te"),
+        "a b 201~ c\te"
+    );
+    assert_eq!(
+        super::paste_as_one_line("safe\u{202e}evil\u{2066}bidi\u{2069}ok"),
+        "safeevilbidiok"
+    );
 }
 
 #[test]

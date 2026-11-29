@@ -2391,13 +2391,8 @@ const FINDING_ROWS: usize = 4;
 pub(super) fn paste_as_one_line(text: &str) -> String {
     text.replace("\r\n", " ")
         .chars()
-        .map(|c| {
-            if c.is_ascii_control() && c != '\t' {
-                ' '
-            } else {
-                c
-            }
-        })
+        .filter(|&c| !super::title::is_bidi_format_char(c))
+        .map(|c| if c.is_control() && c != '\t' { ' ' } else { c })
         .collect()
 }
 
