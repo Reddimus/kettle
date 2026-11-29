@@ -72,7 +72,7 @@ to validate your edits. Saved changes reload live.
 
 On macOS, familiar `Cmd` shortcuts also work out of the box (`Cmd+T`, `Cmd+D`,
 `Shift+Cmd+D`, `Cmd+C/V`, `Cmd+F`, `Cmd+,`). Open **Keyboard Shortcuts** from
-the Help or new-tab menu—or run `kettle --list-keybinds`—to browse every bound
+the Help or new-tab menu, or run `kettle --list-keybinds`, to browse every bound
 command. See [Getting started](docs/GETTING-STARTED.md) for more.
 
 ## Highlights

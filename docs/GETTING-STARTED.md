@@ -44,7 +44,7 @@ palette (`Ctrl+Shift+K`) for workspace tools:
 - **Profiles (`New Window with Profile` / `--profile NAME`):** Launches a
   separate window and process so per-profile fonts, themes, and settings apply
   cleanly. If you have none yet, **Create Profile…** opens your `profiles/`
-  directory—drop a `NAME.config` file there and reopen the menu.
+  directory; drop a `NAME.config` file there and reopen the menu.
 - **Layouts (`Save Layout…` / `Open Layout…` / `--layout NAME`):** Saves open
   windows, tabs, splits, and working directories (`1–128` characters from ASCII
   letters, digits, `.`, `_`, or `-`, excluding `.` and `..`; quick terminals are
@@ -157,5 +157,5 @@ bottom right (`Ctrl+End` by default) to snap back to live output.
 - **Report a crash or GPU fault:** Attach the latest log from
   `$XDG_STATE_HOME/kettle/crash/` (`~/.local/state/kettle/crash/`) or GPU
   diagnostics from `$XDG_CACHE_HOME/kettle/diagnostics/`
-  (`~/.cache/kettle/diagnostics/`, contains adapter metadata only—no terminal
-  output).
+  (`~/.cache/kettle/diagnostics/`, which contains adapter metadata only, with no
+  terminal output).

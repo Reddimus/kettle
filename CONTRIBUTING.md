@@ -15,10 +15,10 @@ security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 - **Treat boundaries as untrusted:** Enforce explicit limits, permissions, and
   fail-closed behavior across terminal input, escape parsing, local IPC, state
   files, update archives, and installers.
-- **Write targeted tests:** Add a regression that fails without your fix—unit
-  tests alongside code, or cross-crate/subprocess checks in the owning crate's
-  `tests/` directory (use source guards only when behavior tests cannot express
-  a contract).
+- **Write targeted tests:** Add a regression that fails without your fix
+  (unit tests alongside code, or cross-crate/subprocess checks in the owning
+  crate's `tests/` directory); use source guards only when behavior tests cannot
+  express a contract.
 - **Keep docs synchronized:** Update CLI help, guides, assets, and the
   `[Unreleased]` changelog entry together when behavior changes, recording any
   unfinished items on the roadmap or deferred-audit list.
@@ -101,10 +101,10 @@ See [Architecture](docs/ARCHITECTURE.md) for invariants across crate boundaries.
   file packaging/linux/kettle-*.png
   ```
   Commit source and generated assets together
-  ([macOS packaging](packaging/macos/README.md) ·
+  ([macOS packaging](packaging/macos/README.md) and
   [Icon validation](docs/TESTING.md#supply-chain-fixture-gates)).
 
 ## Releasing
 
 Follow [RELEASING.md](docs/RELEASING.md) using `scripts/release.sh` and
-`scripts/tag-release.sh`—never bump versions or tag manually.
+`scripts/tag-release.sh`; never bump versions or tag manually.

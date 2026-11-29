@@ -6,8 +6,8 @@ editing config files. Open it with `Ctrl+,` (`Cmd+,` on macOS) or right-click
 
 A search bar and category sidebar sit alongside the options pane (on narrow
 windows under 640 px, categories become a scrollable horizontal strip). Changed
-settings display a **Reset** control beside them—or an arrow icon on narrow
-rows—and highlighted rows show its label dimmed when already at default.
+settings display a **Reset** control beside them (or an arrow icon on narrow
+rows), and highlighted rows show its label dimmed when already at default.
 
 ## Finding an option
 

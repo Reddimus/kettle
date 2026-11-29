@@ -10,7 +10,7 @@ kettle --update           Convenience alias for interactive `kettle update`
 ```
 
 Kettle omits `-u` to avoid accidental upgrades. Updates never restart running
-windows—open terminals keep running until closed:
+windows; open terminals keep running until closed:
 
 - **Linux:** Replaces files immediately for the next launch, while older running
   processes preserve their taskbar identity for new windows.
@@ -76,7 +76,7 @@ rules.
 
 ## Verification and recovery
 
-Every check below **fails closed**—nothing is modified until signature,
+Every check below **fails closed**: nothing is modified until signature,
 freshness, version, archive, and inner-manifest verification all pass:
 
 ```mermaid

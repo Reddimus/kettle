@@ -9,7 +9,7 @@ These instructions apply to the whole repository.
 - Keep changes scoped. Do not discard or rewrite unrelated work in a dirty
   tree, and do not reformat files outside the task.
 - Use ASCII unless a file already needs Unicode. Keep comments concise and
-  focused on non-obvious invariants or platform behavior—omit PR history and
+  focused on non-obvious invariants or platform behavior; omit PR history and
   step-by-step narration.
 - Treat terminal input, escape-sequence parsing, local IPC, persistence, update
   archives, and installer paths as security boundaries. Enforce explicit size,
@@ -47,7 +47,7 @@ actually run. Record skipped checks and the reason.
 
 ## Documentation
 
-Keep guides short, clear, and easy to scan—link to the owning reference
+Keep guides short, clear, and easy to scan; link to the owning reference
 instead of duplicating detail. Keep user-visible flags and behavior synchronized
 across clap help, README, `docs/`, installer scripts, desktop/man-page assets,
 and tests. Architecture changes belong in `docs/ARCHITECTURE.md`; verification

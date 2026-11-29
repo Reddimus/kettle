@@ -10,8 +10,8 @@
 | `Shift+click` (then drag) | Extend from the anchor or start a selection, bypassing app mouse reporting. Combine with `Option`/`Alt` for a block. |
 | `Shift+right-click` | Extend to the pointer when clicking outside the selection; right-clicking inside opens the context menu. |
 
-By default (`copy-on-select = true`), releasing a drag—or double- or
-triple-clicking—copies text to the clipboard right away (and updates `PRIMARY`
+By default (`copy-on-select = true`), releasing a drag, or double- or
+triple-clicking, copies text to the clipboard right away (and updates `PRIMARY`
 for middle-click paste on Linux). To copy manually, use `Cmd+C` on macOS,
 `Ctrl+Shift+C`, **Copy** in the menu, or vi-mode yank. With nothing selected,
 explicit copy leaves the clipboard untouched unless `smart-copy = false`.
@@ -49,8 +49,8 @@ Press `Cmd+V` on macOS or `Ctrl+Shift+V` on Linux (the window must be focused).
 Kettle checks the clipboard in the same priority order on every platform:
 
 1. **Copied files (`paste-files = on`):** Inserts shell-quoted local paths.
-   Turning this off ignores copied file lists—including plain-text path
-   fallbacks added by file managers—though explicit drag-and-drop still inserts
+   Turning this off ignores copied file lists (including plain-text path
+   fallbacks added by file managers), though explicit drag-and-drop still inserts
    paths. Kettle never uploads files or alters their lifetime.
 2. **Text:** Takes priority over images so spreadsheet cells paste as text.
 3. **Bitmap images (`paste-images = on`):** Saves clipboard screenshots as

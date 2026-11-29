@@ -31,7 +31,7 @@ emit OSC 7 working directories and OSC 133 prompt/command marks.
   `.bash_login` / `.profile`, `/etc/bash.bashrc`, `.bashrc` / `--rcfile`), honors
   `--noprofile` / `--norc`, and loads Kettle's hooks. Explicit `--posix` flags,
   `POSIXLY_CORRECT`, or macOS system Bash 3.2.57 (which ignores `ENV`) launch
-  untouched—use the manual setup below there.
+  untouched; use the manual setup below there.
 - **Fish:** Prepends a private `vendor_conf.d` directory via `XDG_DATA_DIRS`,
   cleans its own temporary entries after startup, and installs hooks at the
   first prompt after your own config runs.
@@ -104,7 +104,7 @@ With `completion-overlay = auto`, Fish and PowerShell share completion
 candidates inside an IDE-style popup above or below your command line (flipping
 whichever side has more space, aligning to the first editable column, or hiding
 below 20 columns). Your shell still owns candidate ranking, quoting, and
-insertion—Kettle never invents completions.
+insertion; Kettle never invents completions.
 
 - **Safeguards and bounds:** Protocol v4 tags prompt sessions and `Tab` keys so
   delayed PTY output, focus changes, alternate screens, scrollback, or custom
@@ -157,7 +157,7 @@ sequenceDiagram
   validated against the local/starting hostname so SSH sessions do not override
   local paths).
 
-Without shell integration, multi-pane closes conservative-default to busy. With
+Without shell integration, multi-pane closes treat panes as busy by default. With
 integration active, `ask-before-closing = busy-or-multiple` skips prompts for
 idle shells at a prompt while protecting running programs (`vim`, `ssh`, active
 jobs).
