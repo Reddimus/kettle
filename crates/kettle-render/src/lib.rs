@@ -642,20 +642,16 @@ pub struct Renderer {
     /// Shaped settings slots, truncated to the shared layout's visible text.
     settings_buffers: Vec<TextBuffer>,
     settings_texts: Vec<(String, bool)>,
-    /// Label and secondary-description buffers for the focused pane's
-    /// completion shelf. Separate pools keep the command token crisp while the
-    /// explanation stays visually subordinate.
+    /// Separate shaping pools for completion command tokens and secondary
+    /// descriptions so command labels stay crisp and descriptions muted.
     completion_buffers: Vec<TextBuffer>,
     completion_texts: Vec<String>,
-    /// Emphasis span shaped into each label buffer, and whether that buffer was
-    /// shaped for the selected surface. Both change the glyph colors without
-    /// changing the label text, so the reshape gate has to see them.
+    /// Match spans and selection state change glyph colors even when label text
+    /// matches, so reshape invalidation must track both.
     completion_spans: Vec<Option<(usize, usize)>>,
     completion_selected: Vec<bool>,
-    /// Explicit rich-text emphasis color shaped into each label. Unlike the
-    /// surrounding label color, this does not come from `TextArea`, so a live
-    /// theme or accent change must invalidate the row even when its text and
-    /// byte span are unchanged.
+    /// Emphasis color is baked into each shaped buffer rather than supplied by
+    /// `TextArea`, so live theme or accent changes must trigger a reshape.
     completion_emphasis_colors: Vec<Rgb>,
     completion_description_buffers: Vec<TextBuffer>,
     completion_description_texts: Vec<String>,
@@ -698,13 +694,9 @@ pub struct Renderer {
     /// only when the glyph changes. Drawn only while the bar overflows.
     scroll_left_buffer: TextBuffer,
     scroll_right_buffer: TextBuffer,
-    /// Single shared `✕` glyph buffer reused for every tab's close
-    /// button. Rendered separately from the title text so we can:
-    /// 1. Color it independently (dim at rest, bright red on hover).
-    /// 2. Position it precisely inside `seg.close` rather than letting
-    ///    the title's last character drift across segment widths.
-    ///
-    /// One buffer, N positions via per-tab `TextArea` instances.
+    /// Single shared `✕` glyph buffer placed into each tab's `seg.close` via
+    /// per-tab `TextArea`s so color (dim at rest, red on hover) and position
+    /// stay independent of tab title text.
     tab_close_buffer: TextBuffer,
     search_segment_buffers: Vec<TextBuffer>,
     search_segment_texts: Vec<String>,
