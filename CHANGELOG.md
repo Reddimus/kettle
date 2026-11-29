@@ -10,6 +10,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Added
 
+- Modifier-hold tab-peek badges (`Cmd` on macOS, `Alt` on Linux) fade in over
+  `0–255 ms` (snapping immediately under `reduce-motion`) to show `1–9` tab
+  numbers when held without reserving permanent inline width in the tab strip.
+
 - On Linux, Kettle now draws on the CPU by default and presents through
   shared memory (`wl_shm` on Wayland, MIT-SHM on X11), with no GPU driver
   loaded into the process. The new `renderer` key (`auto`, `cpu`, `gpu`; also
@@ -311,7 +315,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   remains the default, with keyboard and screen-reader access to every choice.
   Program clipboard copies show a per-pane notice (disable with
   `osc52-notify = false`); blocked OSC 52 reads and writes explain the policy
-  once per pane. The README now documents paste choices and accessibility.
+  once per pane. Clipboard, paste choices, and screen-reader access are
+  documented in [docs/CLIPBOARD-AND-PASTE.md](docs/CLIPBOARD-AND-PASTE.md).
 
 - The Confirm paste dialog says why it asked and what it found. Its first
   sentence names the bracketed-paste end code in the text (`ESC[201~`, or
@@ -337,7 +342,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   nothing and opens Settings on the new Paste protection row. On Linux and
   Windows each choice has an Alt+letter access key, matched by the letter the
   keyboard layout types. Screen readers hear control characters as words
-  ("control character escape"). See [Pasting](README.md#pasting).
+  ("control character escape"). See
+  [Paste protection](docs/CLIPBOARD-AND-PASTE.md#paste-protection).
 
 - Settings > Behavior has rows for Paste protection (`paste-protection`) and
   Clipboard access by programs (`osc52`: Off, Copy only, Read only, Copy and
@@ -436,6 +442,23 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   within the same 2048 retained commands.
 
 ### Changed
+
+- Native-rendered topbar chrome: macOS `macos-titlebar-style = tabs` renders
+  its `22 pt` vertically inset joined `+ ▾` split pill from native SF Symbols
+  (`plus`, `chevron.down`) with neutral hover and active fills; GNOME Wayland
+  `linux-titlebar-style = tabs` renders a `46 px` header with `12 pt` rounded
+  top corners when unmaximized, Yaru-scaled symbolic icons when reported by the
+  XDG portal, a `+ ⌄` split button at widths `>= 520 pt`, active `≡` menu
+  highlight, and matching rounded modal backdrop scrims.
+
+- `ask-before-closing` now defaults to `busy` (`When running`), prompting only
+  when a foreground command is running so idle shells close immediately across
+  panes and tabs, with a **Don't ask again** checkbox that writes
+  `ask-before-closing = never` on confirm.
+
+- Simplified `README.md`, `CONTRIBUTING.md`, user guides, and crate comments,
+  moving clipboard, selection, link, and paste-protection details to
+  `docs/CLIPBOARD-AND-PASTE.md`.
 
 - In the macOS title bar strip (`macos-titlebar-style = tabs`), tabs are now
   centered horizontally on the window midline between symmetric end reserves and
@@ -1157,6 +1180,11 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   values.
 
 ### Fixed
+
+- Fixed mouse hover tracking, stepper clicks, and submenu dwell and diagonal
+  responsiveness across Settings, the theme picker, menus, and modal overlays,
+  and dynamically grew rounded-surface buffers so complex modal and chrome
+  scenes never clip or overflow.
 
 - Single-command invalid Kitty `a=t` retransmissions preserve existing image
   data without emitting spurious `DeleteImages`, while predecoding single
