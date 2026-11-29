@@ -1125,24 +1125,65 @@ impl KittyState {
             .frame_in_flight
             .as_ref()
             .is_some_and(|(frame_id, _)| *frame_id == id);
-        if kv.get("f").map(String::as_str) != Some("100")
-            && ["s", "v"].into_iter().any(|key| {
-                kv.get(key)
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .is_some_and(|dimension| dimension > crate::image::MAX_IMAGE_DIM)
-            })
-        {
+        if kv.get("t").is_some_and(|medium| medium != "d") {
             return None;
         }
+        match kv.get("f").map(String::as_str).unwrap_or("32") {
+            "100" => {}
+            fmt @ ("32" | "24") => {
+                let w = kv.get("s")?.parse::<u32>().ok()?;
+                let h = kv.get("v")?.parse::<u32>().ok()?;
+                if w == 0
+                    || h == 0
+                    || w > crate::image::MAX_IMAGE_DIM
+                    || h > crate::image::MAX_IMAGE_DIM
+                {
+                    return None;
+                }
+                let rgba_len = rgba_bytes(w, h)?;
+                if rgba_len > self.budget.limits().image_bytes {
+                    return None;
+                }
+                if fmt == "24" {
+                    u64::from(w)
+                        .checked_mul(u64::from(h))
+                        .and_then(|pixels| pixels.checked_mul(3))
+                        .and_then(|bytes| usize::try_from(bytes).ok())?;
+                }
+            }
+            _ => return None,
+        }
+        let payload = command.payload.trim();
         if self
             .budget
             .in_flight_usage()
             .0
             .saturating_sub(usize::from(cancels_frame))
             >= self.budget.limits().in_flight_slots
-            || !self.in_flight_append_fits(None, command.control, command.payload.trim())
+            || !self.in_flight_append_fits(None, command.control, payload)
         {
             return None;
+        }
+        // Single-command retransmissions carry their full payload in this frame,
+        // so validate decoding before retiring any previously stored image.
+        // Multi-chunk transfers (`m=1`) must still retire on chunk 1 to reclaim
+        // quota before subsequent chunks arrive, while invalid chunk-1 headers
+        // were already rejected above.
+        if kv.get("m").map(String::as_str) != Some("1") {
+            let temporary = self.budget.query_scope();
+            let valid = match crate::decode_base64::decode(payload, &temporary) {
+                Ok((raw, reservation)) => {
+                    match decode_raw_with_budget(kv.clone(), raw, reservation, &temporary) {
+                        Ok(_) | Err(DecodeError::NoSpace) => true,
+                        Err(DecodeError::InvalidImage) => false,
+                    }
+                }
+                Err(DecodeError::NoSpace) => true,
+                Err(DecodeError::InvalidImage) => false,
+            };
+            if !valid {
+                return None;
+            }
         }
         let delete = Delete {
             target: DeleteTarget::Image {
@@ -4691,5 +4732,62 @@ mod tests {
         assert_eq!(state.image(63).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
         state.feed("i=63,m=0;/w==");
         assert_eq!(state.image(63).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn invalid_retransmissions_preserve_existing_image_frames_and_placements() {
+        let seed = |id: u32| {
+            let mut state = KittyState::default();
+            state.feed(&format!("a=t,i={id},f=32,s=1,v=1;AQID/w=="));
+            state.feed(&format!("a=p,i={id},p=1,U=1,c=1,r=1"));
+            state.feed(&format!("a=f,i={id},f=32,s=1,v=1,z=37;AQID/w=="));
+            state.feed(&format!("a=a,i={id},s=3"));
+            state
+        };
+
+        for (label, body) in [
+            ("short f=32 payload", "a=t,i=64,f=32,s=1,v=1;AAAA"),
+            ("corrupt f=100 PNG", "a=t,i=64,f=100;AAAA"),
+            ("unknown format f=99", "a=t,i=64,f=99,s=1,v=1;AQID/w=="),
+            (
+                "unsupported medium t=f",
+                "a=t,i=64,t=f,f=32,s=1,v=1;AQID/w==",
+            ),
+            ("corrupt zlib o=z", "a=t,i=64,f=32,s=1,v=1,o=z;AAAA"),
+            ("invalid base64", "a=t,i=64,f=32,s=1,v=1;!!!"),
+            (
+                "chunk-1 unknown format f=99",
+                "a=t,i=64,m=1,f=99,s=1,v=1;AQID",
+            ),
+            (
+                "chunk-1 unsupported medium t=f",
+                "a=t,i=64,m=1,t=f,f=32,s=1,v=1;AQID",
+            ),
+            ("chunk-1 missing dimensions", "a=t,i=64,m=1,f=32;AQID"),
+            ("chunk-1 zero width", "a=t,i=64,m=1,f=32,s=0,v=1;AQID"),
+        ] {
+            let mut state = seed(64);
+            assert!(
+                state
+                    .retire_retransmission(&Command::parse(body).unwrap())
+                    .is_none(),
+                "{label}: invalid retransmission must not plan retirement"
+            );
+            state.feed(body);
+            assert_eq!(
+                state.image(64).expect(label).rgba.as_slice(),
+                &[1, 2, 3, 255],
+                "{label}: stored image pixels must remain intact"
+            );
+            assert_eq!(state.frames(64).len(), 1, "{label}: frames must remain");
+            assert!(
+                state.animation(64).is_some(),
+                "{label}: animation must remain"
+            );
+            assert!(
+                state.virtual_placement(64, 1).is_some(),
+                "{label}: virtual placement must remain"
+            );
+        }
     }
 }
