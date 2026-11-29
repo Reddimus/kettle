@@ -21,7 +21,7 @@ Keep the crate boundaries intact:
 | `kettle-media-render` | what the worker renders: source loading, raster and SVG |
 | `kettle-media-native` | the worker's native video code: trusted external decoders, run contained |
 | `kettle-ctl` | control IPC |
-| `kettle-remote` | the remote command spool |
+| `kettle-remote` | SSH, Docker, Podman, kubectl, and LXC session detection |
 | `kettle-state` | durable writes and advisory locking |
 | `kettle-update` | signed release feed and self-update |
 | `kettle` | the CLI and process entry point |

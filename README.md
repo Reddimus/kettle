@@ -18,9 +18,10 @@ Native macOS window, TokyoNight Night. [Capture notes](docs/images/README.md).
 On macOS, top tabs now share the titlebar; `macos-titlebar-style = native`
 restores the separate native caption.
 
-On GNOME/Wayland, Kettle draws a 46 logical pixel header with New Tab first,
-then the window title (or the tabs, once there are two), the main menu and
-minimize/maximize/close controls. Empty header space and the title move the
+On GNOME/Wayland, Kettle draws a 46 logical pixel header with New Tab, the
+active window title, Find, the main menu, and minimize/maximize/close controls,
+plus a 36 logical pixel full-width tab row below it once two or more tabs are
+open (or with `tab-bar = always`). Empty header space and the title move the
 window, double-click maximizes, and right-click opens the compositor's window
 menu.
 Other desktops (KDE, wlroots compositors) and X11 keep their own frames. Set
@@ -93,10 +94,10 @@ and the key that restores them.
 macOS also has `Cmd+T`, `Cmd+D` and `Shift+Cmd+D` (split beside and
 below), `Shift+Cmd+]` and `Shift+Cmd+[` (next and previous tab),
 `Shift+Cmd+W` (close the window), `Cmd+A` (select all), `Cmd+C/V`, `Cmd+F`
-and `Cmd+,`; the gear before `+ ▾` in the title bar opens Settings too. Run
+and `Cmd+,`. Run
 `kettle --list-keybinds` for the full map, or choose **Keyboard Shortcuts** in
-the macOS Help menu or **Keyboard shortcuts** in the new-tab **▾** menu on
-Linux and Windows: the
+the macOS Help menu or **Keyboard shortcuts** in the new-tab `+ ▾` menu (which
+also opens Settings on every platform): the
 command palette then lists only the commands that have a shortcut, with the
 shortcut beside each, and you can search it and press Enter to run one.
 With nothing typed, the palette lists its commands under headings, most used

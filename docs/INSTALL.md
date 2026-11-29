@@ -112,8 +112,9 @@ The flake defines x86_64/aarch64 Linux and Apple Silicon macOS outputs. Intel
 macOS needs the universal release app. Only x86_64 Linux has a repository Nix
 build/runtime CI check. Linux packages include the media worker; Darwin Nix
 packages provide the text terminal, with media unavailable under the worker
-signature policy. Nix supplies libraries, but the host still needs a usable GPU
-driver. See [Nix packaging](../packaging/nix/README.md) for pinned tags,
+signature policy. On Linux, Kettle defaults to CPU rendering via
+shared memory without loading a GPU driver; a host GPU driver is optional and
+needed only when opting into `renderer = gpu`. See [Nix packaging](../packaging/nix/README.md) for pinned tags,
 home-manager, system configuration, driver setup and `nix develop`.
 
 ## Archived Windows installs
@@ -183,8 +184,9 @@ cp target/media-worker/kettle-media-worker target/release/kettle-media-worker
 ```
 
 Install the equivalent development packages on other Linux distributions.
-Runtime rendering also needs a Vulkan loader and a hardware or software driver
-(`libvulkan1` and `mesa-vulkan-drivers` on Debian/Ubuntu). macOS needs Rust and
+Runtime rendering uses CPU shared-memory presentation (`wl_shm`/MIT-SHM) by
+default; opting into `renderer = gpu` also needs a Vulkan loader and a hardware
+or software driver (`libvulkan1` and `mesa-vulkan-drivers` on Debian/Ubuntu). macOS needs Rust and
 Apple's command-line developer tools. Official universal app packaging has
 additional [Xcode and signing requirements](../packaging/macos/README.md).
 

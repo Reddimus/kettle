@@ -50,8 +50,7 @@ allow = [
   "Zlib",
   "CC0-1.0",
   "MPL-2.0",
-  # `unicode-ident` etc. — DFS-style Unicode data tables.
-  "Unicode-DFS-2016",
+  # Unicode data tables.
   "Unicode-3.0",
   # The Mozilla CA-certificate bundle (`webpki-roots`, the TLS trust anchors
   # for the in-app update checker's rustls HTTPS GET) ships under the
@@ -61,10 +60,6 @@ allow = [
   # Public-domain-equivalent free text.
   "0BSD",
   "Unlicense",
-  # The OFL is for fonts — kettle bundles JetBrains Mono Nerd Font
-  # (`assets/fonts/`, embedded via include_bytes in
-  # `kettle-config/src/font.rs`).
-  "OFL-1.1",
   # Boost Software License (`clipboard-win` and `error-code`, via arboard).
   "BSL-1.0",
 ]

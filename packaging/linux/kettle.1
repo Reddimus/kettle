@@ -1,7 +1,7 @@
 .\" kettle.1 - manual page for kettle terminal emulator
 .\" Format: man-pages macros. Render preview: `man -l packaging/linux/kettle.1`
 .\" Render to text: `groff -man -Tutf8 packaging/linux/kettle.1 | less`
-.TH KETTLE 1 "2026-07-26" "kettle" "User Commands"
+.TH KETTLE 1 "2026-11-28" "kettle" "User Commands"
 .
 .SH NAME
 kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
@@ -9,8 +9,10 @@ kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
 .SH SYNOPSIS
 .B kettle
 .RI [ OPTIONS ]
-.RI [ \-e
+.RI [ \-e | \-\-exec
 .IR PROGRAM " [" ARGS... ]]
+.br
+.B kettle quick\-terminal
 .br
 .B kettle exec
 .RI [ OPTIONS ]
@@ -51,9 +53,11 @@ kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
 .IR PIXELS ]
 .br
 .B kettle agent\-setup
+.RI [ \-\-agent
+.IR AGENT ]
 .RB ( \-\-print " [" \-\-shell
 .IR SHELL "] [" \-\-form
-.IR FORM "] | " \-\-status " | " \-\-uninstall )
+.IR FORM "] | " \-\-status " | " \-\-install " | " \-\-uninstall )
 .br
 .B kettle agent\-setup
 .RB ( \-\-launch\-codex " | " \-\-launch\-claude )
@@ -83,11 +87,13 @@ launches a windowed session running the user's default shell.
 .SH OPTIONS
 .SS Launch
 .TP
-.BI \-e \ "PROGRAM \fR[\fIARGS...\fR]"
+.BR \-e ", " \-\-exec \ " \fIPROGRAM\fP \fR[\fIARGS...\fR]"
 Run
 .I PROGRAM
 instead of the default shell. Everything after
 .B \-e
+/
+.B \-\-exec
 is treated as the command and its arguments.
 .TP
 .BI \-\-working-directory \ "DIR" \fR,\fP\fB\ \-d\ \fIDIR
@@ -135,7 +141,11 @@ Uncomment only the settings to override. Useful as a starting point for
 .IR ~/.config/kettle/config .
 .TP
 .B \-\-gpu-info
-Print the
+Print the active
+.B renderer
+preference (Linux defaults to CPU shared-memory rendering under
+.BR auto )
+and the
 .B wgpu
 adapter / backend / driver / texture-limit details kettle would
 use on this machine. Useful for "blank window" / "no GPU adapter"
@@ -593,7 +603,7 @@ continue with JSON
 .BR cursor / snapshot
 parameters. Requests are capped at 1 MiB and responses at 768 KiB.
 .TP
-.B kettle mcp \fR[\fB\-\-self\-test\fR]
+.B kettle mcp \fR[\fB\-\-self\-test\fR | \fB\-\-display\fR]
 Run a Model Context Protocol server over stdio, exposing kettle as native agent
 tools (run a command, drive a running kettle). Supports MCP 2025-11-25 and
 2025-06-18 with bounded concurrent tool execution and cancellation. Register
@@ -614,7 +624,8 @@ kettle pane the
 server runs in and needs agent previews, never full control.
 .TP
 .B kettle show \fR[\fIPATH\fR|\fB\-\fR] [\fB\-\-mermaid\fR] [\fB\-\-title \fITITLE\fR] [\fB\-\-key \fIKEY\fR] [\fB\-\-inline\fR] [\fB\-\-page \fIN\fR]
-Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF), SVG, Mermaid diagram,
+Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF; plus HEIF and AVIF
+stills via AVFoundation/ImageIO on macOS or user ffmpeg on Linux), SVG, Mermaid diagram,
 Markdown diagram gallery (the Mermaid diagrams of a Markdown file, paged in the
 preview lane), PDF or video
 (shown as its poster, with its length; it plays only after the user starts
@@ -693,8 +704,8 @@ change is refused unless it is sticky. Exits 0 once it is
 written, 1 otherwise. Showing media to the user is
 .BR "kettle show" .
 .TP
-.B kettle agent\-setup \fR(\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-uninstall\fR)
-Print per-launch agent setup without editing agent or shell settings.
+.B kettle agent\-setup \fR[\fB\-\-agent \fIAGENT\fR] (\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-install\fR | \fB\-\-uninstall\fR)
+Print per-launch agent setup or install Kettle's explicit display plugin.
 .B \-\-print
 prints a
 .B codex

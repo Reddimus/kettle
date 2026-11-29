@@ -28,21 +28,6 @@ def published(pages):
                 yield release
 
 
-def newest(pages):
-    best = None
-    for page in pages:
-        for release in page:
-            if release.get("draft") or release.get("prerelease"):
-                continue
-            match = TAG.match(str(release.get("tag_name", "")))
-            if not match:
-                continue
-            key = tuple(int(part) for part in match.groups())
-            if best is None or key > best[0]:
-                best = (key, release["id"])
-    return None if best is None else best[1]
-
-
 def version(tag):
     match = TAG.match(tag)
     return None if match is None else tuple(int(part) for part in match.groups())

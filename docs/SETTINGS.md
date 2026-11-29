@@ -187,9 +187,18 @@ hotkey have no Reset.
 | Cursor blink | `cursor-blink` | On / Off |
 | Stop blinking after | `cursor-blink-timeout` | 0–3600 s in 5 s steps; `0` never stops. Dimmed while blink is off |
 
-**Background** — options that don't apply to the chosen type are dimmed
-and skipped; the page dims its backdrop so the **live** wallpaper previews around
-the panel. See [BACKGROUNDS.md](BACKGROUNDS.md).
+### Text / Rendering
+
+| Option | Config key | Notes |
+|---|---|---|
+| Grapheme clustering | `grapheme-clustering` | On / Off — joins emoji families, skin tones, flags, Indic/Thai/Lao clusters, and VS16/VS15 sequences in new terminals (mode 2027) |
+| Built-in box drawing | `builtin-box-drawing` | On / Off — draws pixel-aligned box-drawing, block, Powerline, and braille glyphs directly rather than from the font; applies live |
+
+### Background
+
+Options that don't apply to the chosen type are dimmed and skipped; the page
+dims its backdrop so the **live** wallpaper previews around the panel. See
+[BACKGROUNDS.md](BACKGROUNDS.md).
 
 | Option | Config key | Notes |
 |---|---|---|
@@ -236,17 +245,7 @@ the panel. See [BACKGROUNDS.md](BACKGROUNDS.md).
 | Paste protection | `paste-protection` | Automatic (default) · Always · Off: when Kettle asks before pasting text. The Confirm paste dialog's "Paste settings…" link opens Settings on this row |
 | Clipboard access by programs | `osc52` | Off · Copy only (default) · Read only · Copy and read: what OSC 52 lets a program in a pane do with the clipboard. Read only and Copy and read let a remote program read it |
 
-**Sessions**
-
-| Option | Config key | Notes |
-|---|---|---|
-| Restore session | `restore-session` | Automatic: macOS window settings; restores on Linux; off on Windows. On and Off override this |
-| Restored output lines | `restore-scrollback-lines` | 0–10000 per pane, default 1000; 0 removes saved output. Primary screen plus scrollback, 8 MiB total |
-| Save remote output | `restore-scrollback-remote` | Off by default; opt in to storing remote output locally |
-
-See [Session restore](SESSION-RESTORE.md) for what survives and its privacy limits.
-
-**Search**
+### Search
 
 | Option | Config key | Notes |
 |---|---|---|
@@ -265,7 +264,7 @@ yields resume without that warning. See
 [CONFIG.md#scrollback-search](CONFIG.md#scrollback-search) for shortcuts,
 history-scan bounds, and TUI behavior.
 
-**Tabs**
+### Tabs
 
 | Option | Config key | Notes |
 |---|---|---|
@@ -276,7 +275,7 @@ history-scan bounds, and TUI behavior.
 | Close button on tabs | `close-button-on-tab` | On / Off |
 | Detachable tabs | `detachable-tabs` | On / Off — drag a tab out into its own window |
 
-**Graphics**
+### Graphics
 
 | Option | Config key | Notes |
 |---|---|---|
@@ -302,15 +301,15 @@ background opacity, type or blur change that this window was not opened able
 to show says "Restart Kettle or open a new window to apply pending changes."
 instead. The GPU picker persists the selection per application.
 
-**Agents**
+### Agents
 
 | Option | Config key | Notes |
 |---|---|---|
 | Agent previews | `agent-display` | On / Off — lets AI agents show media in Kettle without reading the screen or typing. Turning it on applies at once, also for agents already connected; turning it off applies when Kettle restarts |
+| Claude Code previews | `agent-display-claude-code` | On / Off: Claude Code started in a new pane gets Kettle's plugin. On Linux, Kettle also offers a `claude` launch function for cards. Needs agent previews; a `claude` function you define or can autoload still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with |
 | Codex previews | `agent-display-codex` | On / Off: zsh and fish started in a new pane define `codex`, which starts Codex with Kettle's display server. Needs agent previews; a `codex` function you define or can autoload still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with |
 | agy previews | `agent-display-agy` | On / Off — enables Kettle's explicitly installed agy display plugin. Install with `kettle agent-setup --agent agy --install`, then start a new agy session. Visual artifacts reach the media shelf; agy does not support Kettle inline hook cards. Needs agent previews |
 | Add kettle to PATH | `add-kettle-to-path` | Automatic / Off — a new pane on macOS or Linux whose `PATH` has no `kettle` gets this Kettle's folder appended, after your commands. Panes already open keep theirs |
-| Claude Code previews | `agent-display-claude-code` | On / Off: Claude Code started in a new pane gets Kettle's plugin. On Linux, Kettle also offers a `claude` launch function for cards. Needs agent previews; a `claude` function you define or can autoload still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with |
 
 The footer explains the row's effect right now: what turning it on or off does;
 that a restart is needed to turn previews off; that a launch option
@@ -346,6 +345,26 @@ clipboard:
 - **Scrolling:** Previous prompt, Next prompt, Clear scrollback
 - **Text size:** Increase font size, Decrease font size, Reset font size
 - **Clipboard:** Copy, Paste, Select all
+
+### Sessions
+
+| Option | Config key | Notes |
+|---|---|---|
+| Restore session | `restore-session` | Automatic: macOS window settings; restores on Linux; off on Windows. On and Off override this |
+| Restored output lines | `restore-scrollback-lines` | 0–10000 per pane, default 1000; 0 removes saved output. Primary screen plus scrollback, 8 MiB total |
+| Save remote output | `restore-scrollback-remote` | Off by default; opt in to storing remote output locally |
+
+See [Session restore](SESSION-RESTORE.md) for what survives and its privacy limits.
+
+### Quick terminal
+
+| Option | Config key | Notes |
+|---|---|---|
+| Global hotkey | `quick-terminal-hotkey` | Chord to toggle the quick terminal; Delete clears. On Wayland (GNOME/KDE), registers via the GlobalShortcuts portal and shows the desktop-managed shortcut |
+| Position | `quick-terminal-position` | Top · Bottom · Left · Right · Center (Wayland compositors choose placement) |
+| Size | `quick-terminal-size` | 1–100% in 5% steps — screen percent (height at top/bottom, width at left/right, both at center; 100% requests maximization on Wayland) |
+| Animation | `quick-terminal-animation` | On / Off — slide into view unless motion is reduced |
+| Hide when switching apps | `quick-terminal-autohide` | On / Off — hide when another app gains focus while keeping tabs and splits running |
 
 ## Beyond the panel
 

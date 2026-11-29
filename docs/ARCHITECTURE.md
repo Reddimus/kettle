@@ -32,7 +32,7 @@ graph TD
     cfg --> ctl
     cfg["kettle-config<br/>key=value config · 500+ themes · Nerd Font · keybinds<br/>bell · ssh-host · ssh_config Host aliases · fuzzy matcher<br/>command palette · atomic persist_config_toggle · ssh-host writers"] --> state
     vt["kettle-vt<br/>Extractor: Sixel · iTerm2 · OSC 7/133<br/>kitty: store/place/delete/z · Unicode placeholders<br/>animation (frames/control/compositing) · relative placements"]
-    remote["kettle-remote<br/>SSH / Docker / Podman / kubectl / lxc detection<br/>pane-rooted process-tree walk · format_remote_title<br/>kitty-@ control protocol surface"]
+    remote["kettle-remote<br/>SSH / Docker / Podman / kubectl / lxc detection<br/>pane-rooted process-tree walk · format_remote_title"]
     update["kettle-update<br/>signed feed verification · bounded archive extraction<br/>transactional managed-install updates"] --> state
     state["kettle-state<br/>durable atomic replacement · private state files<br/>cross-platform advisory file locks"]
     media["kettle-media<br/>bounded jobs and results · theme · caps<br/>source authorization · build handshake · binary frames<br/>worker availability client"]
@@ -297,8 +297,10 @@ job tag stays reserved and is refused, a second open being only a slower
 copy of the first. The client's `render` runs one job in a
 fresh worker under startup and job deadlines, with the worker in its own
 process group, killed before it is reaped; `render_with_control` adds
-cancellation and one absolute deadline its caller owns. Nothing in the GUI
-calls them yet. Worker protocol and admission limits are documented in
+cancellation and one absolute deadline its caller owns. The GUI media shelf
+(`kettle-ui/src/media/`), video previewer (`kettle-ui/src/video_preview.rs`),
+and `kettle video-frames` call them for bounded decoding and frame extraction.
+Worker protocol and admission limits are documented in
 [MEDIA-PROTOCOL.md](MEDIA-PROTOCOL.md); installation recovery is documented in
 [UPDATES.md](UPDATES.md).
 
@@ -1954,8 +1956,9 @@ arms and the cursor icon) does not; both derive from one
 window). Chrome under a pointer modal takes no press, so it shows no hover:
 `chrome_pointer` is `None` then, and `hover_tab_bar` clears the tab, `✕`,
 button and window-control hover, with the hand cursor and tooltips they drive,
-on the first frame after a modal opens. When a strip includes a Settings gear,
-it keeps its hover over open Settings, where a press on it still arms it. The pure
+on the first frame after a modal opens. Shipped titlebars omit a separate
+Settings gear (the strip press/release and hover helpers keep the gear slot
+dormant unless a strip populates `settings_rect`). The pure
 `search_pointer_route` decides each pointer event by geometry: a press inside
 the lane goes to the bar's controls, a press above it is ordinary grid input,
 and motion or release follow whichever gesture is live (an editor drag keeps
@@ -6777,8 +6780,9 @@ presses are consumed. The 6 logical pixel inner resize band takes priority over
 header input and uses `drag_resize_window`, except when maximized, fullscreen
 or non-resizable. Tiled windows retain the band because tiled state is not
 available. Native window controls activate on release over
-the originally pressed control, and so do `+`, Find and the Settings gear
-(`press_strip_button` / `release_strip_button`, `release_settings_gear`): each
+the originally pressed control, and so do `+` and Find
+(`press_strip_button` / `release_strip_button`; `release_settings_gear` stays
+wired if a strip configures a gear): each
 shows pressed while the pointer stays on it, and a release anywhere else
 cancels. A modal that takes the pointer while one is held ends its press
 (`WindowState::cancel_strip_presses`), so the release does nothing even after

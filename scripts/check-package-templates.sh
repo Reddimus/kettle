@@ -54,12 +54,19 @@ repo=${KETTLE_GITHUB_REPO:-Reddimus/kettle}
 tag="v${version}"
 remote="https://github.com/${repo}.git"
 
-if ! git ls-remote --exit-code --tags "$remote" "refs/tags/${tag}" >/dev/null 2>&1; then
-  if [ "$MODE" = "require-release" ]; then
-    fail "release tag ${tag} does not exist on ${repo}"
+if remote_err=$(git ls-remote --exit-code --tags "$remote" "refs/tags/${tag}" 2>&1 >/dev/null); then
+  :
+else
+  remote_status=$?
+  if [ "$remote_status" = "2" ]; then
+    if [ "$MODE" = "require-release" ]; then
+      fail "release tag ${tag} does not exist on ${repo}"
+    fi
+    echo "package-template check: ${tag} is not published yet; skipping release-asset check"
+    exit 0
   fi
-  echo "package-template check: ${tag} is not published yet; skipping release-asset check"
-  exit 0
+  [ -n "$remote_err" ] && printf '%s\n' "$remote_err" >&2
+  fail "could not query published tag ${tag} on ${repo} (git exit ${remote_status})"
 fi
 
 if [ "$MODE" = "auto" ]; then

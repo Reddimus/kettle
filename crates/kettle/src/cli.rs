@@ -483,9 +483,9 @@ pub(crate) enum Cmd {
     /// narrow the window with --start and --end, or take one frame with
     /// --at. Showing media to the user is `kettle show`.
     VideoFrames(VideoFramesArgs),
-    /// Set up Codex to start with Kettle's display server: print a `codex`
-    /// shell function to review and add to your shell's startup file, report
-    /// its status, or print how to remove it. Kettle edits no file.
+    /// Set up Codex, Claude Code, or agy with Kettle's display server: print a
+    /// shell function (`--agent codex|claude`), install agy's display plugin
+    /// (`--agent agy --install`), inspect status, or print removal steps.
     AgentSetup(SetupArgs),
     /// Install the latest authenticated stable release into an official
     /// installer-owned kettle layout.

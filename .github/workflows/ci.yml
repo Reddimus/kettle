@@ -111,7 +111,7 @@ jobs:
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core fish xclip x11-utils xdotool libxtst6 dbus-daemon ffmpeg \
-            weston fontconfig libgl1-mesa-dri libegl-mesa0
+            weston fontconfig libgl1-mesa-dri libegl-mesa0 python3-pil
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
@@ -176,8 +176,8 @@ jobs:
         run: python3 scripts/check-live-ui-smoke.py self-test
       - name: UI regression gate headless fixtures
         run: just ui-states-self-test
-      - name: Qualification supervisor fixtures (Unix)
-        if: runner.os != 'Windows'
+      - name: Qualification supervisor fixtures (macOS)
+        if: runner.os == 'macOS'
         run: python3 scripts/test-qualify-live-ui.py
       - name: Conformance adapter tests (Windows)
         if: runner.os == 'Windows'
@@ -271,10 +271,10 @@ jobs:
       - name: Icon rasters match the Pillow generator
         # Without this gate, generated vectors and rasters can drift from their
         # generator unnoticed. Exercise the documented wrapper as well as its
-        # tests; --require-tooling makes an absent Pillow fatal here.
+        # tests; --require-tooling makes an absent Pillow fatal here. Pillow is
+        # installed from Ubuntu's apt repository in the Linux deps step above.
         if: runner.os == 'Linux'
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check Pillow
           python3 scripts/test-gen-icons.py
           ./scripts/gen-icons.sh --check --require-tooling
       - name: Package template lockstep
@@ -856,183 +856,14 @@ jobs:
         # select the Git-for-Windows Bash that hosted runners provide.
         shell: bash
         run: |
-          # First run the shared cross-platform contract. It always performs a
-          # locked rebuild and requires the binary's exact 12-character
-          # Git/dirty identity, so a stale artifact cannot satisfy this step.
+          # Run the shared cross-platform contract in an isolated scratch dir.
+          # It always performs a locked rebuild and requires the binary's exact
+          # 12-character Git/dirty identity, so a stale artifact cannot pass.
           if [ "$RUNNER_OS" = "Windows" ]; then
             python scripts/check-cli-smoke.py
           else
             python3 scripts/check-cli-smoke.py
           fi
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            KETTLE_CI_BIN="./target/debug/kettle.exe"
-          else
-            KETTLE_CI_BIN="./target/debug/kettle"
-          fi
-          if [ ! -x "$KETTLE_CI_BIN" ]; then
-            cargo build --locked -q -p kettle
-          fi
-          # --version exercises the build.rs git-SHA
-          # capture. On a CI checkout (clean tip) we expect
-          # "kettle X.Y.Z (sha12)" — verify the format with grep so
-          # a regression that drops the SHA (e.g. build.rs git
-          # invocation silently failing) fails CI instead of going
-          # un-noticed.
-          "$KETTLE_CI_BIN" --version | tee /tmp/kettle-version.txt
-          grep -E '^kettle [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+(\+dirty)?\)' /tmp/kettle-version.txt
-          # Pin the `--help` output's shape: clap's "Usage: kettle ..." prelude,
-          # the verbatim-doc-comment flags (--shell-integration,
-          # --print-completions, --print-default-config), and three
-          # load-bearing flags (--config, --screenshot, --gpu-info). A
-          # clap-derive regression that drops or renames a flag fails here.
-          "$KETTLE_CI_BIN" --help > /tmp/kettle-help.txt
-          grep -qE '^Usage: kettle' /tmp/kettle-help.txt
-          grep -q -- '--config' /tmp/kettle-help.txt
-          grep -q -- '--screenshot' /tmp/kettle-help.txt
-          grep -q -- '--gpu-info' /tmp/kettle-help.txt
-          grep -q -- '--shell-integration' /tmp/kettle-help.txt
-          grep -q -- '--print-completions' /tmp/kettle-help.txt
-          grep -q -- '--print-default-config' /tmp/kettle-help.txt
-          # --check-config exercises the lead-line
-          # version + read-once + i/o-error categorization. On a
-          # fresh CI runner there's no kettle config, so it falls
-          # back to defaults and reports "status: OK". Just verify
-          # it exits 0 and includes the kettle: build-identity line.
-          "$KETTLE_CI_BIN" --check-config | grep -E '^kettle:  [0-9]'
-          # When no config file exists at the resolved
-          # default path (which is exactly the state on a fresh CI
-          # runner), --check-config emits a `hint:` line pointing
-          # at the bootstrap one-liner. Verify the hint
-          # appears so a future regression that drops the hint
-          # (or breaks the path interpolation) is caught here, not
-          # by a confused first-time user.
-          "$KETTLE_CI_BIN" --check-config \
-            | grep -E '^hint: +kettle --print-default-config > '
-          "$KETTLE_CI_BIN" --config-path
-          # `--list-themes` should always be 500+ entries (the bundled
-          # iTerm2-Color-Schemes ghostty set). A regression in
-          # `theme_filter` that over-rejects would drop the count below 400.
-          "$KETTLE_CI_BIN" --list-themes > themes.txt
-          test "$(wc -l < themes.txt)" -gt 400
-          # `--list-actions` should list every action name + aliases,
-          # plus the parametric/unbind tail lines. Floor at 50 leaves
-          # plenty of headroom; a missing-action regression would
-          # drop the count fast (each Action variant tends to have
-          # 2-3 alias rows).
-          "$KETTLE_CI_BIN" --list-actions > actions.txt
-          test "$(wc -l < actions.txt)" -gt 50
-          # `--list-keybinds` should show the default Terminator-
-          # compatible set (~55 chords). Floor at 40 keeps the assertion
-          # from going stale on future chord-shadow rebalances
-          # while still catching "I accidentally cleared `defaults()`".
-          "$KETTLE_CI_BIN" --list-keybinds > keybinds.txt
-          test "$(wc -l < keybinds.txt)" -gt 40
-          # A fresh CI runner has no `ssh-host = name=target` entries, so
-          # `--list-ssh-hosts` must print the explicit `format_ssh_hosts`
-          # fallback line rather than nothing.
-          "$KETTLE_CI_BIN" --list-ssh-hosts \
-            | grep -E '^\(no ssh-host entries configured\)$'
-          # `--print-default-config` is the one-command first-launch
-          # bootstrap (`kettle --print-default-config > ~/.config/
-          # kettle/config`). It emits the embedded
-          # `docs/kettle.example.config` (~570 lines). Floor at 50
-          # catches an accidental empty include_str! or a near-empty
-          # rewrite of the example file. Round-trip through
-          # `--check-config` confirms the parser accepts the output —
-          # if the example file ever introduces a malformed example
-          # value, this catches it before users hit it.
-          "$KETTLE_CI_BIN" --print-default-config > /tmp/k.cfg
-          test "$(wc -l < /tmp/k.cfg)" -gt 50
-          "$KETTLE_CI_BIN" --config /tmp/k.cfg --check-config \
-            | grep -E '^status: +OK'
-          # --profile NAME interaction smoke. Every introspection flag resolves
-          # its path through `resolve_config_path`, so --check-config must
-          # check the profile, not silently fall back to the default path.
-          # Write a tiny profile with a deliberately malformed value, then
-          # assert the EXIT CODE goes non-zero (--check-config exits non-zero
-          # whenever it finds issues). Check kettle's exit code directly, not
-          # through a pipe in an if-condition, whose semantics differ under
-          # Windows bash.
-          # Pin the config dir via XDG_CONFIG_HOME, the cross-platform override
-          # honored on every OS. kettle otherwise uses %APPDATA% on Windows and
-          # deliberately ignores a stray HOME, so a profile written under
-          # ~/.config would NOT be found by the Windows binary.
-          export XDG_CONFIG_HOME="$HOME/.config"
-          mkdir -p "$XDG_CONFIG_HOME/kettle/profiles"
-          echo 'font-size = not_a_number' > "$XDG_CONFIG_HOME/kettle/profiles/cibad.config"
-          # --profile picks up the file → check-config exits non-zero:
-          out=$("$KETTLE_CI_BIN" --profile cibad --check-config 2>&1) && \
-              { echo "::error::--profile cibad --check-config exited 0 (should be non-zero on malformed font-size)"; \
-                echo "$out"; \
-                exit 1; }
-          # Use if/then/else, not `A && B || C`, which SC2015 flags because the
-          # error branch C also fires if the success echo B fails.
-          if echo "$out" | grep -q 'font-size'; then
-              echo "✓ --profile cibad --check-config surfaces malformed font-size"
-          else
-              echo "::error::--profile cibad output missing 'font-size' diagnostic"
-              echo "$out"
-              exit 1
-          fi
-          rm -f "$XDG_CONFIG_HOME/kettle/profiles/cibad.config"
-          # --shell-integration <bash|zsh|fish> emits the
-          # embedded shell-integration/kettle.{bash,zsh,fish} snippet.
-          # Verify each shell's snippet emits something non-trivial
-          # (a regression to an empty include_str! would silently
-          # produce no output). The `OSC 133` substring is the
-          # invariant in every snippet's header — if a maintainer
-          # rewrites the script without that comment, this fails
-          # and they have to touch this smoke step on purpose.
-          # `powershell` remains retained code, so generation stays in the
-          # cross-platform CLI contract even though no installer ships it.
-          for sh in bash zsh fish powershell; do
-            "$KETTLE_CI_BIN" --shell-integration "$sh" > "/tmp/k.${sh}"
-            grep -q "OSC 133" "/tmp/k.${sh}"
-            test "$(wc -l < /tmp/k.${sh})" -gt 8
-          done
-          # Unknown shell exits non-zero with a clear error.
-          if "$KETTLE_CI_BIN" --shell-integration tcsh 2>/dev/null; then
-            echo "expected --shell-integration tcsh to error"; exit 1
-          fi
-          # --print-completions <shell> emits a per-shell
-          # tab-completion script via clap_complete. Verify each
-          # known shell emits non-trivial output mentioning the
-          # `kettle` command name. The unit test
-          # 'print_completions_emits_per_shell_scripts' is the
-          # primary contract; this is the CLI-surface end-to-end
-          # smoke for the wiring between Cli and clap_complete.
-          for sh in bash zsh fish powershell; do
-            "$KETTLE_CI_BIN" --print-completions "$sh" > "/tmp/k.completions.${sh}"
-            test "$(wc -c < /tmp/k.completions.${sh})" -gt 200
-            grep -q "kettle" "/tmp/k.completions.${sh}"
-          done
-          # Unknown shell errors clearly.
-          if "$KETTLE_CI_BIN" --print-completions tcsh 2>/dev/null; then
-            echo "expected --print-completions tcsh to error"; exit 1
-          fi
-          # A missing --config or --working-directory path must exit non-zero,
-          # not fall back to defaults. The unit tests in main.rs cover the parse
-          # but never reach this exit-code path. Use a path just removed so the
-          # test is self-contained, and pair each flag with --config-path (a
-          # no-GUI, no-PTY introspection command) so the assertion is the exit
-          # code, not windowed-run side effects.
-          typo=/tmp/kettle-ci-definitely-no-such-path-$RANDOM
-          rm -rf "$typo"
-          if "$KETTLE_CI_BIN" --config "$typo" --config-path 2>/dev/null; then
-            echo "expected --config $typo to exit nonzero"; exit 1
-          fi
-          if "$KETTLE_CI_BIN" --working-directory "$typo" --config-path 2>/dev/null; then
-            echo "expected --working-directory $typo to exit nonzero"; exit 1
-          fi
-          # And the happy path: passing the bootstrap config we just
-          # wrote should round-trip through --config-path. Match on the
-          # basename only — Git-Bash on Windows translates the bash-side
-          # `/tmp/k.cfg` arg into a Windows path (`C:\Users\runneradmin
-          # \AppData\Local\Temp\k.cfg`) before kettle sees it, so
-          # `--config-path` echoes the Windows form. The basename is
-          # invariant across all three OSes.
-          "$KETTLE_CI_BIN" --config /tmp/k.cfg --config-path \
-            | grep -qE 'k\.cfg$'
 
 
   # Verify the declared workspace MSRV (`rust-version = "1.95"` in

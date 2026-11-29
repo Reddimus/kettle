@@ -30,9 +30,12 @@ A single-tab window hides the tab strip by default. Creating another tab shows
 it; set `tab-bar = always` to keep it visible. Horizontal and vertical strips
 expose their tab titles, selected tab and Close buttons to screen readers as a
 tab list, with New Tab and New Tab Options in a toolbar beside it. The menu button beside `+` opens shell choices and shortcuts.
-On macOS, where the tabs sit in the title bar, they split the title bar evenly, a lone tab included, and leave an empty lane before the controls for moving the window; when they no longer fit, the strip scrolls. A gear before the joined `+ ▾` button opens
-Settings, as `Cmd+,` does. The dropdown keeps shell choices, profiles, layouts
-and SSH; Settings and other app commands remain in the macOS menu bar.
+On macOS, where the tabs sit in the title bar, they center between symmetric end
+reserves with split 24 pt drag lanes, a lone tab included; when they no longer
+fit, the strip scrolls. There is no titlebar Settings gear: Settings, Command
+Palette, Keyboard Shortcuts, Help, and About live directly in the joined `+ ▾`
+dropdown alongside shell choices, profiles, layouts, and SSH, as well as in the
+macOS menu bar.
 
 If the shell or directly launched command fails, its pane stays open with
 "Process exited with code N". Press **Enter** or click **Restart** to run the

@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-MERMAID_CLI = "@mermaid-js/mermaid-cli@11"
+MERMAID_CLI = "@mermaid-js/mermaid-cli@11.17.1"
 
 # Where a Chrome that mermaid-cli can drive usually lives. `find_chrome` tries
 # these after PUPPETEER_EXECUTABLE_PATH and CHROME_PATH, so the gate works on a

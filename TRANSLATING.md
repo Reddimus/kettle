@@ -2,8 +2,8 @@
 
 Kettle's own text lives in [`crates/kettle-i18n`](crates/kettle-i18n): the
 labels, menus, prompts, notifications and screen-reader names a person sees.
-Translators edit three TOML files. The build turns them into typed Rust, so a
-mistake in a catalogue fails the build instead of showing a broken label.
+The build turns the four TOML files below into typed Rust, so a mistake in
+a catalogue fails the build instead of showing a broken label.
 
 | File | What it holds |
 |---|---|
@@ -30,7 +30,7 @@ Not translated, in any language:
 - config keys and values, keybind action names, flags and subcommands;
 - logs, `kettle ctl` JSON, `ui_geometry` and other control-protocol output;
 - the CLI's help and error text, listings, shell completions and the default
-  config, the man page and these docs (English in 5.0; the CLI's output is
+  config, the man page and these docs (English only; the CLI's output is
   byte-identical whatever the locale or `language`).
 
 ## Messages
