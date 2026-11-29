@@ -36,6 +36,9 @@ pub(super) fn settings_footer_note(
             notes.push(tr.text(Text::SettingsNoteBlur));
         }
         Some("completion-overlay") => notes.push(tr.text(Text::SettingsNoteNewShells)),
+        Some(key) if crate::settings::is_keybind_action_key(key) => {
+            notes.push(tr.text(Text::SettingsNoteKeybindActions));
+        }
         // The Language row's description already says a change waits for a
         // restart; the footer says so only once one is waiting.
         _ => {}

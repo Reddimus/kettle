@@ -700,6 +700,31 @@ fn keybind_rebind_persistence_reports_missing_path_and_writes_valid_path() {
 }
 
 #[test]
+fn keybind_unbind_persistence_reports_missing_path_writes_unbind_and_respects_size_cap() {
+    use super::persist_keybind_unbind;
+
+    let stale = vec!["Ctrl+Shift+R".to_string()];
+    assert!(
+        !persist_keybind_unbind(None, &stale),
+        "a missing config path must be reported as not saved"
+    );
+
+    let dir = crate::test_tempdir();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "keybind = Ctrl+Shift+R=copy\n").unwrap();
+    assert!(persist_keybind_unbind(Some(&path), &stale));
+    let saved = std::fs::read_to_string(&path).expect("saved keybind config");
+    assert!(saved.contains("Ctrl+Shift+R=unbind"));
+
+    let mut capped = String::from("keybind = Ctrl+Alt+R=copy\n#");
+    capped.push_str(&"x".repeat(1024 * 1024 - capped.len() - 1));
+    capped.push('\n');
+    std::fs::write(&path, &capped).unwrap();
+    assert!(!persist_keybind_unbind(Some(&path), &["Ctrl+Alt+R".into()]));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), capped);
+}
+
+#[test]
 fn finding_synthetic_keys_reconcile_focus_before_batch() {
     let body = finding_body(include_str!("ctl.rs"), "ctl_send_keys");
     let sync = body.find("self.sync_pane_focus_reports(ws);");

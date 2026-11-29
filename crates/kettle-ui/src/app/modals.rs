@@ -851,7 +851,7 @@ impl App {
                 .to_string(),
             no_matches: tr.text(kettle_i18n::Text::SettingsNoMatches).to_string(),
             rows: nav
-                .visible_fields(&cats, tr)
+                .visible_fields_for(&cats, &self.cfg, tr)
                 .iter()
                 .map(|&(category, i)| {
                     let f = &cats[category].fields[i];
@@ -937,7 +937,7 @@ impl App {
                 })
                 .collect(),
             focused_row: nav
-                .visible_fields(&cats, tr)
+                .visible_fields_for(&cats, &self.cfg, tr)
                 .iter()
                 .position(|&identity| identity == (cat, fld))
                 .unwrap_or(0),
@@ -1978,6 +1978,41 @@ impl App {
         saved
     }
 
+    pub(super) fn apply_keybind_unbind(&mut self, act: Action) -> bool {
+        let mut stale: Vec<String> = self
+            .cfg
+            .keybinds
+            .iter()
+            .filter(|(_, v)| **v == act)
+            .map(|(t, _)| t.label())
+            .collect();
+        stale.sort();
+        if stale.is_empty() {
+            return true;
+        }
+        self.cfg.keybinds.retain(|t, v| {
+            if *v == act {
+                self.cfg.keybinds_declared.insert(*t);
+                false
+            } else {
+                true
+            }
+        });
+        let path = self
+            .config_path
+            .clone()
+            .or_else(kettle_config::Config::default_path);
+        let saved = persist_keybind_unbind(path.as_deref(), &stale);
+        if !saved {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
+                self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
+            );
+        }
+        saved
+    }
+
     /// Keyboard routing while the settings overlay is open.
     /// ↑/↓ move between fields, Tab/Shift+Tab switch category, ←/→ change the
     /// focused field's value, Space/Enter activate (toggle / cycle forward),
@@ -2040,6 +2075,24 @@ impl App {
             if matches!(key, Key::Named(NamedKey::Escape)) {
                 if let Some(n) = ws.settings_nav.as_mut() {
                     n.capturing = false;
+                }
+                return;
+            }
+            if matches!(key, Key::Named(NamedKey::Backspace | NamedKey::Delete))
+                && to_mods(ws.mods).is_empty()
+            {
+                if let Some(action) = crate::settings::keybind_action(&cats[cat].fields[fld])
+                    && let Some(act) = Action::from_name(action)
+                {
+                    self.apply_keybind_unbind(act);
+                }
+                if let Some(n) = ws.settings_nav.as_mut() {
+                    n.capturing = false;
+                    n.capture_refused = false;
+                }
+                ws.accessibility_pending = true;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
                 }
                 return;
             }
@@ -2389,6 +2442,10 @@ impl App {
         {
             return;
         }
+        if let Some(action) = crate::settings::keybind_action(field) {
+            self.reset_keybind_field(ws, action);
+            return;
+        }
         let Some(value) = crate::settings::default_value(field) else {
             return;
         };
@@ -2428,6 +2485,42 @@ impl App {
             if next_on != prev_on {
                 self.record_settings_toggle_anim(ws, key, prev_on, next_on);
             }
+        }
+    }
+
+    fn reset_keybind_field(&mut self, ws: &mut WindowState, action_name: &'static str) {
+        let Some(path) = self
+            .config_path
+            .clone()
+            .or_else(kettle_config::Config::default_path)
+        else {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            );
+            return;
+        };
+        match kettle_config::reset_keybind(&path, action_name) {
+            Ok(None) => {}
+            Ok(Some(saved)) => {
+                self.reload_config(ws);
+                if saved.not_durable.is_some() {
+                    fire_notify(
+                        self.ui_text
+                            .text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+                        self.ui_text
+                            .text(kettle_i18n::Text::NotifyBodySettingNotDurable),
+                    );
+                }
+            }
+            Err(_) => fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            ),
         }
     }
 
@@ -4403,6 +4496,24 @@ pub(super) fn persist_keybind_rebind(
         Ok(_) => true,
         Err(e) => {
             log::warn!("rebind_keybind({label}={action_name}) failed: {e}");
+            false
+        }
+    }
+}
+
+pub(super) fn persist_keybind_unbind(path: Option<&std::path::Path>, stale: &[String]) -> bool {
+    let Some(path) = path else {
+        log::warn!(
+            "apply_keybind_unbind: no config path resolved \
+             (set $XDG_CONFIG_HOME or pass --config)"
+        );
+        return false;
+    };
+
+    match kettle_config::unbind_keybinds(path, stale) {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("unbind_keybinds({stale:?}) failed: {e}");
             false
         }
     }

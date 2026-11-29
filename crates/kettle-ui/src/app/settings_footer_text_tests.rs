@@ -141,6 +141,32 @@ fn notes_follow_the_ui_language() {
         .as_deref(),
         Some("Se aplica a las shells nuevas.")
     );
+    assert_eq!(
+        settings_footer_note(
+            &EN,
+            None,
+            Some("split_right"),
+            false,
+            SettingsApply::None,
+            false,
+            None
+        )
+        .as_deref(),
+        Some("Enter to rebind. Backspace while capturing unbinds. Del resets to default.")
+    );
+    assert_eq!(
+        settings_footer_note(
+            &ES,
+            None,
+            Some("split_right"),
+            false,
+            SettingsApply::None,
+            false,
+            None
+        )
+        .as_deref(),
+        Some("Enter para reasignar. Retroceso al capturar desvincula. Supr restablece.")
+    );
 }
 
 /// The Agent previews footer names the one fact that explains the row

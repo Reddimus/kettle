@@ -1309,11 +1309,11 @@ impl App {
                 scale,
                 &self.ui_text,
             );
-            let fields = ws
-                .settings_nav
-                .as_ref()
-                .unwrap()
-                .visible_fields(&cats, &self.ui_text);
+            let fields = ws.settings_nav.as_ref().unwrap().visible_fields_for(
+                &cats,
+                &self.cfg,
+                &self.ui_text,
+            );
             let rows: Vec<_> = fields
                 .iter()
                 .enumerate()
