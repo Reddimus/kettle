@@ -1419,7 +1419,11 @@ impl LinuxProcessTree {
                             }
                         }
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                        ) => {}
                     Err(_) => complete = false,
                 }
             }
@@ -1510,7 +1514,12 @@ fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> Proc
     }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
             return ProcFileRead::Unavailable;
         }
         Err(_) => return ProcFileRead::Incomplete,
@@ -1519,8 +1528,16 @@ fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> Proc
     let mut reader = file.take(limit);
     let result = reader.read_to_end(&mut bytes);
     *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-    if result.is_err() {
-        ProcFileRead::Incomplete
+    if let Err(error) = result {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        ) || error.raw_os_error() == Some(libc::ESRCH)
+        {
+            ProcFileRead::Unavailable
+        } else {
+            ProcFileRead::Incomplete
+        }
     } else if bytes.len() as u64 == limit {
         // EOF is unproven. Keep per-file truncation separate from a spent
         // shared budget, while charging every byte in either case.
@@ -4091,6 +4108,53 @@ mod tests {
         assert!(!tree.refresh_from(&root, &[10]));
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_proc_scanner_treats_permission_denied_child_as_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Root bypasses DAC 0o000 permissions.
+        // SAFETY: `geteuid()` has no preconditions or side effects.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "kettle-proc-eacces-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // Pane 10 runs a normal ssh session; pane 20 has an unreadable child 21.
+        let p10_task = root.join("10/task/10");
+        let p11 = root.join("11");
+        let p20_task = root.join("20/task/20");
+        let p21_task = root.join("21/task/21");
+        std::fs::create_dir_all(&p10_task).unwrap();
+        std::fs::create_dir_all(&p11).unwrap();
+        std::fs::create_dir_all(&p20_task).unwrap();
+        std::fs::create_dir_all(&p21_task).unwrap();
+        std::fs::write(root.join("10/cmdline"), b"bash\0").unwrap();
+        std::fs::write(p10_task.join("children"), b"11\n").unwrap();
+        std::fs::write(p11.join("cmdline"), b"ssh\0prod\0").unwrap();
+        std::fs::write(root.join("20/cmdline"), b"bash\0").unwrap();
+        std::fs::write(p20_task.join("children"), b"21\n").unwrap();
+        std::fs::write(root.join("21/cmdline"), b"sudo\0").unwrap();
+        let locked_children = p21_task.join("children");
+        std::fs::write(&locked_children, b"").unwrap();
+        std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut tree = LinuxProcessTree::default();
+        let complete = tree.refresh_from(&root, &[10, 20]);
+        std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let p11_argv = tree.entries.get(&11).and_then(|e| e.argv.clone());
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(complete, "unreadable child must not fail sibling panes");
+        assert_eq!(p11_argv, Some(vec!["ssh".to_string(), "prod".to_string()]));
     }
 
     #[cfg(target_os = "linux")]
