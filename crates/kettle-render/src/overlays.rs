@@ -700,6 +700,22 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// Whether an in-window modal, search bar, picker, dialog, or hint mode
+    /// currently holds keyboard focus away from the terminal grid.
+    pub fn modal_owns_focus(&self) -> bool {
+        self.text_field.is_some()
+            || self.search.is_some()
+            || self.settings.is_some()
+            || self.confirm_dialog.is_some()
+            || self.palette_query.is_some()
+            || self.ssh_query.is_some()
+            || self.layout_picker_query.is_some()
+            || self.theme_picker_query.is_some()
+            || self.edit_title.is_some()
+            || !self.hint_labels.is_empty()
+            || self.media_viewer_rect.is_some()
+    }
+
     /// The size chip's text while it shows: `resize_overlay_text`, or the
     /// grid as `cols×rows`.
     pub(crate) fn visible_resize_label(&self) -> Option<String> {

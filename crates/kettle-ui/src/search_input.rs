@@ -9,6 +9,9 @@ pub(crate) struct SearchState {
     pub(crate) highlight_compiled: Option<kettle_core::CompiledSearch>,
     pub(crate) compiled_revision: Option<u64>,
     pub(crate) focused: Option<kettle_core::SearchSpan>,
+    /// `(alt_screen, history_origin + history_size)` captured alongside
+    /// `focused` so non-reflow output can shift `focused` cleanly.
+    pub(crate) focused_history_state: Option<(bool, u64)>,
     pub(crate) revealed_focus: Option<kettle_core::SearchSpan>,
     pub(crate) visible: Vec<kettle_core::SearchSpan>,
     pub(crate) visible_truncated: bool,
@@ -62,6 +65,7 @@ impl Default for SearchState {
             highlight_compiled: None,
             compiled_revision: None,
             focused: None,
+            focused_history_state: None,
             revealed_focus: None,
             visible: Vec::new(),
             visible_truncated: false,
@@ -192,6 +196,7 @@ impl SearchState {
         self.set_compiled(None);
         self.compiled_revision = None;
         self.focused = None;
+        self.focused_history_state = None;
         self.revealed_focus = None;
         self.visible.clear();
         self.visible_truncated = false;
@@ -228,6 +233,7 @@ impl SearchState {
             compiled.clear_progress();
         }
         self.focused = None;
+        self.focused_history_state = None;
         self.revealed_focus = None;
         self.visible.clear();
         self.visible_truncated = false;

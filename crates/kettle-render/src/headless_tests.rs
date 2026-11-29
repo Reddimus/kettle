@@ -9324,3 +9324,140 @@ fn gnome_two_row_header_renders_title_hairlines_and_inset_pills() {
     }
 }
 }
+
+parity_scene! {
+fn modal_focus_renders_unfocused_cursor_without_losing_selection_focus() {
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(400, 160) else {
+        eprintln!("MODAL_FOCUS_GPU_SKIP: no GPU adapter");
+        return;
+    };
+    cfg.show_titlebar = false;
+    cfg.theme.cursor = Rgb::new(255, 0, 80);
+    let snap = snapshot_of(20, 4, b"\r");
+    let view = pane(&snap, 400, 160);
+
+    cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hollow;
+    let search_open = Overlay {
+        window_focused: true,
+        cursor_visible: false,
+        search: Some(SearchOverlay::default()),
+        ..Overlay::default()
+    };
+    assert!(search_open.modal_owns_focus());
+    let hollow = capture(&mut renderer, &cfg, std::slice::from_ref(&view), &search_open);
+    assert!(
+        cursor_pixels(&hollow, &cfg, &snap) > 10,
+        "hollow cursor outline must paint when a modal owns focus"
+    );
+    assert!(
+        renderer.cursor_quad_range.is_none(),
+        "modal-unfocused cursor must not blink"
+    );
+    assert!(
+        renderer.pending_cursor_glyph.is_none(),
+        "hollow cursor under modal must not invert the underlying glyph"
+    );
+
+    cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hidden;
+    let hidden = capture(&mut renderer, &cfg, std::slice::from_ref(&view), &search_open);
+    assert_eq!(
+        cursor_pixels(&hidden, &cfg, &snap),
+        0,
+        "hidden unfocused style must hide cursor when a modal owns focus"
+    );
+}
+}
+
+parity_scene! {
+fn search_match_ticks_paint_on_target_pane_scrollbar() {
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(400, 200) else {
+        eprintln!("SEARCH_TICKS_GPU_SKIP: no GPU adapter");
+        return;
+    };
+    cfg.show_titlebar = false;
+    cfg.scrollbar = kettle_config::ScrollbarMode::Always;
+    cfg.theme.accent = Rgb::new(0, 160, 255);
+    cfg.theme.palette[3] = Rgb::new(255, 200, 0);
+    let mut snap_target = snapshot_of(20, 4, b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n");
+    snap_target.history_origin = 0;
+    let snap_other = snapshot_of(20, 4, b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n");
+
+    let mut left = pane(&snap_target, 200, 200);
+    left.id = 11;
+    left.rect = (0.0, 0.0, 200.0, 200.0);
+    left.terminal = (0.0, 0.0, 200.0, 200.0);
+    left.focused = true;
+
+    let mut right = pane(&snap_other, 200, 200);
+    right.id = 22;
+    right.rect = (200.0, 0.0, 200.0, 200.0);
+    right.terminal = (200.0, 0.0, 200.0, 200.0);
+    right.focused = false;
+
+    let mut base_overlay = Overlay {
+        window_focused: true,
+        cursor_visible: true,
+        search: Some(SearchOverlay {
+            target_pane: Some(11),
+            ..SearchOverlay::default()
+        }),
+        ..Overlay::default()
+    };
+    let baseline = capture(&mut renderer, &cfg, &[left, right], &base_overlay);
+
+    let total = snap_target.history_size + snap_target.screen_lines;
+    assert!(total >= 5);
+    let tick_row = snap_target.history_origin + 1;
+    let focused_row = snap_target.history_origin + 3;
+    base_overlay.search = Some(SearchOverlay {
+        target_pane: Some(11),
+        match_ticks: vec![
+            crate::SearchMatchTick {
+                row: tick_row,
+                focused: false,
+            },
+            crate::SearchMatchTick {
+                row: focused_row,
+                focused: true,
+            },
+        ],
+        ..SearchOverlay::default()
+    });
+    let mut left2 = pane(&snap_target, 200, 200);
+    left2.id = 11;
+    left2.rect = (0.0, 0.0, 200.0, 200.0);
+    left2.terminal = (0.0, 0.0, 200.0, 200.0);
+    left2.focused = true;
+    let mut right2 = pane(&snap_other, 200, 200);
+    right2.id = 22;
+    right2.rect = (200.0, 0.0, 200.0, 200.0);
+    right2.terminal = (200.0, 0.0, 200.0, 200.0);
+    right2.focused = false;
+    let left_rect = left2.terminal;
+    let right_rect = right2.terminal;
+    let with_ticks = capture(&mut renderer, &cfg, &[left2, right2], &base_overlay);
+
+    let count_diff = |rect: (f32, f32, f32, f32)| -> usize {
+        let mut changed = 0usize;
+        for py in (rect.1 as u32)..((rect.1 + rect.3) as u32) {
+            for px in ((rect.0 + rect.2 - 20.0) as u32)..((rect.0 + rect.2) as u32) {
+                if baseline.get_pixel(px, py) != with_ticks.get_pixel(px, py) {
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    };
+    assert!(
+        count_diff(left_rect) > 0,
+        "target pane scrollbar must show search match ticks"
+    );
+    assert_eq!(
+        count_diff(right_rect),
+        0,
+        "other pane scrollbar must not paint search match ticks"
+    );
+}
+}

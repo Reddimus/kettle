@@ -301,6 +301,63 @@ impl SearchScanToken {
     }
 }
 
+/// Snapshot the screen mode and monotonic row counter used to anchor a
+/// focused search match across non-reflow PTY output.
+pub fn term_history_state<T>(term: &Term<T>) -> (bool, u64) {
+    (
+        term.mode().contains(crate::TermMode::ALT_SCREEN),
+        term.grid()
+            .history_origin()
+            .saturating_add(term.grid().history_size() as u64),
+    )
+}
+
+/// Shift `prev_span` by the non-reflow scrollback growth since `prev_history`
+/// and verify the compiled query still produces that exact match on `term`.
+pub fn anchor_span_after_output<T>(
+    compiled: &mut CompiledSearch,
+    term: &Term<T>,
+    prev_span: SearchSpan,
+    prev_history: (bool, u64),
+    max_extra_lines: usize,
+) -> Option<(SearchSpan, (bool, u64))> {
+    let current_history = term_history_state(term);
+    if prev_history.0 != current_history.0 || current_history.1 < prev_history.1 {
+        return None;
+    }
+    let delta = i32::try_from(current_history.1 - prev_history.1).ok()?;
+    let start_line = prev_span.start.line.checked_sub(delta)?;
+    let end_line = prev_span.end.line.checked_sub(delta)?;
+    let shifted = SearchSpan::new(
+        SearchPoint::new(start_line, prev_span.start.column),
+        SearchPoint::new(end_line, prev_span.end.column),
+    );
+    let top_line = term.topmost_line().0;
+    let bottom_line = term.bottommost_line().0;
+    let last_column = term.last_column().0;
+    if shifted.start.line < top_line
+        || shifted.end.line > bottom_line
+        || shifted.start.column > last_column
+        || shifted.end.column > last_column
+    {
+        return None;
+    }
+    let left = bounded_line_search_left(term, shifted.start, max_extra_lines).0;
+    let right = bounded_line_search_right(term, shifted.end, max_extra_lines).0;
+    compiled.clear_progress();
+    let result = compiled.find_in_range(
+        term,
+        SearchBounds::new(left, right),
+        SearchDirection::Forward,
+        256,
+    );
+    compiled.clear_progress();
+    if result.accuracy_limited || !result.matches.contains(&shifted) {
+        return None;
+    }
+    Some((shifted, current_history))
+}
+
 /// Expand a forward scan endpoint to a soft-wrapped logical-line boundary,
 /// while imposing a physical-line ceiling so a hostile/no-newline stream
 /// cannot turn one UI event into an unbounded history walk.

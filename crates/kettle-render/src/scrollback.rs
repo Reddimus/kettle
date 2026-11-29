@@ -920,6 +920,35 @@ impl ScrollbarColors {
             self.tick_layers[state as usize][on as usize][usize::from(!success)]
         }
     }
+
+    /// Resolve a custom tick colour (such as search match ticks) against the
+    /// channel or thumb surface with the same contrast rules as command ticks.
+    pub(crate) fn custom_tick_paint(
+        &self,
+        state: ScrollbarState,
+        on: TickSurface,
+        ink: Rgb,
+        bg: Rgb,
+        linear: bool,
+        opaque: bool,
+    ) -> (Rgb, f32) {
+        let under = match (state, on) {
+            (ScrollbarState::Rest, TickSurface::Channel) => self.rest_track,
+            (ScrollbarState::Rest, TickSurface::Thumb) => self.rest,
+            (ScrollbarState::Active, TickSurface::Channel) => self.active_track,
+            (ScrollbarState::Active, TickSurface::Thumb) => self.active,
+        };
+        let beside = match on {
+            TickSurface::Channel => Some(bg),
+            TickSurface::Thumb => None,
+        };
+        let shown = tick_shade(ink, under, beside, linear);
+        if opaque {
+            (shown, 1.0)
+        } else {
+            translucent_layer(under, shown, linear)
+        }
+    }
 }
 
 /// The scrollbar's colours. Each starts from the theme foreground over its

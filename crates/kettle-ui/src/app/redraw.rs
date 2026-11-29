@@ -18,6 +18,74 @@ pub(super) const ECHO_SETTLE_ENABLED: bool = cfg!(target_os = "macos");
 
 /// Pure (drift-tested in `typed_echo_bypasses_the_output_coalescer`): is
 /// `now` inside the typing-echo window after the last keystroke?
+pub(super) fn collect_search_match_ticks(
+    count_spans: Option<&[kettle_core::SearchSpan]>,
+    visible_spans: &[kettle_core::SearchSpan],
+    focused: Option<kettle_core::SearchSpan>,
+    history_origin: u64,
+    history_size: usize,
+) -> Vec<kettle_render::SearchMatchTick> {
+    let spans = match count_spans {
+        Some(spans) if !spans.is_empty() => spans,
+        _ => visible_spans,
+    };
+    if spans.is_empty() && focused.is_none() {
+        return Vec::new();
+    }
+    let Ok(history_i64) = i64::try_from(history_size) else {
+        return Vec::new();
+    };
+    let to_row = |line: i32| -> Option<u64> {
+        let rel = i64::from(line).checked_add(history_i64)?;
+        (rel >= 0).then(|| history_origin.saturating_add(rel as u64))
+    };
+    let focused_row = focused.and_then(|span| to_row(span.start.line));
+    let mut rows: Vec<(u64, bool)> = spans
+        .iter()
+        .filter_map(|span| {
+            let row = to_row(span.start.line)?;
+            Some((row, focused == Some(*span) || focused_row == Some(row)))
+        })
+        .collect();
+    if let Some(row) = focused_row {
+        rows.push((row, true));
+    }
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    rows.sort_unstable_by_key(|(row, _)| *row);
+    let mut deduped: Vec<kettle_render::SearchMatchTick> = Vec::with_capacity(rows.len());
+    for (row, is_focused) in rows {
+        if let Some(last) = deduped.last_mut()
+            && last.row == row
+        {
+            last.focused |= is_focused;
+        } else {
+            deduped.push(kettle_render::SearchMatchTick {
+                row,
+                focused: is_focused,
+            });
+        }
+    }
+    let limit = kettle_render::MAX_SEARCH_MATCH_TICKS;
+    if deduped.len() <= limit {
+        return deduped;
+    }
+    let n = deduped.len();
+    let mut indices: Vec<usize> = (0..limit).map(|i| (i * (n - 1)) / (limit - 1)).collect();
+    if let Some(focused_idx) = deduped.iter().position(|t| t.focused)
+        && indices.binary_search(&focused_idx).is_err()
+        && let Some((slot, _)) = indices
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, idx)| idx.abs_diff(focused_idx))
+    {
+        indices[slot] = focused_idx;
+        indices.sort_unstable();
+    }
+    indices.into_iter().map(|i| deduped[i]).collect()
+}
+
 pub(super) fn typed_recently(
     now: std::time::Instant,
     last_typed: Option<std::time::Instant>,
@@ -431,6 +499,7 @@ impl App {
             };
         }
         let mut highlights = Vec::new();
+        let mut match_ticks = Vec::new();
         if let Some(pane_id) = s.target_pane
             && let Some(pane) = ws.mux.panes.get(&pane_id)
             && let Ok(term) = pane.term.term.lock()
@@ -439,6 +508,15 @@ impl App {
             let display_offset = term.grid().display_offset();
             let screen_lines = term.screen_lines();
             let last_column = term.last_column().0;
+            let history_size = term.grid().history_size();
+            let history_origin = term.grid().history_origin();
+            match_ticks = collect_search_match_ticks(
+                s.count_scan.as_ref().map(|scan| scan.spans.as_slice()),
+                &s.visible,
+                s.focused,
+                history_origin,
+                history_size,
+            );
             let offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
             let visible_top = -offset;
             let visible_bottom = i32::try_from(screen_lines.saturating_sub(1))
@@ -539,6 +617,7 @@ impl App {
                 focused: s.focused_control,
                 hovered: s.hovered_control,
                 pressed: s.pressed_control,
+                match_ticks,
             }),
             highlights,
             links,
