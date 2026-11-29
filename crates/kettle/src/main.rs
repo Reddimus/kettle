@@ -1,24 +1,17 @@
 //! kettle - a fast, cross-platform GPU terminal emulator.
 
-// kettle runs as a Windows GUI-subsystem app so Windows never
-// auto-allocates a console, and an Explorer / Start-menu launch shows no
-// console flash. When launched from a terminal,
-// `attach_parent_console_if_needed()` (called first in `main`) attaches the
-// parent console so CLI subcommands (`--version`, `--check-update`,
-// `--print-completions`, `--shell-integration`, ...) still print. It reopens
-// CONOUT$/CONIN$ ONLY for std handles that are NOT already inherited
-// (detected via `GetFileType` as a pipe, file, or char device), so piped or
-// redirected output (`kettle --flag | grep`, `>> $PROFILE`) is never touched.
-// The `not(test)` guard keeps `cargo test` on the console subsystem so
-// unit-test output is never hidden.
+// Build as a Windows GUI-subsystem binary outside tests so desktop launches
+// avoid flashing a console window; CLI entry re-attaches the parent console
+// and reopens only non-inherited CONOUT$/CONIN$ handles (`GetFileType`),
+// leaving piped/redirected streams (`kettle --flag | grep`, `>> $PROFILE`)
+// intact.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use clap::Parser;
 
-// Rust's standard print macros panic on write failure. That turns an expected
-// early-closing pipeline into a crash report, especially for this Windows
-// GUI-subsystem binary when PowerShell releases a short-lived capture pipe.
-// Keep call sites readable while making crate-local CLI output fallible.
+// Standard `print!` macros panic on write errors, which turns an early-closing
+// pipeline (such as PowerShell capture pipes) into a crash report. Route CLI
+// output through fallible writers instead.
 macro_rules! print {
     ($($arg:tt)*) => {{
         $crate::write_cli_stdout(format_args!($($arg)*), false)
@@ -407,16 +400,11 @@ fn install_panic_hook() {
     }));
 }
 
-/// Windows GUI-subsystem console bridge. On a terminal launch, attach the
-/// parent console and wire up ONLY the std handles that aren't already
-/// inherited, so a piped/redirected stdout (`kettle --flag | grep`,
-/// `... > $PROFILE`) is left untouched. Stdin gets the same check: `echo y |
-/// kettle update` (stdout/stderr left as the plain console) must keep the
-/// piped stdin so `std::io::stdin().is_terminal()` downstream (e.g.
-/// `update_cli`'s `--yes` guard) still sees a pipe, not a freshly reopened
-/// CONIN$ console handle. On an Explorer/Start-menu launch there is no parent
-/// console, so this is a no-op and kettle stays a pure GUI app with no
-/// console window and no flash.
+/// Attach the parent console for Windows CLI launches while preserving any
+/// inherited std handles (`GetFileType`). Keeping piped stdin intact is
+/// critical for `echo y | kettle update`: reopening CONIN$ over a pipe would
+/// prevent `std::io::stdin().is_terminal()` from seeing the pipe. No-op when
+/// launched from Explorer without a parent console.
 #[cfg(windows)]
 fn attach_parent_console_if_needed() {
     use windows_sys::Win32::Foundation::{
@@ -3302,20 +3290,11 @@ mod tests {
         );
     }
 
-    /// Windows GUI-subsystem drift guard.
-    /// kettle is a Windows GUI-subsystem app (`#![cfg_attr(all(windows,
-    /// not(test)), windows_subsystem = "windows")]`), so Explorer / Start-menu
-    /// launches never flash a phantom console. A terminal launch
-    /// instead attaches the parent console in `attach_parent_console_if_needed`,
-    /// reopening CONOUT$/CONIN$ ONLY for std handles that aren't already
-    /// inherited (detected via `GetFileType`), so piped/redirected stdout is
-    /// never clobbered.
-    ///
-    /// That conditional is the whole point. Reopening the console
-    /// UNCONDITIONALLY overwrites the inherited stdout pipe on
-    /// `kettle --flag | grep`, so piped CLI output silently disappears on
-    /// Windows. These asserts catch both directions (attribute removed, or
-    /// guard removed) at gauntlet time.
+    /// Keeps the Windows GUI-subsystem attribute paired with the conditional
+    /// `GetFileType` / `if !in_ok` handle guards in
+    /// `attach_parent_console_if_needed`, so desktop launches avoid console
+    /// flashes without breaking piped stdout (`--flag | grep`) or piped stdin
+    /// (`echo y | kettle update`).
     #[test]
     fn windows_gui_subsystem_with_conditional_attach_survives() {
         let src = super::production_source();
@@ -3896,21 +3875,8 @@ mod tests {
 
     #[test]
     fn man_page_documents_load_bearing_default_keybinds() {
-        // Drift guard. The hand-written `kettle.1` man page documents the
-        // default keybind set. This guard fails CI if an edit drops one of
-        // the load-bearing chords below from the page.
-        //
-        // Check shape: every load-bearing Trigger listed below must be
-        // textually present somewhere in the man page. We don't require the
-        // *Action* name to appear — the man page uses human-readable prose
-        // ("new tab", not `NewTab`). And we don't enforce the full keybind set —
-        // the man page intentionally summarizes; binding additions
-        // shouldn't fail the guard just because the doc didn't grow.
-        //
-        // The load-bearing list is the set of bindings a user typically
-        // hits in the first hour: tab management, splits, focus, copy/
-        // paste, scrollback movement, broadcast. Add any NEW load-bearing
-        // default to this list so the test pins its man page entry too.
+        // Keep common first-hour triggers documented in `packaging/linux/kettle.1`
+        // (checked against readable prose without requiring every rare action).
         const MAN_PAGE: &str = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../packaging/linux/kettle.1"
@@ -4053,11 +4019,8 @@ mod tests {
 
     #[test]
     fn extra_check_config_lines_empty_for_default_config() {
-        // Drift guard. The default config produces no
-        // opt-in echo lines so `kettle --check-config` stays terse
-        // for the common case (just the base summary + `status: OK`).
-        // A future change that adds a noisy default-fires echo line
-        // would regress this contract.
+        // Default config emits only the base summary and status in `--check-config`
+        // (no opt-in echo lines).
         let cfg = kettle_config::Config::default();
         let lines = extra_check_config_lines(&cfg);
         assert_eq!(
@@ -4070,9 +4033,6 @@ mod tests {
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn extra_check_config_lines_surface_each_opt_in_key() {
-        // Drift guard. Each opt-in echo branch
-        // fires for its specific opt-in field; setting each one
-        // independently should produce exactly the expected line.
         let mut cfg = kettle_config::Config::default();
         cfg.accent_color = Some(kettle_config::Rgb {
             r: 0x00,

@@ -1,12 +1,31 @@
 # Testing
 
-Run `just gauntlet` before opening a PR. Before a release or a supply-chain
-change, run `just gauntlet-strict`; use `just gauntlet-full` for the required
-native gates on your current OS, especially after packaging or renderer changes.
-CI adds the other operating systems, the minimum Rust version, packaging,
-scheduled dependency scans, and longer fuzz runs. Linux and macOS are supported
-runtime hosts. Windows CI retains compile and regression coverage, but does not
-produce a supported package. Record every skipped check and its reason.
+Run `just gauntlet` before opening a pull request, `just gauntlet-strict` for
+release or supply-chain edits, and `just gauntlet-full` to run required native
+desktop and GPU gates on your current OS. CI covers the remaining platforms,
+Rust 1.95 MSRV builds, packaging, scheduled dependency audits, and extended
+fuzz runs. Always note any skipped checks and the reason.
+
+## Run it
+
+Prerequisites: Rust stable (MSRV 1.95) with `rustfmt` and `clippy`, Python 3,
+Git, `just`, and platform build dependencies in
+[Installation](INSTALL.md#from-source). Run all recipes from the repository root
+(`just --list` shows recipes for your OS):
+
+```sh
+cargo fmt -p <crate>     # format the crate you changed
+cargo fmt --all --check  # verify workspace formatting
+just gauntlet            # run the standard pre-PR gate
+```
+
+| Main gate | When to run it | Scope |
+| --- | --- | --- |
+| `just gauntlet` | Before a PR | Formatting, locked build/tests/Clippy, core feature check, rustdoc, media test features, and helper fixture self-tests. |
+| `just gauntlet-strict` | Releases and supply-chain edits | Adds patched vendor checks, `deny`/`audit`/`shear`, static checks, tracked-file audit, fuzz guards, Mermaid checks, and release fixtures. |
+| `just gauntlet-full` | Packaging, installer, or renderer edits | Adds `full-native-gates` for your OS (release build, native tools, GPU adapter, and graphical session). |
+
+### Feature regression notes
 
 Profile/layout UI regression coverage lives in kettle-ui's `menu_text_tests`,
 `macos_menu::tests`, `app::profiles::tests` and `picker_text_tests`:
@@ -61,8 +80,6 @@ minimum widths, and fractional/double scales. Ordinary top/bottom/side grips
 retain their offsets. These tests do not exercise a compositor grab; native
 Wayland interaction remains a separate private-session check.
 
-## Run it
-
 The shell path regression runs Fish integration from directories containing
 spaces, quotes, `cx`, and `ctrl-x`. It verifies that source-location comments
 in `bind` output cannot disable correlation or change stock key bindings.
@@ -71,24 +88,9 @@ with existing aliases and verify that both the functions and aliases survive.
 Rust shell fixtures find executables through `PATH`, including custom prefixes
 and relative entries, and skip files without executable permission.
 
-Run commands from the repository root. [Justfile](../Justfile) defines the
-recipes; `just --list` shows those available on your host.
-Install the source-build dependencies in [INSTALL.md](INSTALL.md#from-source).
-Use Rust stable with rustfmt and Clippy, Python 3, Git, and just.
-The workspace declares Rust 1.95 as its minimum version in
-[Cargo.toml](../Cargo.toml).
-
-For the normal edit loop:
-
-```sh
-cargo fmt -p <crate>
-cargo fmt --all --check
-just gauntlet
-```
-
-Replace `<crate>` with the package you changed. Format only that crate while
-iterating. The workspace check catches formatting drift elsewhere.
-A focused test helps during development, but does not replace the gate.
+> **Tip:** Check `Justfile` and the recipes below when isolating individual
+> subsystems. Do not run the interactive live-UI smokes for documentation-only
+> changes.
 
 `kettle-vt::control` has a 14-state by 25-byte-class transition/event matrix,
 UTF-8 shielding checks across all 64 continuation values and three outstanding

@@ -1,24 +1,14 @@
-//! kettle UI: the winit event loop, tab/pane multiplexer, input encoding, and
-//! every interactive overlay kettle ships.
+//! Kettle's `winit` UI: event loop, tab/split multiplexer, PTY input encoding,
+//! and interactive overlays (search, SSH launcher, command palette,
+//! quick-select hints, settings, and media viewer).
 //!
-//! Modules (private; see source for details):
-//! - `app` — the winit `App` impl + `WindowEvent` dispatch (focus / mouse /
-//!   keyboard / drag-and-drop / clipboard / resize). Owns the renderer
-//!   handle, blink-phase state, modal-overlay state machine, broadcast-input
-//!   indicator wiring, and the live-reload notify watcher.
-//! - `input` — keyboard-to-PTY byte encoding (xterm modifier table, kitty
-//!   keyboard protocol, F-keys, named-key triggers, bracketed-paste payload
-//!   construction, OSC 52 clamp).
-//! - `mux` — tab/split tree, pane focus, broadcast input
-//!   (`broadcast_write_delivery` / `broadcast_paste_delivery`),
-//!   session snapshot/restore wiring, SSH-tab spawning.
-//! - `session` — atomic save + corruption-backup of the tab/split tree to
+//! Core modules (private):
+//! - `app` — `App` event dispatch and modal coordination (`close_all_modals()` /
+//!   `any_modal_open()` prevent stacking).
+//! - `input` — key/shortcut/mouse/clipboard encoding and kitty keyboard support.
+//! - `mux` — tab/split trees, focus, broadcast delivery, and SSH spawning.
+//! - `session` — atomic session persistence and corrupt-backup handling under
 //!   `<config-dir>/session.json`.
-//!
-//! Overlays owned by `app::App`: scrollback search (Ctrl+Shift+F), SSH
-//! launcher (Ctrl+Shift+S), command palette (Ctrl+Shift+K), quick-select
-//! hints (Ctrl+Shift+H). Modal state is coordinated through
-//! `close_all_modals()` / `any_modal_open()` so they don't stack.
 
 #[cfg(test)]
 pub(crate) fn test_tempdir() -> kettle_test_support::PrivateTempDir {
@@ -46,19 +36,15 @@ mod wayland;
 // Startup phase stamps, printed with RUST_LOG=kettle::startup=info. Public so
 // the binary can mark the first statement of `main`.
 pub mod startup_trace;
-// Per-window state container. `App` keeps only process-global state;
-// everything tied to one OS window lives here.
 mod window_accent;
 mod window_buttons;
+// Per-window state container (`App` keeps only process-global coordination).
 mod window_state;
-// The cursor blink's timeline, shared by the GPU scheduler and the macOS
-// Core Animation layer that can take the blink over.
+// Shared timeline for GPU cursor blinking and the macOS Core Animation layer.
 mod cursor_blink;
 mod cursor_exit_log;
-// In-process control server (agent-first A2). The accept/reader/
-// writer threads run kettle-ctl's transport; the App drains requests on the
-// main thread via `UserEvent::Ctl`. Always compiled (gated at runtime by the
-// `agent-server` config, default off).
+// Control-plane transport threads send requests to the main thread via
+// `UserEvent::Ctl` (runtime-gated by `agent-server`, off by default).
 mod ctl_server;
 // The system fonts, loaded on a thread while the event loop starts.
 mod font_preload;

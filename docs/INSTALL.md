@@ -243,10 +243,8 @@ videos, PDFs and HEIF and AVIF stills are refused.
 Linux sound also needs PulseAudio or a compatible PipeWire server and
 `libpulse.so.0` (`libpulse0` on Debian/Ubuntu).
 
-Opening video in an external player uses QuickTime Player on macOS or
-`/usr/bin/mpv` on Linux. Install the latter with `sudo apt install mpv` or
-`sudo dnf install mpv`; without it, the external-player row is absent.
-Opening a PDF outside Kettle uses Preview on macOS, and on Linux
-`/usr/bin/papers` (GNOME 47 and later), or `/usr/bin/evince` where Papers is
-missing (`sudo apt install evince`); without either, that row is absent too.
-See [Agent media](AGENT.md) for playback, previews and decoder diagnostics.
+Open videos externally with QuickTime Player on macOS or `/usr/bin/mpv` on Linux
+(`sudo apt install mpv` / `sudo dnf install mpv`), and open PDFs with Preview on
+macOS or `/usr/bin/papers` / `/usr/bin/evince` on Linux (the external-open item
+stays hidden if missing). See [Automation and MCP](AGENT.md) for playback,
+previews, and decoder diagnostics.

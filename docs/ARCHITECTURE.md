@@ -1,9 +1,20 @@
-# kettle architecture
+# Kettle architecture
 
-kettle is a Cargo workspace of focused crates. PTY bytes are split by an
-**image-protocol extractor** before the VT engine sees them; the engine owns a
-shared grid that the GPU renderer reads each frame; side-channels (prompts,
-cwd, images, clipboard, title) flow back to the UI.
+Kettle splits PTY streams through a dedicated image-protocol extractor ahead of
+the VT engine, maintains a shared terminal grid rendered each frame by `wgpu`,
+and routes prompts, working directories, images, titles, and clipboard updates
+to the UI over typed channels.
+
+- **Terminal core:** [Per-pane data flow](#per-pane-data-flow) ·
+  [Search architecture](#search-architecture) ·
+  [Kitty graphics pipeline](#kitty-graphics-pipeline) ·
+  [Threading model](#threading-model)
+- **Desktop & UI:** [UI module map](#where-the-apps-code-lives) ·
+  [In-process multi-window](#in-process-multi-window) ·
+  [Renderer modules](#kettle-render-module-map) ·
+  [Render pass order](#render-pass-order)
+- **Automation & media:** [Control plane](#agent-control-plane) ·
+  [Inline media cards](#registered-inline-media-cards)
 
 ## Crates
 

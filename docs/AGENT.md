@@ -1,21 +1,17 @@
-# Agent-first kettle
+# Automation, MCP, and agent previews
 
-kettle is designed so AI agents (Claude Code, Codex, …) work great with it **both
-ways**:
+Kettle supports AI coding agents (`Claude Code`, `Codex`, `agy`, and custom
+tools) both interactively inside panes and programmatically through headless
+execution or the local control server (off by default). Linux and macOS are
+currently supported; Windows and WSL sections describe the final 3.3.0 Windows
+line and retained conditional code.
 
-- **Interactively** — run the agent *inside* a kettle pane, like any terminal
-  program. (Always worked; nothing to configure.)
-- **Non-interactively / programmatically** — an agent *drives* kettle: run a
-  command headlessly and read its output, or attach to a running kettle window
-  to read the screen and type into panes.
-
-This doc covers the programmatic surface: `kettle exec`, the control server +
-`kettle ctl`, and the `kettle mcp` MCP server. It is OFF by default — the
-control server only starts when you opt in.
-
-Kettle supports Linux and macOS. Windows and WSL details below describe the
-final Windows-supported 3.3.0 line and retained conditional code; they are not a
-current package or support commitment.
+- **Jump to:** [Control plane](#control-plane) ·
+  [`kettle exec`](#kettle-exec--headless-one-shot) ·
+  [`kettle ctl`](#control-server--kettle-ctl) ·
+  [`kettle mcp`](#kettle-mcp--mcp-server) ·
+  [Agent previews](#showing-media) ·
+  [Security & threat model](#security--threat-model)
 
 ## The three entry points
 
