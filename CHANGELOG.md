@@ -1064,6 +1064,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Security
 
+- Updated `curve25519-dalek` from `5.0.0` to `5.1.0` (`RUSTSEC-2026-0620`,
+  fixing an AVX-512 scalar multiplication arithmetic bug in `kettle-update`'s
+  Ed25519 signature verification dependency).
+
 - Bracketed paste marker scrubbing preserves the opening `\x1b[200~` header
   across dropped C1/control bytes, and one-line paste previews strip Unicode C1
   controls and bidi formatting characters (`#982`).
