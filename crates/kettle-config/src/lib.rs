@@ -1,19 +1,12 @@
-//! Kettle's configuration: Ghostty-compatible `key = value` files, the bundled
-//! Ghostty theme set with TokyoNight Night as the default, the embedded Nerd
-//! Font, and Terminator-compatible keybindings.
+//! Ghostty-compatible configuration and bundled themes (TokyoNight Night by
+//! default), the embedded Nerd Font, and Terminator-compatible keybindings.
 //!
-//! Each module documents itself. Two things are worth knowing first, because
-//! neither is visible from inside a single module.
-//!
-//! `theme_filter` is private, and `build.rs` pulls in the same
-//! `src/theme_filter.rs` through `include!` rather than keeping its own copy.
-//! The build script bakes the theme set in at compile time, so it and this
-//! crate must agree on which files under `assets/themes/` are themes. Sharing
-//! one file enforces that agreement instead of leaving it to convention.
-//!
-//! [`fuzzy`] has no dependencies and two callers that look unrelated: the
-//! command palette (Ctrl+Shift+K) and the SSH launcher (Ctrl+Shift+S). A
-//! change to its scoring moves the ranking in both.
+//! Cross-module invariants:
+//! - `theme_filter.rs` is shared with `build.rs` via `include!` so compile-time
+//!   theme bundling and runtime discovery always recognize the same files under
+//!   `assets/themes/`.
+//! - [`fuzzy`] is shared by both the command palette (`Ctrl+Shift+K`) and the
+//!   SSH launcher (`Ctrl+Shift+S`), so ranking changes affect both.
 
 pub mod color;
 pub mod font;
@@ -3599,18 +3592,9 @@ fn peacock_accent(theme: &Theme, seed: u64) -> crate::color::Rgb {
     candidates[(seed % candidates.len() as u64) as usize]
 }
 
-/// Order profile names the way `Action::NextProfile` / `PrevProfile` cycle
-/// them: case-insensitively, with the exact bytes as the tie-break.
-///
-/// The order has to be total and stable, or the cycle follows the filesystem's
-/// enumeration order and the same keypresses land somewhere different on
-/// another machine or after adding an unrelated profile. Case-insensitive
-/// because a bytewise sort puts `Work` before `home` but `work` after it, which
-/// reads as a bug. The bytewise tie-break makes the order total, which
-/// case-insensitive comparison alone is not.
-///
-/// Pure, and separate from [`Config::list_profiles`], which can only read the
-/// real config directory — so the rule above is checkable without one.
+/// Sort profile names for `Action::NextProfile` / `PrevProfile` cycling
+/// (case-insensitively with exact-byte tie-breaking) so filesystem enumeration
+/// order never alters cycle order across machines. Kept pure for unit testing.
 fn sort_profile_names(names: &mut [String]) {
     names.sort_by(|a, b| {
         a.to_lowercase()
@@ -8719,16 +8703,8 @@ cell-height = 1.2\n";
         );
     }
 
-    /// Drift guard: `cursor_color_default`, `use_system_font`,
-    /// `use_theme_colors`, `extra_styling`, and `http_proxy` are parsed,
-    /// validated, and stored on `Config` but never read outside this file's
-    /// parse/default/test code. The "Extended key status" section of
-    /// `docs/CONFIG.md` records why each one is inert (a permanent by-design
-    /// divergence or forward-compat future work); read it before wiring one
-    /// up or deleting one. This test cannot check runtime behavior. It pins
-    /// the "why this is a no-op" doc comment above each field's declaration,
-    /// so an edit cannot drop the disclosure and leave the field looking like
-    /// a live, wired setting.
+    /// Pin doc comments on un-wired Terminator compatibility fields so they
+    /// stay clearly marked inert (`docs/CONFIG.md` records their status).
     #[test]
     fn dead_terminator_stub_fields_document_their_own_inertness() {
         let src = super::production_source();
