@@ -210,6 +210,68 @@ pub(super) fn context_menu_snapshot_reuse_safe(ws: &WindowState) -> bool {
         && matches!(&ws.detach_drag, crate::detach::DragState::Idle)
 }
 
+pub(super) fn sync_scrollbar_ease_with(
+    ws: &mut WindowState,
+    scrollbar: kettle_config::ScrollbarMode,
+    motion_allowed: bool,
+    now: std::time::Instant,
+) {
+    if scrollbar == kettle_config::ScrollbarMode::Never {
+        ws.last_scrollbar_targets.clear();
+        ws.scrollbar_ease.clear();
+        return;
+    }
+    let active_focus = ws.mux.active_focus();
+    let hover = ws.scrollbar_hover;
+    let dragging = ws.scrollbar_drag_offset.is_some();
+    let visible_panes: Vec<u64> = ws
+        .mux
+        .leaves(ws.mux.active, (0.0, 0.0, 1.0, 1.0))
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    ws.last_scrollbar_targets
+        .retain(|pane_id, _| visible_panes.contains(pane_id));
+    ws.scrollbar_ease
+        .retain(|pane_id, _| visible_panes.contains(pane_id));
+    for id in visible_panes {
+        let Some(pane) = ws.mux.panes.get(&id) else {
+            continue;
+        };
+        let Ok(term) = pane.term.term.try_lock() else {
+            continue;
+        };
+        let scrollable = term.grid().history_size() > 0;
+        let off = term.grid().display_offset();
+        drop(term);
+        let interacting = hover == Some(id) || (active_focus == Some(id) && dragging);
+        let target = scrollable && (off > 0 || interacting);
+        if !motion_allowed {
+            ws.scrollbar_ease.remove(&id);
+            ws.last_scrollbar_targets.insert(id, target);
+            continue;
+        }
+        if let Some(prev) = ws.last_scrollbar_targets.insert(id, target)
+            && prev != target
+        {
+            let from = ws
+                .scrollbar_ease
+                .get(&id)
+                .and_then(|ease| ease.value_at(now))
+                .unwrap_or(if prev { 1.0 } else { 0.0 });
+            let to = if target { 1.0 } else { 0.0 };
+            ws.scrollbar_ease.insert(
+                id,
+                crate::window_state::ScrollbarEase {
+                    from,
+                    to,
+                    started: now,
+                },
+            );
+        }
+    }
+}
+
 impl App {
     pub(super) fn overlay(&self, ws: &WindowState, reuse_pane_snapshots: bool) -> Overlay {
         let preedit_state = ws.ime_preedit.as_ref().filter(|(text, _)| !text.is_empty());
@@ -491,6 +553,24 @@ impl App {
             .and_then(|drag| drag.target)
             .map(|(_, rect, dir, before)| crate::mux::pane_drop_preview(rect, dir, before));
         let card_hover = ws.card_hover;
+        let micro_now = std::time::Instant::now();
+        let prompt_jump_highlights: Vec<kettle_render::PromptJumpHighlightOverlay> = ws
+            .prompt_jump_highlights
+            .iter()
+            .filter_map(|(&pane, &highlight)| {
+                let alpha = crate::window_state::prompt_jump_alpha_at(highlight, micro_now)?;
+                Some(kettle_render::PromptJumpHighlightOverlay {
+                    pane,
+                    row: highlight.row,
+                    alpha,
+                })
+            })
+            .collect();
+        let scrollbar_ease: Vec<(u64, f32)> = ws
+            .scrollbar_ease
+            .iter()
+            .filter_map(|(&pane, &ease)| Some((pane, ease.value_at(micro_now)?)))
+            .collect();
         let s = &ws.search;
         // Both literals list every field: a defaulted overlay would paint
         // English and drop state such as the pane drop hint.
@@ -548,6 +628,8 @@ impl App {
                 context_menu_parents: self.context_menu_parent_overlays(ws),
                 confirm_dialog: confirm_dialog_early,
                 settings: settings_overlay,
+                prompt_jump_highlights,
+                scrollbar_ease,
                 pane_drop_hint,
             };
         }
@@ -715,8 +797,14 @@ impl App {
             context_menu_parents: self.context_menu_parent_overlays(ws),
             confirm_dialog,
             settings: settings_overlay,
+            prompt_jump_highlights,
+            scrollbar_ease,
             pane_drop_hint,
         }
+    }
+
+    pub(super) fn sync_scrollbar_ease(&self, ws: &mut WindowState, now: std::time::Instant) {
+        sync_scrollbar_ease_with(ws, self.cfg.scrollbar, self.motion_allowed(), now);
     }
 
     pub(super) fn redraw(&mut self, ws: &mut WindowState) {
@@ -732,6 +820,7 @@ impl App {
             None
         };
         Self::materialize_layer_blink(ws, std::time::Instant::now());
+        self.sync_scrollbar_ease(ws, std::time::Instant::now());
         // This callback answers any settled-echo request, even if it returns
         // before drawing.
         ws.typed_echo.redraw_started();

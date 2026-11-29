@@ -734,6 +734,23 @@ pub fn pane_scrollbar_geometry(
     off: usize,
     interacting: bool,
 ) -> PaneScrollbar {
+    pane_scrollbar_geometry_eased(terminal, scale, cfg, rows, hist, off, interacting, None)
+}
+
+/// Like [`pane_scrollbar_geometry`], with an optional normalized ease in
+/// `0.0..=1.0` smoothly widening an `Auto` scrollbar between resting and active
+/// widths during pointer/scroll transitions.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pane_scrollbar_geometry_eased(
+    terminal: Rect4,
+    scale: f32,
+    cfg: &kettle_config::Config,
+    rows: usize,
+    hist: usize,
+    off: usize,
+    interacting: bool,
+    ease: Option<f32>,
+) -> PaneScrollbar {
     use kettle_config::ScrollbarMode;
     let (x, y, w, h) = terminal;
     let mode = cfg.scrollbar;
@@ -753,7 +770,15 @@ pub fn pane_scrollbar_geometry(
         ScrollbarMode::Always => scrollable,
     };
     let bar_w = if room {
-        scrollbar_draw_width(cfg.scrollbar_width, scale, wide).min(w)
+        match (mode, scrollable, ease) {
+            (ScrollbarMode::Auto, true, Some(e)) => {
+                let rest_w = scrollbar_draw_width(cfg.scrollbar_width, scale, false).min(w);
+                let active_w = scrollbar_draw_width(cfg.scrollbar_width, scale, true).min(w);
+                let t = e.clamp(0.0, 1.0);
+                rest_w + (active_w - rest_w) * t
+            }
+            _ => scrollbar_draw_width(cfg.scrollbar_width, scale, wide).min(w),
+        }
     } else {
         0.0
     };
@@ -886,6 +911,42 @@ impl ScrollbarColors {
             ScrollbarState::Rest => self.paint(self.rest_track, 2, opaque),
             ScrollbarState::Active => self.paint(self.active_track, 3, opaque),
         }
+    }
+
+    pub(crate) fn thumb_eased(
+        &self,
+        state: ScrollbarState,
+        ease: Option<f32>,
+        opaque: bool,
+        linear: bool,
+    ) -> (Rgb, f32) {
+        let Some(t) = ease.filter(|&e| e > 0.0 && e < 1.0) else {
+            return self.thumb(state, opaque);
+        };
+        let (r_ink, r_alpha) = self.thumb(ScrollbarState::Rest, opaque);
+        let (a_ink, a_alpha) = self.thumb(ScrollbarState::Active, opaque);
+        (
+            crate::color::over(r_ink, a_ink, f64::from(t), linear),
+            r_alpha + (a_alpha - r_alpha) * t,
+        )
+    }
+
+    pub(crate) fn track_eased(
+        &self,
+        state: ScrollbarState,
+        ease: Option<f32>,
+        opaque: bool,
+        linear: bool,
+    ) -> (Rgb, f32) {
+        let Some(t) = ease.filter(|&e| e > 0.0 && e < 1.0) else {
+            return self.track(state, opaque);
+        };
+        let (r_ink, r_alpha) = self.track(ScrollbarState::Rest, opaque);
+        let (a_ink, a_alpha) = self.track(ScrollbarState::Active, opaque);
+        (
+            crate::color::over(r_ink, a_ink, f64::from(t), linear),
+            r_alpha + (a_alpha - r_alpha) * t,
+        )
     }
 
     fn paint(&self, shown: Rgb, layer: usize, opaque: bool) -> (Rgb, f32) {

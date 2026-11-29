@@ -91,6 +91,12 @@ pub(crate) fn allowed(mode: kettle_config::ReduceMotion, system: impl FnOnce() -
     }
 }
 
+/// Standard cubic ease-out curve (`1 - (1 - t)^3`) for short UI transitions.
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+    let clamped = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - clamped).powi(3)
+}
+
 pub(crate) struct SystemMotion {
     #[cfg(target_os = "linux")]
     watch: crate::portal_settings::Watch,

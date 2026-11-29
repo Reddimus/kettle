@@ -897,6 +897,55 @@ impl App {
                 .unwrap_or(true);
         let echo_settle = poll_echo_settle(ws, now);
         let echo_settle_due = echo_settle == crate::typed_echo::SettlePoll::Request;
+        self.sync_scrollbar_ease(ws, now);
+        if ws.settings_nav.is_none() {
+            ws.settings_toggle_anims.clear();
+        }
+        let settings_toggle_before = ws.settings_toggle_anims.len();
+        ws.settings_toggle_anims.retain(|_, &mut (_, _, started)| {
+            now.saturating_duration_since(started)
+                < crate::window_state::SETTINGS_TOGGLE_ANIM_DURATION
+        });
+        let settings_toggle_finished = ws.settings_toggle_anims.len() < settings_toggle_before;
+        let settings_toggle_active =
+            !render_hidden && ws.settings_nav.is_some() && !ws.settings_toggle_anims.is_empty();
+
+        ws.prompt_jump_highlights
+            .retain(|pane_id, _| ws.mux.panes.contains_key(pane_id));
+        let prompt_highlight_before = ws.prompt_jump_highlights.len();
+        ws.prompt_jump_highlights.retain(|_, highlight| {
+            now.saturating_duration_since(highlight.started)
+                < crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
+        });
+        let prompt_highlight_finished = ws.prompt_jump_highlights.len() < prompt_highlight_before;
+        let prompt_highlight_anim =
+            !render_hidden && ws.prompt_jump_highlights.values().any(|h| !h.reduce_motion);
+        let prompt_static_wait = (!render_hidden)
+            .then(|| {
+                ws.prompt_jump_highlights
+                    .values()
+                    .filter(|h| h.reduce_motion)
+                    .map(|h| {
+                        crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
+                            .saturating_sub(now.saturating_duration_since(h.started))
+                            .max(std::time::Duration::from_millis(1))
+                    })
+                    .min()
+            })
+            .flatten();
+
+        let scrollbar_ease_before = ws.scrollbar_ease.len();
+        ws.scrollbar_ease.retain(|_, ease| {
+            now.saturating_duration_since(ease.started)
+                < crate::window_state::SCROLLBAR_EASE_DURATION
+        });
+        let scrollbar_ease_finished = ws.scrollbar_ease.len() < scrollbar_ease_before;
+        let scrollbar_ease_active = !render_hidden && !ws.scrollbar_ease.is_empty();
+
+        let micro_anim_active =
+            settings_toggle_active || prompt_highlight_anim || scrollbar_ease_active;
+        let micro_anim_finished = !render_hidden
+            && (settings_toggle_finished || prompt_highlight_finished || scrollbar_ease_finished);
         // At an edge that hides the cursor, a quiet window with nothing else
         // to draw hands its blink to the window server (macOS). The blink
         // redraw requested below becomes the hand-off frame.
@@ -921,7 +970,9 @@ impl App {
                 || media_receipt_wait.is_some()
                 || pending_video_receipt_wait.is_some()
                 || completion_hide_due
-                || completion_hide_wait.is_some(),
+                || completion_hide_wait.is_some()
+                || micro_anim_active
+                || micro_anim_finished,
             ime_preedit: ws.ime_preedit.is_some(),
             modal_steady: cursor_held_steady(ws),
             work_pending: coalesce_due
@@ -962,6 +1013,8 @@ impl App {
             || echo_settle_due
             || media_receipt_redraw
             || completion_hide_due
+            || micro_anim_active
+            || micro_anim_finished
             || theme_schedule_due)
             && let Some(w) = &ws.window
         {
@@ -977,10 +1030,13 @@ impl App {
         let blink_wait =
             crate::cursor_blink::wait_for_edge(blink_active, ws.last_blink, blink_interval, now);
         let mut wait = animation_wait(
-            bell_active || autoscroll_active,
+            bell_active || autoscroll_active || micro_anim_active,
             bg_anim_interval,
             blink_wait,
         );
+        if let Some(next) = prompt_static_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
         if let Some(next) = resize_chip_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }

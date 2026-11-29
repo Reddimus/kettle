@@ -9496,3 +9496,129 @@ fn search_match_ticks_paint_on_target_pane_scrollbar() {
     );
 }
 }
+
+parity_scene! {
+fn prompt_jump_wash_and_exit_status_gutter_bar_render_on_visible_rows() {
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(320, 160) else {
+        eprintln!("PROMPT_HIGHLIGHT_GPU_SKIP: no GPU adapter");
+        return;
+    };
+    cfg.show_titlebar = false;
+    cfg.padding_x = 12.0;
+    cfg.padding_y = 8.0;
+    cfg.scrollbar = kettle_config::ScrollbarMode::Never;
+    cfg.theme.accent = Rgb::new(0, 140, 255);
+    cfg.theme.palette[1] = Rgb::new(240, 60, 60);
+    cfg.theme.palette[2] = Rgb::new(60, 220, 90);
+
+    let mut snap = snapshot_of(20, 4, b"cmd-ok\r\ncmd-err\r\n");
+    snap.history_origin = 100;
+    let base_row = snap.history_origin + snap.history_size as u64;
+    let base_view = pane(&snap, 320, 160);
+    let baseline = capture(&mut renderer, &cfg, &[base_view], &focused(true));
+
+    snap.command_marks.push(kettle_core::term::CommandMark {
+        row: base_row,
+        exit_code: 0,
+    });
+    snap.command_marks.push(kettle_core::term::CommandMark {
+        row: base_row + 1,
+        exit_code: 1,
+    });
+    let view = pane(&snap, 320, 160);
+    let mut overlay = focused(true);
+    overlay.prompt_jump_highlights.push(crate::PromptJumpHighlightOverlay {
+        pane: view.id,
+        row: base_row,
+        alpha: 0.22,
+    });
+    let highlighted = capture(&mut renderer, &cfg, &[view], &overlay);
+    let row0_y = (cfg.padding_y + renderer.cell_h * 0.5) as u32;
+    let row1_y = (cfg.padding_y + renderer.cell_h * 1.5) as u32;
+    assert_ne!(
+        baseline.get_pixel(1, row0_y),
+        highlighted.get_pixel(1, row0_y),
+        "left gutter must paint exit=0 bar on row 0"
+    );
+    assert_ne!(
+        baseline.get_pixel(1, row1_y),
+        highlighted.get_pixel(1, row1_y),
+        "left gutter must paint non-zero exit bar on row 1"
+    );
+    assert_ne!(
+        highlighted.get_pixel(1, row0_y),
+        highlighted.get_pixel(1, row1_y),
+        "exit=0 and non-zero exit gutter bars must use distinct colors"
+    );
+    let wash_x = (cfg.padding_x + renderer.cell_w * 10.0) as u32;
+    assert_ne!(
+        baseline.get_pixel(wash_x, row0_y),
+        highlighted.get_pixel(wash_x, row0_y),
+        "prompt-jump arrival wash must tint the target prompt row"
+    );
+    assert_eq!(
+        baseline.get_pixel(wash_x, row1_y),
+        highlighted.get_pixel(wash_x, row1_y),
+        "prompt-jump arrival wash must stay confined to the target row"
+    );
+
+    // Alternate screen must suppress both the prompt-jump wash and gutter bars.
+    let mut alt_snap = snapshot_of(20, 4, b"cmd-ok\r\ncmd-err\r\n");
+    alt_snap.history_origin = 100;
+    alt_snap.alt_screen = true;
+    let alt_row = alt_snap.history_origin + alt_snap.history_size as u64;
+    let alt_baseline = capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&alt_snap, 320, 160)],
+        &focused(true),
+    );
+    alt_snap.command_marks.push(kettle_core::term::CommandMark {
+        row: alt_row,
+        exit_code: 0,
+    });
+    let mut alt_overlay = focused(true);
+    alt_overlay.prompt_jump_highlights.push(crate::PromptJumpHighlightOverlay {
+        pane: pane(&alt_snap, 320, 160).id,
+        row: alt_row,
+        alpha: 0.22,
+    });
+    let alt_highlighted = capture(&mut renderer, &cfg, &[pane(&alt_snap, 320, 160)], &alt_overlay);
+    assert_eq!(alt_baseline.as_raw(), alt_highlighted.as_raw());
+
+    // Zero horizontal padding must clamp the gutter bar so column-0 pixels are untouched.
+    cfg.padding_x = 0.0;
+    let mut no_pad_snap = snapshot_of(20, 4, b"cmd-ok\r\n");
+    no_pad_snap.history_origin = 100;
+    let no_pad_row = no_pad_snap.history_origin + no_pad_snap.history_size as u64;
+    let no_pad_base = capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&no_pad_snap, 320, 160)],
+        &focused(true),
+    );
+    no_pad_snap.command_marks.push(kettle_core::term::CommandMark {
+        row: no_pad_row,
+        exit_code: 0,
+    });
+    let no_pad_marked = capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&no_pad_snap, 320, 160)],
+        &focused(true),
+    );
+    // Zero horizontal padding must clamp the gutter bar so column-0 pixels are
+    // untouched (while the right-edge scrollbar command tick still paints).
+    assert!(renderer.cell_w * 4.0 < 300.0);
+    for y in 0..160 {
+        for x in 0..300 {
+            assert_eq!(
+                no_pad_base.get_pixel(x, y),
+                no_pad_marked.get_pixel(x, y),
+                "pixel ({x}, {y}) outside the scrollbar track must stay unchanged with padding_x = 0.0"
+            );
+        }
+    }
+}
+}

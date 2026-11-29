@@ -918,6 +918,20 @@ impl App {
                         } else {
                             crate::settings::field_value_cols(&self.cfg, f, tr)
                         },
+                        toggle_progress: if matches!(f.kind, crate::settings::FieldKind::Toggle)
+                            && !context.unavailable(f)
+                        {
+                            let now = std::time::Instant::now();
+                            ws.settings_toggle_anims
+                                .get(f.key)
+                                .and_then(|&(from, to, started)| {
+                                    crate::window_state::settings_toggle_value_at(
+                                        from, to, started, now,
+                                    )
+                                })
+                        } else {
+                            None
+                        },
                     }
                 })
                 .collect(),
@@ -2265,6 +2279,8 @@ impl App {
             return;
         }
         // Scope the cfg borrow so reload_config (&mut self) is free.
+        let toggle_key = matches!(field.kind, crate::settings::FieldKind::Toggle)
+            .then(|| (field.key, crate::settings::read_bool(&self.cfg, field.key)));
         let (key_str, new_val) = {
             (
                 if field.key == "theme" {
@@ -2276,6 +2292,38 @@ impl App {
             )
         };
         self.settings_store(ws, key_str, new_val);
+        if let Some((key, prev_on)) = toggle_key {
+            let next_on = crate::settings::read_bool(&self.cfg, key);
+            if next_on != prev_on {
+                self.record_settings_toggle_anim(ws, key, prev_on, next_on);
+            }
+        }
+    }
+
+    pub(super) fn record_settings_toggle_anim(
+        &self,
+        ws: &mut WindowState,
+        key: &'static str,
+        prev_on: bool,
+        next_on: bool,
+    ) {
+        if !self.motion_allowed() {
+            ws.settings_toggle_anims.remove(key);
+            return;
+        }
+        let now = std::time::Instant::now();
+        let start = ws
+            .settings_toggle_anims
+            .get(key)
+            .and_then(|&(from, to, started)| {
+                crate::window_state::settings_toggle_value_at(from, to, started, now)
+            })
+            .unwrap_or(if prev_on { 1.0 } else { 0.0 });
+        let target = if next_on { 1.0 } else { 0.0 };
+        ws.settings_toggle_anims.insert(key, (start, target, now));
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
     }
 
     fn quick_portal_action(&mut self, ws: &mut WindowState, clear: bool) -> bool {
@@ -2348,6 +2396,8 @@ impl App {
             .iter()
             .map(|(key, value)| (*key, value.as_str()))
             .collect();
+        let toggle_key = matches!(field.kind, crate::settings::FieldKind::Toggle)
+            .then(|| (field.key, crate::settings::read_bool(&self.cfg, field.key)));
         match self.reset_pref(&crate::settings::reset_keys(field), &fallback, |cfg| {
             crate::settings::holds_default(cfg, field)
         }) {
@@ -2371,6 +2421,12 @@ impl App {
                 self.ui_text
                     .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
             ),
+        }
+        if let Some((key, prev_on)) = toggle_key {
+            let next_on = crate::settings::read_bool(&self.cfg, key);
+            if next_on != prev_on {
+                self.record_settings_toggle_anim(ws, key, prev_on, next_on);
+            }
         }
     }
 
