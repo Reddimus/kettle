@@ -445,9 +445,11 @@ impl App {
 pub(super) struct LinuxHeaderControls {
     pub(super) menu: Rect,
     pub(super) plus: Rect,
+    /// Joined split dropdown next to `+`, collapsed to zero below `520 pt`.
+    pub(super) split_menu: Rect,
     /// Find, just before `≡`; a zero rect when the lane has no room for it.
     pub(super) search: Rect,
-    /// Room the tabs leave before them, for `+`.
+    /// Room the tabs leave before them, for `+` (and optional split `▾`).
     pub(super) lead: f32,
     /// Room the tabs leave after them, for Find and `≡`.
     pub(super) trail: f32,
@@ -456,6 +458,12 @@ pub(super) struct LinuxHeaderControls {
 /// A GNOME header's flat icon button at 1x: libadwaita's 16-point icon
 /// and its padding.
 pub(super) const LINUX_HEADER_BUTTON: f32 = 34.0;
+
+/// Width of the joined split chevron beside `+` in the GNOME header at 1x.
+pub(super) const LINUX_HEADER_SPLIT_MENU_W: f32 = 22.0;
+
+/// Minimum lane width in logical points before the Linux split chevron appears.
+pub(super) const LINUX_HEADER_SPLIT_MIN_WIDTH: f32 = 520.0;
 
 /// Between the header's buttons, and between them and the tabs:
 /// libadwaita's `border-spacing` in a header's start and end boxes.
@@ -488,15 +496,26 @@ pub(super) fn linux_header_tab_controls(
         (left, r.1, right - left, r.3)
     };
     let plus = clip((band.0 + edge, y, side, side));
-    let lead = (edge + side + gap).min(band.2);
+    let split_w = LINUX_HEADER_SPLIT_MENU_W * scale;
+    let split_menu = if dropdown
+        && band.2 >= LINUX_HEADER_SPLIT_MIN_WIDTH * scale
+        && plus.2 > 0.0
+        && plus.0 + plus.2 + split_w + gap <= end
+    {
+        clip((plus.0 + plus.2, y, split_w, side))
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let lead_right = plus.0 + plus.2 + split_menu.2;
+    let lead = (edge + plus.2 + split_menu.2 + gap).min(band.2);
     let menu = (end - edge - side, y, side, side);
-    let menu = if dropdown && menu.0 >= plus.0 + plus.2 + gap {
+    let menu = if dropdown && menu.0 >= lead_right + gap {
         menu
     } else {
         (0.0, 0.0, 0.0, 0.0)
     };
     let search = (menu.0 - gap - side, y, side, side);
-    let search = if menu.2 > 0.0 && search.0 >= plus.0 + plus.2 + gap {
+    let search = if menu.2 > 0.0 && search.0 >= lead_right + gap {
         search
     } else {
         (0.0, 0.0, 0.0, 0.0)
@@ -506,8 +525,9 @@ pub(super) fn linux_header_tab_controls(
     LinuxHeaderControls {
         menu,
         plus,
+        split_menu,
         search,
         lead,
-        trail: trail.min(band.2 - lead),
+        trail: trail.min((band.2 - lead).max(0.0)),
     }
 }

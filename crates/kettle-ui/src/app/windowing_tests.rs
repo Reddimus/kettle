@@ -1048,12 +1048,12 @@ fn wayland_tearoff_grip_uses_painted_single_tab_destination() {
     use kettle_config::{Config, TabBarPos};
     let buttons = crate::window_buttons::ButtonLayout::default();
     for scale in [1.0, 1.5, 2.0] {
-        // The lone tab starts past the header's leading `+` (7 + 34 + 6
-        // points) at every width and minimum.
+        // The lone tab starts past the header's leading `+` (and split
+        // chevron when lane >= 520 pt): 47 points narrow, 69 points wide.
         for (width, minimum, expected_x) in [
             (400.0, 80.0, 47.0),
-            (1000.0, 80.0, 47.0),
-            (1000.0, 700.0, 47.0),
+            (1000.0, 80.0, 69.0),
+            (1000.0, 700.0, 69.0),
         ] {
             // Padding belongs to terminal content, never the titlebar grip.
             let cfg = Config {
@@ -1086,8 +1086,8 @@ fn wayland_tearoff_grip_uses_painted_single_tab_destination() {
             scale,
             &buttons,
         );
-        // Past the close button's 41 points and the `+`'s 47.
-        assert!((destination.0 - 88.0 * scale).abs() < 0.001);
+        // Past the close button's 41 points and the `+ | ▾`'s 69.
+        assert!((destination.0 - 110.0 * scale).abs() < 0.001);
         assert!(
             (wayland_tab_anchor_x(TabBarPos::Top, destination, 21.0)
                 - f64::from(destination.0)

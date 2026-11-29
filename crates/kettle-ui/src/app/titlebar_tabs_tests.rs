@@ -81,6 +81,7 @@ fn painted_bar(lane: Rect, header: (bool, bool), g: &HorizontalTabGeometry) -> T
     bar.in_titlebar = header.1;
     bar.linux_header = header.0;
     bar.new_tab = g.plus_rect;
+    bar.linux_new_tab_split_menu = g.split_menu_rect;
     bar.new_tab_menu = g.arrow_rect;
     bar.settings = g.settings_rect;
     bar.search = g.search_rect;

@@ -21,6 +21,8 @@ const SAMPLES: u32 = 4;
 pub(crate) enum HeaderIcon {
     /// `tab-new-symbolic`: a rounded square outline holding a plus.
     TabNew,
+    /// `pan-down-symbolic`: downward chevron for split dropdown buttons.
+    ChevronDown,
     /// `open-menu-symbolic`: three bars with round ends.
     MainMenu,
     /// `edit-find-symbolic`: a magnifier.
@@ -38,6 +40,14 @@ pub(crate) enum HeaderIcon {
     /// Settings' Reset chip when too narrow for its word: a ring open at
     /// the upper left, an arrowhead at its top pointing left (anticlockwise).
     Reset,
+}
+
+/// Pre-rasterized monochrome coverage mask for titlebar symbol icons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolMask {
+    pub width: u32,
+    pub height: u32,
+    pub alpha: Vec<u8>,
 }
 
 impl HeaderIcon {
@@ -87,24 +97,41 @@ fn in_outline(p: (f32, f32), outer: (f32, f32, f32, f32), radius: f32, stroke: f
         )
 }
 
-/// Whether the point `(x, y)`, in grid units, is ink in `icon`.
-fn icon_ink(icon: HeaderIcon, x: f32, y: f32) -> bool {
+/// Whether `(x, y)`, in grid units, is ink in `icon` using either GNOME
+/// Adwaita strokes or lighter Ubuntu Yaru symbolic weights.
+fn icon_ink_styled(icon: HeaderIcon, x: f32, y: f32, yaru: bool) -> bool {
     let p = (x, y);
-    // Round-ended strokes are 2 units wide; the window outlines 1.5.
-    let capsule = |a, b| segment_distance(p, a, b) <= 1.0;
+    // Adwaita strokes are heavier than Yaru; keep 1.5 for window outlines.
+    let stroke_r = if yaru { 0.8 } else { 1.0 };
+    let capsule = |a, b| segment_distance(p, a, b) <= stroke_r;
     let thin = 1.5;
     match icon {
         HeaderIcon::TabNew => {
-            in_outline(p, (1.0, 1.0, 15.0, 15.0), 3.0, 2.0)
-                || ((4.0..=12.0).contains(&x) && (7.0..=9.0).contains(&y))
-                || ((7.0..=9.0).contains(&x) && (4.0..=12.0).contains(&y))
+            if yaru {
+                in_outline(p, (1.5, 1.5, 14.5, 14.5), 2.5, 1.5)
+                    || segment_distance(p, (4.75, 8.0), (11.25, 8.0)) <= 0.8
+                    || segment_distance(p, (8.0, 4.75), (8.0, 11.25)) <= 0.8
+            } else {
+                in_outline(p, (1.0, 1.0, 15.0, 15.0), 3.0, 2.0)
+                    || ((4.0..=12.0).contains(&x) && (7.0..=9.0).contains(&y))
+                    || ((7.0..=9.0).contains(&x) && (4.0..=12.0).contains(&y))
+            }
+        }
+        HeaderIcon::ChevronDown => {
+            let r = if yaru { 0.85 } else { 1.0 };
+            segment_distance(p, (4.0, 6.0), (8.0, 10.0)) <= r
+                || segment_distance(p, (8.0, 10.0), (12.0, 6.0)) <= r
         }
         HeaderIcon::MainMenu => [3.0, 8.0, 13.0]
             .into_iter()
             .any(|row| capsule((2.0, row), (14.0, row))),
         HeaderIcon::Find => {
             let r = (x - 6.5).hypot(y - 6.5);
-            (3.5..=5.5).contains(&r) || segment_distance(p, (10.5, 10.5), (14.0, 14.0)) <= 1.1
+            if yaru {
+                (3.8..=5.2).contains(&r) || segment_distance(p, (10.3, 10.3), (14.0, 14.0)) <= 0.85
+            } else {
+                (3.5..=5.5).contains(&r) || segment_distance(p, (10.5, 10.5), (14.0, 14.0)) <= 1.1
+            }
         }
         HeaderIcon::Minimize => capsule((5.0, 11.0), (11.0, 11.0)),
         HeaderIcon::Maximize => in_outline(p, (4.0, 4.0, 12.0, 12.0), 2.0, thin),
@@ -126,7 +153,14 @@ fn icon_ink(icon: HeaderIcon, x: f32, y: f32) -> bool {
 }
 
 /// Coverage of `icon` rasterized `side` pixels square, row by row, 0..=255.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn header_icon_mask(icon: HeaderIcon, side: u32) -> Vec<u8> {
+    header_icon_mask_styled(icon, side, false)
+}
+
+/// Coverage of `icon` rasterized `side` pixels square with optional Yaru
+/// symbolic weight.
+pub(crate) fn header_icon_mask_styled(icon: HeaderIcon, side: u32, yaru: bool) -> Vec<u8> {
     let unit = ICON_GRID / side.max(1) as f32;
     let mut mask = Vec::with_capacity((side * side) as usize);
     for py in 0..side {
@@ -136,7 +170,7 @@ pub(crate) fn header_icon_mask(icon: HeaderIcon, side: u32) -> Vec<u8> {
                 for sx in 0..SAMPLES {
                     let x = (px as f32 + (sx as f32 + 0.5) / SAMPLES as f32) * unit;
                     let y = (py as f32 + (sy as f32 + 0.5) / SAMPLES as f32) * unit;
-                    hits += u32::from(icon_ink(icon, x, y));
+                    hits += u32::from(icon_ink_styled(icon, x, y, yaru));
                 }
             }
             mask.push((hits * 255 / (SAMPLES * SAMPLES)) as u8);
@@ -145,24 +179,35 @@ pub(crate) fn header_icon_mask(icon: HeaderIcon, side: u32) -> Vec<u8> {
     mask
 }
 
-/// Masks already rasterized, by icon and side, kept between frames. A
+/// Masks already rasterized, by icon, side, and style, kept between frames. A
 /// header holds at most a few icons at one scale, so the list stays short;
 /// it is dropped whole if a scale change ever leaves stale sides in it.
 #[derive(Default)]
 pub(crate) struct IconMasks {
-    masks: Vec<((HeaderIcon, u32), Vec<u8>)>,
+    masks: Vec<((HeaderIcon, u32, bool), Vec<u8>)>,
 }
 
 impl IconMasks {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn get(&mut self, icon: HeaderIcon, side: u32) -> &[u8] {
-        let index = match self.masks.iter().position(|(key, _)| *key == (icon, side)) {
+        self.get_styled(icon, side, false)
+    }
+
+    pub(crate) fn get_styled(&mut self, icon: HeaderIcon, side: u32, yaru: bool) -> &[u8] {
+        let index = match self
+            .masks
+            .iter()
+            .position(|(key, _)| *key == (icon, side, yaru))
+        {
             Some(index) => index,
             None => {
                 if self.masks.len() >= 32 {
                     self.masks.clear();
                 }
-                self.masks
-                    .push(((icon, side), header_icon_mask(icon, side)));
+                self.masks.push((
+                    (icon, side, yaru),
+                    header_icon_mask_styled(icon, side, yaru),
+                ));
                 self.masks.len() - 1
             }
         };
@@ -198,7 +243,32 @@ pub(crate) fn push_mask(
     (left, top): (f32, f32),
     ink: Rgb,
 ) {
-    for (row, line) in mask.chunks(side.max(1) as usize).enumerate() {
+    push_mask_slice(quads, mask, side, (left, top), ink);
+}
+
+/// Draw a `SymbolMask` centred inside `button`, if both dimensions are positive.
+pub(crate) fn push_mask_rect(
+    quads: &mut Vec<QuadInstance>,
+    mask: &SymbolMask,
+    button: Rect4,
+    ink: Rgb,
+) {
+    if button.2 <= 0.0 || button.3 <= 0.0 || mask.width == 0 || mask.height == 0 {
+        return;
+    }
+    let left = (button.0 + (button.2 - mask.width as f32) * 0.5).round();
+    let top = (button.1 + (button.3 - mask.height as f32) * 0.5).round();
+    push_mask_slice(quads, &mask.alpha, mask.width, (left, top), ink);
+}
+
+fn push_mask_slice(
+    quads: &mut Vec<QuadInstance>,
+    mask: &[u8],
+    width: u32,
+    (left, top): (f32, f32),
+    ink: Rgb,
+) {
+    for (row, line) in mask.chunks(width.max(1) as usize).enumerate() {
         let mut start = 0;
         while start < line.len() {
             let coverage = line[start];
@@ -223,12 +293,27 @@ pub(crate) fn push_mask(
 
 /// `icon` in `ink`, centred in `button` at `scale` with two pixels to spare
 /// on each side. Nothing for a button too small to hold it at half size.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn push_header_icon(
     quads: &mut Vec<QuadInstance>,
     icon: HeaderIcon,
     button: Rect4,
     ink: Rgb,
     scale: f32,
+    masks: &mut IconMasks,
+) {
+    push_header_icon_styled(quads, icon, button, ink, scale, false, masks);
+}
+
+/// `icon` in `ink`, centred in `button` at `scale` using Adwaita (`yaru = false`)
+/// or Ubuntu Yaru (`yaru = true`) symbolic weights.
+pub(crate) fn push_header_icon_styled(
+    quads: &mut Vec<QuadInstance>,
+    icon: HeaderIcon,
+    button: Rect4,
+    ink: Rgb,
+    scale: f32,
+    yaru: bool,
     masks: &mut IconMasks,
 ) {
     if button.2 <= 0.0 || button.3 <= 0.0 {
@@ -239,7 +324,7 @@ pub(crate) fn push_header_icon(
     };
     let (left, top, ..) = centred_square(button, side);
     let n = side as u32;
-    push_mask(quads, masks.get(icon, n), n, (left, top), ink);
+    push_mask(quads, masks.get_styled(icon, n, yaru), n, (left, top), ink);
 }
 
 /// The disc behind a window button: `WINDOW_BUTTON_DISC` points at `scale`,
@@ -482,5 +567,33 @@ mod tests {
             header_icon_mask(HeaderIcon::Close, 16).as_slice()
         );
         assert_eq!(masks.masks.len(), 3);
+    }
+
+    #[test]
+    fn yaru_weights_and_chevron_mask_render_clean_coverage() {
+        let adwaita_tab = header_icon_mask_styled(HeaderIcon::TabNew, 32, false);
+        let yaru_tab = header_icon_mask_styled(HeaderIcon::TabNew, 32, true);
+        assert_ne!(adwaita_tab, yaru_tab);
+        let yaru_ink: u32 = yaru_tab.iter().map(|&c| u32::from(c)).sum();
+        let adwaita_ink: u32 = adwaita_tab.iter().map(|&c| u32::from(c)).sum();
+        assert!(yaru_ink < adwaita_ink && yaru_ink > 0);
+        let chevron = header_icon_mask_styled(HeaderIcon::ChevronDown, 16, true);
+        assert!(chevron.contains(&255));
+        assert_eq!(chevron[0], 0);
+        let mask = SymbolMask {
+            width: 3,
+            height: 2,
+            alpha: vec![255, 255, 0, 128, 0, 255],
+        };
+        let mut quads = Vec::new();
+        push_mask_rect(
+            &mut quads,
+            &mask,
+            (10.0, 20.0, 11.0, 10.0),
+            Rgb::new(200, 210, 220),
+        );
+        assert_eq!(quads.len(), 3);
+        assert_eq!(quads[0].pos, [14.0, 24.0]);
+        assert_eq!(quads[0].size, [2.0, 1.0]);
     }
 }

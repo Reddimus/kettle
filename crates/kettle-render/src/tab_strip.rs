@@ -403,6 +403,18 @@ pub(crate) fn tooltip_anchor(bar: &TabBar) -> Rect4 {
     if bar.linux_header && bar.hovered_new_tab && !bar.pressed_new_tab && bar.new_tab.2 > 0.0 {
         return (bar.new_tab.0, bar.band.1, bar.new_tab.2, bar.band.3);
     }
+    if bar.linux_header
+        && bar.hovered_linux_new_tab_split_menu
+        && !bar.pressed_linux_new_tab_split_menu
+        && bar.linux_new_tab_split_menu.2 > 0.0
+    {
+        return (
+            bar.linux_new_tab_split_menu.0,
+            bar.band.1,
+            bar.linux_new_tab_split_menu.2,
+            bar.band.3,
+        );
+    }
     if bar.hovered_search && !bar.pressed_search && bar.search.2 > 0.0 {
         return (bar.search.0, bar.band.1, bar.search.2, bar.band.3);
     }
@@ -878,7 +890,20 @@ pub(crate) fn horizontal_tab_quads(
 ) -> HorizontalTabQuads {
     let mut quads = Vec::new();
     let bounds = band;
-    let mut band = vec![rect(band.0, band.1, band.2, band.3, chrome, 1.0)];
+    let mut band = if bar.linux_rounded_top_corners && pos == TabBarPos::Top {
+        let mut rounded = Vec::new();
+        rounded_fill(
+            &mut rounded,
+            bounds,
+            12.0 * scale,
+            (true, false),
+            (chrome, 1.0),
+            None,
+        );
+        rounded
+    } else {
+        vec![rect(band.0, band.1, band.2, band.3, chrome, 1.0)]
+    };
     let mut surface = Vec::new();
     let bottom = pos == TabBarPos::Bottom;
     let pills = inset_pill_tabs(bar);
@@ -3019,13 +3044,43 @@ pub(crate) fn joined_new_tab_quads(
     scale: f32,
 ) -> Vec<QuadInstance> {
     let mut quads = Vec::new();
-    if !bar.in_titlebar || bar.linux_header || bar.new_tab_menu.2 <= 0.0 {
+    let mac_joined = bar.in_titlebar && !bar.linux_header && bar.new_tab_menu.2 > 0.0;
+    let linux_split =
+        bar.linux_header && bar.linux_new_tab_split_menu.2 > 0.0 && bar.new_tab.2 > 0.0;
+    if !mac_joined && !linux_split {
         return quads;
     }
-    let plus = bar.new_tab;
-    let menu = bar.new_tab_menu;
-    let group = (plus.0, plus.1, menu.0 + menu.2 - plus.0, plus.3);
-    if let Some(fill) = joined_group_fill(bar, chrome, foreground) {
+    let (plus, menu, menu_hovered, menu_pressed, menu_open, group_hovered, inset_pill) =
+        if mac_joined {
+            let pill_h = (22.0 * scale).min(bar.new_tab.3);
+            let pill_y = bar.new_tab.1 + (bar.new_tab.3 - pill_h) * 0.5;
+            let p = (bar.new_tab.0, pill_y, bar.new_tab.2, pill_h);
+            let m = (bar.new_tab_menu.0, pill_y, bar.new_tab_menu.2, pill_h);
+            (
+                p,
+                m,
+                bar.hovered_new_tab_menu,
+                bar.pressed_new_tab_menu,
+                bar.new_tab_menu_open,
+                bar.hovered_new_tab || bar.hovered_new_tab_menu,
+                true,
+            )
+        } else {
+            (
+                bar.new_tab,
+                bar.linux_new_tab_split_menu,
+                bar.hovered_linux_new_tab_split_menu,
+                bar.pressed_linux_new_tab_split_menu,
+                bar.linux_new_tab_split_menu_open,
+                bar.hovered_new_tab || bar.hovered_linux_new_tab_split_menu,
+                false,
+            )
+        };
+    let left = plus.0.min(menu.0);
+    let right = (plus.0 + plus.2).max(menu.0 + menu.2);
+    let group = (left, plus.1, right - left, plus.3);
+    if group_hovered {
+        let fill = joined_group_fill_color(chrome, foreground);
         rounded_fill(
             &mut quads,
             group,
@@ -3037,12 +3092,7 @@ pub(crate) fn joined_new_tab_quads(
     }
     for (bounds, hovered, pressed, toggled) in [
         (plus, bar.hovered_new_tab, bar.pressed_new_tab, false),
-        (
-            menu,
-            bar.hovered_new_tab_menu,
-            bar.pressed_new_tab_menu,
-            bar.new_tab_menu_open,
-        ),
+        (menu, menu_hovered, menu_pressed, menu_open),
     ] {
         if let Some(fill) = flat_button_fill(chrome, foreground, hovered, pressed, toggled) {
             rounded_fill(
@@ -3055,27 +3105,31 @@ pub(crate) fn joined_new_tab_quads(
             );
         }
     }
+    let divider_inset = if inset_pill { 4.0 * scale } else { 6.0 * scale };
     let divider = crate::chrome::tab_detail(chrome, foreground, false);
     quads.push(rect(
         menu.0,
-        menu.1 + 6.0 * scale,
+        menu.1 + divider_inset,
         scale.min(menu.2),
-        (menu.3 - 12.0 * scale).max(0.0),
+        (menu.3 - divider_inset * 2.0).max(0.0),
         divider,
         1.0,
     ));
     quads
 }
 
+fn joined_group_fill_color(chrome: Rgb, foreground: Rgb) -> Rgb {
+    crate::color::over(
+        chrome,
+        crate::chrome::strip_hover(chrome, foreground, false),
+        0.45,
+        false,
+    )
+}
+
 fn joined_group_fill(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Option<Rgb> {
-    (bar.hovered_new_tab || bar.hovered_new_tab_menu).then(|| {
-        crate::color::over(
-            chrome,
-            crate::chrome::strip_hover(chrome, foreground, false),
-            0.45,
-            false,
-        )
-    })
+    (bar.hovered_new_tab || bar.hovered_new_tab_menu)
+        .then(|| joined_group_fill_color(chrome, foreground))
 }
 
 pub(crate) fn joined_control_background(
@@ -3096,6 +3150,45 @@ pub(crate) fn joined_control_background(
     flat_button_fill(chrome, foreground, hovered, pressed, toggled)
         .or_else(|| joined_group_fill(bar, chrome, foreground))
         .unwrap_or(chrome)
+}
+
+pub(crate) fn titlebar_joined_control_ink_bg(
+    bar: &TabBar,
+    chrome: Rgb,
+    foreground: Rgb,
+    menu: bool,
+) -> Rgb {
+    joined_control_background(bar, chrome, foreground, menu)
+}
+
+pub(crate) fn linux_split_plus_background(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Rgb {
+    flat_button_fill(
+        chrome,
+        foreground,
+        bar.hovered_new_tab,
+        bar.pressed_new_tab,
+        false,
+    )
+    .or_else(|| {
+        (bar.hovered_new_tab || bar.hovered_linux_new_tab_split_menu)
+            .then(|| joined_group_fill_color(chrome, foreground))
+    })
+    .unwrap_or(chrome)
+}
+
+pub(crate) fn linux_split_menu_background(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Rgb {
+    flat_button_fill(
+        chrome,
+        foreground,
+        bar.hovered_linux_new_tab_split_menu,
+        bar.pressed_linux_new_tab_split_menu,
+        bar.linux_new_tab_split_menu_open,
+    )
+    .or_else(|| {
+        (bar.hovered_new_tab || bar.hovered_linux_new_tab_split_menu)
+            .then(|| joined_group_fill_color(chrome, foreground))
+    })
+    .unwrap_or(chrome)
 }
 
 #[cfg(test)]
@@ -3119,13 +3212,19 @@ mod compact_header_tests {
             let mut bar = bar(scale);
             let idle = joined_new_tab_quads(&bar, bg, fg, scale);
             assert_eq!(idle.len(), 1);
-            assert_eq!(idle[0].pos, [1244.0 * scale, 6.0 * scale]);
-            assert_eq!(idle[0].size, [scale, 20.0 * scale]);
+            assert_eq!(idle[0].pos, [1244.0 * scale, 9.0 * scale]);
+            assert_eq!(idle[0].size, [scale, 14.0 * scale]);
             bar.hovered_new_tab = true;
             let hovered = joined_new_tab_quads(&bar, bg, fg, scale);
             assert!(hovered.iter().any(|q| q.pos[0] <= bar.new_tab.0
                 && q.pos[0] + q.size[0] >= bar.new_tab_menu.0 + bar.new_tab_menu.2
+                && q.pos[1] >= 5.0 * scale
+                && q.pos[1] + q.size[1] <= 27.0 * scale
                 && q.color[3] == 1.0));
+            // Every painted quad of the inset pill stays vertically inside 5..27 pt.
+            assert!(hovered.iter().all(
+                |q| q.pos[1] >= 5.0 * scale - 0.5 && q.pos[1] + q.size[1] <= 27.0 * scale + 0.5
+            ));
             bar.hovered_new_tab = false;
             bar.new_tab_menu_open = true;
             let open = joined_new_tab_quads(&bar, bg, fg, scale);
@@ -3134,6 +3233,39 @@ mod compact_header_tests {
                 open[..open.len() - 1]
                     .iter()
                     .all(|q| q.pos[0] >= bar.new_tab_menu.0)
+            );
+        }
+    }
+
+    #[test]
+    fn linux_split_menu_quads_and_rounded_top_corners_paint_when_enabled() {
+        let bg = Rgb::new(30, 30, 30);
+        let fg = Rgb::new(220, 220, 220);
+        for scale in [1.0, 2.0] {
+            let mut bar = TabBar::hidden();
+            bar.in_titlebar = true;
+            bar.linux_header = true;
+            bar.linux_rounded_top_corners = true;
+            bar.height = 46.0 * scale;
+            bar.band = (0.0, 0.0, 800.0 * scale, bar.height);
+            bar.new_tab = (8.0 * scale, 6.0 * scale, 34.0 * scale, 34.0 * scale);
+            bar.linux_new_tab_split_menu = (42.0 * scale, 6.0 * scale, 22.0 * scale, 34.0 * scale);
+            bar.hovered_linux_new_tab_split_menu = true;
+            let split = joined_new_tab_quads(&bar, bg, fg, scale);
+            assert!(split.len() >= 3);
+            let hquads = horizontal_tab_quads(
+                &bar,
+                bar.band,
+                &kettle_config::Theme::by_name("TokyoNight Night"),
+                (bg, 1.0),
+                bg,
+                Rgb::new(0x7a, 0xa2, 0xf7),
+                TabBarPos::Top,
+                scale,
+            );
+            assert!(
+                hquads.chrome.len() > 1,
+                "rounded top strip uses multiple slices"
             );
         }
     }

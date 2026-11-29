@@ -1702,6 +1702,8 @@ pub(crate) struct WindowState {
     pub(crate) pressed_new_tab_menu: bool,
     pub(crate) hovered_new_tab: bool,
     pub(crate) hovered_new_tab_menu: bool,
+    pub(crate) hovered_linux_new_tab_split_menu: bool,
+    pub(crate) pressed_linux_new_tab_split_menu: bool,
     /// The pointer is over, or pressed, the macOS title bar's Settings gear.
     /// A press opens Settings on a release over the gear.
     pub(crate) hovered_settings: bool,
@@ -1989,6 +1991,8 @@ impl WindowState {
         self.cancel_strip_presses();
         self.hovered_window_control = None;
         self.pressed_new_tab_menu = false;
+        self.pressed_linux_new_tab_split_menu = false;
+        self.hovered_linux_new_tab_split_menu = false;
         self.hovered_settings = false;
         self.hovered_search = false;
     }
@@ -2016,6 +2020,7 @@ impl WindowState {
         self.hovered_tab_idx = None;
         self.hovered_new_tab = false;
         self.hovered_new_tab_menu = false;
+        self.hovered_linux_new_tab_split_menu = false;
         self.hovered_scroll_arrow = None;
     }
 
@@ -2303,6 +2308,8 @@ impl WindowState {
             pressed_new_tab_menu: false,
             hovered_new_tab: false,
             hovered_new_tab_menu: false,
+            hovered_linux_new_tab_split_menu: false,
+            pressed_linux_new_tab_split_menu: false,
             hovered_settings: false,
             pressed_settings: false,
             hovered_search: false,

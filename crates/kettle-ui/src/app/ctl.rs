@@ -13,6 +13,7 @@ pub(super) fn tab_bar_geometry_json(
         "y": bar.y,
         "new_tab": rect_json(bar.new_tab),
         "new_tab_menu": rect_json(bar.new_tab_menu),
+        "linux_new_tab_split_menu": rect_json(bar.linux_new_tab_split_menu),
         // The macOS title bar's Settings gear; zero-sized elsewhere.
         "settings": rect_json(bar.settings),
         // The GNOME header's Find button, zero-sized elsewhere, and
@@ -2601,6 +2602,13 @@ impl App {
                 let (ax, ay, _, ah) = bar.new_tab_menu;
                 self.open_new_tab_menu(ws, ax, ay + ah);
             } else if bcode == 0
+                && bar.linux_new_tab_split_menu.2 > 0.0
+                && rect_contains(bar.linux_new_tab_split_menu, px, py)
+            {
+                ws.pressed_linux_new_tab_split_menu = true;
+                let (sx, sy, _, sh) = bar.linux_new_tab_split_menu;
+                self.open_new_tab_split_menu(ws, sx, sy + sh);
+            } else if bcode == 0
                 && bar.scroll_left.2 > 0.0
                 && rect_contains(bar.scroll_left, px, py)
             {
@@ -2705,8 +2713,9 @@ impl App {
         event_loop: &ActiveEventLoop,
         bcode: u8,
     ) -> bool {
-        if bcode == 0 && ws.pressed_new_tab_menu {
+        if bcode == 0 && (ws.pressed_new_tab_menu || ws.pressed_linux_new_tab_split_menu) {
             ws.pressed_new_tab_menu = false;
+            ws.pressed_linux_new_tab_split_menu = false;
             if let Some(window) = &ws.window {
                 window.request_redraw();
             }

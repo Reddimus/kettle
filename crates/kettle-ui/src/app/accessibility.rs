@@ -1420,6 +1420,9 @@ impl App {
                 } else if request.target_node == ACCESSIBILITY_TAB_MENU_ID {
                     let (x, y, _, h) = bar.new_tab_menu;
                     self.open_new_tab_menu(ws, x, y + h);
+                } else if request.target_node == ACCESSIBILITY_TAB_SPLIT_MENU_ID {
+                    let (x, y, _, h) = bar.linux_new_tab_split_menu;
+                    self.open_new_tab_split_menu(ws, x, y + h);
                 } else if let Some((index, close)) =
                     anchors.iter().enumerate().find_map(|(i, anchor)| {
                         if request.target_node == accessibility_tab_id(*anchor, false) {
@@ -4680,6 +4683,8 @@ pub(super) fn window_control_accessibility_id(action: kettle_render::WindowContr
 pub(super) const ACCESSIBILITY_HEADER_FIND_ID: NodeId = NodeId((1 << 51) | 3);
 /// The toolbar that holds the strip's own buttons, beside the tab list.
 pub(super) const ACCESSIBILITY_TAB_TOOLBAR_ID: NodeId = NodeId((1 << 51) | 4);
+/// The GNOME header's joined split dropdown beside `+`.
+pub(super) const ACCESSIBILITY_TAB_SPLIT_MENU_ID: NodeId = NodeId((1 << 51) | 5);
 pub(super) const ACCESSIBILITY_TAB_LIST_ID: NodeId = NodeId(1 << 54);
 pub(super) const ACCESSIBILITY_TAB_NEW_ID: NodeId = NodeId((1 << 54) | 1);
 pub(super) const ACCESSIBILITY_TAB_MENU_ID: NodeId = NodeId((1 << 54) | 2);
@@ -4729,7 +4734,8 @@ pub(super) fn tab_accessibility_projection(
     let mut nodes = Vec::new();
     let mut tabs = Vec::new();
     let mut controls = Vec::new();
-    for seg in bar.segments.iter().filter(|_| !bar.new_tab_menu_open) {
+    let menu_open = bar.new_tab_menu_open || bar.linux_new_tab_split_menu_open;
+    for seg in bar.segments.iter().filter(|_| !menu_open) {
         let Some(anchor) = anchors.get(seg.idx).copied() else {
             continue;
         };
@@ -4784,7 +4790,7 @@ pub(super) fn tab_accessibility_projection(
             tr.text(kettle_i18n::Text::SettingsA11yTitle),
         ),
     ] {
-        if bar.new_tab_menu_open && id != ACCESSIBILITY_TAB_MENU_ID {
+        if menu_open && id != ACCESSIBILITY_TAB_MENU_ID {
             continue;
         }
         if rect.2 > 0.0 && rect.3 > 0.0 && rect.0 > PARKED_TAB / 2.0 && rect.1 > PARKED_TAB / 2.0 {
@@ -4814,9 +4820,24 @@ pub(super) fn tab_accessibility_projection(
             nodes.push((id, button));
             controls.push(id);
         }
+        if id == ACCESSIBILITY_TAB_NEW_ID
+            && !bar.new_tab_menu_open
+            && bar.linux_header
+            && bar.linux_new_tab_split_menu.2 > 0.0
+            && bar.linux_new_tab_split_menu.3 > 0.0
+        {
+            let mut split = Node::new(Role::Button);
+            split.set_label(tr.text(kettle_i18n::Text::TabNewOptions));
+            split.set_has_popup(accesskit::HasPopup::Menu);
+            split.set_expanded(bar.linux_new_tab_split_menu_open);
+            split.add_action(AccessibilityAction::Click);
+            split.set_bounds(accessibility_rect(bar.linux_new_tab_split_menu));
+            nodes.push((ACCESSIBILITY_TAB_SPLIT_MENU_ID, split));
+            controls.push(ACCESSIBILITY_TAB_SPLIT_MENU_ID);
+        }
     }
     // GNOME's Find button: a toggle, pressed while Find is open.
-    if !bar.new_tab_menu_open && bar.search.2 > 0.0 && bar.search.3 > 0.0 {
+    if !menu_open && bar.search.2 > 0.0 && bar.search.3 > 0.0 {
         let mut button = Node::new(Role::Button);
         button.set_label(tr.text(kettle_i18n::Text::A11yHeaderFind));
         button.add_action(AccessibilityAction::Click);
@@ -4825,11 +4846,7 @@ pub(super) fn tab_accessibility_projection(
         nodes.push((ACCESSIBILITY_HEADER_FIND_ID, button));
         controls.push(ACCESSIBILITY_HEADER_FIND_ID);
     }
-    for control in bar
-        .window_controls
-        .iter()
-        .filter(|_| !bar.new_tab_menu_open)
-    {
+    for control in bar.window_controls.iter().filter(|_| !menu_open) {
         let id = window_control_accessibility_id(control.action);
         let mut button = Node::new(Role::Button);
         button.set_label(control.label.clone());
@@ -4929,7 +4946,10 @@ pub(super) fn dismiss_launcher_menu_accessibility(
     request: &ActionRequest,
 ) -> bool {
     if request.target_tree != TreeId::ROOT
-        || request.target_node != ACCESSIBILITY_TAB_MENU_ID
+        || !matches!(
+            request.target_node,
+            ACCESSIBILITY_TAB_MENU_ID | ACCESSIBILITY_TAB_SPLIT_MENU_ID
+        )
         || request.action != AccessibilityAction::Click
         || ws.confirm_dialog.is_some()
         || !ws
@@ -4941,6 +4961,7 @@ pub(super) fn dismiss_launcher_menu_accessibility(
     }
     ws.context_menu = None;
     ws.pressed_new_tab_menu = false;
+    ws.pressed_linux_new_tab_split_menu = false;
     true
 }
 

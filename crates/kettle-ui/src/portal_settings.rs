@@ -81,6 +81,50 @@ impl SettingState for Animations {
 
 pub(crate) type ButtonWatch = Watch<Mutex<crate::window_buttons::ButtonLayout>>;
 
+pub(crate) fn is_yaru_theme_name(name: Option<&str>) -> bool {
+    name.is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("yaru"))
+}
+
+pub(crate) struct IconTheme(Mutex<Option<String>>);
+
+pub(crate) type IconThemeWatch = Watch<IconTheme>;
+
+impl IconThemeWatch {
+    pub(crate) fn is_yaru(&self) -> bool {
+        self.state
+            .0
+            .lock()
+            .ok()
+            .is_some_and(|guard| is_yaru_theme_name(guard.as_deref()))
+    }
+}
+
+impl SettingState for IconTheme {
+    const NAMESPACE: &'static str = "org.gnome.desktop.interface";
+    fn initial() -> Self {
+        Self(Mutex::new(None))
+    }
+    fn update(&self, value: OwnedValue, wake: &kettle_core::Waker) -> zbus::Result<()> {
+        let name = String::try_from(value)?;
+        if let Ok(mut current) = self.0.lock()
+            && current.as_deref() != Some(name.as_str())
+        {
+            *current = Some(name);
+            drop(current);
+            wake();
+        }
+        Ok(())
+    }
+    fn clear(&self, wake: &kettle_core::Waker) {
+        if let Ok(mut current) = self.0.lock()
+            && current.take().is_some()
+        {
+            drop(current);
+            wake();
+        }
+    }
+}
+
 impl SettingState for Mutex<crate::window_buttons::ButtonLayout> {
     const NAMESPACE: &'static str = "org.gnome.desktop.wm.preferences";
     fn initial() -> Self {

@@ -77,6 +77,8 @@ mod macos_cursor_layer;
 mod macos_dock;
 mod macos_menu;
 mod macos_reopen;
+#[cfg(target_os = "macos")]
+mod macos_symbols;
 mod media;
 mod modal_input;
 mod motion;

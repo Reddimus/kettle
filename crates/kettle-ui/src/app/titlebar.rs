@@ -72,6 +72,7 @@ pub(super) fn titlebar_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
     window_control_at(bar, x, y).is_some()
         || [
             bar.new_tab,
+            bar.linux_new_tab_split_menu,
             bar.new_tab_menu,
             bar.settings,
             bar.search,

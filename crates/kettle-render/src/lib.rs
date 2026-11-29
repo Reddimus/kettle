@@ -50,6 +50,7 @@ pub use text_field::{
     text_field_placeholder, text_field_rects,
 };
 mod header_icons;
+pub use header_icons::SymbolMask;
 mod header_title;
 mod settings;
 mod tab_strip;
@@ -1279,11 +1280,19 @@ impl Renderer {
         let mut pane_outlines: Vec<OutlineInstance> = Vec::with_capacity(panes.len());
         let mut pane_bases: Vec<QuadInstance> = Vec::with_capacity(panes.len() + 1);
         if !background_has_wallpaper(cfg) {
+            let base_y = if tabbar.linux_rounded_top_corners
+                && tabbar.height > 0.0
+                && cfg.tab_bar_pos == kettle_config::TabBarPos::Top
+            {
+                tabbar.height
+            } else {
+                0.0
+            };
             pane_bases.push(rect(
                 0.0,
-                0.0,
+                base_y,
                 sw,
-                sh,
+                (sh - base_y).max(0.0),
                 default_bg,
                 composed_bg_alpha(cfg) as f32,
             ));
@@ -1716,7 +1725,11 @@ impl Renderer {
                         tabbar.search_open,
                     ),
                 ] {
-                    if joined && (bounds == tabbar.new_tab || bounds == tabbar.new_tab_menu) {
+                    if (joined && (bounds == tabbar.new_tab || bounds == tabbar.new_tab_menu))
+                        || (tabbar.linux_header
+                            && tabbar.linux_new_tab_split_menu.2 > 0.0
+                            && bounds == tabbar.new_tab)
+                    {
                         continue;
                     }
                     if bounds.2 > 0.0
@@ -1779,22 +1792,84 @@ impl Renderer {
                             button.toggled,
                         )
                         .unwrap_or(chrome_strip_bg);
-                        let ink = if button.hovered {
-                            accent
+                        let background = if matches!(button.icon, header_icons::HeaderIcon::TabNew)
+                            && tabbar.linux_new_tab_split_menu.2 > 0.0
+                        {
+                            tab_strip::linux_split_plus_background(
+                                tabbar,
+                                chrome_strip_bg,
+                                theme.foreground,
+                            )
                         } else {
-                            theme.foreground
+                            background
                         };
-                        let ink =
-                            self.chrome_colors
-                                .tab_text(ink, background, overlay.window_focused);
-                        header_icons::push_header_icon(
+                        let ink = self.chrome_colors.tab_text(
+                            theme.foreground,
+                            background,
+                            overlay.window_focused,
+                        );
+                        header_icons::push_header_icon_styled(
                             &mut quads,
                             button.icon,
                             button.rect,
                             ink,
                             self.scale,
+                            tabbar.linux_yaru_icons,
                             &mut self.header_icon_masks,
                         );
+                    }
+                    if tabbar.linux_new_tab_split_menu.2 > 0.0
+                        && tabbar.linux_new_tab_split_menu.3 > 0.0
+                    {
+                        let background = tab_strip::linux_split_menu_background(
+                            tabbar,
+                            chrome_strip_bg,
+                            theme.foreground,
+                        );
+                        let ink = self.chrome_colors.tab_text(
+                            theme.foreground,
+                            background,
+                            overlay.window_focused,
+                        );
+                        header_icons::push_header_icon_styled(
+                            &mut quads,
+                            header_icons::HeaderIcon::ChevronDown,
+                            tabbar.linux_new_tab_split_menu,
+                            ink,
+                            self.scale,
+                            tabbar.linux_yaru_icons,
+                            &mut self.header_icon_masks,
+                        );
+                    }
+                } else {
+                    for (mask_opt, rect, menu) in [
+                        (tabbar.new_tab_icon_mask.as_ref(), tabbar.new_tab, false),
+                        (
+                            tabbar.new_tab_menu_icon_mask.as_ref(),
+                            tabbar.new_tab_menu,
+                            true,
+                        ),
+                    ] {
+                        if let Some(mask) = mask_opt
+                            && rect.2 > 0.0
+                        {
+                            let bg = if tabbar.in_titlebar {
+                                tab_strip::titlebar_joined_control_ink_bg(
+                                    tabbar,
+                                    chrome_strip_bg,
+                                    theme.foreground,
+                                    menu,
+                                )
+                            } else {
+                                chrome_strip_bg
+                            };
+                            let ink = self.chrome_colors.tab_text(
+                                theme.foreground,
+                                bg,
+                                overlay.window_focused,
+                            );
+                            header_icons::push_mask_rect(&mut quads, mask, rect, ink);
+                        }
                     }
                 }
             }
@@ -5304,7 +5379,8 @@ impl Renderer {
             } else {
                 self.ui_accent(cfg, theme)
             };
-            let plus_fg = if tabbar.hovered_new_tab {
+            let plus_fg = if tabbar.hovered_new_tab && !(tabbar.in_titlebar && !tabbar.linux_header)
+            {
                 toolbar_accent
             } else {
                 fg
@@ -5362,24 +5438,28 @@ impl Renderer {
                 )
             };
             let (plus_left, plus_top) = centered_text_origin(plus_content, (plus_w, control_ch));
-            // The GNOME header's `+` is drawn with the strip's quads instead.
-            if !tabbar.linux_header {
-                areas.push(TextArea {
-                    buffer: &self.tabbar_buffer,
-                    left: plus_left,
-                    top: plus_top,
-                    scale: 1.0,
-                    bounds: text_bounds_for_rect(tabbar.new_tab),
-                    default_color: GColor::rgb(plus_fg.r, plus_fg.g, plus_fg.b),
-                    custom_glyphs: &[],
-                });
+            if tabbar.new_tab_icon_mask.is_none() {
+                // The GNOME header's `+` is drawn with the strip's quads instead.
+                if !tabbar.linux_header {
+                    areas.push(TextArea {
+                        buffer: &self.tabbar_buffer,
+                        left: plus_left,
+                        top: plus_top,
+                        scale: 1.0,
+                        bounds: text_bounds_for_rect(tabbar.new_tab),
+                        default_color: GColor::rgb(plus_fg.r, plus_fg.g, plus_fg.b),
+                        custom_glyphs: &[],
+                    });
+                }
             }
             // The `▾` dropdown arrow glyph, at `new_tab_menu` (left
             // of `+`). Only present when the dropdown is enabled; the GNOME
             // header's `≡` is drawn with the strip's quads instead.
             if tabbar.new_tab_menu.2 > 0.0 && !tab_strip::main_menu_icon(tabbar) {
                 let (ax, ay, aw, ah) = tabbar.new_tab_menu;
-                let arrow_fg = if tabbar.hovered_new_tab_menu {
+                let arrow_fg = if tabbar.hovered_new_tab_menu
+                    && !(tabbar.in_titlebar && !tabbar.linux_header)
+                {
                     toolbar_accent
                 } else {
                     fg
@@ -5408,15 +5488,17 @@ impl Renderer {
                     .map_or(tab_cw, |run| run.line_w);
                 let (arrow_left, arrow_top) =
                     centered_text_origin((ax, ay, aw, ah), (arrow_w, control_ch));
-                areas.push(TextArea {
-                    buffer: &self.new_tab_arrow_buffer,
-                    left: arrow_left,
-                    top: arrow_top,
-                    scale: 1.0,
-                    bounds: text_bounds_for_rect(tabbar.new_tab_menu),
-                    default_color: GColor::rgb(arrow_fg.r, arrow_fg.g, arrow_fg.b),
-                    custom_glyphs: &[],
-                });
+                if tabbar.new_tab_menu_icon_mask.is_none() {
+                    areas.push(TextArea {
+                        buffer: &self.new_tab_arrow_buffer,
+                        left: arrow_left,
+                        top: arrow_top,
+                        scale: 1.0,
+                        bounds: text_bounds_for_rect(tabbar.new_tab_menu),
+                        default_color: GColor::rgb(arrow_fg.r, arrow_fg.g, arrow_fg.b),
+                        custom_glyphs: &[],
+                    });
+                }
             }
             // Overflow scroll-arrow glyphs: `‹` / `›` at the ends of a top or
             // bottom strip, `⌃` / `⌄` centered in their rows on a side one.

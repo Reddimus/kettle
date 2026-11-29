@@ -99,6 +99,7 @@ fn linux_header_one_and_many_tabs_leave_controls_and_empty_drag_space() {
             let LinuxHeaderControls {
                 menu: arrow,
                 plus,
+                split_menu,
                 search,
                 lead,
                 trail,
@@ -119,10 +120,13 @@ fn linux_header_one_and_many_tabs_leave_controls_and_empty_drag_space() {
             let layout = titlebar_tab_layout(count, 0, &lane, &mut TitlebarStrip::default(), false);
             // `+` leads the header and `≡` ends it, before the window
             // buttons: 34-point buttons, 7 points from the lane's edges and
-            // 6 from the tabs.
+            // 6 from the tabs. When wide (>= 520 pt), the 22-point split
+            // chevron joins immediately after `+`.
             assert_eq!(plus.0, 7.0 * scale);
+            assert_eq!(split_menu.0, plus.0 + plus.2);
+            assert_eq!(split_menu.2, 22.0 * scale);
             assert_eq!(arrow.0 + arrow.2, controls_start - 7.0 * scale);
-            assert_eq!(lead, plus.0 + plus.2 + 6.0 * scale);
+            assert_eq!(lead, plus.0 + plus.2 + split_menu.2 + 6.0 * scale);
             assert_eq!(plus.2, 34.0 * scale);
             let mut bar = TabBar::hidden();
             bar.height = height;
@@ -377,33 +381,44 @@ fn linux_header_new_controls_clear_buttons_at_every_width_and_scale() {
                     let LinuxHeaderControls {
                         menu,
                         plus,
+                        split_menu,
                         search,
                         lead,
                         trail,
                     } = linux_header_tab_controls(lane, scale, dropdown);
                     assert!(lead >= 0.0 && trail >= 0.0 && lead + trail <= lane.2 + 0.01);
-                    // An absent `≡` or Find is the usual zero rect.
-                    for target in [menu, plus, search].into_iter().filter(|r| r.2 > 0.0) {
+                    // An absent `≡`, split `▾` or Find is the usual zero rect.
+                    for target in [menu, plus, split_menu, search]
+                        .into_iter()
+                        .filter(|r| r.2 > 0.0)
+                    {
                         assert!(target.0 >= lane.0 - 0.01);
                         assert!(target.0 + target.2 <= lane.0 + lane.2 + 0.01);
                         assert!(target.2 >= 0.0 && target.2 <= 34.0 * scale + 0.01);
                     }
-                    // `+` leads and `≡` ends the lane, never overlapping.
+                    let expected_split = dropdown && lane.2 >= 520.0 * scale;
+                    assert_eq!(split_menu.2 > 0.0, expected_split, "{scale}x {width}");
+                    if expected_split {
+                        assert_eq!(split_menu.0, plus.0 + plus.2);
+                    }
+                    // `+` (and split `▾`) lead and `≡` ends the lane, never overlapping.
+                    let lead_end = plus.0 + plus.2 + split_menu.2;
                     if menu.2 > 0.0 && plus.2 > 0.0 {
-                        assert!(plus.0 + plus.2 + 6.0 * scale <= menu.0 + 0.01);
+                        assert!(lead_end + 6.0 * scale <= menu.0 + 0.01);
                     }
                     assert_eq!(
                         menu.2 > 0.0,
-                        dropdown && lane.2 >= 2.0 * (41.0 * scale) + 6.0 * scale
+                        dropdown && lane.2 >= 2.0 * (41.0 * scale) + split_menu.2 + 6.0 * scale
                     );
-                    // Find gives way before `≡`, and never overlaps `+`.
+                    // Find gives way before `≡`, and never overlaps `+` / split `▾`.
                     assert_eq!(
                         search.2 > 0.0,
-                        menu.2 > 0.0 && lane.2 >= 2.0 * (41.0 * scale) + 46.0 * scale - 0.01,
+                        menu.2 > 0.0
+                            && lane.2 >= 2.0 * (41.0 * scale) + split_menu.2 + 46.0 * scale - 0.01,
                         "{scale}x {width} {layout:?}"
                     );
                     if search.2 > 0.0 {
-                        assert!(plus.0 + plus.2 + 6.0 * scale <= search.0 + 0.01);
+                        assert!(lead_end + 6.0 * scale <= search.0 + 0.01);
                         assert!((search.0 + search.2 + 6.0 * scale - menu.0).abs() < 0.01);
                     }
                 }
@@ -539,6 +554,7 @@ fn gnome_header_bar(width: f32, scale: f32, layout: &str, tabs: usize) -> TabBar
     bar.header_title_rect =
         two_row.then(|| linux_header_title_rect(control_band, scale, &preferences));
     bar.new_tab = geometry.plus_rect;
+    bar.linux_new_tab_split_menu = geometry.split_menu_rect;
     bar.new_tab_menu = geometry.arrow_rect;
     bar.search = geometry.search_rect;
     bar.window_controls = linux_window_control_layout_with_preferences(

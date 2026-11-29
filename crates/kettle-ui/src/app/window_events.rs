@@ -841,6 +841,13 @@ impl App {
                         let (ax, ay, _, ah) = bar.new_tab_menu;
                         self.open_new_tab_menu(ws, ax, ay + ah);
                     } else if bcode == 0
+                        && bar.linux_new_tab_split_menu.2 > 0.0
+                        && in_bar(bar.linux_new_tab_split_menu, px, py)
+                    {
+                        ws.pressed_linux_new_tab_split_menu = true;
+                        let (sx, sy, _, sh) = bar.linux_new_tab_split_menu;
+                        self.open_new_tab_split_menu(ws, sx, sy + sh);
+                    } else if bcode == 0
                         && bar.scroll_left.2 > 0.0
                         && in_bar(bar.scroll_left, px, py)
                     {
@@ -1113,8 +1120,11 @@ impl App {
                     let at = (ws.cursor.x as f32, ws.cursor.y as f32);
                     self.track_titlebar_pointer(ws, TitlebarPointer::Release(at.0, at.1));
                 }
-                if button == MouseButton::Left && ws.pressed_new_tab_menu {
+                if button == MouseButton::Left
+                    && (ws.pressed_new_tab_menu || ws.pressed_linux_new_tab_split_menu)
+                {
                     ws.pressed_new_tab_menu = false;
+                    ws.pressed_linux_new_tab_split_menu = false;
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }

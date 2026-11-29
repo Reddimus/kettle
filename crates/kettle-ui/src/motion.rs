@@ -102,6 +102,8 @@ pub(crate) struct SystemMotion {
     watch: crate::portal_settings::Watch,
     #[cfg(target_os = "linux")]
     buttons: crate::portal_settings::ButtonWatch,
+    #[cfg(target_os = "linux")]
+    icons: crate::portal_settings::IconThemeWatch,
     /// GNOME's `enable-animations`, watched once the portal turns out to
     /// have no `reduced-motion`.
     #[cfg(target_os = "linux")]
@@ -124,6 +126,11 @@ impl SystemMotion {
                     wake.clone(),
                     None,
                     "button-layout",
+                ),
+                icons: crate::portal_settings::IconThemeWatch::start(
+                    wake.clone(),
+                    None,
+                    "icon-theme",
                 ),
                 animations: std::sync::OnceLock::new(),
                 local: std::sync::OnceLock::new(),
@@ -189,6 +196,17 @@ impl SystemMotion {
         #[cfg(not(target_os = "linux"))]
         {
             Default::default()
+        }
+    }
+
+    pub(crate) fn is_yaru_icons(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.icons.is_yaru()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
 

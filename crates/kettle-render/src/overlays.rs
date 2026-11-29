@@ -1769,6 +1769,18 @@ pub struct TabBar {
     /// Compact shortcut badges overlaid on visible horizontal tabs while a
     /// go-to-tab modifier is held.
     pub peek_badges: Vec<TabPeekBadge>,
+    /// Optional rasterized symbol masks for the titlebar `+` and `▾` controls.
+    pub new_tab_icon_mask: Option<crate::header_icons::SymbolMask>,
+    pub new_tab_menu_icon_mask: Option<crate::header_icons::SymbolMask>,
+    /// Joined dropdown chevron next to the Linux header's `+` button, when visible.
+    pub linux_new_tab_split_menu: Rect4,
+    pub hovered_linux_new_tab_split_menu: bool,
+    pub pressed_linux_new_tab_split_menu: bool,
+    pub linux_new_tab_split_menu_open: bool,
+    /// Use thinner Ubuntu Yaru symbolic strokes in the Linux header.
+    pub linux_yaru_icons: bool,
+    /// Round the window's top outer corners when unmaximized under Wayland CSD.
+    pub linux_rounded_top_corners: bool,
 }
 
 impl TabBar {
@@ -1826,6 +1838,14 @@ impl TabBar {
             hovered_scroll_left: false,
             hovered_scroll_right: false,
             peek_badges: Vec::new(),
+            new_tab_icon_mask: None,
+            new_tab_menu_icon_mask: None,
+            linux_new_tab_split_menu: (0.0, 0.0, 0.0, 0.0),
+            hovered_linux_new_tab_split_menu: false,
+            pressed_linux_new_tab_split_menu: false,
+            linux_new_tab_split_menu_open: false,
+            linux_yaru_icons: false,
+            linux_rounded_top_corners: false,
         }
     }
 }

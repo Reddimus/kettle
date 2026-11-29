@@ -533,3 +533,12 @@ fn linux_header_button_portal_reconciles_races_and_rejects_invalid_values() {
     }
     stop(watch);
 }
+
+#[test]
+fn icon_theme_name_detects_yaru_variants_only() {
+    assert!(is_yaru_theme_name(Some("Yaru")));
+    assert!(is_yaru_theme_name(Some("Yaru-dark")));
+    assert!(is_yaru_theme_name(Some("yaru-prussiangreen-dark")));
+    assert!(!is_yaru_theme_name(Some("Adwaita")));
+    assert!(!is_yaru_theme_name(None));
+}

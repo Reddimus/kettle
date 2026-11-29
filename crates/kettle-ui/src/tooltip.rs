@@ -22,6 +22,8 @@ pub(crate) const TOOLTIP_WARM: Duration = Duration::from_secs(1);
 pub(crate) enum TooltipTarget {
     /// The strip's New Tab button.
     NewTab,
+    /// The GNOME header's joined split dropdown chevron beside `+`.
+    NewTabSplitMenu,
     /// New Tab Options, or the GNOME header's main menu.
     NewTabMenu,
     /// The title bar's Settings gear.

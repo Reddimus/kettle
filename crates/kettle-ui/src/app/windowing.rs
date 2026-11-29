@@ -231,7 +231,7 @@ impl App {
         {
             // Kettle draws the header bar; `sync_macos_titlebar` confirms
             // the window really is on Wayland once it exists.
-            attrs = attrs.with_decorations(false);
+            attrs = attrs.with_decorations(false).with_transparent(true);
         }
         // Terminator parity, terminatorlib/config.py:75 +
         // 78. `borderless` removes OS chrome; `always-on-top` keeps

@@ -1290,6 +1290,17 @@ impl App {
         self.show_new_tab_menu(ws, shells.as_deref(), origin, (px, py));
     }
 
+    pub(super) fn open_new_tab_split_menu(&mut self, ws: &mut WindowState, px: f32, py: f32) {
+        self.close_all_modals(ws);
+        let shells = kettle_core::term::cached_shells();
+        self.show_new_tab_menu(
+            ws,
+            shells.as_deref(),
+            MenuOrigin::NewTab { compact: true },
+            (px, py),
+        );
+    }
+
     pub(super) fn show_new_tab_menu(
         &mut self,
         ws: &mut WindowState,

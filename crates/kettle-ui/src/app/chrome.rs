@@ -268,6 +268,14 @@ impl App {
                 hovered_scroll_left: false,
                 hovered_scroll_right: false,
                 peek_badges: Vec::new(),
+                new_tab_icon_mask: None,
+                new_tab_menu_icon_mask: None,
+                linux_new_tab_split_menu: (0.0, 0.0, 0.0, 0.0),
+                hovered_linux_new_tab_split_menu: false,
+                pressed_linux_new_tab_split_menu: false,
+                linux_new_tab_split_menu_open: false,
+                linux_yaru_icons: self.linux_yaru_icons(ws.linux_titlebar),
+                linux_rounded_top_corners: Self::linux_rounded_top_corners(ws),
             };
         }
         let labels = ws.mux.tab_labels(&self.ui_text);
@@ -313,6 +321,7 @@ impl App {
         let HorizontalTabGeometry {
             arrow_rect,
             plus_rect,
+            split_menu_rect,
             search_rect,
             settings_rect,
             lead,
@@ -446,14 +455,23 @@ impl App {
                 (x0 + x, tab_row_y, arrow_width, tab_row_h)
             })
         };
+        let (new_tab_icon_mask, new_tab_menu_icon_mask) = Self::titlebar_symbol_masks(ws, scale);
+        let linux_new_tab_split_menu_open = ws.linux_titlebar
+            && ws
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| matches!(menu.origin, MenuOrigin::NewTab { compact: true }));
         let mut bar = TabBar {
             window_controls,
             pressed_new_tab: ws.pressed_new_tab,
             pressed_new_tab_menu: ws.pressed_new_tab_menu,
-            new_tab_menu_open: ws
-                .context_menu
-                .as_ref()
-                .is_some_and(|menu| menu.origin.is_new_tab()),
+            new_tab_menu_open: ws.context_menu.as_ref().is_some_and(|menu| {
+                if ws.linux_titlebar {
+                    matches!(menu.origin, MenuOrigin::MainMenu)
+                } else {
+                    menu.origin.is_new_tab()
+                }
+            }),
             new_tab_shortcut: chrome_button_description(
                 &self.cfg.keybinds,
                 NewTabHoverTarget::Plus,
@@ -522,10 +540,52 @@ impl App {
             hovered_scroll_left: ws.hovered_scroll_arrow == Some(false),
             hovered_scroll_right: ws.hovered_scroll_arrow == Some(true),
             peek_badges: Vec::new(),
+            new_tab_icon_mask,
+            new_tab_menu_icon_mask,
+            linux_new_tab_split_menu: split_menu_rect,
+            hovered_linux_new_tab_split_menu: ws.hovered_linux_new_tab_split_menu,
+            pressed_linux_new_tab_split_menu: ws.pressed_linux_new_tab_split_menu,
+            linux_new_tab_split_menu_open,
+            linux_yaru_icons: self.linux_yaru_icons(ws.linux_titlebar),
+            linux_rounded_top_corners: Self::linux_rounded_top_corners(ws),
         };
         bar.peek_badges = self.horizontal_tab_peek_badges(ws, &bar);
         self.attach_strip_tooltip(ws, &mut bar);
         bar
+    }
+
+    fn linux_yaru_icons(&self, linux_titlebar: bool) -> bool {
+        linux_titlebar
+            && self
+                .system_motion
+                .get()
+                .is_some_and(|motion| motion.is_yaru_icons())
+    }
+
+    fn linux_rounded_top_corners(ws: &WindowState) -> bool {
+        ws.linux_titlebar
+            && ws
+                .window
+                .as_ref()
+                .is_some_and(|w| !w.is_maximized() && w.fullscreen().is_none())
+    }
+
+    #[allow(unused_variables)]
+    fn titlebar_symbol_masks(
+        ws: &WindowState,
+        scale: f32,
+    ) -> (
+        Option<kettle_render::SymbolMask>,
+        Option<kettle_render::SymbolMask>,
+    ) {
+        #[cfg(target_os = "macos")]
+        if ws.macos_titlebar_tabs && !ws.linux_titlebar {
+            return (
+                crate::macos_symbols::rasterize_titlebar_symbol("plus", 13.0, scale),
+                crate::macos_symbols::rasterize_titlebar_symbol("chevron.down", 9.5, scale),
+            );
+        }
+        (None, None)
     }
 
     pub(super) fn title_edit_rect(&self, ws: &WindowState) -> kettle_render::Rect4 {
@@ -714,6 +774,14 @@ impl App {
             hovered_scroll_left: ws.hovered_scroll_arrow == Some(false),
             hovered_scroll_right: ws.hovered_scroll_arrow == Some(true),
             peek_badges: Vec::new(),
+            new_tab_icon_mask: None,
+            new_tab_menu_icon_mask: None,
+            linux_new_tab_split_menu: (0.0, 0.0, 0.0, 0.0),
+            hovered_linux_new_tab_split_menu: false,
+            pressed_linux_new_tab_split_menu: false,
+            linux_new_tab_split_menu_open: false,
+            linux_yaru_icons: false,
+            linux_rounded_top_corners: false,
         };
         self.attach_strip_tooltip(ws, &mut bar);
         bar
@@ -749,7 +817,12 @@ impl App {
                 self.resize_all(ws);
             }
             Some(NewTabHoverTarget::Search) => self.toggle_header_find(ws),
-            Some(NewTabHoverTarget::Menu | NewTabHoverTarget::Settings) | None => {}
+            Some(
+                NewTabHoverTarget::Menu
+                | NewTabHoverTarget::SplitMenu
+                | NewTabHoverTarget::Settings,
+            )
+            | None => {}
         }
         if let Some(window) = &ws.window {
             window.request_redraw();
@@ -1259,7 +1332,9 @@ fn chrome_button_action(target: NewTabHoverTarget) -> Action {
     match target {
         NewTabHoverTarget::Settings => Action::OpenSettings,
         NewTabHoverTarget::Search => Action::StartSearch,
-        NewTabHoverTarget::Menu | NewTabHoverTarget::Plus => Action::NewTab,
+        NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu | NewTabHoverTarget::Plus => {
+            Action::NewTab
+        }
     }
 }
 
@@ -1346,6 +1421,7 @@ pub(super) fn strip_tooltip_target(
         || ws.context_menu.is_some()
         || ws.pressed_new_tab
         || ws.pressed_new_tab_menu
+        || ws.pressed_linux_new_tab_split_menu
         || ws.pressed_settings
         || ws.pressed_search
         || ws.pressed_window_control.is_some()
@@ -1387,6 +1463,8 @@ pub(super) fn strip_tooltip_target(
         Some(NewTabHoverTarget::Settings)
     } else if ws.hovered_search {
         Some(NewTabHoverTarget::Search)
+    } else if ws.hovered_linux_new_tab_split_menu {
+        Some(NewTabHoverTarget::SplitMenu)
     } else if ws.hovered_new_tab_menu {
         Some(NewTabHoverTarget::Menu)
     } else {
@@ -1397,11 +1475,17 @@ pub(super) fn strip_tooltip_target(
     };
     let shortcut = chrome_button_shortcut(bindings, target);
     let text = new_tab_tooltip(Some(target), tr, shortcut.as_deref())?;
-    let suffix = (target != NewTabHoverTarget::Menu)
-        .then(|| tooltip_suffix(shortcut.as_deref()))
-        .flatten();
+    let suffix = (!matches!(
+        target,
+        NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu
+    ))
+    .then(|| tooltip_suffix(shortcut.as_deref()))
+    .flatten();
     let (target, rect) = match target {
         NewTabHoverTarget::Menu => (TooltipTarget::NewTabMenu, bar.new_tab_menu),
+        NewTabHoverTarget::SplitMenu => {
+            (TooltipTarget::NewTabSplitMenu, bar.linux_new_tab_split_menu)
+        }
         NewTabHoverTarget::Plus => (TooltipTarget::NewTab, bar.new_tab),
         NewTabHoverTarget::Settings => (TooltipTarget::Settings, bar.settings),
         NewTabHoverTarget::Search => (TooltipTarget::Search, bar.search),
@@ -1514,7 +1598,9 @@ pub(super) fn new_tab_tooltip(
     shortcut: Option<&str>,
 ) -> Option<String> {
     let label = match target? {
-        NewTabHoverTarget::Menu => return Some(tr.text(kettle_i18n::Text::TabNewOptions).into()),
+        NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu => {
+            return Some(tr.text(kettle_i18n::Text::TabNewOptions).into());
+        }
         NewTabHoverTarget::Plus => tr.text(kettle_i18n::Text::MenuNewTab),
         NewTabHoverTarget::Settings => tr.text(kettle_i18n::Text::SettingsA11yTitle),
         NewTabHoverTarget::Search => tr.text(kettle_i18n::Text::A11yHeaderFind),
@@ -1539,6 +1625,8 @@ pub(super) fn split_new_tab_button(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NewTabHoverTarget {
     Menu,
+    /// The GNOME header's joined split dropdown beside `+`.
+    SplitMenu,
     Plus,
     /// The Settings gear that leads the pair in a macOS title bar.
     Settings,
@@ -1761,6 +1849,7 @@ pub(super) type TabBarHover = (
     bool,
     bool,
     bool,
+    bool,
     Option<bool>,
 );
 
@@ -1770,6 +1859,7 @@ pub(super) fn tab_bar_hover(ws: &WindowState) -> TabBarHover {
         ws.hovered_tab_idx,
         ws.hovered_new_tab,
         ws.hovered_new_tab_menu,
+        ws.hovered_linux_new_tab_split_menu,
         ws.hovered_settings,
         ws.hovered_search,
         ws.hovered_scroll_arrow,
@@ -1813,6 +1903,7 @@ pub(super) fn hover_tab_bar(
         .filter(|target| !modal || (gear_live && *target == NewTabHoverTarget::Settings));
     ws.hovered_new_tab = target == Some(NewTabHoverTarget::Plus);
     ws.hovered_new_tab_menu = target == Some(NewTabHoverTarget::Menu);
+    ws.hovered_linux_new_tab_split_menu = target == Some(NewTabHoverTarget::SplitMenu);
     ws.hovered_settings = target == Some(NewTabHoverTarget::Settings);
     ws.hovered_search = target == Some(NewTabHoverTarget::Search);
     ws.hovered_scroll_arrow = scroll_arrow_at(bar, x, y).filter(|_| !modal);
@@ -1835,6 +1926,10 @@ pub(super) fn new_tab_hover_target(bar: &TabBar, x: f32, y: f32) -> Option<NewTa
         Some(NewTabHoverTarget::Search)
     } else if bar.new_tab_menu.2 > 0.0 && rect_contains(bar.new_tab_menu, x, y) {
         Some(NewTabHoverTarget::Menu)
+    } else if bar.linux_new_tab_split_menu.2 > 0.0
+        && rect_contains(bar.linux_new_tab_split_menu, x, y)
+    {
+        Some(NewTabHoverTarget::SplitMenu)
     } else if rect_contains(bar.new_tab, x, y) {
         Some(NewTabHoverTarget::Plus)
     } else {
@@ -2251,6 +2346,8 @@ pub(super) fn horizontal_tab_lane(band: Rect, reservations: (f32, f32)) -> Rect 
 pub(super) struct HorizontalTabGeometry {
     pub arrow_rect: Rect,
     pub plus_rect: Rect,
+    /// The GNOME header's joined split dropdown beside `+`, zero elsewhere.
+    pub split_menu_rect: Rect,
     /// The GNOME header's Find button, zero elsewhere.
     pub search_rect: Rect,
     /// The macOS title bar's Settings gear, zero elsewhere.
@@ -2306,11 +2403,12 @@ pub(super) fn horizontal_tab_geometry_in(
     } else {
         lane.3
     };
-    let (arrow_rect, plus_rect, search_rect, lead, button_w) = if linux {
+    let (arrow_rect, plus_rect, split_menu_rect, search_rect, lead, button_w) = if linux {
         let controls = linux_header_tab_controls(lane, scale, new_tab_dropdown_visible());
         (
             controls.menu,
             controls.plus,
+            controls.split_menu,
             controls.search,
             controls.lead,
             controls.trail,
@@ -2321,7 +2419,14 @@ pub(super) fn horizontal_tab_geometry_in(
         } else {
             horizontal_new_tab_controls(lane, scale, new_tab_dropdown_visible())
         };
-        (menu, plus, (0.0, 0.0, 0.0, 0.0), 0.0, reserve)
+        (
+            menu,
+            plus,
+            (0.0, 0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, 0.0),
+            0.0,
+            reserve,
+        )
     };
     let settings_rect = (0.0, 0.0, 0.0, 0.0);
     if titlebar && !linux {
@@ -2349,6 +2454,7 @@ pub(super) fn horizontal_tab_geometry_in(
                 return HorizontalTabGeometry {
                     arrow_rect,
                     plus_rect,
+                    split_menu_rect,
                     search_rect,
                     settings_rect,
                     lead: held.lead,
@@ -2410,6 +2516,7 @@ pub(super) fn horizontal_tab_geometry_in(
         return HorizontalTabGeometry {
             arrow_rect,
             plus_rect,
+            split_menu_rect,
             search_rect,
             settings_rect,
             lead,
@@ -2434,6 +2541,7 @@ pub(super) fn horizontal_tab_geometry_in(
     HorizontalTabGeometry {
         arrow_rect,
         plus_rect,
+        split_menu_rect,
         search_rect,
         settings_rect,
         lead,
@@ -2492,6 +2600,7 @@ pub(super) fn linux_two_row_tab_geometry_in(
     HorizontalTabGeometry {
         arrow_rect: controls.menu,
         plus_rect: controls.plus,
+        split_menu_rect: controls.split_menu,
         search_rect: controls.search,
         settings_rect: (0.0, 0.0, 0.0, 0.0),
         lead: 0.0,

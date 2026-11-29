@@ -1603,7 +1603,7 @@ fn the_strip_under_a_modal_shows_no_hover() {
     assert_eq!((ws.hovered_tab_idx, ws.hovered_close_idx), (Some(0), Some(0)));
 
     let strip_hover = |ws: &crate::window_state::WindowState| {
-        super::chrome::tab_bar_hover(ws) != (None, None, false, false, false, false, None)
+        super::chrome::tab_bar_hover(ws) != (None, None, false, false, false, false, false, None)
     };
     fn dialog() -> super::ConfirmDialogState {
         super::ConfirmDialogState {
@@ -1778,14 +1778,16 @@ fn compact_header_preserves_plain_geometry_and_splits_gnome_tabs_evenly() {
         assert_eq!(plain.layout.last_width, 1200.0 * scale);
         let gnome = horizontal_tab_geometry((0.0, 0.0, 1280.0 * scale, 46.0 * scale), scale, (true, true), (3, 0), &cfg);
         assert_eq!(gnome.plus_rect, (7.0 * scale, 6.0 * scale, 34.0 * scale, 34.0 * scale));
+        assert_eq!(gnome.split_menu_rect, (41.0 * scale, 6.0 * scale, 22.0 * scale, 34.0 * scale));
         assert_eq!(gnome.arrow_rect, (1239.0 * scale, 6.0 * scale, 34.0 * scale, 34.0 * scale));
         assert_eq!(gnome.search_rect, (1199.0 * scale, 6.0 * scale, 34.0 * scale, 34.0 * scale));
-        // 1280 less the 47-point lead, the 87-point trail and the 48-point
-        // drag lane, in three.
-        assert!((gnome.layout.width - 366.0 * scale).abs() < 0.01);
+        // 1280 less the 69-point lead (+ plus split chevron), the 87-point
+        // trail and the 48-point drag lane, in three.
+        let tab_w = (1076.0 / 3.0) * scale;
+        assert!((gnome.layout.width - tab_w).abs() < 0.01);
         assert_eq!(gnome.layout.last_width, gnome.layout.width);
         for (i, x) in gnome.layout.xs.iter().enumerate() {
-            assert!((x.unwrap() - i as f32 * 366.0 * scale).abs() < 0.01);
+            assert!((x.unwrap() - i as f32 * tab_w).abs() < 0.01);
         }
     }
 }
