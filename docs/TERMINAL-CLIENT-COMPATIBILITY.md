@@ -741,3 +741,33 @@ extensionless POSIX shim to `CreateProcessW`; run the script with `--self-test`
 to exercise that resolver without installed clients.
 The live `agent-tui` variants add the build-gated tmux SIXEL render check; an
 older, disabled, or unverified tmux build is recorded as a skip, not a pass.
+
+## Verified interactive clients (Linux, 6.0.0)
+
+Kettle 6.0.0 ran in a private headless GNOME Shell Wayland session on Ubuntu
+26.04 with the default CPU renderer (`wl_shm`). Each client was driven through
+`kettle ctl` and native GNOME keyboard and pointer input, captured with
+`kettle ctl screenshot`, and checked for leftovers after exit by typing at the
+shell prompt again. Kettle's log showed no errors.
+
+| Client | Version | Result |
+|---|---|---|
+| Claude Code (fullscreen TUI) | 2.1.332 | Shift+Enter, Alt+Enter and Ctrl+J newlines; bracketed paste of three lines; slash menu and Esc; Ctrl+V image and Kettle's Ctrl+Shift+V image path both attach; clean exit. Streaming not run: the account was at its usage limit |
+| Codex CLI | 0.172.0 | Same input set; streaming with a resize mid-turn and no torn frames in compositor captures; wheel scrolls its transcript; clean exit. Its `tui.notifications` sends BEL to Kettle, which marks the tab |
+| opencode | 1.19.6 | Input set, streaming with resize, wheel, clean exit |
+| Gemini CLI, agy | 0.71.1, 1.5.15 | Startup and sign-in screens, menu keys, clean exit; no prompt without an account |
+| Neovim + AstroNvim | 0.12.6 + v7.0 | Truecolor, coloured undercurl, Nerd Font glyphs, statusline and tabline, which-key, picker, neo-tree mouse, split drag, OSC 52 write, kitty keys (`<C-i>` apart from Tab, `<S-CR>`, `<C-CR>`, `<M-CR>`), focus events |
+| lazyvcs.nvim | 0.14.1 | Sidebar, mouse double-click opens a side-by-side diff |
+| lazygit | 0.66.3 | Standalone and in AstroNvim's `<leader>gg` float: mouse, wheel, diff colours, resize |
+| tmux | 3.6 | See [tmux and full-screen clients](#tmux-and-full-screen-clients): mouse pane select and border drag, copy mode to OSC 52, extended keys, passthrough, focus events, nested, inside Kettle splits; `-CC` is not supported |
+| Other full-screen programs | fzf 0.67.0, htop 3.4.1, btop 1.4.6, yazi 26.9.1, zellij 0.46.1, ranger 1.9.4, mc 4.8.33, Emacs 30.2 `-nw`, Helix 25.07.1, gitui 0.28.1, tig 2.6.0, nnn 5.1, vifm 0.14.3, w3m 0.5.3, ncdu 1.22, k9s 0.51.0, lazydocker 0.25.2 | Render, keys, mouse reports, resize, clean exit |
+
+Notes from these runs:
+
+- A mouse wheel notch reaches a program as three wheel reports, one per line
+  Kettle would scroll, so Neovim's default `mousescroll` moves nine lines.
+- AstroNvim passes lazygit an `LG_CONFIG_FILE` list that includes lazygit's
+  own `config.yml`; on a fresh install without that file, `<leader>gg` closes
+  at once. Create an empty `config.yml` in the directory `lazygit -cd` prints.
+- Midnight Commander's blue panels are hard to read in the default TokyoNight
+  Night theme. `minimum-contrast = 4.5` makes them legible.
