@@ -2452,6 +2452,21 @@ frames' `chrome_prepares` and `text_prepares`, moving onto text and another emoj
 and replacing the cursor cell. It reports `EMOJI_CURSOR_RETAIN_GPU_SKIP` without
 an adapter.
 
+`symbol_fit_tests` pin one-column symbols. Without a GPU, they check which
+codepoints are fitted (symbols, not letters, wide text, box drawing or Nerd
+Font icons), that a fitted rectangle is whole pixels inside its column and
+row at its aspect ratio, that the grid emit fits only a lone symbol through a
+synthetic glyph source, and that the bundled font keeps its own `⚠` while a
+symbol it lacks goes to a monospaced face. The frame tests draw `X⚠X`, `X★X`,
+`X⬆X`, `X⏺X` and `X⎇X` with the host's faces, and `⚠` and `●` in columns
+narrower than the bundled font's glyphs, and require both `X`s to match the
+same row with the symbol in the background colour (a taller face moves the
+row's baseline) outside an eighth of a column of the symbol's edges; they also
+check that `⚠` is drawn in the configured font, that the block cursor over a
+fitted symbol changes no pixel, and that letters, CJK, emoji and Nerd Font
+icons keep their images. They report `SYMBOL_FIT_GPU_SKIP`, `SYMBOL_FACE_GPU_SKIP` or
+`SYMBOL_CURSOR_GPU_SKIP` without an adapter.
+
 Chrome titles draw emoji as the grid does. `title_fitting_never_splits_an_emoji_sequence`
 fits a title holding a ZWJ sequence, two adjacent flags, a skin tone and a
 keycap at every column budget through the tab, path, pane and single-line

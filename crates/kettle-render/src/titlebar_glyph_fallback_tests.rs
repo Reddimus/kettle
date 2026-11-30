@@ -26,9 +26,8 @@ fn shape_glyph_ids(text: &str, shaping: Shaping) -> Vec<u16> {
         .collect()
 }
 
-use crate::{
-    SwashCache, TEXT_SYMBOL_PROBE, resolve_text_symbol_family, single_column_text_presentation,
-};
+use crate::fonts::single_column_text_presentation;
+use crate::{SwashCache, TEXT_SYMBOL_PROBE, resolve_text_symbol_family};
 
 /// The width table already knows which codepoints are text by default.
 ///
@@ -105,10 +104,16 @@ fn a_variation_selector_keeps_the_colour_face() {
         src.contains(&peek),
         "the row builder must look at the mark that follows the base char"
     );
-    let gate = ["if !qualified && single_column_text_", "presentation(ch)"].concat();
+    let gate = ["if qualified || ch.is_", "ascii() {"].concat();
     assert!(
         src.contains(&gate),
         "a qualified sequence must skip the override, not merely be noticed"
+    );
+    let compact: String = src.split_whitespace().collect();
+    let handed = ["ch,qualified,text_symbol_", "family,)"].concat();
+    assert!(
+        compact.contains(&handed),
+        "the row builder must hand the selector it saw to the face lookup"
     );
 }
 

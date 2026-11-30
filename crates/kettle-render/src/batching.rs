@@ -1,4 +1,5 @@
 use super::backend::{DeviceRef, ScenePass};
+use super::fonts::SymbolFit;
 use super::mark_fallback::{LineShifts, MarkShift, shift_for, shifts_of};
 use super::theme::pane_inactive_amount;
 use super::{
@@ -595,8 +596,9 @@ pub(crate) fn emit_cell_locked_glyphs(
     );
 }
 
-/// One emoji cluster the grid emit drew: buffer `line`, grid `column`, and
-/// the range of the emit's output holding its images.
+/// One emoji cluster, or symbol fitted to its cell, the grid emit drew:
+/// buffer `line`, grid `column`, and the range of the emit's output holding
+/// its images.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EmojiCellImages {
     pub(crate) line: usize,
@@ -631,7 +633,7 @@ pub(crate) trait GlyphSource {
         None
     }
 
-    /// The emit drew an emoji cluster.
+    /// The emit drew an emoji cluster, or a symbol fitted to its cell.
     fn emoji_cell(&mut self, _cell: EmojiCellImages) {}
 
     /// The joining stroke (tatweel, U+0640) of the face and size `base` was
@@ -1047,9 +1049,15 @@ pub(crate) fn emit_positioned_glyphs(
                 cluster.is_some() && glyphs.iter().all(|glyph| glyph.glyph_id != 0);
             emoji_keys.clear();
             let start = out.len();
+            let mut symbol_column = None;
             for glyph in glyphs {
                 let shift = shift_for(shifts, &mut next_shift, index, glyph.glyph_id);
                 index += 1;
+                // Outside an emoji cluster each glyph is a chunk of its own.
+                let lone = cell_w.is_some()
+                    && cluster.is_none()
+                    && shift.is_none()
+                    && lone_symbol(&run, index - 1);
                 let moved;
                 let (glyph, raise) = match shift {
                     Some(shift) => {
@@ -1094,9 +1102,12 @@ pub(crate) fn emit_positioned_glyphs(
                 {
                     continue;
                 }
+                // Measured before it is drawn, like an emoji cluster's images:
+                // an oversized one is drawn from an image of its fitted size.
+                let symbol = lone && !joining;
                 let slot = if !selected && glyph.w <= 0.0 {
                     None
-                } else if fitted_cluster {
+                } else if fitted_cluster || symbol {
                     glyph_source.placement(phys.cache_key)
                 } else {
                     glyph_source.slot(phys.cache_key)
@@ -1127,7 +1138,7 @@ pub(crate) fn emit_positioned_glyphs(
                     emoji_keys.push((phys.cache_key, slot));
                 }
                 let color = glyph.color_opt.unwrap_or(default_color);
-                out.push(GlyphInstance {
+                let shaped = |slot: super::glyphpipe::GlyphSlot| GlyphInstance {
                     pos: [
                         (phys.x + slot.left) as f32,
                         (line_y.round() as i32 + phys.y - slot.top - raise) as f32,
@@ -1143,10 +1154,58 @@ pub(crate) fn emit_positioned_glyphs(
                     ],
                     kind: slot.kind,
                     _pad: [0; 1],
-                });
+                };
+                let mut instance = shaped(slot);
+                if symbol && let Some(cw) = cell_w {
+                    let cell = (
+                        origin.0 + col as f32 * cw,
+                        origin.1 + run.line_top,
+                        cw,
+                        run.line_height,
+                    );
+                    let ink = [
+                        instance.pos[0],
+                        instance.pos[1],
+                        instance.size[0],
+                        instance.size[1],
+                    ];
+                    // `slot` was only measured: a drawn image comes from the
+                    // source again, as the shaped glyph or at its fitted size.
+                    match super::fonts::fit_symbol_pixels(cell, ink) {
+                        SymbolFit::Natural => {
+                            let Some(slot) = glyph_source.slot(phys.cache_key) else {
+                                continue;
+                            };
+                            instance = shaped(slot);
+                        }
+                        SymbolFit::Moved(x) => {
+                            let Some(slot) = glyph_source.slot(phys.cache_key) else {
+                                continue;
+                            };
+                            instance = shaped(slot);
+                            instance.pos[0] = x as f32;
+                            symbol_column = Some(col);
+                        }
+                        SymbolFit::Scaled(rect) => {
+                            if !fit_symbol_image(
+                                &mut instance,
+                                rect,
+                                phys.cache_key,
+                                slot,
+                                &mut glyph_source,
+                            ) {
+                                continue;
+                            }
+                            symbol_column = Some(col);
+                        }
+                    }
+                }
+                out.push(instance);
             }
             let cell = super::geometry::GridGlyphCell::from_metadata(first.metadata);
-            let mut emoji_column = None;
+            // A fitted symbol is drawn under the block cursor from the
+            // pane's images, as an emoji cluster is.
+            let mut emoji_column = symbol_column;
             if let Some(index) = cluster
                 && fitted_cluster
             {
@@ -1511,6 +1570,62 @@ pub(crate) fn fitted_span(
     let lo = (at + ((start - origin) * scale).round() as i32).clamp(at, limit - 1);
     let hi = (at + ((end - origin) * scale).round() as i32).clamp(lo + 1, limit);
     (lo, hi)
+}
+
+/// Whether glyph `index` of `run` draws a [`fonts::fitted_symbol`] alone: its
+/// cluster is that one character (U+FE0E aside), shaped to this glyph only,
+/// in a one-column cell without attached marks.
+///
+/// [`fonts::fitted_symbol`]: super::fonts::fitted_symbol
+fn lone_symbol(run: &glyphon::cosmic_text::LayoutRun<'_>, index: usize) -> bool {
+    let Some(glyph) = run.glyphs.get(index) else {
+        return false;
+    };
+    let mut chars = run
+        .text
+        .get(glyph.start..glyph.end)
+        .unwrap_or_default()
+        .chars();
+    let shares = |other: Option<&glyphon::cosmic_text::LayoutGlyph>| {
+        other.is_some_and(|other| other.start == glyph.start)
+    };
+    chars.next().is_some_and(super::fonts::fitted_symbol)
+        && chars.all(|ch| ch == '\u{FE0E}')
+        && !shares(
+            index
+                .checked_sub(1)
+                .and_then(|before| run.glyphs.get(before)),
+        )
+        && !shares(run.glyphs.get(index + 1))
+        && super::geometry::GridGlyphCell::from_metadata(glyph.metadata)
+            .is_none_or(|cell| cell.width == 1 && !cell.clustered)
+}
+
+/// Draw `glyph`, the symbol `key` whose shaped-size image was `natural`, at
+/// the whole-pixel `[x, y, width, height]`: from an image rasterized at that
+/// size, or the shaped-size image scaled into it when the source has none.
+/// `false` when there is no image at all.
+fn fit_symbol_image(
+    glyph: &mut GlyphInstance,
+    [x, y, width, height]: [i32; 4],
+    key: glyphon::cosmic_text::CacheKey,
+    natural: super::glyphpipe::GlyphSlot,
+    source: &mut impl GlyphSource,
+) -> bool {
+    let size = [width as u32, height as u32];
+    let slot = match source.fitted(key, natural, size) {
+        Some(slot) if slot.w == width as f32 && slot.h == height as f32 => slot,
+        _ => match source.slot(key) {
+            Some(slot) => slot,
+            None => return false,
+        },
+    };
+    glyph.pos = [x as f32, y as f32];
+    glyph.size = [width as f32, height as f32];
+    glyph.uv = [slot.atlas_x, slot.atlas_y];
+    glyph.uv_size = [slot.w, slot.h];
+    glyph.kind = slot.kind;
+    true
 }
 
 fn fit_emoji_glyphs(glyphs: &mut [GlyphInstance], cell: Rect4) {

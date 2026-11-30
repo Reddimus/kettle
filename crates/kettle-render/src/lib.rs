@@ -104,7 +104,7 @@ pub use fonts::{
 };
 #[cfg(test)]
 use fonts::{TEXT_SYMBOL_PROBE, resolve_text_symbol_family};
-use fonts::{font_features, load_bundled_font, measure_cell, single_column_text_presentation};
+use fonts::{font_features, load_bundled_font, measure_cell};
 use geometry::{
     MACOS_WINDOW_CORNER_RADIUS_POINTS, OUTLINE_BOTTOM_LEFT, OUTLINE_BOTTOM_RIGHT,
     background_image_rect, cell_locked_pen_x, centered_text_origin, fair_placement_quotas,
@@ -7531,6 +7531,9 @@ mod emoji_shaping_tests;
 
 #[cfg(test)]
 mod emoji_fit_tests;
+
+#[cfg(test)]
+mod symbol_fit_tests;
 
 #[cfg(test)]
 mod theme_picker_tests;

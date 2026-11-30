@@ -1234,6 +1234,11 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   `--profile`, and `kettle.bash` sourcing is idempotent and `set -e`-safe when
   skipping empty completion labels (`#983`).
 
+- A one-column symbol no longer draws over the next cell: `⚠` in Codex's
+  `⚠ 1 warning` comes from the configured font again instead of STIX Two
+  Math, a symbol the font lacks tries the system's monospaced face (Menlo on
+  macOS) first, and a glyph still wider than its cell is scaled into it.
+
 - A one-column terminal grid shows a wide character as a blank instead of
   crashing, and narrowing a grid to one column no longer hangs.
 

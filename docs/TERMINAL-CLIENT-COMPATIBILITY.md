@@ -88,7 +88,10 @@ grid width. If the fallback fonts cannot compose a sequence, Kettle draws
 one replacement glyph while retaining the original text for copying and
 search. Default emoji and VS16 presentation scale to fit the cell height
 without exceeding its width; VS15 selects text presentation and narrows a default
-emoji with a registered text variation sequence to one cell. Indic spacing marks
+emoji with a registered text variation sequence to one cell. A one-column
+symbol comes from the configured font when it has one, else from the system's
+monospaced face, and a symbol glyph wider than its cell is scaled to fit it,
+so `⚠ 1 warning` never overlaps; Nerd Font icons keep their size. Indic spacing marks
 and conjuncts, and Thai/Lao spacing vowels, occupy two cells per cluster. A
 skin-tone modifier after a space or other non-emoji base starts its own
 two-cell cluster; attached emoji modifiers keep the emoji cluster together.

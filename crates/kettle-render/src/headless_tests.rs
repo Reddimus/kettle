@@ -4894,23 +4894,42 @@ fn the_block_cursor_makes_the_same_presentation_choice_as_the_pane() {
                 glyphon::Family::Name(family)
             );
         }
-        let glyphs: Vec<_> = renderer
-            .cursor_glyph_buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs.iter())
-            .map(|g| g.physical((0., 0.), 1.).cache_key)
-            .collect();
+        // A cell the pane drew from a fitted image (an emoji, or a face's
+        // U+23FA wider than its cell) is redrawn from the pane's own images,
+        // and the glyphon cursor buffer is not shaped.
         let mut ink = 0;
-        for key in glyphs {
-            if let Some(image) = renderer
-                .swash
-                .get_image_uncached(&mut renderer.font_system, key)
-                && image.placement.width > 0
-                && image.placement.height > 0
+        if renderer.cursor_emoji_bounds.is_some() {
+            let cell = renderer
+                .emoji_cells
+                .iter()
+                .find(|cell| cell.line == 0 && cell.column == 0)
+                .expect("the pane's images of the cursor cell");
+            for image in &renderer.glyph_instances
+                [cell.instances.start as usize..cell.instances.end as usize]
             {
                 ink += 1;
                 if !qualified {
-                    assert_ne!(image.content, glyphon::SwashContent::Color);
+                    assert_eq!(image.kind, 1, "a monochrome image");
+                }
+            }
+        } else {
+            let glyphs: Vec<_> = renderer
+                .cursor_glyph_buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|g| g.physical((0., 0.), 1.).cache_key)
+                .collect();
+            for key in glyphs {
+                if let Some(image) = renderer
+                    .swash
+                    .get_image_uncached(&mut renderer.font_system, key)
+                    && image.placement.width > 0
+                    && image.placement.height > 0
+                {
+                    ink += 1;
+                    if !qualified {
+                        assert_ne!(image.content, glyphon::SwashContent::Color);
+                    }
                 }
             }
         }

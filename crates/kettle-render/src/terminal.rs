@@ -8,7 +8,7 @@ use super::{
     clip_quads, color, composed_bg_alpha, cursor_policy, emit_cell_locked_glyphs, font_features,
     inline_cards, inline_image_clip, pane_backdrop_rect, pane_grid_origin, pane_metrics, rect,
     resolved_cell_foreground_cached, resolved_highlight_foreground_cached, selection_row_span,
-    single_column_text_presentation, visible_selection_rows,
+    visible_selection_rows,
 };
 
 /// A card a frame drew: its pane, its nonce, and the part of it inside its
@@ -522,14 +522,15 @@ pub(crate) struct PendingCursorGlyph {
     /// same mask as the pane, so this pass prepares no glyphon text for it;
     /// `ch` and `text` name it for the damage key.
     pub(crate) builtin: Option<BuiltinCell>,
-    /// The cell's emoji cluster, which the glyph pipeline draws from the
-    /// pane's own images, so the cursor cannot change its size or crop.
+    /// The cell's emoji cluster or fitted symbol, which the glyph pipeline
+    /// draws from the pane's own images, so the cursor cannot change its size
+    /// or crop.
     pub(crate) emoji: Option<EmojiCursorCell>,
 }
 
-/// An emoji cluster's images in the uploaded pane instances: the pane's
-/// terminal rect, the cluster's buffer line (viewport row) and grid column,
-/// and the instance range.
+/// An emoji cluster's images, or a symbol fitted to its cell, in the uploaded
+/// pane instances: the pane's terminal rect, the cluster's buffer line
+/// (viewport row) and grid column, and the instance range.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaneEmojiCell {
     pub(crate) pane: [f32; 4],
@@ -1314,15 +1315,22 @@ impl Renderer {
                 // cursor pass draws this recolored copy on top of the block.
                 // See `color::cursor_glyph_color` for which colour and why.
                 let cursor_fg = color::cursor_glyph_color(theme, term_colors, bg);
+                // The same face as the pane's span for this cell.
+                let symbol_face = if text_presentation {
+                    text_family
+                        .clone()
+                        .or_else(|| self.text_symbol_family.map(std::sync::Arc::from))
+                } else {
+                    self.grapheme_text_cache.symbol_face(
+                        &mut self.font_system,
+                        cfg.family_for(bold, italic),
+                        dc,
+                        marks.contains(&'\u{FE0F}'),
+                        self.text_symbol_family,
+                    )
+                };
                 let mut attrs = run_attrs(cfg, &font_features(cfg), cursor_fg, bold, italic);
-                if let Some(symbol_family) = text_family
-                    .as_deref()
-                    .or(self.text_symbol_family)
-                    .filter(|_| {
-                        text_presentation
-                            || (!marks.contains(&'\u{FE0F}') && single_column_text_presentation(dc))
-                    })
-                {
+                if let Some(symbol_family) = symbol_face.as_deref() {
                     attrs = attrs.family(Family::Name(symbol_family));
                 } else if let Some(emoji_family) = self
                     .emoji_family
@@ -1332,9 +1340,12 @@ impl Renderer {
                     attrs = attrs.family(Family::Name(emoji_family));
                 }
                 if cursor_focused {
+                    // A symbol the grid may fit to its cell is looked up among
+                    // the pane's drawn images like an emoji; one drawn as
+                    // shaped is not among them and keeps the glyphon pass.
                     let emoji = builtin.is_none()
-                        && !text_presentation
-                        && super::fonts::emoji_presentation(dc, marks);
+                        && ((!text_presentation && super::fonts::emoji_presentation(dc, marks))
+                            || super::fonts::fitted_symbol(dc));
                     cursor_glyph_capture =
                         Some((dc, cursor_fg, marks, AttrsOwned::new(&attrs), emoji));
                     cursor_builtin =
@@ -1697,11 +1708,11 @@ impl Renderer {
                 // the cascade whose cmap has the codepoint, and on macOS that
                 // is Apple Color Emoji for anything the text faces lack. `⏺`
                 // U+23FA is one cell wide, so a square colour bitmap both
-                // reads wrong and covers the next column. Narrower spans are
-                // added after the run's own, so they win.
-                if let Some(symbol_family) = text_symbol_family
-                    && !text.is_ascii()
-                {
+                // reads wrong and covers the next column. A symbol the run's
+                // own family has stays in it; one it lacks goes to a
+                // monospaced face before the cascade (`symbol_face`).
+                // Narrower spans are added after the run's own, so they win.
+                if !text.is_ascii() {
                     let mut at = s;
                     let mut chars = text.chars().peekable();
                     while let Some(ch) = chars.next() {
@@ -1712,9 +1723,15 @@ impl Renderer {
                         // overriding that would be the same class of bug in the
                         // other direction.
                         let qualified = chars.peek() == Some(&'\u{FE0F}');
-                        if !qualified && single_column_text_presentation(ch) {
+                        if let Some(face) = self.grapheme_text_cache.symbol_face(
+                            &mut self.font_system,
+                            cfg.family_for(*bold, *italic),
+                            ch,
+                            qualified,
+                            text_symbol_family,
+                        ) {
                             let text_attrs = run_attrs(cfg, &ff, *fg, *bold, *italic)
-                                .family(Family::Name(symbol_family));
+                                .family(Family::Name(&face));
                             attrs_list.add_span(at..at + len, &text_attrs);
                         }
                         at += len;

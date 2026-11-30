@@ -4444,8 +4444,19 @@ with the rest of the glyph cache on any font size, scale or family change; the
 fitted slots share the slot map's 131,072-entry LRU bound and the colour
 atlas's growth and eviction. When a fitted image is unavailable the cluster
 falls back to its shaped-size images scaled into the same place.
-The emit records each emoji cluster's instance range by buffer line and grid
-column. A block cursor on that cell redraws those very instances through the
+A one-column symbol drawn alone (`fonts::fitted_symbol`: the arrow, technical,
+geometric, miscellaneous-symbol and dingbat blocks; never letters, box drawing,
+braille or the Private Use Area's Nerd Font icons) whose ink passes its column
+by more than an eighth of a column is centred in it, and scaled down at its
+aspect ratio into the cell's emoji box when it is wider than the column
+(`fonts::fit_symbol_pixels`), from an image rasterized at that size as above.
+Before that, the row builder asks for a symbol's face: the configured font
+when it has the symbol, else the system's monospaced face (Menlo, DejaVu Sans
+Mono, Consolas), and for a text-presentation codepoint then the text-symbol
+faces (`GraphemeTextCache::symbol_face`), ahead of cosmic-text's cascade,
+which starts with proportional faces.
+The emit records each emoji cluster's instance range, and each fitted
+symbol's, by buffer line and grid column. A block cursor on that cell redraws those very instances through the
 glyph pipeline's cursor buffer (a monochrome image takes the cursor text
 colour) and hides the pane's copy, as it does for a built-in glyph, so moving
 the cursor cannot change an emoji's size, crop or baseline. A cell the pane did
