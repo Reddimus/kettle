@@ -153,16 +153,31 @@ pub fn tab_peek_badge_rect(
     let pad_x = (5.0 * scale).round().max(3.0);
     let pad_y = (1.5 * scale).round().max(1.0);
     let text_w = (display_width(label).max(1) as f32 * cell.0.max(1.0)).ceil();
-    let pill_h = (cell.1.max(1.0) + pad_y * 2.0)
-        .min((vert_h - 2.0 * scale).max(1.0))
-        .round()
-        .max(1.0);
+    let line_h = cell.1.max(1.0);
+    let mut pill_h = (line_h + pad_y * 2.0).min((vert_h - 2.0 * scale).max(1.0));
+    // A pill tab's title is centred in the whole tab, not in the span above
+    // the active tab's accent, so the badge centres on the title's text line
+    // (as `tab_label_origin` places it in `tab_pill_title_lane`) and gives up
+    // padding rather than reach into the accent's room.
+    let line_mid = if inset_pill {
+        let lane = tab_pill_title_lane(segment, scale, false, line_h);
+        let mid = lane.1 + ((lane.3 - line_h) * 0.5).max(0.0) + line_h * 0.5;
+        let room = (mid - vert_top).min(vert_top + vert_h - mid) * 2.0;
+        pill_h = pill_h.min(room.max(line_h));
+        mid
+    } else {
+        vert_top + vert_h * 0.5
+    };
+    let pill_h = pill_h.round().max(1.0);
     let pill_w = (text_w + pad_x * 2.0).max(pill_h).round();
     if lead + pill_w + (4.0 * scale).round() > bw {
         return None;
     }
     let x = (bx + lead).round();
-    let y = (vert_top + (vert_h - pill_h) * 0.5).round();
+    let top = vert_top.ceil();
+    let y = (line_mid - pill_h * 0.5)
+        .round()
+        .clamp(top, (vert_top + vert_h - pill_h).floor().max(top));
     Some((x, y, pill_w, pill_h))
 }
 
@@ -4082,6 +4097,46 @@ mod inset_pill_tests {
             let narrow = (0.0, 0.0, 12.0 * scale, 32.0 * scale);
             assert_eq!(tab_peek_badge_rect(narrow, true, "1", cell, scale), None);
             assert_eq!(tab_peek_badge_rect(segment, true, "", cell, scale), None);
+        }
+    }
+
+    /// A pill tab's peek badge shares its title's text line: the badge label,
+    /// placed as the renderer places it, starts where the title does, and
+    /// the badge stays clear of the active tab's accent. The GNOME header's
+    /// strip (36 pt tabs, 17.5 pt lines) once put the digit 2.5 px above the
+    /// title.
+    #[test]
+    fn tab_peek_badge_centres_on_the_title_line_clear_of_the_accent() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let cases = [
+                (
+                    (0.0, 46.0 * scale, 533.0 * scale, 36.0 * scale),
+                    (8.4 * scale, 17.5 * scale),
+                ),
+                (
+                    (78.0 * scale, 0.0, 180.0 * scale, 32.0 * scale),
+                    (8.0 * scale, 16.0 * scale),
+                ),
+            ];
+            for (segment, cell) in cases {
+                let badge = tab_peek_badge_rect(segment, true, "1", cell, scale)
+                    .unwrap_or_else(|| panic!("badge at {scale}x"));
+                let lane = tab_pill_title_lane(segment, scale, false, cell.1);
+                let (_, title_top) = tab_label_origin(lane, "shell", cell);
+                let label_top = badge.1 + ((badge.3 - cell.1) * 0.5).max(0.0);
+                assert!(
+                    (label_top - title_top).abs() <= 0.5,
+                    "{scale}x {segment:?}: badge label top {label_top} vs title top {title_top}"
+                );
+                let accent = tab_pill_accent_rect(tab_pill_rect(segment, scale), scale, false)
+                    .expect("accent");
+                let gap = scale.round().max(1.0);
+                assert!(
+                    badge.1 + badge.3 <= accent.1 - gap + 1e-3,
+                    "{scale}x {segment:?}: badge {badge:?} reaches accent {accent:?}"
+                );
+                assert!(badge.3 >= cell.1.round() && badge.2 >= badge.3);
+            }
         }
     }
 
