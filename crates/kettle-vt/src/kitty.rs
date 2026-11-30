@@ -2171,6 +2171,9 @@ impl KittyState {
             .frames
             .get(&id)
             .map_or(1, |frames| frames.len() as u32 + 1);
+        // An `r` past the last frame appends, as kitty's
+        // `handle_animation_frame_load_command` does, and the reply names the
+        // frame actually written.
         let edit = dim("r").filter(|&frame| frame != 0 && frame <= last);
         if let Some(frame) = edit {
             let Some(target) = self.frame_image_mut(id, frame) else {

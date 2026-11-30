@@ -5770,6 +5770,8 @@ mod animation_graphics_reply_tests {
         assert_eq!(budget.retained_cpu_bytes(), 16);
     }
 
+    /// Kitty clamps a frame number past the last frame to one past it and
+    /// appends, replying with that number; `r=99` here writes frame 2.
     #[test]
     fn numbered_frame_upload_reports_generated_id_and_actual_append_index() {
         let mut extractor = Extractor::default();
