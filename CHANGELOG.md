@@ -458,7 +458,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   when the PTY shows that any pane being closed runs a program other than an
   idle shell, such as `sleep 600`, an editor started from the shell, or a pane
   started as `vim`, `ssh` or a script. Idle shells close at once, however many
-  panes or tabs close. The new opt-in `busy-or-multiple` (**Running or
+  panes or tabs close. A pane whose PTY cannot report its job counts as
+  running unless shell integration shows its shell idle at a prompt. The new
+  opt-in `busy-or-multiple` (**Running or
   multiple**) also asks when two or more panes would close, and from the
   titlebar asks only for a one-pane window. `multiple-terminals`, `always` and
   `never` keep their meaning. The dialog's **Don't ask again** checkbox writes

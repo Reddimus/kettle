@@ -5724,7 +5724,9 @@ Closing uses `ask-before-closing` and samples each closed pane's PTY at close
 time (`Terminal::foreground_job` compares master `tcgetpgrp` against child/leader
 process groups in `modals.rs::sample_lone_pane_job`). Under the default `busy`
 mode, idle shells close without asking across single panes, splits, and multiple
-tabs; only panes actively running a non-shell command prompt, and close dialogs
+tabs; only panes actively running a non-shell command prompt. A pane whose PTY
+cannot report a foreground job (`LonePaneJob::Unknown`) counts as running
+unless OSC 133 shows its shell idle (`close_pane_job`). Close dialogs
 offer a **Don't ask again** checkbox that persists `ask-before-closing = never`
 on confirmation. `WindowEvent::CloseRequested` gates through
 `titlebar_close_consults_policy`.

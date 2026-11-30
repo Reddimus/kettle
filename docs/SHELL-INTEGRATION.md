@@ -162,7 +162,9 @@ sequenceDiagram
 
 The default `ask-before-closing = busy` asks the PTY whether a program is
 running, so it needs no integration: idle shells close without asking, and panes
-running `vim`, `ssh`, or another job ask first. The `busy-or-multiple`,
+running `vim`, `ssh`, or another job ask first. When the PTY cannot report a
+pane's foreground job, `busy` falls back to integration: the pane counts as
+running unless its shell is idle at a prompt. The `busy-or-multiple`,
 `multiple-terminals`, and `always` modes count a pane as idle only when
 integration shows its shell at a prompt, so without integration a multi-pane
 close asks under all three. See
