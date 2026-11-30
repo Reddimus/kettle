@@ -441,6 +441,20 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   the newest command and scroll its first row into view. The action has no
   default chord on any platform. The rows are kept with each command's mark,
   within the same 2048 retained commands.
+- Keyboard navigation reaches more of Kettle's own UI. Menus (right-click,
+  submenus, the main menu and the new-tab dropdown) take Home, End, Page Up
+  and Page Down, and Shift+Tab moves up. The command palette and the theme,
+  layout and SSH pickers take Page Up and Page Down, and Shift+Tab moves up
+  in the palette and layout picker. Ctrl+Page Down and Ctrl+Page Up switch
+  Settings categories. Vi mode scrolls with Ctrl+U/Ctrl+D (half a screen) and
+  Ctrl+B/Ctrl+F or Page Up/Page Down (a screen). With `vim-menu-nav` (on by
+  default): `q` closes Settings, cancels a confirm dialog and gives a focused
+  preview's keyboard back; confirm dialogs take `j`/`k` as Down and Up and
+  `g`/`G` and Ctrl+D/Ctrl+U to scroll a long body; a focused preview takes
+  `g`/`G` for a gallery's first and last page; and Ctrl+J or Ctrl+N in the
+  Settings search field moves into the results. Letters still type into
+  every text field, and keys reach the program in the pane whenever no Kettle
+  overlay has the keyboard.
 
 ### Changed
 

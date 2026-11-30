@@ -1024,6 +1024,12 @@ jump to bottom of viewport
 .B M
 jump to middle of viewport
 .TP
+.B ^U ^D
+scroll half a screen up / down, the vi cursor with it
+.TP
+.B ^B ^F
+scroll a screen up / down (also Page Up / Page Down)
+.TP
 .B v
 toggle char-visual selection (anchor at cursor)
 .TP
@@ -1088,9 +1094,11 @@ Copy / Paste / Split Auto, Right, Left, Down and Up / Zoom / Close Pane /
 New Tab / Close Tab / New Window / Close Window / Set Window, Tab and Pane
 Title / Reset Terminal / Read only, then the group rows, the Theme and
 Profile submenus, Settings and Preferences.
-The Menu key opens the same menu at the text cursor. Up and Down move
-through it, Enter picks a row and Escape closes it; while it is open no key
-reaches the program in the pane.
+The Menu key opens the same menu at the text cursor. Up and Down (or Tab
+and Shift+Tab) move through it, Home, End, Page Up and Page Down jump, Enter
+picks a row and Escape closes it; while it is open no key reaches the program
+in the pane. With vim-menu-nav, j/k, g/G and Ctrl+d/Ctrl+u move as well, and
+h and l go back and drill in.
 .B keybind = menu=unbind
 gives the key back to the program.
 .

@@ -159,7 +159,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `clear-select-on-copy` | bool | `false` | When `true`, the selection highlight is cleared right after a copy (some users prefer the selection to disappear once captured) |
 | `invert-search` | bool | `false` | Flip the search bar's default step direction: `Enter` searches backward and `Shift+Enter` forward. Previous, Next, `Shift+F3`, and `F3` keep their literal directions |
 | `search-wrap` | bool | `true` | Wrap from the last match to the first and back. When `false`, navigation stops at the buffer ends |
-| `vim-menu-nav` | bool | `true` | Vim-style navigation in kettle's menus/overlays. List overlays (context menu, new-tab dropdown, settings) take `j`/`k` (wrapping), `g`/`G`, `Ctrl+d`/`Ctrl+u` (half page); in the context menu / new-tab dropdown `h` = back/close and `l` = drill in/activate, while in the settings panel `h`/`l` step the highlighted row's value (same as `←`/`→`); confirm dialogs take `y`/`n`; text-input overlays with a selection (palette, search, layout picker) use `Ctrl+j`/`Ctrl+k` (or `Ctrl+n`/`Ctrl+p`) so letters keep typing. Menu mnemonics skip the nav letters while enabled. Text-input overlays keep normal typing. `false` restores plain arrow-key navigation |
+| `vim-menu-nav` | bool | `true` | Vim-style navigation in kettle's menus and overlays. Lists without a text field (context menus and submenus, the main menu and new-tab dropdown, Settings rows and search results) take `j`/`k` (wrapping), `g`/`G` and `Ctrl+d`/`Ctrl+u` (half page); in menus `h` = back/close and `l` = drill in/activate, while in Settings `h`/`l` step the highlighted value, `/` focuses search and `q` closes. Confirm dialogs take `y`/`n`, `q` to cancel, `h`/`l` to move focus, `j`/`k` as the arrows, and `g`/`G` and `Ctrl+d`/`Ctrl+u` to scroll a long body. Text-input overlays (the palette, the theme, layout and SSH pickers, and the search bar, where they step through matches) use `Ctrl+j`/`Ctrl+k` (or `Ctrl+n`/`Ctrl+p`) so letters keep typing; in the Settings search field `Ctrl+j`/`Ctrl+n` move into the results. A preview lane holding the keyboard takes `q` to give it back and `g`/`G` for a gallery's first and last page. Menu mnemonics skip the nav letters while enabled. `false` restores plain key navigation: arrows, `Home`/`End`, `Page Up`/`Page Down` and `Tab`/`Shift+Tab` work either way |
 | `backspace-binding` | `ascii-del`\|`control-h`\|`escape-sequence`\|`auto` | `ascii-del` | Startup byte(s) the Backspace key sends; an application can override them with DEC mode 67 until terminal reset. `ascii-del` = `0x7f` (the modern default); `control-h` = `0x08` for hosts expecting the old binding |
 | `delete-binding` | `ascii-del`\|`control-h`\|`escape-sequence`\|`auto` | `escape-sequence` | Byte(s) the Delete key sends. `escape-sequence` = the standard `CSI 3~` |
 | `login-shell` | bool | `false` | Launch the shell a `command` names as a login shell (`-l`). On macOS and Linux your default shell already starts as a login shell, with `-` and its name as `argv[0]`, so it needs no flag; on Windows the default shells (pwsh, powershell, cmd) take no `-l`, so `login-shell` leaves them alone. Ignored for `wsl.exe` (where `-l` means "list distros" — see the WSL note below) |
@@ -1018,8 +1018,9 @@ tab or window (prompting for the name), while `group_tab_toggle` and
 step through the bundled themes of the current theme's appearance, dark or
 light, each followed by the most similar one, so a step never flips between a
 light and a dark palette. `open_theme_picker` opens the theme picker: type to
-filter every bundled theme by name, or move through them with the arrows, and
-the window previews the selected theme. Enter keeps it and writes it to the
+filter every bundled theme by name, or move through them with the arrows (a
+page at a time with Page Up and Page Down), and the window previews the
+selected theme. Enter keeps it and writes it to the
 config file; Esc restores the theme you started with. With nothing typed it
 lists the current theme's appearance first, in the same look order, and the
 other appearance after it, and each row says whether its theme is dark or light
@@ -1180,7 +1181,8 @@ mutes the sound, and lets it be heard again, the video playing on; a control
 request or a Lua script's action may mute it, but never unmute it. `focus_preview` ("Focus preview") gives the focused pane's expanded
 lane the keyboard, and its footer says "Keyboard: preview": the arrows move
 the picture (or scroll a source), Page Up and Page Down show the previous
-and next page of a PDF or gallery, Home and End its first and last, `+` and
+and next page of a PDF or gallery, Home and End (or `g` and `G` with
+`vim-menu-nav`) its first and last, `+` and
 `-` zoom, `0` fits it (or shows a source
 from its start), `c` copies, Space or `k` plays or pauses a video (or stops its
 silent preview), `m` mutes or unmutes its sound, `t` toggles theater mode,
@@ -1188,8 +1190,8 @@ silent preview), `m` mutes or unmutes its sound, `t` toggles theater mode,
 preview menu. Left and Right step a video five seconds while it shows
 in the lane, and every other key and chord, Enter,
 digits and Kettle's own shortcuts included, does nothing, so nothing typed
-reaches the program in the pane (Option chords count on macOS). Esc, a
-click outside the lane, a file drop, another menu or dialog opening, or the
+reaches the program in the pane (Option chords count on macOS). Esc (or `q`
+with `vim-menu-nav`), a click outside the lane, a file drop, another menu or dialog opening, or the
 lane closing, collapsing or changing item gives the keyboard back; the
 pointer and the wheel work as ever elsewhere, and an input method stays off
 meanwhile. None has a default binding.
@@ -1237,7 +1239,9 @@ longer receives the Menu key; `keybind = menu=unbind` gives it back.
 
 **Vi-mode**: `toggle_vi_mode` (`vi_mode` / `vi`) — enter keyboard-driven
 copy/navigation mode (default `Ctrl+Shift+Space`): `h`/`j`/`k`/`l` move,
-`0`/`$`/`g`/`G`/`H`/`M`/`L` jump, `v` starts a visual selection, `V` a
+`0`/`$`/`g`/`G`/`H`/`M`/`L` jump, `Ctrl+u`/`Ctrl+d` scroll half a screen and
+`Ctrl+b`/`Ctrl+f` (or `Page Up`/`Page Down`) a whole one with the cursor,
+`v` starts a visual selection, `V` a
 line selection and `Ctrl+v` a block selection (pressing another of the three
 switches the selection to that kind, the same one again ends it), `y` yanks it
 to the clipboard, `Esc` exits. See `man kettle` for the full keymap. While it

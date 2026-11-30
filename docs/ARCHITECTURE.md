@@ -5811,6 +5811,15 @@ reflected immediately, and an unknown catalogue key degrades to "—" rather tha
 panicking (`settings::read`, guarded by the `catalogue_keys_are_all_readable`
 drift test). See [`docs/SETTINGS.md`](SETTINGS.md) for the per-field reference.
 
+Every Kettle list reads its movement keys from one table,
+`crates/kettle-ui/src/list_keys.rs`: `list_move` for lists whose letters are
+free (menus, Settings rows and search results) and `text_list_move` for lists
+under a text field (the palette and the theme, layout and SSH pickers), which
+leaves letters and the caret's Home and End to the field. `vim-menu-nav` adds
+its letters there, so a new list gets the same keys by calling it. The same
+module holds the page arithmetic (`page_rows`, `page_target`) that Settings,
+the pickers and the menus share.
+
 ### Per-pane titlebar
 
 Renders ONLY when a tab has >1 pane (single-pane tab uses the OS

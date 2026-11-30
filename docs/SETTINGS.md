@@ -16,7 +16,8 @@ Click **Search settings** or press **Cmd+F** on macOS (**Ctrl+F** elsewhere, or
 `/` with `vim-menu-nav`) to search labels, descriptions, and config keys across
 every category, ignoring case and Spanish accents.
 
-- Press `Enter` or `Down` to move into matching results and edit them directly.
+- Press `Enter` or `Down` (or `Ctrl+j`/`Ctrl+n` with `vim-menu-nav`) to move
+  into matching results and edit them directly.
 - Press `Esc` to clear the query, or `Esc` again to close Settings (clicking a
   category clears search and switches pages).
 - Focusing Search via a screen reader cancels any pending keybinding capture.
@@ -31,7 +32,7 @@ every category, ignoring case and Spanish accents.
 | `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten) |
 | `Delete` / `Backspace` | Reset the highlighted option (not Theme, GPU, the quick-terminal hotkey, or text rows) |
 | `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
-| `Tab` / `Shift+Tab` | Next / previous category |
+| `Tab` / `Shift+Tab`, `Ctrl+Page Down` / `Ctrl+Page Up` | Next / previous category |
 | `Esc` | Clear search query, or close Settings |
 
 Every control also works with the mouse. Left-click toggles a switch or steps
@@ -45,9 +46,11 @@ active row naming its default value.
 
 - **Vim navigation (`vim-menu-nav = true` by default):** Use `j`/`k` to move,
   `h`/`l` to adjust values (or step into/out of menus), `g`/`G` to jump to the
-  top/bottom, and `Ctrl+d`/`Ctrl+u` to page. `y`/`n` answer confirmation
-  dialogs (guarded in [paste confirmation](CLIPBOARD-AND-PASTE.md#keyboard-and-screen-reader-access)),
-  and `Ctrl+j`/`Ctrl+k` or `Ctrl+n`/`Ctrl+p` step inside text-entry pickers.
+  top/bottom, `Ctrl+d`/`Ctrl+u` to move half a page, and `q` to close
+  Settings. `y`/`n` answer confirmation dialogs (guarded in
+  [paste confirmation](CLIPBOARD-AND-PASTE.md#keyboard-and-screen-reader-access)),
+  where `q` cancels too, and `Ctrl+j`/`Ctrl+k` or `Ctrl+n`/`Ctrl+p` step
+  inside text-entry pickers.
 
 ## When changes apply
 
@@ -245,7 +248,9 @@ right-click → **Theme…**, the command palette (**Choose theme…**), or
 `open_theme_picker`.
 
 - **Browse and preview:** Type to filter all 500+ bundled themes or step with
-  `↑`/`↓` (or rest the pointer briefly) to preview them live across the window.
+  `↑`/`↓` (`Page Up`/`Page Down` a page at a time, `Ctrl+j`/`Ctrl+k` with
+  `vim-menu-nav`), or rest the pointer briefly, to preview them live across the
+  window.
   Themes matching your current dark/light polarity appear first, sorted by
   similarity; each row shows its color palette strip when space permits. Press
   `Enter` to save or `Esc` to revert.

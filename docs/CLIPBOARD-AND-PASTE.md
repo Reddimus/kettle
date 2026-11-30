@@ -119,9 +119,11 @@ narrow, and never creates a text-input caret.
   `PageUp`/`PageDown`/`Home`/`End` to scroll long text.
 - On Linux, `Alt` plus the underlined letter triggers each action (`C`/`W`/`O`/`P`/`S`
   in English, `C`/`S`/`U`/`P`/`G` in Spanish, matched by active keyboard layout).
-- With `vim-menu-nav`, `N` cancels, `H`/`L` move focus, and `Y` selects **Paste
-  without controls** only when recommended and single-line or bracketed so
-  accidental typeahead cannot run a command.
+- With `vim-menu-nav`, `N` or `Q` cancels, `H`/`L` move focus, `J`/`K` act as
+  the down and up arrows, `G` and `Shift+G` scroll long text to its start and
+  end and `Ctrl+D`/`Ctrl+U` by half pages, and `Y` selects **Paste without
+  controls** only when recommended and single-line or bracketed so accidental
+  typeahead cannot run a command.
 - Screen readers receive an alert dialog announcing the reason, counts,
   findings, active policy, and spoken control names.
 
