@@ -11,8 +11,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 ### Added
 
 - Modifier-hold tab-peek badges (`Cmd` on macOS, `Alt` on Linux) fade in over
-  `0–255 ms` (snapping immediately under `reduce-motion`) to show `1–9` tab
-  numbers when held without reserving permanent inline width in the tab strip.
+  `0–255 ms` to show `1–9` tab numbers when held without reserving permanent
+  inline width in the tab strip. Under `reduce-motion` they appear at full
+  opacity after `255 ms`, without the fade.
 
 - On Linux, Kettle now draws on the CPU by default and presents through
   shared memory (`wl_shm` on Wayland, MIT-SHM on X11), with no GPU driver
@@ -483,9 +484,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - Horizontal tabs no longer reserve an inline lane for `Cmd+1`–`Cmd+9` or
   `Alt+1`–`Alt+9` shortcut hints, keeping tab titles centered and leaving room
   for longer labels across platforms. Hovering a tab in a multi-tab strip shows
-  its full title and configured go-to-tab shortcut in the tooltip (preserving
-  the trailing shortcut after the ellipsis when a long title truncates), and
-  `{n}` in `tab-format` remains available for opt-in permanent tab numbers.
+  its full title and go-to-tab shortcut in the tooltip (preserving the trailing
+  shortcut after the ellipsis when a long title truncates). The tooltip and the
+  modifier-hold badges take the shortcut from the key bindings on every
+  platform: ⌘1 to ⌘9 on macOS, Alt+1 to Alt+9 on Linux, or whatever key you
+  bound instead. `{n}` in `tab-format` remains available for opt-in permanent
+  tab numbers.
 
 - Settings boolean toggles now render fixed-size symbol switches (46×24 points
   at the default 14 px font: vertical bar when on, open ring when off, and a
@@ -825,10 +829,6 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   included, where the two overlap, and an open menu covers a notification
   beneath it. Fonts, row heights and where each row responds to the mouse are
   unchanged.
-- Tabs show their go-to-tab shortcut on every platform, taken from the key
-  bindings: Alt+1 to Alt+9 on Linux and Windows, ⌘1 to ⌘9 on macOS, or whatever
-  key you bound instead. Linux tabs showed none before, and macOS showed a fixed
-  Cmd+N.
 - The terminal's right-click menu offers Find… and Clear Scrollback, next to
   Copy, Paste and Select All. Before, they were only in the palette and the key
   bindings.
@@ -969,9 +969,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   their highlight, including dim text and underlined links, while preserving
   readable cell colours and explicit highlight foregrounds.
 - Horizontal tab strips draw larger + and ▾ controls and use at least 4.5:1
-  contrast for control glyphs, shortcut hints and inactive titles. A single tab hides
-  its shortcut hint and close button until hovered (in a title bar it shows
-  only the close button); both controls return with multiple tabs.
+  contrast for control glyphs and inactive titles. A single tab hides its close
+  button until hovered; every tab shows it again with multiple tabs.
 - Joined emoji, skin tones, flags and VS16 emoji now share grapheme cells by
   default. Set `grapheme-clustering = false` in config or turn off Grapheme
   clustering in Settings > Text / Rendering for the previous scalar layout
@@ -1023,10 +1022,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   presentation fills the cell height like other emoji.
 - The tab strip draws the active tab as a raised surface in the terminal's
   background with an accent edge, inactive tabs as muted labels without a
-  fill, close buttons only on the active and hovered tabs, activity as a dot
-  before the title, and on macOS each tab's `Cmd+N` shortcut when it fits.
-  The default `tab-format` is now `{title}`; set `tab-format = {n}: {title}`
-  for the previous numbered labels.
+  fill, and activity as a dot before the title. The default `tab-format` is
+  now `{title}`; set `tab-format = {n}: {title}` for the previous numbered
+  labels.
 - Settings opens as a centred two-pane window: categories in a sidebar, a
   search field that finds settings by name, description or config key, a
   one-line description under every setting (short enough in English and

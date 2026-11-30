@@ -183,11 +183,11 @@ See [CONFIG.md#scrollback-search](CONFIG.md#scrollback-search) for scan limits.
 
 | Option | Config key | Notes |
 | --- | --- | --- |
-| Renderer | `renderer` | `Automatic` (CPU on Linux, GPU elsewhere) · `CPU` (Linux-only) · `GPU`. Applies on full restart; every window shares the first window's renderer. |
+| Renderer | `renderer` | `Automatic` (CPU on Linux, GPU elsewhere) · `CPU` (Linux-only) · `GPU`. Applies on full restart; new windows use the running renderer, and fall back to the GPU if the CPU renderer cannot start for them. |
 | GPU preference | `gpu-power-preference` | `Automatic` (default) · `Low power` · `High performance`. |
 | GPU device | `gpu-device-id`, `gpu-vendor-id`, `gpu-name` | Pin a detected GPU or `Automatic`. |
 | GPU backend | `gpu-backend` | `Automatic` · `DirectX 12` · `Vulkan` · `Metal` · `OpenGL`. |
-| Force software rendering | `gpu-force-software` | `On` / `Off` (slow debugging fallback). |
+| Force software rendering | `gpu-force-software` | `On` / `Off`. On Linux it selects the CPU renderer, even with `Renderer` set to `GPU`; elsewhere it uses a slow software GPU adapter for debugging. |
 
 The footer shows **Active GPU** (or **Active renderer: CPU** on Linux's CPU
 renderer, where `GPU device` stays `Automatic` so GPU drivers are not loaded).
@@ -235,7 +235,7 @@ See [SESSION-RESTORE.md](SESSION-RESTORE.md) for what survives and privacy limit
 | Global hotkey | `quick-terminal-hotkey` | Chord to toggle the quick terminal (`Delete` clears; uses the Wayland GlobalShortcuts portal on GNOME/KDE). |
 | Position | `quick-terminal-position` | `Top` · `Bottom` · `Left` · `Right` · `Center` (compositors may override on Wayland). |
 | Size | `quick-terminal-size` | `1–100%` in `5%` steps (`100%` requests maximization on Wayland). |
-| Animation | `quick-terminal-animation` | `On` / `Off` (skipped when reduced motion is active). |
+| Animation | `quick-terminal-animation` | `On` / `Off` (skipped when reduced motion is active, and on Wayland). |
 | Hide when switching apps | `quick-terminal-autohide` | `On` / `Off` (hides on focus loss while keeping tabs and splits running). |
 
 ## Theme picker
