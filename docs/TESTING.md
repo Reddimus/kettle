@@ -6,6 +6,68 @@ desktop and GPU gates on your current OS. CI covers the remaining platforms,
 Rust 1.95 MSRV builds, packaging, scheduled dependency audits, and extended
 fuzz runs. Always note any skipped checks and the reason.
 
+## Overview
+
+Start with `cargo test -p <crate>` while working on a specific crate. Run
+`just gauntlet` for normal changes before opening a pull request. It checks
+workspace formatting, builds, tests, Clippy, and rustdoc, and runs the media
+feature tests and helper self-tests. Before a release or supply-chain
+change, run `just gauntlet-strict` on Unix for the additional vendor,
+dependency, static, documentation, and release-fixture checks. On Linux or
+macOS, use `just gauntlet-full` for native packaging and renderer checks.
+See [Run it](#run-it), [Focused recipes](#focused-recipes), and
+[What strict and full mean](#what-strict-and-full-mean).
+
+- **Unit and integration tests.** Unit tests live near the implementation.
+  Larger suites use child modules or a crate's `tests/` directory. The
+  terminal harness feeds a real grid without a desktop or child process.
+  See [What the tests cover](#what-the-tests-cover) and the
+  [selection and replay harness](#end-to-end-harness-selection-copy-and-cast-replay).
+- **Terminal conformance.** `just conformance` runs pinned esctest2 and
+  ucs-detect against a live 80x25 window. The standard gate and CI exercise
+  the adapter fixtures. Run the two suites locally for a conformance result.
+  See [Terminal conformance](#terminal-conformance).
+- **Fuzzing.** Regular crate tests run deterministic sweeps. On Unix the
+  standard gate checks the fuzz workspace, and strict checks the target
+  plan and feature isolation. Timed libFuzzer runs use a separate Ubuntu
+  workflow on a schedule, on matching PRs, and on demand. See [Fuzzing](#fuzzing).
+- **UI states and live smokes.** Golden-image checks compare fresh UI
+  captures with committed Linux baselines. Live smokes drive real windows
+  and check specific behavior such as search, resize, and keyboard input.
+  The standard gate exercises both harnesses through headless fixtures.
+  See [UI states](#ui-states) and [Live UI smokes](#live-ui-smokes).
+- **Performance.** Run `just bench` for local baseline timings and use the
+  targeted benchmarks for regression measurements. macOS CI checks the
+  measurement helpers with self-tests.
+  See [Responsiveness and release packages](#responsiveness-and-release-packages)
+  and [Performance](PERFORMANCE.md).
+
+The [CI matrix](#core-matrix-ciyml) runs stable workspace checks on Ubuntu,
+macOS, and Windows. Linux adds the Wayland golden-image comparison, desktop
+smokes, and software GPU checks. macOS adds UI-state geometry, native
+shortcut and titlebar smokes, and offscreen Metal checks. Windows adds native
+ConPTY and PowerShell coverage and a release CLI smoke. Ubuntu also runs the
+Rust 1.95 minimum-version build and tests. See
+[Interpreting CI evidence](#interpreting-ci-evidence) for what each result covers.
+
+```mermaid
+flowchart LR
+    focused["cargo test -p CRATE"] --> subset["Crate unit and integration tests"]
+    full["just gauntlet-full"] --> strict["just gauntlet-strict"]
+    strict --> standard["just gauntlet"]
+    standard --> rust["Workspace unit and integration tests"]
+    standard --> fixtures["Conformance, UI-state and live-smoke helper fixtures"]
+    standard --> fuzzcheck["Unix fuzz workspace checks"]
+    strict --> extra["Vendor, dependency, static, documentation and release checks"]
+    full --> native["Current-OS packaging, GPU and selected live UI smokes"]
+    matrix["CI build matrix"] --> rust
+    matrix --> fixtures
+    matrix --> desktop["Linux golden images, macOS geometry and native smokes"]
+    fuzz["Ubuntu fuzz workflow"] --> timed["Timed libFuzzer runs"]
+    local["Separate local runs"] --> conformance["Live terminal conformance"]
+    local --> perf["Performance measurements"]
+```
+
 ## Run it
 
 Prerequisites: Rust stable (MSRV 1.95) with `rustfmt` and `clippy`, Python 3,

@@ -5,6 +5,64 @@ the VT engine, maintains a shared terminal grid rendered each frame by `wgpu`,
 and routes prompts, working directories, images, titles, and clipboard updates
 to the UI over typed channels.
 
+## Overview
+
+The `kettle` binary is the CLI and process entry point. Start with the
+[crate ownership table](../CLAUDE.md) to find the code responsible for a
+change. The [crate graph](#crates) shows the dependencies between those
+owners.
+
+The UI process runs a winit event loop and can host multiple windows.
+Each window manages tabs and split panes, and each pane has its own terminal
+state and PTY. PTY pump and parser threads run inside the UI process. A
+separate `kettle-media-worker` executable handles a preview job or playback
+session and sends results back to the UI.
+
+`kettle ctl` talks to the opt-in control server over a Unix socket or Windows
+named pipe. The server checks the peer and method permissions before
+dispatching to the app. The legacy remote spool is also local.
+`--remote-send` appends commands to the file selected by `--remote-file`, and
+a watching UI process claims a bounded batch under a shared advisory lock.
+Delivery is at most once.
+
+On the output path, a pump reads PTY bytes and hands them to the parser over
+a bounded channel. The `kettle-vt` extractor handles graphics and shell
+metadata before passing the remaining bytes to the VT parser. The parser
+updates the grid and scrollback in `kettle-core`. The UI schedules a redraw,
+and `kettle-render` builds a frame from terminal state and UI chrome. The
+default renderer is CPU on Linux and GPU on macOS. Both backends use the
+same draw order, and CPU frames go through a Wayland or X11 presenter.
+See [Renderer backends](#renderer-backends) and [CPU presentation](#cpu-presentation-linux).
+
+Terminal bytes are untrusted, so the extractor and parser enforce bounds.
+Local IPC has its own admission policy for read, mutation, and display.
+The updater verifies signed release metadata and checks archive paths and
+sizes before installation. Media previews use authorized inputs and bounded
+decoding in the worker, with confinement required for video, PDF, HEIF, and
+AVIF. See the [extractor](#why-the-extractor-sits-in-front-of-the-vt-engine),
+[update verification](UPDATES.md#verification-and-recovery), and
+[media worker](#crates).
+
+```mermaid
+flowchart LR
+    shell["Shell or terminal app"] -->|"PTY bytes"| pump
+    ctl["kettle ctl"] -->|"Local IPC"| control
+    send["kettle --remote-send"] --> spool["Remote spool file"]
+    spool -->|"Claim batch"| app
+    subgraph ui["Kettle UI process"]
+        pump["PTY pump"] --> extract["Graphics and metadata extractor"]
+        extract -->|"Remaining bytes"| vt["VT parser"]
+        vt --> state["Terminal state"]
+        control["Control server"] --> app["Window event loop"]
+        extract -->|"Graphics and metadata"| app
+        state --> render["Renderer: Linux CPU / macOS GPU by default"]
+        app --> render
+    end
+    app -->|"Preview job"| media["Media worker process"]
+    media -->|"Preview result"| app
+    render --> desktop["Window presentation"]
+```
+
 - **Terminal core:** [Per-pane data flow](#per-pane-data-flow) ·
   [Search architecture](#search-architecture) ·
   [Kitty graphics pipeline](#kitty-graphics-pipeline) ·
