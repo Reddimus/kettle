@@ -764,8 +764,10 @@ shell prompt again. Kettle's log showed no errors.
 
 Notes from these runs:
 
-- A mouse wheel notch reaches a program as three wheel reports, one per line
-  Kettle would scroll, so Neovim's default `mousescroll` moves nine lines.
+- A mouse wheel notch reached a program as three wheel reports, one per line
+  Kettle would scroll, so Neovim's default `mousescroll` moved nine lines.
+  Kettle 6.0.0 sends one report per notch, as xterm and GNOME Terminal do;
+  see `scroll-multiplier` in [CONFIG.md](CONFIG.md).
 - AstroNvim passes lazygit an `LG_CONFIG_FILE` list that includes lazygit's
   own `config.yml`; on a fresh install without that file, `<leader>gg` closes
   at once. Create an empty `config.yml` in the directory `lazygit -cd` prints.

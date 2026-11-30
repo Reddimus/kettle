@@ -1215,6 +1215,13 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - Leaving macOS fullscreen no longer shows the size chip when Kettle puts
   back the window's earlier size after AppKit restored a different one.
 
+- One mouse wheel notch now reaches a program that reports the mouse, such as
+  Neovim, tmux or htop, as one wheel report instead of three, so it scrolls by
+  its own setting (Neovim's default `mousescroll` moves three lines, not
+  nine), as in xterm and GNOME Terminal. A trackpad sends one report per
+  20 physical pixels of travel. `scroll-multiplier` still sets how far
+  Kettle's own scrollback and the alternate-scroll arrow keys move.
+
 - OSC 52 copy notices dismiss after seven seconds or when you type in the pane.
 
 - Fixed mouse hover tracking, stepper clicks, and submenu dwell and diagonal
