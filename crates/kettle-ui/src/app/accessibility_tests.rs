@@ -3493,6 +3493,92 @@ fn the_tab_list_holds_only_tabs_beside_a_toolbar_of_the_strips_buttons() {
     assert!(tree.contains("children.extend(tab_strip_roots(&tabs));"));
 }
 
+/// While a launcher menu is open, the strip keeps only the button that
+/// opened it, marked expanded, so a screen reader can click it again to
+/// close the menu. On a GNOME header that is the main menu for its own menu,
+/// and the split dropdown beside New tab for the split menu.
+#[test]
+fn an_open_launcher_menu_keeps_only_its_expanded_opener() {
+    use super::{
+        ACCESSIBILITY_HEADER_FIND_ID as FIND, ACCESSIBILITY_TAB_MENU_ID as MENU,
+        ACCESSIBILITY_TAB_NEW_ID as NEW, ACCESSIBILITY_TAB_SPLIT_MENU_ID as SPLIT,
+    };
+    let tr = kettle_i18n::Translator::default();
+    let mut bar = kettle_render::TabBar::hidden();
+    bar.height = 34.0;
+    bar.in_titlebar = true;
+    bar.linux_header = true;
+    bar.new_tab = (7.0, 0.0, 34.0, 34.0);
+    bar.linux_new_tab_split_menu = (41.0, 0.0, 22.0, 34.0);
+    bar.search = (1100.0, 0.0, 34.0, 34.0);
+    bar.new_tab_menu = (1140.0, 0.0, 34.0, 34.0);
+    let rect = (120.0, 0.0, 160.0, 34.0);
+    bar.segments.push(kettle_render::TabSeg {
+        idx: 0,
+        rect,
+        title_rect: rect,
+        hint: None,
+        close: (252.0, 0.0, 28.0, 34.0),
+        title: "shell".into(),
+        path: None,
+        active: true,
+        activity: kettle_render::TabActivity::Normal,
+    });
+    let toolbar = |bar: &kettle_render::TabBar| {
+        let nodes = super::tab_accessibility_projection(bar, &[10], false, &tr);
+        let toolbar = nodes
+            .iter()
+            .find(|(id, _)| *id == super::ACCESSIBILITY_TAB_TOOLBAR_ID)
+            .map(|(_, node)| node.children().to_vec())
+            .unwrap_or_default();
+        let expanded = |id| {
+            nodes
+                .iter()
+                .find(|(at, _)| *at == id)
+                .and_then(|(_, node)| node.is_expanded())
+        };
+        let has_tabs = nodes
+            .iter()
+            .any(|(id, _)| *id == super::ACCESSIBILITY_TAB_LIST_ID);
+        (toolbar, expanded(SPLIT), expanded(MENU), has_tabs)
+    };
+    assert_eq!(
+        toolbar(&bar),
+        (vec![NEW, SPLIT, FIND, MENU], Some(false), Some(false), true)
+    );
+    bar.linux_new_tab_split_menu_open = true;
+    assert_eq!(
+        toolbar(&bar),
+        (vec![SPLIT], Some(true), None, false),
+        "the split dropdown stays, expanded; the main menu leaves"
+    );
+    bar.linux_new_tab_split_menu_open = false;
+    bar.new_tab_menu_open = true;
+    assert_eq!(toolbar(&bar), (vec![MENU], None, Some(true), false));
+
+    // A click on the expanded split dropdown closes its menu.
+    let mut ws = WindowState::new(0, Mux::new());
+    ws.context_menu = Some(super::ContextMenuState {
+        origin: crate::app::MenuOrigin::NewTab { compact: false },
+        anchor: (41.0, 34.0),
+        anchor_scale: 1.0,
+        items: Vec::new(),
+        highlight: 0,
+        drill_stack: Vec::new(),
+        scroll_offset: 0,
+        typeahead_buf: String::new(),
+        typeahead_until: None,
+    });
+    let request = accesskit::ActionRequest {
+        action: accesskit::Action::Click,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: SPLIT,
+        data: None,
+    };
+    assert!(super::dismiss_launcher_menu_accessibility(&mut ws, &request));
+    assert!(ws.context_menu.is_none());
+}
+
 /// The find bar has one status for screen readers, always named: the match
 /// count and, when the bar shows one, the search's own status after it, in
 /// the UI's language, as one polite live region over where both are painted.

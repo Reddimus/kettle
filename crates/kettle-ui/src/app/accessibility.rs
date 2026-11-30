@@ -4790,10 +4790,20 @@ pub(super) fn tab_accessibility_projection(
             tr.text(kettle_i18n::Text::SettingsA11yTitle),
         ),
     ] {
-        if menu_open && id != ACCESSIBILITY_TAB_MENU_ID {
-            continue;
-        }
-        if rect.2 > 0.0 && rect.3 > 0.0 && rect.0 > PARKED_TAB / 2.0 && rect.1 > PARKED_TAB / 2.0 {
+        // An open menu leaves only its opener, expanded, so a screen reader
+        // can click it again to close the menu: the menu button for its own
+        // menu, or the GNOME split dropdown (built below) for its menu.
+        let shown = if bar.new_tab_menu_open {
+            id == ACCESSIBILITY_TAB_MENU_ID
+        } else {
+            !bar.linux_new_tab_split_menu_open
+        };
+        if shown
+            && rect.2 > 0.0
+            && rect.3 > 0.0
+            && rect.0 > PARKED_TAB / 2.0
+            && rect.1 > PARKED_TAB / 2.0
+        {
             let popup = id == ACCESSIBILITY_TAB_MENU_ID;
             // This adapter maps ComboBox to AXPopUpButton but drops HasPopup.
             let mut button = Node::new(if popup && cfg!(target_os = "macos") {
