@@ -1,5 +1,33 @@
 use super::*;
 
+pub(super) fn poll_osc52_copy_notices(
+    ws: &mut WindowState,
+    now: std::time::Instant,
+    render_hidden: bool,
+) -> Option<std::time::Duration> {
+    let mut dismissed = false;
+    let next = ws
+        .mux
+        .panes
+        .values_mut()
+        .filter_map(|pane| {
+            let deadline = pane.osc52_notice.copy_deadline?;
+            if now < deadline {
+                return Some(deadline - now);
+            }
+            dismissed |= pane.osc52_notice.dismiss();
+            None
+        })
+        .min();
+    if dismissed {
+        ws.accessibility_pending = true;
+        if !render_hidden && let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
+    next
+}
+
 pub(super) fn render_hidden_from_observations(
     occluded: bool,
     minimized: bool,
@@ -621,6 +649,7 @@ impl App {
         let bell_active = !render_hidden && !ws.bell_flashes.is_empty();
         let update_toast_wait = self.tick_update_toast(ws, now);
         let notification_toast_wait = self.tick_notification_toast(ws, now);
+        let osc52_notice_wait = poll_osc52_copy_notices(ws, now, render_hidden);
         // The resize chip never changes while it is up: the resize or font
         // change that shows it draws it. Wake once, when it expires, for the
         // frame that erases it, and clear the state then.
@@ -1165,6 +1194,9 @@ impl App {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = notification_toast_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = osc52_notice_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = media_receipt_wait {

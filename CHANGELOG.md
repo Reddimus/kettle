@@ -1207,6 +1207,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- OSC 52 copy notices dismiss after seven seconds or when you type in the pane.
+
 - Fixed mouse hover tracking, stepper clicks, and submenu dwell and diagonal
   responsiveness across Settings, the theme picker, menus, and modal overlays,
   and dynamically grew rounded-surface buffers so complex modal and chrome

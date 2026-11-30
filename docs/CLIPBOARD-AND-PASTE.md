@@ -134,8 +134,9 @@ Programs can interact with the clipboard via OSC 52, governed by `osc52` in
 `both`, or `off`. Note that enabling reads lets remote programs inspect your
 clipboard.
 
-When `osc52-notify = true` (default), successful writes show a dismissible
-status announcement at most once every five seconds per pane, naming the
+When `osc52-notify = true` (default), successful writes show a notice at most
+once every five seconds per pane. It clears after seven seconds, when keyboard
+input reaches that pane, or when you click Dismiss. The notice names the
 foreground program (sanitized, up to 32 columns, omitted at an idle shell prompt)
-without ever exposing clipboard contents. Blocked attempts display one notice
+without exposing clipboard contents. Blocked attempts display one notice
 pointing to the setting. Set `osc52-notify = false` to silence write notices.

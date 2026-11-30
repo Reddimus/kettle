@@ -150,6 +150,18 @@ pub(super) fn stamp_accepted_input(
 /// window had all painted; any other pane's output, and output that was
 /// already streaming, is not this key's echo (see `crate::typed_echo`).
 pub(super) fn note_keystroke(ws: &mut WindowState, at: std::time::Instant, recipients: &[u64]) {
+    let mut dismissed = false;
+    for id in recipients {
+        if let Some(pane) = ws.mux.panes.get_mut(id) {
+            dismissed |= pane.osc52_notice.dismiss_copy();
+        }
+    }
+    if dismissed {
+        ws.accessibility_pending = true;
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
     ws.last_typed = Some(at);
     let seen = &ws.seen_output_gen;
     let panes = &ws.mux.panes;

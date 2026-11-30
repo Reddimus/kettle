@@ -1000,6 +1000,7 @@ pub(crate) enum PtyOutputClosePhase {
 #[derive(Default)]
 pub(crate) struct Osc52NoticeState {
     pub message: Option<String>,
+    pub copy_deadline: Option<std::time::Instant>,
     pub revision: u64,
     pub last_copy: Option<std::time::Instant>,
     pub denied_read: bool,

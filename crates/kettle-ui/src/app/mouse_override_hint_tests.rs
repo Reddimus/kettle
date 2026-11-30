@@ -344,7 +344,7 @@ fn the_hint_is_wired_into_reports_menus_notices_and_expiry() {
     assert!(src.contains("let mouse_hint = ws.mouse_override_hint.pane() == Some(id);"));
     assert!(src.contains(".text(kettle_i18n::Text::MouseOverrideHint)"));
     assert!(src.contains(
-        "if !primary && pane.osc52_notice.message.take().is_none() {\n                        ws.mouse_override_hint.dismiss();"
+        "if !primary && !pane.osc52_notice.dismiss() {\n                        ws.mouse_override_hint.dismiss();"
     ));
     assert!(src.contains("if ws.mouse_override_hint.expire(now) {"));
     assert!(src.contains("if let Some(next) = mouse_hint_wait {"));

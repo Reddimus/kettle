@@ -359,7 +359,7 @@ impl App {
                 if !pane.held {
                     // Dismiss what the notice showed: the clipboard notice
                     // comes before the Shift hint.
-                    if !primary && pane.osc52_notice.message.take().is_none() {
+                    if !primary && !pane.osc52_notice.dismiss() {
                         ws.mouse_override_hint.dismiss();
                     }
                 } else if primary {

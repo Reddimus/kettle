@@ -178,19 +178,97 @@ fn osc52_notice_throttle_is_per_pane_and_counts_unicode_characters() {
         let prepared = super::prepare_osc52_copy("é界".into(), 100).unwrap();
         first.copied(now, true, prepared.chars().count(), || None, &tr);
         assert_eq!(first.message, Some(tr.osc52_copied(2)));
-        first.message = None;
+        assert!(first.dismiss());
         first.copied(now + Duration::from_secs(4), true, 7, || None, &tr);
         assert_eq!(first.message, None);
         second.copied(now + Duration::from_secs(4), true, 7, || None, &tr);
         assert_eq!(second.message, Some(tr.osc52_copied(7)));
         first.copied(now + Duration::from_secs(5), true, 1, || None, &tr);
         assert_eq!(first.message, Some(tr.osc52_copied(1)));
-        first.message = None;
+        assert!(first.dismiss());
         first.copied(now + Duration::from_secs(10), false, 5, || None, &tr);
         assert_eq!(first.message, None);
         first.copied(now + Duration::from_secs(10), true, 5, || None, &tr);
         assert_eq!(first.message, Some(tr.osc52_copied(5)));
     }
+}
+
+#[test]
+fn osc52_copy_notice_wakes_once_at_the_toast_timeout() {
+    use std::time::{Duration, Instant};
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let mut ws = WindowState::new(1, mux);
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    let now = Instant::now();
+    let timeout = now + Duration::from_secs(7);
+    let pane = panes[0];
+    ws.mux
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .osc52_notice
+        .copied(now, true, 1, || None, &tr);
+
+    assert_eq!(
+        super::poll_osc52_copy_notices(&mut ws, now, false),
+        Some(Duration::from_secs(7))
+    );
+    assert_eq!(
+        super::poll_osc52_copy_notices(&mut ws, timeout - Duration::from_secs(1), false),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        ws.mux.panes[&pane].osc52_notice.message,
+        Some(tr.osc52_copied(1))
+    );
+    assert!(!ws.accessibility_pending);
+
+    assert_eq!(super::poll_osc52_copy_notices(&mut ws, timeout, false), None);
+    assert_eq!(ws.mux.panes[&pane].osc52_notice.message, None);
+    assert!(ws.accessibility_pending);
+    ws.accessibility_pending = false;
+    assert_eq!(
+        super::poll_osc52_copy_notices(&mut ws, timeout + Duration::from_secs(1), false),
+        None
+    );
+    assert!(!ws.accessibility_pending);
+    ws.mux.kill_children();
+}
+
+#[test]
+fn osc52_copy_notice_dismisses_when_a_key_reaches_its_pane() {
+    let (mux, target, sibling) = title_test_split_mux();
+    let mut ws = WindowState::new(1, mux);
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    let now = std::time::Instant::now();
+    for id in [target, sibling] {
+        ws.mux
+            .panes
+            .get_mut(&id)
+            .unwrap()
+            .osc52_notice
+            .copied(now, true, 1, || None, &tr);
+    }
+    let captured = ws.mux.panes.get_mut(&target).unwrap().capture_input_for_test();
+
+    let result = App::deliver_deferred_input(
+        &mut ws,
+        &[(target, b"x".to_vec())],
+        &[],
+        true,
+        false,
+        Default::default(),
+    );
+    assert!(result.is_queued());
+    assert_eq!(captured(), [b"x".to_vec()]);
+    assert_eq!(ws.mux.panes[&target].osc52_notice.message, None);
+    assert_eq!(
+        ws.mux.panes[&sibling].osc52_notice.message,
+        Some(tr.osc52_copied(1))
+    );
+    assert!(ws.accessibility_pending);
+    ws.mux.kill_children();
 }
 
 #[test]

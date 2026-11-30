@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::update_notice::{Notice, NoticeKind};
 
-const LIFETIME: Duration = Duration::from_secs(7);
+pub(crate) const LIFETIME: Duration = Duration::from_secs(7);
 /// The fade over a toast's last moments, when motion is allowed.
 const FADE: Duration = Duration::from_millis(150);
 /// The least time a toast has left after a pause ends: enough to read it
