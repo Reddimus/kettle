@@ -455,6 +455,14 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   Settings search field moves into the results. Letters still type into
   every text field, and keys reach the program in the pane whenever no Kettle
   overlay has the keyboard.
+- More of the window answers the mouse. Double-clicking a tab renames it,
+  and double-clicking a split divider evens out the panes inside that split.
+  A tab's close button, and a middle-click on a tab, now close the tab on
+  release, so dragging off cancels and a press on the close button never
+  starts a tab drag. Over a pane's titlebar the pointer is the arrow (the
+  closed hand while dragging a pane by it); right-clicking a titlebar opens
+  Kettle's menu for that pane and middle-clicking only focuses it, so
+  neither reaches a program that reports the mouse or pastes.
 
 ### Changed
 

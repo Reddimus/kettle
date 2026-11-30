@@ -530,7 +530,7 @@ table. For example, `show-titlebar` and `show_titlebar` are equivalent.
 | `borderless` | bool | `false` | Hide OS chrome (`winit::WindowAttributes::with_decorations(false)`). Useful for tiling WMs |
 | `always-on-top` | bool | `false` | Keep window above others (`winit::Window::set_window_level(AlwaysOnTop)`) |
 | `hide-on-lose-focus` | bool | `false` | Quake-style auto-hide. Wayland defers to compositor; Linux X11 + macOS + Windows hide directly |
-| `show-titlebar` | bool | `true` | Per-pane titlebar; renders only when a tab has >1 pane (a single-pane tab uses the OS window title instead). Also the grab handle for dragging a pane elsewhere in its tab — with it off, use `move_split:{up,down,left,right}` |
+| `show-titlebar` | bool | `true` | Per-pane titlebar; renders only when a tab has >1 pane (a single-pane tab uses the OS window title instead). Also the grab handle for dragging a pane elsewhere in its tab — with it off, use `move_split:{up,down,left,right}`. A click focuses the pane and a second click renames it; a right-click opens the terminal menu for that pane, and a middle-click only focuses it. No click on a titlebar reaches the program in the pane |
 | `title-at-bottom` | bool | `false` | Per-pane titlebar position |
 | `title-hide-sizetext` | bool | `false` | Hide the `WxH` size annotation in the titlebar |
 | `icon-bell` | bool | `true` | Render a bell glyph in a split pane's titlebar when the pane rang BEL: a pane you were not looking at until you focus it, the focused pane until you answer it (see `bell`) |
@@ -564,7 +564,7 @@ table. For example, `show-titlebar` and `show_titlebar` are equivalent.
 | `clipboard-paste-protection` | bool | — | Retired legacy key; accepted and ignored. Use `paste-protection` for the current policy |
 | `putty-paste-style` | bool | `false` | Right-click pastes instead of opening the context menu. By default it uses the same PRIMARY-first source as middle-click paste on Linux and falls back to the regular clipboard on platforms without PRIMARY |
 | `putty-paste-style-source-clipboard` | bool | `false` | When `putty-paste-style = true`, source right-click paste from the regular system clipboard instead of Linux PRIMARY |
-| `close-button-on-tab` | bool | `true` | Show close buttons on tabs. Horizontal: every tab when multiple tabs are open; only on hover with a single tab, when space permits. Vertical: every tab |
+| `close-button-on-tab` | bool | `true` | Show close buttons on tabs. Horizontal: every tab when multiple tabs are open; only on hover with a single tab, when space permits. Vertical: every tab. A close button, like a middle-click anywhere on a tab, closes its tab on release, so dragging off cancels |
 | `new-tab-after-current-tab` | bool | `false` | Insert vs append behavior when creating a new tab |
 | `detachable-tabs` | bool | `true` | Allow cross-window tab tear-off / re-dock and the `move_tab_to_new_window` / `move_tab_to_window` actions. `false` keeps in-window tab switching and reordering but disables detach |
 | `ask-before-closing` | enum | `busy` | When closing a pane, tab, or window asks first: `busy` (or `running` / `when-running`), `busy-or-multiple`, `multiple-terminals`, `always`, or `never`. `busy` (default) asks when the PTY reports that any pane being closed runs a program other than an idle interactive shell, such as a job started from the shell or a pane started as `vim` or `ssh`; idle shells close without asking, however many panes or tabs close. A pane whose PTY cannot report its foreground job counts as running unless [shell integration](SHELL-INTEGRATION.md) shows its shell idle at a prompt. `busy-or-multiple` also asks when two or more panes would close and any of them is not idle at a [shell-integration](SHELL-INTEGRATION.md) prompt; panes without integration never count as idle for this check. `multiple-terminals` asks only in that multi-pane case. `always` asks on every close unless every pane being closed has exited or is idle at an integrated prompt, and `never` never asks. The titlebar close button and Alt+F4 follow `busy` and `always`; under `busy-or-multiple` they ask only for a one-pane window, and under `multiple-terminals` they never ask. **Don't ask again** in the dialog sets `ask-before-closing = never` when you confirm the close. Editable in **Settings → Behavior → Ask before closing** and **Preferences ▸**. |
@@ -924,7 +924,9 @@ in that direction),
 `toggle_zoom` (also `toggle_split_zoom`), `rotate_cw` / `rotate_ccw`
 (turn the whole tab's split layout a quarter turn; every pane moves to where
 turning the screen would have put it, and the two
-directions undo each other).
+directions undo each other), `equalize_splits` (also `balance_splits`; give
+every pane in the tab an equal share). With the mouse, drag a divider to
+resize its split, or double-click it to even out the panes inside that split.
 
 **Window**: `new_window` (opens another window **in this process**, so
 tabs can move live between windows), `close_window` (`Ctrl+Shift+Q`, and
@@ -1033,7 +1035,7 @@ inline rename overlay for the OS window / active tab / focused pane). None has
 a default key. `edit_tab_title` is also "Rename tab…" in the command palette
 and Rename Tab… in the macOS Window menu; all three are in the right-click
 menu as Set Window / Tab / Pane Title…, and a tab's own right-click menu has
-Rename Tab… for that tab.
+Rename Tab… for that tab. Double-clicking a tab renames it too.
 
 **Media**: `open_media_shelf` opens the focused pane's newest shelf item,
 or closes its open preview. Clicking an inline card opens that item. By

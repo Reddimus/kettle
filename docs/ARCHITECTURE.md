@@ -5846,6 +5846,17 @@ scope's targets for the outlines, the screen-reader descriptions and
 focuses the pane; click again opens `EditPaneTitle`. `EditPaneGroup`
 action edits the broadcast-group label.
 
+The bar is chrome, so no press on it reaches the pane's program
+(`press_pane_drag`, by `pane_titlebar_press`): the primary button arms a
+pane drag, the secondary focuses the pane and opens the terminal menu, and
+the middle button only focuses it, without pasting. The pointer is the
+arrow over the bar and `Grabbing` while a drag carries a pane
+(`pane_titlebar_cursor_icon`), ahead of a divider's resize cursor, since
+the bar takes the press first. A second primary press on the same split
+divider within `CHROME_DOUBLE_CLICK` (400 ms, the terminal's multi-click
+interval) runs `Mux::equalize_split` on that split instead of arming a
+drag.
+
 ### Background image
 
 ```mermaid
@@ -6798,7 +6809,15 @@ the originally pressed control, and so do `+` and Find
 (`press_strip_button` / `release_strip_button`; `release_settings_gear` stays
 wired if a strip configures a gear): each
 shows pressed while the pointer stays on it, and a release anywhere else
-cancels. A modal that takes the pointer while one is held ends its press
+cancels. A tab's close works the same way (`press_tab_close` /
+`release_tab_close`, sharing `tab_close_target`): the primary button on its
+`✕`, or the middle button anywhere on the tab, arms the close with the tab's
+panes, and only a release where that press would close the same tab closes
+it, through `close_tab_with_pointer` and its `ask-before-closing` question.
+A press on a `✕` therefore never starts a tab drag. A second primary press
+on a tab's body within `CHROME_DOUBLE_CLICK` and a few pixels of the first
+(`double_click_tab`) opens `EditTabTitle` instead of arming the drag.
+A modal that takes the pointer while any of these is held ends its press
 (`WindowState::cancel_strip_presses`), so the release does nothing even after
 the modal has closed, and so does the next primary press, native or ctl, so a
 press whose release never came cannot take a later click's release. The `▾` (GNOME's `≡`) is a menu button and opens on press, as GTK's

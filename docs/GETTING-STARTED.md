@@ -132,6 +132,10 @@ wide agent TUIs and diff panels have plenty of room. Set `window-width` /
   Command Output selection (plus Open/Copy Link over URLs/paths), and submenus
   (`Right` or resting `0.2 s` opens submenus and tolerates diagonal movement to
   the child menu; `Left`/`Esc` returns).
+- **Mouse:** Double-click a tab to rename it, middle-click it to close it, and
+  drag it to reorder it or out of the window to tear it off. Drag a split
+  divider to resize it, or double-click it to even out the panes inside that
+  split. Drag a pane by its titlebar to move it within the tab.
 - **Safe paste and links:** Press `Cmd+V` / `Ctrl+Shift+V` to paste; Kettle
   prompts before unbracketed control payloads reach the pane. See
   [Clipboard and paste](CLIPBOARD-AND-PASTE.md) for selection modifiers, links,
