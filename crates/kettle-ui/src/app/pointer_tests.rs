@@ -146,7 +146,7 @@ fn a_settled_card_under_the_pointer_shows_it_takes_a_click() {
     ));
     assert!(source.contains(".and_then(|card| ws.card_sightings.settles_at(&card, now));"));
     assert!(source.contains(
-        ".or(chrome) // A card takes a press before a split seam does, so its hand // wins where the two overlap. .or(card_hover) // A lane takes every press over it. .or_else(|| self.lane_cursor_icon(ws)) .or_else(|| self.split_seam_hover_icon(ws)) .unwrap_or_else("
+        ".or(chrome) // A card takes a press before a split seam does, so its hand // wins where the two overlap. .or(card_hover) // A lane takes every press over it. .or_else(|| self.lane_cursor_icon(ws)) // A pane's titlebar takes a press before a divider does. .or_else(|| { pane_titlebar_cursor_icon( self.pane_at_titlebar_click(ws, cursor_x, cursor_y) .is_some(), false, ) }) .or_else(|| self.split_seam_hover_icon(ws)) .unwrap_or_else("
     ));
     assert!(source.contains(
         "if ws.card_hover_stale || ws.card_settle_wake.is_some_and(|at| at <= now) { ws.card_hover_stale = false; self.sync_cursor_icon(ws); }"
@@ -1401,4 +1401,93 @@ fn a_pointer_over_reordered_text_maps_to_the_logical_cell() {
     assert_eq!(bidi_point(None, 3, Side::Left), (3, Side::Left));
     // A pointer past the row's cells keeps its column.
     assert_eq!(bidi_point(Some(&map), 30, Side::Left), (30, Side::Left));
+}
+
+/// The body of `fn name(` in `source`, up to its closing brace at method
+/// indentation.
+fn pointer_fn_body<'a>(source: &'a str, name: &str) -> &'a str {
+    source
+        .split(&format!("fn {name}("))
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .unwrap_or_else(|| panic!("{name} present"))
+}
+
+/// A pane's titlebar is Kettle's chrome, not the terminal: every button
+/// pressed there stays Kettle's. The primary arms a pane drag, the secondary
+/// opens Kettle's menu for the pane, and the middle only focuses it. None
+/// reaches a program that reports the mouse, and the middle button pastes
+/// nothing, on the native and the ctl paths alike.
+#[test]
+fn a_pane_titlebar_keeps_every_button_from_the_program() {
+    use super::{PaneTitlebarPress, pane_titlebar_press};
+    assert_eq!(pane_titlebar_press(0), PaneTitlebarPress::Drag);
+    assert_eq!(pane_titlebar_press(1), PaneTitlebarPress::Focus);
+    assert_eq!(pane_titlebar_press(2), PaneTitlebarPress::Menu);
+    let source = production_source();
+    let titlebar = pointer_fn_body(&source, "press_pane_drag");
+    assert!(
+        !titlebar.contains("button != 0"),
+        "no button falls through a titlebar"
+    );
+    assert!(titlebar.contains("self.open_context_menu(ws, px, py, offer_copied);"));
+    for name in ["ctl_mouse_press", "window_event_inner"] {
+        let press = pointer_fn_body(&source, name);
+        let at = |needle: &str| {
+            press
+                .find(needle)
+                .unwrap_or_else(|| panic!("{name}: {needle}"))
+        };
+        let titlebar = at("self.press_pane_drag(ws, bcode)");
+        assert!(titlebar < at("self.send_mouse(ws, bcode, true, false)"));
+        assert!(titlebar < at("self.open_context_menu(ws, px, py, offer_copied);"));
+    }
+    let native = pointer_fn_body(&source, "window_event_inner");
+    assert!(
+        native.find("self.press_pane_drag(ws, bcode)").unwrap()
+            < native.find("self.paste_primary(ws);").unwrap(),
+        "a middle press on a titlebar never pastes"
+    );
+}
+
+/// Over a pane's titlebar the pointer is the arrow, as over the tab bar: it
+/// is chrome to press, not text to select. A pane carried by its titlebar
+/// holds the closed hand wherever it goes, as a carried tab does, and the
+/// titlebar takes the pointer before a divider it borders.
+#[test]
+fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
+    use super::pane_titlebar_cursor_icon;
+    use winit::window::CursorIcon;
+    assert_eq!(pane_titlebar_cursor_icon(false, false), None);
+    assert_eq!(
+        pane_titlebar_cursor_icon(true, false),
+        Some(CursorIcon::Default)
+    );
+    assert_eq!(
+        pane_titlebar_cursor_icon(true, true),
+        Some(CursorIcon::Grabbing)
+    );
+    assert_eq!(
+        pane_titlebar_cursor_icon(false, true),
+        Some(CursorIcon::Grabbing)
+    );
+    let source = production_source();
+    let chain: String = pointer_fn_body(&source, "sync_cursor_icon_with_media_receipt_hover")
+        .split_whitespace()
+        .collect();
+    assert!(chain.contains(
+        "letdrag_icon=tab_drag_cursor_icon(&ws.detach_drag).or(pane_titlebar_cursor_icon(false,ws.pane_drag.as_ref().is_some_and(|drag|drag.live),));"
+    ));
+    let titlebar = chain
+        .find("pane_titlebar_cursor_icon(self.pane_at_titlebar_click(ws,cursor_x,cursor_y).is_some(),false,)")
+        .expect("the titlebar's arrow");
+    let seam = chain
+        .find("self.split_seam_hover_icon(ws)")
+        .expect("the divider's resize cursor");
+    assert!(titlebar < seam);
+    // The hand comes as the press becomes a drag, and goes with its release.
+    let drag = pointer_fn_body(&source, "drag_pane");
+    assert!(drag.contains("self.sync_cursor_icon(ws);"));
+    let release = pointer_fn_body(&source, "release_pane_drag");
+    assert!(release.contains("self.sync_cursor_icon(ws);"));
 }

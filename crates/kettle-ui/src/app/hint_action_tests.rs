@@ -197,8 +197,8 @@ fn shift_right_click_and_lane_actions_are_wired() {
     assert_eq!(
         src.matches("let offer_copied = ws.mods.shift_key();\n")
             .count(),
-        2,
-        "only the native and control right-clicks offer the copied file"
+        3,
+        "only the native and control right-clicks on a pane, and one on its titlebar, offer the copied file"
     );
     assert!(src.contains("Action::PreviewClipboardPath => self.preview_copied_file(ws),"));
     assert!(src.contains(

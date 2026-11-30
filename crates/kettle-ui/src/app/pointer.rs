@@ -21,32 +21,49 @@ fn selection_point_to_grid(
 }
 
 impl App {
+    /// A press on a pane's titlebar. The titlebar is Kettle's chrome, not
+    /// the terminal, so no button pressed there reaches the pane's program:
+    /// the primary button arms a pane drag (`arm_pane_drag`), the secondary
+    /// opens Kettle's menu for that pane, and the middle button only focuses
+    /// it, pasting nothing.
     pub(super) fn press_pane_drag(&mut self, ws: &mut WindowState, button: u8) -> bool {
-        if button != 0 {
-            return false;
-        }
-        let Some(pane) = self.pane_at_titlebar_click(ws, ws.cursor.x as f32, ws.cursor.y as f32)
-        else {
+        let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
+        let Some(pane) = self.pane_at_titlebar_click(ws, px, py) else {
             return false;
         };
+        let press = pane_titlebar_press(button);
         let pre = self.focus_key(ws);
-        arm_pane_drag(ws, pane);
+        if press == PaneTitlebarPress::Drag {
+            arm_pane_drag(ws, pane);
+        } else {
+            ws.mux.focus_pane(pane);
+        }
         self.note_focus_change(ws, pre);
+        if press == PaneTitlebarPress::Menu {
+            let offer_copied = ws.mods.shift_key();
+            self.open_context_menu(ws, px, py, offer_copied);
+        }
         if let Some(window) = &ws.window {
             window.request_redraw();
         }
         true
     }
 
-    pub(super) fn drag_pane(&self, ws: &mut WindowState) -> bool {
+    pub(super) fn drag_pane(&mut self, ws: &mut WindowState) -> bool {
         if ws.pane_drag.is_none() {
             return false;
         }
         let area = self.area(ws);
+        let was_live = ws.pane_drag.as_ref().is_some_and(|drag| drag.live);
         if update_pane_drag(ws, area)
             && let Some(window) = &ws.window
         {
             window.request_redraw();
+        }
+        // The press became a drag: the closed hand, now rather than on the
+        // next move.
+        if !was_live && ws.pane_drag.as_ref().is_some_and(|drag| drag.live) {
+            self.sync_cursor_icon(ws);
         }
         true
     }
@@ -69,6 +86,8 @@ impl App {
         } else if rename {
             self.handle_action(ws, Action::EditPaneTitle, event_loop);
         }
+        // The hand the drag held goes with it.
+        self.sync_cursor_icon(ws);
         if let Some(window) = &ws.window {
             window.request_redraw();
         }
@@ -1826,6 +1845,41 @@ pub(super) fn arm_pane_drag(ws: &mut WindowState, pane: u64) {
     });
 }
 
+/// What a press on a pane's titlebar does, by button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaneTitlebarPress {
+    /// The primary button: focus the pane and arm a drag that moves it.
+    Drag,
+    /// The secondary button: focus the pane and open Kettle's menu for it.
+    Menu,
+    /// Any other button: focus the pane, and nothing more.
+    Focus,
+}
+
+pub(super) fn pane_titlebar_press(button: u8) -> PaneTitlebarPress {
+    match button {
+        0 => PaneTitlebarPress::Drag,
+        2 => PaneTitlebarPress::Menu,
+        _ => PaneTitlebarPress::Focus,
+    }
+}
+
+/// The pointer's shape for a pane's titlebar: the closed hand while a press
+/// there drags a pane, and the arrow over a titlebar, which is chrome, not
+/// text to select.
+pub(super) fn pane_titlebar_cursor_icon(
+    over_titlebar: bool,
+    drag_live: bool,
+) -> Option<CursorIcon> {
+    if drag_live {
+        Some(CursorIcon::Grabbing)
+    } else if over_titlebar {
+        Some(CursorIcon::Default)
+    } else {
+        None
+    }
+}
+
 pub(super) fn finish_pane_drag(ws: &mut WindowState) -> Option<(bool, bool)> {
     let drag = ws.pane_drag.take()?;
     let moved = drag.live
@@ -2145,7 +2199,11 @@ impl App {
         // the user is holding a tab. Restore is automatic because `want` is
         // recomputed from live state on every cursor move, so the next event
         // after the FSM returns to `Idle` falls through to the rules below.
-        let drag_icon = tab_drag_cursor_icon(&ws.detach_drag);
+        // A pane carried by its titlebar holds the cursor the same way.
+        let drag_icon = tab_drag_cursor_icon(&ws.detach_drag).or(pane_titlebar_cursor_icon(
+            false,
+            ws.pane_drag.as_ref().is_some_and(|drag| drag.live),
+        ));
         // A split divider under the cursor shows the resize cursor
         // (after chrome/close-button, before the link-pointer / I-beam default).
         let toast_hover = self
@@ -2200,6 +2258,14 @@ impl App {
             .or(card_hover)
             // A lane takes every press over it.
             .or_else(|| self.lane_cursor_icon(ws))
+            // A pane's titlebar takes a press before a divider does.
+            .or_else(|| {
+                pane_titlebar_cursor_icon(
+                    self.pane_at_titlebar_click(ws, cursor_x, cursor_y)
+                        .is_some(),
+                    false,
+                )
+            })
             .or_else(|| self.split_seam_hover_icon(ws))
             .unwrap_or_else(|| {
                 // The hand promises a click opens the link: only with the
