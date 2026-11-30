@@ -4983,7 +4983,7 @@ pub(super) fn keybind_reset_conflict_dialog(
     })
 }
 
-/// The modal text fields `dispatch_ui_key` can drive, in the precedence the
+/// The modal surfaces `dispatch_ui_key` can drive, in the precedence the
 /// real `KeyboardInput` arm applies.
 ///
 /// An enum rather than strings so the dispatch `match` is exhaustive: adding a
@@ -4994,6 +4994,7 @@ pub(super) fn keybind_reset_conflict_dialog(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextModal {
     Confirm,
+    ContextMenu,
     Hint,
     Palette,
     ThemePicker,
@@ -5011,6 +5012,7 @@ impl TextModal {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Confirm => "confirm",
+            Self::ContextMenu => "context_menu",
             Self::Hint => "hint_mode",
             Self::Palette => "palette",
             Self::ThemePicker => "theme_picker",
@@ -5025,11 +5027,12 @@ impl TextModal {
     }
 }
 
-/// The supported text surface owned by the same modal as a real key event.
+/// The supported surface owned by the same modal as a real key event.
 pub(super) fn open_text_modal(ws: &WindowState) -> Option<TextModal> {
     Some(match top_modal(ws)? {
         KeyModal::ConfirmDialog => TextModal::Confirm,
-        KeyModal::ContextMenu | KeyModal::ViMode => return None,
+        KeyModal::ContextMenu => TextModal::ContextMenu,
+        KeyModal::ViMode => return None,
         KeyModal::Hint => TextModal::Hint,
         KeyModal::Palette => TextModal::Palette,
         KeyModal::ThemePicker => TextModal::ThemePicker,

@@ -2037,9 +2037,7 @@ impl App {
         const MAX_UI_KEYS: usize = 64;
         const MAX_UI_KEY_BYTES: usize = 64;
 
-        // Route to whichever text modal is open, in the same precedence the
-        // real `KeyboardInput` arm uses, so every modal's text-entry rules get
-        // end-to-end coverage, not just search's.
+        // Route to the open modal in the same precedence as KeyboardInput.
         let Some(modal) = open_text_modal(ws) else {
             return Response::err(req.id, ec::BAD_PARAMS, "no supported UI modal is open");
         };
@@ -2118,6 +2116,7 @@ impl App {
                         self.confirm_space_release(ws, true);
                     }
                 }
+                TextModal::ContextMenu => self.context_menu_key(ws, key, text, event_loop),
                 TextModal::Hint => self.hint_key(ws, key, text),
                 TextModal::Palette => self.palette_key(ws, key, text, event_loop),
                 TextModal::ThemePicker => self.theme_picker_key(ws, key, text),

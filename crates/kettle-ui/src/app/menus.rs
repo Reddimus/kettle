@@ -2026,12 +2026,7 @@ impl App {
     /// Esc / `h` semantics: pop a drilled-in submenu back to its parent, or
     /// close the menu when at the top level.
     pub(super) fn context_menu_back(&mut self, ws: &mut WindowState) {
-        ws.context_menu_session.pointer.cancel_pending();
-        if ws
-            .context_menu
-            .as_mut()
-            .is_some_and(ContextMenuState::leave_submenu)
-        {
+        if step_context_menu_back(ws) {
             let (width, height) = ws
                 .renderer
                 .as_ref()
@@ -2043,7 +2038,6 @@ impl App {
             }
             return;
         }
-        ws.context_menu = None;
         self.reset_blink_phase(ws);
     }
 
@@ -2203,7 +2197,7 @@ impl App {
                     window.request_redraw();
                 }
             }
-            Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+            key if key == &Key::Named(NamedKey::Enter) || confirmation_space_key(key) => {
                 self.context_menu_activate(ws, event_loop);
             }
             _ => {
@@ -2516,6 +2510,20 @@ pub(super) fn step_tab_menu_row(
             TabMenuStep::Run(action)
         }
     }
+}
+
+/// Go back one menu level. True if the parent menu stays open.
+pub(super) fn step_context_menu_back(ws: &mut WindowState) -> bool {
+    ws.context_menu_session.pointer.cancel_pending();
+    if ws
+        .context_menu
+        .as_mut()
+        .is_some_and(ContextMenuState::leave_submenu)
+    {
+        return true;
+    }
+    ws.context_menu = None;
+    false
 }
 
 /// Close a tab's menu once its tab is gone, as when its last shell exits,

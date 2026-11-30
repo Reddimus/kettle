@@ -421,6 +421,7 @@ fn the_control_plane_modal_order_matches_the_real_key_handler() {
         .expect("ctl_dispatch_ui_key present");
     for (variant, handler) in [
         ("TextModal::Confirm", "self.confirm_dialog_key("),
+        ("TextModal::ContextMenu", "self.context_menu_key("),
         ("TextModal::Hint", "self.hint_key("),
         ("TextModal::Palette", "self.palette_key("),
         ("TextModal::ThemePicker", "self.theme_picker_key("),

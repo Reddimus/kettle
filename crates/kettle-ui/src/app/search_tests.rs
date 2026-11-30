@@ -809,7 +809,7 @@ fn reopened_search_selects_the_remembered_query() {
 }
 
 #[test]
-fn non_text_modals_block_control_plane_typing_into_search() {
+fn vi_mode_and_context_menu_take_control_plane_keys_before_search() {
     use super::{ContextMenuState, TextModal, ViState, open_text_modal};
 
     let mut ws = WindowState::new(1, Mux::new());
@@ -837,13 +837,13 @@ fn non_text_modals_block_control_plane_typing_into_search() {
     });
     assert_eq!(
         open_text_modal(&ws),
-        None,
+        Some(TextModal::ContextMenu),
         "the menu owns the keyboard above vi"
     );
     ws.vi_mode = None;
     assert_eq!(
         open_text_modal(&ws),
-        None,
+        Some(TextModal::ContextMenu),
         "the menu also blocks search alone"
     );
     ws.context_menu = None;

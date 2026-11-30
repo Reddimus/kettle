@@ -2607,6 +2607,65 @@ fn compact_header_menu_origin_survives_loading_submenus_and_dismissal() {
     assert!(!refresh.contains("Self::new_tab_menu_items("));
 }
 
+#[test]
+fn linux_header_menus_reopen_on_first_press_after_escape() {
+    use super::chrome::{NewTabHoverTarget, new_tab_hover_target};
+    use super::menus::step_context_menu_back;
+    use super::modals::{ModalKind, dispatch_modal_press, open_text_modal};
+    use super::{ContextMenuState, MenuOrigin, parse_ui_key};
+    use winit::keyboard::{Key, NamedKey};
+
+    let mut bar = kettle_render::TabBar::hidden();
+    bar.linux_new_tab_split_menu = (40.0, 0.0, 20.0, 32.0);
+    bar.new_tab_menu = (740.0, 0.0, 32.0, 32.0);
+    for (x, origin) in [
+        (50.0, MenuOrigin::NewTab { compact: true }),
+        (756.0, MenuOrigin::MainMenu),
+    ] {
+        let mut ws = WindowState::new(1, Mux::new());
+        ws.linux_titlebar = true;
+        let press = |ws: &mut WindowState| {
+            // The button is outside the popup. An open menu consumes this press.
+            if ws.context_menu.is_some()
+                && dispatch_modal_press(ws, ModalKind::ContextMenu, false, 0)
+            {
+                return;
+            }
+            let origin = match new_tab_hover_target(&bar, x, 16.0) {
+                Some(NewTabHoverTarget::SplitMenu) => MenuOrigin::NewTab { compact: true },
+                Some(NewTabHoverTarget::Menu) => MenuOrigin::MainMenu,
+                target => panic!("expected a header menu button, got {target:?}"),
+            };
+            ws.context_menu = Some(ContextMenuState {
+                origin,
+                anchor: (x, 32.0),
+                anchor_scale: 1.0,
+                items: origin.shell_items(None, None, &EN_TEXT),
+                highlight: 0,
+                drill_stack: Vec::new(),
+                scroll_offset: 0,
+                typeahead_buf: String::new(),
+                typeahead_until: None,
+            });
+        };
+
+        press(&mut ws);
+        assert_eq!(ws.context_menu.as_ref().map(|menu| menu.origin), Some(origin));
+        let (_, key) = parse_ui_key("Escape").unwrap();
+        assert_eq!(key, Key::Named(NamedKey::Escape));
+        assert_eq!(
+            open_text_modal(&ws).map(|modal| modal.as_str()),
+            Some("context_menu"),
+            "{origin:?} must receive Escape from dispatch_ui_key"
+        );
+        assert!(!step_context_menu_back(&mut ws));
+        assert!(ws.context_menu.is_none());
+
+        press(&mut ws);
+        assert_eq!(ws.context_menu.as_ref().map(|menu| menu.origin), Some(origin));
+    }
+}
+
 /// The Menu key opens the terminal menu, and while it is open the menu owns
 /// the keyboard: the arrows, Enter and Escape act on it, and neither they nor
 /// the Menu key's own release reach the PTY. A real menu needs a live App,
