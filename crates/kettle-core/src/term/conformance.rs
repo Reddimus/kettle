@@ -936,6 +936,38 @@ fn save_restore_cursor_and_autowrap() {
     assert_eq!(row_text(&t2, 1), "d");
 }
 
+/// Backward moves from a pending wrap, as xterm does them (checked against
+/// xterm 407 in a 3x3 window; tmux differs). CBT keeps the wrap pending, so
+/// the next character still wraps. CUB and BS move from the last column. The
+/// reverse-wrap modes 45 and 1045 spend the first step on the wrap instead.
+#[test]
+fn backward_moves_from_a_pending_wrap_follow_xterm() {
+    let cases: &[(&[u8], &str, &str)] = &[
+        (b"abc\x1b[ZX", "abc", "X"),
+        (b"a\x1bHbc\x1b[ZX", "abc", "X"),
+        (b"abc\x1b[2ZX", "abc", "X"),
+        (b"abc\x1b[Z\x1b[1CX", "aXc", ""),
+        (b"abc\x08X", "aXc", ""),
+        (b"abc\x1b[1DX", "aXc", ""),
+        (b"abc\x1b[2DX", "Xbc", ""),
+        (b"abc\x1b[1CX", "abX", ""),
+        (b"\x1b[?45habc\x1b[1DX", "abX", ""),
+        (b"\x1b[?45habc\x08X", "abX", ""),
+        (b"\x1b[?1045habc\x1b[1DX", "abX", ""),
+        (b"\x1b[?45habc\x1b[ZX", "abc", "X"),
+    ];
+    for &(input, first, second) in cases {
+        let (mut t, mut p) = harness(3, 3);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            (row_text(&t, 0), row_text(&t, 1)),
+            (first.to_string(), second.to_string()),
+            "{}",
+            input.escape_ascii()
+        );
+    }
+}
+
 #[test]
 fn origin_mode_relative_moves_do_not_reapply_top_margin() {
     let (mut t, mut p) = harness(10, 24);
