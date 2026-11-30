@@ -2251,6 +2251,136 @@ fn dont_ask_again_checkbox_hits_toggles_and_only_persists_on_confirm() {
     assert!(!super::should_persist_never_on_confirm(&action, false));
 }
 
+/// The keyboard reaches "Don't ask again": it sits above the buttons, so it
+/// comes before them in focus order, and Enter or Space on it toggles the box
+/// instead of answering the dialog.
+#[test]
+fn dont_ask_again_checkbox_is_a_keyboard_stop_that_toggles() {
+    use super::{ConfirmKey as K, ConfirmKeyResult as R, ConfirmStops, confirm_stop_keypress};
+    const CHECK: usize = 2;
+    let stops = |link, stacked| ConfirmStops {
+        buttons: 2,
+        link,
+        checkbox: true,
+        stacked,
+    };
+    for stacked in [false, true] {
+        let press = |focus, key| confirm_stop_keypress(focus, stops(false, stacked), key);
+        let mut focus = 0;
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let R::Move(next) = press(focus, K::Tab) else {
+                panic!("Tab moves")
+            };
+            order.push(next);
+            focus = next;
+        }
+        assert_eq!(order, [1, CHECK, 0], "stacked {stacked}");
+        assert_eq!(press(0, K::ShiftTab), R::Move(CHECK));
+        assert_eq!(press(CHECK, K::ShiftTab), R::Move(1));
+        assert_eq!(press(0, K::Left), R::Move(CHECK));
+        assert_eq!(press(CHECK, K::Left), R::Ignore);
+        assert_eq!(press(CHECK, K::Right), R::Move(0));
+        assert_eq!(press(1, K::Right), R::Ignore);
+        assert_eq!(press(CHECK, K::Enter), R::Activate(CHECK));
+        assert_eq!(press(CHECK, K::Escape), R::Cancel);
+        assert_eq!(press(CHECK, K::Down), R::Move(0));
+        assert_eq!(press(CHECK, K::Up), R::Ignore);
+    }
+    // A row under the checkbox: Up reaches it from either button.
+    let row = |focus, key| confirm_stop_keypress(focus, stops(false, false), key);
+    for button in 0..2 {
+        assert_eq!(row(button, K::Up), R::Move(CHECK));
+        assert_eq!(row(button, K::Down), R::Ignore);
+    }
+    // A link above the checkbox: the link, the checkbox, then the buttons.
+    let (link, check) = (2, 3);
+    for stacked in [false, true] {
+        let press = |focus, key| confirm_stop_keypress(focus, stops(true, stacked), key);
+        assert_eq!(press(1, K::Tab), R::Move(link));
+        assert_eq!(press(link, K::Tab), R::Move(check));
+        assert_eq!(press(check, K::Tab), R::Move(0));
+        assert_eq!(press(0, K::ShiftTab), R::Move(check));
+        assert_eq!(press(link, K::Down), R::Move(check));
+        assert_eq!(press(check, K::Up), R::Move(link));
+        assert_eq!(press(check, K::Down), R::Move(0));
+        assert_eq!(press(check, K::Enter), R::Activate(check));
+        assert_eq!(press(link, K::Enter), R::Activate(link));
+    }
+    assert_eq!(
+        confirm_stop_keypress(1, stops(true, false), K::Up),
+        R::Move(check)
+    );
+
+    // The same from real keys on a close dialog.
+    use super::ConfirmKeyOutcome as O;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let mut dialog = super::ConfirmDialogState {
+        heading: "Close this tab?".into(),
+        body: "The program vim is still running.".into(),
+        buttons: vec![
+            super::ConfirmButton::Cancel,
+            super::ConfirmButton::Confirm {
+                label: "Close tab".into(),
+                destructive: true,
+            },
+        ],
+        focus_idx: 1,
+        on_confirm: super::ConfirmAction::CloseTabHolding(vec![1]),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: Some(false),
+    };
+    let outcome = |dialog: &super::ConfirmDialogState, key: Key, mods| {
+        super::confirm_key_outcome(
+            dialog,
+            &key,
+            mods,
+            super::ConfirmKeyContext {
+                vim_menu_nav: false,
+                stacked: false,
+                macos: false,
+            },
+        )
+    };
+    let tab = || Key::Named(NamedKey::Tab);
+    assert_eq!(outcome(&dialog, tab(), ModifiersState::empty()), O::Focus(CHECK));
+    dialog.focus_idx = 0;
+    assert_eq!(outcome(&dialog, tab(), ModifiersState::SHIFT), O::Focus(CHECK));
+    dialog.focus_idx = CHECK;
+    assert_eq!(
+        outcome(&dialog, Key::Named(NamedKey::Enter), ModifiersState::empty()),
+        O::Activate(CHECK),
+        "Enter on the checkbox must not cancel the dialog"
+    );
+    assert_eq!(
+        outcome(&dialog, Key::Named(NamedKey::Space), ModifiersState::empty()),
+        O::Arm
+    );
+    // Space arms the focused stop and its release activates it; activating
+    // the checkbox stop toggles the box and leaves the dialog up.
+    let mut armed = Some(dialog.focus_idx);
+    assert_eq!(
+        super::confirmation_space_release_target(&mut armed, dialog.focus_idx, true),
+        Some(CHECK)
+    );
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.confirm_dialog = Some(dialog);
+    assert!(super::toggle_confirm_checkbox(&mut ws, CHECK));
+    assert_eq!(ws.confirm_dialog.as_ref().unwrap().dont_ask_again, Some(true));
+    let src: String = production_source().split_whitespace().collect();
+    let resolve = src
+        .split_once("fnresolve_confirm_button(&mutself,ws:&mutWindowState,index:usize){")
+        .expect("resolve_confirm_button")
+        .1;
+    assert!(
+        resolve.starts_with("iftoggle_confirm_checkbox(ws,index){"),
+        "an activated checkbox toggles before anything answers the dialog"
+    );
+}
+
 #[test]
 fn settings_scroll_offset_clears_on_keyboard_navigation_and_category_switch() {
     let cats = crate::settings::categories(&[]);

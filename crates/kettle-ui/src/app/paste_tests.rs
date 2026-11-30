@@ -2855,6 +2855,7 @@ fn focus_walks_the_link_then_the_buttons_and_arrows_follow_the_layout() {
     let stops = |stacked| ConfirmStops {
         buttons: 4,
         link: true,
+        checkbox: false,
         stacked,
     };
     const LINK: usize = 4;
@@ -2905,6 +2906,7 @@ fn focus_walks_the_link_then_the_buttons_and_arrows_follow_the_layout() {
     let plain = |stacked| ConfirmStops {
         buttons: 2,
         link: false,
+        checkbox: false,
         stacked,
     };
     assert_eq!(confirm_stop_keypress(0, plain(false), K::Up), R::Scroll(-1));

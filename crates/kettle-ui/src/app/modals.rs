@@ -3745,6 +3745,9 @@ pub(super) struct ConfirmStops {
     /// A link sits above the buttons. Its stop is `buttons`, and it comes
     /// first in focus order, as it does on screen.
     pub link: bool,
+    /// A "Don't ask again" checkbox sits between the link and the buttons.
+    /// Its stop is the one after the link's (`buttons + link`).
+    pub checkbox: bool,
     /// The buttons are stacked in one column instead of sharing a row.
     pub stacked: bool,
 }
@@ -3765,6 +3768,7 @@ pub(super) fn confirm_dialog_keypress(
         ConfirmStops {
             buttons: num_buttons,
             link: false,
+            checkbox: false,
             stacked: false,
         },
         key,
@@ -3773,12 +3777,14 @@ pub(super) fn confirm_dialog_keypress(
 
 /// [`confirm_dialog_keypress`] for any arrangement of stops.
 ///
-/// Focus order is what is on screen: the link, then the buttons. Tab and
-/// Shift+Tab walk it and wrap. Left and Right walk it and stop at the ends.
-/// Up and Down do the same wherever something sits above or below: always in
-/// a stack of buttons, and between the link and the row under it. Only a
-/// plain row of buttons has nothing vertical to reach, so there Up and Down
-/// scroll the body, as PageUp, PageDown, Home and End do in every dialog.
+/// Focus order is what is on screen: the link, the checkbox, then the
+/// buttons. Tab and Shift+Tab walk it and wrap. Left and Right walk it and
+/// stop at the ends. Up and Down do the same wherever something sits above or
+/// below: always in a stack of buttons, and between the link, the checkbox
+/// and the row under them. Only a plain row of buttons has nothing vertical
+/// to reach, so there Up and Down scroll the body, as PageUp, PageDown, Home
+/// and End do in every dialog. Enter on the checkbox activates it, which
+/// toggles it.
 pub(super) fn confirm_stop_keypress(
     current_focus: usize,
     stops: ConfirmStops,
@@ -3788,17 +3794,23 @@ pub(super) fn confirm_stop_keypress(
     if num_buttons == 0 {
         return ConfirmKeyResult::Cancel;
     }
-    let count = num_buttons + usize::from(stops.link);
+    // The stops above the buttons, in focus order: the link, the checkbox.
+    let lead = usize::from(stops.link) + usize::from(stops.checkbox);
+    let count = num_buttons + lead;
+    let checkbox_stop = num_buttons + usize::from(stops.link);
     // Position in focus order, and the stop at a position.
-    let lead = usize::from(stops.link);
     let position = if stops.link && current_focus == num_buttons {
         0
+    } else if stops.checkbox && current_focus == checkbox_stop {
+        usize::from(stops.link)
     } else {
         current_focus.min(num_buttons - 1) + lead
     };
     let stop_at = |position: usize| {
         if stops.link && position == 0 {
             num_buttons
+        } else if stops.checkbox && position == usize::from(stops.link) {
+            checkbox_stop
         } else {
             position - lead
         }
@@ -3837,18 +3849,19 @@ pub(super) fn confirm_stop_keypress(
                 next()
             }
         }
-        // A row under a link: Up reaches the link from any button, and Down
-        // returns to the first button, the safe one.
-        ConfirmKey::Up if stops.link => {
+        // A row under a link or checkbox: Up climbs to the stop just above
+        // it from any button, and Down from the last stop above returns to
+        // the first button, the safe one.
+        ConfirmKey::Up if lead > 0 => {
             if position == 0 {
                 ConfirmKeyResult::Ignore
             } else {
-                ConfirmKeyResult::Move(num_buttons)
+                ConfirmKeyResult::Move(stop_at(position.min(lead) - 1))
             }
         }
-        ConfirmKey::Down if stops.link => {
-            if position == 0 {
-                ConfirmKeyResult::Move(0)
+        ConfirmKey::Down if lead > 0 => {
+            if position < lead {
+                ConfirmKeyResult::Move(stop_at(position + 1))
             } else {
                 ConfirmKeyResult::Ignore
             }
@@ -3951,6 +3964,7 @@ pub(super) fn confirm_key_outcome(
     let stops = ConfirmStops {
         buttons: dialog.buttons.len(),
         link: dialog.link_stop().is_some(),
+        checkbox: dialog.checkbox_stop().is_some(),
         stacked: context.stacked,
     };
     match confirm_stop_keypress(dialog.focus_idx, stops, key) {
