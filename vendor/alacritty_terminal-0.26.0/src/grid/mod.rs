@@ -257,7 +257,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     fn increase_scroll_limit(&mut self, count: usize) {
         let count = min(count, self.max_scroll_limit - self.history_size());
         if count != 0 {
-            self.raw.initialize(count, self.columns);
+            let max_len = self.max_scroll_limit.saturating_add(self.lines);
+            self.raw.initialize_history(count, self.columns, max_len);
         }
     }
 

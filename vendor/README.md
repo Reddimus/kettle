@@ -365,6 +365,16 @@ date. Recheck that before upgrading a crate or dropping a patch.
   compares compacting and full-width terminals under random output,
   controls and resizes. Upstream `master` at `791efff6` (2026-11-18) still
   stores full rows.
+- Local changes: a growing history reserves rows geometrically
+  (`Storage::initialize_history`). Upstream's `Storage::initialize` reserves
+  1,000 rows at a time and rotates the whole ring before each reservation,
+  so filling a history of N rows moved O(N²/1000) rows: about 6 s for
+  1,000,000 lines, in the parser under the terminal lock. History growth now
+  reserves an eighth of the buffer (at least 1,000 rows, never past the
+  scrollback limit plus the screen), which rotates the ring O(log N) times;
+  the spare rows are compact placeholders. `grid/storage.rs` counts the
+  reservations for 200,000 rows and `grid/tests.rs` checks the rows' order.
+  Not yet checked against upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since

@@ -1,4 +1,4 @@
-use std::cmp::max;
+use std::cmp::{max, min};
 use std::mem;
 use std::mem::MaybeUninit;
 use std::ops::{Index, IndexMut, Range};
@@ -141,6 +141,28 @@ impl<T> Storage<T> {
             // New rows store one blank cell until they are used. Writing to
             // a row stores its full width first.
             let realloc_size = self.inner.len() + max(additional_rows, MAX_CACHE_SIZE);
+            self.inner
+                .resize_with(realloc_size, || Row::new_compact(columns));
+        }
+
+        self.len += additional_rows;
+    }
+
+    /// Grow history by `additional_rows`, reserving rows geometrically (an
+    /// eighth of the buffer, at most up to `max_len`). Each reservation
+    /// rotates the whole ring once, so filling a history of N rows rotates it
+    /// O(log N) times instead of N / MAX_CACHE_SIZE times.
+    #[inline]
+    pub fn initialize_history(&mut self, additional_rows: usize, columns: usize, max_len: usize)
+    where
+        T: Default,
+    {
+        if self.len + additional_rows > self.inner.len() {
+            self.rezero();
+
+            let needed = self.len + additional_rows;
+            let step = max(additional_rows, max(MAX_CACHE_SIZE, self.inner.len() / 8));
+            let realloc_size = min(self.inner.len() + step, max(max_len, needed)).max(needed);
             self.inner
                 .resize_with(realloc_size, || Row::new_compact(columns));
         }
@@ -855,5 +877,50 @@ mod tests {
         let mut row = Row::new(1);
         row[Column(0)] = content;
         row
+    }
+    /// Growing a history one row at a time, as `Grid::scroll_up` does, rezeroes
+    /// (rotates) the whole ring each time it reserves rows. Reserving an eighth
+    /// of the buffer keeps that to O(log N) reservations: 200,000 rows took 200
+    /// with `initialize`'s fixed `MAX_CACHE_SIZE` step.
+    #[test]
+    fn initialize_history_reserves_geometrically() {
+        let lines = 24;
+        let rows = 200_000;
+        let max_len = rows + lines;
+        let mut storage = Storage::<char>::with_capacity(lines, 1);
+        let mut reservations = 0;
+        for _ in 0..rows {
+            storage.rotate(1);
+            let before = storage.inner.len();
+            storage.initialize_history(1, 1, max_len);
+            if storage.inner.len() != before {
+                reservations += 1;
+            }
+        }
+
+        assert_eq!(storage.len, max_len);
+        assert!(
+            reservations <= 64,
+            "{reservations} reservations for {rows} rows"
+        );
+        assert!(
+            storage.inner.len() <= max_len,
+            "reserved past the history limit"
+        );
+
+        // The last reservation stops at the limit, and a full history reserves nothing.
+        let full = storage.inner.len();
+        storage.initialize_history(0, 1, max_len);
+        assert_eq!(storage.inner.len(), full);
+    }
+
+    /// A reservation never ends short of the rows asked for, even past `max_len`.
+    #[test]
+    fn initialize_history_covers_the_request() {
+        let mut storage = Storage::<char>::with_capacity(3, 1);
+        storage.initialize_history(5_000, 1, 10);
+
+        assert_eq!(storage.len, 5_003);
+        assert!(storage.inner.len() >= 5_003);
     }
 }

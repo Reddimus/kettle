@@ -946,3 +946,24 @@ fn region_scrolls_match_the_row_by_row_swap() {
         assert_eq!(grid.history_origin, expected.history_origin, "{case}");
     }
 }
+
+/// History grown far past the old fixed reservation (1000 rows) keeps every
+/// row in order: geometric reservation changes when the ring is rezeroed, not
+/// what it holds.
+#[test]
+fn history_growth_keeps_rows_in_order() {
+    let rows = 25_000;
+    let mut grid = Grid::<usize>::new(3, 1, rows);
+    for id in 1..=rows {
+        grid[Line(2)][Column(0)] = id;
+        grid.scroll_up(&(Line(0)..Line(3)), 1);
+    }
+
+    assert_eq!(grid.history_size(), rows);
+    // The newest row is on the screen, one line above the bottom.
+    assert_eq!(grid[Line(1)][Column(0)], rows);
+    for back in 0..rows - 1 {
+        let line = Line(1 - 1 - back as i32);
+        assert_eq!(grid[line][Column(0)], rows - 1 - back, "line {line:?}");
+    }
+}
