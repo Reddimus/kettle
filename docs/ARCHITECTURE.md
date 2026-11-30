@@ -6600,7 +6600,10 @@ sessions. The cold-launch quick-window identity is assigned when App is built,
 before Lua startup actions or session snapshots. Existing window activation
 paths update the same visibility/focus-return model. macOS screen selection,
 placement and animation use logical AppKit points, moving before resizing so
-mixed screen scales cannot reinterpret destination dimensions.
+mixed screen scales cannot reinterpret destination dimensions. AppKit keeps a
+floating window's top below the menu bar, so the target's top is the visible
+frame's, and a top slide starts wholly above the screen at the pop-up menu
+level, returning to the floating level once it settles or hides.
 
 `kettle quick-terminal` uses `kettle-ctl` activation with a validated
 `toggle_quick_terminal` action and the existing per-launch idempotency key,

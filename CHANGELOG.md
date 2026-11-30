@@ -1901,6 +1901,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   also in a GNOME session without a Settings portal.
 - With `reduce-motion = off`, the quick terminal slides in even when the
   system's Reduce Motion is on or cannot be read.
+- On macOS the quick terminal slides in at the default top position too,
+  instead of appearing at once below the menu bar.
 - The resize chip no longer redraws an unchanged window about 30 times a
   second while it shows.
 - Reduced motion now holds the starfield and animated background images still

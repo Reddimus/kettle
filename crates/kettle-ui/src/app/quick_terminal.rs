@@ -7,6 +7,8 @@ trait VisibilityWindow {
     fn has_focus(&self) -> bool;
     fn set_visible(&self, visible: bool);
     fn set_minimized(&self, minimized: bool);
+    /// Return a window lifted for a slide to its floating level.
+    fn settle_level(&self);
 }
 
 impl VisibilityWindow for winit::window::Window {
@@ -21,6 +23,9 @@ impl VisibilityWindow for winit::window::Window {
     }
     fn set_minimized(&self, minimized: bool) {
         self.set_minimized(minimized);
+    }
+    fn settle_level(&self) {
+        quick::native::set_lifted(self, false);
     }
 }
 
@@ -51,6 +56,8 @@ fn dispatch_visibility_toggle(
 }
 
 fn hide_native_window(window: &impl VisibilityWindow, wayland: bool) {
+    // A hide can cut a slide short, on a path that never steps it again.
+    window.settle_level();
     window.set_visible(false);
     if wayland {
         window.set_minimized(true);
@@ -82,7 +89,10 @@ impl App {
                 .with_titlebar_buttons_hidden(true)
                 .with_fullsize_content_view(true);
         }
-        if let Some(rect) = self.quick_geometry(el) {
+        if let Some(rect) = self
+            .quick_screen(el)
+            .map(|screen| self.quick_geometry(screen))
+        {
             attrs = attrs
                 .with_position(quick::window_position(rect.x, rect.y))
                 .with_inner_size(quick::window_size(rect));
@@ -90,8 +100,8 @@ impl App {
         attrs
     }
 
-    fn quick_geometry(&self, el: &ActiveEventLoop) -> Option<Rect> {
-        let screen = quick::native::active_screen().or_else(|| {
+    fn quick_screen(&self, el: &ActiveEventLoop) -> Option<quick::Screen> {
+        quick::native::active_screen().or_else(|| {
             let pointer = (!self.quick_terminal.wayland)
                 .then(windowing::cursor_screen_pos)
                 .flatten();
@@ -125,19 +135,22 @@ impl App {
                 p.to_logical::<i32>(monitor.scale_factor()),
                 s.to_logical::<u32>(monitor.scale_factor()),
             );
-            Some(Rect {
+            Some(quick::Screen::whole(Rect {
                 x: p.x,
                 y: p.y,
                 width: s.width,
                 height: s.height,
-            })
-        })?;
-        Some(quick::session_geometry(
+            }))
+        })
+    }
+
+    fn quick_geometry(&self, screen: quick::Screen) -> Rect {
+        quick::session_geometry(
             screen,
             self.cfg.quick_terminal_position,
             self.cfg.quick_terminal_size,
             self.quick_terminal.wayland,
-        ))
+        )
     }
 
     pub(super) fn reconcile_quick_hotkey(&mut self) {
@@ -301,17 +314,20 @@ impl App {
             || self.quick_terminal.previous_window.is_some();
         match self.quick_terminal.model.toggle(can_return) {
             Effect::Show => {
-                let rect = self.quick_geometry(el);
+                let screen = self.quick_screen(el);
+                let rect = screen.map(|screen| self.quick_geometry(screen));
                 let animate =
                     quick::can_slide(self.quick_terminal.wayland, || self.quick_slide_allowed());
-                self.quick_terminal.slide = rect.filter(|_| animate).map(|rect| {
-                    quick::Slide::new(
-                        seq,
-                        rect,
-                        self.cfg.quick_terminal_position,
-                        std::time::Instant::now(),
-                    )
-                });
+                self.quick_terminal.slide =
+                    screen.zip(rect).filter(|_| animate).map(|(screen, rect)| {
+                        quick::Slide::new(
+                            seq,
+                            rect,
+                            screen.frame,
+                            self.cfg.quick_terminal_position,
+                            std::time::Instant::now(),
+                        )
+                    });
                 self.quick_terminal.focus_check = None;
                 if let Some(mut ws) = self.windows.remove(&seq) {
                     if let Some(window) = ws.window.as_ref() {
@@ -323,14 +339,12 @@ impl App {
                                 .size
                                 .show(seq, window.as_ref(), rect, maximized);
                         } else if let Some(rect) = rect {
-                            let (x, y) = self
-                                .quick_terminal
-                                .slide
-                                .as_ref()
-                                .map_or((rect.x, rect.y), |slide| {
-                                    slide.position(std::time::Instant::now()).0
-                                });
-                            quick::place_window(window.as_ref(), rect, (x, y));
+                            match &self.quick_terminal.slide {
+                                Some(slide) => quick::begin_slide(window.as_ref(), slide, rect),
+                                None => {
+                                    quick::place_window(window.as_ref(), rect, (rect.x, rect.y))
+                                }
+                            }
                         }
                         window.set_minimized(false);
                         window.set_visible(true);
@@ -466,20 +480,14 @@ impl App {
                 next = Some(next.map_or(now + quick::FRAME, |n| n.min(now + quick::FRAME)));
             }
         }
-        if let Some(slide) = &self.quick_terminal.slide {
-            let ((x, y), done) = slide.position(now);
-            if let Some(window) = self
-                .windows
-                .get(&slide.window)
-                .and_then(|ws| ws.window.as_ref())
-            {
-                window.set_outer_position(quick::window_position(x, y));
-            }
-            if done {
-                self.quick_terminal.slide = None;
-            } else {
-                next = Some(next.map_or(now + quick::FRAME, |n| n.min(now + quick::FRAME)));
-            }
+        let window = self
+            .quick_terminal
+            .slide
+            .as_ref()
+            .and_then(|slide| self.windows.get(&slide.window))
+            .and_then(|ws| ws.window.as_deref());
+        if let Some(due) = quick::step_slide(&mut self.quick_terminal.slide, window, now) {
+            next = Some(next.map_or(due, |n| n.min(due)));
         }
         next
     }
@@ -506,6 +514,9 @@ mod tests {
         fn set_minimized(&self, minimized: bool) {
             self.0.borrow_mut().push(("minimized", minimized));
         }
+        fn settle_level(&self) {
+            self.0.borrow_mut().push(("lifted", false));
+        }
     }
 
     #[test]
@@ -523,7 +534,7 @@ mod tests {
                 Effect::Hide { return_focus: true }
             );
             assert!(!model.visible);
-            let mut expected = vec![("visible", false)];
+            let mut expected = vec![("lifted", false), ("visible", false)];
             if wayland {
                 expected.push(("minimized", true));
             }

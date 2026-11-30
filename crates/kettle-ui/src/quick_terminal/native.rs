@@ -1,5 +1,7 @@
 //! Native quick-window hints and focus return. All AppKit calls run on the UI thread.
+#[cfg(target_os = "macos")]
 use super::Rect;
+use super::Screen;
 use winit::window::Window;
 
 #[derive(Default)]
@@ -83,21 +85,30 @@ impl PreviousApp {
     }
 }
 
-pub(crate) fn active_screen() -> Option<Rect> {
+pub(crate) fn active_screen() -> Option<Screen> {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::NSScreen;
         let mtm = objc2_foundation::MainThreadMarker::new()?;
         let screen = NSScreen::mainScreen(mtm)?;
         let frame = screen.frame();
+        let visible = screen.visibleFrame();
         let primary = NSScreen::screens(mtm).first()?.frame();
         // Keep AppKit points throughout placement, including across screen scales.
         // Winit logical positions use a top-left origin relative to the primary screen.
-        Some(Rect {
-            x: frame.origin.x as i32,
-            y: (primary.size.height - frame.origin.y - frame.size.height) as i32,
-            width: frame.size.width as u32,
-            height: frame.size.height as u32,
+        let top = |rect: objc2_foundation::NSRect| {
+            (primary.size.height - rect.origin.y - rect.size.height) as i32
+        };
+        let y = top(frame);
+        Some(Screen {
+            frame: Rect {
+                x: frame.origin.x as i32,
+                y,
+                width: frame.size.width as u32,
+                height: frame.size.height as u32,
+            },
+            // The visible frame's top is the menu bar's bottom edge.
+            top: top(visible).max(y),
         })
     }
     #[cfg(not(target_os = "macos"))]
@@ -160,6 +171,36 @@ pub(crate) fn configure(window: &Window) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     x11_configure(window);
+}
+
+/// Raise the quick window to the pop-up menu level for a slide that starts
+/// above the screen, or return it to its floating level. AppKit keeps the
+/// top of a window below that level under the menu bar, so a top slide would
+/// otherwise hold still at its final frame. Other platforms place the
+/// window where asked and need no lift.
+pub(crate) fn set_lifted(window: &Window, lifted: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        if !lifted {
+            window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+            return;
+        }
+        use objc2_app_kit::{NSPopUpMenuWindowLevel, NSView};
+        use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: winit owns a live NSView, borrowed only on the main thread.
+        let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
+        if let Some(native) = view.window() {
+            native.setLevel(NSPopUpMenuWindowLevel);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, lifted);
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
