@@ -160,10 +160,13 @@ sequenceDiagram
   validated against the local/starting hostname so SSH sessions do not override
   local paths).
 
-Without shell integration, multi-pane closes treat panes as busy by default. With
-integration active, `ask-before-closing = busy` skips prompts for idle shells at
-a prompt even across multiple tabs or split panes while protecting running
-programs (`vim`, `ssh`, active jobs).
+The default `ask-before-closing = busy` asks the PTY whether a program is
+running, so it needs no integration: idle shells close without asking, and panes
+running `vim`, `ssh`, or another job ask first. The `busy-or-multiple`,
+`multiple-terminals`, and `always` modes count a pane as idle only when
+integration shows its shell at a prompt, so without integration a multi-pane
+close asks under all three. See
+[`ask-before-closing`](CONFIG.md#extended-keys).
 
 ### Command correlation
 

@@ -1,7 +1,7 @@
 .\" kettle.1 - manual page for kettle terminal emulator
 .\" Format: man-pages macros. Render preview: `man -l packaging/linux/kettle.1`
 .\" Render to text: `groff -man -Tutf8 packaging/linux/kettle.1 | less`
-.TH KETTLE 1 "2026-11-28" "kettle" "User Commands"
+.TH KETTLE 1 "2026-11-30" "kettle" "User Commands"
 .
 .SH NAME
 kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
@@ -812,6 +812,29 @@ toggle fullscreen
 .TP
 .B Menu
 open the right-click menu at the text cursor
+.PP
+.B ask\-before\-closing
+decides when closing a pane, tab or window asks first.
+.B busy
+(the default) asks only while a program other than an idle shell runs in a
+pane being closed; idle shells close at once.
+.B busy\-or\-multiple
+also asks when two or more panes would close;
+.BR multiple\-terminals ,
+.B always
+and
+.B never
+are the other values. The titlebar close button and Alt+F4 follow
+.B busy
+and
+.BR always ,
+ask under
+.B busy\-or\-multiple
+only for a one-pane window, and never ask under
+.BR multiple\-terminals .
+The dialog's Don't ask again box sets
+.B never
+when you confirm.
 .PP
 Close confirmations appear in a centered dialog with Cancel focused.
 Enter activates the focused button; Space activates on release; Esc cancels.

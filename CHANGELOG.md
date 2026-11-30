@@ -451,10 +451,19 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   XDG portal, a `+ ⌄` split button at widths `>= 520 pt`, active `≡` menu
   highlight, and matching rounded modal backdrop scrims.
 
-- `ask-before-closing` now defaults to `busy` (`When running`), prompting only
-  when a foreground command is running so idle shells close immediately across
-  panes and tabs, with a **Don't ask again** checkbox that writes
-  `ask-before-closing = never` on confirm.
+- Closing asks first only when a program is running. `ask-before-closing` now
+  defaults to `busy` (**When running**; it was `multiple-terminals`): closing a
+  pane, tab or window, including with the titlebar close button or Alt+F4, asks
+  when the PTY shows that any pane being closed runs a program other than an
+  idle shell, such as `sleep 600`, an editor started from the shell, or a pane
+  started as `vim`, `ssh` or a script. Idle shells close at once, however many
+  panes or tabs close. The new opt-in `busy-or-multiple` (**Running or
+  multiple**) also asks when two or more panes would close, and from the
+  titlebar asks only for a one-pane window. `multiple-terminals`, `always` and
+  `never` keep their meaning. The dialog's **Don't ask again** checkbox writes
+  `ask-before-closing = never` when you confirm. Settings, the Preferences menu
+  and the command palette offer every mode, and the menu's `always` row now
+  reads "Confirm close: always".
 
 - Simplified `README.md`, `CONTRIBUTING.md`, user guides, and crate comments,
   moving clipboard, selection, link, and paste-protection details to
@@ -816,20 +825,6 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   included, where the two overlap, and an open menu covers a notification
   beneath it. Fonts, row heights and where each row responds to the mouse are
   unchanged.
-- Closing a single pane, or a tab or window holding only one, asks first when a
-  program is running in it, as Terminal.app and iTerm2 do: a job such as
-  `sleep 600` or an editor started from the shell, or the pane's own program
-  when it was started as something other than a shell (`vim`, `ssh` or a script
-  as its command). That includes the titlebar close button and Alt+F4 on a
-  one-pane window; a window holding several panes still closes from the
-  titlebar at once unless the setting is `always`. An idle shell still closes
-  at once.
-  This is the new default, `ask-before-closing = busy-or-multiple`, which also
-  appears in the Preferences menu and the command palette. The menu's `always`
-  row now reads "Confirm close: always", since the titlebar is no longer
-  special to it alone. A config that sets
-  `multiple-terminals` keeps asking only when more than one pane would close.
-  Windows keeps the old behaviour for a single pane.
 - Tabs show their go-to-tab shortcut on every platform, taken from the key
   bindings: Alt+1 to Alt+9 on Linux and Windows, ⌘1 to ⌘9 on macOS, or whatever
   key you bound instead. Linux tabs showed none before, and macOS showed a fixed

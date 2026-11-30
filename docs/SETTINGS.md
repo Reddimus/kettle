@@ -120,7 +120,6 @@ wallpapers and animated starfields preview live behind it. See
 | Option | Config key | Notes |
 | --- | --- | --- |
 | Language | `language` | `Automatic` · `English` · `Español` (applies on restart). |
-| Ask before closing | `ask-before-closing` | `When running` (`busy`, default) · `When running or multiple` · `Multiple terminals` · `Always` · `Never`. |
 | Bell | `bell` | `Off` · `Visual flash` · `Attention` · `Visual flash and attention` (marks tab until answered). |
 | Completion overlay | `completion-overlay` | `Automatic` · `Off` (applies to new shells). |
 | Updates | `update-policy` | `Off` · `Notify` · `Install automatically` (default `auto`). |
@@ -151,6 +150,8 @@ wallpapers and animated starfields preview live behind it. See
 | Trim trailing spaces on copy | `copy-trim-whitespace` | `On` (default) drops line-end trailing spaces. |
 | Paste protection | `paste-protection` | `Automatic` · `Always` · `Off` ([Clipboard and paste](CLIPBOARD-AND-PASTE.md#paste-protection)). |
 | Clipboard access by programs | `osc52` | `Off` · `Copy only` · `Read only` · `Copy and read` ([OSC 52](CLIPBOARD-AND-PASTE.md#clipboard-access-by-programs-osc-52)). |
+| Ask before closing | `ask-before-closing` | `When running` (`busy`, default) · `Running or multiple` · `Multiple terminals` · `Always` · `Never` ([modes](CONFIG.md#extended-keys)). |
+
 ### Search
 
 | Option | Config key | Notes |
