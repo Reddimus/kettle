@@ -237,16 +237,16 @@ use that pipeline. Linux PRIMARY text takes precedence over the clipboard.
 Codex CLI 0.155.1 handles bare `Ctrl+V` itself. A successful image attachment
 appears as `[Image #1]` in its composer, without Kettle's thumbnail receipt.
 Kettle cannot confirm a client-owned clipboard read. Both `Ctrl+Shift+V` and
-`Ctrl+V` were verified with a clipboard bitmap in the local Codex composer;
-this does not assert that a prompt was submitted or a model read the image.
+`Ctrl+V` were verified with a clipboard bitmap in the Codex CLI 0.155.1
+composer; this does not assert that a prompt was submitted or a model read the
+image.
 Copying an existing image file pastes its path and does not create Kettle's
 bitmap thumbnail. Preview settings, focus, and later input also affect receipt
 visibility. These distinctions prevent a missing thumbnail from being mistaken
 for a failed attachment.
 
-Current local `codex --help` also exposes `-i, --image <FILE>...` for images
-attached to an initial prompt. This is the durable Codex fallback when starting
-a session:
+`codex --help` also lists `-i, --image <FILE>...` for images attached to an
+initial prompt. This is the durable Codex fallback when starting a session:
 
 ```sh
 codex --image ./screenshot.png "Inspect this image"
@@ -255,7 +255,7 @@ codex -i ./screenshot.png "Inspect this image"
 ```
 
 Under WSL, pass a path visible inside the distro, such as
-`/mnt/c/Users/me/Pictures/screenshot.png`. No equivalent Claude Code local-image
+`/mnt/c/path/to/screenshot.png`. No equivalent Claude Code local-image
 flag is claimed here; consult the installed client's current help for its
 supported attachment flows.
 

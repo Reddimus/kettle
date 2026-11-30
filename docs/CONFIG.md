@@ -664,7 +664,7 @@ never closes, an apostrophe that could close a string (`users'`) with no `'`
 closing it, or a string that runs on into more of its word after it closes
 (`"a"b`, `"$src"/a.txt`). On such a line only a path from a root at the start of
 a word opens, and relative and quoted paths are copied: nothing opens in
-`x 'tis A='/Users/me/a b/notes/my dir.txt'`.
+`x 'tis A='/tmp/example/a b/notes/my dir.txt'`.
 
 ### Selection and history controls
 

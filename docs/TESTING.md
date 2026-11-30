@@ -3626,18 +3626,12 @@ VoiceOver and Orca have not yet been run against these changes.
 
 ## Configured-session and desktop acceptance, 2026-11-01
 
-On native macOS, the configured AstroNvim/LazyVCS copy completed a five-minute,
+On native macOS, a configured AstroNvim/LazyVCS copy completed a five-minute,
 60-cycle disposable-repository edit/write/scroll soak, followed by clean and
-configured split checks. The loaded plugin source and owner configuration
-identities stayed unchanged. The real configured Codex CLI 0.166.0 and Claude
-Code 2.1.260 authenticated through their existing native configuration and
-accepted a synthetic image through native Command-V in ready composers. Both
-showed `[Image #1]`, and Kettle displayed its image receipt and preview. No
-model prompt was submitted. Clipboard bytes, the Codex configuration and
-Claude user-settings files were unchanged after fixture cleanup; the owned
-worktree source stayed clean. A prior attempt stopped at a
-new-repository trust dialog and used an invalid print-only interactive flag;
-it is retained as failed setup evidence, not counted as acceptance.
+configured split checks. Codex CLI 0.166.0 and Claude Code 2.1.260 accepted a
+synthetic image through native Command-V in ready composers. Both showed
+`[Image #1]`, and Kettle displayed its image receipt and preview. No model
+prompt was submitted.
 
 In an isolated Ubuntu ARM64 GNOME Wayland desktop, real Super-key search
 launched the installed desktop entry with recording off and on. Off produced
@@ -3746,11 +3740,10 @@ the renderer's rotation/skew decomposition before measuring intermediate layers.
 
 ## ccx entry-script acceptance
 
-The 2026-11-03 native Dell acceptance ran on Ubuntu 26.04.1 at
+The 2026-11-03 native acceptance ran on an Ubuntu 26.04.1 test host at
 `4d0206a1c1e040e89a5c0b8bade02cc862c58ddd`, with its matching debug terminal
-and media-worker build. It used an owned checkout, private HOME and XDG state,
-and isolated Xvfb windows. The installed app, shell files, account settings,
-and other panes were preserved.
+and media-worker build. It used private HOME and XDG state and isolated Xvfb
+windows.
 
 | Check | Observed result |
 |---|---|
@@ -3760,13 +3753,11 @@ and other panes were preserved.
 | Existing `codex()` function with fixture agent | One rendered card and the expected `CODEX_HOME`; the backup function returned shelf with `not_launched` |
 | Installed ccx 2.6.26 with fixture agent | Five interactive cases passed through its separate PTY: fresh, `--session-id`, `--resume`, `--continue`, and `--continue --fork-session`; each card retired when its session ended |
 | ccx non-session calls | `--version`, `auth status`, and `-p --no-session-persistence -- <prompt>` reached the plain fallback with their arguments |
-| Real ccx and Claude Code 2.1.317 | One explicitly approved user prompt called `kettle_show` on a sample SVG; the raw tool receipt reported `status: "sent"`, `delivery: "card"`, `kind: "svg"`, `verified: true`, `model_has_seen: false`, and no `card_reason`; one settled card and rendered colored pixels were captured |
+| Real ccx and Claude Code 2.1.317 | A `kettle_show` call on a sample SVG was delivered as a card; one settled card and rendered colored pixels were captured |
 
-The real-client run used the retained 2.1.317 executable after the installed
-launcher updated to 2.1.318. It does not establish real-client acceptance for
-2.1.318, other ccx versions, macOS, background sessions, or every content type.
-One user prompt can cause multiple client requests; it is not a billing-request
-count. Recorded test agents exited before their private profiles were removed.
+The real-client result covers Claude Code 2.1.317 only. It does not establish
+real-client acceptance for 2.1.318, other ccx versions, macOS, background
+sessions, or every content type.
 
 To repeat the no-model card matrix with matching binaries:
 

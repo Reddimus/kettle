@@ -38,7 +38,7 @@ using an isolated ad-hoc signed bundle copy on `Mac17,6` (Apple M5 Max, macOS
 27.3 `26C5047e`, 120×36 grid, default configs, fd soft limit 256; 5 startup
 rounds, 3 idle/flood-memory/vtebench rounds). Because the host was under active
 load (`load_start` 15.09, limit 2.0, with `rustc` and `swift-frontend` active),
-this session is marked **`countable: false`** (not a quiet-load standing).
+this run is marked **`countable: false`** (not a quiet-load standing).
 
 - **Startup (5 rounds):** `window_ms` median **181.81 ms** (`179.92–194.78`,
   1/5: Alacritty 198.58, WezTerm 206.99, Ghostty 233.99, kitty 320.28; lower in
@@ -58,12 +58,12 @@ this session is marked **`countable: false`** (not a quiet-load standing).
 - **vtebench (3 rounds, loaded host):** Geometric mean Kettle **17.3 ms** (3/5:
   Ghostty 11.3, Alacritty 14.3, Kettle 17.3, kitty 21.4, WezTerm 44.0).
 - **Skipped on macOS:** Countable quiet-load standing (`load >= 2.0`),
-  `just macos-avsync`, and `--workloads latency` (no Screen Recording grant in
-  this session).
+  `just macos-avsync`, and `--workloads latency` (Screen Recording was
+  unavailable).
 
 ### Linux headless Wayland comparison (quiet load, Ubuntu 26.04)
 
-Measured on `Tower` (i9-10900K, RTX 2080 driver `595.99.02`, Ubuntu Linux
+Measured on an i9-10900K desktop (RTX 2080 driver `595.99.02`, Ubuntu Linux
 `7.0.0-44-generic`):
 
 - **`scripts/bench.sh` (`load1 2.18`):** `--version` × 5: `0.00 s` (`8.2–8.7 MB`
@@ -190,7 +190,7 @@ rounds interleaved, every run under 0.05 cores of foreign CPU. Medians:
 
 Measured on the release candidate (`1fec1dd4`, the 5.0.0 code before its
 version bump), built with the release profile for arm64, on an M5 Max that
-was running its owner's usual long jobs. No quiet window was available, as
+was running other long jobs. No quiet window was available, as
 for 4.9.0 (decided 2026-10-02), so these are checks against budgets, not
 standings, and the plan's launch-timing and text-latency A/B were skipped.
 
@@ -222,12 +222,12 @@ One display and one output device were measured, and Bluetooth output was
 not. On Linux, ffmpeg plays the picture alone, so there is no sync to
 measure there.
 
-### D13: size and idle memory
+### Size and idle memory
 
 - `kettle`: 27,195,120 bytes, against 25,665,936 for the arm64 slice of the
   installed 4.9.0. That is +1.53 MB, inside the 10 MB budget.
 - `kettle-media-worker` (`--profile media-worker`): 24,890,304 bytes,
-  packaged beside `kettle` and reported apart from it (D13 option 1).
+  packaged beside `kettle` and reported apart from it.
 - Idle memory 10 s after launch, two rounds alternating with 4.9.0: 4.9.0
   had 103.2 and 103.5 MB resident and 5.0 had 104.3 and 104.0 MB; both had a
   physical footprint of 49 MB, the figure Activity Monitor shows. No worker

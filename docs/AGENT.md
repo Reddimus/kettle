@@ -1196,7 +1196,7 @@ timestamps, sought by time: its frames stand for their instants within one
 frame's length, which the index gives as the tolerance. A single frame is a
 one-frame sheet, labeled like the rest. There is no `structuredContent`: Codex hands the
 model an image only from a result without it, and a literal `null` stops
-Claude Code reading the index (V-S(d) evidence; Appendix A asked for `null`).
+Claude Code reading the index.
 The whole response, base64 image and index together, fits the 768 KiB
 response line in either MCP era: the JPEG is tried at falling qualities, then
 shrunk a quarter at a time, and a sheet that fits nowhere is `too_large`;
@@ -1242,7 +1242,7 @@ finds only in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`,
 `/run/current-system/sw/bin` and the Nix profile, never in `PATH`, and runs
 only when trusted (see [SECURITY.md](../SECURITY.md)).
 
-The full server's instructions say, in Appendix A's words, to use
+The full server's instructions say to use
 `kettle_video_frames` to inspect a video, since Read and view_image cannot;
 to narrow the window around the moment that matters or take one frame; that
 the sheet is what was seen, not the whole video; not to ask for the same

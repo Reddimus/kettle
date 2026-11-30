@@ -53,9 +53,9 @@ CPU/`wl_shm` headless Weston). Verified the release binaries built from
 
 - **Live composited AppKit `screencapture` sign-off:** A read-only
   `screencapture -x` probe failed (`could not create image from display`;
-  Screen Recording permission denied in this automation session), so live
-  composited desktop captures after `#968`, `#970`, `#975`, `#980`, `#981`, and
-  `#983` remain required on the maintainer's interactive session before tagging.
+  Screen Recording was unavailable), so live composited desktop captures after
+  `#968`, `#970`, `#975`, `#980`, `#981`, and `#983` remain required in an
+  interactive session with Screen Recording before tagging.
 - Live Reduce Transparency toggle (covered by portable policy unit tests).
 - Physical Dock magnification and `Cmd-Tab` app switcher.
 - Physical Intel and mixed-DPI displays.
@@ -133,9 +133,8 @@ with packaged 5.9.0, then reopened it three times. The first reopen started
 one new-version window; later reopens reused it, and the old PTY remained
 usable. This was native Finder/LaunchServices activation with an isolated
 bundle identifier and ad-hoc signatures, not a physical Dock-click or official
-signature test. Separately, the owner's actual Dock clicks started installed
-5.8.2 beside the existing 5.8.0 process; subsequent clicks were observed to
-focus the newer window. Both owner processes stayed open.
+signature test. Separately, physical Dock clicks started an installed 5.8.2
+beside a running 5.8.0 process; subsequent clicks focused the newer window.
 
 Fresh composited appearance captures, Reduce Transparency, Dock and
 app-switcher pixels, VoiceOver speech and Japanese IME acceptance remain
@@ -224,8 +223,8 @@ Passed with native composited captures and isolated candidate windows:
   TokyoNight Night through private config reload.
 - The exact signed bundle passed modal-shortcut, native-titlebar and Dock-menu
   smokes. The Dock check verified its window list, minimized New Tab restore,
-  and New Window effect alongside the owner's installed session, selecting
-  only the candidate's bundle/process identity.
+  and New Window effect alongside another installed Kettle, selecting only
+  the candidate's bundle/process identity.
 - Finder rendered the exact candidate icon with a parallel inset face and
   centered terminal mark. IconServices and the loose `AppIcon.icns` fallback
   were rendered separately at 256 px and inspected; both resources are present.
@@ -276,7 +275,7 @@ also covers live Reduce Transparency, the Dock, Finder and app-switcher icons,
 Dock magnification, mixed-DPI transitions, physical Intel and screen-reader
 acceptance.
 
-This session had neither Screen Recording nor Accessibility permission:
+Screen Recording and Accessibility permission were unavailable:
 `screencapture` could not create an image of any window or display, and
 Accessibility queries returned `kAXErrorAPIDisabled`. The macOS window
 treatment has not changed since the 5.6.0 run below, where those checks
@@ -286,8 +285,7 @@ unchanged.
 
 The `modal-shortcuts`, `native-titlebar` and `dock-menu` smokes did not run
 either: System Events refused automation (-1743), and other Kettle processes
-were running. System settings and the owner's Kettle processes were preserved,
-and no production installation occurred. Final tagged-package publication and
+were running. No production installation occurred. Final tagged-package publication and
 upgrade checks remain separate gates.
 
 ## 5.6.0 cut - 2026-10-28
@@ -317,8 +315,7 @@ Passed with native application screenshots and input in isolated windows:
 
 Not run: live Reduce Transparency, running/closed-but-pinned Dock, Finder and
 app-switcher icon captures, Dock magnification, mixed-DPI transitions, physical
-Intel and screen-reader acceptance. System settings and the owner's existing
-Kettle processes were preserved; app-window captures omit the Dock. Decorated
+Intel and screen-reader acceptance. App-window captures omit the Dock. Decorated
 screenshots were inspected in the release session; private renderer-frame
 captures and process-closure receipts were retained separately. No production
 installation occurred. Final tagged-package publication and upgrade checks
@@ -599,8 +596,8 @@ passed against published v4.5.2; `kettle-update` is unchanged since then.
 `icns-smoke` was skipped again: this host has Xcode 27, and the release icon
 script requires Xcode 26.x. The macOS 26 CI icon job covers it.
 `dock-menu-smoke` could not drive System Events, because macOS denied Apple
-Events to this session's host process (-1743); granting it Automation
-permission was out of scope. Dock icon capture remains unavailable.
+Events (-1743) without Automation permission. Dock icon capture remains
+unavailable.
 
 ## 4.7.0 cut - 2026-09-28
 
@@ -775,8 +772,7 @@ universal `kettle.app` built from the clean cut commit `5c12f96f`, replicating
 steps exactly — both `--target` release builds, `lipo`,
 `scripts/compile-macos-app-icon.sh` through Xcode 26.6, and the PlistBuddy
 version patch. `lipo -archs` reports `x86_64 arm64` and
-`CFBundleShortVersionString` is `4.3.0`. The plist was patched through a copy,
-so the cut worktree stayed clean at that SHA; verified after the run.
+`CFBundleShortVersionString` is `4.3.0`.
 
 This release adds a macOS keybinding default and changes no rendering,
 material, window chrome or icon code. The window and icon checks below are
@@ -818,8 +814,7 @@ universal `kettle.app` built from the clean cut commit `c57b0328`, replicating
 steps exactly — both `--target` release builds, `lipo`,
 `scripts/compile-macos-app-icon.sh` through Xcode 26.6, and the PlistBuddy
 version patch. `lipo -archs` reports `x86_64 arm64` and
-`CFBundleShortVersionString` is `4.2.0`. The plist was patched through a copy,
-so the cut worktree stayed clean at that SHA; verified after the run.
+`CFBundleShortVersionString` is `4.2.0`.
 
 This release adds a macOS Dock context menu. It touches the application
 delegate and `NSApplication.windowsMenu`, but no rendering, material, window
@@ -857,9 +852,8 @@ is visibly compositing. The 4.0.1 run has the working method for that question
 (a second kettle instance as an opaque backdrop, judged from a composited
 screenshot); it was not repeated here because no rendering code changed.
 
-**Toggling Reduce Transparency live.** Not attempted. It is a system
-accessibility setting, and this session does not change system settings. The
-portable policy tests still cover the Reduce Transparency state; what stays
+**Toggling Reduce Transparency live.** Not attempted, because it changes a
+system accessibility setting. The portable policy tests still cover the Reduce Transparency state; what stays
 unproven is that the material disappears and returns *live*.
 
 **Dock magnification, and the running / closed-but-pinned Dock icon
@@ -882,8 +876,7 @@ universal ad-hoc-signed `kettle.app` built from the clean cut commit
 `Package (macOS .app bundle)` steps exactly — both `--target` release builds,
 `lipo`, `scripts/compile-macos-app-icon.sh` through Xcode 26.6, and the
 PlistBuddy version patch. `lipo -archs` reports `x86_64 arm64` and
-`CFBundleShortVersionString` is `4.1.0`. The plist was patched through a copy,
-so the cut worktree stayed clean at that SHA; verified after the run.
+`CFBundleShortVersionString` is `4.1.0`.
 
 This release changes keyboard handling only — no rendering, material, window
 chrome or icon code is touched — so the gate is run as policy rather than
@@ -940,8 +933,7 @@ ad-hoc-signed `kettle.app` built from the exact clean cut
 `Build (macOS universal)` and `Package (macOS .app bundle)` steps: both
 `--target` release builds, `lipo`, `scripts/compile-macos-app-icon.sh`, and the
 PlistBuddy version patch. `lipo -archs` reports `x86_64 arm64` and the bundle's
-`CFBundleShortVersionString` is `4.0.1`. The plist was patched through a copy so
-the cut worktree stayed clean at that SHA, verified after the run.
+`CFBundleShortVersionString` is `4.0.1`.
 
 Window frames were captured with `screencapture -l<windowid>`, which reads only
 kettle's own window layer. An earlier full-screen capture was taken, found to
@@ -967,15 +959,15 @@ kettle was analysed or kept.
 ### Not run
 
 **Live Reduce Transparency toggle.** Toggling it means changing a system
-accessibility setting, which this session does not do unattended. The setting
-was confirmed off (`reduceTransparency = 0`) and left untouched. Not covered by
+accessibility setting, which this run did not do. The setting was off
+(`reduceTransparency = 0`). Not covered by
 any other check here: run it by hand before trusting the material under Reduce
 Transparency.
 
 **Dock magnification, and the running / closed-but-pinned Dock items.**
 Magnification is likewise a system setting. The Dock also never reached a
-capture: screenshots in this session are composited at the allowlist level, and
-the Dock is not one of the granted applications, so it is filtered out. The
+capture: screenshots were composited at the allowlist level, and the Dock was
+not one of the granted applications, so it was filtered out. The
 icon evidence above is the bundle's own resources, not what the Dock drew.
 
 **App-switcher icon.** The global Command-Tab switcher cannot be held open for
@@ -984,9 +976,8 @@ an application-scoped capture, unchanged from the 4.0.0 run.
 **`Assets.car` rendered appearance.** Only its presence and size were checked
 this cycle; the 4.0.0 run rendered both 256 px paths and compared them.
 
-No system setting was changed during this run. The appearance stayed Dark,
-Reduce Transparency stayed off, and the cut worktree was clean at
-`2234a265` afterwards.
+No system setting was changed during this run: the appearance was Dark and
+Reduce Transparency was off.
 
 ## 4.0.0 pre-release — 2026-08-24
 
@@ -1026,10 +1017,6 @@ off and untouched.
 
 **App-switcher icon.** App-scoped automation cannot keep the global Command-Tab
 switcher open for capture.
-
-System appearance was restored to Dark, Reduce Transparency to off, Dock
-auto-hide to on, and Dock magnification remained off. The cut worktree was
-still clean at the exact SHA after the run.
 
 ## 3.3.0 (2026-08-24)
 
@@ -1120,8 +1107,8 @@ switcher itself was not captured.
 **System appearance light with a dark theme.** The inverse of the #251 case. By
 the mechanism it is safe — the fix moves every macOS appearance application to
 after AppKit builds the caption, in either direction — but flipping the whole
-desktop's appearance was out of scope for this session, so it is reasoning
-rather than a run.
+desktop's appearance was not part of this run, so it is reasoning rather than
+a run.
 
 ## 3.2.0 — 2026-08-23
 
@@ -1198,10 +1185,9 @@ after   ....  RRRRRRRR      YYYYYYYYYY     GGGGGGGGGGGG      title beside them
 
 ### Not run
 
-**Toggling Reduce Transparency live.** This session could not change the
-setting: `defaults write com.apple.universalaccess` is refused by TCC, and the
-System Settings switch needs foreground pointer input, which the automation
-policy here blocks. The portable policy tests still cover the Reduce
+**Toggling Reduce Transparency live.** The setting could not be changed:
+`defaults write com.apple.universalaccess` is refused by TCC, and the System
+Settings switch needs foreground pointer input. The portable policy tests still cover the Reduce
 Transparency state; what stays unproven is that the material disappears and
 returns *live*, without a relaunch.
 
