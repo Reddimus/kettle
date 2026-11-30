@@ -665,7 +665,7 @@ impl SettingsLayout {
             {
                 SettingsHover::Reset(row.index)
             } else if data.control == SettingsControl::Choice && contains(row.chip_rect, cursor) {
-                if let Some(dir) = self.choice_click_direction(row.index, cursor) {
+                if let Some(dir) = self.choice_click_direction(set, row.index, cursor) {
                     SettingsHover::ChoiceStep(row.index, dir)
                 } else {
                     SettingsHover::Choice(row.index)
@@ -685,8 +685,17 @@ impl SettingsLayout {
     }
 
     /// Click direction (`-1` on `‹`, `1` on `›`, `None` in the middle) for a
-    /// `Choice` row's chip at `cursor`.
-    pub fn choice_click_direction(&self, row_index: usize, cursor: (f32, f32)) -> Option<i32> {
+    /// `Choice` row's chip at `cursor`. `None` for every other control: a
+    /// number row draws no chevrons, so a click anywhere on it steps forward.
+    pub fn choice_click_direction(
+        &self,
+        set: &SettingsOverlay,
+        row_index: usize,
+        cursor: (f32, f32),
+    ) -> Option<i32> {
+        if set.rows.get(row_index)?.control != SettingsControl::Choice {
+            return None;
+        }
         let row = self.rows.iter().find(|row| row.index == row_index)?;
         if !contains(row.chip_rect, cursor) {
             return None;

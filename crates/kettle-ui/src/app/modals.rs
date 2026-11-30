@@ -1260,7 +1260,7 @@ impl App {
             }
             kettle_render::SettingsHit::Field(visible_idx) => {
                 let choice_dir = if is_click && dir == 1 {
-                    layout.choice_click_direction(visible_idx, (mx, my))
+                    layout.choice_click_direction(&set, visible_idx, (mx, my))
                 } else {
                     None
                 };

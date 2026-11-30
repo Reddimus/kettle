@@ -428,15 +428,15 @@ fn choice_chevrons_and_overflow_scrollbar_thumb_work_cleanly() {
     let (cx, cy, cw, ch) = choice_row.chip_rect;
     let mid_y = cy + ch * 0.5;
     assert_eq!(
-        layout.choice_click_direction(0, (cx + 2.0, mid_y)),
+        layout.choice_click_direction(&set, 0, (cx + 2.0, mid_y)),
         Some(-1)
     );
     assert_eq!(
-        layout.choice_click_direction(0, (cx + cw * 0.5, mid_y)),
+        layout.choice_click_direction(&set, 0, (cx + cw * 0.5, mid_y)),
         None
     );
     assert_eq!(
-        layout.choice_click_direction(0, (cx + cw - 2.0, mid_y)),
+        layout.choice_click_direction(&set, 0, (cx + cw - 2.0, mid_y)),
         Some(1)
     );
     assert_eq!(
@@ -452,6 +452,20 @@ fn choice_chevrons_and_overflow_scrollbar_thumb_work_cleanly() {
         layout.hover_at(&set, center(value_row.chip_rect)),
         Some(SettingsHover::Value(2))
     );
+    // A number row draws no chevrons: a click at either edge of its chip
+    // has no direction, so it steps forward as a click always did.
+    let (vx, vy, vw, vh) = value_row.chip_rect;
+    for x in [vx + 2.0, vx + vw * 0.5, vx + vw - 2.0] {
+        assert_eq!(
+            layout.choice_click_direction(&set, 2, (x, vy + vh * 0.5)),
+            None,
+            "number row at x={x}"
+        );
+        assert_eq!(
+            layout.hover_at(&set, (x, vy + vh * 0.5)),
+            Some(SettingsHover::Value(2))
+        );
+    }
     // 4 rows fit easily at 1280x820 -> no scrollbar thumb.
     assert_eq!(settings_scrollbar_thumb(&layout, set.rows.len()), None);
 
