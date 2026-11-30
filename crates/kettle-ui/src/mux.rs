@@ -1884,6 +1884,28 @@ impl Node {
     /// split's rect (the drag handler, via `ratio_from_pos`) already hold the
     /// divider `MIN_SPLIT_PX` away from either edge; this only rejects the
     /// non-finite and out-of-range values a caller without a rect could pass.
+    /// Equalize the split addressed by `path` and every split inside it, as
+    /// [`Node::equalize`] does for a whole tab. False on a stale path.
+    fn equalize_at(&mut self, path: &[bool]) -> bool {
+        let Some((&go_b, rest)) = path.split_first() else {
+            if matches!(self, Node::Leaf(_)) {
+                return false;
+            }
+            self.equalize();
+            return true;
+        };
+        match self {
+            Node::Split { a, b, .. } => {
+                if go_b {
+                    b.equalize_at(rest)
+                } else {
+                    a.equalize_at(rest)
+                }
+            }
+            Node::Leaf(_) => false,
+        }
+    }
+
     fn set_ratio_at(&mut self, path: &[bool], ratio: f32) -> bool {
         match self {
             Node::Split { ratio: r, a, b, .. } => match path.split_first() {
@@ -3857,6 +3879,15 @@ impl Mux {
             .get_mut(tab)
             .map(|t| t.root.set_ratio_at(path, ratio))
             .unwrap_or(false)
+    }
+
+    /// Give every pane inside the split addressed by `path` in `tab` an equal
+    /// share, leaving the rest of the tab as it is. False on a stale path.
+    /// Call `resize_all` afterward to update the PTYs.
+    pub fn equalize_split(&mut self, tab: usize, path: &[bool]) -> bool {
+        self.tabs
+            .get_mut(tab)
+            .is_some_and(|t| t.root.equalize_at(path))
     }
 
     /// Toggle zoom (maximize the focused pane) for the active tab.
@@ -8490,6 +8521,51 @@ mod node_tests {
             };
         }
         node
+    }
+
+    /// A double-click on a divider evens out only the split it addresses and
+    /// the splits inside it: the rest of the tab keeps its ratios, and a path
+    /// that no longer names a split changes nothing.
+    #[test]
+    fn equalize_at_evens_out_only_the_addressed_split() {
+        let ratio = |node: &Node| match node {
+            Node::Split { ratio, .. } => *ratio,
+            Node::Leaf(_) => panic!("a split"),
+        };
+        let inner = Node::Split {
+            dir: Dir::Vertical,
+            ratio: 0.8,
+            a: Box::new(Node::Leaf(2)),
+            b: Box::new(Node::Split {
+                dir: Dir::Vertical,
+                ratio: 0.9,
+                a: Box::new(Node::Leaf(3)),
+                b: Box::new(Node::Leaf(4)),
+            }),
+        };
+        let mut root = Node::Split {
+            dir: Dir::Horizontal,
+            ratio: 0.3,
+            a: Box::new(Node::Leaf(1)),
+            b: Box::new(inner),
+        };
+        assert!(root.equalize_at(&[true]));
+        assert_eq!(ratio(&root), 0.3, "the outer split keeps its ratio");
+        let Node::Split { b, .. } = &root else {
+            unreachable!()
+        };
+        assert!(
+            (ratio(b) - 1.0 / 3.0).abs() < 1e-6,
+            "three panes, a third each"
+        );
+        let Node::Split { b: deepest, .. } = b.as_ref() else {
+            unreachable!()
+        };
+        assert_eq!(ratio(deepest), 0.5);
+        assert!(!root.equalize_at(&[false]), "a leaf is no split");
+        assert!(!root.equalize_at(&[true, true, true]), "a stale path");
+        assert!(root.equalize_at(&[]));
+        assert_eq!(ratio(&root), 0.25, "the root evens out the whole tab");
     }
 
     /// A fixed `[0.05, 0.95]` ratio band cannot represent a chain that needs

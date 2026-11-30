@@ -1481,6 +1481,10 @@ pub(crate) struct WindowState {
     /// while the left button is held after a press landed on a divider seam;
     /// each CursorMoved recomputes the addressed split's ratio from the cursor.
     pub(crate) dragging_split: Option<SplitDrag>,
+    /// The last primary press on a split divider: when, in which tab, and the
+    /// split it addressed. A second press on that divider within the
+    /// double-click interval evens the split out instead of dragging it.
+    pub(crate) divider_click: Option<(std::time::Instant, usize, Vec<bool>)>,
     /// Cache key for the last viewport link-autodetect scan — see
     /// app.rs (`scan_links` re-scans only on output, resize, scroll, focus or
     /// cwd).
@@ -2245,6 +2249,7 @@ impl WindowState {
             scrollbar_drag_offset: None,
             scrollbar_hover: None,
             dragging_split: None,
+            divider_click: None,
             links_scan_key: None,
             link_hover_key: None,
             held_buttons: crate::held_buttons::HeldButtons::default(),

@@ -1491,3 +1491,69 @@ fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
     let release = pointer_fn_body(&source, "release_pane_drag");
     assert!(release.contains("self.sync_cursor_icon(ws);"));
 }
+
+/// A second primary press on the same divider within the double-click
+/// interval is a double-click; a slower one, or one on another divider or in
+/// another tab, is a fresh first press.
+#[test]
+fn a_second_press_on_the_same_divider_soon_after_is_a_double_click() {
+    use super::{CHROME_DOUBLE_CLICK, divider_double_click};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let soon = t0 + Duration::from_millis(200);
+    let first = (t0, 0usize, vec![true]);
+    assert!(divider_double_click(Some(&first), soon, 0, &[true]));
+    assert!(divider_double_click(
+        Some(&first),
+        t0 + CHROME_DOUBLE_CLICK,
+        0,
+        &[true]
+    ));
+    assert!(
+        !divider_double_click(
+            Some(&first),
+            t0 + CHROME_DOUBLE_CLICK + Duration::from_millis(1),
+            0,
+            &[true]
+        ),
+        "too slow"
+    );
+    assert!(
+        !divider_double_click(Some(&first), soon, 0, &[false]),
+        "another divider"
+    );
+    assert!(
+        !divider_double_click(Some(&first), soon, 1, &[true]),
+        "another tab"
+    );
+    assert!(!divider_double_click(None, soon, 0, &[true]));
+}
+
+/// A double-click on a divider evens out that split, saves the layout as
+/// Equalize Splits does, and starts no drag; any other press on it notes
+/// itself as a possible first click and drags. One helper serves the native
+/// and the ctl paths.
+#[test]
+fn a_double_click_on_a_divider_evens_out_its_split_instead_of_dragging() {
+    let source = production_source();
+    let body: String = pointer_fn_body(&source, "press_split_divider")
+        .split_whitespace()
+        .collect();
+    let double = body
+        .find("ifdivider_double_click(ws.divider_click.as_ref(),now,tab,&drag.path){")
+        .expect("the double-click check");
+    let even = body
+        .find("ifws.mux.equalize_split(tab,&drag.path){self.resize_all(ws);self.save_session(ws);}")
+        .expect("the split evens out and saves");
+    let armed = body
+        .find("ws.dragging_split=Some(drag);")
+        .expect("a drag arms");
+    assert!(double < even && even < armed);
+    assert!(body.contains("ws.divider_click=Some((now,tab,drag.path.clone()));"));
+    for name in ["ctl_mouse_press", "window_event_inner"] {
+        assert!(
+            pointer_fn_body(&source, name).contains("self.press_split_divider(ws, bcode)"),
+            "{name}"
+        );
+    }
+}

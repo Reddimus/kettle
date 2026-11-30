@@ -1880,6 +1880,27 @@ pub(super) fn pane_titlebar_cursor_icon(
     }
 }
 
+/// How soon a second primary press must follow the first to double-click
+/// Kettle's own chrome, a tab or a split divider: the interval the
+/// terminal's multi-click and the GNOME header's double-click use.
+pub(super) const CHROME_DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Whether a primary press on the divider of split `path` in tab `tab`, at
+/// `now`, is the second of a double-click on that divider: `previous` is the
+/// last divider press (`WindowState::divider_click`).
+pub(super) fn divider_double_click(
+    previous: Option<&(std::time::Instant, usize, Vec<bool>)>,
+    now: std::time::Instant,
+    tab: usize,
+    path: &[bool],
+) -> bool {
+    previous.is_some_and(|(at, prev_tab, prev_path)| {
+        *prev_tab == tab
+            && prev_path == path
+            && now.saturating_duration_since(*at) <= CHROME_DOUBLE_CLICK
+    })
+}
+
 pub(super) fn finish_pane_drag(ws: &mut WindowState) -> Option<(bool, bool)> {
     let drag = ws.pane_drag.take()?;
     let moved = drag.live
@@ -1950,7 +1971,7 @@ impl App {
         })
     }
 
-    pub(super) fn press_split_divider(&self, ws: &mut WindowState, button: u8) -> bool {
+    pub(super) fn press_split_divider(&mut self, ws: &mut WindowState, button: u8) -> bool {
         if button != 0 || self.pointer_modal_open(ws) {
             return false;
         }
@@ -1959,6 +1980,22 @@ impl App {
         else {
             return false;
         };
+        // A double-click on a divider evens out its split, as Equalize
+        // Splits does for the whole tab, and starts no drag.
+        let now = std::time::Instant::now();
+        let tab = ws.mux.active;
+        if divider_double_click(ws.divider_click.as_ref(), now, tab, &drag.path) {
+            ws.divider_click = None;
+            if ws.mux.equalize_split(tab, &drag.path) {
+                self.resize_all(ws);
+                self.save_session(ws);
+            }
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+            return true;
+        }
+        ws.divider_click = Some((now, tab, drag.path.clone()));
         let dir = drag.dir;
         ws.dragging_split = Some(drag);
         if let Some(window) = &ws.window {
