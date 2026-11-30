@@ -12,7 +12,10 @@ and videos alongside your coding agents.
 
 ![Kettle on macOS with terminal output beside an SVG preview](docs/images/kettle-hero.png)
 
-*TokyoNight Night on macOS. On GNOME/Wayland, Kettle renders a `46 px` rounded-top Yaru header (`+ ⌄` split button, `Find`, `≡`, portal window controls) and a full-width `36 px` multi-tab strip, using CPU rendering by default (`renderer = auto`); macOS uses GPU rendering. Set `macos-titlebar-style = native` or `linux-titlebar-style = native` for system frames. [Capture notes](docs/images/README.md) · [Titlebar options](docs/CONFIG.md#platform-titlebars)*
+*Kettle 5.5.1 on macOS with TokyoNight Night. [Capture notes](docs/images/README.md)*
+
+See [Configuration](docs/CONFIG.md#platform-titlebars) for platform titlebars
+and how to switch to system window frames.
 
 ## Install
 
@@ -32,10 +35,9 @@ See [Installation](docs/INSTALL.md) for Nix packages, source builds, SHA-256
 verification, and uninstall steps. Windows builds ended with
 [v3.3.0](docs/VERSION-HISTORY.md).
 
-Kettle checks for signed updates daily by default and installs them for your
-next launch. Run `kettle --check-update` to check immediately, or set
-`update-policy = notify` or `update-policy = off` in your config. See
-[Updates](docs/UPDATES.md) for details.
+By default, Kettle checks daily and installs signed updates for your next launch.
+Run `kettle --check-update` to check now. See [Updates](docs/UPDATES.md#automatic-updates)
+for `update-policy` options.
 
 ## Quick start
 
@@ -45,9 +47,9 @@ next launch. Run `kettle --check-update` to check immediately, or set
 3. Open **Settings** with `Ctrl+,`. To set up a global hotkey window, configure
    **Quick terminal** there and run `kettle quick-terminal`.
 
-Bash, Zsh, and Fish automatically receive prompt navigation, completed-command
-status marks, and shell completion cards (macOS system Bash 3.2 requires
-[manual setup](docs/SHELL-INTEGRATION.md)).
+Bash, Zsh, and Fish get prompt navigation, command status marks, and completion
+cards automatically, with [manual setup](docs/SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell)
+for macOS system Bash 3.2.
 
 To edit settings in a file instead, run `kettle --write-default-config` to
 create one, `kettle --config-path` to locate it, and `kettle --check-config`
@@ -99,14 +101,9 @@ command. See [Getting started](docs/GETTING-STARTED.md) for more.
 
 ## Agent previews
 
-Enable **Settings → Agents → Agent previews**, then toggle the integration for
-your agent:
-
-- **Claude Code:** New panes load Kettle's plugin automatically.
-- **Codex:** New `zsh` and `fish` panes wrap `codex`; approve Kettle's hooks
-  when prompted.
-- **agy (macOS):** Enable agy previews and run
-  `kettle agent-setup --agent agy --install` for shelf previews.
+Enable **Settings → Agents → Agent previews**, then follow the setup for
+[Claude Code](docs/AGENT.md#kettles-claude-code-plugin),
+[Codex](docs/AGENT.md#kettle-defines-it-for-you), or [agy on macOS](docs/AGENT.md#agys-native-plugin).
 
 From any shell or script, run `kettle show plot.png` to place an image, diagram,
 PDF, or video on the pane's media shelf, or `kettle show --inline plot.png` to
@@ -146,7 +143,8 @@ See [Contributing](CONTRIBUTING.md) for workflow guidelines and
 ## Documentation
 
 - **Setup:** [Getting started](docs/GETTING-STARTED.md) ·
-  [Installation](docs/INSTALL.md) · [Updates](docs/UPDATES.md)
+  [Installation](docs/INSTALL.md) · [Updates](docs/UPDATES.md) ·
+  [Troubleshooting](docs/GETTING-STARTED.md#6-troubleshooting)
 - **Customization:** [Configuration](docs/CONFIG.md) ·
   [Settings](docs/SETTINGS.md) · [Clipboard and paste](docs/CLIPBOARD-AND-PASTE.md)
 - **Power features:** [Shell integration](docs/SHELL-INTEGRATION.md) ·

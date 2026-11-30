@@ -1,17 +1,17 @@
 # Getting started with kettle
 
-Set up Kettle, learn the everyday shortcuts, and customize preferences without
-editing config files.
+Set up Kettle, learn everyday shortcuts, and customize its appearance.
 
 ## 1. Install
 
 - **Linux (no `sudo` required):**
+  Check the [Linux installer requirements](INSTALL.md#linux) before running the installer.
+
   ```sh
   curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/install-online.sh | sh
   ```
-  Requires `curl`, GNU `tar`, OpenSSL 3.0+, and Python 3 to verify the signed
-  release before installing into `~/.local`. Launch by pressing **Super** and
-  typing **kettle**.
+
+  Press **Super** and type **kettle** to launch.
 - **macOS:** Download `kettle-macos-universal.zip`, extract it, and drag
   `kettle.app` into `~/Applications` (or `/Applications` if writable). Official
   releases are Developer ID signed and notarized.
@@ -30,16 +30,12 @@ desktops. Opening a second tab reveals it, and `tab-bar = always` keeps it
 visible. Horizontal and vertical strips expose titles, close buttons, `+`, and
 the options menu to screen readers.
 
-- **macOS:** Top tabs sit in the transparent title bar with symmetric `24 pt`
-  drag lanes and a joined SF Symbols `+ ▾` pill (`Settings`, `Command palette`,
-  `Keyboard shortcuts`, `Help`, and `About` live in `▾` alongside shells,
-  profiles, layouts, and SSH).
-- **GNOME / Wayland:** Draws a `46 px` rounded-top client header (`+ ⌄` split
-  new-tab menu, centered title, `Find`, `≡` main menu, and portal-ordered window
-  controls) plus a full-width `36 px` tab strip when 2+ tabs are open.
-- **Tab peek & close confirm:** Hold `Cmd` (macOS) or `Alt` (Linux) to fade in
-  `1–9` tab badges (`0–255 ms`). Closing only confirms when a foreground command
-  is running (`ask-before-closing = busy`), with a **Don't ask again** checkbox.
+See [Platform titlebars](CONFIG.md#platform-titlebars) for the macOS tab layout
+and GNOME/Wayland window controls.
+
+Hold `Cmd` (macOS) or `Alt` (Linux) to show `1–9` tab badges. By default,
+closing asks for confirmation only when a foreground command is running. Use
+**Don't ask again** to disable the prompt.
 
 If your shell or `-e` command exits with a non-zero code, the pane stays open
 with **"Process exited with code N"**. Press `Enter` or click **Restart** to
@@ -57,10 +53,9 @@ palette (`Ctrl+Shift+K`) for workspace tools:
   cleanly. If you have none yet, **Create Profile…** opens your `profiles/`
   directory; drop a `NAME.config` file there and reopen the menu.
 - **Layouts (`Save Layout…` / `Open Layout…` / `--layout NAME`):** Saves open
-  windows, tabs, splits, and working directories (`1–128` characters from ASCII
-  letters, digits, `.`, `_`, or `-`, excluding `.` and `..`; quick terminals are
-  excluded). Reopening a layout starts fresh shells in those directories without
-  prior scrollback or live processes.
+  windows, tabs, splits, and working directories, excluding quick terminals.
+  Reopening a layout starts fresh shells in those directories without prior
+  scrollback or live processes.
 - **SSH launcher (`Ctrl+Shift+S`):** Search configured `ssh-host` entries and
   `Host` aliases from `~/.ssh/config`, or type a target such as
   `me@db.example.com` and press `Enter` to connect. Select **Save "…" as a
@@ -73,9 +68,10 @@ palette (`Ctrl+Shift+K`) for workspace tools:
   their own broadcast armed until refocused).
 
 See [Session restore](SESSION-RESTORE.md) for relaunch recovery and
-[CONFIG.md](CONFIG.md#profiles-and-named-layouts-in-the-ui) for file paths.
+[Configuration](CONFIG.md#profiles-and-named-layouts-in-the-ui) for file paths
+and layout naming rules.
 
-## 3. Change settings without editing config files
+## 3. Customize appearance and settings
 
 Press **Cmd+,** on macOS or **Ctrl+,** elsewhere (or right-click → **Settings…**)
 to open **Settings**:
@@ -86,12 +82,15 @@ to open **Settings**:
   can record shortcuts interactively by pressing a key chord)
 - `Esc` — close the panel
 
-Changes save automatically to your config file and most apply live (shell startup
-options apply to new panes; **Advanced…** opens the raw file in your default
-editor). Invalid keys or values display a dismissible notice naming up to three
-`file:line` diagnostics with **Open Config** (press `Enter` or `Esc` when
-focused via screen reader); run `kettle --check-config` to list every issue.
-See [Settings](SETTINGS.md) and [Configuration](CONFIG.md) for details.
+Settings save automatically and most apply live. See [Settings](SETTINGS.md#when-changes-apply)
+for timing and [Configuration](CONFIG.md#settings-display-text) for invalid-setting notices.
+
+**Change the font family.** If the config file does not exist, run
+`kettle --write-default-config`. In the command palette (`Ctrl+Shift+K` or
+`Shift+Cmd+P` on macOS), choose **Open config file with default app**. Set
+`font-family = Hack` (use the name of an installed font), then save the file.
+If the font does not update, choose **Reload config** in the palette.
+See [Configuration](CONFIG.md#keys) for more font options.
 
 ## 4. Splits, tabs, and navigation
 
@@ -115,11 +114,8 @@ new-tab menu to inspect every active shortcut. Empty-query command palettes
 group actions by task and match descriptions once you type four or more
 characters.
 
-A fresh window sizes itself to a `160×45` baseline fitted to your screen so
-wide agent TUIs and diff panels have plenty of room. Set `window-width` /
-`window-height` or `window-state = maximise` in config to override this, or press
-`Ctrl+Shift+X` to zoom a split temporarily (see
-[TERMINAL-CLIENT-COMPATIBILITY.md](TERMINAL-CLIENT-COMPATIBILITY.md#claude-code-diff-panel)).
+Kettle fits the initial window size to your screen. See [Configuration](CONFIG.md#keys)
+to set a different size, or press `Ctrl+Shift+X` to zoom a split temporarily.
 
 - **Focus edge pass-through:** On Linux, `Alt+Arrow` focuses the neighbor pane
   only when one exists in that direction; otherwise the keystroke passes straight
@@ -129,9 +125,8 @@ wide agent TUIs and diff panels have plenty of room. Set `window-width` /
   `Ctrl+Cmd+Arrow`.
 - **Context menu:** Right-click a tab for Rename, Duplicate, Move Left/Right,
   Close, and Close Other Tabs. Right-click a pane for Copy, Paste, Select All,
-  Command Output selection (plus Open/Copy Link over URLs/paths), and submenus
-  (`Right` or resting `0.2 s` opens submenus and tolerates diagonal movement to
-  the child menu; `Left`/`Esc` returns).
+  Command Output selection, and Open/Copy Link over URLs and paths. Press
+  `Right` or hover to open submenus, and press `Left` or `Esc` to return.
 - **Mouse:** Double-click a tab to rename it, middle-click it to close it, and
   drag it to reorder it or out of the window to tear it off. Drag a split
   divider to resize it, or double-click it to even out the panes inside that
@@ -143,9 +138,8 @@ wide agent TUIs and diff panels have plenty of room. Set `window-width` /
 
 ## 5. Search screen and scrollback
 
-Press `Ctrl+Shift+F` to open the search bar below the active pane. Searches
-accept Rust regular expressions up to 4096 bytes; invalid syntax falls back to
-literal text, and overly complex expressions show **Pattern too complex**.
+Press `Ctrl+Shift+F` to open the search bar below the active pane. See
+[Scrollback search](CONFIG.md#scrollback-search) for regex behavior and limits.
 
 - `Enter` / `Shift+Enter` steps in the current / reverse direction; `F3` /
   `Shift+F3` and `Cmd+G` / `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on Linux)
@@ -157,9 +151,7 @@ literal text, and overly complex expressions show **Pattern too complex**.
 
 While searching, keyboard focus stays in the query box (`Ctrl+Z`/`Cmd+Z` undoes
 edits and `Ctrl+Shift+C` copies selected query text first), while you can still
-scroll, select text, or click another split to move search there. See
-[CONFIG.md#scrollback-search](CONFIG.md#scrollback-search) for capacity limits
-such as **Results limited**.
+scroll, select text, or click another split to move search there.
 
 When you scroll up into history, Kettle retains **64 MB** and **10,000 lines**
 per pane by default (`scrollback-bytes` and `scrollback`), marks the top once
