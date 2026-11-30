@@ -414,17 +414,31 @@ impl App {
                 } else {
                     cell_w
                 };
-                // A lone header title is no tab: no close button or hint.
-                let show_controls = n > 1 || (hovered && !lone_title);
-                let mut content = kettle_render::horizontal_tab_content_layout(
-                    rect,
-                    show_controls,
-                    self.cfg.close_button_on_tab,
-                    kettle_render::activity_lane(activity, scale),
-                    &full_label,
-                    hint.as_deref(),
-                    cell_w,
-                );
+                let activity_lane = kettle_render::activity_lane(activity, scale);
+                // A strip's only tab shows its close button on hover alone,
+                // in a lane laid out for it at rest too, so its title holds
+                // still. A lone header title is no tab: no close button or
+                // hint.
+                let mut content = if n == 1 && !lone_title {
+                    kettle_render::hover_close_tab_content_layout(
+                        rect,
+                        hovered,
+                        self.cfg.close_button_on_tab,
+                        activity_lane,
+                        &full_label,
+                        cell_w,
+                    )
+                } else {
+                    kettle_render::horizontal_tab_content_layout(
+                        rect,
+                        n > 1,
+                        self.cfg.close_button_on_tab,
+                        activity_lane,
+                        &full_label,
+                        hint.as_deref(),
+                        cell_w,
+                    )
+                };
                 // GNOME centres a header bar's title on the window.
                 if lone_title {
                     let window_width = band.0 + band.2;

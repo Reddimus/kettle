@@ -114,6 +114,40 @@ pub fn horizontal_tab_content_layout(
     }
 }
 
+/// A strip's only tab, whose close button shows on hover alone. The title
+/// lane is the same at rest and on hover, so the centred title holds still
+/// when the button appears: it keeps clear of the button's slot at the
+/// trailing end and gives up as much at the leading end, so the lane stays
+/// centred on the tab as the resting title always was. Only the hovered
+/// tab gets the `close` rect the button paints and hit-tests in.
+pub fn hover_close_tab_content_layout(
+    segment: Rect4,
+    hovered: bool,
+    close_enabled: bool,
+    activity_lane: f32,
+    label: &str,
+    cell_width: f32,
+) -> HorizontalTabContent {
+    let mut content = horizontal_tab_content_layout(
+        segment,
+        true,
+        close_enabled,
+        activity_lane,
+        label,
+        None,
+        cell_width,
+    );
+    let (x, _, w, _) = segment;
+    let (left, y, width, h) = content.title;
+    let right = left + width;
+    let left = left.max(x + (x + w - right)).min(right);
+    content.title = (left, y, right - left, h);
+    if !hovered {
+        content.close = (x + w, y, 0.0, 0.0);
+    }
+    content
+}
+
 /// Compact shortcut overlay pill anchored inside the leading edge of a
 /// visible horizontal tab, vertically aligned with its title lane. Painted over
 /// the tab surface when holding a go-to-tab modifier so resting tabs never
@@ -1304,6 +1338,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The 6.0 render check: hovering a strip's only tab moved its title
+    /// about 20 px left as the close button appeared, because the title
+    /// re-centred in the narrower lane. The lane is now the same at rest and
+    /// on hover, centred on the tab where the resting title always sat, and
+    /// clear of the button's slot.
+    #[test]
+    fn a_lone_tabs_title_holds_still_when_hover_shows_its_close_button() {
+        for scale in [1.0, 2.0] {
+            let cell = (8.0 * scale, 16.0 * scale);
+            for (x, w, h) in [(84.0, 1100.0, 28.0), (0.0, 320.0, 32.0), (10.0, 90.0, 28.0)] {
+                let tab = (x * scale, 0.0, w * scale, h * scale);
+                for label in [
+                    "shell",
+                    "~/Repos/kettle/crates/kettle-render/src",
+                    "目录窗口",
+                ] {
+                    for lane in [0.0, activity_lane(crate::TabActivity::Bell, scale)] {
+                        let context = format!("scale {scale} tab {tab:?} {label:?} lane {lane}");
+                        let rest =
+                            hover_close_tab_content_layout(tab, false, true, lane, label, cell.0);
+                        let hover =
+                            hover_close_tab_content_layout(tab, true, true, lane, label, cell.0);
+                        assert_eq!(rest.title, hover.title, "{context}");
+                        assert_eq!(
+                            tab_label_origin(rest.title, label, cell),
+                            tab_label_origin(hover.title, label, cell),
+                            "{context}"
+                        );
+                        assert!(rest.hint.is_none() && hover.hint.is_none(), "{context}");
+                        assert_eq!(rest.close.2, 0.0, "{context}: no button at rest");
+                        assert_eq!(hover.close.2, tab.3, "{context}: the button on hover");
+                        let (lx, _, lw, _) = hover.title;
+                        assert!(lw >= 0.0 && lx >= tab.0, "{context}");
+                        assert!(
+                            lx + lw <= hover.close.0 + 1e-3,
+                            "{context}: clear of the button"
+                        );
+                        if lane == 0.0 {
+                            assert!(
+                                ((lx + lw * 0.5) - (tab.0 + tab.2 * 0.5)).abs() < 1e-3,
+                                "{context}: centred on the tab"
+                            );
+                            // A resting title that fits sits where it did
+                            // before the lane made room for the button.
+                            let old = horizontal_tab_content_layout(
+                                tab, false, true, 0.0, label, None, cell.0,
+                            );
+                            if display_width(label) as f32 * cell.0 <= lw {
+                                assert_eq!(
+                                    tab_label_origin(rest.title, label, cell),
+                                    tab_label_origin(old.title, label, cell),
+                                    "{context}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // With close buttons off, nothing appears and the lane is the full one.
+        let tab = (84.0, 0.0, 1100.0, 28.0);
+        let off = hover_close_tab_content_layout(tab, true, false, 0.0, "shell", 8.0);
+        assert_eq!(off.close.2, 0.0);
+        assert_eq!(
+            off.title,
+            horizontal_tab_content_layout(tab, false, false, 0.0, "shell", None, 8.0).title
+        );
     }
 
     #[test]

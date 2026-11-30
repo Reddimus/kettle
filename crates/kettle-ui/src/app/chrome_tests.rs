@@ -8,8 +8,11 @@ fn horizontal_single_tab_controls_use_count_and_physical_hover() {
         .split_once("pub(super) fn title_edit_rect(")
         .unwrap()
         .0;
-    assert!(horizontal.contains("let show_controls = n > 1 || (hovered && !lone_title);"));
-    assert!(horizontal.contains("rect,\n                    show_controls,"));
+    let flat: String = horizontal.split_whitespace().collect();
+    assert!(flat.contains(
+        "letmutcontent=ifn==1&&!lone_title{kettle_render::hover_close_tab_content_layout(rect,hovered,self.cfg.close_button_on_tab,"
+    ));
+    assert!(flat.contains("}else{kettle_render::horizontal_tab_content_layout(rect,n>1,"));
     assert!(horizontal.contains("chrome_pointer(ws).is_some_and(|(x, y)| rect_contains(rect, x, y))"));
 }
 
@@ -31,15 +34,27 @@ fn horizontal_single_tab_controls_match_hit_tests_and_accesskit() {
                                 28.0,
                             );
                             let hint = format!("⌘{}", idx + 1);
-                            let content = kettle_render::horizontal_tab_content_layout(
-                                rect,
-                                count > 1 || hovered,
-                                close_enabled,
-                                0.0,
-                                "shell",
-                                Some(&hint),
-                                8.0,
-                            );
+                            // As `tab_bar_at_height` lays them out.
+                            let content = if count == 1 {
+                                kettle_render::hover_close_tab_content_layout(
+                                    rect,
+                                    hovered,
+                                    close_enabled,
+                                    0.0,
+                                    "shell",
+                                    8.0,
+                                )
+                            } else {
+                                kettle_render::horizontal_tab_content_layout(
+                                    rect,
+                                    true,
+                                    close_enabled,
+                                    0.0,
+                                    "shell",
+                                    Some(&hint),
+                                    8.0,
+                                )
+                            };
                             bar.segments.push(kettle_render::TabSeg {
                                 idx,
                                 rect,
@@ -60,7 +75,7 @@ fn horizontal_single_tab_controls_match_hit_tests_and_accesskit() {
                         );
                         for seg in &bar.segments {
                             let visible = count > 1 || hovered;
-                            assert_eq!(seg.hint.is_some(), visible);
+                            assert_eq!(seg.hint.is_some(), count > 1);
                             let closes = visible && close_enabled;
                             assert_eq!(
                                 super::hovered_close_button(
@@ -1938,9 +1953,45 @@ fn compact_header_rtl_and_wide_literal_titles_fit_the_lone_tab() {
     let rect = (lane.0, 0.0, g.layout.last_width, lane.3);
     for title in ["שלום עולם", "مرحبا", "目录窗口", "abc שלום"] {
         for hovered in [false, true] {
-            let content = kettle_render::horizontal_tab_content_layout(rect, hovered, true, 0.0, title, None, 8.0);
+            let content = kettle_render::hover_close_tab_content_layout(rect, hovered, true, 0.0, title, 8.0);
             assert!(content.hint.is_none());
             assert_eq!(kettle_render::fit_tab_segment_title(title, None, 0, "{title}", content.title.2, 8.0), title);
+        }
+    }
+}
+
+/// The 6.0 render check: in the macOS title bar, hovering the only tab
+/// moved its title about 20 px left as the close button appeared. The title
+/// lane, and so the title, is the same at rest and on hover at every window
+/// width and scale, and stays centred on the tab where the resting title
+/// sat; only the hovered tab gets the button, after the lane.
+#[test]
+fn a_lone_macos_tabs_title_holds_still_when_hover_shows_its_close_button() {
+    let cfg = kettle_config::Config::default();
+    assert!(cfg.close_button_on_tab);
+    for scale in [1.0, 2.0] {
+        for width in [400.0, 640.0, 1280.0, 1920.0] {
+            let lane = macos_titlebar_lane(width, scale);
+            let g = super::chrome::horizontal_tab_geometry(lane, scale, (false, true), (1, 0), &cfg);
+            let rect = (lane.0 + g.lead + g.layout.xs[0].unwrap(), lane.1, g.layout.last_width, lane.3);
+            let cell = (8.0 * scale, 16.0 * scale);
+            for title in ["shell", "~/Repos/kettle", "目录窗口"] {
+                let context = format!("scale {scale} width {width} {title:?}");
+                let rest = kettle_render::hover_close_tab_content_layout(rect, false, true, 0.0, title, cell.0);
+                let hover = kettle_render::hover_close_tab_content_layout(rect, true, true, 0.0, title, cell.0);
+                assert_eq!(rest.title, hover.title, "{context}");
+                let text = title.chars().map(|c| if c.is_ascii() { 1.0 } else { 2.0 }).sum::<f32>() * cell.0;
+                assert!(text <= rest.title.2, "{context}: the title fits");
+                let origin = |lane: kettle_render::Rect4| lane.0 + ((lane.2 - text) * 0.5).max(0.0);
+                assert_eq!(origin(rest.title), origin(hover.title), "{context}");
+                assert!(
+                    (origin(rest.title) + text * 0.5 - (rect.0 + rect.2 * 0.5)).abs() < 1e-3,
+                    "{context}: centred on the tab"
+                );
+                assert_eq!(rest.close.2, 0.0, "{context}");
+                assert!(hover.close.2 > 0.0 && hover.title.0 + hover.title.2 <= hover.close.0, "{context}");
+                assert_eq!(hover.close.0 + hover.close.2, rect.0 + rect.2, "{context}");
+            }
         }
     }
 }

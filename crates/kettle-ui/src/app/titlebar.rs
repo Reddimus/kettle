@@ -647,13 +647,12 @@ mod tests {
                     "the lone tab stays centered"
                 );
                 for hovered in [false, true] {
-                    let content = kettle_render::horizontal_tab_content_layout(
+                    let content = kettle_render::hover_close_tab_content_layout(
                         rect,
                         hovered,
                         true,
                         0.0,
                         "shell",
-                        None,
                         8.0 * scale,
                     );
                     assert!(content.title.0 >= left);

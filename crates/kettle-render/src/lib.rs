@@ -56,8 +56,8 @@ mod settings;
 mod tab_strip;
 mod terminal;
 pub use tab_strip::{
-    HorizontalTabContent, activity_lane, horizontal_tab_content_layout, tab_peek_badge_rect,
-    tab_text_scale, titlebar_tab_text_scale,
+    HorizontalTabContent, activity_lane, horizontal_tab_content_layout,
+    hover_close_tab_content_layout, tab_peek_badge_rect, tab_text_scale, titlebar_tab_text_scale,
 };
 mod theme;
 mod theme_picker;
