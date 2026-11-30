@@ -47,7 +47,7 @@ jobs:
             digest="$2"
             archive="fish-${version}-linux-x86_64.tar.xz"
             url="https://github.com/fish-shell/fish-shell/releases/download/${version}/${archive}"
-            curl --fail --location --retry 3 --output "$archive" "$url"
+            curl --proto '=https' --tlsv1.2 --fail --location --retry 5 --retry-all-errors --output "$archive" "$url"
             printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
             mkdir ".fish-${version}"
             tar -xJf "$archive" -C ".fish-${version}"
@@ -360,7 +360,7 @@ jobs:
           esac
           client_dir="$RUNNER_TEMP/image-paste-client"
           mkdir -p "$client_dir"
-          curl --fail --location --retry 3 --max-time 120 \
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 5 --retry-all-errors --max-time 120 \
             "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-$target.tar.gz" \
             --output "$client_dir/client.tar.gz"
           echo "$checksum  $client_dir/client.tar.gz" | shasum -a 256 --check
