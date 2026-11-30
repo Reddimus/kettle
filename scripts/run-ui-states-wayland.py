@@ -30,7 +30,12 @@ LIMIT = 16 * 1024 * 1024
 ADOPTED_BATCH = 32
 ADOPTED_BATCHES = 32
 ADOPTED_INVENTORY_BYTES = 64 * 1024
-RENDERER_CONFIG = 'renderer = auto\n'
+# CI's launch cwd (/home/runner/work/kettle/kettle) picks slot 4 in both
+# themes' deduped Peacock pools. Keep those baseline colors in any checkout.
+BASELINE_ACCENTS = {
+    'theme = TokyoNight Night': '#7dcfff',
+    'theme = Kettle Day': '#016b90',
+}
 SOURCES = [
     'https://wayland.pages.freedesktop.org/weston/toc/running-weston.html',
     'https://gitlab.freedesktop.org/wayland/weston/-/raw/13.0/man/weston.man',
@@ -519,8 +524,12 @@ def guarded_smoke(smoke, directory, native):
     """Keep the original helper's PTY ownership and cleanup; retain every log."""
     class Guarded(smoke.LiveKettle):
         def __enter__(self):
+            accent = next((BASELINE_ACCENTS[line] for line in read_text(self.cfg).splitlines()
+                           if line in BASELINE_ACCENTS), None)
+            if accent is None:
+                raise RuntimeError('capture config is missing a supported fixture theme')
             with self.cfg.open('a', encoding='utf-8') as config:
-                config.write('\n' + RENDERER_CONFIG)
+                config.write(f'\nrenderer = auto\naccent-color = {accent}\n')
             try:
                 live = super().__enter__()
             except BaseException:

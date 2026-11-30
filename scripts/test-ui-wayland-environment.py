@@ -243,7 +243,7 @@ class SessionTests(unittest.TestCase):
 
         def fake_capture(smoke, binary, out, name, language, theme, size, geometry_only=False):
             cfg = session / 'fixture.cfg'
-            cfg.write_text('record = false\n')
+            capture.write_config(cfg, language, theme, session / 'shell.sh')
             with smoke.LiveKettle(binary, cfg, session / 'fixture.log',
                                   extra_env=capture.private_env(Path(environment['HOME']))) as live:
                 if live_error == 'fontdb-fallback':
@@ -289,11 +289,18 @@ class SessionTests(unittest.TestCase):
                                    'JetBrainsMonoNerdFont-Italic.ttf', 'JetBrainsMonoNerdFont-BoldItalic.ttf'})
         self.assertEqual(len(manifest['source']['binary_sha256']), 64)
         self.assertTrue(manifest['versions']['packages'])
-        for event, value in events:
-            if event == 'enter':
-                self.assertIn('record = false', value)
-                self.assertIn('renderer = auto', value)
-                self.assertNotIn('agent-server', value)
+        configs = [value.splitlines() for event, value in events if event == 'enter']
+        for config in configs:
+            self.assertIn('record = false', config)
+            self.assertIn('renderer = auto', config)
+            self.assertFalse(any('agent-server' in line for line in config))
+        for theme, accent in [('TokyoNight Night', '#7dcfff'), ('Kettle Day', '#016b90')]:
+            with self.subTest(theme=theme):
+                themed = [config for config in configs if f'theme = {theme}' in config]
+                self.assertEqual(len(themed), 40)
+                for config in themed:
+                    self.assertEqual([line for line in config if line.startswith('accent-color = ')],
+                                     [f'accent-color = {accent}'])
         weston = next(argv for name, argv in native.calls if name == 'weston')
         self.assertIn('--backend=headless-backend.so', weston)
         self.assertIn('--renderer=gl', weston)

@@ -1418,6 +1418,8 @@ clients an absolute private `WAYLAND_DISPLAY`. That socket remains reachable
 when each fixture supplies its own 0700 `XDG_RUNTIME_DIR`. The existing helper
 still owns Kettle, its explicit control-server launch and PTY cleanup; fixture
 configs retain `record = false`. No global desktop input or socket is used.
+Each fixture pins the accent color used by its Linux CI baseline, so the
+launch directory does not change the captured accent.
 
 Private Fontconfig configuration includes only `assets/fonts`, with no system
 config includes. The runner verifies `fc-list` against the repository TTF set
