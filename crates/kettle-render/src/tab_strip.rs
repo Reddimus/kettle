@@ -818,19 +818,22 @@ pub(crate) fn tab_pill_title_lane(
 /// The hover chip behind a tab's close glyph in its `close` rect. It keeps
 /// 5 px off the rect's edges, and on a pill tab at least one point inside
 /// the pill too, so the chip never pokes past the pill's top, bottom or end.
+/// A pill's chip also stays above the span the active tab's accent takes,
+/// square and centred on the glyph, so hovering the close button never cuts
+/// the accent.
 pub(crate) fn close_hover_rect(close: Rect4, pill: bool, scale: f32) -> Rect4 {
     let (x, y, w, h) = close;
-    let inset = if pill {
-        5.0_f32.max((TAB_PILL_V_PAD * scale).round() + scale.round().max(1.0))
-    } else {
-        5.0
-    };
-    (
-        x + inset,
-        y + inset,
-        (w - inset * 2.0).max(0.0),
-        (h - inset * 2.0).max(0.0),
-    )
+    if !pill {
+        return (x + 5.0, y + 5.0, (w - 10.0).max(0.0), (h - 10.0).max(0.0));
+    }
+    let inset = 5.0_f32.max((TAB_PILL_V_PAD * scale).round() + scale.round().max(1.0));
+    let (clear_top, clear_h) = tab_pill_text_span(y, h, scale, false);
+    let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+    let half = ((w - inset * 2.0) * 0.5)
+        .min((h - inset * 2.0) * 0.5)
+        .min(clear_top + clear_h - cy)
+        .max(0.0);
+    (cx - half, cy - half, half * 2.0, half * 2.0)
 }
 
 /// The hairline's spans along the bottom of the header `band`, one device
@@ -4136,6 +4139,27 @@ mod inset_pill_tests {
                     "{scale}x {segment:?}: badge {badge:?} reaches accent {accent:?}"
                 );
                 assert!(badge.3 >= cell.1.round() && badge.2 >= badge.3);
+            }
+        }
+    }
+
+    /// Hovering the active pill tab's close button leaves its accent whole:
+    /// the chip stays above the accent, square and centred on the glyph.
+    #[test]
+    fn close_hover_chip_leaves_the_active_accent_whole() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            for (y, h) in [(46.0 * scale, 36.0 * scale), (0.0, 32.0 * scale)] {
+                let close = (400.0 * scale, y, h, h);
+                let pill = tab_pill_rect((0.0, y, 400.0 * scale + h, h), scale);
+                let accent = tab_pill_accent_rect(pill, scale, false).expect("accent");
+                let chip = close_hover_rect(close, true, scale);
+                assert!(
+                    chip.1 + chip.3 <= accent.1 - scale.round().max(1.0) + 1e-3,
+                    "{scale}x: chip {chip:?} covers accent {accent:?}"
+                );
+                assert!(chip.2 > 0.0 && (chip.2 - chip.3).abs() < 1e-3, "{chip:?}");
+                assert!((chip.0 + chip.2 * 0.5 - (close.0 + close.2 * 0.5)).abs() < 1e-3);
+                assert!((chip.1 + chip.3 * 0.5 - (close.1 + close.3 * 0.5)).abs() < 1e-3);
             }
         }
     }
