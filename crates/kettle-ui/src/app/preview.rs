@@ -2077,7 +2077,13 @@ impl App {
             return;
         };
         let pane = focus.pane;
-        let action = crate::media::preview_key(key, held_modifiers(ws));
+        let mods = held_modifiers(ws);
+        let action = self
+            .cfg
+            .vim_menu_nav
+            .then(|| crate::media::vim_preview_key(key, mods))
+            .flatten()
+            .unwrap_or_else(|| crate::media::preview_key(key, mods));
         if repeat && action.once() {
             return;
         }

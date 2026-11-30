@@ -1601,6 +1601,7 @@ impl App {
                 let delta = match scroll {
                     ConfirmScroll::Lines(lines) => lines,
                     ConfirmScroll::Pages(pages) => pages.saturating_mul(page),
+                    ConfirmScroll::HalfPages(halves) => halves.saturating_mul((page / 2).max(1)),
                     ConfirmScroll::Start => isize::MIN,
                     ConfirmScroll::End => isize::MAX,
                 };
@@ -3868,6 +3869,8 @@ pub(super) enum ConfirmScroll {
     Lines(isize),
     /// Whole pages of the visible body; the handler knows the page size.
     Pages(isize),
+    /// Half pages, as vim's Ctrl+D and Ctrl+U move.
+    HalfPages(isize),
     Start,
     End,
 }
@@ -3898,9 +3901,10 @@ pub(super) struct ConfirmKeyContext {
 /// logical key and the modifiers.
 ///
 /// A bare letter never sends a raw paste. Access keys need Alt. Under
-/// `vim-menu-nav`, `n` cancels, `h` and `l` move focus, and `y` answers yes
-/// only where yes cannot be the unfiltered text: see
-/// [`ConfirmDialogState::yes_button`].
+/// `vim-menu-nav`, `n` and `q` cancel, `h` and `l` move focus, `j` and `k`
+/// act as Down and Up, `g`/`G` and Ctrl+U/Ctrl+D scroll the body to its
+/// ends and by half pages, and `y` answers yes only where yes cannot be the
+/// unfiltered text: see [`ConfirmDialogState::yes_button`].
 pub(super) fn confirm_key_outcome(
     dialog: &ConfirmDialogState,
     key: &Key,
@@ -3939,11 +3943,27 @@ pub(super) fn confirm_key_outcome(
         Key::Character(letter) if context.vim_menu_nav && !chorded => {
             match letter.to_ascii_lowercase().as_str() {
                 "y" => ConfirmKey::Yes,
-                "n" => ConfirmKey::No,
+                "n" | "q" => ConfirmKey::No,
                 "h" => ConfirmKey::Left,
                 "l" => ConfirmKey::Right,
+                "j" => ConfirmKey::Down,
+                "k" => ConfirmKey::Up,
+                "g" if mods.shift_key() => return ConfirmKeyOutcome::Scroll(ConfirmScroll::End),
+                "g" => return ConfirmKeyOutcome::Scroll(ConfirmScroll::Start),
                 _ => return ConfirmKeyOutcome::Ignore,
             }
+        }
+        Key::Character(letter)
+            if context.vim_menu_nav
+                && mods.control_key()
+                && !mods.alt_key()
+                && !mods.super_key() =>
+        {
+            return match letter.to_ascii_lowercase().as_str() {
+                "d" => ConfirmKeyOutcome::Scroll(ConfirmScroll::HalfPages(1)),
+                "u" => ConfirmKeyOutcome::Scroll(ConfirmScroll::HalfPages(-1)),
+                _ => ConfirmKeyOutcome::Ignore,
+            };
         }
         _ => return ConfirmKeyOutcome::Ignore,
     };

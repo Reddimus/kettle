@@ -740,7 +740,10 @@ pub(super) fn remember_closing_key(
 /// A Kettle modal whose keys do not all repeat (see `modal_repeat_is_inert`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModalRepeat {
-    ConfirmDialog,
+    /// `vim_nav`: `vim-menu-nav` is on, so `j`/`k` and Ctrl+D/U scroll.
+    ConfirmDialog {
+        vim_nav: bool,
+    },
     /// `vim_nav`: `vim-menu-nav` is on, so `j`/`k` and Ctrl+D/U move.
     ContextMenu {
         vim_nav: bool,
@@ -789,21 +792,23 @@ pub(super) fn modal_repeat_is_inert(
         )
     };
     let letter = |key: &Key, letters: &[&str]| matches!(key, Key::Character(c) if letters.iter().any(|l| c.eq_ignore_ascii_case(l)));
+    // With vim-menu-nav, `j`/`k` and Ctrl+D/U move as the arrows do.
+    let vim_move = |vim_nav: bool, key: &Key| {
+        vim_nav
+            && if ctrl {
+                letter(key, &["d", "u"])
+            } else {
+                letter(key, &["j", "k"])
+            }
+    };
     match modal {
         // Rows are also picked by mnemonic letters and vim `l`; only the
         // highlight moves repeat: arrows, and with vim-menu-nav `j`/`k` and
         // Ctrl+D/U half pages. Without it, `j` and `k` are mnemonics.
-        ModalRepeat::ContextMenu { vim_nav } => {
-            let vim_move = vim_nav
-                && if ctrl {
-                    letter(key, &["d", "u"])
-                } else {
-                    letter(key, &["j", "k"])
-                };
-            !(moves(key) || vim_move)
-        }
-        // A dialog's letters and Enter/Space answer it; focus moves repeat.
-        ModalRepeat::ConfirmDialog => !moves(key),
+        ModalRepeat::ContextMenu { vim_nav } => !(moves(key) || vim_move(vim_nav, key)),
+        // A dialog's letters and Enter/Space answer it; focus moves and
+        // scrolls repeat.
+        ModalRepeat::ConfirmDialog { vim_nav } => !(moves(key) || vim_move(vim_nav, key)),
         // The query is typed text; only Enter runs the selection.
         ModalRepeat::Palette => matches!(key, Key::Named(NamedKey::Enter)),
         // Like the palette, but a held Tab must not flip between the sides

@@ -1972,8 +1972,9 @@ fn a_lane_holding_the_keyboard_is_wired_as_a_modal() {
         "fn any_modal_open(&self, ws: &WindowState) -> bool { ws.search.open || self.pointer_modal_open(ws) }",
         "// goes back to the terminal first. self.exit_preview_focus(ws);",
         // Option counts on macOS, and any modal opening takes the
-        // keyboard, a confirmation too.
-        "let action = crate::media::preview_key(key, held_modifiers(ws));",
+        // keyboard, a confirmation too. With vim-menu-nav its letters
+        // come first.
+        "let mods = held_modifiers(ws); let action = self .cfg .vim_menu_nav .then(|| crate::media::vim_preview_key(key, mods)) .flatten() .unwrap_or_else(|| crate::media::preview_key(key, mods));",
         "// if it closes again before the event loop looks. self.exit_preview_focus(ws);",
         "// And the keyboard, from a preview lane holding it. self.exit_preview_focus(ws);",
     ] {

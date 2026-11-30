@@ -122,9 +122,74 @@ pub(crate) fn preview_key(key: &Key, mods: ModifiersState) -> PreviewKey {
     }
 }
 
+/// What a `vim-menu-nav` letter does while a lane holds the keyboard, ahead
+/// of [`preview_key`]: `q` gives the keyboard back as Esc does, and `g` and
+/// `G` show a gallery's first and last page as Home and End do. `None` for
+/// any other key, and for a chord: `k` already plays and pauses a video, so
+/// the lane takes no other vim letter.
+pub(crate) fn vim_preview_key(key: &Key, mods: ModifiersState) -> Option<PreviewKey> {
+    if crate::list_keys::vim_quit(key, mods, true) {
+        return Some(PreviewKey::Exit);
+    }
+    match crate::list_keys::list_move(key, mods, true)? {
+        crate::list_keys::ListMove::First if matches!(key, Key::Character(_)) => {
+            Some(PreviewKey::Page(PageStep::First))
+        }
+        crate::list_keys::ListMove::Last if matches!(key, Key::Character(_)) => {
+            Some(PreviewKey::Page(PageStep::Last))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With `vim-menu-nav`, `q` leaves the lane and `g`/`G` page to the ends;
+    /// `j`, `h` and `l` stay swallowed and `k` stays play or pause. Chords and
+    /// named keys are left to `preview_key`.
+    #[test]
+    fn vim_letters_quit_and_jump_pages_in_a_focused_lane() {
+        let none = ModifiersState::empty();
+        let shift = ModifiersState::SHIFT;
+        assert_eq!(
+            vim_preview_key(&character("q"), none),
+            Some(PreviewKey::Exit)
+        );
+        assert_eq!(
+            vim_preview_key(&character("g"), none),
+            Some(PreviewKey::Page(PageStep::First))
+        );
+        assert_eq!(
+            vim_preview_key(&character("G"), shift),
+            Some(PreviewKey::Page(PageStep::Last))
+        );
+        assert!(PreviewKey::Page(PageStep::First).once());
+        for key in ["j", "k", "h", "l", "d", "u", "p", "c", "m"] {
+            assert_eq!(vim_preview_key(&character(key), none), None, "{key}");
+        }
+        for mods in [
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert_eq!(vim_preview_key(&character("q"), mods), None, "{mods:?}");
+            assert_eq!(vim_preview_key(&character("g"), mods), None, "{mods:?}");
+        }
+        for key in [
+            NamedKey::Home,
+            NamedKey::End,
+            NamedKey::ArrowDown,
+            NamedKey::Escape,
+        ] {
+            assert_eq!(vim_preview_key(&Key::Named(key), none), None, "{key:?}");
+        }
+        // Without the vim layer the same letters do nothing.
+        assert_eq!(preview_key(&character("q"), none), PreviewKey::Swallow);
+        assert_eq!(preview_key(&character("g"), none), PreviewKey::Swallow);
+        assert_eq!(preview_key(&character("G"), shift), PreviewKey::Swallow);
+    }
 
     #[test]
     fn focused_previews_offer_standard_context_menu_keys_once() {

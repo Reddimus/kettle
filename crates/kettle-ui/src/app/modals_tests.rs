@@ -2396,3 +2396,82 @@ fn settings_scroll_offset_clears_on_keyboard_navigation_and_category_switch() {
     nav.switch_category(&cats, &cfg, true);
     assert_eq!(nav.scroll_offset, None);
 }
+
+/// With `vim-menu-nav`, a confirmation takes vim's movement letters: `q`
+/// cancels as `n` does; `j` and `k` are Down and Up (they scroll a plain row
+/// of buttons' body and move through a stack); `g`/`G` scroll the body to
+/// its ends and Ctrl+D/Ctrl+U by half pages. Without it, or chorded, none
+/// of them does anything.
+#[test]
+fn confirm_dialog_takes_vim_movement_letters() {
+    use super::{
+        ConfirmAction, ConfirmButton, ConfirmDialogState, ConfirmKeyContext,
+        ConfirmKeyOutcome as O, ConfirmScroll as S, confirm_key_outcome,
+    };
+    use winit::keyboard::{Key, ModifiersState as M};
+    let dialog = |focus_idx| ConfirmDialogState {
+        heading: String::new(),
+        body: String::new(),
+        buttons: vec![
+            ConfirmButton::Cancel,
+            ConfirmButton::Confirm {
+                label: "Close".into(),
+                destructive: true,
+            },
+        ],
+        focus_idx,
+        on_confirm: ConfirmAction::ClosePane(1),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+    };
+    let outcome = |focus, key: &str, mods, vim_menu_nav, stacked| {
+        confirm_key_outcome(
+            &dialog(focus),
+            &Key::Character(key.into()),
+            mods,
+            ConfirmKeyContext {
+                vim_menu_nav,
+                stacked,
+                macos: false,
+            },
+        )
+    };
+    let row = |focus, key, mods| outcome(focus, key, mods, true, false);
+    assert_eq!(row(1, "q", M::empty()), O::Cancel);
+    assert_eq!(row(0, "Q", M::empty()), O::Cancel, "Caps Lock");
+    assert_eq!(row(0, "j", M::empty()), O::Scroll(S::Lines(1)));
+    assert_eq!(row(0, "k", M::empty()), O::Scroll(S::Lines(-1)));
+    assert_eq!(row(0, "g", M::empty()), O::Scroll(S::Start));
+    assert_eq!(row(0, "G", M::SHIFT), O::Scroll(S::End));
+    assert_eq!(row(0, "d", M::CONTROL), O::Scroll(S::HalfPages(1)));
+    assert_eq!(row(0, "u", M::CONTROL), O::Scroll(S::HalfPages(-1)));
+    // A stack of buttons: `j` and `k` move focus as Down and Up do.
+    assert_eq!(outcome(0, "j", M::empty(), true, true), O::Focus(1));
+    assert_eq!(outcome(1, "k", M::empty(), true, true), O::Focus(0));
+    // No letter answers the question with the destructive button.
+    for key in ["q", "j", "k", "g", "G"] {
+        for focus in 0..2 {
+            assert!(
+                !matches!(row(focus, key, M::empty()), O::Activate(_)),
+                "{key} on {focus}"
+            );
+        }
+    }
+    for key in ["q", "j", "k", "g", "d", "u"] {
+        for mods in [M::empty(), M::SHIFT, M::CONTROL] {
+            assert_eq!(
+                outcome(0, key, mods, false, false),
+                O::Ignore,
+                "{key} {mods:?} without vim-menu-nav"
+            );
+        }
+        for mods in [M::SUPER, M::CONTROL | M::SUPER] {
+            assert_eq!(row(0, key, mods), O::Ignore, "{key} {mods:?}");
+        }
+    }
+    assert_eq!(row(0, "q", M::CONTROL), O::Ignore);
+    assert_eq!(row(0, "j", M::CONTROL), O::Ignore);
+}

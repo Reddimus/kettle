@@ -2078,7 +2078,9 @@ impl App {
                 // Esc closes the modal without dispatching.
                 if ws.confirm_dialog.is_some() {
                     if !modal_repeat_is_inert(
-                        ModalRepeat::ConfirmDialog,
+                        ModalRepeat::ConfirmDialog {
+                            vim_nav: self.cfg.vim_menu_nav,
+                        },
                         event.repeat,
                         &event.logical_key,
                         ws.mods.control_key(),

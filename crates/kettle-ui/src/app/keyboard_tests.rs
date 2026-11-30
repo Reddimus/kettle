@@ -462,10 +462,12 @@ fn modal_activation_keys_act_once_per_press() {
     let chr = |c: &str| Key::Character(c.into());
     let menu = ContextMenu { vim_nav: true };
     let plain_menu = ContextMenu { vim_nav: false };
+    let dialog = ConfirmDialog { vim_nav: true };
+    let plain_dialog = ConfirmDialog { vim_nav: false };
     let toggle_row = Settings { steps: false };
     let number_row = Settings { steps: true };
     for modal in [
-        ConfirmDialog,
+        dialog,
         menu,
         ViMode,
         Hint,
@@ -496,9 +498,19 @@ fn modal_activation_keys_act_once_per_press() {
         (plain_menu, &chr("j"), false, true),
         (plain_menu, &chr("d"), true, true),
         (plain_menu, &down, false, false),
-        (ConfirmDialog, &enter, false, true),
-        (ConfirmDialog, &chr("y"), false, true),
-        (ConfirmDialog, &right, false, false),
+        (dialog, &enter, false, true),
+        (dialog, &chr("y"), false, true),
+        (dialog, &chr("q"), false, true),
+        (dialog, &right, false, false),
+        // With vim-menu-nav, `j`/`k` and Ctrl+D/U scroll a long body as the
+        // arrows do, and repeat.
+        (dialog, &chr("j"), false, false),
+        (dialog, &chr("k"), false, false),
+        (dialog, &chr("d"), true, false),
+        (dialog, &chr("u"), true, false),
+        (plain_dialog, &chr("j"), false, true),
+        (plain_dialog, &chr("d"), true, true),
+        (plain_dialog, &down, false, false),
         (Palette, &enter, false, true),
         (Palette, &chr("a"), false, false),
         (Palette, &down, false, false),
