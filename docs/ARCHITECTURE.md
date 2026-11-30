@@ -5911,9 +5911,9 @@ the middle button only focuses it, without pasting. The pointer is the
 arrow over the bar and `Grabbing` while a drag carries a pane
 (`pane_titlebar_cursor_icon`), ahead of a divider's resize cursor, since
 the bar takes the press first. A second primary press on the same split
-divider within `CHROME_DOUBLE_CLICK` (400 ms, the terminal's multi-click
-interval) runs `Mux::equalize_split` on that split instead of arming a
-drag.
+divider within 400 ms and four logical pixels on each axis runs
+`Mux::equalize_split` on that split. Moving the divider during a resize
+clears the first press and lets the next press start a new drag.
 
 ### Background image
 

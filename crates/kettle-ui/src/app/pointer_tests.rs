@@ -285,7 +285,7 @@ fn split_divider_drag_is_wired() {
     // Move applies the new ratio.
     assert!(
         src.contains("if self.drag_split_divider(ws) {")
-            && src.contains("ws.mux.set_split_ratio(ws.mux.active, &path, ratio);")
+            && src.contains("ws.mux.set_split_ratio(tab, &drag.path, ratio);")
             && finding_body(include_str!("pointer.rs"), "drag_split_divider")
                 .contains("self.resize_all(ws);"),
         "CursorMoved must apply the dragged split ratio"
@@ -1493,68 +1493,73 @@ fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
 }
 
 /// A second primary press on the same divider within the double-click
-/// interval is a double-click; a slower one, or one on another divider or in
-/// another tab, is a fresh first press.
+/// interval and close to the first press is a double-click.
 #[test]
 fn a_second_press_on_the_same_divider_soon_after_is_a_double_click() {
-    use super::{CHROME_DOUBLE_CLICK, divider_double_click};
+    use super::{CHROME_DOUBLE_CLICK, DividerClick, divider_double_click};
     use std::time::{Duration, Instant};
     let t0 = Instant::now();
     let soon = t0 + Duration::from_millis(200);
-    let first = (t0, 0usize, vec![true]);
-    assert!(divider_double_click(Some(&first), soon, 0, &[true]));
-    assert!(divider_double_click(
-        Some(&first),
-        t0 + CHROME_DOUBLE_CLICK,
-        0,
-        &[true]
-    ));
+    let first = DividerClick {
+        time: t0,
+        tab: 0,
+        path: vec![true],
+        position: (100.0, 20.0),
+    };
+    let double_click = |now, tab, path, position| {
+        divider_double_click(Some(&first), now, tab, path, position, 4.0)
+    };
+    assert!(double_click(soon, 0, &[true], (103.0, 23.0)));
+    assert!(double_click(t0 + CHROME_DOUBLE_CLICK, 0, &[true], (104.0, 24.0)));
     assert!(
-        !divider_double_click(
-            Some(&first),
+        !double_click(
             t0 + CHROME_DOUBLE_CLICK + Duration::from_millis(1),
             0,
-            &[true]
+            &[true],
+            first.position,
         ),
         "too slow"
     );
     assert!(
-        !divider_double_click(Some(&first), soon, 0, &[false]),
+        !double_click(soon, 0, &[false], first.position),
         "another divider"
     );
     assert!(
-        !divider_double_click(Some(&first), soon, 1, &[true]),
+        !double_click(soon, 1, &[true], first.position),
         "another tab"
     );
-    assert!(!divider_double_click(None, soon, 0, &[true]));
+    assert!(!double_click(soon, 0, &[true], (100.0, 25.0)), "too far");
+    assert!(!divider_double_click(None, soon, 0, &[true], first.position, 4.0));
 }
 
-/// A double-click on a divider evens out that split, saves the layout as
-/// Equalize Splits does, and starts no drag; any other press on it notes
-/// itself as a possible first click and drags. One helper serves the native
-/// and the ctl paths.
 #[test]
-fn a_double_click_on_a_divider_evens_out_its_split_instead_of_dragging() {
-    let source = production_source();
-    let body: String = pointer_fn_body(&source, "press_split_divider")
-        .split_whitespace()
-        .collect();
-    let double = body
-        .find("ifdivider_double_click(ws.divider_click.as_ref(),now,tab,&drag.path){")
-        .expect("the double-click check");
-    let even = body
-        .find("ifws.mux.equalize_split(tab,&drag.path){self.resize_all(ws);self.save_session(ws);}")
-        .expect("the split evens out and saves");
-    let armed = body
-        .find("ws.dragging_split=Some(drag);")
-        .expect("a drag arms");
-    assert!(double < even && even < armed);
-    assert!(body.contains("ws.divider_click=Some((now,tab,drag.path.clone()));"));
-    for name in ["ctl_mouse_press", "window_event_inner"] {
-        assert!(
-            pointer_fn_body(&source, name).contains("self.press_split_divider(ws, bcode)"),
-            "{name}"
-        );
+fn divider_regrab_distinguishes_a_resize_from_two_clean_clicks() {
+    use super::{begin_split_divider, move_split_divider};
+    use std::time::{Duration, Instant};
+
+    let area = (0.0, 0.0, 800.0, 600.0);
+    for (movement, expected_pos) in [(0.0, 400.0), (2.0, 602.0)] {
+        let (mux, _, _) = title_test_split_mux();
+        let mut ws = WindowState::new(1, mux);
+        assert!(ws.mux.set_split_ratio(0, &[], 0.75));
+        let drag = || SplitDrag {
+            path: Vec::new(),
+            dir: Dir::Horizontal,
+        };
+
+        let now = Instant::now();
+        ws.cursor = winit::dpi::PhysicalPosition::new(600.0, 300.0);
+        assert!(!begin_split_divider(&mut ws, drag(), now, 4.0));
+        assert!(ws.dragging_split.is_some());
+        ws.cursor.x += movement;
+        assert_eq!(move_split_divider(&mut ws, area), Some(Dir::Horizontal));
+        assert_eq!(ws.mux.split_seams(0, area)[0].pos, 600.0 + movement as f32);
+        ws.dragging_split = None;
+
+        let equalized = begin_split_divider(&mut ws, drag(), now + Duration::from_millis(200), 4.0);
+        assert_eq!(equalized, movement == 0.0);
+        assert_eq!(ws.dragging_split.is_some(), movement != 0.0);
+        assert_eq!(ws.mux.split_seams(0, area)[0].pos, expected_pos);
     }
 }
 

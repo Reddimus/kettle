@@ -1892,19 +1892,31 @@ pub(super) fn pane_titlebar_cursor_icon(
 /// terminal's multi-click and the GNOME header's double-click use.
 pub(super) const CHROME_DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// Whether a primary press on the divider of split `path` in tab `tab`, at
-/// `now`, is the second of a double-click on that divider: `previous` is the
-/// last divider press (`WindowState::divider_click`).
+pub(crate) struct DividerClick {
+    pub(super) time: std::time::Instant,
+    pub(super) tab: usize,
+    pub(super) path: Vec<bool>,
+    pub(super) position: (f32, f32),
+}
+
 pub(super) fn divider_double_click(
-    previous: Option<&(std::time::Instant, usize, Vec<bool>)>,
+    previous: Option<&DividerClick>,
     now: std::time::Instant,
     tab: usize,
     path: &[bool],
+    position: (f32, f32),
+    tolerance: f32,
 ) -> bool {
-    previous.is_some_and(|(at, prev_tab, prev_path)| {
-        *prev_tab == tab
-            && prev_path == path
-            && now.saturating_duration_since(*at) <= CHROME_DOUBLE_CLICK
+    previous.is_some_and(|previous| {
+        previous.tab == tab
+            && previous.path == path
+            && titlebar_double_click(
+                Some((previous.time, previous.position.0, previous.position.1)),
+                now,
+                position,
+                CHROME_DOUBLE_CLICK,
+                tolerance,
+            )
     })
 }
 
@@ -1922,6 +1934,58 @@ pub(super) fn tab_double_click(
         prev == idx
             && titlebar_double_click(Some((t, x, y)), now, at, CHROME_DOUBLE_CLICK, tolerance)
     })
+}
+
+/// Returns whether this press equalized the split and needs to save the layout.
+pub(super) fn begin_split_divider(
+    ws: &mut WindowState,
+    drag: SplitDrag,
+    now: std::time::Instant,
+    tolerance: f32,
+) -> bool {
+    let tab = ws.mux.active;
+    let position = (ws.cursor.x as f32, ws.cursor.y as f32);
+    if divider_double_click(
+        ws.divider_click.take().as_ref(),
+        now,
+        tab,
+        &drag.path,
+        position,
+        tolerance,
+    ) {
+        ws.dragging_split = None;
+        return ws.mux.equalize_split(tab, &drag.path);
+    }
+    ws.divider_click = Some(DividerClick {
+        time: now,
+        tab,
+        path: drag.path.clone(),
+        position,
+    });
+    ws.dragging_split = Some(drag);
+    false
+}
+
+pub(super) fn move_split_divider(ws: &mut WindowState, area: Rect) -> Option<Dir> {
+    let drag = ws.dragging_split.as_ref()?;
+    let tab = ws.mux.active;
+    let seams = ws.mux.split_seams(tab, area);
+    let Some(seam) = seams.iter().find(|seam| seam.path == drag.path) else {
+        ws.dragging_split = None;
+        return None;
+    };
+    let ratio =
+        crate::mux::ratio_from_pos(seam.rect, drag.dir, ws.cursor.x as f32, ws.cursor.y as f32);
+    let (x, y, w, h) = seam.rect;
+    let (start, extent) = match drag.dir {
+        Dir::Horizontal => (x, w),
+        Dir::Vertical => (y, h),
+    };
+    if start + crate::mux::split_extent_px(extent, ratio) != seam.pos {
+        ws.divider_click = None;
+    }
+    ws.mux.set_split_ratio(tab, &drag.path, ratio);
+    Some(drag.dir)
 }
 
 pub(super) fn finish_pane_drag(ws: &mut WindowState) -> Option<(bool, bool)> {
@@ -2003,26 +2067,18 @@ impl App {
         else {
             return false;
         };
-        // A double-click on a divider evens out its split, as Equalize
-        // Splits does for the whole tab, and starts no drag.
-        let now = std::time::Instant::now();
-        let tab = ws.mux.active;
-        if divider_double_click(ws.divider_click.as_ref(), now, tab, &drag.path) {
-            ws.divider_click = None;
-            if ws.mux.equalize_split(tab, &drag.path) {
-                self.resize_all(ws);
-                self.save_session(ws);
-            }
-            if let Some(window) = &ws.window {
-                window.request_redraw();
-            }
-            return true;
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        if begin_split_divider(ws, drag, std::time::Instant::now(), 4.0 * scale) {
+            self.resize_all(ws);
+            self.save_session(ws);
         }
-        ws.divider_click = Some((now, tab, drag.path.clone()));
-        let dir = drag.dir;
-        ws.dragging_split = Some(drag);
         if let Some(window) = &ws.window {
-            window.set_cursor(Self::resize_cursor_for(dir));
+            if let Some(drag) = &ws.dragging_split {
+                window.set_cursor(Self::resize_cursor_for(drag.dir));
+            }
             window.request_redraw();
         }
         true
@@ -2032,30 +2088,14 @@ impl App {
         if ws.dragging_split.is_none() {
             return false;
         }
-        let (path, dir) = {
-            let d = ws.dragging_split.as_ref().unwrap();
-            (d.path.clone(), d.dir)
-        };
         let area = self.area(ws);
-        let seams = ws.mux.split_seams(ws.mux.active, area);
-        match seams.iter().find(|s| s.path == path).map(|s| s.rect) {
-            Some(rect) => {
-                let ratio =
-                    crate::mux::ratio_from_pos(rect, dir, ws.cursor.x as f32, ws.cursor.y as f32);
-                ws.mux.set_split_ratio(ws.mux.active, &path, ratio);
-                // The layout-tree
-                // ratio changed, but each pane's PTY grid is resized
-                // only by resize_all (the keyboard resize path reaches
-                // it via handle_action's tail). Without this the child
-                // TUIs keep their old cols/rows — rendering clipped —
-                // until some unrelated event fires a resize.
-                self.resize_all(ws);
-                if let Some(w) = &ws.window {
-                    w.set_cursor(Self::resize_cursor_for(dir));
-                    w.request_redraw();
-                }
+        if let Some(dir) = move_split_divider(ws, area) {
+            // Applying the ratio alone leaves each pane's PTY grid at its old size.
+            self.resize_all(ws);
+            if let Some(w) = &ws.window {
+                w.set_cursor(Self::resize_cursor_for(dir));
+                w.request_redraw();
             }
-            None => ws.dragging_split = None,
         }
         true
     }
