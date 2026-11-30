@@ -62,7 +62,7 @@ jobs:
       # itself; no separate `cargo install` step needed. Pinned to
       # v2 so a future v3 breaking change doesn't silently flip
       # check outputs.
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
           # Run every check class except `advisories` — the
           # `audit.yml` workflow already covers those via the
