@@ -4,7 +4,7 @@
 .TH KETTLE 1 "2026-11-30" "kettle" "User Commands"
 .
 .SH NAME
-kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
+kettle \- fast terminal emulator for Linux and macOS
 .
 .SH SYNOPSIS
 .B kettle
@@ -53,11 +53,10 @@ kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
 .IR PIXELS ]
 .br
 .B kettle agent\-setup
-.RI [ \-\-agent
-.IR AGENT ]
-.RB ( \-\-print " [" \-\-shell
-.IR SHELL "] [" \-\-form
-.IR FORM "] | " \-\-status " | " \-\-install " | " \-\-uninstall )
+\fR[\fB\-\-agent codex\fR|\fBclaude\fR] (\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-uninstall\fR)
+.br
+.B kettle agent\-setup \-\-agent agy
+\fR(\fB\-\-install\fR | \fB\-\-print\fR | \fB\-\-status\fR | \fB\-\-uninstall\fR)
 .br
 .B kettle agent\-setup
 .RB ( \-\-launch\-codex " | " \-\-launch\-claude )
@@ -69,7 +68,10 @@ kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
 .
 .SH DESCRIPTION
 .B kettle
-is a fast GPU terminal workspace for Linux and macOS.
+is a fast terminal workspace for Linux and macOS. It draws on the CPU by
+default on Linux and on the GPU on macOS; the
+.B renderer
+setting chooses.
 .PP
 Features include split panes,
 multiple tabs with drag-to-reorder, live tear-off into a new
@@ -113,7 +115,12 @@ becomes its primary. Every launch carrying other arguments is already isolated.
 .BI \-\-config \ FILE
 Load configuration from
 .I FILE
-instead of the auto-detected path. Hard-fails if the path doesn't exist.
+instead of the auto-detected path. Hard-fails if the path doesn't exist,
+except with
+.BR \-\-write\-default\-config ,
+where
+.I FILE
+names the file to create.
 Supplying this flag explicitly trusts the selected regular file; the
 auto-detected config instead requires trusted directory, link, and target
 provenance before kettle reads or live-reloads it.
@@ -141,15 +148,15 @@ Uncomment only the settings to override. Useful as a starting point for
 .IR ~/.config/kettle/config .
 .TP
 .B \-\-gpu-info
-Print the active
+Print the configured
 .B renderer
-preference (Linux defaults to CPU shared-memory rendering under
-.BR auto )
-and the
+preference and the renderer a window would prefer, then the
 .B wgpu
-adapter / backend / driver / texture-limit details kettle would
-use on this machine. Useful for "blank window" / "no GPU adapter"
-bug reports.
+adapter / backend / driver / texture-limit details a headless probe
+selects. On Linux under
+.BR "renderer = auto" ,
+windows draw on the CPU through shared memory even when the probe finds an
+adapter. Useful for "blank window" / "no GPU adapter" bug reports.
 .TP
 .B \-\-list-themes
 Print every bundled theme name.
@@ -477,6 +484,15 @@ caption \(em not a per-cell annotation.
 .B \-\-write\-default\-config
 Write the embedded default configuration to the resolved config path, creating
 the parent directory, then exit. Refuses to overwrite an existing file. The
+target is
+.B \-\-config
+.I FILE
+when given (it wins over
+.BR \-\-profile ),
+else the
+.B \-\-profile
+.I NAME
+file (an unusable profile name is an error), else the default path. The
 preferred way to bootstrap a config without relying on shell redirect
 semantics.
 .TP
@@ -704,8 +720,8 @@ change is refused unless it is sticky. Exits 0 once it is
 written, 1 otherwise. Showing media to the user is
 .BR "kettle show" .
 .TP
-.B kettle agent\-setup \fR[\fB\-\-agent \fIAGENT\fR] (\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-install\fR | \fB\-\-uninstall\fR)
-Print per-launch agent setup or install Kettle's explicit display plugin.
+.B kettle agent\-setup \fR[\fB\-\-agent codex\fR|\fBclaude\fR] (\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-uninstall\fR)
+Print per-launch agent setup.
 .B \-\-print
 prints a
 .B codex
@@ -755,6 +771,22 @@ a policy managed remotely is not visible to kettle).
 .B \-\-uninstall
 prints how to remove the function. Both say that Codex and Claude Code still
 write their usual history and session files.
+.TP
+.B kettle agent\-setup \-\-agent agy \fR(\fB\-\-install\fR | \fB\-\-print\fR | \fB\-\-status\fR | \fB\-\-uninstall\fR)
+Set up Kettle's native agy plugin instead of a shell function, so
+.B \-\-shell
+and
+.B \-\-form
+are rejected.
+.B \-\-install
+stages the plugin in Kettle's private cache and runs agy's installer;
+.B \-\-print
+prints that install command instead.
+.B \-\-status
+reports whether agy previews are available and how to set them up, and
+.B \-\-uninstall
+prints how to remove the plugin. See
+.BR "AGENT PREVIEW ADAPTERS" .
 .TP
 .B kettle update \fR[\fB\-\-yes\fR]
 Download and install the latest authenticated stable release. Supported for

@@ -1428,8 +1428,10 @@ kettle agent-setup --agent agy --status
 
 The first command prints the native installation command for inspection. The
 second installs Kettle's private, checked plugin through `agy plugin install`;
-it refuses to replace any existing plugin named `kettle`. Requires agy 1.4.2
-or newer within 1.x. Start a new agy session in a Kettle pane afterwards.
+it refuses to replace any existing plugin named `kettle`. The third reports
+whether agy previews are available. Requires agy 1.4.2 or newer within 1.x.
+Start a new agy session in a Kettle pane afterwards. `--uninstall` prints how
+to remove the plugin; `--shell` and `--form` do not apply to agy.
 
 Native `PreInvocation` guidance encourages relevant `kettle_show` calls.
 On macOS, successful native writes or edits of explicit visual artifacts

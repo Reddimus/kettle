@@ -6,13 +6,13 @@
 [![MSRV](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Kettle is a fast, GPU-accelerated terminal for macOS and Linux. Open tabs and
+Kettle is a fast terminal for macOS and Linux. Open tabs and
 split panes, restore previous sessions, and preview images, diagrams, documents,
 and videos alongside your coding agents.
 
 ![Kettle on macOS with terminal output beside an SVG preview](docs/images/kettle-hero.png)
 
-*TokyoNight Night on macOS. On GNOME/Wayland, Kettle renders a `46 px` rounded-top Yaru header (`+ ⌄` split button, `Find`, `≡`, portal window controls) and a full-width `36 px` multi-tab strip, using CPU rendering by default (`renderer = auto`); macOS and Windows use GPU rendering. Set `macos-titlebar-style = native` or `linux-titlebar-style = native` for system frames. [Capture notes](docs/images/README.md) · [Titlebar options](docs/CONFIG.md#platform-titlebars)*
+*TokyoNight Night on macOS. On GNOME/Wayland, Kettle renders a `46 px` rounded-top Yaru header (`+ ⌄` split button, `Find`, `≡`, portal window controls) and a full-width `36 px` multi-tab strip, using CPU rendering by default (`renderer = auto`); macOS uses GPU rendering. Set `macos-titlebar-style = native` or `linux-titlebar-style = native` for system frames. [Capture notes](docs/images/README.md) · [Titlebar options](docs/CONFIG.md#platform-titlebars)*
 
 ## Install
 

@@ -9,7 +9,7 @@ pub(crate) const KETTLE_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), env!(
 #[command(
     name = "kettle",
     version = KETTLE_VERSION,
-    about = "A fast cross-platform GPU terminal emulator"
+    about = "A fast terminal emulator for macOS and Linux"
 )]
 pub(crate) struct Cli {
     /// List every bundled theme and exit.
@@ -44,9 +44,11 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) config_path: bool,
 
-    /// Print the configured backend policy, resolved adapter, driver, and
-    /// texture limits Kettle would use, then exit. Useful for filing a
-    /// "blank window" / "no GPU adapter" bug report without a windowed run.
+    /// Print the configured renderer preference and the renderer a window
+    /// would prefer, then the adapter, driver, and texture limits a headless
+    /// wgpu probe selects, and exit. On Linux under `renderer = auto`, windows
+    /// draw on the CPU even when the probe finds an adapter. Useful for filing
+    /// a "blank window" / "no GPU adapter" bug report without a windowed run.
     #[arg(long)]
     pub(crate) gpu_info: bool,
 
@@ -83,7 +85,9 @@ pub(crate) struct Cli {
     /// `--print-default-config > FILE` redirect (which fails on a fresh
     /// install when the directory doesn't exist yet, and on PowerShell 5.1
     /// writes an unreadable UTF-16 file), this creates everything for you and
-    /// refuses to overwrite an existing config. Honors `--config` / `--profile`.
+    /// refuses to overwrite an existing config. The target is `--config FILE`
+    /// when given (it wins over `--profile`), else the `--profile NAME` file
+    /// (an unusable profile name is an error), else the default path.
     #[arg(long, verbatim_doc_comment)]
     pub(crate) write_default_config: bool,
 
@@ -174,7 +178,8 @@ pub(crate) struct Cli {
     /// windowed run. The path must be an existing, regular, readable
     /// file: a missing path is a hard error, a directory is a hard error
     /// (typing `--config ~/.config/kettle` when you meant the file inside
-    /// it), and a permission-denied file is a hard error too. The
+    /// it), and a permission-denied file is a hard error too. The exception
+    /// is `--write-default-config`, where FILE names the file to create. The
     /// out-of-the-box default-path fallback only kicks in when this flag
     /// is omitted entirely. Supplying this flag explicitly trusts the file's
     /// containing directory; default and `--profile` configs instead require a
@@ -696,10 +701,12 @@ pub(crate) struct SetupArgs {
     #[arg(long, hide = true, conflicts_with = "action")]
     pub(crate) agy_hook: Option<String>,
     /// Report whether Codex launched from this shell would get Kettle's
-    /// display server, and how it delivers media.
+    /// display server, and how it delivers media. With --agent agy, report
+    /// whether agy previews are available and how to set them up.
     #[arg(long)]
     pub(crate) status: bool,
-    /// Print how to remove the selected agent's function.
+    /// Print how to remove the selected agent's shell function, or with
+    /// --agent agy, how to uninstall its plugin.
     #[arg(long)]
     pub(crate) uninstall: bool,
     /// Start Codex through Kettle's launcher, with the arguments after `--`.
@@ -719,13 +726,14 @@ pub(crate) struct SetupArgs {
     /// The agent integration to print, inspect, install or remove.
     #[arg(long, value_enum, default_value_t = SetupAgent::Codex, conflicts_with_all = ["launch_codex", "launch_claude"])]
     pub(crate) agent: SetupAgent,
-    /// The shell to print for (default: the one `SHELL` names).
+    /// The shell to print for (default: the one `SHELL` names). Rejected
+    /// with --agent agy.
     #[arg(long, value_enum, conflicts_with_all = ["status", "launch_codex", "launch_claude"])]
     pub(crate) shell: Option<SetupShell>,
     /// What --print writes: the `function` Kettle defines (default), a
     /// `wrapper` to put your account's environment in front of Kettle's
     /// launcher in a function of your own, or an `entry` script for a program
-    /// that starts the agent itself.
+    /// that starts the agent itself. Rejected with --agent agy.
     #[arg(long, value_enum, requires = "print", conflicts_with_all = ["status", "uninstall", "install", "launch_codex", "launch_claude"])]
     pub(crate) form: Option<SetupForm>,
     /// The agent's own arguments, after `--`.
