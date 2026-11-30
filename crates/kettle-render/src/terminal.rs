@@ -345,6 +345,54 @@ mod highlight_reach_tests {
     }
 }
 
+/// The leftmost visual column of the OSC 8 link whose dotted underline is
+/// being drawn, kept across that link's cells. On a bidi row the column comes
+/// from the link's visual runs, which allocate and sort one entry per cell, so
+/// computing it per cell made a wide link quadratic in its width.
+#[derive(Default)]
+struct DottedLinkOrigin(Option<(usize, usize)>);
+
+impl DottedLinkOrigin {
+    /// The origin of the link at `link_index`, computed once per link.
+    fn get(&mut self, link_index: usize, compute: impl FnOnce() -> usize) -> usize {
+        match self.0 {
+            Some((index, vcol)) if index == link_index => vcol,
+            _ => {
+                let vcol = compute();
+                self.0 = Some((link_index, vcol));
+                vcol
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod dotted_link_origin_tests {
+    use super::DottedLinkOrigin;
+
+    /// Every cell of a link gets the origin of its own link, computed once
+    /// per link however wide it is.
+    #[test]
+    fn each_link_computes_its_origin_once() {
+        let mut origin = DottedLinkOrigin::default();
+        let mut computed = Vec::new();
+        let mut seen = Vec::new();
+        for (link_index, width, vcol) in [(1, 6400, 40), (2, 3, 7), (5, 1, 0)] {
+            for _ in 0..width {
+                seen.push(origin.get(link_index, || {
+                    computed.push(link_index);
+                    vcol
+                }));
+            }
+        }
+
+        assert_eq!(computed, [1, 2, 5]);
+        assert_eq!(seen.len(), 6404);
+        assert!(seen[..6400].iter().all(|&v| v == 40));
+        assert_eq!(&seen[6400..], [7, 7, 7, 0]);
+    }
+}
+
 #[cfg(test)]
 mod link_decoration_tests {
     use super::*;
@@ -1040,6 +1088,9 @@ impl Renderer {
             }
         }
 
+        // A link's cells are adjacent in this loop, so each link computes the
+        // dotted underline's origin once instead of once per cell.
+        let mut dotted_link_origin = DottedLinkOrigin::default();
         for (snapshot_index, sc) in snap.cells.iter().enumerate() {
             let row = sc.line;
             let col = sc.col;
@@ -1488,10 +1539,12 @@ impl Renderer {
                     // Dots keep one phase across the link's cells, from the
                     // link's leftmost drawn cell.
                     let step = (3.0 * self.scale).max(1.0);
-                    let link_vcol = map.map_or(link.col, |map| {
-                        map.visual_runs(link.col..=link.col + link.width.saturating_sub(1))
-                            .first()
-                            .map_or(link.col, |run| run.start)
+                    let link_vcol = dotted_link_origin.get(link_index, || {
+                        map.map_or(link.col, |map| {
+                            map.visual_runs(link.col..=link.col + link.width.saturating_sub(1))
+                                .first()
+                                .map_or(link.col, |run| run.start)
+                        })
                     });
                     let link_x = ox + link_vcol as f32 * cw;
                     let mut x = link_x + ((cell_x - link_x) / step).ceil() * step;
