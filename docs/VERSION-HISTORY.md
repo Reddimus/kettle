@@ -61,7 +61,7 @@ releases remain authoritative for what has actually shipped.
 - `v5.0.0` to `v5.9.0` (2026-10-11 to 2026-11-03): multilingual UI (`en`/`es`),
   Settings panel, sandboxed `kettle-media-worker` (Mermaid, SVG, raster, PDF,
   video preview/sound), shell completion cards, and GNOME client header bars.
-- `v6.0.0` (2026-11-27): Linux CPU shared-memory default renderer, quick
+- `v6.0.0` (2026-11-30): Linux CPU shared-memory default renderer, quick
   terminal with Wayland GlobalShortcuts portal, macOS centered titlebar tabs and
   two-row GNOME header tabs, compact scrollback rows, micro-animations, and
   expanded keybind/theme/navigation UX.

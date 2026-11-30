@@ -6,7 +6,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ## [Unreleased]
 
-## [6.0.0] — 2026-11-29
+## [6.0.0] — 2026-11-30
 
 ### Added
 
