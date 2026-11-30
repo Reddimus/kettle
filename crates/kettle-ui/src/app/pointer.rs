@@ -834,7 +834,9 @@ impl App {
     ///
     /// `steps.notches` drives discrete consumers (one action per physical
     /// detent, independent of `scroll-multiplier`); `steps.lines` drives
-    /// continuous ones. Returns whether the wheel was consumed.
+    /// continuous ones; `steps.report_lines`/`report_cols` are the wheel
+    /// reports a mouse-reporting program gets (see `input::wheel_route`).
+    /// Returns whether the wheel was consumed.
     pub(super) fn dispatch_wheel(
         &mut self,
         ws: &mut WindowState,
@@ -978,64 +980,40 @@ impl App {
         let mode = self
             .pane_mode(ws, wheel_pane)
             .unwrap_or(kettle_core::TermMode::empty());
-        let (track, _) = input::mouse_tracking(mode);
-        let track_active = track != input::MouseTracking::Off && !ws.mods.shift_key();
-        if track_active {
-            // Horizontal wheel reports as xterm buttons 6/7 (encoded 66/67)
-            // alongside the vertical 64/65. `mouse_encode` passes any
-            // `btn >= 64` through unchanged, so no encoder change is needed.
-            let mut reported = false;
-            if steps.lines != 0 {
-                let btn = if steps.lines > 0 { 64 } else { 65 };
-                for _ in 0..steps.lines.unsigned_abs().min(8) {
-                    reported |= self
-                        .send_mouse_to(
-                            ws,
-                            wheel_pane,
-                            MouseAt::Pointer(wheel_rect),
-                            btn,
-                            true,
-                            false,
-                        )
-                        .consumed();
+        // A read-only pane gets no mouse reports (see `send_mouse_to`), so a
+        // mouse-tracking TUI in one still scrolls Kettle's scrollback.
+        let read_only = ws.mux.panes.get(&wheel_pane).is_some_and(|p| p.read_only);
+        match input::wheel_route(steps, mode, ws.mods.shift_key(), read_only) {
+            // The program owns the wheel even while motion builds toward its
+            // next report, so a trackpad never scrolls Kettle's scrollback
+            // under it. `mouse_encode` passes any `btn >= 64` through.
+            input::WheelRoute::Report(buttons) => {
+                for btn in buttons {
+                    self.send_mouse_to(
+                        ws,
+                        wheel_pane,
+                        MouseAt::Pointer(wheel_rect),
+                        btn,
+                        true,
+                        false,
+                    );
                 }
-            }
-            if steps.cols != 0 {
-                let btn = if steps.cols > 0 { 66 } else { 67 };
-                for _ in 0..steps.cols.unsigned_abs().min(8) {
-                    reported |= self
-                        .send_mouse_to(
-                            ws,
-                            wheel_pane,
-                            MouseAt::Pointer(wheel_rect),
-                            btn,
-                            true,
-                            false,
-                        )
-                        .consumed();
-                }
-            }
-            if reported {
                 return true;
             }
-            // `send_mouse_to` declined every report because the pane is read-only
-            // (or Shift re-entered mid-gesture). Fall through to local scrollback
-            // so a read-only pane running a mouse-tracking TUI still scrolls.
-        } else if !ws.mods.shift_key()
-            && steps.lines != 0
-            && let Some(bytes) = input::alternate_scroll_key(steps.lines, mode)
-        {
-            let result = ws
-                .mux
-                .panes
-                .get(&wheel_pane)
-                .map(|pane| pane.feed_pointer_input(&bytes))
-                .unwrap_or(PaneInputResult::Queued);
-            self.report_input_result(result);
-            Self::dismiss_media_paste_receipt_after_input(ws, wheel_pane, result);
-            if result != PaneInputResult::ReadOnly {
-                return true;
+            input::WheelRoute::Keys(bytes) => {
+                let result = ws
+                    .mux
+                    .panes
+                    .get(&wheel_pane)
+                    .map(|pane| pane.feed_pointer_input(&bytes))
+                    .unwrap_or(PaneInputResult::Queued);
+                self.report_input_result(result);
+                Self::dismiss_media_paste_receipt_after_input(ws, wheel_pane, result);
+                if result != PaneInputResult::ReadOnly {
+                    return true;
+                }
             }
+            input::WheelRoute::Scrollback(_) => {}
         }
         if steps.lines != 0 {
             if let Some(pane) = ws.mux.panes.get(&wheel_pane)

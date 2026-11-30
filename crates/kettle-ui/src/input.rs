@@ -66,6 +66,14 @@ pub(crate) const LINES_PER_NOTCH: f32 = 3.0;
 /// line per 20 px at `scroll-multiplier = 1.0`.
 pub(crate) const PIXELS_PER_NOTCH: f32 = 60.0;
 
+/// Physical pixels of trackpad travel per wheel report to a mouse-reporting
+/// program: one scrollback line's worth at `scroll-multiplier = 1.0`.
+pub(crate) const PIXELS_PER_REPORT: f32 = PIXELS_PER_NOTCH / LINES_PER_NOTCH;
+
+/// Most wheel reports, or alternate-scroll arrow keys, one wheel event sends
+/// per axis, so a burst of motion cannot bury the program's other input.
+const MAX_WHEEL_REPEAT: u32 = 8;
+
 /// Ceiling on retained residue. A device streaming deltas faster than they are
 /// drained — or a hostile synthetic feed over the ctl socket — cannot grow the
 /// accumulator without bound. 10k notches is orders of magnitude more motion
@@ -74,11 +82,13 @@ const MAX_WHEEL_RESIDUAL: f32 = 10_000.0;
 
 /// Whole steps drained out of a [`WheelAccum`] by one wheel event.
 ///
-/// Two quantities, because the wheel drives two different kinds of consumer:
-/// *discrete* ones that must move exactly one step per physical detent (tab
-/// cycling, Ctrl+wheel font zoom, context-menu rows) and *continuous* ones that
-/// scale with `scroll-multiplier` (scrollback, search viewport, mouse reports).
-/// Deriving both from a single number would cycle three tabs per detent.
+/// The wheel drives three kinds of consumer: *discrete* ones that must move
+/// exactly one step per physical detent (tab cycling, Ctrl+wheel font zoom,
+/// context-menu rows), *continuous* ones that scale with `scroll-multiplier`
+/// (scrollback, search viewport, alternate-scroll arrow keys), and wheel
+/// reports to a mouse-reporting program, which decides itself how far a
+/// report scrolls. Deriving them from one number would cycle three tabs per
+/// detent, or scroll Neovim nine lines per detent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WheelSteps {
     /// Whole detents, ignoring `scroll-multiplier`. Positive = wheel up.
@@ -88,11 +98,22 @@ pub struct WheelSteps {
     pub lines: i32,
     /// Whole horizontal detents. Positive = wheel/swipe right.
     pub cols: i32,
+    /// Vertical wheel reports for a mouse-reporting program: one per detent,
+    /// or one per [`PIXELS_PER_REPORT`] of trackpad travel, never scaled by
+    /// `scroll-multiplier`. Positive = wheel up.
+    pub report_lines: i32,
+    /// Horizontal wheel reports, counted as `report_lines` is. Signed as
+    /// `cols`.
+    pub report_cols: i32,
 }
 
 impl WheelSteps {
     pub fn is_zero(self) -> bool {
-        self.notches == 0 && self.lines == 0 && self.cols == 0
+        self.notches == 0
+            && self.lines == 0
+            && self.cols == 0
+            && self.report_lines == 0
+            && self.report_cols == 0
     }
 }
 
@@ -114,6 +135,8 @@ pub struct WheelAccum {
     notches: f32,
     lines: f32,
     cols: f32,
+    report_lines: f32,
+    report_cols: f32,
 }
 
 impl WheelAccum {
@@ -127,16 +150,22 @@ impl WheelAccum {
     /// that made available.
     pub fn feed(&mut self, delta: &winit::event::MouseScrollDelta, multiplier: f32) -> WheelSteps {
         use winit::event::MouseScrollDelta;
-        let (dx, dy) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (*x, *y),
+        // Detents, and wheel reports: a wheel's detent is one report, and
+        // trackpad travel is one report per line it would scroll at 1.0.
+        let ((dx, dy), (rx, ry)) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => ((*x, *y), (*x, *y)),
             MouseScrollDelta::PixelDelta(p) => {
-                (p.x as f32 / PIXELS_PER_NOTCH, p.y as f32 / PIXELS_PER_NOTCH)
+                let (x, y) = (p.x as f32, p.y as f32);
+                (
+                    (x / PIXELS_PER_NOTCH, y / PIXELS_PER_NOTCH),
+                    (x / PIXELS_PER_REPORT, y / PIXELS_PER_REPORT),
+                )
             }
         };
         // A NaN or infinite delta would poison the residue permanently: every
         // later `trunc()` would yield NaN and the wheel would stay dead for the
         // life of the window. Drop the event instead of persisting the damage.
-        if !dx.is_finite() || !dy.is_finite() {
+        if ![dx, dy, rx, ry].iter().all(|v| v.is_finite()) {
             return WheelSteps::default();
         }
         // Reversing direction abandons the residue rather than spending it
@@ -153,15 +182,67 @@ impl WheelAccum {
         if wheel_reverses(dx, self.cols) {
             self.cols = 0.0;
         }
+        if wheel_reverses(ry, self.report_lines) {
+            self.report_lines = 0.0;
+        }
+        if wheel_reverses(rx, self.report_cols) {
+            self.report_cols = 0.0;
+        }
         self.notches = clamp_residual(self.notches + dy);
         self.lines = clamp_residual(self.lines + dy * LINES_PER_NOTCH * multiplier.max(0.0));
         self.cols = clamp_residual(self.cols + dx);
+        self.report_lines = clamp_residual(self.report_lines + ry);
+        self.report_cols = clamp_residual(self.report_cols + rx);
         WheelSteps {
             notches: drain_residual(&mut self.notches),
             lines: drain_residual(&mut self.lines),
             cols: drain_residual(&mut self.cols),
+            report_lines: drain_residual(&mut self.report_lines),
+            report_cols: drain_residual(&mut self.report_cols),
         }
     }
+}
+
+/// Where a wheel step goes in the pane under the pointer, once Kettle's own
+/// surfaces (menus, the tab bar, Ctrl+wheel zoom) have passed on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WheelRoute {
+    /// Wheel buttons to report, in order, to a program with mouse reporting
+    /// on: 64/65 (up/down), then 66/67 (left/right). Empty while motion is
+    /// still short of a whole report; the program owns the wheel either way.
+    Report(Vec<u8>),
+    /// Arrow keys for alternate scroll (DEC 1007) on the alternate screen.
+    Keys(Vec<u8>),
+    /// Lines of Kettle's own scrollback, signed as [`WheelSteps::lines`].
+    Scrollback(i32),
+}
+
+/// Route `steps` for a pane in `mode`. Shift, or a read-only pane, keeps the
+/// wheel in Kettle's scrollback (the xterm convention, and VTE's for input
+/// that is off).
+///
+/// A program with mouse reporting on gets [`WheelSteps::report_lines`]: one
+/// report per detent, as xterm, VTE, kitty, WezTerm and Alacritty send, so it
+/// scrolls by its own setting (Neovim's `mousescroll`). `scroll-multiplier`
+/// sets how far Kettle's scrollback and alternate-scroll arrow keys move per
+/// detent, as each of those terminals moves its arrow keys by the amount it
+/// scrolls its own history.
+pub fn wheel_route(steps: WheelSteps, mode: TermMode, shift: bool, read_only: bool) -> WheelRoute {
+    if !shift && !read_only && mouse_tracking(mode).0 != MouseTracking::Off {
+        let mut buttons = Vec::new();
+        for (count, positive, negative) in
+            [(steps.report_lines, 64, 65), (steps.report_cols, 66, 67)]
+        {
+            let button = if count > 0 { positive } else { negative };
+            let repeat = count.unsigned_abs().min(MAX_WHEEL_REPEAT) as usize;
+            buttons.extend(std::iter::repeat_n(button, repeat));
+        }
+        return WheelRoute::Report(buttons);
+    }
+    if !shift && let Some(keys) = alternate_scroll_key(steps.lines, mode) {
+        return WheelRoute::Keys(keys);
+    }
+    WheelRoute::Scrollback(steps.lines)
 }
 
 /// True when `delta` pushes against non-zero residue of the opposite sign.
@@ -205,8 +286,7 @@ pub fn alternate_scroll_key(lines: i32, mode: TermMode) -> Option<Vec<u8>> {
         Key::Named(NamedKey::ArrowDown)
     };
     let bytes = encode(&key, None, ModifiersState::empty(), mode)?;
-    let repeat = usize::try_from(lines.unsigned_abs().min(8)).unwrap_or(8);
-    Some(bytes.repeat(repeat))
+    Some(bytes.repeat(lines.unsigned_abs().min(MAX_WHEEL_REPEAT) as usize))
 }
 
 /// Encode a mouse event. `btn`: 0=left,1=middle,2=right,64=wheel-up,
@@ -3847,7 +3927,9 @@ mod tests {
             WheelSteps {
                 notches: 1,
                 lines: 3,
-                cols: 0
+                cols: 0,
+                report_lines: 1,
+                report_cols: 0,
             }
         );
         assert_eq!(WheelAccum::default().feed(&one, 2.0).lines, 6);
@@ -3956,6 +4038,242 @@ mod tests {
         let mut accum = WheelAccum::default();
         let diag = accum.feed(&MouseScrollDelta::LineDelta(1.0, 1.0), 1.0);
         assert_eq!((diag.cols, diag.notches, diag.lines), (1, 1, 3));
+        assert_eq!((diag.report_cols, diag.report_lines), (1, 1));
+    }
+
+    /// The mode of a program with SGR mouse reporting on, as Neovim sets it.
+    fn mouse_app() -> TermMode {
+        TermMode::ALT_SCREEN
+            | TermMode::ALTERNATE_SCROLL
+            | TermMode::MOUSE_REPORT_CLICK
+            | TermMode::SGR_MOUSE
+    }
+
+    /// Where wheel `deltas` go in a pane in `mode`, one route per event.
+    fn wheel_routes(
+        deltas: &[winit::event::MouseScrollDelta],
+        multiplier: f32,
+        mode: TermMode,
+    ) -> Vec<WheelRoute> {
+        let mut accum = WheelAccum::default();
+        deltas
+            .iter()
+            .map(|delta| wheel_route(accum.feed(delta, multiplier), mode, false, false))
+            .collect()
+    }
+
+    fn reported(routes: &[WheelRoute]) -> Vec<u8> {
+        routes
+            .iter()
+            .flat_map(|route| match route {
+                WheelRoute::Report(buttons) => buttons.clone(),
+                other => panic!("a mouse-reporting program got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// One wheel detent is one wheel report, as in xterm, VTE, kitty, WezTerm
+    /// and Alacritty: the program scrolls by its own setting, so
+    /// `scroll-multiplier` never multiplies it.
+    #[test]
+    fn one_wheel_notch_is_one_wheel_report_at_any_multiplier() {
+        use winit::event::MouseScrollDelta::LineDelta;
+        for multiplier in [0.1, 1.0, 3.0, 50.0] {
+            let up = wheel_routes(&[LineDelta(0.0, 1.0)], multiplier, mouse_app());
+            assert_eq!(up, [WheelRoute::Report(vec![64])], "x{multiplier}");
+            let down = wheel_routes(&[LineDelta(0.0, -1.0)], multiplier, mouse_app());
+            assert_eq!(down, [WheelRoute::Report(vec![65])], "x{multiplier}");
+            let left = wheel_routes(&[LineDelta(1.0, 0.0)], multiplier, mouse_app());
+            assert_eq!(left, [WheelRoute::Report(vec![66])], "x{multiplier}");
+        }
+    }
+
+    /// N detents are N reports, whether they arrive one per event or
+    /// together, and a burst sends at most eight per event.
+    #[test]
+    fn n_wheel_notches_are_n_wheel_reports() {
+        use winit::event::MouseScrollDelta::LineDelta;
+        for n in 1..=8 {
+            let one_by_one = vec![LineDelta(0.0, -1.0); n];
+            assert_eq!(
+                reported(&wheel_routes(&one_by_one, 1.0, mouse_app())),
+                vec![65; n]
+            );
+            let together = [LineDelta(0.0, n as f32)];
+            assert_eq!(
+                reported(&wheel_routes(&together, 1.0, mouse_app())),
+                vec![64; n]
+            );
+        }
+        let burst = [LineDelta(0.0, 40.0)];
+        assert_eq!(
+            reported(&wheel_routes(&burst, 1.0, mouse_app())),
+            vec![64; 8]
+        );
+        // A high-resolution wheel's eighth-detents add up to whole reports.
+        let fine = vec![LineDelta(0.0, 0.125); 16];
+        assert_eq!(
+            reported(&wheel_routes(&fine, 1.0, mouse_app())),
+            vec![64; 2]
+        );
+    }
+
+    /// Trackpad pixels add up to a report per 20 px, the travel that scrolls
+    /// one line of scrollback at 1.0, at any multiplier. Until a whole report
+    /// builds, the program still owns the wheel: nothing scrolls Kettle's
+    /// scrollback under it.
+    #[test]
+    fn trackpad_pixels_accumulate_to_whole_wheel_reports() {
+        use winit::dpi::PhysicalPosition;
+        use winit::event::MouseScrollDelta::PixelDelta;
+        let px = |x: f64, y: f64| PixelDelta(PhysicalPosition::new(x, y));
+        for multiplier in [0.1, 1.0, 5.0] {
+            let routes = wheel_routes(&[px(0.0, 5.0); 8], multiplier, mouse_app());
+            assert_eq!(
+                routes,
+                [
+                    WheelRoute::Report(vec![]),
+                    WheelRoute::Report(vec![]),
+                    WheelRoute::Report(vec![]),
+                    WheelRoute::Report(vec![64]),
+                    WheelRoute::Report(vec![]),
+                    WheelRoute::Report(vec![]),
+                    WheelRoute::Report(vec![]),
+                    WheelRoute::Report(vec![64]),
+                ],
+                "x{multiplier}"
+            );
+        }
+        assert_eq!(
+            reported(&wheel_routes(&[px(0.0, -60.0)], 1.0, mouse_app())),
+            [65, 65, 65]
+        );
+        assert_eq!(
+            reported(&wheel_routes(&[px(-30.0, 0.0); 2], 1.0, mouse_app())),
+            [67, 67, 67]
+        );
+        // A slow drag of a pixel an event still reports, one per 20 px.
+        let slow = vec![px(0.0, 1.0); 45];
+        assert_eq!(reported(&wheel_routes(&slow, 1.0, mouse_app())), [64, 64]);
+    }
+
+    /// Reversing direction drops the report residue, so the first report the
+    /// other way takes a whole report's travel, not one spent against
+    /// leftovers, and stale residue never fires one.
+    #[test]
+    fn a_direction_change_resets_the_wheel_report_residue() {
+        use winit::dpi::PhysicalPosition;
+        use winit::event::MouseScrollDelta::{LineDelta, PixelDelta};
+        let px = |y: f64| PixelDelta(PhysicalPosition::new(0.0, y));
+        let mut accum = WheelAccum::default();
+        assert_eq!(accum.feed(&px(15.0), 1.0).report_lines, 0);
+        assert_eq!(accum.feed(&px(-15.0), 1.0).report_lines, 0);
+        assert_eq!(
+            accum.feed(&px(-5.0), 1.0).report_lines,
+            -1,
+            "20 px down after the reversal is one report down"
+        );
+        assert_eq!(accum.feed(&px(15.0), 1.0).report_lines, 0);
+        assert_eq!(accum.feed(&px(5.0), 1.0).report_lines, 1);
+
+        let mut accum = WheelAccum::default();
+        assert_eq!(accum.feed(&LineDelta(0.9, 0.9), 1.0).report_lines, 0);
+        let back = accum.feed(&LineDelta(-0.9, -0.9), 1.0);
+        assert_eq!((back.report_lines, back.report_cols), (0, 0));
+        let on = accum.feed(&LineDelta(-0.1, -0.1), 1.0);
+        assert_eq!((on.report_lines, on.report_cols), (-1, -1));
+
+        // The end of a gesture drops it too.
+        let mut accum = WheelAccum::default();
+        accum.feed(&px(15.0), 1.0);
+        accum.reset();
+        assert_eq!(accum.feed(&px(15.0), 1.0).report_lines, 0);
+    }
+
+    /// Kettle's own scrollback keeps three lines a detent, times
+    /// `scroll-multiplier`, with no mouse reporting, with Shift held over a
+    /// program that reports, and in a read-only pane.
+    #[test]
+    fn kettle_scrollback_keeps_its_lines_per_notch() {
+        use winit::dpi::PhysicalPosition;
+        use winit::event::MouseScrollDelta::{LineDelta, PixelDelta};
+        let notch = LineDelta(0.0, 1.0);
+        let route = |multiplier: f32, mode: TermMode, shift: bool, read_only: bool| {
+            let steps = WheelAccum::default().feed(&notch, multiplier);
+            wheel_route(steps, mode, shift, read_only)
+        };
+        assert_eq!(
+            route(1.0, TermMode::empty(), false, false),
+            WheelRoute::Scrollback(3)
+        );
+        assert_eq!(
+            route(2.0, TermMode::empty(), false, false),
+            WheelRoute::Scrollback(6)
+        );
+        assert_eq!(
+            route(1.0, mouse_app(), true, false),
+            WheelRoute::Scrollback(3)
+        );
+        assert_eq!(
+            route(1.0, mouse_app(), false, true),
+            WheelRoute::Scrollback(3)
+        );
+        let pixels = [PixelDelta(PhysicalPosition::new(0.0, -60.0))];
+        assert_eq!(
+            wheel_routes(&pixels, 1.0, TermMode::empty()),
+            [WheelRoute::Scrollback(-3)]
+        );
+        let slow = vec![notch; 2];
+        let total: i32 = wheel_routes(&slow, 0.5, TermMode::empty())
+            .iter()
+            .map(|route| match route {
+                WheelRoute::Scrollback(lines) => *lines,
+                other => panic!("scrollback got {other:?}"),
+            })
+            .sum();
+        assert_eq!(total, 3, "two detents at 0.5 scroll three lines");
+    }
+
+    /// Alternate scroll sends an arrow key per line Kettle would scroll its
+    /// own history, `scroll-multiplier` included, as xterm, VTE, kitty,
+    /// Alacritty and Ghostty move theirs by their own scroll amount. A
+    /// program that reports the mouse gets reports instead, and Shift or
+    /// `CSI ? 1007 l` keeps the wheel in Kettle's scrollback.
+    #[test]
+    fn alternate_scroll_moves_by_scrollback_lines() {
+        use winit::event::MouseScrollDelta::LineDelta;
+        let alt = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        let notch =
+            |y: f32, multiplier: f32| WheelAccum::default().feed(&LineDelta(0.0, y), multiplier);
+        assert_eq!(
+            wheel_route(notch(1.0, 1.0), alt, false, false),
+            WheelRoute::Keys(b"\x1b[A".repeat(3))
+        );
+        assert_eq!(
+            wheel_route(notch(-1.0, 2.0), alt, false, false),
+            WheelRoute::Keys(b"\x1b[B".repeat(6))
+        );
+        assert_eq!(
+            wheel_route(notch(1.0, 1.0), alt | TermMode::APP_CURSOR, false, false),
+            WheelRoute::Keys(b"\x1bOA".repeat(3))
+        );
+        assert_eq!(
+            wheel_route(notch(1.0, 50.0), alt, false, false),
+            WheelRoute::Keys(b"\x1b[A".repeat(8)),
+            "at most eight arrows an event"
+        );
+        assert_eq!(
+            wheel_route(notch(1.0, 1.0), mouse_app(), false, false),
+            WheelRoute::Report(vec![64])
+        );
+        assert_eq!(
+            wheel_route(notch(1.0, 1.0), alt, true, false),
+            WheelRoute::Scrollback(3)
+        );
+        assert_eq!(
+            wheel_route(notch(1.0, 1.0), TermMode::ALT_SCREEN, false, false),
+            WheelRoute::Scrollback(3)
+        );
     }
 
     #[test]

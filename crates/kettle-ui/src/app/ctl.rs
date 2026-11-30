@@ -2793,20 +2793,7 @@ impl App {
         if lines == 0 {
             return false;
         }
-        // At least one detent in the same direction, so callers that inject a
-        // single line still cycle exactly one tab / one font step.
-        let notches = match lines / 3 {
-            0 => lines.signum(),
-            n => n,
-        };
-        self.dispatch_wheel(
-            ws,
-            input::WheelSteps {
-                notches,
-                lines,
-                cols: 0,
-            },
-        )
+        self.dispatch_wheel(ws, ctl_wheel_lines_steps(lines))
     }
 
     /// ctl/MCP `send_mouse {event:"wheel", wheel_delta:<f64>}` with a RAW,
@@ -3929,6 +3916,22 @@ pub(super) fn window_with_pane<'a>(
     windows
         .values_mut()
         .find(|window| window.mux.panes.contains_key(&pane))
+}
+
+/// The wheel steps a control client's `wheel_lines` stand for: those lines of
+/// scrollback, and a detent per three of them, at least one in the same
+/// direction, so a single line still cycles one tab or sends one wheel report.
+pub(super) fn ctl_wheel_lines_steps(lines: i32) -> input::WheelSteps {
+    let notches = match lines / input::LINES_PER_NOTCH as i32 {
+        0 => lines.signum(),
+        n => n,
+    };
+    input::WheelSteps {
+        notches,
+        lines,
+        report_lines: notches,
+        ..Default::default()
+    }
 }
 
 pub(super) fn ctl_mouse_button(params: &serde_json::Value) -> std::result::Result<u8, String> {

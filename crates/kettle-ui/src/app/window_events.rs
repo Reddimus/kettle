@@ -1421,10 +1421,13 @@ impl App {
                 // precision-touchpad class of bug diagnosable from a user's
                 // `RUST_LOG=debug` run instead of requiring a custom build.
                 log::debug!(
-                    "wheel: delta={delta:?} phase={phase:?} -> notches={} lines={} cols={}",
+                    "wheel: delta={delta:?} phase={phase:?} -> notches={} lines={} cols={} \
+                     reports={},{}",
                     steps.notches,
                     steps.lines,
-                    steps.cols
+                    steps.cols,
+                    steps.report_lines,
+                    steps.report_cols
                 );
                 if steps.is_zero() {
                     // Motion too small to move anything yet — it is banked in

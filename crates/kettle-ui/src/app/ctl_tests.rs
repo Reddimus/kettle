@@ -200,6 +200,37 @@ fn ctl_side_buttons_report_like_the_physical_ones() {
     assert_eq!(sgr(button("back").unwrap()), b"\x1b[<128;1;1M");
 }
 
+/// `send_mouse`'s `wheel_lines` scroll Kettle's scrollback by those lines and
+/// stand for a detent per three, so a mouse-reporting program gets one wheel
+/// report per three lines, at least one, as from the wheel itself. Its
+/// `wheel_delta` runs the wheel's own accumulator.
+#[test]
+fn ctl_wheel_lines_send_a_report_per_detent() {
+    use super::ctl_wheel_lines_steps;
+    use crate::input::{WheelAccum, WheelRoute, wheel_route};
+    use kettle_core::TermMode;
+    let mouse_app = TermMode::ALT_SCREEN | TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
+    let route = |lines| wheel_route(ctl_wheel_lines_steps(lines), mouse_app, false, false);
+    assert_eq!(route(3), WheelRoute::Report(vec![64]));
+    assert_eq!(route(1), WheelRoute::Report(vec![64]));
+    assert_eq!(route(-1), WheelRoute::Report(vec![65]));
+    assert_eq!(route(-9), WheelRoute::Report(vec![65; 3]));
+    assert_eq!(route(i32::MAX), WheelRoute::Report(vec![64; 8]));
+    let scrollback = |lines| wheel_route(ctl_wheel_lines_steps(lines), TermMode::empty(), false, false);
+    assert_eq!(scrollback(24), WheelRoute::Scrollback(24));
+    assert_eq!(scrollback(-240), WheelRoute::Scrollback(-240));
+    let delta = |notches: f32| {
+        let steps = WheelAccum::default().feed(
+            &winit::event::MouseScrollDelta::LineDelta(0.0, notches),
+            3.0,
+        );
+        wheel_route(steps, mouse_app, false, false)
+    };
+    assert_eq!(delta(1.0), WheelRoute::Report(vec![64]));
+    assert_eq!(delta(-2.0), WheelRoute::Report(vec![65; 2]));
+    assert_eq!(delta(0.5), WheelRoute::Report(vec![]));
+}
+
 #[test]
 fn run_command_ignores_queued_completion_from_before_submission() {
     use super::{PendingRun, take_pending_run};

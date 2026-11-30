@@ -86,6 +86,37 @@ fn a_preview_lane_owns_presses_and_wheels_over_it() {
     );
 }
 
+/// The wheel, and both of `send_mouse`'s wheel forms, reach a pane through
+/// one routing rule, so a control client sends a program the reports a user
+/// would: one per detent (see `input::wheel_route`).
+#[test]
+fn native_and_ctl_wheels_share_the_wheel_route() {
+    let source = super::production_source();
+    let body = |name: &str| {
+        source
+            .split(&format!("fn {name}("))
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap_or_else(|| panic!("{name} present"))
+    };
+    let native = source
+        .split("WindowEvent::MouseWheel { delta, phase, .. } => {")
+        .nth(1)
+        .and_then(|body| body.split("WindowEvent::DroppedFile(").next())
+        .expect("native wheel");
+    assert!(native.contains("ws.wheel.feed(&delta, self.cfg.scroll_multiplier)"));
+    assert!(native.contains("self.dispatch_wheel(ws, steps);"));
+    assert!(body("ctl_mouse_wheel_delta").contains("ws.wheel.feed("));
+    assert!(body("ctl_mouse_wheel_delta").contains("self.dispatch_wheel(ws, steps)"));
+    assert!(body("ctl_mouse_wheel").contains("self.dispatch_wheel(ws, ctl_wheel_lines_steps(lines))"));
+    let dispatch = body("dispatch_wheel");
+    assert!(dispatch.contains("input::wheel_route(steps, mode, ws.mods.shift_key(), read_only)"));
+    assert!(
+        !dispatch.contains("steps.lines.unsigned_abs()"),
+        "reports must not count scrollback lines"
+    );
+}
+
 /// Wheel motion over a lane is dropped before it is banked, so no part of
 /// it scrolls the terminal beside it.
 #[test]

@@ -963,6 +963,7 @@ fn wheel_steps_scroll_a_source_the_way_its_content_moves() {
         notches: 0,
         lines,
         cols,
+        ..Default::default()
     };
     assert_eq!(source_scroll_by(steps(3, 0), false), (-3, 0), "wheel up");
     assert_eq!(source_scroll_by(steps(-2, 0), false), (2, 0), "wheel down");
@@ -1727,6 +1728,7 @@ fn the_wheel_and_a_pinch_pan_or_zoom_a_rendered_item() {
         notches,
         lines,
         cols,
+        ..Default::default()
     };
     assert_eq!(
         lane_wheel_steps(steps(1, 3, 0), true, false, cell),
