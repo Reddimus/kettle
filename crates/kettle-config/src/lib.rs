@@ -3037,11 +3037,9 @@ pub fn reset_keybind(path: &Path, action_name: &str) -> std::io::Result<Option<C
                         && keybinds::parse_trigger(trigger.trim())
                             .is_some_and(|t| default_triggers.contains(&t)))
             })
-        } else if in_keybindings && keybinds::Action::from_name(key).as_ref() == Some(&act) {
-            let value = parse::unquote(raw_value.trim());
-            value.is_empty() || keybinds::parse_trigger(value).is_some()
         } else {
-            false
+            bare_action_binding(key, parse::unquote(raw_value.trim()), in_keybindings).as_ref()
+                == Some(&act)
         }
     })
     .unwrap_or_else(|| existing.clone());
@@ -3087,6 +3085,27 @@ pub fn reset_keybind(path: &Path, action_name: &str) -> std::io::Result<Option<C
     }
     edit.commit_with(&out, kettle_state::atomic_replace_reporting)
         .map(Some)
+}
+
+/// The action a Terminator-style `action = accelerator` line binds, wherever
+/// [`Config::parse_collect`] reads one: in any section it applies, when the
+/// key names an action rather than a setting and the value is a trigger or
+/// empty (Terminator's "disabled"). `full_screen` is a setting outside
+/// `[keybindings]` and `palette` is one everywhere; the parser matches those
+/// keys before it tries action names.
+fn bare_action_binding(key: &str, value: &str, in_keybindings: bool) -> Option<keybinds::Action> {
+    let key = key.trim().to_ascii_lowercase().replace('_', "-");
+    match key.as_str() {
+        "palette" => return None,
+        "full-screen" if !in_keybindings => return None,
+        _ => {}
+    }
+    let value = value.trim();
+    if value.is_empty() || keybinds::parse_trigger(value).is_some() {
+        keybinds::Action::from_name(&key)
+    } else {
+        None
+    }
 }
 
 /// `existing` with the bindings added and any earlier bindings of the same
@@ -14612,6 +14631,155 @@ split_horiz = <Control><Shift>j
         assert!(!after_fs.contains("full_screen = \"\"\n"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The parser reads Terminator's `action = accelerator` line in every
+    /// section it applies, flat files included, so Reset must remove it there
+    /// too. Left in place, it made Reset append an unbind and an explicit
+    /// default instead: the row stayed customized, a second Reset did
+    /// nothing, and the chord no longer followed the defaults.
+    #[test]
+    fn reset_keybind_removes_bare_action_lines_wherever_the_parser_reads_them() {
+        let dir = tempdir_for("keybind-reset-bare-action");
+        let path = dir.join("config");
+        let holds_default = |cfg: &Config| {
+            let actual: HashSet<_> = cfg
+                .keybinds
+                .iter()
+                .filter_map(|(t, a)| (*a == Action::ToggleZoom).then_some(*t))
+                .collect();
+            let default: HashSet<_> = keybinds::defaults()
+                .into_iter()
+                .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+                .collect();
+            actual == default && default.iter().all(|t| !cfg.keybinds_declared.contains(t))
+        };
+        for (text, want) in [
+            ("toggle_zoom = <Control><Alt>m\n", ""),
+            (
+                "# mine\nfont-size = 15\n\ntoggle-zoom = \"<Control><Alt>m\"\n",
+                "# mine\nfont-size = 15\n",
+            ),
+            // Terminator's "disabled": an empty accelerator unbinds the action.
+            ("font-size = 15\ntoggle_zoom =\n", "font-size = 15\n"),
+            (
+                "[global_config]\ntoggle_zoom = <Control><Alt>m\n",
+                "[global_config]\n",
+            ),
+            (
+                "[profiles]\n  [[default]]\n    toggle_zoom = <Control><Alt>m\n",
+                "[profiles]\n  [[default]]\n",
+            ),
+        ] {
+            write_private_fixture(&path, text);
+            assert!(!holds_default(&Config::load_from(&path)), "{text:?}");
+            assert!(
+                super::reset_keybind(&path, "toggle_zoom")
+                    .unwrap()
+                    .is_some(),
+                "{text:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "{text:?}");
+            assert!(holds_default(&Config::load_from(&path)), "{text:?}");
+            assert!(
+                super::reset_keybind(&path, "toggle_zoom")
+                    .unwrap()
+                    .is_none(),
+                "{text:?}"
+            );
+        }
+
+        // Lines the parser reads as settings, or not at all, are not
+        // overrides: a top-level `full_screen` is the start-fullscreen
+        // setting, `palette` is the colour setting in every section, and a
+        // profile other than the default one is never applied.
+        for (text, action) in [
+            (
+                "full_screen = true\nfull_screen =\nfull_screen = <F11>\n",
+                "toggle_fullscreen",
+            ),
+            (
+                "[global_config]\nfull_screen = <F11>\n",
+                "toggle_fullscreen",
+            ),
+            (
+                "[keybindings]\npalette = <Control><Shift>p\n",
+                "command_palette",
+            ),
+            (
+                "[profiles]\n[[work]]\ntoggle_zoom = <Control><Alt>m\n",
+                "toggle_zoom",
+            ),
+        ] {
+            write_private_fixture(&path, text);
+            assert!(
+                super::reset_keybind(&path, action).unwrap().is_none(),
+                "{text:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Drift guard: `bare_action_binding` names a line as a binding exactly
+    /// when the parser binds it, for every action name and section, so Reset
+    /// removes what the parser reads as a shortcut and nothing it reads as a
+    /// setting.
+    #[test]
+    fn bare_action_binding_agrees_with_the_parser() {
+        let chord = "<Control><Alt><Shift>F12";
+        let trigger = keybinds::parse_trigger(chord).expect("chord parses");
+        let defaults = keybinds::defaults();
+        assert!(
+            !defaults.contains_key(&trigger),
+            "the probe chord must be unbound"
+        );
+        let mut settings = Vec::new();
+        for name in keybinds::action_names() {
+            let act = Action::from_name(name).expect("listed actions resolve");
+            let has_default = defaults.values().any(|a| *a == act);
+            for (header, in_keybindings) in [
+                ("", false),
+                ("[global_config]\n", false),
+                ("[keybindings]\n", true),
+            ] {
+                let bound = Config::parse_text(&format!("{header}{name} = {chord}\n"))
+                    .keybinds
+                    .get(&trigger)
+                    == Some(&act);
+                assert_eq!(
+                    super::bare_action_binding(name, chord, in_keybindings),
+                    bound.then(|| act.clone()),
+                    "{header:?} {name}"
+                );
+                if !bound {
+                    settings.push(format!("{header}{name}"));
+                }
+                if has_default {
+                    let unbound = !Config::parse_text(&format!("{header}{name} =\n"))
+                        .keybinds
+                        .values()
+                        .any(|a| *a == act);
+                    assert_eq!(
+                        super::bare_action_binding(name, "", in_keybindings).is_some(),
+                        unbound,
+                        "{header:?} {name} ="
+                    );
+                }
+            }
+        }
+        settings.sort();
+        assert_eq!(
+            settings,
+            [
+                "[global_config]\nfull_screen",
+                "[global_config]\npalette",
+                "[keybindings]\npalette",
+                "full_screen",
+                "palette",
+            ],
+            "action names the parser reads as settings"
+        );
     }
 
     #[test]
