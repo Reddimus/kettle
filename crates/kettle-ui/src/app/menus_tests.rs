@@ -1903,9 +1903,10 @@ fn painted_menu_rows_match_hit_testing_and_accessibility_bounds() {
 }
 
 /// The confirm-close radio labels name what each mode asks about, never one
-/// gesture: since `busy-or-multiple` became the default, the titlebar close of
-/// a one-pane window that runs a program asks under it too, so a label that
-/// claimed the titlebar for `always` alone would mislead.
+/// gesture: the titlebar close also asks under the default `busy` when a pane
+/// runs a program, and under `busy-or-multiple` for a one-pane window that
+/// runs one, so a label that claimed the titlebar for `always` alone would
+/// mislead.
 #[test]
 fn confirm_close_radio_labels_do_not_single_out_the_titlebar() {
     use kettle_i18n::Text;

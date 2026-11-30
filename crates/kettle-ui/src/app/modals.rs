@@ -1333,7 +1333,8 @@ impl App {
     /// The titlebar ✕ and Alt+F4 are the exception. They are OS window-destroy
     /// requests rather than Kettle commands, so `WindowEvent::CloseRequested`
     /// reaches this only when [`titlebar_close_consults_policy`] allows it:
-    /// under `always`, or for a one-pane window under `busy-or-multiple`.
+    /// under `always` or the default `busy`, or for a one-pane window under
+    /// `busy-or-multiple`.
     pub(super) fn confirm_close(
         &mut self,
         ws: &mut WindowState,
