@@ -928,11 +928,21 @@ fn build_kitty_sequence(
     let encode_all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
     let event_type = mode.contains(TermMode::REPORT_EVENT_TYPES)
         && (event.repeat || event.state == ElementState::Released);
+    // A named key that types nothing (an arrow, Home, an F-key) has no
+    // associated text, whatever the platform reports: AppKit gives such keys
+    // private-use `characters` such as U+F702 for Left.
+    let types_text = match &event.logical_key {
+        Key::Named(named) => named.to_text().is_some(),
+        _ => true,
+    };
     let associated_text = mode
         .contains(TermMode::REPORT_ASSOCIATED_TEXT)
         .then_some(event.text_with_all_modifiers.as_str())
         .filter(|text| {
-            event.state != ElementState::Released && !text.is_empty() && !is_control_character(text)
+            types_text
+                && event.state != ElementState::Released
+                && !text.is_empty()
+                && !is_control_character(text)
         });
 
     let mut modifier_bits = kitty_modifier_bits(mods);
@@ -2107,6 +2117,58 @@ mod tests {
             encode_key_press(&Key::Named(NamedKey::Space), ModifiersState::CONTROL, mode),
             encode_kitty_key_event(&gui_control_space, ModifiersState::CONTROL, mode),
             "Ctrl+Space must omit C0 associated text in both paths"
+        );
+    }
+
+    /// AppKit reports a function key's `characters` as a private-use code
+    /// point (U+F700 for Up, U+F702 for Left, U+F729 for Home, U+F704 for F1).
+    /// A key that produces no text has no associated text, so those code
+    /// points must never reach the kitty sequence.
+    #[test]
+    fn kitty_function_keys_omit_platform_associated_text() {
+        let mode = TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::REPORT_ASSOCIATED_TEXT;
+        let appkit = |key: NamedKey, text: &str| {
+            protocol_event(
+                Key::Named(key),
+                Key::Named(key),
+                Some(text),
+                text,
+                KeyLocation::Standard,
+                ElementState::Pressed,
+                false,
+            )
+        };
+        let cases = [
+            (NamedKey::ArrowUp, "\u{F700}", &b"\x1b[A"[..]),
+            (NamedKey::ArrowLeft, "\u{F702}", b"\x1b[D"),
+            (NamedKey::ArrowRight, "\u{F703}", b"\x1b[C"),
+            (NamedKey::Home, "\u{F729}", b"\x1b[H"),
+            (NamedKey::End, "\u{F72B}", b"\x1b[F"),
+            (NamedKey::PageUp, "\u{F72C}", b"\x1b[5~"),
+            (NamedKey::Delete, "\u{F728}", b"\x1b[3~"),
+            (NamedKey::F1, "\u{F704}", b"\x1b[P"),
+        ];
+        for (key, text, expected) in cases {
+            let native = encode_kitty_key_event(&appkit(key, text), ModifiersState::empty(), mode);
+            assert_eq!(native.as_deref(), Some(expected), "{key:?}");
+            assert_eq!(
+                native,
+                encode_key_press(&Key::Named(key), ModifiersState::empty(), mode),
+                "{key:?} must encode as the synthetic key does"
+            );
+        }
+
+        let chord = ModifiersState::SUPER | ModifiersState::ALT;
+        assert_eq!(
+            encode_kitty_key_event(&appkit(NamedKey::ArrowLeft, "\u{F702}"), chord, mode),
+            Some(b"\x1b[1;11D".to_vec()),
+            "Cmd+Option+Left keeps its modifiers and drops the U+F702 text"
+        );
+
+        assert_eq!(
+            encode_kitty_key_event(&appkit(NamedKey::Space, " "), ModifiersState::empty(), mode),
+            Some(b"\x1b[32;1;32u".to_vec()),
+            "a named key that types text keeps its associated text"
         );
     }
 
