@@ -1201,12 +1201,20 @@ fn rounded_surfaces_match_the_gpu() {
     let production = random_surfaces(&mut rng, 24, true, screen[0], screen[1]);
     // Twice that, still clear of exact ties: per-layer rounding adds up.
     let deep = random_surfaces(&mut rng, 48, true, screen[0], screen[1]);
+    let top_rounded_scrim = [crate::modal_backdrop_surface(
+        [0.0, 0.0, 0.0, 0.5],
+        [0.0; 4],
+        (screen[0], screen[1]),
+        1.0,
+        true,
+    )];
     let init = background(w, h, 15);
     let scissor = PixelRect::new(31, 17, 150, 101);
     for (case, surfaces, scissored) in [
-        ("rounded", &production, false),
-        ("rounded-scissor", &production, true),
-        ("rounded-deep", &deep, false),
+        ("rounded", production.as_slice(), false),
+        ("rounded-scissor", production.as_slice(), true),
+        ("rounded-deep", deep.as_slice(), false),
+        ("rounded-top-scrim", top_rounded_scrim.as_slice(), false),
     ] {
         let mut pipeline =
             RoundedSurfacePipeline::with_capacity(&gpu.device, FORMAT, surfaces.len());

@@ -17,7 +17,7 @@ use super::{
     ConstBlend, CpuTarget, PixelRect, Premul, Raster, TABLE_SPAN_PIXELS, blend_premul, fine_fwidth,
     rasterize, smoothstep,
 };
-use crate::rounded_surface::RoundedSurface;
+use crate::rounded_surface::{RoundedSurface, SHAPE_TOP_ROUNDED};
 
 /// Draw `surfaces` in order, as `RoundedSurfacePipeline::draw_range` does on
 /// a `screen`-sized uniform, under an optional scissor.
@@ -103,19 +103,24 @@ impl<'a> Shape<'a> {
         let local = self.local(x, y);
         let size = self.s.size;
         let half = [size[0] * 0.5, size[1] * 0.5];
+        let kind = self.kind();
+        let radius = if kind == SHAPE_TOP_ROUNDED && local[1] > half[1] {
+            0.0
+        } else {
+            self.radius
+        };
         let q = [
-            (local[0] - half[0]).abs() - (half[0] - self.radius),
-            (local[1] - half[1]).abs() - (half[1] - self.radius),
+            (local[0] - half[0]).abs() - (half[0] - radius),
+            (local[1] - half[1]).abs() - (half[1] - radius),
         ];
         let (qx, qy) = (q[0].max(0.0), q[1].max(0.0));
         let outside = (qx * qx + qy * qy).sqrt();
-        let mut distance = outside + q[0].max(q[1]).min(0.0) - self.radius;
+        let mut distance = outside + q[0].max(q[1]).min(0.0) - radius;
         let p = [
             (local[0] - half[0]) / half[0],
             (local[1] - half[1]) / half[1],
         ];
         let scale = size[0].min(size[1]) * 0.5;
-        let kind = self.kind();
         if kind == 1.0 {
             distance =
                 (-p[0] - 0.541_666_7).max(p[0] + p[1].abs() * 1.777_777_8 - 0.791_666_7) * scale;
@@ -195,7 +200,7 @@ impl<'a> Shape<'a> {
     }
 
     /// The covered columns of row `y` where every ramp has saturated. The
-    /// box distance is convex, so they are one run: walk in from each end.
+    /// radius is fixed across each row, so they are one run: walk in from each end.
     fn interior_cols(&self, r: &Raster, y: u32) -> Option<std::ops::Range<u32>> {
         if !self.has_flat_interior() {
             return None;
@@ -243,29 +248,36 @@ mod tests {
 
     #[test]
     fn the_flat_interior_matches_the_distance_field() {
-        let s = surface([40.0, 30.0], 6.0, 1.5);
-        let fast = render(s, 40, 30);
         let viewport = crate::cpu_raster::Viewport {
             x: 0.0,
             y: 0.0,
             w: 40.0,
             h: 30.0,
         };
-        let shape_r = rasterize(
-            &viewport,
-            [40.0, 30.0],
-            s.pos,
-            s.size,
-            PixelRect::new(0, 0, 40, 30),
-        )
-        .unwrap();
-        let shape = Shape::new(&s, &shape_r);
         let t = tables();
         let base = crate::cpu_raster::clear_pixel([0.0, 0.0, 0.0, 1.0]);
-        for y in 0..30 {
-            for x in 0..40 {
-                let slow = blend_premul(t, base, shape.fragment(x, y));
-                assert_eq!(fast.pixels()[(y * 40 + x) as usize], slow, "({x}, {y})");
+        for (kind, radius) in [(0.0, 6.0), (SHAPE_TOP_ROUNDED, 15.0)] {
+            let mut s = surface([40.0, 30.0], radius, 1.5);
+            s.params[2] = kind;
+            let fast = render(s, 40, 30);
+            let shape_r = rasterize(
+                &viewport,
+                [40.0, 30.0],
+                s.pos,
+                s.size,
+                PixelRect::new(0, 0, 40, 30),
+            )
+            .unwrap();
+            let shape = Shape::new(&s, &shape_r);
+            for y in 0..30 {
+                for x in 0..40 {
+                    let slow = blend_premul(t, base, shape.fragment(x, y));
+                    assert_eq!(
+                        fast.pixels()[(y * 40 + x) as usize],
+                        slow,
+                        "kind {kind} at ({x}, {y})"
+                    );
+                }
             }
         }
     }
@@ -276,5 +288,34 @@ mod tests {
         assert_eq!(unpack(fb.pixels()[0]), [0, 0, 0, 255], "corner outside");
         assert_eq!(unpack(fb.pixels()[10 * 20]), [255, 0, 0, 255], "stroke");
         assert_eq!(unpack(fb.pixels()[10 * 20 + 10]), [255; 4], "fill");
+    }
+
+    #[test]
+    fn top_rounded_modal_scrim_fully_dims_only_the_bottom_corners() {
+        let (w, h) = (96, 64);
+        let screen = [w as f32, h as f32];
+        let scrim = crate::modal_backdrop_surface(
+            [0.0, 0.0, 0.0, 0.5],
+            [0.0; 4],
+            (screen[0], screen[1]),
+            1.0,
+            true,
+        );
+        let mut fb = CpuFramebuffer::new(w, h).unwrap();
+        fb.clear([1.0; 4]);
+        draw_rounded_surfaces(&mut fb.target(), screen, &[scrim], None);
+
+        for x in [0, w - 1] {
+            assert_eq!(
+                unpack(fb.pixels()[((h - 1) * w + x) as usize]),
+                [188, 188, 188, 255],
+                "bottom corner at x={x}"
+            );
+            assert_eq!(
+                unpack(fb.pixels()[x as usize]),
+                [255; 4],
+                "top corner at x={x}"
+            );
+        }
     }
 }
