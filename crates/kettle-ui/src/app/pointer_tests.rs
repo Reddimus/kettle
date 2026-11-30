@@ -538,7 +538,7 @@ fn a_held_buttons_reports_stay_with_the_pane_its_press_went_to() {
         "self.release_held_buttons(ws, |held| held.button == bcode); ws.held_buttons.pressed(bcode, None, (0, 0)); if self.confirm_mouse_press(ws, event_loop, bcode) { return; } if self.dismiss_modal_outside(ws, bcode) { return; } // Context menu:",
         "if bcode == 0 { ws.card_press = None; } if ws.card_focus.take().is_some() { ws.accessibility_pending = true; } self.release_held_buttons(ws, |held| held.button == bcode); ws.held_buttons.pressed(bcode, None, (0, 0)); if self.confirm_mouse_press(ws, event_loop, bcode) { return true; } if self.dismiss_modal_outside(ws, bcode) { return true; } if bcode == 0 && self.modal_text_pointer(ws, true) { return true; } let bar",
         // Each release ends a gesture of Kettle's own first.
-        "ws.held_buttons.end_own(bcode); // End any split-divider drag on left-button up. if bcode == 0 { ws.dragging_split = None; } if self.confirm_mouse_release(ws, bcode) { return; } // A release ends an editor drag inside the search bar;",
+        "ws.held_buttons.end_own(bcode); // End any split-divider drag on left-button up. if bcode == 0 { ws.dragging_split = None; } if self.confirm_mouse_release(ws, bcode) { return; } if self.release_toast(ws, bcode) { return; }",
         "if let Some(sgr) = extra_mouse_sgr(button) { ws.held_buttons.end_own(sgr); if self.confirm_mouse_release(ws, sgr) { return; } self.send_mouse(ws, sgr, false, false); return; }",
         "// As natively: a gesture of Kettle's own ends with its release. ws.held_buttons.end_own(bcode);",
     ] {

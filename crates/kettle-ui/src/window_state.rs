@@ -23,7 +23,7 @@ use kettle_render::Renderer;
 
 use crate::app::{
     ConfirmDialogState, ContextMenuState, HintTarget, LinksScanKey, PaneDrag, SplitDrag,
-    TitleEditState, ViState,
+    TitleEditState, ToastButton, ViState,
 };
 use crate::mux::Mux;
 use crate::search_input::SearchState;
@@ -1580,6 +1580,7 @@ pub(crate) struct WindowState {
     /// held; its release over the same button returns the pane to live
     /// output.
     pub(crate) scrollback_pill_press: Option<u64>,
+    pub(crate) toast_press: Option<ToastButton>,
     /// The cards on screen as of the last presented frame: since when each
     /// is where it is, and the instance that names it.
     pub(crate) card_sightings: crate::media::CardSightings,
@@ -1979,23 +1980,21 @@ impl WindowState {
     pub(crate) fn install_preview_overlay(&mut self, overlay: crate::media::Overlay) {
         self.dragging_split = None;
         self.tab_hint_peek.suppress();
-        // The viewer takes the pointer: a title-bar button held under it
+        // The viewer takes the pointer: a button held under it
         // does not act on its release, even once the viewer has closed.
-        self.cancel_strip_presses();
+        self.cancel_button_presses();
         self.preview_overlay = Some(overlay);
     }
 
-    /// End every title-bar button press that would act on its release (`+`,
-    /// Find, the Settings gear, a window control, a tab's close) without
-    /// acting: a modal took the pointer, or a new primary press began, so
-    /// the release to come is not that press's. The `▾` acts on press and is
-    /// left showing.
-    pub(crate) fn cancel_strip_presses(&mut self) {
+    /// End armed title-bar and toast presses when a modal takes the pointer
+    /// or a new primary press begins. The `▾` acts on press and is left showing.
+    pub(crate) fn cancel_button_presses(&mut self) {
         self.pressed_window_control = None;
         self.pressed_new_tab = false;
         self.pressed_settings = false;
         self.pressed_search = false;
         self.pressed_tab_close = None;
+        self.toast_press = None;
     }
 
     /// On focus loss, drop every title-bar button press and the window
@@ -2003,7 +2002,7 @@ impl WindowState {
     /// gear loses its hover too, so a release elsewhere never opens
     /// Settings and the gear never stays lit.
     pub(crate) fn release_titlebar_buttons(&mut self) {
-        self.cancel_strip_presses();
+        self.cancel_button_presses();
         self.hovered_window_control = None;
         self.pressed_new_tab_menu = false;
         self.pressed_linux_new_tab_split_menu = false;
@@ -2289,6 +2288,7 @@ impl WindowState {
             card_press: None,
             scrollback_pill_hover: None,
             scrollback_pill_press: None,
+            toast_press: None,
             card_sightings: crate::media::CardSightings::default(),
             card_focus: None,
             tab_focus: None,

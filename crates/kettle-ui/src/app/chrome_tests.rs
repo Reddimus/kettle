@@ -2442,9 +2442,6 @@ fn an_actionable_toast_body_lights_under_the_pointer() {
     assert!(source.contains(
         "// toast with nowhere to go: it lights too. hovered: self.toast_control_hover(ws, &geometry, true),"
     ));
-    assert!(source.contains(
-        "kettle_render::UpdateToastHit::Details | kettle_render::UpdateToastHit::Body => { self.activate_notification_toast(ws, true) }"
-    ));
     assert!(source.contains("Some(0) => Some(toast.geometry.rect),"));
 }
 
@@ -2549,7 +2546,7 @@ fn a_modal_taking_the_pointer_cancels_a_held_strip_button() {
     ] {
         let body = src.split(opener).nth(1).unwrap_or_else(|| panic!("{opener}"));
         let body = &body[..body.find(until).unwrap_or_else(|| panic!("{until}"))];
-        assert!(body.contains("ws.cancel_strip_presses();"), "{opener}");
+        assert!(body.contains("ws.cancel_button_presses();"), "{opener}");
     }
 }
 
@@ -2571,7 +2568,7 @@ fn a_new_primary_press_ends_an_old_strip_press() {
     let ctl = src.split("fn ctl_mouse_press(").nth(1).expect("ctl press");
     for (name, press) in [("native", native), ("ctl", ctl)] {
         let cancel = press
-            .find("if bcode == 0 { ws.scrollback_pill_press = None; ws.cancel_strip_presses(); }")
+            .find("if bcode == 0 { ws.scrollback_pill_press = None; ws.cancel_button_presses(); }")
             .unwrap_or_else(|| panic!("{name}: a primary press ends old strip presses"));
         let routed = press
             .find("if self.confirm_mouse_press(ws, event_loop, bcode) {")
@@ -3057,7 +3054,7 @@ fn a_tab_closes_on_a_release_over_its_close_button_not_on_its_press() {
     assert!(ws.mux.nudge_tab(1, -1));
 
     let ended: [fn(&mut WindowState); 3] = [
-        |ws| ws.cancel_strip_presses(),
+        |ws| ws.cancel_button_presses(),
         |ws| ws.release_titlebar_buttons(),
         |ws| ws.leave_tab_bar(),
     ];

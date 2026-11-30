@@ -463,6 +463,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   closed hand while dragging a pane by it); right-clicking a titlebar opens
   Kettle's menu for that pane and middle-clicking only focuses it, so
   neither reaches a program that reports the mouse or pastes.
+  Toast and notice buttons now act on release, including through `kettle ctl`.
 
 ### Changed
 

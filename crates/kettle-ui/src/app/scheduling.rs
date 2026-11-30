@@ -648,6 +648,8 @@ impl App {
                 .saturating_duration_since(now)
                 .max(std::time::Duration::from_millis(1))
         });
+        // A toast can move or disappear while the pointer is stationary.
+        self.track_toast_press(ws);
         // "No hints here" leaves its pane when its time is up.
         if ws.no_hints_notice.expire(now) {
             ws.accessibility_pending = true;

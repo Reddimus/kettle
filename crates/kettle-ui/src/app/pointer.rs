@@ -2,6 +2,13 @@
 
 use super::*;
 
+pub(super) fn release_button_target<T: PartialEq>(
+    armed: Option<T>,
+    reached: Option<T>,
+) -> Option<T> {
+    reached.filter(|target| armed.as_ref() == Some(target))
+}
+
 /// A selection point from the pointer, kept on the pane's grid. The pointer
 /// can sit past the last column, over a neighboring split; the point stays on
 /// the last column, taking its right half, so a drag past the edge selects

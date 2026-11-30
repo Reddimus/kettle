@@ -2418,6 +2418,7 @@ impl App {
     }
 
     pub(super) fn ctl_mouse_move(&mut self, ws: &mut WindowState) {
+        self.track_toast_press(ws);
         // A control-driven move back inside the client supersedes a native
         // `CursorLeft` edge latch. Without this reset, mixing the two input
         // sources keeps scrolling even though the latest pointer coordinate is
@@ -2481,12 +2482,10 @@ impl App {
         event_loop: &ActiveEventLoop,
         bcode: u8,
     ) -> bool {
-        // A new primary press ends a jump button's or a title-bar button's
-        // press whose release never came, so the strip cannot take this
-        // press's release.
+        // A new primary press ends any armed button press whose release never came.
         if bcode == 0 {
             ws.scrollback_pill_press = None;
-            ws.cancel_strip_presses();
+            ws.cancel_button_presses();
         }
         // As natively: a card press whose release never came is over, as is
         // a lane's drag, a program still holding this button gets its
@@ -2559,9 +2558,7 @@ impl App {
         if modal_swallows_pointer(self.pointer_modal_open(ws), ws.context_menu.is_some()) {
             return true;
         }
-        if self.press_persistent_notice(ws, px, py, bcode)
-            || self.press_update_toast(ws, px, py, bcode)
-        {
+        if self.press_toast(ws, px, py, bcode) {
             return true;
         }
         if self.press_preview_lane(ws, px, py, bcode) {
@@ -2725,6 +2722,9 @@ impl App {
             ws.dragging_split = None;
         }
         if self.confirm_mouse_release(ws, bcode) {
+            return true;
+        }
+        if self.release_toast(ws, bcode) {
             return true;
         }
         if bcode == 0 && ws.lane_resize.is_some() {

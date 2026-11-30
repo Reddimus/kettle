@@ -183,6 +183,7 @@ use media::*;
 pub(crate) use menu_pointer::*;
 pub(crate) use menus::*;
 pub(crate) use modals::*;
+pub(crate) use notices::ToastButton;
 use notification_toast::*;
 pub(crate) use notifications::*;
 use output::*;

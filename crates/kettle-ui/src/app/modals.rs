@@ -733,7 +733,7 @@ impl App {
         self.finish_selection_gesture(ws);
         ws.card_press = None;
         ws.scrollback_pill_press = None;
-        ws.cancel_strip_presses();
+        ws.cancel_button_presses();
         ws.tab_hint_peek.suppress();
         ws.dragging_split = None;
         ws.pane_drag = None;
@@ -4244,10 +4244,10 @@ pub(super) fn confirm_release_target(
     px: f32,
     py: f32,
 ) -> Option<usize> {
-    let (index, original_rect) = armed?;
-    (layout.stop_rect(index) == Some(original_rect)
-        && confirm_dialog_button_hit(layout, px, py) == Some(index))
-    .then_some(index)
+    let armed = armed?;
+    let reached = confirm_dialog_button_hit(layout, px, py)
+        .and_then(|index| layout.stop_rect(index).map(|rect| (index, rect)));
+    release_button_target(Some(armed), reached).map(|(index, _)| index)
 }
 
 /// Vi-mode UI ownership. Cursor, viewport following, and selection coordinates
@@ -5099,11 +5099,10 @@ impl App {
         // selection drag here so later motion cannot keep extending or
         // autoscrolling behind Command Palette, Settings, SSH, or title edit.
         self.finish_selection_gesture(ws);
-        // A card held under a modal that opened is not clicked, even if the
-        // modal is gone by the release; nor is a title-bar button.
+        // Cancel presses under the modal even if it closes before the release.
         ws.card_press = None;
         ws.scrollback_pill_press = None;
-        ws.cancel_strip_presses();
+        ws.cancel_button_presses();
         ws.tab_hint_peek.suppress();
         ws.dragging_split = None;
         ws.pane_drag = None;

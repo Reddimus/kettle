@@ -431,8 +431,7 @@ impl App {
         }
     }
 
-    /// Activate the toast as a Show or Dismiss press would.
-    fn activate_notification_toast(&mut self, ws: &mut WindowState, show: bool) {
+    pub(super) fn activate_notification_toast(&mut self, ws: &mut WindowState, show: bool) {
         let Some(view) = self.notification_toast_projection(ws) else {
             return;
         };
@@ -440,38 +439,6 @@ impl App {
         if show && view.show {
             self.show_notification_origin(ws, view.source);
         }
-    }
-
-    pub(super) fn press_notification_toast(
-        &mut self,
-        ws: &mut WindowState,
-        x: f32,
-        y: f32,
-        button: u8,
-    ) -> bool {
-        let Some(view) = self.notification_toast_projection(ws) else {
-            return false;
-        };
-        let Some(hit) = view.overlay.control_geometry().hit_test(x, y) else {
-            if ws.notification_toast_focus.take().is_some() {
-                ws.accessibility_pending = true;
-                if let Some(window) = &ws.window {
-                    window.request_redraw();
-                }
-            }
-            return false;
-        };
-        if button == 0 {
-            match hit {
-                kettle_render::UpdateToastHit::Close => self.activate_notification_toast(ws, false),
-                // The body does what Show does, or dismisses a toast that
-                // has nowhere to go.
-                kettle_render::UpdateToastHit::Details | kettle_render::UpdateToastHit::Body => {
-                    self.activate_notification_toast(ws, true)
-                }
-            }
-        }
-        true
     }
 
     /// A key while assistive technology has the toast's Show or Dismiss

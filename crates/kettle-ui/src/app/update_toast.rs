@@ -332,40 +332,6 @@ impl App {
             self.update_toast_focus = None;
         }
     }
-
-    pub(super) fn press_update_toast(
-        &mut self,
-        ws: &mut WindowState,
-        x: f32,
-        y: f32,
-        button: u8,
-    ) -> bool {
-        let Some(toast) = self.update_toast_projection(ws) else {
-            return false;
-        };
-        let Some(hit) = toast.geometry.hit_test(x, y) else {
-            if self.update_toast_focus.take().is_some() {
-                ws.accessibility_pending = true;
-                if let Some(window) = &ws.window {
-                    window.request_redraw();
-                }
-            }
-            return false;
-        };
-        if button == 0 {
-            match hit {
-                kettle_render::UpdateToastHit::Close => {
-                    self.dismiss_update_toast(ws);
-                }
-                kettle_render::UpdateToastHit::Details => {
-                    self.dismiss_update_toast(ws);
-                    self.open_about_panel(ws);
-                }
-                kettle_render::UpdateToastHit::Body => {}
-            }
-        }
-        true
-    }
 }
 
 #[cfg(test)]

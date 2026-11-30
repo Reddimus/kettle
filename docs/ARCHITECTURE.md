@@ -6818,12 +6818,17 @@ A press on a `✕` therefore never starts a tab drag. A second primary press
 on a tab's body within `CHROME_DOUBLE_CLICK` and a few pixels of the first
 (`double_click_tab`) opens `EditTabTitle` instead of arming the drag.
 A modal that takes the pointer while any of these is held ends its press
-(`WindowState::cancel_strip_presses`), so the release does nothing even after
+(`WindowState::cancel_button_presses`), so the release does nothing even after
 the modal has closed, and so does the next primary press, native or ctl, so a
-press whose release never came cannot take a later click's release. The `▾` (GNOME's `≡`) is a menu button and opens on press, as GTK's
-and AppKit's do; the overflow arrows step on press. Close follows the native `CloseRequested`
-confirmation policy; AccessKit exposes the same actions. Synthetic control
-input can activate buttons but does not impersonate a compositor drag serial.
+press whose release never came cannot take a later click's release. Notice
+and toast buttons, including the actionable notification body, arm on primary
+press in native input and `ctl`. Release activates only over the same unchanged
+target. Moving off it, a layout change, a modal opening, focus loss, or leaving
+the window cancels the press. The `▾` (GNOME's `≡`) is a menu button and opens
+on press, as GTK's and AppKit's do. The overflow arrows step on press. Close
+follows the native `CloseRequested` confirmation policy. AccessKit exposes
+the same actions. Synthetic control input can activate buttons but does not
+impersonate a compositor drag serial.
 The shared `portal_settings.rs` watcher also reads GNOME button-layout beside
 reduced-motion and color-scheme, with bounded parsing and live updates.
 Left/right lanes, order and omissions

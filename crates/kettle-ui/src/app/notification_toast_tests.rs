@@ -8,6 +8,18 @@ fn production_fn(src: &str, name: &str) -> String {
         .to_string()
 }
 
+#[test]
+fn control_mouse_uses_the_shared_toast_press_and_release_routes() {
+    let ctl = include_str!("ctl.rs");
+    let press = production_fn(ctl, "ctl_mouse_press");
+    assert!(press.contains("self.press_toast(ws, px, py, bcode)"));
+    let release = production_fn(ctl, "ctl_mouse_release");
+    assert!(release.contains("self.release_toast(ws, bcode)"));
+    let notices = include_str!("notices.rs");
+    let hit = production_fn(notices, "toast_pointer_hit");
+    assert!(hit.contains("self.notification_toast_projection(ws)"));
+}
+
 /// OSC 9/777 and `kettle.notify` reach the router with their text
 /// sanitized, and the router's cooldown and repeat suppression run before
 /// any route is picked, so neither a focused nor an unfocused flood reaches

@@ -67,6 +67,7 @@ impl App {
                 // Any resize, a height-only one too, brings the active tab
                 // back into a scrolled title-bar strip.
                 ws.reveal_active_tab();
+                ws.toast_press = None;
                 self.confirm_cancel_press(ws);
                 self.confirm_scroll(ws, 0, true);
                 self.sync_output_frame_budget(ws, false);
@@ -142,6 +143,7 @@ impl App {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 ws.release_tab_hold();
                 ws.reveal_active_tab();
+                ws.toast_press = None;
                 // The patch was drawn at the old scale, and the new-scale frame
                 // may wait for the paired resize.
                 Self::hide_cursor_layer(ws);
@@ -329,6 +331,7 @@ impl App {
                 ws.link_hover_key = Some(current_links_scan_key(ws));
                 ws.cursor = position;
                 ws.native_pointer = Some(position);
+                self.track_toast_press(ws);
                 // Before AppKit sees a press here, hold the window still over
                 // a title-bar control.
                 let at = (position.x as f32, position.y as f32);
@@ -665,12 +668,11 @@ impl App {
                 if bcode == 0 {
                     ws.card_press = None;
                 }
-                // And a jump button's or a title-bar button's: a new primary
-                // press starts over, so an old press's release, which went
-                // elsewhere, is never taken for this one's.
+                // A new primary press ends any armed button press whose
+                // release never came.
                 if bcode == 0 {
                     ws.scrollback_pill_press = None;
-                    ws.cancel_strip_presses();
+                    ws.cancel_button_presses();
                 }
                 if ws.tab_hint_peek.suppress()
                     && let Some(window) = &ws.window
@@ -783,14 +785,11 @@ impl App {
                     return;
                 }
                 let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                // A preview lane owns every press over it, so the terminal
-                // beside it never gets one.
-                if self.press_persistent_notice(ws, px, py, bcode)
-                    || self.press_notification_toast(ws, px, py, bcode)
-                    || self.press_update_toast(ws, px, py, bcode)
-                {
+                if self.press_toast(ws, px, py, bcode) {
                     return;
                 }
+                // A preview lane owns every press over it, so the terminal
+                // beside it never gets one.
                 if self.press_preview_lane(ws, px, py, bcode) {
                     return;
                 }
@@ -1146,6 +1145,9 @@ impl App {
                     ws.dragging_split = None;
                 }
                 if self.confirm_mouse_release(ws, bcode) {
+                    return;
+                }
+                if self.release_toast(ws, bcode) {
                     return;
                 }
                 // A release ends an editor drag inside the search bar; any
