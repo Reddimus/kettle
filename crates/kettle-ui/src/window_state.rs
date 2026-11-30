@@ -1669,6 +1669,11 @@ pub(crate) struct WindowState {
     /// a visual press state only; hit-test and drag behavior use the segment
     /// rects and `tab_drag_*` fields.
     pub(crate) tab_pressed_idx: Option<usize>,
+    /// A tab close a press armed, to act on its release: the button (the
+    /// primary on a tab's close button, the middle anywhere on a tab) and
+    /// that tab's panes, so a release over a tab that has since moved or
+    /// gone closes nothing.
+    pub(crate) pressed_tab_close: Option<(u8, Vec<u64>)>,
     /// The last primary press on a tab's body: when, which tab, and where. A
     /// second press on the same tab within the double-click interval opens
     /// its title editor.
@@ -1981,14 +1986,16 @@ impl WindowState {
     }
 
     /// End every title-bar button press that would act on its release (`+`,
-    /// Find, the Settings gear, a window control) without acting: a modal
-    /// took the pointer, or a new primary press began, so the release to
-    /// come is not that press's. The `▾` acts on press and is left showing.
+    /// Find, the Settings gear, a window control, a tab's close) without
+    /// acting: a modal took the pointer, or a new primary press began, so
+    /// the release to come is not that press's. The `▾` acts on press and is
+    /// left showing.
     pub(crate) fn cancel_strip_presses(&mut self) {
         self.pressed_window_control = None;
         self.pressed_new_tab = false;
         self.pressed_settings = false;
         self.pressed_search = false;
+        self.pressed_tab_close = None;
     }
 
     /// On focus loss, drop every title-bar button press and the window
@@ -2307,6 +2314,7 @@ impl WindowState {
             tab_drag_arrow: None,
             tab_drag_press: None,
             tab_pressed_idx: None,
+            pressed_tab_close: None,
             tab_click: None,
             detach_drag: crate::detach::DragState::default(),
             drag_press: None,

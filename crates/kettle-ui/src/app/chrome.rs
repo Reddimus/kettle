@@ -829,6 +829,43 @@ impl App {
         }
     }
 
+    /// Close tab `idx` for a release over its close button, or a middle
+    /// click on it, native or ctl. Both destroy as much as `Action::CloseTab`
+    /// and so ask the same `ask-before-closing` question, naming the tab by a
+    /// pane it holds since it need not be the focused one. Plugins hear of
+    /// the close, and a title-bar strip then holds its tabs under the
+    /// pointer. Says whether the window is closing with its last tab.
+    pub(super) fn close_tab_with_pointer(
+        &mut self,
+        ws: &mut WindowState,
+        idx: usize,
+        bar: &TabBar,
+    ) -> bool {
+        let (panes, busy) = tab_close_scope(ws, idx);
+        if let Some(anchor) = Some(ws.mux.tab_anchor_panes(idx)).filter(|a| !a.is_empty())
+            && self.confirm_close(ws, panes, busy, ConfirmAction::CloseTabHolding(anchor))
+        {
+            return false;
+        }
+        // Closing a tab can shift focus to another (`reap_tabs`'s
+        // bookkeeping): treat it as any focus change, so the cursor on the
+        // now-active tab shows at once.
+        let pre = self.focus_key(ws);
+        let before = ws.titlebar_strip.get();
+        if ws.mux.close_tab_at(idx) {
+            // The last tab: save the (empty) session so the next launch
+            // starts fresh, as the other exit paths do.
+            self.fire_tab_close_event(ws, idx);
+            self.save_session(ws);
+            self.request_window_close(ws.seq);
+            return true;
+        }
+        self.fire_tab_close_event(ws, idx);
+        self.note_focus_change(ws, pre);
+        hold_tabs_after_pointer_close(ws, bar, before);
+        false
+    }
+
     /// A primary press, native or ctl, on the body of tab `idx` at `at`,
     /// which it has just made the active tab. The second press of a
     /// double-click opens that tab's title editor and takes the press, so no
@@ -1790,6 +1827,58 @@ pub(super) fn release_strip_button(
     ws.held_buttons.end_own(0);
     let over = new_tab_hover_target(&bar, ws.cursor.x as f32, ws.cursor.y as f32);
     Some((over == Some(pressed) && !modal_owns_pointer(ws)).then_some(pressed))
+}
+
+/// A press on a tab that closes it: the primary button on its close button,
+/// or the middle button anywhere on it. It arms the close, which acts on a
+/// release back over the same place (`release_tab_close`), as a browser's
+/// tab close does, so dragging off cancels and a press on the close button
+/// never starts a tab drag. Says whether the press armed a close.
+pub(super) fn press_tab_close(
+    ws: &mut WindowState,
+    bar: &TabBar,
+    (x, y): (f32, f32),
+    button: u8,
+) -> bool {
+    let Some(idx) = tab_close_target(bar, (x, y), button) else {
+        return false;
+    };
+    ws.pressed_tab_close = Some((button, ws.mux.tab_anchor_panes(idx)));
+    true
+}
+
+/// The tab a press or release of `button` at `(x, y)` closes on `bar`: the
+/// tab whose close button is under a primary press, or the tab under a
+/// middle press.
+pub(super) fn tab_close_target(bar: &TabBar, (x, y): (f32, f32), button: u8) -> Option<usize> {
+    let seg = bar.segments.iter().find(|s| rect_contains(s.rect, x, y))?;
+    match button {
+        0 => rect_contains(seg.close, x, y).then_some(seg.idx),
+        1 => Some(seg.idx),
+        _ => None,
+    }
+}
+
+/// The release of `button`, native or ctl, after `press_tab_close` armed a
+/// close with it: `None` when none is armed, so the release goes on to the
+/// rest of the window. Otherwise the press ends, and the release names the
+/// tab to close only when it lands back where the press would close the
+/// same tab, while no modal owns the pointer.
+pub(super) fn release_tab_close(
+    ws: &mut WindowState,
+    button: u8,
+    bar: impl FnOnce(&WindowState) -> TabBar,
+) -> Option<Option<usize>> {
+    let (_, panes) = ws
+        .pressed_tab_close
+        .take_if(|(pressed, _)| *pressed == button)?;
+    let bar = bar(ws);
+    let at = (ws.cursor.x as f32, ws.cursor.y as f32);
+    Some(
+        tab_close_target(&bar, at, button)
+            .filter(|&idx| ws.mux.tab_anchor_panes(idx) == panes)
+            .filter(|_| !modal_owns_pointer(ws)),
+    )
 }
 
 #[cfg(test)]

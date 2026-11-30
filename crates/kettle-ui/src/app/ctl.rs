@@ -2618,56 +2618,25 @@ impl App {
                 && rect_contains(bar.scroll_right, px, py)
             {
                 self.press_tab_scroll_arrow(ws, &bar, true);
+            } else if press_tab_close(ws, &bar, (px, py), bcode) {
+                // Armed: the tab closes on a release back over the same
+                // place, as natively.
             } else if let Some(seg) = bar
                 .segments
                 .iter()
                 .find(|seg| rect_contains(seg.rect, px, py))
             {
-                let close = bcode == 1 || rect_contains(seg.close, px, py);
-                if close {
-                    // Same close as the GUI ✕/middle-click above, so the same
-                    // `ask-before-closing` question — an agent driving the tab
-                    // bar must not be a way around the user's own policy.
-                    let (panes, busy) = tab_close_scope(ws, seg.idx);
-                    if let Some(anchor) =
-                        Some(ws.mux.tab_anchor_panes(seg.idx)).filter(|a| !a.is_empty())
-                        && self.confirm_close(
-                            ws,
-                            panes,
-                            busy,
-                            ConfirmAction::CloseTabHolding(anchor),
-                        )
-                    {
-                        // Handled: the press raised the prompt, so it must not
-                        // also reach the pane underneath.
-                        return true;
-                    }
-                    let pre = self.focus_key(ws);
-                    let closing_idx = seg.idx;
-                    let before = ws.titlebar_strip.get();
-                    if ws.mux.close_tab_at(seg.idx) {
-                        self.fire_tab_close_event(ws, closing_idx);
-                        self.save_session(ws);
-                        self.request_window_close(ws.seq);
-                    } else {
-                        self.fire_tab_close_event(ws, closing_idx);
-                        self.note_focus_change(ws, pre);
-                        hold_tabs_after_pointer_close(ws, &bar, before);
-                    }
-                } else {
-                    let pre = self.focus_key(ws);
-                    ws.mux.active = seg.idx;
-                    ws.mux.touch_active_tab_seen();
-                    self.note_focus_change(ws, pre);
-                    if bcode == 0 && !self.double_click_tab(ws, seg.idx, (px, py), event_loop) {
-                        ws.tab_drag_active = true;
-                        ws.tab_drag_press = Some((px, py));
-                        ws.tab_pressed_idx = Some(seg.idx);
-                        if self.cfg.detachable_tabs {
-                            ws.detach_drag =
-                                crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
-                            ws.drag_press = Some((px, py));
-                        }
+                let pre = self.focus_key(ws);
+                ws.mux.active = seg.idx;
+                ws.mux.touch_active_tab_seen();
+                self.note_focus_change(ws, pre);
+                if bcode == 0 && !self.double_click_tab(ws, seg.idx, (px, py), event_loop) {
+                    ws.tab_drag_active = true;
+                    ws.tab_drag_press = Some((px, py));
+                    ws.tab_pressed_idx = Some(seg.idx);
+                    if self.cfg.detachable_tabs {
+                        ws.detach_drag = crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
+                        ws.drag_press = Some((px, py));
                     }
                 }
             }
@@ -2766,6 +2735,16 @@ impl App {
             && let Some(drag) = ws.lane_drag.take()
         {
             self.end_lane_drag(ws, drag);
+            return true;
+        }
+        if let Some(close) = release_tab_close(ws, bcode, |ws| self.tab_bar(ws)) {
+            let bar = self.tab_bar(ws);
+            if let Some(idx) = close
+                && self.close_tab_with_pointer(ws, idx, &bar)
+            {
+                return true;
+            }
+            self.resize_all(ws);
             return true;
         }
         if bcode == 0 && std::mem::take(&mut ws.dragging_modal_editor) {

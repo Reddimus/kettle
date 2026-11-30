@@ -783,7 +783,7 @@ fn detachable_tabs_config_gates_all_detach_paths() {
     );
     assert!(
         src.contains(
-            "if self.cfg.detachable_tabs {\n                                    ws.detach_drag ="
+            "if self.cfg.detachable_tabs {\n                                ws.detach_drag ="
         ),
         "tab press must not arm the cross-window detach FSM when disabled"
     );

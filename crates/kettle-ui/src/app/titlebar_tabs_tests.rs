@@ -962,17 +962,16 @@ fn pointer_and_keyboard_paths_scroll_hold_and_reveal_the_titlebar_strip() {
         2,
         "native and ctl `›`"
     );
+    assert!(source.contains("letbefore=ws.titlebar_strip.get();ifws.mux.close_tab_at(idx){"));
+    assert!(source.contains(
+        "self.fire_tab_close_event(ws,idx);self.note_focus_change(ws,pre);hold_tabs_after_pointer_close(ws,bar,before);"
+    ));
     assert_eq!(
         source
-            .matches("letbefore=ws.titlebar_strip.get();ifws.mux.close_tab_at(seg.idx){")
+            .matches("self.close_tab_with_pointer(ws,idx,&bar)")
             .count(),
-        2
-    );
-    assert_eq!(
-        source
-            .matches("self.fire_tab_close_event(ws,closing_idx);self.note_focus_change(ws,pre);hold_tabs_after_pointer_close(ws,&bar,before);")
-            .count(),
-        2
+        2,
+        "native and ctl close a tab with the pointer the same way"
     );
     assert!(source.contains("ifstep!=0&&self.scroll_titlebar_strip(ws,ifstep>0{-1}else{1}){"));
     assert!(source.contains(

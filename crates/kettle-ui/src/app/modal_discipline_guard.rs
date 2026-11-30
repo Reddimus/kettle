@@ -118,32 +118,43 @@ fn every_close_gesture_asks_before_closing() {
         "the ✕ close must route through the shared confirm_close gate \
              rather than raising its own dialog"
     );
-    // Both tab-bar close gestures (the ✕ hit and middle-click) funnel
-    // through one hit test, written once for real mouse input and once for
-    // the ctl/agent path. Neither may skip the prompt. The needle is
-    // assembled at runtime so this test does not match its own source.
-    let needle = ["let close = bcode", " == 1 ||"].concat();
-    let close_sites: Vec<_> = src.match_indices(needle.as_str()).collect();
+    // Both tab-bar close gestures (the ✕ and a middle-click) arm on press
+    // through one hit test and close on release through one helper, which
+    // real mouse input and the ctl/agent path share. Neither may skip the
+    // prompt. The needles are assembled at runtime so this test does not
+    // match its own source.
+    let target = ["fn tab_close_target", "("].concat();
     assert_eq!(
-        close_sites.len(),
+        src.matches(target.as_str()).count(),
+        1,
+        "one close hit test"
+    );
+    let helper = ["fn close_tab_with_pointer", "("].concat();
+    assert_eq!(src.matches(helper.as_str()).count(), 1, "one close helper");
+    let calls = ["self.close_tab_with_pointer", "(ws, idx, &bar)"].concat();
+    assert_eq!(
+        src.matches(calls.as_str()).count(),
         2,
-        "expected exactly two tab-close hit tests (GUI + ctl); a new one \
+        "expected exactly two tab-close releases (GUI + ctl); a new one \
              must be gated too"
     );
-    for (at, _) in close_sites {
-        // Wide enough to reach each hit test's confirm_close call.
-        let body: String = src[at..].chars().take(1400).collect();
-        assert!(
-            body.contains("self.confirm_close("),
-            "a tab ✕ / middle-click close must ask before closing"
-        );
-        assert!(
-            body.contains("ConfirmAction::CloseTabHolding("),
-            "the ✕ can target a tab that is not the focused one, so the \
-                 prompt must name that tab by a pane it holds — CloseTab would \
-                 close the focused tab instead"
-        );
-    }
+    let body: String = src[src.find(helper.as_str()).unwrap()..]
+        .chars()
+        .take(1400)
+        .collect();
+    let asked = body
+        .find("self.confirm_close(")
+        .expect("a tab ✕ / middle-click close must ask before closing");
+    let closed = body
+        .find("ws.mux.close_tab_at(")
+        .expect("the helper closes the tab");
+    assert!(asked < closed, "the question comes before the close");
+    assert!(
+        body.contains("ConfirmAction::CloseTabHolding("),
+        "the ✕ can target a tab that is not the focused one, so the \
+             prompt must name that tab by a pane it holds — CloseTab would \
+             close the focused tab instead"
+    );
 }
 
 /// Drift guard. The confirm-dialog dispatch must honor

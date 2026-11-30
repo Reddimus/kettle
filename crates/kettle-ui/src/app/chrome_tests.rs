@@ -2985,3 +2985,135 @@ fn tab_peek_labels_follow_live_rebinds_and_exact_modifiers() {
     bindings.retain(|_, action| !matches!(action, Action::GotoTab(2)));
     assert_eq!(tab_peek_label_for_held_mods(&bindings, Mods::ALT, 2), None);
 }
+
+/// A tab's ✕, and a middle press anywhere on a tab, close the tab on a
+/// release back over the same place, as a browser's do. The press only arms
+/// the close: dragging off cancels, a release over another tab or after the
+/// tabs moved closes nothing, another button's release leaves it armed, and
+/// an open modal, a new primary press, focus loss or the pointer leaving
+/// ends it.
+#[test]
+fn a_tab_closes_on_a_release_over_its_close_button_not_on_its_press() {
+    use super::chrome::{press_tab_close, release_tab_close};
+    let segment = |idx: usize, x: f32| kettle_render::TabSeg {
+        idx,
+        rect: (x, 0.0, 150.0, 28.0),
+        title_rect: (x + 8.0, 0.0, 110.0, 28.0),
+        hint: None,
+        close: (x + 128.0, 6.0, 16.0, 16.0),
+        title: format!("Tab {idx}"),
+        path: None,
+        active: idx == 0,
+        activity: kettle_render::TabActivity::Normal,
+    };
+    let strip = || {
+        let mut bar = kettle_render::TabBar::hidden();
+        bar.height = 28.0;
+        bar.band = (0.0, 0.0, 400.0, 28.0);
+        bar.segments = vec![segment(0, 0.0), segment(1, 150.0)];
+        bar
+    };
+    let bar = strip();
+    let (mux, _) = title_test_tab_mux(2);
+    let mut ws = WindowState::new(0, mux);
+    let at = |ws: &mut WindowState, (x, y): (f32, f32)| {
+        ws.cursor = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+    };
+    let close_0 = (136.0, 14.0);
+    let close_1 = (286.0, 14.0);
+    let body_0 = (60.0, 14.0);
+    let release = |ws: &mut WindowState, button: u8| release_tab_close(ws, button, |_| strip());
+
+    assert_eq!(release(&mut ws, 0), None, "nothing armed");
+    assert!(!press_tab_close(&mut ws, &bar, body_0, 0), "a tab's body");
+    assert!(!press_tab_close(&mut ws, &bar, body_0, 2), "the secondary");
+    assert!(!press_tab_close(&mut ws, &bar, (390.0, 14.0), 1), "no tab");
+
+    assert!(press_tab_close(&mut ws, &bar, close_0, 0));
+    at(&mut ws, close_0);
+    assert_eq!(release(&mut ws, 0), Some(Some(0)), "back over the ✕");
+    assert!(ws.pressed_tab_close.is_none());
+
+    assert!(press_tab_close(&mut ws, &bar, close_0, 0));
+    at(&mut ws, body_0);
+    assert_eq!(release(&mut ws, 0), Some(None), "dragged off its ✕");
+    assert!(press_tab_close(&mut ws, &bar, close_0, 0));
+    at(&mut ws, close_1);
+    assert_eq!(release(&mut ws, 0), Some(None), "over another tab's ✕");
+
+    assert!(press_tab_close(&mut ws, &bar, body_0, 1));
+    assert_eq!(release(&mut ws, 0), None, "the primary's release");
+    at(&mut ws, (20.0, 20.0));
+    assert_eq!(release(&mut ws, 1), Some(Some(0)), "anywhere on the tab");
+    assert!(press_tab_close(&mut ws, &bar, body_0, 1));
+    at(&mut ws, close_1);
+    assert_eq!(release(&mut ws, 1), Some(None), "over another tab");
+
+    // The tabs moved under the press: the tab now at the place is another.
+    assert!(press_tab_close(&mut ws, &bar, close_0, 0));
+    assert!(ws.mux.nudge_tab(0, 1));
+    at(&mut ws, close_0);
+    assert_eq!(release(&mut ws, 0), Some(None), "the tab moved");
+    assert!(ws.mux.nudge_tab(1, -1));
+
+    let ended: [fn(&mut WindowState); 3] = [
+        |ws| ws.cancel_strip_presses(),
+        |ws| ws.release_titlebar_buttons(),
+        |ws| ws.leave_tab_bar(),
+    ];
+    for end in ended {
+        assert!(press_tab_close(&mut ws, &bar, close_0, 0));
+        end(&mut ws);
+        at(&mut ws, close_0);
+        assert_eq!(release(&mut ws, 0), None);
+    }
+    assert!(press_tab_close(&mut ws, &bar, close_0, 0));
+    ws.confirm_dialog = Some(super::ConfirmDialogState {
+        heading: String::new(),
+        body: String::new(),
+        buttons: vec![super::ConfirmButton::Cancel],
+        focus_idx: 0,
+        on_confirm: super::ConfirmAction::ClosePane(1),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+    });
+    assert_eq!(release(&mut ws, 0), Some(None), "a modal owns the pointer");
+}
+
+/// Native and ctl presses on a tab arm its close through one helper ahead of
+/// selecting it, and both releases close it through one helper that asks
+/// the `ask-before-closing` question first.
+#[test]
+fn native_and_ctl_tab_closes_act_on_release_through_one_helper() {
+    let source = super::production_source();
+    let flat: String = source.split_whitespace().collect();
+    assert_eq!(
+        flat.matches("}elseifpress_tab_close(ws,&bar,(px,py),bcode){").count(),
+        2,
+        "native and ctl presses arm the close"
+    );
+    assert_eq!(
+        flat.matches("ifletSome(close)=release_tab_close(ws,bcode,|ws|self.tab_bar(ws)){letbar=self.tab_bar(ws);ifletSome(idx)=close&&self.close_tab_with_pointer(ws,idx,&bar)").count(),
+        2,
+        "native and ctl releases close through one helper"
+    );
+    assert!(!flat.contains("letclose=bcode==1||"), "no press closes a tab");
+    let helper: String = source
+        .split("fn close_tab_with_pointer(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("the close helper")
+        .split_whitespace()
+        .collect();
+    let asked = helper
+        .find("self.confirm_close(ws,panes,busy,ConfirmAction::CloseTabHolding(anchor))")
+        .expect("the close asks first");
+    let closed = helper
+        .find("ifws.mux.close_tab_at(idx){")
+        .expect("the tab closes");
+    assert!(asked < closed);
+    assert!(helper.contains("hold_tabs_after_pointer_close(ws,bar,before);"));
+}

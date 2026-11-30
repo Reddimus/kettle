@@ -858,87 +858,40 @@ impl App {
                         && in_bar(bar.scroll_right, px, py)
                     {
                         self.press_tab_scroll_arrow(ws, &bar, true);
+                    } else if press_tab_close(ws, &bar, (px, py), bcode) {
+                        // The ✕, and a middle press anywhere on a tab, close
+                        // that tab on a release back over the same place, as
+                        // a browser's do: dragging off cancels.
                     } else if let Some(seg) = bar.segments.iter().find(|s| in_bar(s.rect, px, py)) {
-                        let close = bcode == 1 || in_bar(seg.close, px, py);
-                        if close {
-                            // Both gestures that land here — the ✕ button and
-                            // middle-click — destroy as much as
-                            // `Action::CloseTab` and so must ask the same
-                            // question. They can also target a tab that is NOT
-                            // the focused one, so the prompt names the tab by a
-                            // pane it holds rather than by the focused index.
-                            let (panes, busy) = tab_close_scope(ws, seg.idx);
-                            if let Some(anchor) =
-                                Some(ws.mux.tab_anchor_panes(seg.idx)).filter(|a| !a.is_empty())
-                                && self.confirm_close(
-                                    ws,
-                                    panes,
-                                    busy,
-                                    ConfirmAction::CloseTabHolding(anchor),
-                                )
-                            {
-                                return;
-                            }
-                            // Closing a tab (middle-click or
-                            // ✕) can shift focus to a different tab
-                            // (`reap_tabs`'s bookkeeping).
-                            // Treat it like any other focus-changing
-                            // action so the cursor on the now-active
-                            // tab lands visible immediately.
-                            let pre = self.focus_key(ws);
-                            // Fire TabClose so plugins see
-                            // the ✕-click close the same as Action::CloseTab.
-                            let closing_idx = seg.idx;
-                            let before = ws.titlebar_strip.get();
-                            if ws.mux.close_tab_at(seg.idx) {
-                                // Save the (empty) session
-                                // before exit so next launch starts
-                                // fresh rather than restoring the
-                                // *previous* multi-tab state. Other
-                                // exit paths (Action::CloseTab on the
-                                // last tab, WindowEvent::CloseRequested)
-                                // save too.
-                                self.fire_tab_close_event(ws, closing_idx);
-                                self.save_session(ws);
-                                self.request_window_close(ws.seq);
-                                return;
-                            }
-                            self.fire_tab_close_event(ws, closing_idx);
-                            self.note_focus_change(ws, pre);
-                            hold_tabs_after_pointer_close(ws, &bar, before);
-                        } else {
-                            let pre = self.focus_key(ws);
-                            ws.mux.active = seg.idx;
-                            ws.mux.touch_active_tab_seen();
-                            self.note_focus_change(ws, pre);
-                            // Arm the drag-to-reorder
-                            // handler so a subsequent CursorMoved
-                            // event with the left button still held
-                            // can swap the active tab toward the
-                            // cursor. Cleared in the Released arm
-                            // below. Only on bare left-click (bcode 0
-                            // == left, not middle / close), and not on the
-                            // second press of a double-click, which renames
-                            // the tab instead.
-                            if bcode == 0
-                                && !self.double_click_tab(ws, seg.idx, (px, py), event_loop)
-                            {
-                                ws.tab_drag_active = true;
-                                ws.tab_drag_press = Some((px, py));
-                                ws.tab_pressed_idx = Some(seg.idx);
-                                // Arm the detach FSM alongside the in-window
-                                // reorder, for a LONE tab too. Dragging it past
-                                // the band threshold moves the whole window
-                                // (Chromium semantics), which is how a torn-off
-                                // window re-docks into a sibling.
-                                if self.cfg.detachable_tabs {
-                                    ws.detach_drag =
-                                        crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
-                                    ws.drag_press = Some((px, py));
-                                } else {
-                                    ws.detach_drag = crate::detach::DragState::default();
-                                    ws.drag_press = None;
-                                }
+                        let pre = self.focus_key(ws);
+                        ws.mux.active = seg.idx;
+                        ws.mux.touch_active_tab_seen();
+                        self.note_focus_change(ws, pre);
+                        // Arm the drag-to-reorder
+                        // handler so a subsequent CursorMoved
+                        // event with the left button still held
+                        // can swap the active tab toward the
+                        // cursor. Cleared in the Released arm
+                        // below. Only on bare left-click (bcode 0
+                        // == left, not middle / close), and not on the
+                        // second press of a double-click, which renames
+                        // the tab instead.
+                        if bcode == 0 && !self.double_click_tab(ws, seg.idx, (px, py), event_loop) {
+                            ws.tab_drag_active = true;
+                            ws.tab_drag_press = Some((px, py));
+                            ws.tab_pressed_idx = Some(seg.idx);
+                            // Arm the detach FSM alongside the in-window
+                            // reorder, for a LONE tab too. Dragging it past
+                            // the band threshold moves the whole window
+                            // (Chromium semantics), which is how a torn-off
+                            // window re-docks into a sibling.
+                            if self.cfg.detachable_tabs {
+                                ws.detach_drag =
+                                    crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
+                                ws.drag_press = Some((px, py));
+                            } else {
+                                ws.detach_drag = crate::detach::DragState::default();
+                                ws.drag_press = None;
                             }
                         }
                     }
@@ -1222,6 +1175,20 @@ impl App {
                 }
                 // The release of a press a card took is the card's too.
                 let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
+                // A tab's close acts on the release of the press that armed it.
+                if let Some(close) = release_tab_close(ws, bcode, |ws| self.tab_bar(ws)) {
+                    let bar = self.tab_bar(ws);
+                    if let Some(idx) = close
+                        && self.close_tab_with_pointer(ws, idx, &bar)
+                    {
+                        return;
+                    }
+                    self.resize_all(ws);
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
+                    return;
+                }
                 // A jump button acts on the release of the press it took.
                 if self.release_scrollback_pill(ws, px, py, bcode) {
                     self.sync_cursor_icon(ws);
