@@ -1181,6 +1181,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - Update pulldown-cmark to 0.13.6, fixing quadratic parsing of nested image
   wikilinks (RUSTSEC-2026-0433, #763), and async-executor to 1.14.1, replacing
   a yanked release.
+- Update webpki-roots to 1.0.12, so the updater no longer trusts the Buypass,
+  Certigna, DigiCert Trusted Root G4 and QuoVadis G3 roots that Mozilla
+  removed, and zip to 9.9.0, which checks an archive's end-of-central-directory
+  record and header lengths more strictly.
 - Keep an atomically replaced file's group, clear macOS extended ACLs when
   repairing an owned private directory, and reject parent-directory
   components before repairing modes.
