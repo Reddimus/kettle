@@ -1072,21 +1072,30 @@ impl<T> Term<T> {
         trim_padding: Option<bool>,
     ) -> String {
         let mut res = String::new();
+        let margins = self.partial_wrap_margins();
+        // The left margin, when the row above wrapped at the right one.
+        let mut continues_at = None;
 
         for line in (start.line.0..=end.line.0).map(Line::from) {
             let start_col = if line == start.line {
                 start.column
             } else {
-                Column(0)
+                continues_at.unwrap_or(Column(0))
             };
-            let end_col = if line == end.line {
-                end.column
-            } else {
-                self.last_column()
+            // A row that wraps at the right margin joins the next row's text
+            // from the left margin, leaving out the cells beyond the margins.
+            // Like a soft-wrapped row, it keeps its blanks.
+            let wrap = margins.as_ref().filter(|margins| {
+                line < end.line && start_col < margins.end && self.wraps_at(line, margins)
+            });
+            let (end_col, trim) = match wrap {
+                Some(margins) => (margins.end - 1, Some(false)),
+                None if line == end.line => (end.column, trim_padding),
+                None => (self.last_column(), trim_padding),
             };
 
-            res +=
-                &self.line_to_string_mode(line, start_col..end_col, line == end.line, trim_padding);
+            res += &self.line_to_string_mode(line, start_col..end_col, line == end.line, trim);
+            continues_at = wrap.map(|margins| margins.start);
         }
 
         res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
@@ -1379,6 +1388,26 @@ impl<T> Term<T> {
         } else {
             Column(0)..Column(self.columns())
         }
+    }
+
+    /// The margins a `PARTIAL_WRAPLINE` joins across, while margins narrower
+    /// than the screen are set. The flag follows the right margin and the
+    /// continuation starts at the left one; once the margins reset, nothing
+    /// records where a wrap's continuation began.
+    fn partial_wrap_margins(&self) -> Option<Range<Column>> {
+        let region = self.horizontal_region();
+        (region.start.0 > 0 || region.end.0 < self.columns()).then_some(region)
+    }
+
+    /// Whether screen row `line` wraps at the right of `margins` into the row
+    /// below. Partial-width scrolls keep such rows out of history, so a flag
+    /// there predates the current margins.
+    fn wraps_at(&self, line: Line, margins: &Range<Column>) -> bool {
+        line.0 >= 0
+            && line < self.bottommost_line()
+            && self.grid[line][margins.end - 1]
+                .flags
+                .contains(Flags::PARTIAL_WRAPLINE)
     }
 
     fn cursor_in_horizontal_region(&self) -> bool {
@@ -5553,6 +5582,52 @@ mod tests {
             term.grid.cursor.point,
             Point::new(Line(2), Column(7)),
             "LF outside horizontal region neither scrolls nor crosses the bottom margin"
+        );
+    }
+
+    #[test]
+    fn copying_across_a_margin_wrap_joins_the_text_inside_the_margins() {
+        let size = TermSize::new(8, 4);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        // Text outside the margins on both rows, then a write that wraps at
+        // the right margin and goes on at the left one.
+        parser.advance(&mut term, b"ab    yz\r\ncd    wx\r\n");
+        parser.advance(&mut term, b"\x1b[?69h\x1b[3;6s\x1b[1;3H123456789");
+        let copy = |term: &mut Term<VoidListener>, ty, start: (i32, usize), end: (i32, usize)| {
+            let mut selection =
+                Selection::new(ty, Point::new(Line(start.0), Column(start.1)), Side::Left);
+            selection.update(Point::new(Line(end.0), Column(end.1)), Side::Right);
+            term.selection = Some(selection);
+            [
+                term.selection_to_string(),
+                term.selection_to_string_with_trim(true),
+                term.selection_to_string_with_trim(false),
+            ]
+        };
+        let simple = SelectionType::Simple;
+        let all = |text: &str| {
+            [
+                Some(text.to_owned()),
+                Some(text.to_owned()),
+                Some(text.to_owned()),
+            ]
+        };
+        assert_eq!(copy(&mut term, simple, (0, 2), (2, 2)), all("123456789"));
+        assert_eq!(copy(&mut term, simple, (0, 0), (1, 5)), all("ab12345678"));
+        // A selection that begins past the right margin did not take the
+        // wrapped text's first row, so the row keeps its own break.
+        assert_eq!(copy(&mut term, simple, (0, 6), (1, 5)), all("yz\ncd5678"));
+        // A rectangle cuts every row at its sides, wrapped or not.
+        assert_eq!(
+            copy(&mut term, SelectionType::Block, (0, 2), (2, 5))[0].as_deref(),
+            Some("1234\n5678\n9")
+        );
+        // Once the margins reset, nothing says where the wrap went on.
+        parser.advance(&mut term, b"\x1b[?69l");
+        assert_eq!(
+            copy(&mut term, simple, (0, 2), (1, 2))[0].as_deref(),
+            Some("1234yz\ncd5")
         );
     }
 

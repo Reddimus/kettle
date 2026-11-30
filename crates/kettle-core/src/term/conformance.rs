@@ -3434,6 +3434,36 @@ fn grapheme_selector_adjacency_and_prepend_width_keep_edge_wrap_columns() {
     }
 }
 
+/// Text a program wraps inside DECSLRM margins goes on at the left margin
+/// of the next row. Copy joins it there, without the cells the wrap jumped.
+#[test]
+fn clipboard_copy_joins_text_wrapped_at_a_right_margin() {
+    let (mut term, mut parser) = harness(8, 4);
+    feed(&mut term, &mut parser, b"\x1b[?69h\x1b[3;6s\x1b[2;3H12345");
+    assert!(
+        term.grid()[Line(1)][Column(5)]
+            .flags
+            .contains(Flags::PARTIAL_WRAPLINE)
+    );
+    let mut sel = Selection::new(
+        SelectionType::Simple,
+        Point::new(Line(1), Column(2)),
+        Side::Left,
+    );
+    sel.update(Point::new(Line(2), Column(2)), Side::Right);
+    term.selection = Some(sel);
+    assert_eq!(term.selection_to_string().as_deref(), Some("12345"));
+    for trim in [true, false] {
+        assert_eq!(
+            selection_text_for_copy(&term, 1024, trim)
+                .unwrap()
+                .as_deref(),
+            Some("12345"),
+            "trim {trim}"
+        );
+    }
+}
+
 #[test]
 fn clipboard_copy_trims_trailing_whitespace_unless_disabled() {
     let (mut term, mut parser) = harness(12, 4);
