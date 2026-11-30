@@ -910,6 +910,7 @@ impl App {
             active_category: cat,
             background_page: active.name == kettle_i18n::Text::SettingsCategoryBackground,
             search_query: nav.query.text().to_string(),
+            search_paused: nav.filter_query().is_empty() && !nav.query.is_empty(),
             search_focused: nav.search_focused,
             search_placeholder: tr
                 .text(kettle_i18n::Text::SettingsSearchPlaceholder)
@@ -1007,7 +1008,7 @@ impl App {
                 .iter()
                 .position(|&identity| identity == (cat, fld))
                 .unwrap_or(0),
-            title: settings_title(tr, active.name, nav.query.text()),
+            title: settings_title(tr, active.name, nav.filter_query()),
             hints: settings_hints(tr, self.cfg.vim_menu_nav),
             reset_label: tr.text(kettle_i18n::Text::SettingsResetButton).to_string(),
             // Only the painter shows hover (`settings_hover`).
@@ -2257,7 +2258,7 @@ impl App {
         cat = nav.category.min(cats.len() - 1);
         fld = nav.field.min(cats[cat].fields.len().saturating_sub(1));
         (nav.category, nav.field) = (cat, fld);
-        let row_visible = nav.query.is_empty()
+        let row_visible = nav.filter_query().is_empty()
             || nav
                 .visible_fields_for(&cats, &self.cfg, &self.ui_text)
                 .contains(&(cat, fld));
@@ -2622,7 +2623,7 @@ impl App {
             .settings_nav
             .as_ref()
             .filter(|nav| !nav.search_focused && !nav.capturing)
-            .map(|nav| (nav.category, nav.field, nav.query.is_empty()))
+            .map(|nav| (nav.category, nav.field, nav.filter_query().is_empty()))
         else {
             return;
         };

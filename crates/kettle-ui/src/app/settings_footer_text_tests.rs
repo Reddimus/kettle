@@ -1009,8 +1009,7 @@ fn the_settings_projection_carries_reset_and_stable_widths() {
     }
 }
 
-/// While the search field holds a query the panel's title says it lists
-/// search results, rather than naming the category it opened on.
+/// The panel title shows the category or names the active search results.
 #[test]
 fn the_settings_title_says_search_results_while_searching() {
     use kettle_i18n::Text;
@@ -1027,5 +1026,5 @@ fn the_settings_title_says_search_results_while_searching() {
         "Resultados de la búsqueda"
     );
     let source = include_str!("modals.rs");
-    assert!(source.contains("title: settings_title(tr, active.name, nav.query.text()),"));
+    assert!(source.contains("title: settings_title(tr, active.name, nav.filter_query()),"));
 }

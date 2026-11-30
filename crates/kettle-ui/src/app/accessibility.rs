@@ -856,6 +856,7 @@ impl App {
             settings.active_category.hash(&mut hasher);
             settings.focused_row.hash(&mut hasher);
             settings.search_query.hash(&mut hasher);
+            settings.search_paused.hash(&mut hasher);
             settings.search_focused.hash(&mut hasher);
             settings.reset_label.hash(&mut hasher);
             settings.reset_name.hash(&mut hasher);
@@ -3674,10 +3675,9 @@ pub(super) fn modal_accessibility_projection(
         if !settings.rows.is_empty() {
             list.set_size_of_set(settings.rows.len());
         }
-        if settings.search_query.is_empty() && settings.rows.iter().all(|row| row.group.is_empty())
-        {
+        if !settings.searching() && settings.rows.iter().all(|row| row.group.is_empty()) {
             list.set_children(children.clone());
-        } else if settings.search_query.is_empty() {
+        } else if !settings.searching() {
             let mut groups = Vec::new();
             let mut first = 0;
             while first < settings.rows.len() {
@@ -3824,7 +3824,7 @@ pub(super) fn modal_accessibility_projection(
                 .and_then(|index| settings.categories.get(index))
             {
                 Some(category) => tr.settings_a11y_dialog(category),
-                None if !settings.search_query.is_empty() => {
+                None if settings.searching() => {
                     tr.settings_a11y_dialog(tr.text(kettle_i18n::Text::SettingsSearchResults))
                 }
                 None => tr.text(kettle_i18n::Text::SettingsA11yTitle).to_string(),

@@ -531,6 +531,8 @@ pub struct SettingsNav {
     pub capture_refused: bool,
     pub(crate) query: crate::text_editor::TextEditor,
     pub search_focused: bool,
+    /// Query kept in the editor while a category is open. An edit resumes filtering.
+    pub(crate) paused_query: Option<String>,
     /// The row focused when the query was first typed. A search left from
     /// its field without moving into a result puts the focus back here.
     pub(crate) search_origin: Option<(usize, usize)>,
@@ -657,6 +659,14 @@ impl SettingsNav {
             }
             return SearchRoute::Pass;
         }
+        if self.search_focused
+            && let Some(next) = category_page_direction(key, mods)
+        {
+            self.move_category(cats, cfg, next);
+            self.search_origin = Some((self.category, self.field));
+            self.paused_query = (!self.query.is_empty()).then(|| self.query.text().to_owned());
+            return SearchRoute::Handled;
+        }
         if self.search_focused {
             // Ctrl+J or Ctrl+N (`vim-menu-nav`) go down into the results as
             // the Down arrow does; the field keeps every letter.
@@ -668,6 +678,7 @@ impl SettingsNav {
                     Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
                 )
             {
+                self.paused_query = None;
                 self.scroll_offset = None;
                 self.reconcile(cats, cfg, tr);
                 if !self.visible_fields_for(cats, cfg, tr).is_empty() {
@@ -685,7 +696,7 @@ impl SettingsNav {
             }
             return SearchRoute::Edit;
         }
-        if self.query.is_empty() {
+        if self.filter_query().is_empty() {
             return SearchRoute::Pass;
         }
         let count = self.visible_fields_for(cats, cfg, tr).len();
@@ -724,6 +735,15 @@ impl SettingsNav {
         SearchRoute::Handled
     }
 
+    pub(crate) fn filter_query(&self) -> &str {
+        let query = self.query.text();
+        if self.paused_query.as_deref() == Some(query) {
+            ""
+        } else {
+            query
+        }
+    }
+
     /// Test convenience wrapper over [`Self::visible_fields_for`] using default config.
     #[cfg(test)]
     pub fn visible_fields(&self, cats: &[Category], tr: &Translator) -> Vec<(usize, usize)> {
@@ -738,7 +758,7 @@ impl SettingsNav {
         cfg: &Config,
         tr: &Translator,
     ) -> Vec<(usize, usize)> {
-        let query = search_fold(self.query.text());
+        let query = search_fold(self.filter_query());
         cats.iter()
             .enumerate()
             .flat_map(|(cat, category)| {
@@ -791,6 +811,9 @@ impl SettingsNav {
     }
 
     pub fn reconcile(&mut self, cats: &[Category], cfg: &Config, tr: &Translator) {
+        if self.paused_query.as_deref() != Some(self.query.text()) {
+            self.paused_query = None;
+        }
         let before = (self.category, self.field);
         if self.query.is_empty() {
             // Cleared from its field, the search chose nothing: the focus
@@ -942,6 +965,7 @@ impl SettingsNav {
     /// Drop the query, and the row the search began on with it.
     pub(crate) fn clear_query(&mut self) {
         self.query = Default::default();
+        self.paused_query = None;
         self.search_origin = None;
         self.scroll_offset = None;
     }
@@ -953,13 +977,14 @@ impl SettingsNav {
             return;
         }
         self.clear_query();
-        let count = cats.len();
-        let category = self.category.min(count - 1);
-        self.category = if next {
-            (category + 1) % count
-        } else {
-            (category + count - 1) % count
-        };
+        self.move_category(cats, cfg, next);
+    }
+
+    fn move_category(&mut self, cats: &[Category], cfg: &Config, next: bool) {
+        if cats.is_empty() {
+            return;
+        }
+        self.category = crate::list_keys::wrap_step(self.category, cats.len(), next);
         self.field = nearest_enabled_field(cfg, &cats[self.category].fields, 0, 1);
         self.scroll_offset = None;
     }
@@ -997,6 +1022,21 @@ pub(crate) enum RowCommand {
     Reset,
 }
 
+fn category_page_direction(
+    key: &winit::keyboard::Key,
+    mods: winit::keyboard::ModifiersState,
+) -> Option<bool> {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    if mods != ModifiersState::CONTROL {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::PageDown) => Some(true),
+        Key::Named(NamedKey::PageUp) => Some(false),
+        _ => None,
+    }
+}
+
 /// The row command for `key`. The rows move as every Kettle list does
 /// ([`crate::list_keys::list_move`]). Tab and Shift+Tab, or Ctrl+Page Down
 /// and Ctrl+Page Up as in a tabbed dialog, switch category. With `vim`
@@ -1007,15 +1047,8 @@ pub(crate) fn row_command(
     vim: bool,
 ) -> Option<RowCommand> {
     use winit::keyboard::{Key, NamedKey};
-    let chord = mods.alt_key() || mods.super_key() || mods.shift_key();
-    match key {
-        Key::Named(NamedKey::PageDown) if mods.control_key() && !chord => {
-            return Some(RowCommand::Category(true));
-        }
-        Key::Named(NamedKey::PageUp) if mods.control_key() && !chord => {
-            return Some(RowCommand::Category(false));
-        }
-        _ => {}
+    if let Some(next) = category_page_direction(key, mods) {
+        return Some(RowCommand::Category(next));
     }
     if let Some(to) = crate::list_keys::list_move(key, mods, vim) {
         return Some(RowCommand::Move(to));
@@ -4153,6 +4186,47 @@ mod search_tests {
                 .iter()
                 .all(|(cat, _)| *cat == 4)
         );
+    }
+
+    #[test]
+    fn settings_search_category_shortcuts_preserve_focused_query() {
+        let cats = categories(&[]);
+        let cfg = Config::default();
+        let mut nav = SettingsNav::default();
+        nav.focus_search();
+        nav.query = "font".into();
+        nav.reconcile(&cats, &cfg, &EN);
+        assert_eq!(nav.category, 0);
+
+        for (key, category) in [(NamedKey::PageDown, 1), (NamedKey::PageUp, 0)] {
+            let key = Key::Named(key);
+            for mods in [Mods::empty(), Mods::CONTROL | Mods::SHIFT] {
+                assert_eq!(
+                    nav.search_key(&cats, &cfg, &EN, &key, mods, true),
+                    SearchRoute::Edit
+                );
+            }
+            assert_eq!(
+                nav.search_key(&cats, &cfg, &EN, &key, Mods::CONTROL, true),
+                SearchRoute::Handled
+            );
+            assert!(nav.search_focused);
+            assert_eq!(nav.query.text(), "font");
+            assert_eq!(nav.category, category);
+            assert_eq!(
+                nav.visible_fields_for(&cats, &cfg, &EN),
+                (0..cats[category].fields.len())
+                    .map(|field| (category, field))
+                    .collect::<Vec<_>>()
+            );
+        }
+        nav.query.insert("-size", 64);
+        nav.reconcile(&cats, &cfg, &EN);
+        assert_eq!(nav.query.text(), "font-size");
+        let fields = nav.visible_fields_for(&cats, &cfg, &EN);
+        assert_eq!(fields.len(), 1);
+        let (category, field) = fields[0];
+        assert_eq!(cats[category].fields[field].key, "font-size");
     }
 
     #[test]

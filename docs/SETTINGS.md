@@ -20,6 +20,9 @@ every category, ignoring case and Spanish accents.
   into matching results and edit them directly.
 - Press `Esc` to clear the query, or `Esc` again to close Settings (clicking a
   category clears search and switches pages).
+- With Search focused, `Ctrl+Page Down` and `Ctrl+Page Up` open the next or
+  previous category and keep the query in the field. Edit the query or press
+  `Down`, `Enter`, or `Tab` from the field to return to the results.
 - Focusing Search via a screen reader cancels any pending keybinding capture.
 
 ## Navigating

@@ -16,6 +16,8 @@ pub struct SettingsOverlay {
     pub hints: Vec<(String, String)>,
     pub footer_note: Option<String>,
     pub search_query: String,
+    /// The editor retains its text while category navigation pauses filtering.
+    pub search_paused: bool,
     pub search_focused: bool,
     pub search_placeholder: String,
     pub no_matches: String,
@@ -74,11 +76,15 @@ impl SettingsHover {
 impl SettingsOverlay {
     pub fn heading(&self, index: usize) -> &str {
         let row = &self.rows[index];
-        if self.search_query.is_empty() {
-            &row.group
-        } else {
+        if self.searching() {
             self.categories.get(row.category).map_or("", String::as_str)
+        } else {
+            &row.group
         }
+    }
+
+    pub fn searching(&self) -> bool {
+        !self.search_paused && !self.search_query.is_empty()
     }
 
     pub(crate) fn backdrop_alpha(&self) -> f32 {
@@ -88,7 +94,7 @@ impl SettingsOverlay {
     /// The category the sidebar or strip marks as open: none while a
     /// search lists results from every category.
     pub fn highlighted_category(&self) -> Option<usize> {
-        self.search_query.is_empty().then_some(self.active_category)
+        (!self.searching()).then_some(self.active_category)
     }
 }
 

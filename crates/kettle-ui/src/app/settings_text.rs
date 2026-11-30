@@ -119,9 +119,8 @@ pub(super) fn agent_previews_note(
     }
 }
 
-/// The Settings panel's title: the open category's name, or while the
-/// search field holds a query, which lists rows from every category,
-/// "Search results".
+/// The Settings panel's title is the open category or "Search results"
+/// while a query filters the rows.
 pub(super) fn settings_title(
     tr: &kettle_i18n::Translator,
     category: kettle_i18n::Text,
