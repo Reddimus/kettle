@@ -17,7 +17,7 @@ fn joined_hints(tr: &Translator, vim_nav: bool) -> String {
 fn hints_name_the_keys_and_translate_only_their_actions() {
     assert_eq!(
         joined_hints(&EN, true),
-        "↑↓/jk field · ←→/hl change · g/G ends · Del reset · Tab category · Esc close"
+        "↑↓/jk field · ←→/hl change · g/G ends · Del reset · Tab category · Esc/q close"
     );
     assert_eq!(
         joined_hints(&EN, false),
@@ -702,7 +702,10 @@ fn the_laid_out_settings_footer_separates_key_groups() {
             groups.extend([
                 ("Del", Text::SettingsHintReset),
                 ("Tab", Text::SettingsHintCategory),
-                ("Esc", Text::SettingsHintClose),
+                (
+                    if vim_nav { "Esc/q" } else { "Esc" },
+                    Text::SettingsHintClose,
+                ),
             ]);
             // The release-comparison window, then two narrower ones; the
             // longer hint sets wrap in both.

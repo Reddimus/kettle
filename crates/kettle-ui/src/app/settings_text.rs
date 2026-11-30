@@ -147,7 +147,7 @@ pub(super) fn settings_hints(tr: &kettle_i18n::Translator, vim_nav: bool) -> Vec
             ("g/G", Text::SettingsHintEnds),
             ("Del", Text::SettingsHintReset),
             ("Tab", Text::SettingsHintCategory),
-            ("Esc", Text::SettingsHintClose),
+            ("Esc/q", Text::SettingsHintClose),
         ]
     } else {
         &[
