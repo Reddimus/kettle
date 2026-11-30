@@ -60,9 +60,24 @@ pub fn text_field_labels(field: &TextFieldOverlay, cw: f32) -> (String, String) 
             hint
         }
     } else {
-        super::fit_key_hint(&field.hint, budget)
+        field_hint(&field.hint, budget)
     };
     (prefix, hint)
+}
+
+/// Columns a field keeps clear after its hint: the two its prefix keeps
+/// before its text (`"  ✎ "`), and a picker header after its own hint. Title
+/// edit spans the window, so without them the hint touches the window's edge.
+const HINT_TRAILING_GAP: usize = 2;
+
+/// A field's hint fitted to `budget` columns, its trailing gap included.
+fn field_hint(hint: &str, budget: usize) -> String {
+    let hint = super::fit_key_hint(hint, budget.saturating_sub(HINT_TRAILING_GAP));
+    if hint.is_empty() {
+        hint
+    } else {
+        format!("{hint}{:width$}", "", width = HINT_TRAILING_GAP)
+    }
 }
 
 fn picker_header_hint(field: &TextFieldOverlay, prefix: &str, cw: f32) -> String {
@@ -536,13 +551,73 @@ mod tests {
             let painted = crate::display_width(&hint) as f32 * cw;
             assert!(painted <= slot.2 + 0.001, "{width}: {hint:?}");
             assert!(slot.2 <= width * 0.3 + 0.001);
-            if crate::display_width(&field.hint) as f32 * cw <= width * 0.3 {
-                assert_eq!(hint, field.hint);
-            } else if crate::display_width("(Esc cancel)") as f32 * cw <= width * 0.3 {
-                assert!(hint.ends_with("Esc cancel)"), "{width}: {hint:?}");
+            let fits = |hint: &str| (crate::display_width(hint) + 2) as f32 * cw <= width * 0.3;
+            let shown = hint.trim_end();
+            if fits(&field.hint) {
+                assert_eq!(shown, field.hint);
+            } else if fits("(Esc cancel)") {
+                assert!(shown.ends_with("Esc cancel)"), "{width}: {hint:?}");
             } else {
-                assert!(hint.ends_with('…'), "{width}: {hint:?}");
+                assert!(shown.ends_with('…'), "{width}: {hint:?}");
             }
+        }
+    }
+
+    /// Title edit spans the window (`title_edit_rect_for`), so its hint must
+    /// end two columns short of the field's right edge, as its `"  ✎ "`
+    /// prefix starts two columns in, instead of touching the window's edge.
+    #[test]
+    fn a_field_hint_keeps_the_two_column_inset_its_prefix_keeps() {
+        for language in [kettle_i18n::Language::En, kettle_i18n::Language::Es] {
+            let tr = kettle_i18n::Translator::new(language);
+            let hint = format!(
+                "(Enter {} · Esc {})",
+                tr.text(kettle_i18n::Text::EditHintApply),
+                tr.text(kettle_i18n::Text::PickerHintCancel)
+            );
+            for (width, cw) in [(1280.0, 8.4), (1203.0, 8.4), (960.0, 8.0), (2560.0, 16.8)] {
+                let field = TextFieldOverlay {
+                    picker_header: false,
+                    placeholder: String::new(),
+                    text: "renamed tab".into(),
+                    cursor_byte: 11,
+                    selection: None,
+                    horizontal_scroll: 0,
+                    rect: (0.0, 0.0, width, 32.0),
+                    prefix: crate::title_edit_prefix("Edit tab title:"),
+                    hint: hint.clone(),
+                    accent_palette: 3,
+                };
+                let (prefix, shown) = text_field_labels(&field, cw);
+                assert!(prefix.starts_with("  "), "{prefix:?}");
+                assert_eq!(shown, format!("{hint}  "), "{width}");
+                let [_, editor, slot] = text_field_rects(&field, cw);
+                assert!((slot.0 + slot.2 - width).abs() < 0.001);
+                assert!((editor.0 + editor.2 - slot.0).abs() < 0.001);
+                // The last painted glyph ends two columns inside the edge.
+                let ink_end = slot.0 + crate::display_width(&hint) as f32 * cw;
+                assert!(
+                    (width - ink_end - 2.0 * cw).abs() < 0.001,
+                    "{width}: {ink_end}"
+                );
+            }
+            // A slot too narrow for the gap and any hint shows neither.
+            let mut field = TextFieldOverlay {
+                picker_header: false,
+                placeholder: String::new(),
+                text: String::new(),
+                cursor_byte: 0,
+                selection: None,
+                horizontal_scroll: 0,
+                rect: (0.0, 0.0, 8.0 * 6.0, 26.0),
+                prefix: String::new(),
+                hint: hint.clone(),
+                accent_palette: 3,
+            };
+            assert!(text_field_labels(&field, 8.0).1.is_empty());
+            field.hint.clear();
+            field.rect.2 = 1280.0;
+            assert!(text_field_labels(&field, 8.0).1.is_empty());
         }
     }
 

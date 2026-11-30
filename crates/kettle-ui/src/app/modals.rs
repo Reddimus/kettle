@@ -4635,9 +4635,10 @@ mod text_field_press_tests {
             text_field_press_rect(&field, 10.0),
             kettle_render::text_field_rects(&field, 10.0)[1]
         );
+        // The hint keeps a two-column gap at the field's right edge.
         assert_eq!(
             text_field_press_rect(&field, 10.0),
-            (150.0, 20.0, 320.0, 24.0)
+            (150.0, 20.0, 300.0, 24.0)
         );
         field.picker_header = true;
         assert_eq!(text_field_press_rect(&field, 10.0), field.rect);
