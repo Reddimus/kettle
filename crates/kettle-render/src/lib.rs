@@ -1033,7 +1033,17 @@ impl Renderer {
         let cw = self.cell_w;
         let ch = self.cell_h;
         let metrics = self.metrics;
-        if overlay.settings.is_some() {
+        // Chrome sets some text in the bundled family's Bold face: Settings'
+        // headings and labels, the focused pane's title, a dialog's heading
+        // and the media receipt's title. Load it before they are shaped, or
+        // cosmic-text takes the nearest bold face it has, which on macOS is
+        // a proportional system sans.
+        if overlay.settings.is_some()
+            || overlay.confirm_dialog.is_some()
+            || overlay.media_paste_receipt.is_some()
+            || !overlay.media_lanes.is_empty()
+            || (cfg.show_titlebar && panes.iter().any(|p| p.focused && p.titlebar.is_some()))
+        {
             self.ensure_bundled_style_faces();
         }
         let family = self.font_family.clone();

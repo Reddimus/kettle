@@ -7774,6 +7774,93 @@ fn the_focused_pane_title_is_bold() {
 }
 }
 
+/// A live renderer starts with the bundled Regular face alone and loads Bold
+/// on demand. Bold chrome (the focused pane's title, a dialog's heading) is
+/// a demand: shaped before the face loads, the focused title fell to the
+/// nearest bold face the system had, a proportional sans on macOS, while the
+/// other titles kept the terminal face. Plain text in one pane still defers.
+#[test]
+fn bold_chrome_is_shaped_in_the_bundled_bold_face_from_a_cold_start() {
+    let _serial = gpu_test_guard();
+    let cold = |width, height| {
+        let (mut renderer, mut cfg) = renderer(width, height)?;
+        cfg.font_family = kettle_config::font::FAMILY.into();
+        cfg.show_titlebar = true;
+        renderer.font_family = cfg.font_family.clone().into();
+        renderer.font_system =
+            FontSystem::new_with_locale_and_db("en-US".into(), fontdb::Database::new());
+        load_bundled_font(&mut renderer.font_system, kettle_config::font::REGULAR);
+        renderer.bundled_style_faces_loaded = false;
+        renderer.chrome_style_key = 0;
+        Some((renderer, cfg))
+    };
+    let Some((mut renderer, cfg)) = cold(640, 200) else {
+        eprintln!("BOLD_CHROME_GPU_SKIP: no adapter");
+        return;
+    };
+    let snap = snapshot_of(20, 4, b"left");
+    let other = snapshot_of(20, 4, b"right");
+    capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&snap, 640, 200)],
+        &focused(true),
+    );
+    assert!(
+        !renderer.bundled_style_faces_loaded,
+        "one plain pane keeps the deferral"
+    );
+
+    let mut left = pane(&snap, 320, 200);
+    left.rect = (0.0, 0.0, 320.0, 200.0);
+    left.titlebar = Some((0.0, 0.0, 320.0, 24.0));
+    left.terminal = (0.0, 24.0, 320.0, 176.0);
+    left.title = "left";
+    left.focused = true;
+    let mut right = pane(&other, 320, 200);
+    right.id = 2;
+    right.rect = (320.0, 0.0, 320.0, 200.0);
+    right.titlebar = Some((320.0, 0.0, 320.0, 24.0));
+    right.terminal = (320.0, 24.0, 320.0, 176.0);
+    right.title = "right";
+    right.focused = false;
+    capture(&mut renderer, &cfg, &[left, right], &focused(true));
+    assert!(renderer.bundled_style_faces_loaded);
+    for (index, weight) in [(0, fontdb::Weight::BOLD), (1, fontdb::Weight::NORMAL)] {
+        let glyphs: Vec<_> = renderer.pane_titlebar_buffers[index]
+            .layout_runs()
+            .flat_map(|run| run.glyphs)
+            .collect();
+        assert!(!glyphs.is_empty());
+        for glyph in glyphs {
+            let face = renderer.font_system.db().face(glyph.font_id).unwrap();
+            assert_eq!(face.weight, weight, "title {index}");
+            assert!(
+                face.families
+                    .iter()
+                    .any(|(name, _)| name == kettle_config::font::FAMILY),
+                "title {index} in {:?}",
+                face.families
+            );
+        }
+    }
+
+    let Some((mut renderer, cfg)) = cold(800, 600) else {
+        return;
+    };
+    let snap = snapshot_of(80, 24, b"terminal context");
+    capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&snap, 800, 600)],
+        &confirmation_overlay(),
+    );
+    assert!(
+        renderer.bundled_style_faces_loaded,
+        "a dialog's bold heading loads the face"
+    );
+}
+
 parity_scene! {
 /// A default-emoji character without U+FE0F asks for the colour face too:
 /// on Linux a monochrome symbol face can come first in the cascade. U+FE0E

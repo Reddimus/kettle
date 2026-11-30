@@ -4357,10 +4357,11 @@ screen index.
 Font loading is also staged on the live renderer path. The bundled Regular face
 is loaded during `Renderer::new` so the first visible frame can measure and draw
 normal terminal text. Bundled Bold, Italic, and Bold Italic are loaded once the
-snapshot contains styled text, then text cache keys are invalidated so future
-shaping sees the complete family. Headless screenshot paths still load the full
-family because they render a single static image and do not benefit from a later
-warm-up frame.
+snapshot contains styled text or the frame draws bold chrome (Settings, the
+focused pane's title, a dialog, the media receipt or a media lane), then text
+cache keys are invalidated so future shaping sees the complete family. Headless
+screenshot paths still load the full family because they render a single static
+image and do not benefit from a later warm-up frame.
 
 Each frame uses the same wgpu render-pass encoder. Quads cover earlier
 text; later text covers their pixels. Pane dimming covers cell backgrounds,
