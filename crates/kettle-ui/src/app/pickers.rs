@@ -1844,6 +1844,36 @@ fn picker_pointer_select_limit(ws: &WindowState, cfg: &Config) -> usize {
     .unwrap_or(usize::MAX)
 }
 
+/// The row Page Down (`down`) or Page Up takes a picker's selection to in
+/// `menu`, laid out with cells `cell_h` high: a page as the list shows it,
+/// less one row kept for context, stopping at the ends, on a row the keys
+/// may select. A heading, a placeholder and the rows from `limit` on (the
+/// SSH launcher's Save and Remove rows, which take a deliberate Down) never
+/// take it.
+pub(super) fn picker_page_row(menu: &ContextMenu, cell_h: f32, limit: usize, down: bool) -> usize {
+    let row_h = kettle_render::menu::row_height(cell_h);
+    let (_, content_h) = kettle_render::menu::picker_scroll_content(menu.panel_h_clamped);
+    let fit = if row_h > 0.0 && content_h.is_finite() && content_h > 0.0 {
+        (content_h / row_h).floor() as usize
+    } else {
+        1
+    };
+    let visible = fit.max(1).min(menu.rows.len().max(1));
+    let (page, _) = crate::list_keys::page_rows(visible);
+    let applies: Vec<bool> = menu
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| index < limit && row.enabled && !row.separator)
+        .collect();
+    let delta = if down {
+        page as isize
+    } else {
+        -(page as isize)
+    };
+    crate::list_keys::page_target(&applies, menu.highlight, delta)
+}
+
 /// A picker just opened: its list starts where it opens, and the pointer,
 /// wherever it is, selects nothing until it moves.
 pub(super) fn reset_picker_view(ws: &mut WindowState) {
@@ -2140,6 +2170,17 @@ impl App {
         } else {
             0.0
         }
+    }
+
+    /// Page Down (`down`) or Page Up in the open picker: the selection moves
+    /// a page as the list shows it now (see [`picker_page_row`]).
+    pub(super) fn page_picker(&self, ws: &mut WindowState, down: bool) {
+        let Some(menu) = self.picker_menu(ws) else {
+            return;
+        };
+        let limit = picker_pointer_select_limit(ws, &self.cfg);
+        let row = picker_page_row(&menu, self.menu_cell(ws).1, limit, down);
+        set_picker_selection(ws, &menu, row);
     }
 
     /// [`open_picker_menu`] for this window: its surface, cell and chrome.

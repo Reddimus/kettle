@@ -2072,9 +2072,59 @@ impl App {
         }
     }
 
-    /// The context menu's `vim-menu-nav` layer. Returns `true` when the key
-    /// was consumed. Called BEFORE the mnemonic/typeahead catch-all (which
-    /// eats every bare a–z) so nav letters always navigate;
+    /// Move the context menu's highlight as a list key asks
+    /// ([`crate::list_keys::list_move`]): a row (wrapping), a page less one
+    /// row, half a page, or the first or last row that runs. Pages stop at
+    /// the ends and step off separators in the direction of travel.
+    pub(super) fn move_context_menu(
+        &mut self,
+        ws: &mut WindowState,
+        to: crate::list_keys::ListMove,
+    ) {
+        use crate::list_keys::ListMove;
+        let next = match to {
+            ListMove::Next => return self.step_context_menu_highlight(ws, 1),
+            ListMove::Previous => return self.step_context_menu_highlight(ws, -1),
+            ListMove::First => ws
+                .context_menu
+                .as_ref()
+                .and_then(|m| m.items.iter().position(item_is_dispatchable)),
+            ListMove::Last => ws
+                .context_menu
+                .as_ref()
+                .and_then(|m| m.items.iter().rposition(item_is_dispatchable)),
+            ListMove::PageDown | ListMove::PageUp | ListMove::HalfDown | ListMove::HalfUp => {
+                let Some(((_, _), (_, panel_h))) = self.context_menu_geometry(ws) else {
+                    return;
+                };
+                let (_, ch) = self.menu_cell(ws);
+                let row_h = kettle_render::menu::row_height(ch);
+                let sep_h = kettle_render::menu::SEP_H;
+                ws.context_menu.as_ref().map(|m| {
+                    let (_, panel_h) =
+                        context_menu_content_geometry(&m.items, panel_h, row_h, sep_h);
+                    let visible =
+                        count_rows_fitting(&m.items, m.scroll_offset, panel_h, row_h, sep_h);
+                    let (page, half) = crate::list_keys::page_rows(visible);
+                    let (rows, dir) = match to {
+                        ListMove::PageDown => (page, 1),
+                        ListMove::PageUp => (page, -1),
+                        ListMove::HalfDown => (half, 1),
+                        _ => (half, -1),
+                    };
+                    half_page_menu_target(&m.items, m.highlight, rows, dir)
+                })
+            }
+        };
+        if let Some(next) = next {
+            self.set_context_menu_highlight(ws, next);
+        }
+    }
+
+    /// The context menu's `vim-menu-nav` letters that are not list moves:
+    /// `h` goes back (or closes) and `l` drills in or runs the row. Returns
+    /// `true` when the key was consumed. Called BEFORE the mnemonic/typeahead
+    /// catch-all (which eats every bare a–z) so nav letters always navigate;
     /// `assign_mnemonics` reserves the same letters (`VIM_NAV_RESERVED`) so
     /// no row ever points at a key this layer intercepts.
     pub(super) fn context_menu_vim_key(
@@ -2086,67 +2136,18 @@ impl App {
         let Key::Character(s) = key else {
             return false;
         };
-        if ws.mods.alt_key() || ws.mods.super_key() {
+        if ws.mods.alt_key() || ws.mods.super_key() || ws.mods.control_key() {
             return false;
         }
-        let ctrl = ws.mods.control_key();
         // Case-fold so CapsLock can't kill the nav layer (letters arrive
-        // uppercased); g-vs-G derives from the PHYSICAL Shift state, not
-        // character case, so CapsLock+g still means "first" (the user didn't
-        // press Shift).
-        let folded = s.to_ascii_lowercase();
-        match (folded.as_str(), ctrl) {
-            ("j", false) => {
-                self.step_context_menu_highlight(ws, 1);
-                true
-            }
-            ("k", false) => {
-                self.step_context_menu_highlight(ws, -1);
-                true
-            }
-            ("g", false) => {
-                let last = ws.mods.shift_key();
-                let next = ws.context_menu.as_ref().and_then(|m| {
-                    if last {
-                        m.items.iter().rposition(item_is_dispatchable)
-                    } else {
-                        m.items.iter().position(item_is_dispatchable)
-                    }
-                });
-                if let Some(next) = next {
-                    self.set_context_menu_highlight(ws, next);
-                }
-                true
-            }
-            ("h", false) => {
+        // uppercased).
+        match s.to_ascii_lowercase().as_str() {
+            "h" => {
                 self.context_menu_back(ws);
                 true
             }
-            ("l", false) => {
+            "l" => {
                 self.context_menu_activate(ws, event_loop);
-                true
-            }
-            ("d", true) | ("u", true) => {
-                // Derive direction from the case-FOLDED key, not the raw char.
-                // Ctrl+Shift+D arrives as `s == "D"`, so a raw `s == "d"` test
-                // would turn a half-page-DOWN into a scroll UP.
-                let dir: isize = if folded == "d" { 1 } else { -1 };
-                let Some(((_, _), (_, panel_h))) = self.context_menu_geometry(ws) else {
-                    return true;
-                };
-                let (_, ch) = self.menu_cell(ws);
-                let row_h = kettle_render::menu::row_height(ch);
-                let sep_h = kettle_render::menu::SEP_H;
-                let next = ws.context_menu.as_ref().map(|m| {
-                    let (_, panel_h) =
-                        context_menu_content_geometry(&m.items, panel_h, row_h, sep_h);
-                    let visible =
-                        count_rows_fitting(&m.items, m.scroll_offset, panel_h, row_h, sep_h);
-                    half_page_menu_target(&m.items, m.highlight, (visible / 2).max(1), dir)
-                });
-                if let Some(next) = next {
-                    self.set_context_menu_highlight(ws, next);
-                }
                 true
             }
             _ => false,
@@ -2164,14 +2165,20 @@ impl App {
         // below, which would otherwise eat bare `j`/`k`/… as mnemonic or
         // typeahead input. With `vim-menu-nav = false` it is skipped.
         // Keyboard routing while the right-click context menu is open:
-        // `Esc` closes (or pops a submenu), `↑/↓` step the highlight
-        // (skipping separators + disabled rows), `Enter`/`Space` fire the
-        // highlighted action, and bare letters dispatch mnemonics /
-        // typeahead. Any other key is swallowed so a stray keypress doesn't
+        // `Esc` closes (or pops a submenu), `↑/↓` and Tab/Shift+Tab step the
+        // highlight (skipping separators + disabled rows), Home/End and the
+        // page keys jump, `Enter`/`Space` fire the highlighted action, and
+        // bare letters dispatch mnemonics / typeahead. Any other key is swallowed so a stray keypress doesn't
         // leak into the focused pane while the menu is expecting nav input.
         // Keys act at once: a submenu waiting on the pointer's dwell or aim
         // no longer does.
         ws.context_menu_session.pointer.cancel_pending();
+        // ↑/↓, Home/End and the page keys move as in every Kettle list, and
+        // with vim-menu-nav so do `j`/`k`, `g`/`G` and Ctrl+D/U.
+        if let Some(to) = crate::list_keys::list_move(key, ws.mods, self.cfg.vim_menu_nav) {
+            self.move_context_menu(ws, to);
+            return;
+        }
         if self.cfg.vim_menu_nav && self.context_menu_vim_key(ws, key, event_loop) {
             return;
         }
@@ -2179,11 +2186,9 @@ impl App {
             Key::Named(NamedKey::Escape) | Key::Named(NamedKey::ArrowLeft) => {
                 self.context_menu_back(ws);
             }
-            Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::Tab) => {
-                self.step_context_menu_highlight(ws, 1);
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                self.step_context_menu_highlight(ws, -1);
+            Key::Named(NamedKey::Tab) => {
+                let delta = if ws.mods.shift_key() { -1 } else { 1 };
+                self.step_context_menu_highlight(ws, delta);
             }
             Key::Named(NamedKey::ArrowRight) => {
                 // Nothing is lit while the pointer is away, so nothing opens.

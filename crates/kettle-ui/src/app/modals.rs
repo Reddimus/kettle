@@ -1969,6 +1969,10 @@ impl App {
             &self.cfg.keybinds,
             ws.palette_bound_only,
         );
+        // ↑/↓ and the page keys, and with `vim-menu-nav` Ctrl+J/K (or the
+        // telescope/fzf Ctrl+N/P), move the selection while bare letters
+        // keep typing into the query.
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
         let Some((q, sel)) = ws.palette_input.as_mut() else {
             return;
         };
@@ -1981,16 +1985,18 @@ impl App {
                 crate::modal_input::backspace(q);
                 *sel = 0;
             }
-            Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::Tab) => {
+            // Tab and Shift+Tab step as ↓ and ↑ do.
+            Key::Named(NamedKey::Tab) => {
                 let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
-                if n > 0 {
-                    *sel = (*sel + 1) % n;
-                }
+                *sel = crate::list_keys::wrap_step(*sel, n, !ws.mods.shift_key());
             }
-            Key::Named(NamedKey::ArrowUp) => {
-                let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
-                if n > 0 {
-                    *sel = (*sel + n - 1) % n;
+            _ if list.is_some() => {
+                use crate::list_keys::ListMove;
+                if let Some(page @ (ListMove::PageDown | ListMove::PageUp)) = list {
+                    self.page_picker(ws, page == ListMove::PageDown);
+                } else {
+                    let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
+                    *sel = crate::list_keys::wrap_step(*sel, n, list == Some(ListMove::Next));
                 }
             }
             Key::Named(NamedKey::Enter) => {
@@ -1998,24 +2004,6 @@ impl App {
                 ws.palette_input = None;
                 if let Some(a) = action {
                     self.handle_action(ws, a, event_loop);
-                }
-            }
-            // `vim-menu-nav`: Ctrl+j/Ctrl+k (plus the telescope/fzf
-            // Ctrl+n/Ctrl+p idiom) move the selection, while bare letters keep
-            // typing into the query. Other Ctrl-chords fall through to the
-            // catch-all unchanged.
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
-                let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
-                if n > 0 {
-                    *sel = match s.as_str() {
-                        "j" | "n" => (*sel + 1) % n,
-                        _ => (*sel + n - 1) % n,
-                    };
                 }
             }
             Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
@@ -2874,6 +2862,17 @@ impl App {
         if self.modal_editor_key(ws, key) {
             return;
         }
+        // As in the palette: ↑/↓, the page keys and, with `vim-menu-nav`,
+        // Ctrl+J/K/N/P move the selection; bare letters keep typing into
+        // the filter.
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
+        if let Some(
+            page @ (crate::list_keys::ListMove::PageDown | crate::list_keys::ListMove::PageUp),
+        ) = list
+        {
+            self.page_picker(ws, page == crate::list_keys::ListMove::PageDown);
+            return;
+        }
         let layouts = &ws.layout_picker_entries;
         let Some((q, sel)) = ws.layout_picker_input.as_mut() else {
             return;
@@ -2887,33 +2886,18 @@ impl App {
                 crate::modal_input::backspace(q);
                 *sel = 0;
             }
-            Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::Tab) => {
+            // Tab and Shift+Tab step as ↓ and ↑ do.
+            Key::Named(NamedKey::Tab) => {
                 let n = rank_layouts(q, layouts).len();
-                if n > 0 {
-                    *sel = (*sel + 1) % n;
-                }
+                *sel = crate::list_keys::wrap_step(*sel, n, !ws.mods.shift_key());
             }
-            Key::Named(NamedKey::ArrowUp) => {
+            _ if list.is_some() => {
                 let n = rank_layouts(q, layouts).len();
-                if n > 0 {
-                    *sel = (*sel + n - 1) % n;
-                }
-            }
-            // `vim-menu-nav`: Ctrl+j/k (+ Ctrl+n/p) move the selection; bare
-            // letters keep typing into the filter.
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
-                let n = rank_layouts(q, layouts).len();
-                if n > 0 {
-                    *sel = match s.as_str() {
-                        "j" | "n" => (*sel + 1) % n,
-                        _ => (*sel + n - 1) % n,
-                    };
-                }
+                *sel = crate::list_keys::wrap_step(
+                    *sel,
+                    n,
+                    list == Some(crate::list_keys::ListMove::Next),
+                );
             }
             Key::Named(NamedKey::Enter) => {
                 let ranked = rank_layouts(q, layouts);
@@ -3002,6 +2986,16 @@ impl App {
             return;
         }
         let save_key = self.theme_picker_key_for(ws);
+        // ↑/↓, the page keys and, with `vim-menu-nav`, Ctrl+J/K/N/P move
+        // the selection; bare letters keep typing into the filter.
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
+        if let Some(
+            page @ (crate::list_keys::ListMove::PageDown | crate::list_keys::ListMove::PageUp),
+        ) = list
+        {
+            self.page_picker(ws, page == crate::list_keys::ListMove::PageDown);
+            return;
+        }
         let Some(state) = ws.theme_picker_input.as_mut() else {
             return;
         };
@@ -3026,14 +3020,6 @@ impl App {
                 crate::modal_input::backspace(&mut state.query);
                 state.selected = 0;
             }
-            Key::Named(NamedKey::ArrowDown) => {
-                let n = count(state);
-                step(state, true, n);
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                let n = count(state);
-                step(state, false, n);
-            }
             // Tab switches sides when the picker has them (see `theme_picker_tab`).
             Key::Named(NamedKey::Tab) => match theme_picker_tab(save_key, ws.mods.shift_key()) {
                 ThemePickerTab::Side(slot) => self.switch_theme_slot(ws, slot),
@@ -3042,14 +3028,9 @@ impl App {
                     step(state, forward, n);
                 }
             },
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
+            _ if list.is_some() => {
                 let n = count(state);
-                step(state, matches!(s.as_str(), "j" | "n"), n);
+                step(state, list == Some(crate::list_keys::ListMove::Next), n);
             }
             Key::Named(NamedKey::Enter) => {
                 let pick = theme_picker_selection(state, &self.ui_text);
@@ -3123,6 +3104,20 @@ impl App {
                 *selected = ssh_step_selection(&rows, *selected, down);
             }
         };
+        // ↑/↓ and, with `vim-menu-nav`, Ctrl+J/K/N/P step; the page keys
+        // jump among the hosts. Bare letters keep typing the target.
+        match crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav) {
+            Some(crate::list_keys::ListMove::PageDown) => return self.page_picker(ws, true),
+            Some(crate::list_keys::ListMove::PageUp) => return self.page_picker(ws, false),
+            Some(to) => {
+                return step(
+                    ws,
+                    &self.cfg.ssh_hosts,
+                    to == crate::list_keys::ListMove::Next,
+                );
+            }
+            None => {}
+        }
         match key {
             Key::Named(NamedKey::Escape) => {
                 ws.ssh_input = None;
@@ -3134,8 +3129,6 @@ impl App {
                     *selected = 0;
                 }
             }
-            Key::Named(NamedKey::ArrowDown) => step(ws, &self.cfg.ssh_hosts, true),
-            Key::Named(NamedKey::ArrowUp) => step(ws, &self.cfg.ssh_hosts, false),
             Key::Named(NamedKey::Tab) => {
                 // Complete to the highlighted host or alias, not merely the
                 // first fuzzy result, so keyboard navigation and the input line
@@ -3171,14 +3164,6 @@ impl App {
                 // that explains it; an empty launcher has closed.
                 Some(SshEnter::Invalid) | None => {}
             },
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
-                step(ws, &self.cfg.ssh_hosts, matches!(s.as_str(), "j" | "n"));
-            }
             Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
                 if let Some(pasted) = self.modal_clipboard_text(ws)
                     && let Some((query, selected)) = ws.ssh_input.as_mut()

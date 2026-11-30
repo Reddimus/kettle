@@ -1720,14 +1720,17 @@ fn tab_and_shift_tab_switch_sides_when_the_picker_has_them() {
     assert!(tab.contains("theme_picker_tab(save_key, ws.mods.shift_key())"));
     assert!(tab.contains("ThemePickerTab::Side(slot) => self.switch_theme_slot(ws, slot),"));
     assert!(tab.contains("step(state, forward, n);"));
+    // ↓/↑ and the vim chords come from the shared list table and step rows
+    // whether or not the picker has sides.
+    assert!(keys.contains("crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav)"));
     let down = keys
-        .split("Key::Named(NamedKey::ArrowDown) =>")
+        .split("_ if list.is_some() =>")
         .nth(1)
-        .unwrap()
-        .split("Key::Named(NamedKey::ArrowUp)")
+        .expect("the list keys have their own arm")
+        .split("Key::Named(NamedKey::Enter)")
         .next()
         .unwrap();
-    assert!(down.contains("step(state, true, n);"));
+    assert!(down.contains("step(state, list == Some(crate::list_keys::ListMove::Next), n);"));
 }
 
 /// A fixed theme has no sides: Tab moves down a row as before, and Shift+Tab

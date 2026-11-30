@@ -3246,3 +3246,56 @@ fn a_stale_close_other_tabs_pick_repaints_the_menu_away() {
     assert_eq!(super::other_tabs_close_scope(&ws, 0), (1, 1));
 }
 
+
+/// Every menu (right-click, submenus, the main menu and the new-tab
+/// dropdown) reads its movement keys from the shared list table before the
+/// vim letters and the mnemonic catch-all, so Home, End and the page keys
+/// move with or without `vim-menu-nav` and `j`/`k`/`g` never reach the
+/// mnemonics while it is on. Shift+Tab steps up.
+#[test]
+fn context_menu_reads_list_keys_before_vim_letters_and_mnemonics() {
+    let src = production_source();
+    let body = src
+        .split("fn context_menu_key(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("context_menu_key present");
+    let list = body
+        .find("crate::list_keys::list_move(key, ws.mods, self.cfg.vim_menu_nav)")
+        .expect("the menu consults the shared list keys");
+    let vim = body
+        .find("self.context_menu_vim_key(ws, key, event_loop)")
+        .unwrap();
+    let catchall = body.find("assign_mnemonics(&menu.items, reserved)").unwrap();
+    assert!(list < vim && vim < catchall);
+    let tab = body
+        .split("Key::Named(NamedKey::Tab) => {")
+        .nth(1)
+        .and_then(|arm| arm.split("\n            }\n").next())
+        .expect("Tab arm");
+    assert!(tab.contains("if ws.mods.shift_key() { -1 } else { 1 }"));
+    // Every letter the list table moves on is reserved from mnemonics.
+    use winit::keyboard::{Key, ModifiersState};
+    for c in 'a'..='z' {
+        let key = Key::Character(c.to_string().into());
+        let moves = crate::list_keys::list_move(&key, ModifiersState::empty(), true).is_some()
+            || crate::list_keys::list_move(&key, ModifiersState::SHIFT, true).is_some();
+        if moves {
+            assert!(super::VIM_NAV_RESERVED.contains(&c), "{c} moves but is a mnemonic");
+        }
+    }
+}
+
+/// Page Down and Page Up move a menu a page less one row, half pages move
+/// half a page, and both stop at the ends and step off separators.
+#[test]
+fn menu_pages_keep_a_row_of_context() {
+    let menu: Vec<ContextMenuItem> = (0..30).map(|_| item("Row", true)).collect();
+    let (page, half) = crate::list_keys::page_rows(12);
+    assert_eq!((page, half), (11, 6));
+    assert_eq!(super::half_page_menu_target(&menu, 0, page, 1), 11);
+    assert_eq!(super::half_page_menu_target(&menu, 25, page, 1), 29);
+    assert_eq!(super::half_page_menu_target(&menu, 11, page, -1), 0);
+    assert_eq!(super::half_page_menu_target(&menu, 3, page, -1), 0);
+    assert_eq!(super::half_page_menu_target(&menu, 0, half, 1), 6);
+}

@@ -123,6 +123,16 @@ pub(crate) fn page_target(applies: &[bool], current: usize, delta: isize) -> usi
         .unwrap_or(current)
 }
 
+/// One step from `current` through `count` rows, wrapping at the ends as
+/// ↑/↓ do in every Kettle list. `current` for an empty list.
+pub(crate) fn wrap_step(current: usize, count: usize, forward: bool) -> usize {
+    match count {
+        0 => current,
+        n if forward => (current.min(n - 1) + 1) % n,
+        n => (current.min(n - 1) + n - 1) % n,
+    }
+}
+
 /// The rows Page Up/Page Down move through a list that shows `visible` of
 /// its rows: a page less one row kept for context, as list views move; and
 /// the half page vim's Ctrl+D/Ctrl+U move.
@@ -260,6 +270,16 @@ mod tests {
             assert!(!vim_quit(&ch("q"), mods, true), "{mods:?}");
         }
         assert!(!vim_quit(&named(NamedKey::Escape), NONE, true));
+    }
+
+    #[test]
+    fn wrap_step_wraps_at_both_ends() {
+        assert_eq!(wrap_step(0, 3, true), 1);
+        assert_eq!(wrap_step(2, 3, true), 0);
+        assert_eq!(wrap_step(0, 3, false), 2);
+        assert_eq!(wrap_step(1, 3, false), 0);
+        assert_eq!(wrap_step(7, 3, true), 0, "a stale index is clamped first");
+        assert_eq!(wrap_step(4, 0, true), 4);
     }
 
     #[test]

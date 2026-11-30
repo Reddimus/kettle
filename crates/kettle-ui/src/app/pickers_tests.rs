@@ -2451,3 +2451,123 @@ fn the_hover_preview_waits_for_rest_and_drops_when_the_pointer_leaves_the_row() 
         .expect("the leave handler");
     assert!(left.contains("picker_pointer_left(ws);"));
 }
+
+/// Page Down and Page Up move a picker's selection a page as the list shows
+/// it, less one row kept in view, and stop at the ends without wrapping.
+/// They never land on a row from the select limit on (the SSH launcher's
+/// Save and Remove rows), nor, in the grouped palette, on a group heading.
+#[test]
+fn page_keys_move_a_picker_by_the_rows_in_view() {
+    use super::{open_picker_menu, picker_page_row, reset_picker_view};
+    let cfg = kettle_config::Config::default();
+    let project = |ws: &WindowState| {
+        open_picker_menu(
+            ws,
+            &cfg,
+            "dark-theme",
+            &EN_TEXT,
+            None,
+            (1280.0, 820.0),
+            (8.0, 16.0),
+            (8.0, 16.0),
+            0.0,
+        )
+        .unwrap()
+    };
+    let mut ws = WindowState::new(0, Mux::new());
+    ws.layout_picker_entries = (0..40).map(|i| format!("layout-{i}")).collect();
+    ws.layout_picker_input = Some((Default::default(), 0));
+    reset_picker_view(&mut ws);
+    let at = |ws: &mut WindowState, row: usize| {
+        ws.layout_picker_input.as_mut().unwrap().1 = row;
+        project(ws)
+    };
+    // Twelve rows in view: a page is eleven.
+    let menu = at(&mut ws, 0);
+    assert_eq!(picker_page_row(&menu, 16.0, usize::MAX, true), 11);
+    assert_eq!(picker_page_row(&menu, 16.0, usize::MAX, false), 0);
+    let menu = at(&mut ws, 20);
+    assert_eq!(picker_page_row(&menu, 16.0, usize::MAX, true), 31);
+    assert_eq!(picker_page_row(&menu, 16.0, usize::MAX, false), 9);
+    assert_eq!(picker_page_row(&menu, 16.0, 30, true), 29, "the limit");
+    let menu = at(&mut ws, 35);
+    assert_eq!(picker_page_row(&menu, 16.0, usize::MAX, true), 39);
+
+    // The grouped palette: each page lands on a command, never a heading,
+    // and the page keys walk the list to its end and back to its first
+    // command.
+    let mut ws = WindowState::new(0, Mux::new());
+    super::profiles::open_profile_palette(&mut ws, Some(&[]));
+    let palette = |ws: &mut WindowState, row: usize| {
+        let menu = project(ws);
+        ws.palette_input.as_mut().unwrap().1 =
+            kettle_render::menu_row_option(&menu.rows, row).unwrap();
+        project(ws)
+    };
+    let first = project(&ws);
+    assert!(first.rows.iter().any(|row| row.heading));
+    let start = first.highlight;
+    let mut row = start;
+    let mut pages = 0;
+    loop {
+        let menu = palette(&mut ws, row);
+        let next = picker_page_row(&menu, 16.0, usize::MAX, true);
+        if next == row {
+            break;
+        }
+        assert!(next > row && next - row <= 11, "{row} -> {next}");
+        assert!(!menu.rows[next].heading && menu.rows[next].enabled);
+        row = next;
+        pages += 1;
+    }
+    assert!(pages > 1, "the palette is longer than two pages");
+    loop {
+        let menu = palette(&mut ws, row);
+        let next = picker_page_row(&menu, 16.0, usize::MAX, false);
+        if next == row {
+            break;
+        }
+        assert!(next < row && row - next <= 11, "{row} -> {next}");
+        assert!(!menu.rows[next].heading && menu.rows[next].enabled);
+        row = next;
+    }
+    assert_eq!(row, start);
+}
+
+/// The pickers read their list keys from the shared table, so Page Up and
+/// Page Down page every one of them and the vim chords stay in one place;
+/// Shift+Tab steps up in the palette and the layout picker.
+#[test]
+fn pickers_route_list_keys_through_the_shared_table() {
+    let src = production_source();
+    for name in [
+        "fn palette_key(",
+        "fn layout_picker_key(",
+        "fn theme_picker_key(",
+        "fn ssh_key(",
+    ] {
+        let body = src
+            .split(name)
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            body.contains("crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav)"),
+            "{name}"
+        );
+        assert!(body.contains("self.page_picker(ws, "), "{name} pages");
+        assert!(
+            !body.contains(r#""j" | "k" | "n" | "p""#),
+            "{name} keeps its own copy of the vim chords"
+        );
+    }
+    for name in ["fn palette_key(", "fn layout_picker_key("] {
+        let body = src.split(name).nth(1).unwrap();
+        let tab = body
+            .split("Key::Named(NamedKey::Tab) => {")
+            .nth(1)
+            .and_then(|arm| arm.split("\n            }\n").next())
+            .unwrap_or_else(|| panic!("{name} Tab arm"));
+        assert!(tab.contains("!ws.mods.shift_key()"), "{name}");
+    }
+}
