@@ -60,6 +60,7 @@ mod paste_safety;
 // elsewhere.
 mod macos_cursor_layer;
 // macOS Dock context menu (right-click the Dock icon). No-op elsewhere.
+mod list_keys;
 mod macos_dock;
 mod macos_menu;
 mod macos_reopen;

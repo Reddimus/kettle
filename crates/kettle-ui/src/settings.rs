@@ -658,10 +658,16 @@ impl SettingsNav {
             return SearchRoute::Pass;
         }
         if self.search_focused {
-            if matches!(
-                key,
-                Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
-            ) {
+            // Ctrl+J or Ctrl+N (`vim-menu-nav`) go down into the results as
+            // the Down arrow does; the field keeps every letter.
+            let down = crate::list_keys::text_list_move(key, mods, cfg.vim_menu_nav)
+                == Some(crate::list_keys::ListMove::Next);
+            if down
+                || matches!(
+                    key,
+                    Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
+                )
+            {
                 self.scroll_offset = None;
                 self.reconcile(cats, cfg, tr);
                 if !self.visible_fields_for(cats, cfg, tr).is_empty() {
@@ -693,26 +699,22 @@ impl SettingsNav {
         let (page, half) = self.page_steps(count);
         let (page, half) = (page as isize, half as isize);
         // Arrows wrap; page moves and jumps stop at the first and last
-        // results, as they do on a category's rows.
-        let (delta, wrap) = match key {
-            Key::Named(NamedKey::ArrowDown) => (1, true),
-            Key::Named(NamedKey::ArrowUp) => (-1, true),
-            Key::Named(NamedKey::PageDown) => (page, false),
-            Key::Named(NamedKey::PageUp) => (-page, false),
-            Key::Named(NamedKey::End) => (isize::MAX, false),
-            Key::Named(NamedKey::Home) => (isize::MIN, false),
-            Key::Character(s) if cfg.vim_menu_nav && !mods.alt_key() && !mods.super_key() => {
-                match (s.to_ascii_lowercase().as_str(), mods.control_key()) {
-                    ("j", false) => (1, true),
-                    ("k", false) => (-1, true),
-                    ("d", true) => (half, false),
-                    ("u", true) => (-half, false),
-                    ("g", false) if mods.shift_key() => (isize::MAX, false),
-                    ("g", false) => (isize::MIN, false),
-                    _ => return SearchRoute::Pass,
-                }
-            }
-            _ => return SearchRoute::Pass,
+        // results, as they do on a category's rows. Ctrl+Page Down and
+        // Ctrl+Page Up switch category, leaving the search.
+        if mods.control_key() && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp)) {
+            return SearchRoute::Pass;
+        }
+        use crate::list_keys::ListMove;
+        let (delta, wrap) = match crate::list_keys::list_move(key, mods, cfg.vim_menu_nav) {
+            Some(ListMove::Next) => (1, true),
+            Some(ListMove::Previous) => (-1, true),
+            Some(ListMove::PageDown) => (page, false),
+            Some(ListMove::PageUp) => (-page, false),
+            Some(ListMove::Last) => (isize::MAX, false),
+            Some(ListMove::First) => (isize::MIN, false),
+            Some(ListMove::HalfDown) => (half, false),
+            Some(ListMove::HalfUp) => (-half, false),
+            None => return SearchRoute::Pass,
         };
         if wrap {
             self.move_result(cats, cfg, tr, delta);
@@ -923,7 +925,7 @@ impl SettingsNav {
                 let half = (count / 2).max(1);
                 (half, half)
             }
-            rows => (rows.saturating_sub(1).max(1), (rows / 2).max(1)),
+            rows => crate::list_keys::page_rows(rows),
         }
     }
 
@@ -963,20 +965,9 @@ impl SettingsNav {
     }
 }
 
-/// Where a row key moves the focused Settings row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowMove {
-    Next,
-    Previous,
-    First,
-    Last,
-    /// Page Down and Page Up: a page as the panel shows it.
-    PageDown,
-    PageUp,
-    /// vim's Ctrl+D and Ctrl+U: half that.
-    HalfDown,
-    HalfUp,
-}
+/// Where a row key moves the focused Settings row: the move every Kettle
+/// list shares.
+pub(crate) use crate::list_keys::ListMove as RowMove;
 
 /// A value key on the focused Settings row: ←/→ (and vim `h`/`l`), or
 /// Space/Enter.
@@ -1006,23 +997,34 @@ pub(crate) enum RowCommand {
     Reset,
 }
 
-/// The row command for `key`. With `vim` (`vim-menu-nav`), `j`/`k` move,
-/// `h`/`l` change the value, `g`/`G` jump to the ends and Ctrl+D/Ctrl+U
-/// move half a page.
+/// The row command for `key`. The rows move as every Kettle list does
+/// ([`crate::list_keys::list_move`]). Tab and Shift+Tab, or Ctrl+Page Down
+/// and Ctrl+Page Up as in a tabbed dialog, switch category. With `vim`
+/// (`vim-menu-nav`), `h`/`l` change the value and `q` closes.
 pub(crate) fn row_command(
     key: &winit::keyboard::Key,
     mods: winit::keyboard::ModifiersState,
     vim: bool,
 ) -> Option<RowCommand> {
     use winit::keyboard::{Key, NamedKey};
+    let chord = mods.alt_key() || mods.super_key() || mods.shift_key();
+    match key {
+        Key::Named(NamedKey::PageDown) if mods.control_key() && !chord => {
+            return Some(RowCommand::Category(true));
+        }
+        Key::Named(NamedKey::PageUp) if mods.control_key() && !chord => {
+            return Some(RowCommand::Category(false));
+        }
+        _ => {}
+    }
+    if let Some(to) = crate::list_keys::list_move(key, mods, vim) {
+        return Some(RowCommand::Move(to));
+    }
+    if crate::list_keys::vim_quit(key, mods, vim) {
+        return Some(RowCommand::Close);
+    }
     Some(match key {
         Key::Named(NamedKey::Escape) => RowCommand::Close,
-        Key::Named(NamedKey::ArrowDown) => RowCommand::Move(RowMove::Next),
-        Key::Named(NamedKey::ArrowUp) => RowCommand::Move(RowMove::Previous),
-        Key::Named(NamedKey::Home) => RowCommand::Move(RowMove::First),
-        Key::Named(NamedKey::End) => RowCommand::Move(RowMove::Last),
-        Key::Named(NamedKey::PageDown) => RowCommand::Move(RowMove::PageDown),
-        Key::Named(NamedKey::PageUp) => RowCommand::Move(RowMove::PageUp),
         Key::Named(NamedKey::Tab) => RowCommand::Category(!mods.shift_key()),
         Key::Named(NamedKey::Space | NamedKey::Enter) => RowCommand::Value(ValueKey::Activate),
         Key::Named(NamedKey::ArrowRight) => RowCommand::Value(ValueKey::Step {
@@ -1034,24 +1036,19 @@ pub(crate) fn row_command(
             coarse: mods.shift_key(),
         }),
         Key::Named(NamedKey::Delete | NamedKey::Backspace) => RowCommand::Reset,
-        // Case-fold so CapsLock can't kill the nav layer; g-vs-G derives
-        // from the physical Shift state.
-        Key::Character(text) if vim && !mods.alt_key() && !mods.super_key() => {
-            match (text.to_ascii_lowercase().as_str(), mods.control_key()) {
-                ("j", false) => RowCommand::Move(RowMove::Next),
-                ("k", false) => RowCommand::Move(RowMove::Previous),
-                ("g", false) if mods.shift_key() => RowCommand::Move(RowMove::Last),
-                ("g", false) => RowCommand::Move(RowMove::First),
-                ("h", false) => RowCommand::Value(ValueKey::Step {
+        // Case-fold so CapsLock can't kill the nav layer.
+        Key::Character(text)
+            if vim && !mods.alt_key() && !mods.super_key() && !mods.control_key() =>
+        {
+            match text.to_ascii_lowercase().as_str() {
+                "h" => RowCommand::Value(ValueKey::Step {
                     dir: -1,
                     coarse: mods.shift_key(),
                 }),
-                ("l", false) => RowCommand::Value(ValueKey::Step {
+                "l" => RowCommand::Value(ValueKey::Step {
                     dir: 1,
                     coarse: mods.shift_key(),
                 }),
-                ("d", true) => RowCommand::Move(RowMove::HalfDown),
-                ("u", true) => RowCommand::Move(RowMove::HalfUp),
                 _ => return None,
             }
         }
@@ -2320,48 +2317,7 @@ pub fn next_enabled_field(cfg: &Config, fields: &[Field], start: usize, step: i3
     start.min(n - 1)
 }
 
-/// Where a page move of `delta` rows from `current` lands among rows in
-/// painted order, `applies` saying which of them apply. It aims at
-/// `current + delta`, kept in the list; a row there that does not apply
-/// gives way to the nearest one that does back toward `current`, so the
-/// page keeps its overlap, and failing that to the next one on in the
-/// direction of travel, so a row that does not apply never stops it.
-/// `current` when no row that applies lies that way.
-pub(crate) fn page_target(applies: &[bool], current: usize, delta: isize) -> usize {
-    let Some(last) = applies.len().checked_sub(1) else {
-        return current;
-    };
-    let current = current.min(last);
-    let target = (current as isize)
-        .saturating_add(delta)
-        .clamp(0, last as isize) as usize;
-    let found = if target > current {
-        (current + 1..=target)
-            .rev()
-            .chain(target + 1..=last)
-            .find(|&index| applies[index])
-    } else if target < current {
-        (target..current)
-            .chain((0..target).rev())
-            .find(|&index| applies[index])
-    } else {
-        None
-    };
-    // A focus that no longer applies (a live reload turned it off) moves on
-    // even at the end of the list: to the nearest row that applies, back the
-    // other way.
-    found
-        .or_else(|| {
-            if applies[current] {
-                None
-            } else if delta >= 0 {
-                (0..current).rev().find(|&index| applies[index])
-            } else {
-                (current + 1..=last).find(|&index| applies[index])
-            }
-        })
-        .unwrap_or(current)
-}
+pub(crate) use crate::list_keys::page_target;
 
 /// The row nearest `target` that is not [`field_disabled`], looking first
 /// toward `toward` (`+1` down, `-1` up) and then the other way, without

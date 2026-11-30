@@ -734,3 +734,146 @@ fn search_results_page_by_painted_rows() {
         assert_eq!(key_at(&nav), to, "{key:?} from {from}");
     }
 }
+
+/// With `vim-menu-nav`, a bare `q` closes Settings as Esc does; without it,
+/// or chorded, `q` does nothing. Ctrl+Page Down and Ctrl+Page Up switch
+/// category as in a tabbed dialog, with or without the vim layer, while the
+/// plain page keys (Shift or not) still page through the rows.
+#[test]
+fn q_closes_and_ctrl_page_keys_switch_category() {
+    use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
+    let q = Key::Character("q".into());
+    assert_eq!(
+        row_command(&q, Mods::empty(), true),
+        Some(RowCommand::Close)
+    );
+    assert_eq!(
+        row_command(&Key::Character("Q".into()), Mods::empty(), true),
+        Some(RowCommand::Close),
+        "Caps Lock"
+    );
+    assert_eq!(row_command(&q, Mods::empty(), false), None);
+    for mods in [Mods::CONTROL, Mods::ALT, Mods::SUPER] {
+        assert_eq!(row_command(&q, mods, true), None, "{mods:?}");
+    }
+    for vim in [false, true] {
+        assert_eq!(
+            row_command(&Key::Named(NamedKey::PageDown), Mods::CONTROL, vim),
+            Some(RowCommand::Category(true))
+        );
+        assert_eq!(
+            row_command(&Key::Named(NamedKey::PageUp), Mods::CONTROL, vim),
+            Some(RowCommand::Category(false))
+        );
+        assert_eq!(
+            row_command(&Key::Named(NamedKey::PageDown), Mods::SHIFT, vim),
+            Some(RowCommand::Move(RowMove::PageDown))
+        );
+        assert_eq!(
+            row_command(
+                &Key::Named(NamedKey::PageDown),
+                Mods::CONTROL | Mods::SHIFT,
+                vim
+            ),
+            Some(RowCommand::Move(RowMove::PageDown))
+        );
+    }
+    // With results listed, the search hands both to the rows: `q` closes,
+    // and Ctrl+Page Down leaves the search for the next category.
+    let cats = categories(&[]);
+    let cfg = Config::default();
+    let mut nav = SettingsNav {
+        query: "tab".into(),
+        ..Default::default()
+    };
+    nav.reconcile(&cats, &cfg, &EN);
+    assert!(!nav.search_focused);
+    assert_eq!(
+        nav.search_key(&cats, &cfg, &EN, &q, Mods::empty(), false),
+        SearchRoute::Pass
+    );
+    assert_eq!(
+        nav.search_key(
+            &cats,
+            &cfg,
+            &EN,
+            &Key::Named(NamedKey::PageDown),
+            Mods::CONTROL,
+            false
+        ),
+        SearchRoute::Pass
+    );
+}
+
+/// In the focused search field, Ctrl+J and Ctrl+N (`vim-menu-nav`) move
+/// into the results as Down does, while every bare letter, `q`, `j` and `k`
+/// included, still types into the query. Without the vim layer the field
+/// keeps Ctrl+J and Ctrl+N too.
+#[test]
+fn the_search_field_keeps_its_letters_and_ctrl_j_enters_the_results() {
+    use winit::keyboard::{Key, ModifiersState as Mods};
+    let cats = categories(&[]);
+    for vim in [false, true] {
+        let cfg = Config {
+            vim_menu_nav: vim,
+            ..Config::default()
+        };
+        let searching = || {
+            let mut nav = SettingsNav {
+                query: "tab".into(),
+                ..Default::default()
+            };
+            nav.focus_search();
+            nav.reconcile(&cats, &cfg, &EN);
+            nav
+        };
+        for letter in ["q", "j", "k", "g", "/", "h", "l"] {
+            let mut nav = searching();
+            assert_eq!(
+                nav.search_key(
+                    &cats,
+                    &cfg,
+                    &EN,
+                    &Key::Character(letter.into()),
+                    Mods::empty(),
+                    false
+                ),
+                SearchRoute::Edit,
+                "{letter:?} vim={vim}"
+            );
+            assert!(nav.search_focused);
+        }
+        for letter in ["j", "n"] {
+            let mut nav = searching();
+            let route = nav.search_key(
+                &cats,
+                &cfg,
+                &EN,
+                &Key::Character(letter.into()),
+                Mods::CONTROL,
+                false,
+            );
+            if vim {
+                assert_eq!(route, SearchRoute::Handled, "Ctrl+{letter}");
+                assert!(!nav.search_focused, "Ctrl+{letter} enters the results");
+            } else {
+                assert_eq!(route, SearchRoute::Edit, "Ctrl+{letter}");
+                assert!(nav.search_focused);
+            }
+        }
+        // Ctrl+K and Ctrl+P have no row above the field to go to.
+        let mut nav = searching();
+        assert_eq!(
+            nav.search_key(
+                &cats,
+                &cfg,
+                &EN,
+                &Key::Character("k".into()),
+                Mods::CONTROL,
+                false
+            ),
+            SearchRoute::Edit
+        );
+        assert!(nav.search_focused);
+    }
+}
