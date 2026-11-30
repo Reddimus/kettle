@@ -748,7 +748,7 @@ fn paste_confirmation_enter_activates_each_of_three_buttons() {
 }
 
 /// The default policy asks before closing a lone pane that a job owns, and
-/// only then: an idle prompt, a pane the PTY cannot read, and every explicit
+/// only then: an idle prompt, a scope with no live pane, and every explicit
 /// mode keep their old answers. `busy` is 1 throughout, as for a shell with no
 /// OSC 133 integration, which is why it cannot decide this by itself.
 #[test]
@@ -758,6 +758,7 @@ fn a_lone_busy_pane_prompts_only_under_the_default_policy() {
     assert_eq!(default, AskBeforeClosing::Busy);
     assert!(super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Busy));
     assert!(!super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Idle));
+    // `close_scope_job` is Unknown only when no live pane would close.
     assert!(!super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Unknown));
     // OSC 133 calling the pane idle does not hide a job the PTY can see.
     assert!(super::close_needs_prompt(default, 1, 0, || super::LonePaneJob::Busy));
@@ -813,6 +814,143 @@ fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     }
 }
 
+/// One pane as `close_scope_job` reads it: held or not, what its PTY says,
+/// and whether OSC 133 shows its shell idle at a prompt.
+#[derive(Clone, Copy)]
+struct ClosingPane {
+    held: bool,
+    pty: super::LonePaneJob,
+    pid: Option<u32>,
+    shell_idle: bool,
+}
+
+impl ClosingPane {
+    const fn new(pty: super::LonePaneJob, shell_idle: bool) -> Self {
+        Self {
+            held: false,
+            pty,
+            pid: None,
+            shell_idle,
+        }
+    }
+}
+
+fn closing_scope_job(panes: &[ClosingPane]) -> (super::LonePaneJob, Option<u32>) {
+    super::close_scope_job(
+        panes.iter().map(Some),
+        |pane| pane.held,
+        |pane| (pane.pty, pane.pid),
+        |pane| pane.shell_idle,
+    )
+}
+
+/// A pane the PTY cannot read (always on Windows; on Unix once its child or
+/// PTY is gone) counts as running unless OSC 133 shows its shell idle, the
+/// rule the `busy` count uses. A verdict the PTY can give stands, whatever
+/// OSC 133 says.
+#[test]
+fn a_pane_the_pty_cannot_read_falls_back_to_osc_133() {
+    use super::LonePaneJob::{Busy, Idle, Unknown};
+    assert_eq!(super::close_pane_job(Unknown, || false), Busy);
+    assert_eq!(super::close_pane_job(Unknown, || true), Idle);
+    for known in [Busy, Idle] {
+        let read = std::cell::Cell::new(false);
+        let shell_idle = |idle| {
+            read.set(true);
+            idle
+        };
+        assert_eq!(super::close_pane_job(known, || shell_idle(known == Busy)), known);
+        assert!(!read.get(), "{known:?} must not consult OSC 133");
+    }
+}
+
+/// The panes of one close are sampled in order until one runs a command.
+/// Held panes are not sampled, a pane the PTY cannot read is decided by
+/// OSC 133, and a scope with no live pane is `Unknown`.
+#[test]
+fn a_close_scope_is_busy_when_any_pane_it_takes_runs_a_command() {
+    use super::LonePaneJob::{Busy, Idle, Unknown};
+    // Plain shells the PTY shows at a prompt: idle without integration.
+    let unix_idle = ClosingPane::new(Idle, false);
+    let unknown_running = ClosingPane::new(Unknown, false);
+    let unknown_idle = ClosingPane::new(Unknown, true);
+    let sleeping = ClosingPane {
+        pid: Some(42),
+        ..ClosingPane::new(Busy, true)
+    };
+    assert_eq!(closing_scope_job(&[unix_idle, unix_idle]), (Idle, None));
+    assert_eq!(closing_scope_job(&[unknown_idle, unix_idle]), (Idle, None));
+    assert_eq!(closing_scope_job(&[unix_idle, unknown_running]), (Busy, None));
+    assert_eq!(closing_scope_job(&[unix_idle, sleeping]), (Busy, Some(42)));
+    let held = ClosingPane {
+        held: true,
+        ..unknown_running
+    };
+    assert_eq!(closing_scope_job(&[held, unix_idle]), (Idle, None));
+    assert_eq!(closing_scope_job(&[]), (Unknown, None));
+    assert_eq!(
+        super::close_scope_job(
+            [None::<ClosingPane>],
+            |_| unreachable!(),
+            |_| unreachable!(),
+            |_| unreachable!()
+        ),
+        (Unknown, None)
+    );
+
+    let sampled = std::cell::Cell::new(0);
+    let result = super::close_scope_job(
+        [sleeping, unknown_running, held].into_iter().map(Some),
+        |pane| pane.held,
+        |pane| {
+            sampled.set(sampled.get() + 1);
+            (pane.pty, pane.pid)
+        },
+        |pane| pane.shell_idle,
+    );
+    assert_eq!(result, (Busy, Some(42)));
+    assert_eq!(sampled.get(), 1, "sampling stops at the first busy pane");
+}
+
+/// Every close path under the default `busy` policy: the keybind, menu,
+/// tab-bar and control closes of a pane, tab, other tabs or window, and the
+/// titlebar ✕. None of them closes a pane silently when its PTY cannot be
+/// read and OSC 133 does not show it idle, and none asks about panes shown
+/// idle.
+#[test]
+fn the_default_policy_asks_on_every_close_path_when_a_pane_cannot_be_read() {
+    use super::LonePaneJob::{Busy, Idle, Unknown};
+    let default = kettle_config::Config::default().ask_before_closing;
+    // `busy` counts as `tab_close_scope` and `window_close_scope` do.
+    let asks = |titlebar: bool, panes: &[ClosingPane]| {
+        let scope = panes.len();
+        let busy = panes.iter().filter(|p| !p.held && !p.shell_idle).count();
+        (!titlebar || super::titlebar_close_consults_policy(default, scope))
+            && super::close_needs_prompt(default, scope, busy, || closing_scope_job(panes).0)
+    };
+    let windows_plain = ClosingPane::new(Unknown, false);
+    let windows_integrated = ClosingPane::new(Unknown, true);
+    let unix_plain = ClosingPane::new(Idle, false);
+    let unix_job = ClosingPane::new(Busy, false);
+    for (path, titlebar, scope) in [
+        ("close pane", false, 1),
+        ("close tab", false, 2),
+        ("close other tabs", false, 3),
+        ("close window", false, 3),
+        ("titlebar, one pane", true, 1),
+        ("titlebar, several panes", true, 3),
+    ] {
+        let only = |pane| vec![pane; scope];
+        assert!(asks(titlebar, &only(windows_plain)), "{path}: unreadable, not shown idle");
+        assert!(!asks(titlebar, &only(windows_integrated)), "{path}: unreadable, shown idle");
+        assert!(!asks(titlebar, &only(unix_plain)), "{path}: idle plain shells");
+        assert!(asks(titlebar, &only(unix_job)), "{path}: a running job");
+        let mut mixed = only(unix_plain);
+        mixed[scope - 1] = windows_plain;
+        assert!(asks(titlebar, &mixed), "{path}: one unreadable pane among idle ones");
+    }
+}
+
 /// Titlebar close collects every pane in scope so `Busy` can inspect all of them.
 #[cfg(unix)]
 #[test]
@@ -860,7 +998,9 @@ fn confirm_close_decides_through_the_shared_policy() {
         .unwrap();
     assert!(body.contains("panes_in_close_scope(ws, &on_confirm)"));
     assert!(body.contains("close_needs_prompt(self.cfg.ask_before_closing, scope, busy"));
+    assert!(body.contains("close_scope_job("));
     assert!(body.contains("sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell)"));
+    assert!(body.contains("|pane| pane.term.shell_idle()"));
     assert!(!body.contains("should_prompt("), "the decision lives in close_needs_prompt");
     assert!(body.contains("close_dialog_body(&self.ui_text, &on_confirm, scope, program.as_deref())"));
     assert!(body.contains("dont_ask_again: Some(false)"));

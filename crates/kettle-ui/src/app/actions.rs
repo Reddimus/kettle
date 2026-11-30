@@ -510,9 +510,9 @@ impl App {
             }
             Action::ClosePane => {
                 // Prompt per pane when ask_before_closing = Always, and under
-                // the default BusyOrMultiple when a job owns this pane's
-                // terminal. MultipleTerminals doesn't prompt (single pane); see
-                // `close_needs_prompt` for the matrix. Ghostty
+                // the default Busy (and BusyOrMultiple) when a job owns this
+                // pane's terminal. MultipleTerminals doesn't prompt (single
+                // pane); see `close_needs_prompt` for the matrix. Ghostty
                 // `confirm-close-surface` parity: a pane idle at an
                 // integrated-shell prompt has no work to lose, so skip the
                 // confirm. Plain shells (no OSC 133 marks) never report idle.

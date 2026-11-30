@@ -1347,31 +1347,12 @@ impl App {
         let sample = std::cell::OnceCell::new();
         let sample_job = || -> (LonePaneJob, Option<u32>) {
             *sample.get_or_init(|| {
-                let mut fallback = if panes.is_empty() {
-                    LonePaneJob::Unknown
-                } else {
-                    LonePaneJob::Idle
-                };
-                for &id in &panes {
-                    let Some(pane) = ws.mux.panes.get(&id) else {
-                        if fallback == LonePaneJob::Idle {
-                            fallback = LonePaneJob::Unknown;
-                        }
-                        continue;
-                    };
-                    if pane.held {
-                        continue;
-                    }
-                    let (job, pid) =
-                        sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell);
-                    if job == LonePaneJob::Busy {
-                        return (LonePaneJob::Busy, pid);
-                    }
-                    if job == LonePaneJob::Unknown {
-                        fallback = LonePaneJob::Unknown;
-                    }
-                }
-                (fallback, None)
+                close_scope_job(
+                    panes.iter().map(|id| ws.mux.panes.get(id)),
+                    |pane| pane.held,
+                    |pane| sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell),
+                    |pane| pane.term.shell_idle(),
+                )
             })
         };
         let prompt =
@@ -3330,17 +3311,17 @@ pub(super) fn window_close_scope(ws: &WindowState) -> (usize, usize) {
 
 /// Whether a close raises the `ask-before-closing` question.
 ///
-/// The first two questions are deliberately separate. `busy == 0` is the
-/// all-idle skip: nothing is running, so there is nothing to lose and no
-/// reason to interrupt. The single-vs-multiple decision then uses the TOTAL
-/// scope, not the busy count, so a 3-pane tab with one busy pane still
-/// prompts under `multiple-terminals` instead of silently taking all three.
+/// The count rule comes first. `busy == 0` is the all-idle skip: nothing is
+/// running, so there is nothing to lose. The single-vs-multiple decision then
+/// uses the TOTAL scope, not the busy count, so a 3-pane tab with one busy
+/// pane still prompts under `multiple-terminals` instead of silently taking
+/// all three.
 ///
 /// `busy` comes from OSC 133, which counts every shell without integration as
-/// busy, so it cannot tell a lone `sleep 600` from a lone idle prompt. Under
-/// `busy-or-multiple` a close of exactly one pane therefore asks the PTY
-/// instead, through `lone_job`, which is called only then: the other modes
-/// keep their behaviour exactly, and the syscalls run only when they matter.
+/// busy, so it cannot tell a `sleep 600` from an idle prompt. `busy` and
+/// `busy-or-multiple` therefore also ask [`close_scope_job`] through
+/// `any_job`, called only for them, so the syscalls run only when they
+/// matter.
 pub(super) fn close_needs_prompt(
     policy: kettle_config::AskBeforeClosing,
     scope: usize,
@@ -3365,7 +3346,7 @@ pub(super) fn titlebar_close_consults_policy(
         || (scope == 1 && policy == AskBeforeClosing::BusyOrMultiple)
 }
 
-/// What the PTY says about the one pane a close would take.
+/// What the PTY says about a pane a close would take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LonePaneJob {
     /// A program other than an idle interactive shell owns the terminal: a
@@ -3375,10 +3356,55 @@ pub(super) enum LonePaneJob {
     /// An interactive shell owns it at its prompt, or the pane's program has
     /// already exited.
     Idle,
-    /// The PTY could not say (or this is Windows). Treated as idle, which is
-    /// what every single-pane close did before `busy-or-multiple`, so a pane
-    /// that cannot be read never gains a question it cannot justify.
+    /// The PTY could not say: always on Windows (ConPTY has no foreground
+    /// process group), and on Unix when the PTY or the child cannot be
+    /// queried, as once the child is gone. [`close_pane_job`] then decides
+    /// from OSC 133.
     Unknown,
+}
+
+/// One pane's answer for a close: the PTY's verdict, or, when the PTY cannot
+/// say, OSC 133's. Such a pane counts as running unless integration shows its
+/// shell idle at a prompt, the rule the `busy` count applies to every pane,
+/// so `busy` never closes a pane silently unless something shows it idle.
+pub(super) fn close_pane_job(
+    sampled: LonePaneJob,
+    shell_idle: impl FnOnce() -> bool,
+) -> LonePaneJob {
+    match sampled {
+        LonePaneJob::Unknown if shell_idle() => LonePaneJob::Idle,
+        LonePaneJob::Unknown => LonePaneJob::Busy,
+        known => known,
+    }
+}
+
+/// What the panes a close would take say together, with the pid behind the
+/// first busy verdict. `Busy` as soon as one pane is ([`close_pane_job`]),
+/// sampling no further; `Idle` when every pane is idle or held; `Unknown`
+/// when the scope holds no live pane, so nothing would be lost. `None` is a
+/// pane id the window no longer has.
+pub(super) fn close_scope_job<P>(
+    panes: impl IntoIterator<Item = Option<P>>,
+    held: impl Fn(&P) -> bool,
+    mut sample: impl FnMut(&P) -> (LonePaneJob, Option<u32>),
+    shell_idle: impl Fn(&P) -> bool,
+) -> (LonePaneJob, Option<u32>) {
+    let mut live = false;
+    for pane in panes.into_iter().flatten() {
+        live = true;
+        if held(&pane) {
+            continue;
+        }
+        let (job, pid) = sample(&pane);
+        if close_pane_job(job, || shell_idle(&pane)) == LonePaneJob::Busy {
+            return (LonePaneJob::Busy, pid);
+        }
+    }
+    if live {
+        (LonePaneJob::Idle, None)
+    } else {
+        (LonePaneJob::Unknown, None)
+    }
 }
 
 /// The close question's body. When one pane would close and the program it

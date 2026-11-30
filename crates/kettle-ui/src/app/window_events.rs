@@ -28,20 +28,20 @@ impl App {
         match event {
             WindowEvent::CloseRequested => {
                 // The titlebar ✕ and Alt+F4 ask the window manager to destroy a
-                // window; they are not Kettle commands. A window of several
-                // panes closes without asking unless `ask-before-closing =
-                // always`: `shell_idle()` reports busy for any pane without
-                // OSC 133 integration, so asking there would put a question on
-                // nearly every multi-pane window.
+                // window; they are not Kettle commands. The OSC 133 busy count
+                // calls every pane without integration busy, so the count
+                // modes would ask on nearly every multi-pane window: under
+                // `busy-or-multiple` and `multiple-terminals` a window of
+                // several panes closes without asking.
                 //
-                // A one-pane window has no such false positive under
-                // `busy-or-multiple`: `confirm_close` asks the PTY whether a
-                // program other than an idle interactive shell owns the
-                // terminal, either a job the shell started or the pane's own
-                // program when that is not an interactive shell (a pane
-                // started as `vim` or `ssh`), so the gesture asks exactly when
-                // a program would die, as Terminal.app and iTerm2 do on their
-                // close button.
+                // `always` asks, and so does the default `busy` at any size,
+                // and `busy-or-multiple` for one pane: `confirm_close` asks
+                // each pane's PTY whether a program other than an idle
+                // interactive shell owns the terminal (a job the shell
+                // started, or a pane started as `vim` or `ssh`), so the
+                // gesture asks when a program would die, as Terminal.app and
+                // iTerm2 do on their close button. A pane whose PTY cannot say
+                // (Windows) asks unless OSC 133 shows its shell idle.
                 // `titlebar_close_consults_policy` holds that rule. The keybind
                 // close actions (`ClosePane`, `CloseTab`, `CloseWindow`) are
                 // Kettle commands and keep the full policy. Ask BEFORE any of

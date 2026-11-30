@@ -3999,9 +3999,10 @@ pub(super) fn preferences_submenu(
     inner.push(ContextMenuItem::Separator);
     // Close-confirmation radio. Each label names what its mode asks
     // about, not which gestures ask: the titlebar close follows its own
-    // rule (`titlebar_close_consults_policy`), asking under `always`, and
-    // under the default `busy-or-multiple` for a one-pane window that runs
-    // a program, so no label singles out the titlebar.
+    // rule (`titlebar_close_consults_policy`), asking under `always`, under
+    // the default `busy` when a program runs, and under `busy-or-multiple`
+    // for a one-pane window that runs one, so no label singles out the
+    // titlebar.
     let ask_before_closing = cfg.ask_before_closing;
     for (policy, text, action) in [
         (

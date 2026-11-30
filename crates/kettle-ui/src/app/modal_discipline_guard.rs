@@ -95,9 +95,9 @@ fn every_close_gesture_asks_before_closing() {
 
     // The titlebar ✕ and Alt+F4 are the ONE exception, and it is
     // deliberate: they are OS window-destroy requests rather than Kettle
-    // commands, so a window of several panes closes without asking unless
-    // `ask-before-closing = always`. A one-pane window under the default
-    // `busy-or-multiple` still asks when the PTY shows a running program.
+    // commands, so under the count modes a window of several panes closes
+    // without asking. `always` asks, the default `busy` asks when a running
+    // program would die, and `busy-or-multiple` does for a one-pane window.
     // `titlebar_close_consults_policy` holds that rule (its truth table is
     // tested in modals_tests.rs); pinning the gate here is what stops the
     // exception from silently widening into "the ✕ never asks, whatever you
