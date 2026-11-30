@@ -631,6 +631,35 @@ mod tests {
         assert_eq!(saved_cell(&restored, 2, 0).c, 'b');
     }
 
+    /// A wrap inside DECSLRM margins goes on at the left margin, which only
+    /// the program's margins record, and they are not restored. Saved as a
+    /// soft wrap, it would replay as a full-width one: copy would join the
+    /// rows with the cells between them, and reflow would merge them. So it
+    /// is saved as the end of its row.
+    #[test]
+    fn a_wrap_at_a_right_margin_is_saved_as_a_row_end() {
+        let script = b"\x1b[?69h\x1b[3;6s\x1b[2;3H12345";
+        let (source, restored, rows) = round_trip(script);
+        assert!(
+            saved_cell(&source, 1, 5)
+                .flags
+                .contains(Flags::PARTIAL_WRAPLINE)
+        );
+        let saved = snapshot(&source, MAX_RESTORE_LINES, &mut usize::MAX.clone());
+        assert_eq!(saved.len(), 3);
+        assert!(saved.iter().all(|row| !row.1));
+        let text = |term: &Term<EventProxy>, k: usize| -> String {
+            (0..40).map(|col| saved_cell(term, k, col).c).collect()
+        };
+        for k in 0..rows {
+            assert_eq!(text(&restored, k), text(&source, k), "row {k}");
+            assert!(
+                !saved_cell(&restored, k, 39).flags.contains(Flags::WRAPLINE),
+                "row {k}"
+            );
+        }
+    }
+
     /// The blank a wide character leaves at the end of a row it did not fit
     /// keeps that row's attributes. The snapshot skipped it, so replay drew it
     /// in the next row's attributes, and when the next row no longer started
