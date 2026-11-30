@@ -24,7 +24,7 @@ env:
 
 jobs:
   fish-shell-integration:
-    name: Fish 3.7, 4.2, and 4.8 shell integration
+    name: Fish 3.7, 4.2, and 4.9 shell integration
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -59,7 +59,7 @@ jobs:
           # 4.2 has two names for the Vi insert-mode Tab byte; 4.3 fixed that
           # alias. Keep both sides of that boundary in the required gate.
           install_fish 4.2.1 19b88f3a255105226a660a771c81c99196a54f9057567f6dbfcfed68865acdb0
-          install_fish 4.8.1 39cab35242ab77bfdbce73b473000c3b045aaf2fe0951b042199bb7fdba3df78
+          install_fish 4.9.3 8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095
 
   macos-26-release-icon:
     name: macOS 26 release icon toolchain
@@ -100,7 +100,7 @@ jobs:
       - name: CI package setup fixtures
         if: runner.os != 'Windows'
         run: python3 scripts/test-ci-linux-deps.py
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           components: clippy, rustfmt
@@ -116,7 +116,7 @@ jobs:
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
       - name: Install just
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: just
       # Kept as two steps on purpose. Chaining them in one `run:` block reports
@@ -349,19 +349,19 @@ jobs:
           case "$(uname -s):$(uname -m)" in
             Linux:x86_64)
               target=x86_64-unknown-linux-musl
-              checksum=a0ef8b2debc3bf747e07b1a039354de31300ac0dcc2276498ba281470b5d9115 ;;
+              checksum=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392 ;;
             Darwin:arm64)
               target=aarch64-apple-darwin
-              checksum=5e5a51470dce2423f9d96bd191d0bbc4cc0e2848a6833df5178eaf47a07a3768 ;;
+              checksum=bd121f8abd6b28b3fc476da04a348e25a83e89eda19d39107f68f8e966053092 ;;
             Darwin:x86_64)
               target=x86_64-apple-darwin
-              checksum=ff22ad0bf28b8568dbfb28ef0ea64451fe5170fa0f9118bf764ca6cb24c27791 ;;
+              checksum=10a0972a1535206305e7b0ce2b096ddb4253542b4ac1599265b2d0c0898d278a ;;
             *) echo "unsupported image-paste client architecture" >&2; exit 1 ;;
           esac
           client_dir="$RUNNER_TEMP/image-paste-client"
           mkdir -p "$client_dir"
           curl --fail --location --retry 3 --max-time 120 \
-            "https://github.com/openai/codex/releases/download/rust-v0.155.1/codex-$target.tar.gz" \
+            "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-$target.tar.gz" \
             --output "$client_dir/client.tar.gz"
           echo "$checksum  $client_dir/client.tar.gz" | shasum -a 256 --check
           tar -xzf "$client_dir/client.tar.gz" -C "$client_dir"
@@ -892,7 +892,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.95"
       - name: Linux deps
@@ -925,7 +925,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: nightly
       - name: Linux deps
@@ -959,7 +959,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           targets: aarch64-unknown-linux-gnu

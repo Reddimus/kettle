@@ -98,9 +98,9 @@ jobs:
             fi
           fi
           echo "tag, Cargo.toml, flake.nix, and CHANGELOG.md all agree on version $TAG_VER"
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
       - name: Linux deps
         run: |
           sudo apt-get update
@@ -158,9 +158,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |

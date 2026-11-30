@@ -96,9 +96,9 @@ jobs:
           persist-credentials: false
       # cargo fuzz needs a nightly compiler for its sanitizer flags. Pinned,
       # so a night's result depends on the code, not on that day's nightly.
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: nightly-2026-09-24
+          toolchain: nightly-2026-11-30
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fuzz-${{ matrix.target }}

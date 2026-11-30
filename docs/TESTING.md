@@ -559,7 +559,7 @@ Use these to isolate a failure or validate the area you changed:
 | `just typos` | Spelling in code and docs, with the reasoned allowlist in `_typos.toml` | typos |
 | `just coverage` | Advisory line coverage for the limit-heavy crates, under `target/coverage` | cargo-llvm-cov, llvm-tools-preview |
 | `just mutants SHARD` | Advisory mutation testing of one `k/n` slice, under `target/mutants` | cargo-mutants; hours for a full run |
-| `just sanitizer-test` | AddressSanitizer over Unix transport, state-file and PTY watcher tests | Linux x86_64, nightly-2026-09-24 with rust-src |
+| `just sanitizer-test` | AddressSanitizer over Unix transport, state-file and PTY watcher tests | Linux x86_64, nightly-2026-11-30 with rust-src |
 
 The live smoke recipes appear once in the [Live UI smokes](#live-ui-smokes)
 table. Choose the row that matches the behavior you changed.
@@ -1478,7 +1478,7 @@ The times below are minutes per target, not total workflow duration.
 ### What CI runs
 
 [.github/workflows/fuzz.yml](../.github/workflows/fuzz.yml) uses
-`nightly-2026-09-24` and cargo-fuzz 0.13.2.
+`nightly-2026-11-30` and cargo-fuzz 0.13.2.
 It runs at 07:41 UTC daily.
 Sunday uses each target's Sunday time and minimizes every corpus.
 Only `term`, `vt`, `render`, and `pdf` get the longer Sunday duration.
@@ -1524,7 +1524,7 @@ The following example seeds the media targets and runs `render` for five minutes
 ```sh
 cargo install cargo-fuzz --version 0.13.2 --locked
 KETTLE_FUZZ_CORPUS=$PWD/fuzz/corpus cargo test --locked -p kettle-media -p kettle-media-render -p kettle-media-native --lib fuzzing
-cargo +nightly-2026-09-24 fuzz run render fuzz/corpus/render -- -dict=fuzz/dict/render.dict -max_total_time=300 -max_len=262144 -rss_limit_mb=2560 -timeout=30
+cargo +nightly-2026-11-30 fuzz run render fuzz/corpus/render -- -dict=fuzz/dict/render.dict -max_total_time=300 -max_len=262144 -rss_limit_mb=2560 -timeout=30
 ```
 
 For another target, seed its crate from the table and select that target.
@@ -1532,7 +1532,7 @@ Use its dictionary only if the matching dictionary exists.
 Reproduce a saved finding with the same pinned nightly:
 
 ```sh
-cargo +nightly-2026-09-24 fuzz run <target> <input>
+cargo +nightly-2026-11-30 fuzz run <target> <input>
 ```
 
 `<target>` is a table entry; `<input>` is the saved finding file.
@@ -1825,7 +1825,7 @@ env -u WAYLAND_DISPLAY xvfb-run -a python3 scripts/check-image-paste-parity.py -
 
 That helper needs xclip, X11 utilities, and libXtst on Linux.
 Its optional `--codex` argument selects an installed client.
-CI supplies a checksum-pinned Codex 0.155.1 binary and an offline provider.
+CI supplies a checksum-pinned Codex 0.172.0 binary and an offline provider.
 The test waits for the actual composer, adds attachments, and submits no prompt.
 The mandatory recorder client proves terminal routing separately.
 A version/help probe does not prove that a real composer accepts an attachment.

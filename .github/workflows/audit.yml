@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - name: Guard scoped lru advisory
@@ -68,7 +68,7 @@ jobs:
           python3 scripts/test-dbus-scope.py
           python3 scripts/check-dbus-scope.py
       - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
+        run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit product graph with scoped upstream exceptions
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
       - name: Audit vendor validation graph without product exceptions
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - name: Guard scoped lru advisory
@@ -113,7 +113,7 @@ jobs:
           python3 scripts/test-dbus-scope.py
           python3 scripts/check-dbus-scope.py
       - name: Install cargo-audit enforcement CLI
-        run: cargo install cargo-audit --version 0.22.1 --locked
+        run: cargo install cargo-audit --version 0.23.0 --locked
       # Official RustSec action. It reuses the `cargo-audit` installed above,
       # runs against the advisory DB, posts a Checks-API report on `push`, and
       # on the daily `schedule` syncs a per-advisory tracking issue. The token

@@ -203,8 +203,8 @@ mutants SHARD="0/1":
 # only; needs the nightly's rust-src component.
 [linux]
 sanitizer-test:
-    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-09-24 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-ctl -p kettle-state --lib
-    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-09-24 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-core --lib unix_pty_watcher
+    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-11-30 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-ctl -p kettle-state --lib
+    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-11-30 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-core --lib unix_pty_watcher
 
 # Run every retained unit target, doctest, and warnings-denied clippy target
 # owned by the patched parser crates. These crates are deliberately outside the
