@@ -106,10 +106,6 @@ date. Recheck that before upgrading a crate or dropping a patch.
   continuations from circular region wrapping. A separate partial-wrap flag
   follows margin changes without creating full-row joins; rectangle copies
   retain destination annotations and do not transplant source annotations.
-  While margins narrower than the screen are set, copying text across a wrap
-  at the right margin joins it at the next row's left margin, without the
-  cells the wrap jumped over; once the margins reset, it copies as a line
-  break again.
   Internal flags widen to 32 bits without changing legacy values or the
   24-byte cell cap. RIS and DECSTR reset the reverse-wrap modes.
   DEC mode 69 and DECSLRM define left/right margins for origin-relative

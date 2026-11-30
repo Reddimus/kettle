@@ -1243,10 +1243,6 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   Math, a symbol the font lacks tries the system's monospaced face (Menlo on
   macOS) first, and a glyph still wider than its cell is scaled into it.
 
-- Copying text that a program wrapped at a DECSLRM right margin gives one
-  line, as it was printed, instead of a line break followed by the cells left
-  of the margin (`#985`).
-
 - A one-column terminal grid shows a wide character as a blank instead of
   crashing, and narrowing a grid to one column no longer hangs.
 
