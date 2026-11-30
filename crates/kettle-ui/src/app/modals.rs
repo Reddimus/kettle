@@ -1729,6 +1729,17 @@ impl App {
             return;
         }
 
+        {
+            use kettle_core::Dimensions as _;
+            if let Some(lines) = vi_scroll_lines(key, ws.mods, term.screen_lines()) {
+                // The cursor keeps its place on screen as the view scrolls,
+                // as in vim and Alacritty.
+                let cursor = term.vi_mode_cursor.scroll(&*term, lines);
+                term.vi_mode_cursor = cursor;
+                term.scroll_display(kettle_core::Scroll::Delta(lines));
+                return;
+            }
+        }
         let ch = crate::modal_input::accept_text(text, ws.mods)
             .and_then(|s| s.chars().next())
             .unwrap_or('\0');
@@ -5226,6 +5237,37 @@ pub(super) fn vi_visual_kind(
         && !mods.super_key()
         && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v") || c == "\u{16}");
     ctrl_v.then_some(SelectionType::Block)
+}
+
+/// How many lines a vi-mode scroll key moves the view and the vi cursor
+/// together, counted up as `Scroll::Delta` counts them: Ctrl+U and Ctrl+D
+/// half a screen of `screen_lines`, Ctrl+B or Page Up and Ctrl+F or Page
+/// Down a whole one, as in vim. `None` for any other key.
+pub(super) fn vi_scroll_lines(
+    key: &Key,
+    mods: winit::keyboard::ModifiersState,
+    screen_lines: usize,
+) -> Option<i32> {
+    let screen = i32::try_from(screen_lines).unwrap_or(i32::MAX).max(1);
+    let half = (screen / 2).max(1);
+    if mods.alt_key() || mods.super_key() {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::PageUp) if !mods.control_key() => Some(screen),
+        Key::Named(NamedKey::PageDown) if !mods.control_key() => Some(-screen),
+        // Some platforms report a Control chord as its C0 character.
+        Key::Character(c) if mods.control_key() && !mods.shift_key() => {
+            match c.to_ascii_lowercase().as_str() {
+                "u" | "\u{15}" => Some(half),
+                "d" | "\u{4}" => Some(-half),
+                "b" | "\u{2}" => Some(screen),
+                "f" | "\u{6}" => Some(-screen),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Start, switch or end vi mode's visual selection at the vi `cursor`, and

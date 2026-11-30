@@ -233,3 +233,48 @@ fn select_all_takes_the_whole_buffer_or_the_alternate_screen() {
     select_whole_buffer(&mut term);
     assert_eq!(copied(&term), "full\nscreen");
 }
+
+/// Vi mode scrolls as vim does, the view and the vi cursor together: Ctrl+U
+/// and Ctrl+D half a screen, Ctrl+B or Page Up and Ctrl+F or Page Down a
+/// whole one, counted up as `Scroll::Delta` counts. A Control chord that
+/// arrives as its C0 character counts too; other keys and chords do not.
+#[test]
+fn vi_mode_scrolls_by_half_and_whole_screens() {
+    use super::vi_scroll_lines;
+    use winit::keyboard::{Key, ModifiersState as M, NamedKey};
+    let ch = |c: &str| Key::Character(c.into());
+    for (key, mods, lines) in [
+        (ch("u"), M::CONTROL, 12),
+        (ch("d"), M::CONTROL, -12),
+        (ch("b"), M::CONTROL, 24),
+        (ch("f"), M::CONTROL, -24),
+        (ch("\u{4}"), M::CONTROL, -12),
+        (ch("\u{15}"), M::CONTROL, 12),
+        (Key::Named(NamedKey::PageUp), M::empty(), 24),
+        (Key::Named(NamedKey::PageDown), M::empty(), -24),
+        (Key::Named(NamedKey::PageDown), M::SHIFT, -24),
+    ] {
+        assert_eq!(
+            vi_scroll_lines(&key, mods, 24),
+            Some(lines),
+            "{key:?} {mods:?}"
+        );
+    }
+    assert_eq!(
+        vi_scroll_lines(&ch("d"), M::CONTROL, 1),
+        Some(-1),
+        "at least a line"
+    );
+    for (key, mods) in [
+        (ch("d"), M::empty()),
+        (ch("u"), M::empty()),
+        (ch("d"), M::CONTROL | M::SHIFT),
+        (ch("d"), M::CONTROL | M::ALT),
+        (ch("v"), M::CONTROL),
+        (Key::Named(NamedKey::PageDown), M::CONTROL),
+        (Key::Named(NamedKey::PageUp), M::SUPER),
+        (Key::Named(NamedKey::ArrowDown), M::empty()),
+    ] {
+        assert_eq!(vi_scroll_lines(&key, mods, 24), None, "{key:?} {mods:?}");
+    }
+}
