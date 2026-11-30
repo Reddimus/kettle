@@ -12,7 +12,7 @@ and videos alongside your coding agents.
 
 ![Kettle on macOS with terminal output beside an SVG preview](docs/images/kettle-hero.png)
 
-*Kettle 5.5.1 on macOS with TokyoNight Night. [Capture notes](docs/images/README.md)*
+*Kettle 6.0 on macOS with TokyoNight Night. [Capture notes](docs/images/README.md)*
 
 See [Configuration](docs/CONFIG.md#platform-titlebars) for platform titlebars
 and how to switch to system window frames.
