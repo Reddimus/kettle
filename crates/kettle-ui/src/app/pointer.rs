@@ -172,31 +172,15 @@ impl App {
             .as_ref()
             .map(|window| window.scale_factor() as f32)
             .unwrap_or(1.0);
-        let hit = kettle_render::scrollbar_hit_rect(terminal, scale, self.cfg.scrollbar_width);
-        if require_zone && !scrollbar_hit_contains(hit, px, py) {
-            return None;
-        }
-        let pane = ws.mux.active_focus()?;
-        let p = ws.mux.panes.get(&pane)?;
-        let Ok(mut t) = p.term.term.lock() else {
-            return None;
-        };
-        use kettle_core::Dimensions;
-        let g = t.grid();
-        let (rows, hist, off) = (g.screen_lines(), g.history_size(), g.display_offset());
-        // Interactable whenever there is something to scroll. `Auto` paints the
-        // bar whenever history is present (not only while scrolled back), so a
-        // click anywhere on the gutter jumps the viewport.
-        if hist == 0 {
-            return None;
-        }
-        let bar = pane_scrollbar(&self.cfg, ws, pane, terminal, scale, (rows, hist, off));
-        let (grab, target) = scrollbar_drag_target(&bar, terminal, py, hist, grab_offset)?;
-        let delta = target as i32 - off as i32;
-        if delta != 0 {
-            t.scroll_display(kettle_core::Scroll::Delta(delta));
-        }
-        Some(grab)
+        scroll_focused_pane_by_scrollbar(
+            &self.cfg,
+            ws,
+            terminal,
+            scale,
+            (px, py),
+            require_zone,
+            grab_offset,
+        )
     }
 
     /// The pane whose scaled scrollbar hit strip contains the pointer.
@@ -1272,6 +1256,48 @@ mod scrollbar_hover_pointer_tests {
         ws.native_pointer = None;
         assert_eq!(scrollbar_hover_pointer(&ws), None);
     }
+}
+
+/// [`App::scrollbar_at`] once the focused pane's `terminal` rect and the
+/// window's `scale` are known: scroll that pane so its thumb sits under the
+/// pointer, and return where the pointer holds the thumb.
+pub(super) fn scroll_focused_pane_by_scrollbar(
+    cfg: &kettle_config::Config,
+    ws: &mut WindowState,
+    terminal: Rect,
+    scale: f32,
+    (px, py): (f32, f32),
+    require_zone: bool,
+    grab_offset: Option<f32>,
+) -> Option<f32> {
+    if cfg.scrollbar == kettle_config::ScrollbarMode::Never {
+        return None;
+    }
+    let hit = kettle_render::scrollbar_hit_rect(terminal, scale, cfg.scrollbar_width);
+    if require_zone && !scrollbar_hit_contains(hit, px, py) {
+        return None;
+    }
+    let pane = ws.mux.active_focus()?;
+    let p = ws.mux.panes.get(&pane)?;
+    let Ok(mut t) = p.term.term.lock() else {
+        return None;
+    };
+    use kettle_core::Dimensions;
+    let g = t.grid();
+    let (rows, hist, off) = (g.screen_lines(), g.history_size(), g.display_offset());
+    // Interactable whenever there is something to scroll. `Auto` paints the
+    // bar whenever history is present (not only while scrolled back), so a
+    // click anywhere on the gutter jumps the viewport.
+    if hist == 0 {
+        return None;
+    }
+    let bar = pane_scrollbar(cfg, ws, pane, terminal, scale, (rows, hist, off));
+    let (grab, target) = scrollbar_drag_target(&bar, terminal, py, hist, grab_offset)?;
+    let delta = target as i32 - off as i32;
+    if delta != 0 {
+        t.scroll_display(kettle_core::Scroll::Delta(delta));
+    }
+    Some(grab)
 }
 
 /// End a scrollbar drag, if one is live. Says whether one was: the bar it

@@ -138,7 +138,7 @@ fn accessibility_scrollbar_bounds_match_paint() {
 fn the_pointer_and_accessibility_read_the_painted_bar() {
     let source: String = production_source().split_whitespace().collect();
     for needle in [
-        "letbar=pane_scrollbar(&self.cfg,ws,pane,terminal,scale,(rows,hist,off));",
+        "letbar=pane_scrollbar(cfg,ws,pane,terminal,scale,(rows,hist,off));",
         "scrollbar_drag_target(&bar,terminal,py,hist,grab_offset)?;",
         "scrollback_bar_accessibility_node(history,offset,screen,bar.track_rect,&self.ui_text,)",
         "letbar=super::pointer::pane_scrollbar(&self.cfg,target,*id,partition.terminal,scale,lines,);",
@@ -368,4 +368,216 @@ fn scrollbar_node_reports_the_settled_width_after_its_ease() {
     ));
     assert!(wait.contains("||scrollbar_ease_finished);"));
     assert!(wait.contains("||micro_anim_finished"));
+}
+
+/// One real `/bin/cat` pane, focused, with history to scroll. The pane kills
+/// its program when dropped.
+struct HistoryPane {
+    ws: WindowState,
+    pane: u64,
+}
+
+impl HistoryPane {
+    fn new() -> Self {
+        let (mux, panes) = super::tests::title_test_tab_mux(1);
+        let fixture = Self {
+            ws: WindowState::new(1, mux),
+            pane: panes[0],
+        };
+        let mut term = fixture.ws.mux.panes[&fixture.pane]
+            .term
+            .term
+            .lock()
+            .unwrap();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *term, "history\r\n".repeat(2_000).as_bytes());
+        drop(term);
+        fixture
+    }
+
+    /// Rows, history and display offset.
+    fn lines(&self) -> (usize, usize, usize) {
+        use kettle_core::Dimensions;
+        let term = self.ws.mux.panes[&self.pane].term.term.lock().unwrap();
+        let grid = term.grid();
+        (
+            grid.screen_lines(),
+            grid.history_size(),
+            grid.display_offset(),
+        )
+    }
+}
+
+impl Drop for HistoryPane {
+    fn drop(&mut self) {
+        self.ws.mux.kill_children();
+    }
+}
+
+/// The 6.0 macOS render check left the thumb drag "not verified": one
+/// synthetic drag left the thumb wide and the view where it was. Pressing,
+/// moving and releasing on a real pane's thumb, as the native arms do, does
+/// scroll it. That drag pressed 3 pt inside the window's right edge, where
+/// AppKit's resize border takes the press (a titled window's frame view, not
+/// Kettle's content view, hit-tests the outer 3 pt), so Kettle saw the move
+/// to the thumb and nothing after it: its last pointer position stayed on the
+/// bar and kept it lit. `kettle ctl send_mouse` does not grab the bar at all
+/// (ctl presses keep to terminal input and selection), but its release ends a
+/// drag the pointer started.
+#[test]
+fn a_thumb_press_drag_and_release_scroll_the_pane_as_the_native_arms_do() {
+    use super::{end_scrollbar_drag, scroll_focused_pane_by_scrollbar};
+    let cfg = Config::default();
+    assert_eq!(cfg.scrollbar, ScrollbarMode::Auto);
+    let mut fixture = HistoryPane::new();
+    let (rows, hist, off) = fixture.lines();
+    assert!(
+        hist > 1_000 && off == 0,
+        "history to scroll: {hist}, at {off}"
+    );
+    let scale = 1.0;
+    let terminal = (0.0, 32.0, 640.0, rows as f32 * 16.0);
+    let pane = fixture.pane;
+    let bar =
+        |ws: &WindowState, off| pane_scrollbar(&cfg, ws, pane, terminal, scale, (rows, hist, off));
+    let rest = bar(&fixture.ws, 0);
+    let (tx, ty, tw, th) = rest.thumb_rect.expect("a thumb at the bottom");
+    let (px, py) = (tx + tw / 2.0, ty + th / 2.0);
+
+    // Press, as `scrollbar_jump` does: on the strip, the thumb takes hold
+    // without moving the view, and the press arm keeps the hold.
+    let grab = scroll_focused_pane_by_scrollbar(
+        &cfg,
+        &mut fixture.ws,
+        terminal,
+        scale,
+        (px, py),
+        true,
+        None,
+    )
+    .expect("a press on the thumb grabs it");
+    assert!((grab - th / 2.0).abs() < 1e-3);
+    assert_eq!(fixture.lines().2, 0, "a press on the thumb keeps the view");
+    fixture.ws.scrollbar_drag_offset = Some(grab);
+    assert!(
+        bar(&fixture.ws, 0).track_rect.2 > rest.track_rect.2,
+        "held, the bar is wide"
+    );
+
+    // Move, as the CursorMoved arm does: the hold, not the strip, decides,
+    // so the pointer may wander off the bar.
+    let mut offsets = Vec::new();
+    for dy in [-40.0, -120.0, -200.0] {
+        let at = (tx - 300.0, py + dy);
+        assert_eq!(
+            scroll_focused_pane_by_scrollbar(
+                &cfg,
+                &mut fixture.ws,
+                terminal,
+                scale,
+                at,
+                false,
+                Some(grab)
+            ),
+            Some(grab)
+        );
+        let off = fixture.lines().2;
+        let (_, top, _, _) = bar(&fixture.ws, off).thumb_rect.unwrap();
+        assert!(
+            (top + grab - at.1).abs() <= 1.0,
+            "the thumb follows the pointer where it took hold: {dy} -> top {top}"
+        );
+        offsets.push(off);
+    }
+    assert!(
+        offsets[0] > 0 && offsets.windows(2).all(|w| w[0] < w[1]),
+        "{offsets:?}"
+    );
+    for (y, expected) in [(0.0, hist), (py, 0)] {
+        scroll_focused_pane_by_scrollbar(
+            &cfg,
+            &mut fixture.ws,
+            terminal,
+            scale,
+            (px, y),
+            false,
+            Some(grab),
+        );
+        assert_eq!(fixture.lines().2, expected, "dragged to {y}");
+    }
+
+    // Release, as both release arms do: the hold ends once and the bar
+    // narrows, so a later move scrolls nothing.
+    assert!(end_scrollbar_drag(&mut fixture.ws));
+    assert_eq!(fixture.ws.scrollbar_drag_offset, None);
+    assert_eq!(bar(&fixture.ws, 0).track_rect.2, rest.track_rect.2);
+    assert!(!end_scrollbar_drag(&mut fixture.ws));
+
+    // Off the strip a press grabs nothing and scrolls nothing.
+    assert_eq!(
+        scroll_focused_pane_by_scrollbar(
+            &cfg,
+            &mut fixture.ws,
+            terminal,
+            scale,
+            (tx - 40.0, ty),
+            true,
+            None
+        ),
+        None
+    );
+    assert_eq!(fixture.lines().2, 0);
+
+    // The arms run exactly those steps: the press grabs after terminal
+    // input declines it and keeps the hold, the move drags with the hold
+    // and returns, both releases end the drag, and ctl presses and moves
+    // never grab the bar.
+    let source: String = production_source().split_whitespace().collect();
+    assert!(source.contains(
+        "letterminal=self.focused_terminal(ws,area)?;letscale=ws.window.as_ref().map(|window|window.scale_factor()asf32).unwrap_or(1.0);scroll_focused_pane_by_scrollbar(&self.cfg,ws,terminal,scale,(px,py),require_zone,grab_offset,)"
+    ));
+    assert!(source.contains("self.scrollbar_at(ws,area,px,py,true,None)"));
+    let press = source
+        .split("WindowEvent::MouseInput{state:ElementState::Pressed,")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split("WindowEvent::MouseInput{state:ElementState::Released,")
+                .next()
+        })
+        .expect("native press arm");
+    let report = press
+        .find("ifself.send_mouse(ws,bcode,true,false){return;}")
+        .expect("terminal input first");
+    let grab_at = press
+        .find("ifbcode==0&&letSome(grab)=self.scrollbar_jump(ws,area,px,py){ws.scrollbar_drag_offset=Some(grab);")
+        .expect("the press grabs the bar");
+    assert!(report < grab_at);
+    let moved = source
+        .split("WindowEvent::CursorMoved{position,..}=>{")
+        .nth(1)
+        .and_then(|rest| rest.split("WindowEvent::MouseInput{").next())
+        .expect("CursorMoved arm");
+    assert!(moved.contains(
+        "ifletSome(grab)=ws.scrollbar_drag_offset{letarea=self.area(ws);let(px,py)=(ws.cursor.xasf32,ws.cursor.yasf32);self.scrollbar_at(ws,area,px,py,false,Some(grab));"
+    ));
+    let between = |from: &str, to: &str| {
+        source
+            .split(from)
+            .nth(1)
+            .and_then(|rest| rest.split(to).next())
+            .unwrap_or_else(|| panic!("{from}"))
+            .to_string()
+    };
+    for (from, to) in [
+        ("fnctl_mouse_move(", "fnctl_mouse_press("),
+        ("fnctl_mouse_press(", "fnctl_mouse_release("),
+    ] {
+        let body = between(from, to);
+        assert!(
+            !body.contains("scrollbar_jump(") && !body.contains("scrollbar_at("),
+            "{from}"
+        );
+    }
+    let ctl_release = between("fnctl_mouse_release(", "fnctl_mouse_wheel(");
+    assert!(ctl_release.contains("ifbcode==0{end_scrollbar_drag(ws);"));
 }
