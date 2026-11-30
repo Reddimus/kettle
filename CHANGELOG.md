@@ -1183,7 +1183,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - Fixed mouse hover tracking, stepper clicks, and submenu dwell and diagonal
   responsiveness across Settings, the theme picker, menus, and modal overlays,
   and dynamically grew rounded-surface buffers so complex modal and chrome
-  scenes never clip or overflow.
+  scenes never clip or overflow. In Settings, clicking a choice's `‹` or `›`
+  steps it backward or forward. The wheel scrolls a list longer than the panel
+  instead of changing the row under the pointer; when the list fits, it steps a
+  value only over its chip and never flips a switch.
 
 - Single-command invalid Kitty `a=t` retransmissions preserve existing image
   data without emitting spurious `DeleteImages`, while predecoding single

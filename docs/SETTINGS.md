@@ -29,15 +29,19 @@ every category, ignoring case and Spanish accents.
 | `Home` / `End` | First / last option |
 | `Page Up` / `Page Down` | Move one page less one row |
 | `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten) |
-| `Delete` / `Backspace` | Reset the highlighted option (except Theme, GPU, Keybinds, and text rows) |
+| `Delete` / `Backspace` | Reset the highlighted option (not Theme, GPU, the quick-terminal hotkey, or text rows) |
 | `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
 | `Tab` / `Shift+Tab` | Next / previous category |
 | `Esc` | Clear search query, or close Settings |
 
-Every control is also mouse-driven: left-click cycles forward, right-click
-cycles backward, scrolling over a row adjusts it, **Reset** restores defaults,
-and clicking outside closes the panel. Screen readers expose dedicated **Change**
-and **Reset** controls on the active row naming its default value.
+Every control also works with the mouse. Left-click toggles a switch or steps
+a value forward, and right-click steps it back; on a choice, clicking `‹` or `›`
+steps backward or forward. Clicking a text or shortcut row starts editing it.
+The wheel scrolls the list when it is longer than the panel. When the list fits,
+the wheel steps a value only while the pointer is on its chip, and it never
+flips a switch. **Reset** restores the default, and clicking outside closes the
+panel. Screen readers expose dedicated **Change** and **Reset** controls on the
+active row naming its default value.
 
 - **Vim navigation (`vim-menu-nav = true` by default):** Use `j`/`k` to move,
   `h`/`l` to adjust values (or step into/out of menus), `g`/`G` to jump to the
@@ -258,7 +262,7 @@ right-click → **Theme…**, the command palette (**Choose theme…**), or
   (`Off` / `3:1` / `4.5:1` / `7:1`) immediately (`Esc` reverts the theme, not the
   contrast step).
 
-> **Tip:** For keybinds beyond the Settings list or unbinding defaults, edit
-> your config file (`keybind = ctrl+shift+e = unbind`) and run
-> `kettle --list-keybinds` ([CONFIG.md](CONFIG.md)). While Settings or a picker
+> **Tip:** For actions the Settings list omits, including unbinding their
+> default chords, edit your config file (`keybind = ctrl+shift+e = unbind`) and
+> run `kettle --list-keybinds` ([CONFIG.md](CONFIG.md)). While Settings or a picker
 > is open, the transient window-size chip stays hidden.
