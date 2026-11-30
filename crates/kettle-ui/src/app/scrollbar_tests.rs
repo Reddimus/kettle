@@ -300,3 +300,72 @@ fn pane_scrollbar_shares_active_auto_ease_width() {
         eased.track_rect.2
     );
 }
+
+/// A hover publishes the scrollbar node as its `auto` ease begins, at the
+/// rest width. Once the ease has run, with the hover held and nothing else
+/// changed, the node reports the active width, so the ease's end must change
+/// the accessibility key: scheduling drops the finished ease and redraws, and
+/// the key hashes whether each pane is easing.
+#[test]
+fn scrollbar_node_reports_the_settled_width_after_its_ease() {
+    let cfg = Config {
+        scrollbar: ScrollbarMode::Auto,
+        ..Config::default()
+    };
+    let tr = kettle_i18n::Translator::default();
+    let mut ws = WindowState::new(1, Mux::new());
+    let width = |ws: &WindowState| {
+        let bar = pane_scrollbar(&cfg, ws, PANE, terminal(1.0), 1.0, (ROWS, HISTORY, 0));
+        let node = scrollback_bar_accessibility_node(HISTORY, 0, ROWS, bar.track_rect, &tr);
+        let bounds = node.bounds().expect("scrollbar bounds");
+        (bounds.x1 - bounds.x0) as f32
+    };
+    let rest = width(&ws);
+    ws.scrollbar_hover = Some(PANE);
+    let active = width(&ws);
+    assert!(active > rest, "hover widens the bar: {rest} -> {active}");
+    let now = std::time::Instant::now();
+    ws.scrollbar_ease.insert(
+        PANE,
+        crate::window_state::ScrollbarEase {
+            from: 0.0,
+            to: 1.0,
+            started: now,
+        },
+    );
+    let start = width(&ws);
+    assert!(
+        start < (rest + active) / 2.0,
+        "a fresh ease reports near the rest width, got {start}"
+    );
+    ws.scrollbar_ease.get_mut(&PANE).unwrap().started =
+        now - crate::window_state::SCROLLBAR_EASE_DURATION - std::time::Duration::from_millis(1);
+    assert_eq!(width(&ws), active, "past the ease, the active width");
+
+    let src = production_source();
+    let key = src
+        .split_once("fn accessibility_key(&self, ws: &WindowState, overlay: &Overlay) -> u64")
+        .expect("accessibility_key")
+        .1
+        .split("fn publish_accessibility_if_due")
+        .next()
+        .unwrap();
+    let panes: String = key
+        .split_once("for (pane_id, partition) in layout {")
+        .expect("per-pane key")
+        .1
+        .split_whitespace()
+        .collect();
+    assert!(panes.contains("ws.scrollbar_ease.contains_key(&pane_id).hash(&muthasher);"));
+    let wait: String = src
+        .split_once("fn about_to_wait_inner(")
+        .expect("about_to_wait_inner")
+        .1
+        .split_whitespace()
+        .collect();
+    assert!(wait.contains(
+        "ws.scrollbar_ease.retain(|_,ease|{now.saturating_duration_since(ease.started)<crate::window_state::SCROLLBAR_EASE_DURATION});"
+    ));
+    assert!(wait.contains("||scrollbar_ease_finished);"));
+    assert!(wait.contains("||micro_anim_finished"));
+}

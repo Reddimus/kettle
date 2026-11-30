@@ -1134,6 +1134,10 @@ impl App {
         let broadcast_roles = self.broadcast_roles(ws);
         for (pane_id, partition) in layout {
             pane_id.hash(&mut hasher);
+            // The scrollbar node takes the bar's eased width. Scheduling drops
+            // a finished ease and redraws, and this changes the key so that
+            // frame publishes the settled width.
+            ws.scrollbar_ease.contains_key(&pane_id).hash(&mut hasher);
             let lane = partition
                 .lane
                 .and_then(crate::pane_partition::LaneShare::rect);
