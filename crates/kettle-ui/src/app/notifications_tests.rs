@@ -86,13 +86,9 @@ fn bell_flash_ramp_is_instant_on_and_eases_out_within_the_duration() {
     assert!(bell_flash_ramp(Duration::from_millis(150)) < 0.5);
 }
 
-/// The bell flash is per pane: the drain stamps every ringing pane, the
-/// frame builder turns each stamp into the pane's ramp, the idle loop
-/// keeps the animation wake alive while any stamp is live and drops
-/// expired stamps with one erasing repaint, and nothing keeps a
-/// window-level bell timestamp any more.
+/// Each ringing pane receives its own flash ramp in the frame builder.
 #[test]
-fn the_bell_flash_is_stamped_per_pane_and_pruned_on_expiry() {
+fn the_bell_flash_is_stamped_and_drawn_per_pane() {
     let src = production_source();
     let drain = src
         .split("if bell_flashes(self.cfg.bell, self.motion_allowed()) {")
@@ -109,24 +105,56 @@ fn the_bell_flash_is_stamped_per_pane_and_pruned_on_expiry() {
             && src.contains(".map_or(0.0, |rang| bell_flash_ramp(rang.elapsed())),"),
         "the frame builder must feed each pane its own ramp"
     );
-    let idle = src
-        .split("let bells_expired = ws")
-        .nth(1)
-        .and_then(|body| body.split("let bell_active =").next())
-        .expect("bell expiry block in about_to_wait");
-    assert!(
-        idle.contains(".retain(|_, rang| rang.elapsed() < BELL_FLASH_DURATION);")
-            && idle.contains("w.request_redraw();"),
-        "expired stamps must be dropped and erased with one more repaint"
-    );
-    assert!(
-        src.contains("let bell_active = !render_hidden && !ws.bell_flashes.is_empty();"),
-        "the animation wake must key off live per-pane stamps"
-    );
     assert!(
         !src.contains("last_bell"),
         "the window-level bell timestamp is gone; a flash belongs to the pane that rang"
     );
+}
+
+#[test]
+fn bell_flash_redraws_are_due_at_33_ms_intervals() {
+    use std::time::{Duration, Instant};
+
+    let mut ws = WindowState::new(1, Mux::new());
+    let now = Instant::now();
+    ws.bell_flashes.insert(1, now);
+    for (elapsed, redraw, remaining) in [
+        (0, true, 33),
+        (16, false, 17),
+        (32, false, 1),
+        (33, true, 33),
+        (50, false, 16),
+        (66, true, 33),
+    ] {
+        assert_eq!(
+            super::poll_bell_flash(&mut ws, now + Duration::from_millis(elapsed), false),
+            (redraw, Some(Duration::from_millis(remaining))),
+            "{elapsed} ms after the bell"
+        );
+    }
+}
+
+#[test]
+fn bell_flash_erases_once_then_schedules_nothing() {
+    use std::time::{Duration, Instant};
+
+    let mut ws = WindowState::new(1, Mux::new());
+    let now = Instant::now();
+    assert_eq!(super::poll_bell_flash(&mut ws, now, false), (false, None));
+    ws.bell_flashes.insert(1, now);
+    assert_eq!(
+        super::poll_bell_flash(&mut ws, now + Duration::from_millis(297), false),
+        (true, Some(Duration::from_millis(3)))
+    );
+    assert_eq!(
+        super::poll_bell_flash(&mut ws, now + Duration::from_millis(300), false),
+        (true, None)
+    );
+    assert_eq!(
+        super::poll_bell_flash(&mut ws, now + Duration::from_millis(650), false),
+        (false, None)
+    );
+    assert!(ws.bell_flashes.is_empty());
 }
 
 #[test]

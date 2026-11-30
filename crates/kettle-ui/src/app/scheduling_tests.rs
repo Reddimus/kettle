@@ -382,7 +382,7 @@ fn output_frame_transition_follows_every_renderability_guard() {
 fn terminal_animation_redraw_waits_for_frame_deadline() {
     let src = production_source();
     let redraw = src
-        .split("if (bell_active")
+        .split("if (bell_redraw")
         .nth(1)
         .unwrap()
         .split("let blink_wait")
@@ -1044,7 +1044,7 @@ fn the_static_resize_chip_wakes_once_at_its_expiry() {
         .nth(1)
         .expect("about_to_wait_inner");
     let redraw = wait
-        .split("if (bell_active")
+        .split("if (bell_redraw")
         .nth(1)
         .and_then(|rest| rest.split("let blink_wait").next())
         .expect("redraw block");

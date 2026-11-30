@@ -631,22 +631,7 @@ impl App {
             .and_then(|pane_id| ws.mux.panes.get(&pane_id))
             .map(|pane| pane.term.poll_completion_hide(now))
             .unwrap_or((false, None));
-        // Drive cursor blink + visual-bell decay without busy-looping: only
-        // schedule wake-ups while something is actually animating. A flash
-        // that has fully decayed is dropped here and gets one more repaint to
-        // erase its last frame, like the resize chip below.
-        let bells_expired = ws
-            .bell_flashes
-            .values()
-            .any(|rang| rang.elapsed() >= BELL_FLASH_DURATION);
-        if bells_expired {
-            ws.bell_flashes
-                .retain(|_, rang| rang.elapsed() < BELL_FLASH_DURATION);
-            if !render_hidden && let Some(w) = &ws.window {
-                w.request_redraw();
-            }
-        }
-        let bell_active = !render_hidden && !ws.bell_flashes.is_empty();
+        let (bell_redraw, bell_wait) = poll_bell_flash(ws, now, render_hidden);
         let update_toast_wait = self.tick_update_toast(ws, now);
         let notification_toast_wait = self.tick_notification_toast(ws, now);
         let osc52_notice_wait = poll_osc52_copy_notices(ws, now, render_hidden);
@@ -1056,7 +1041,8 @@ impl App {
             blink_active,
             cursor_eligible,
             quiet: blink_quiet,
-            other_animation: bell_active
+            other_animation: bell_redraw
+                || bell_wait.is_some()
                 || term_anim
                 || bg_anim_interval.is_some()
                 || autoscroll_active
@@ -1099,7 +1085,7 @@ impl App {
             );
         let theme_schedule_wait =
             (!render_hidden && self.cfg.theme_schedule.is_some()).then(until_next_wall_minute);
-        if (bell_active
+        if (bell_redraw
             || blink_due
             || term_anim_due
             || term_anim_finished
@@ -1127,11 +1113,10 @@ impl App {
         // expiry, or the pending coalesced output paint's deadline.
         let blink_wait =
             crate::cursor_blink::wait_for_edge(blink_active, ws.last_blink, blink_interval, now);
-        let mut wait = animation_wait(
-            bell_active || autoscroll_active,
-            bg_anim_interval,
-            blink_wait,
-        );
+        let mut wait = animation_wait(autoscroll_active, bg_anim_interval, blink_wait);
+        if let Some(next) = bell_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
         if let Some(next) = micro_anim_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
@@ -1339,6 +1324,34 @@ pub(super) fn visible_terminal_animation(mux: &Mux) -> bool {
                 .get(&id)
                 .is_some_and(|pane| pane.term.has_running_animation())
         })
+}
+
+pub(super) fn poll_bell_flash(
+    ws: &mut WindowState,
+    now: std::time::Instant,
+    render_hidden: bool,
+) -> (bool, Option<std::time::Duration>) {
+    let was_flashing = !ws.bell_flashes.is_empty();
+    let mut last_expiry = None;
+    ws.bell_flashes.retain(|_, rang| {
+        let expiry = *rang + BELL_FLASH_DURATION;
+        if now >= expiry {
+            return false;
+        }
+        last_expiry = last_expiry.max(Some(expiry));
+        true
+    });
+    let (due, tick_wait) = terminal_animation_tick(
+        !render_hidden && last_expiry.is_some(),
+        now,
+        &mut ws.bell_flash_tick_at,
+    );
+    // Clear the last flash at its expiry even if it falls between ticks.
+    let erase = !render_hidden && was_flashing && last_expiry.is_none();
+    let wait = tick_wait
+        .zip(last_expiry)
+        .map(|(tick, expiry)| tick.min(expiry - now));
+    (due || erase, wait)
 }
 
 pub(super) fn terminal_animation_tick(

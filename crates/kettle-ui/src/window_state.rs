@@ -1771,6 +1771,7 @@ pub(crate) struct WindowState {
     /// Entries are dropped by the idle loop once `BELL_FLASH_DURATION` has
     /// passed, so a pane that closes mid-flash cannot leak one.
     pub(crate) bell_flashes: std::collections::HashMap<u64, std::time::Instant>,
+    pub(crate) bell_flash_tick_at: Option<std::time::Instant>,
     /// Active Settings switch transitions keyed by setting key (`from, to, started`).
     pub(crate) settings_toggle_anims:
         std::collections::HashMap<&'static str, (f32, f32, std::time::Instant)>,
@@ -2348,6 +2349,7 @@ impl WindowState {
             blink_layer: crate::cursor_blink::BlinkLayer::default(),
             cursor_exit_log: crate::cursor_exit_log::CursorExitLog::default(),
             bell_flashes: std::collections::HashMap::new(),
+            bell_flash_tick_at: None,
             settings_toggle_anims: std::collections::HashMap::new(),
             prompt_jump_highlights: std::collections::HashMap::new(),
             scrollbar_ease: std::collections::HashMap::new(),
