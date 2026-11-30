@@ -2096,7 +2096,9 @@ pub struct Config {
     /// empty Tab completion -- a non-event -- hence a barely-there default
     /// and a knob rather than a hard-coded constant.
     pub bell_flash_intensity: f32,
-    /// Mouse-wheel scroll speed multiplier (1.0 = ~3 lines per notch).
+    /// Mouse-wheel scroll speed multiplier (1.0 = ~3 lines per notch) for
+    /// Kettle's scrollback and alternate-scroll arrow keys. Wheel reports to
+    /// a mouse-reporting program stay one per notch.
     pub scroll_multiplier: f32,
     /// WCAG minimum contrast ratio (text vs background); `0.0` = off.
     pub minimum_contrast: f32,
