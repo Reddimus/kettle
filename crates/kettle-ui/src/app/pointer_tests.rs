@@ -1557,3 +1557,61 @@ fn a_double_click_on_a_divider_evens_out_its_split_instead_of_dragging() {
         );
     }
 }
+
+/// A second primary press on the body of the same tab, soon after and close
+/// by, is a double-click; one on another tab, too far away or too late is a
+/// first press.
+#[test]
+fn a_second_press_on_the_same_tab_soon_after_is_a_double_click() {
+    use super::{CHROME_DOUBLE_CLICK, tab_double_click};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let soon = t0 + Duration::from_millis(250);
+    let first = Some((t0, 2usize, 100.0_f32, 10.0_f32));
+    assert!(tab_double_click(first, soon, 2, (103.0, 12.0), 4.0));
+    assert!(
+        !tab_double_click(first, soon, 3, (103.0, 12.0), 4.0),
+        "another tab"
+    );
+    assert!(
+        !tab_double_click(first, soon, 2, (110.0, 10.0), 4.0),
+        "too far"
+    );
+    assert!(
+        !tab_double_click(
+            first,
+            t0 + CHROME_DOUBLE_CLICK + Duration::from_millis(1),
+            2,
+            (100.0, 10.0),
+            4.0
+        ),
+        "too slow"
+    );
+    assert!(!tab_double_click(None, soon, 2, (100.0, 10.0), 4.0));
+}
+
+/// A double-click on a tab opens its title editor, as Rename Tab does, on the
+/// native and the ctl paths; the second press arms no drag or tear-off.
+#[test]
+fn a_double_click_on_a_tab_renames_it_instead_of_arming_a_drag() {
+    let source = production_source();
+    let helper: String = pointer_fn_body(&source, "double_click_tab")
+        .split_whitespace()
+        .collect();
+    assert!(helper.contains(
+        "iftab_double_click(ws.tab_click.take(),now,idx,at,4.0*scale){self.handle_action(ws,Action::EditTabTitle,event_loop);returntrue;}"
+    ));
+    assert!(helper.contains("ws.tab_click=Some((now,idx,at.0,at.1));"));
+    for name in ["ctl_mouse_press", "window_event_inner"] {
+        let press: String = pointer_fn_body(&source, name)
+            .split_whitespace()
+            .collect();
+        let double = press
+            .find("ifbcode==0&&!self.double_click_tab(ws,seg.idx,(px,py),event_loop){")
+            .unwrap_or_else(|| panic!("{name}: the double-click check"));
+        let armed = press
+            .find("ws.tab_drag_active=true;")
+            .unwrap_or_else(|| panic!("{name}: the drag arms"));
+        assert!(double < armed, "{name}");
+    }
+}

@@ -1669,6 +1669,10 @@ pub(crate) struct WindowState {
     /// a visual press state only; hit-test and drag behavior use the segment
     /// rects and `tab_drag_*` fields.
     pub(crate) tab_pressed_idx: Option<usize>,
+    /// The last primary press on a tab's body: when, which tab, and where. A
+    /// second press on the same tab within the double-click interval opens
+    /// its title editor.
+    pub(crate) tab_click: Option<(std::time::Instant, usize, f32, f32)>,
     /// Tab tear-off drag FSM state. Distinct from the in-window
     /// `tab_drag_active` reorder; both fire from the same mouse-down on the tab
     /// bar. Once the cursor crosses the band threshold, `maybe_tear_off` tears
@@ -2303,6 +2307,7 @@ impl WindowState {
             tab_drag_arrow: None,
             tab_drag_press: None,
             tab_pressed_idx: None,
+            tab_click: None,
             detach_drag: crate::detach::DragState::default(),
             drag_press: None,
             pane_drag: None,

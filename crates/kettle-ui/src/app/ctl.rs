@@ -2659,7 +2659,7 @@ impl App {
                     ws.mux.active = seg.idx;
                     ws.mux.touch_active_tab_seen();
                     self.note_focus_change(ws, pre);
-                    if bcode == 0 {
+                    if bcode == 0 && !self.double_click_tab(ws, seg.idx, (px, py), event_loop) {
                         ws.tab_drag_active = true;
                         ws.tab_drag_press = Some((px, py));
                         ws.tab_pressed_idx = Some(seg.idx);

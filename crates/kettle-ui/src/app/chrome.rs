@@ -829,6 +829,30 @@ impl App {
         }
     }
 
+    /// A primary press, native or ctl, on the body of tab `idx` at `at`,
+    /// which it has just made the active tab. The second press of a
+    /// double-click opens that tab's title editor and takes the press, so no
+    /// drag arms; any other press is noted as a possible first.
+    pub(super) fn double_click_tab(
+        &mut self,
+        ws: &mut WindowState,
+        idx: usize,
+        at: (f32, f32),
+        event_loop: &ActiveEventLoop,
+    ) -> bool {
+        let now = std::time::Instant::now();
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        if tab_double_click(ws.tab_click.take(), now, idx, at, 4.0 * scale) {
+            self.handle_action(ws, Action::EditTabTitle, event_loop);
+            return true;
+        }
+        ws.tab_click = Some((now, idx, at.0, at.1));
+        false
+    }
+
     /// A press on an overflow arrow, native or ctl. A title-bar strip
     /// scrolls one tab and leaves the active tab as it is, as a browser's tab
     /// strip does; any other strip follows its active tab, so the selection

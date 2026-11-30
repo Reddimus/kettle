@@ -917,8 +917,12 @@ impl App {
                             // can swap the active tab toward the
                             // cursor. Cleared in the Released arm
                             // below. Only on bare left-click (bcode 0
-                            // == left, not middle / close).
-                            if bcode == 0 {
+                            // == left, not middle / close), and not on the
+                            // second press of a double-click, which renames
+                            // the tab instead.
+                            if bcode == 0
+                                && !self.double_click_tab(ws, seg.idx, (px, py), event_loop)
+                            {
                                 ws.tab_drag_active = true;
                                 ws.tab_drag_press = Some((px, py));
                                 ws.tab_pressed_idx = Some(seg.idx);

@@ -1901,6 +1901,22 @@ pub(super) fn divider_double_click(
     })
 }
 
+/// Whether a primary press on the body of tab `idx` at `at`, at `now`, is the
+/// second of a double-click on that tab: `previous` is the last tab-body
+/// press (`WindowState::tab_click`), at most `tolerance` away on each axis.
+pub(super) fn tab_double_click(
+    previous: Option<(std::time::Instant, usize, f32, f32)>,
+    now: std::time::Instant,
+    idx: usize,
+    at: (f32, f32),
+    tolerance: f32,
+) -> bool {
+    previous.is_some_and(|(t, prev, x, y)| {
+        prev == idx
+            && titlebar_double_click(Some((t, x, y)), now, at, CHROME_DOUBLE_CLICK, tolerance)
+    })
+}
+
 pub(super) fn finish_pane_drag(ws: &mut WindowState) -> Option<(bool, bool)> {
     let drag = ws.pane_drag.take()?;
     let moved = drag.live
