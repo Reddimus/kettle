@@ -2569,14 +2569,18 @@ launch coalesces repeated Dock events. Old windows and PTYs remain alive.
   revealed immediately after renderer initialization, before the first redraw.
   Genuine device loss is the other deliberate exception: the redraw guard
   snapshots output generations without presentation so a streaming PTY cannot
-  spin while all renderers are being recovered. Paint scheduling uses the same
-  occluded/minimized/explicitly-invisible predicate as animation and retry
+  spin while the GPU renderers are being recovered. Paint scheduling uses the
+  same occluded/minimized/explicitly-invisible predicate as animation and retry
   scheduling, retains terminal damage while hidden, and repaints on restore.
   Transport wakeups are a separate concern: an opt-in recorder or Lua output
   sidechannel keeps them enabled so its bounded queue can drain, but those
   event-loop wakes do not authorize a hidden-window paint.
-  Before releasing a failed device, every window retains a CPU-only recovery
-  snapshot of its live font family/size, cell scaling, and any queued
+  Device loss stops and rebuilds only the windows on the GPU: a CPU window
+  beside them, kept after another window's presenter fell back to the shared
+  device, keeps presenting through the loss and any failed rebuild, and a lost
+  device that no window draws on is dropped, leaving the process CPU-only.
+  Before releasing a failed device, every GPU window retains a CPU-only
+  recovery snapshot of its live font family/size, cell scaling, and any queued
   screenshot completion. The snapshot survives failed adapter escalations; an
   all-or-nothing successful rebuild reapplies it at the window's current
   monitor scale and size, invalidates stale pane snapshots, and reflows every

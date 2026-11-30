@@ -877,10 +877,11 @@ impl App {
         // error (VRAM exhaustion under memory pressure), rendering against it
         // cannot succeed. The wgpu error handlers installed by
         // `kettle_render::install_gpu_error_handlers` turn the fault into a
-        // logged event and this flag instead of a `panic=abort` crash. Stop
-        // painting so the surface-reconfigure loop does not spin;
-        // about_to_wait_inner drives renderer recovery on a bounded backoff.
-        if self.gpu.as_ref().is_some_and(|g| g.is_lost()) {
+        // logged event and this flag instead of a `panic=abort` crash. A
+        // window on that device stops painting so the surface-reconfigure
+        // loop does not spin; about_to_wait_inner drives renderer recovery on
+        // a bounded backoff. A CPU window never used the device and paints on.
+        if self.window_gpu_lost(ws) {
             let title = self.ui_text.text(kettle_i18n::Text::WindowTitleGpuLost);
             if ws.last_title != title {
                 if let Some(w) = &ws.window {
@@ -1511,7 +1512,7 @@ impl App {
                 // strand terminal damage. Rebuild the affected renderer on a
                 // bounded schedule unless the device callback already routed
                 // this failure into process-wide recovery.
-                if !self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()) {
+                if !self.window_gpu_lost(ws) {
                     ws.frame_recovery
                         .schedule_renderer_rebuild(std::time::Instant::now());
                 }

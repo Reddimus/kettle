@@ -813,7 +813,7 @@ impl App {
             window_focus_order: VecDeque::from([1]),
             next_window_seq: 2,
             gpu: None,
-            cpu_rendering: false,
+            cpu_only: false,
             running_graphics: None,
             font_preload: Some(font_preload),
             early_gpu_instance,
@@ -1443,7 +1443,7 @@ impl App {
         // Cache the shared GPU context for open_window (windows 2..N), or
         // remember that every window draws on the CPU.
         if renderer.backend() == kettle_render::RendererBackend::Cpu {
-            self.cpu_rendering = true;
+            self.cpu_only = true;
         } else {
             self.install_shared_gpu(&renderer);
         }

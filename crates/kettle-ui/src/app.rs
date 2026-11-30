@@ -421,13 +421,16 @@ pub struct App {
     window_focus_order: VecDeque<u64>,
     /// Next `WindowState::seq` to assign (consumed by `open_window`).
     next_window_seq: u64,
-    /// The shared GPU context, cached when window 1's renderer comes up
-    /// in `resumed`; `open_window` reuses it for the synchronous (no
-    /// adapter/device request) renderer init of windows 2..N.
+    /// The shared GPU context, cached when the first GPU renderer comes up:
+    /// window 1's in `resumed`, or a CPU window's whose presenter failed.
+    /// `open_window` reuses it for the synchronous (no adapter/device
+    /// request) renderer init of later windows.
     gpu: Option<kettle_render::GpuContext>,
-    /// Window 1 draws on the CPU (`renderer`), so every window does, and
-    /// `gpu` stays `None`: no GPU driver is loaded.
-    cpu_rendering: bool,
+    /// Window 1 is up and every window draws on the CPU: `gpu` is `None` and
+    /// no GPU driver is loaded. A CPU window whose presenter fails starts
+    /// `gpu` and clears this; windows may then be mixed, and each renderer's
+    /// backend says which one a window draws on.
+    cpu_only: bool,
     /// The graphics settings window 1's renderer was built from. Settings
     /// asks for a restart while the saved ones differ.
     running_graphics: Option<crate::settings::GraphicsSettings>,
@@ -1175,6 +1178,9 @@ impl ApplicationHandler<UserEvent> for App {
         // Held notifications whose source's cooldown ended, before the
         // windows tick, so a toast they make is shown this turn.
         self.deliver_due_notifications(now);
+        // Every window is in the map here, so a lost device that none of
+        // them draws on is dropped rather than waited on.
+        self.release_unused_lost_gpu();
         let seqs: Vec<u64> = self.windows.keys().copied().collect();
         let mut earliest_deadline = self.quick_terminal_tick(now);
         if let Some(wait) = self.notification_router.next_due(now) {

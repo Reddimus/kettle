@@ -37,7 +37,7 @@ impl App {
     /// Whether window 1's renderer is up, so later windows, the quick
     /// terminal and activation requests can open windows.
     pub(super) fn renderers_ready(&self) -> bool {
-        self.gpu.is_some() || self.cpu_rendering
+        self.gpu.is_some() || self.cpu_only
     }
 
     /// Service a CPU window's presenter before the loop sleeps. Returns when
@@ -353,7 +353,7 @@ mod tests {
             .split_once("fn open_settings(")
             .expect("open_settings")
             .1;
-        let skip = open.find("if self.cpu_rendering").expect("a CPU skip");
+        let skip = open.find("if self.cpu_only").expect("a CPU skip");
         let discovery = open.find("GPU_DISCOVERY").expect("discovery");
         assert!(skip < discovery, "a CPU app never lists adapters");
     }

@@ -627,7 +627,7 @@ impl App {
         // loss would otherwise drive a surface configure on the lost device. The
         // grid resize below still runs so the layout is correct if the user
         // reopens.
-        let gpu_lost = self.gpu.as_ref().is_some_and(|g| g.is_lost());
+        let gpu_lost = self.window_gpu_lost(ws);
         if !gpu_lost
             && !ws.frame_recovery.renderer_rebuild_pending()
             && let Some(r) = ws.renderer.as_mut()
@@ -686,7 +686,7 @@ impl App {
 
     pub(super) fn dpi_resize_renderer_ready(&self, ws: &WindowState) -> bool {
         ws.renderer.is_some()
-            && !self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost())
+            && !self.window_gpu_lost(ws)
             && !ws.frame_recovery.renderer_rebuild_pending()
     }
 

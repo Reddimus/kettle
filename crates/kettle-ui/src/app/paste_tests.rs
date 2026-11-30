@@ -612,7 +612,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         "a missing worker result must expire pending state on a scheduled wake"
     );
     let gpu_recovery = wait
-        .split("if self.gpu.as_ref().is_some_and(|g| g.is_lost())")
+        .split("if self.window_gpu_lost(ws) {")
         .nth(1)
         .and_then(|rest| rest.split("if ws.pty_resize_retry.take_due(now)").next())
         .expect("GPU recovery scheduler");

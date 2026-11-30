@@ -350,7 +350,7 @@ impl App {
             return;
         }
         self.close_all_modals(ws);
-        if self.cpu_rendering {
+        if self.cpu_only {
             // Listing adapters would load a GPU driver into a process that
             // draws on the CPU; the GPU rows keep their configured values.
             self.gpu_choices.clear();

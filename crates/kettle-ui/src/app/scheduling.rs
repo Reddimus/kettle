@@ -425,10 +425,11 @@ impl App {
         if self.window_close_pending(ws.seq) || self.quit_requested {
             return None;
         }
-        // Once the GPU device is lost we no longer paint (see the redraw guard).
+        // Once the GPU device is lost, a window on it no longer paints (see the
+        // redraw guard); a CPU window skips this and runs as usual.
         // Drive renderer recovery from here instead of scheduling animation
         // wakes that would only re-enter the dead-device redraw path.
-        if self.gpu.as_ref().is_some_and(|g| g.is_lost()) {
+        if self.window_gpu_lost(ws) {
             // The global device-loss callback can wake the loop without a
             // window event. Quiesce pane output here before any recovery
             // backoff returns so a hot PTY cannot spin the dead render path.
@@ -541,7 +542,7 @@ impl App {
                             "window {} renderer/surface recovery failed: {error}",
                             ws.seq
                         );
-                        if self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()) {
+                        if self.window_gpu_lost(ws) {
                             // The device callback owns escalation. Ensure the
                             // event loop turns once more even if no animation
                             // or PTY event is active.

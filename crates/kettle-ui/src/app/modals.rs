@@ -897,7 +897,7 @@ impl App {
         let context = crate::settings::RowContext {
             blur,
             quick: self.quick_portal_status(),
-            gpu_discovery_skipped: self.cpu_rendering,
+            gpu_discovery_skipped: self.cpu_only,
             gnome: std::env::var("XDG_CURRENT_DESKTOP")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
