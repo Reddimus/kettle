@@ -3742,20 +3742,24 @@ The image-only public `resolve_chain` helper remains available for compatibility
 terminal callers use the keyed resolver.
 
 Image-id retransmission separates parsed command metadata from interpretation.
-The first accepted chunk retires decoder state and emits a deletion callback
-before allocating replacement pixels. Core releases physical, virtual, relative,
-and animation owners through the existing deletion cascade; unrelated partial
-uploads survive. A stale partial frame of the same image is cancelled and its
-slot can serve the new upload. Synchronized replay applies each chunk immediately,
+The stored image is retired, with a deletion callback, only once its replacement
+has decoded: a single command is decoded before retirement, and a chunked
+upload when its final chunk arrives. Until then the old image and the buffered
+upload are both charged, and a replacement that cannot be decoded beside the
+old image is refused. Kitty instead frees the old image when the upload starts.
+Core releases physical, virtual, relative, and animation owners through the
+existing deletion cascade before the replacement is admitted; unrelated partial
+uploads survive. A stale partial frame of the same image is cancelled when the
+upload starts and its slot can serve the new upload. Synchronized replay applies each chunk immediately,
 rather than retaining a vector of decoded image owners until parsing completes.
 A checked extractor epoch invalidates pending work when callbacks reset graphics,
 switch screens, or feed a newer graphics command. Raw output is emitted once with
 its original terminator before the callback. Encoded payload headers still parse
 once in the existing decoder; command preparation borrows the payload. Retirement
 uses existing placement/relative metadata and never copies pixel buffers. Strong
-external snapshots retain their real leases and can still cause refusal. Once a
-header has been accepted and retirement occurs, a later decode failure leaves the
-old image retired. Self-composition drops its source handle after copying the
+external snapshots retain their real leases and can still cause refusal. A
+replacement that fails to decode leaves the old image in place; one refused at
+admission, after retirement, does not restore it. Self-composition drops its source handle after copying the
 rectangle, so it does not force an otherwise unnecessary canvas copy.
 
 Retired textures with exactly the dimensions of a new image transfer their
@@ -3855,7 +3859,7 @@ they answer immediately even when later device attributes wait for the
 synchronized update to end. `q=1` suppresses success and `q=2` all replies.
 File, temporary-file, and shared-memory queries return unsupported; queries
 require a nonzero image id. Retransmission retires the old
-image and its placement/animation owners before decoding replacement pixels.
+image and its placement/animation owners after the replacement pixels decode.
 Relative rendering and spatial deletion resolve the exact `(P, Q)` parent key.
 
 Ordinary transmit/placement commands use a typed result separating partial

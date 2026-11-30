@@ -2045,7 +2045,26 @@ impl Extractor {
                             }
                         }
                         let mut result = self.kitty_mut().feed_command(command);
-                        if let Some(pending) = self.kitty_mut().take_pending_transmit() {
+                        // Taken before any callback runs, so a reentrant
+                        // command cannot pick up this upload.
+                        let pending = self.kitty_mut().take_pending_transmit();
+                        // A multi-chunk retransmission retires the image it
+                        // replaces once its final chunk decodes. Owners drop
+                        // the old pixels before the replacement is admitted.
+                        if let Some(delete) = self.kitty_mut().take_completed_retirement() {
+                            if !raw_emitted {
+                                self.emit_raw_control(&context, &seq, out);
+                                raw_emitted = true;
+                                terminal_only = self.raw_tap;
+                            }
+                            out.push(Chunk::DeleteImages(delete));
+                            let epoch = self.graphics_epoch;
+                            self.handle_pending_chunks(out, sink);
+                            if epoch.is_none() || epoch != self.graphics_epoch {
+                                return;
+                            }
+                        }
+                        if let Some(pending) = pending {
                             if let Some(mut request) = self.kitty().quota_request(&pending) {
                                 match self.graphics_screen {
                                     GraphicsScreen::Primary => self
@@ -4671,6 +4690,131 @@ mod tests {
             assert_eq!(budget.usage().0, 4);
         }
     }
+
+    /// A chunked retransmission retires the old image when its final chunk
+    /// decodes, not on its first, and callback owners still release the old
+    /// pixels before the replacement is admitted.
+    #[test]
+    fn chunked_retransmission_retires_on_the_final_chunk_for_every_read_split() {
+        let wire = b"\x1b_Ga=T,i=51,f=32,s=1,v=1;AQID/w==\x1b\\\x1b_Ga=T,i=51,f=32,s=1,v=1,m=1;BQYH\x1b\\\x1b_Gm=0;/w==\x1b\\";
+        let stored = b"\x1b_Ga=T,i=51,f=32,s=1,v=1;AQID/w==\x1b\\".len();
+        let final_chunk = wire.len() - b"\x1b_Gm=0;/w==\x1b\\".len();
+        for split in 0..=wire.len() {
+            let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits {
+                image_bytes: 4,
+                retained_bytes: 4,
+                animation_bytes: 4,
+                ..crate::GraphicsLimits::default()
+            })
+            .unwrap();
+            let mut extractor = Extractor::with_budget(budget.clone());
+            let mut displayed: Option<crate::Placed> = None;
+            let mut first = None;
+            let mut events = Vec::new();
+            for (index, part) in [&wire[..split], &wire[split..]].into_iter().enumerate() {
+                extractor.feed_with(part, |extractor, chunk| match chunk {
+                    Chunk::Image(placed) => {
+                        if first.is_none() {
+                            first = Some(std::sync::Arc::downgrade(&placed.img.rgba));
+                        }
+                        events.push("place");
+                        displayed = Some(placed);
+                    }
+                    Chunk::DeleteImages(delete) => {
+                        assert!(matches!(
+                            delete.target,
+                            crate::kitty::DeleteTarget::Image {
+                                id: 51,
+                                placement_id: None
+                            }
+                        ));
+                        drop(displayed.take());
+                        extractor.apply_kitty_delete_result(&[], &[51]);
+                        events.push("retire");
+                    }
+                    _ => {}
+                });
+                if index == 0 && (stored..final_chunk).contains(&split) {
+                    assert!(!events.contains(&"retire"), "split {split}");
+                    assert_eq!(
+                        extractor.kitty().image(51).unwrap().rgba.as_slice(),
+                        &[1, 2, 3, 255],
+                        "split {split}"
+                    );
+                }
+            }
+            assert_eq!(events, ["place", "retire", "place"], "split {split}");
+            assert_eq!(
+                displayed.as_ref().unwrap().img.rgba.as_slice(),
+                &[5, 6, 7, 255]
+            );
+            assert!(first.unwrap().upgrade().is_none());
+            assert_eq!(budget.usage().0, 4);
+        }
+    }
+
+    #[test]
+    fn chunked_replacement_raw_tap_remains_exact_and_retires_once() {
+        for terminator in [&b"\x1b\\"[..], &b"\x9c"[..]] {
+            let mut extractor = Extractor::isolated();
+            extractor.kitty_mut().feed("a=t,i=51,f=32,s=1,v=1;AQID/w==");
+            extractor.set_raw_tap(true);
+            let mut first = b"\x1b_Ga=T,i=51,f=32,s=1,v=1,m=1;BQYH".to_vec();
+            first.extend_from_slice(terminator);
+            let chunks = extractor.feed(&first);
+            assert_eq!(tapped(&chunks), first);
+            assert!(
+                !chunks.iter().any(|c| matches!(c, Chunk::DeleteImages(_))),
+                "the first chunk retires nothing"
+            );
+            let mut last = b"\x1b_Gm=0;/w==".to_vec();
+            last.extend_from_slice(terminator);
+            let chunks = extractor.feed(&last);
+            assert_eq!(tapped(&chunks), last);
+            assert_eq!(
+                chunks
+                    .iter()
+                    .filter(|c| matches!(c, Chunk::DeleteImages(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                extractor.kitty().image(51).unwrap().rgba.as_slice(),
+                &[5, 6, 7, 255]
+            );
+        }
+    }
+
+    #[test]
+    fn chunked_retirement_callback_cannot_restore_work_after_reset_screen_switch_or_new_upload() {
+        for operation in 0..3 {
+            let mut extractor = Extractor::isolated();
+            extractor.feed(b"\x1b_Ga=t,i=51,f=32,s=1,v=1;AQID/w==\x1b\\");
+            extractor.feed(b"\x1b_Ga=T,i=51,f=32,s=1,v=1,m=1;BQYH\x1b\\");
+            let mut retirements = 0;
+            let mut images = 0;
+            extractor.feed_with(b"\x1b_Gm=0;/w==\x1b\\", |extractor, chunk| match chunk {
+                Chunk::DeleteImages(_) => {
+                    retirements += 1;
+                    match operation {
+                        0 => extractor.reset_all_graphics(),
+                        1 => extractor.enter_alternate_screen(false),
+                        _ => {
+                            extractor.feed(b"\x1b_Ga=p,i=52,p=1\x1b\\");
+                        }
+                    }
+                }
+                Chunk::Image(_) => images += 1,
+                _ => {}
+            });
+            assert_eq!(retirements, 1, "operation {operation}");
+            assert_eq!(images, 0, "operation {operation}");
+            assert!(extractor.kitty_primary.image(51).is_none());
+            assert!(extractor.kitty_alternate.image(51).is_none());
+            assert!(extractor.kitty_mut().take_pending_transmit().is_none());
+        }
+    }
+
     #[test]
     fn replacement_raw_tap_remains_exact_for_every_result_and_terminator() {
         for action in ["a=t", "a=T", "a=T,U=1,p=2,c=1,r=1"] {
@@ -5952,6 +6096,41 @@ mod animation_graphics_reply_tests {
                 extractor.kitty().image(401).unwrap().rgba.as_slice(),
                 &[255, 0, 0, 255, 0, 0, 255, 255],
                 "{body}: root pixels must survive failed replacement"
+            );
+        }
+    }
+
+    /// #976: the chunked form of the test above. Nothing is retired on the
+    /// first chunk, and a final chunk that fails to decode retires nothing.
+    #[test]
+    fn extractor_invalid_chunked_retransmission_emits_no_delete_chunk_and_preserves_image() {
+        for (first, last) in [
+            ("a=t,i=401,f=32,s=2,v=1,m=1;/wAA", "i=401,m=0;/w=="),
+            ("a=t,i=401,f=100,m=1;bm90", "i=401,m=0;IGFuIGltYWdl"),
+            ("a=t,i=401,f=32,s=2,v=1,m=1;/wAA", "m=0;!!!"),
+            ("a=t,i=401,f=100,m=1;bm90IGFuIGltYWdl", "m=0;"),
+        ] {
+            let mut extractor = root();
+            let mut deletions = 0;
+            let mut animations = 0;
+            let mut replies = Vec::new();
+            for body in [first, last] {
+                extractor.feed_with(
+                    format!("\x1b_G{body}\x1b\\").as_bytes(),
+                    |_, chunk| match chunk {
+                        Chunk::DeleteImages(_) => deletions += 1,
+                        Chunk::Animation { .. } => animations += 1,
+                        Chunk::GraphicsReply(reply) => replies.push(reply.encode()),
+                        _ => {}
+                    },
+                );
+            }
+            assert_eq!(deletions, 0, "{first} {last}: must not emit DeleteImages");
+            assert_error(&(replies, animations), "\x1b_Gi=401;EINVAL:");
+            assert_eq!(
+                extractor.kitty().image(401).unwrap().rgba.as_slice(),
+                &[255, 0, 0, 255, 0, 0, 255, 255],
+                "{first} {last}: root pixels must survive failed replacement"
             );
         }
     }

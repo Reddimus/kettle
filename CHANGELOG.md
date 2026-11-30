@@ -1221,6 +1221,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   data without emitting spurious `DeleteImages`, while predecoding single
   retransmits against the transient budget (`#981`).
 
+- Chunked Kitty `a=t` retransmissions keep the existing image, its frames and
+  its placements until the final chunk decodes, so an upload that fails or
+  does not fit beside the old image leaves it in place (`#976`).
+
 - macOS `AudioQueue` output stores callback userdata as `NonNull<Freed>` instead
   of `Box<Freed>` to avoid aliasing UB with the callback thread (`#982`).
 

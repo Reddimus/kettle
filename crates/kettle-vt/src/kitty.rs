@@ -966,6 +966,9 @@ pub struct KittyState {
     /// Single-command retransmission image predecoded while checking validity
     /// in `retire_retransmission`, consumed immediately by `feed_command`.
     predecoded_retransmission: Option<(u32, ImageData)>,
+    /// The stored image a completed multi-chunk retransmission retired in
+    /// `feed_command`, until the caller takes it.
+    completed_retirement: Option<Delete>,
     budget: GraphicsBudget,
 }
 
@@ -990,6 +993,7 @@ impl KittyState {
             anim: HashMap::new(),
             rel: HashMap::new(),
             predecoded_retransmission: None,
+            completed_retirement: None,
             budget,
         }
     }
@@ -1091,6 +1095,8 @@ impl KittyState {
         };
         self.retire_retransmission(&command);
         let mut result = self.feed_command(command);
+        // The state already applied it; only the extractor forwards it.
+        self.completed_retirement = None;
         if let Some(pending) = self.pending_transmit.take() {
             if let Some(request) = self.quota_request(&pending) {
                 let Some(victims) = request.plan(&[]) else {
@@ -1169,26 +1175,37 @@ impl KittyState {
         {
             return None;
         }
+        // A multi-chunk transfer (`m=1`) leaves the stored image, its frames,
+        // animation and placements alone: `feed_command` retires them once the
+        // final chunk decodes, so a failed or abandoned upload keeps them.
+        // Both images are charged meanwhile. Kitty frees the old one here.
+        // The image's own partial frame upload is cancelled now, or its
+        // anonymous continuation chunks would take this upload's.
+        if kv.get("m").map(String::as_str) == Some("1") {
+            if cancels_frame {
+                self.frame_in_flight = None;
+            }
+            return None;
+        }
         // Single-command retransmissions carry their full payload in this frame,
         // so validate decoding before retiring any previously stored image.
         // Retiring only frees process CPU bytes (retained images/frames), never
         // transient CPU or per-image limits, and cannot help when other
         // terminals hold the rest of the process CPU budget.
-        // Multi-chunk transfers (`m=1`) must still retire on chunk 1 to reclaim
-        // quota before subsequent chunks arrive, while invalid chunk-1 headers
-        // were already rejected above.
-        let mut predecoded = None;
-        if kv.get("m").map(String::as_str) != Some("1") {
-            let temporary = self.budget.query_scope();
-            let Ok(img) =
-                crate::decode_base64::decode(payload, &temporary).and_then(|(raw, reservation)| {
-                    decode_raw_with_budget(kv.clone(), raw, reservation, &temporary)
-                })
-            else {
-                return None;
-            };
-            predecoded = Some(img);
-        }
+        let temporary = self.budget.query_scope();
+        let img = crate::decode_base64::decode(payload, &temporary)
+            .and_then(|(raw, reservation)| {
+                decode_raw_with_budget(kv.clone(), raw, reservation, &temporary)
+            })
+            .ok()?;
+        let delete = self.retire_stored_image(id);
+        self.predecoded_retransmission = Some((id, img));
+        Some(delete)
+    }
+
+    /// Delete a stored image that a transmission replaces, with its frames,
+    /// animation state, placements and any partial frame upload for it.
+    fn retire_stored_image(&mut self, id: u32) -> Delete {
         let delete = Delete {
             target: DeleteTarget::Image {
                 id,
@@ -1198,17 +1215,26 @@ impl KittyState {
             free_candidates: vec![id],
         };
         self.apply_nonspatial_delete(&delete);
-        if cancels_frame {
+        if self
+            .frame_in_flight
+            .as_ref()
+            .is_some_and(|(frame_id, _)| *frame_id == id)
+        {
             self.frame_in_flight = None;
         }
-        if let Some(img) = predecoded {
-            self.predecoded_retransmission = Some((id, img));
-        }
-        Some(delete)
+        delete
+    }
+
+    /// The retirement `feed_command` applied when a multi-chunk
+    /// retransmission completed, for the extractor to publish before the
+    /// replacement is admitted.
+    pub(crate) fn take_completed_retirement(&mut self) -> Option<Delete> {
+        self.completed_retirement.take()
     }
 
     pub(crate) fn feed_command(&mut self, command: Command<'_>) -> CommandResult {
         let predecoded = self.predecoded_retransmission.take();
+        self.completed_retirement = None;
         let Command {
             control,
             payload,
@@ -1566,6 +1592,11 @@ impl KittyState {
         };
         if !img.stamp_kitty_creation(created) {
             return CommandResult::refused(intent, CommandStatus::NoSpace);
+        }
+        // Retire the image this replaces only now that the replacement has
+        // decoded; a failed decode returned above and left it in place.
+        if id != 0 && self.store.contains_key(&id) {
+            self.completed_retirement = Some(self.retire_stored_image(id));
         }
         self.pending_transmit = Some(PendingTransmit {
             id,
@@ -4639,7 +4670,7 @@ mod tests {
     }
 
     #[test]
-    fn first_retransmission_chunk_retires_old_data_and_preserves_new_partial() {
+    fn chunked_retransmission_retires_old_data_only_when_the_final_chunk_decodes() {
         let mut state = KittyState::default();
         state.feed("a=t,i=22,f=32,s=1,v=1;AQID/w==");
         state.feed("a=p,i=22,p=1,U=1,c=1,r=1");
@@ -4648,20 +4679,175 @@ mod tests {
         state.feed("a=a,i=22,s=3");
         let root = std::sync::Arc::downgrade(&state.image(22).unwrap().rgba);
         let frame = std::sync::Arc::downgrade(&state.frames(22)[0].img.rgba);
+        assert!(
+            state
+                .retire_retransmission(&Command::parse("a=t,i=22,m=1,f=32,s=1,v=1;BQYH").unwrap())
+                .is_none(),
+            "the first chunk plans no retirement"
+        );
         state.feed("a=t,i=22,m=1,f=32,s=1,v=1;BQYH");
-        assert!(state.image(22).is_none());
+        assert_eq!(state.image(22).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
+        assert!(state.virtual_placement(22, 1).is_some());
+        assert!(state.relative_placement(22, 2).is_some());
+        assert_eq!(state.frames(22).len(), 1);
+        assert!(state.animation(22).is_some());
+        assert!(root.upgrade().is_some());
+        assert!(frame.upgrade().is_some());
+        assert_eq!(state.in_flight_len_for_test(), 1);
+
+        let last = Command::parse("m=0;/w==").unwrap();
+        assert!(state.retire_retransmission(&last).is_none());
+        let result = state.feed_command(last);
+        assert!(matches!(result.completion, CommandCompletion::Partial));
+        let retired = state
+            .take_completed_retirement()
+            .expect("a decoded replacement reports its retirement");
+        assert!(matches!(
+            retired.target,
+            DeleteTarget::Image {
+                id: 22,
+                placement_id: None
+            }
+        ));
+        assert!(state.take_completed_retirement().is_none());
+        let pending = state.take_pending_transmit().expect("pending transmit");
+        state.complete_transmit(pending);
+        assert_eq!(state.image(22).unwrap().rgba.as_slice(), &[5, 6, 7, 255]);
+        assert_eq!(state.in_flight_len_for_test(), 0);
         assert!(state.virtual_placement(22, 1).is_none());
         assert!(state.relative_placement(22, 2).is_none());
         assert!(state.frames(22).is_empty());
         assert!(state.animation(22).is_none());
         assert!(root.upgrade().is_none());
         assert!(frame.upgrade().is_none());
-        assert_eq!(state.in_flight_len_for_test(), 1);
-        state.feed("m=0;/w==");
-        assert_eq!(state.image(22).unwrap().rgba.as_slice(), &[5, 6, 7, 255]);
-        assert_eq!(state.in_flight_len_for_test(), 0);
-        assert!(state.virtual_placement(22, 1).is_none());
-        assert!(state.relative_placement(22, 2).is_none());
+    }
+
+    /// #976: a chunked retransmission whose payload fails to decode once the
+    /// final chunk arrives is refused, and the stored image, its frames,
+    /// animation and placements survive, as for a single-command one.
+    #[test]
+    fn invalid_chunked_retransmissions_preserve_existing_image_frames_and_placements() {
+        for (label, first, last) in [
+            (
+                "wrong length",
+                "a=t,i=63,f=32,s=1,v=1,m=1;AQID",
+                "i=63,m=0;AAE=",
+            ),
+            (
+                "not a PNG",
+                "a=t,i=63,f=100,m=1;bm90",
+                "i=63,m=0;IGFuIGltYWdl",
+            ),
+            (
+                "invalid base64",
+                "a=t,i=63,f=32,s=1,v=1,m=1;AQID",
+                "i=63,m=0;!!!",
+            ),
+            (
+                "garbage then empty terminator",
+                "a=t,i=63,f=100,m=1;bm90IGFuIGltYWdl",
+                "i=63,m=0;",
+            ),
+            (
+                "anonymous terminator",
+                "a=t,i=63,f=32,s=1,v=1,m=1;AQID",
+                "m=0;AAE=",
+            ),
+        ] {
+            let mut state = KittyState::default();
+            state.feed("a=t,i=63,f=32,s=1,v=1;AQID/w==");
+            state.feed("a=p,i=63,p=1,U=1,c=1,r=1");
+            state.feed("a=f,i=63,f=32,s=1,v=1,z=37;AQID/w==");
+            state.feed("a=a,i=63,s=3");
+            state.feed(first);
+            let last = Command::parse(last).unwrap();
+            assert!(state.retire_retransmission(&last).is_none(), "{label}");
+            let result = state.feed_command(last);
+            assert!(
+                matches!(
+                    result.completion,
+                    CommandCompletion::Finished(Some(CommandReply {
+                        status: CommandStatus::InvalidImage,
+                        ..
+                    }))
+                ),
+                "{label}: the refusal is reported"
+            );
+            assert!(state.take_completed_retirement().is_none(), "{label}");
+            assert!(state.take_pending_transmit().is_none(), "{label}");
+            assert_eq!(
+                state.image(63).expect(label).rgba.as_slice(),
+                &[1, 2, 3, 255],
+                "{label}: stored image pixels must remain intact"
+            );
+            assert_eq!(state.frames(63).len(), 1, "{label}: frames must remain");
+            assert!(state.animation(63).is_some(), "{label}");
+            assert!(state.virtual_placement(63, 1).is_some(), "{label}");
+            assert_eq!(state.in_flight_len_for_test(), 0, "{label}");
+
+            // The failed upload leaves no slot behind: a valid retry replaces.
+            state.feed("a=t,i=63,f=32,s=1,v=1;BQYH/w==");
+            assert_eq!(
+                state.image(63).unwrap().rgba.as_slice(),
+                &[5, 6, 7, 255],
+                "{label}"
+            );
+            assert!(state.virtual_placement(63, 1).is_none(), "{label}");
+            assert!(state.frames(63).is_empty(), "{label}");
+        }
+    }
+
+    /// Both images coexist until the replacement decodes, so a replacement
+    /// that cannot be charged alongside the stored one is refused and the
+    /// stored image is kept.
+    #[test]
+    fn chunked_retransmission_is_refused_when_both_images_cannot_be_charged() {
+        let limits = crate::GraphicsLimits {
+            image_bytes: 64,
+            retained_bytes: 64,
+            animation_bytes: 64,
+            transient_cpu_bytes: 512,
+            process_cpu_bytes: 512,
+            ..crate::GraphicsLimits::default()
+        };
+        let budget = crate::GraphicsBudget::isolated(limits).unwrap();
+        let other = budget.terminal_scope();
+        let mut state = KittyState::new(budget.clone());
+        let zero_64 = "AAAA".repeat(21) + "AA==";
+        let ones_64 = "////".repeat(21) + "/w==";
+        state.feed(&format!("a=t,i=46,f=32,s=4,v=4;{zero_64}"));
+        state.feed("a=p,i=46,p=1,U=1,c=1,r=1");
+        state.feed(&format!("a=t,i=46,f=32,s=4,v=4,m=1;{ones_64}"));
+        // The stored 64 bytes stay charged while the upload is buffered. With
+        // fewer than 64 bytes of process memory left, the replacement cannot
+        // decode beside them.
+        let free = limits.process_cpu_bytes - budget.usage().0;
+        let held = other.reserve_transient_cpu(free - 63).unwrap();
+        let result = state.feed_command(Command::parse("m=0;").unwrap());
+        assert!(matches!(
+            result.completion,
+            CommandCompletion::Finished(Some(CommandReply {
+                status: CommandStatus::NoSpace,
+                ..
+            }))
+        ));
+        assert!(state.take_completed_retirement().is_none());
+        assert_eq!(state.image(46).unwrap().rgba.as_slice(), &[0; 64]);
+        assert!(state.virtual_placement(46, 1).is_some());
+        assert_eq!(budget.usage(), (64 + held.bytes(), 64, 0, 0));
+        assert_eq!(budget.transient_usage().0, 0);
+        assert_eq!(budget.in_flight_usage(), (0, 0));
+        drop(held);
+
+        // With room for both, the same upload replaces the stored image and
+        // the old pixels' charge is released.
+        state.feed(&format!("a=t,i=46,f=32,s=4,v=4,m=1;{ones_64}"));
+        state.feed("m=0;");
+        assert_eq!(state.image(46).unwrap().rgba.as_slice(), &[255; 64]);
+        assert!(state.virtual_placement(46, 1).is_none());
+        assert_eq!(budget.usage().0, 64);
+        assert_eq!(budget.transient_usage().0, 0);
+        assert_eq!(budget.in_flight_usage(), (0, 0));
     }
 
     #[test]
@@ -4851,7 +5037,7 @@ mod tests {
         assert!(state.frame_in_flight.is_some());
         assert_eq!(state.in_flight.len(), 7);
         state.feed("a=t,i=61,f=32,s=1,v=1,m=1;BQYH");
-        assert!(state.image(61).is_none());
+        assert_eq!(state.image(61).unwrap().rgba.as_slice(), &[1, 2, 3, 255]);
         assert!(state.frame_in_flight.is_none());
         assert_eq!(state.in_flight.len(), 8);
         state.feed("i=61,m=0;/w==");

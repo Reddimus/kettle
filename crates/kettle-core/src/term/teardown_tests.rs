@@ -1085,7 +1085,7 @@ fn retransmission_releases_old_owners_through_a_real_pty() {
         let start = if synchronized { r"\033[?2026h" } else { "" };
         let end = if synchronized { r"\033[?2026l" } else { "" };
         let script = format!(
-            r"printf '\033_Ga=T,i=41,p=1,f=32,s=1,v=1;AQID/w==\033\\\033_Ga=p,i=41,p=2,U=1,c=1,r=1\033\\\033_Ga=p,i=41,p=3,P=41,Q=1,H=1,V=1\033\\\033_Ga=f,i=41,f=32,s=1,v=1,z=37;CQgH/w==\033\\\r\nUPLOAD_READY'; read first; printf '{start}\033_Ga=t,i=41,f=32,s=1,v=1,m=1;BQYH\033\\{end}\r\nUPLOAD_RETIRED'; read second; printf '\033_Gm=0;/w==\033\\\033_Ga=p,i=41,p=4\033\\\r\nUPLOAD_COMPLETE'"
+            r"printf '\033_Ga=T,i=41,p=1,f=32,s=1,v=1;AQID/w==\033\\\033_Ga=p,i=41,p=2,U=1,c=1,r=1\033\\\033_Ga=p,i=41,p=3,P=41,Q=1,H=1,V=1\033\\\033_Ga=f,i=41,f=32,s=1,v=1,z=37;CQgH/w==\033\\\r\nUPLOAD_READY'; read first; printf '\033_Ga=t,i=41,f=32,s=1,v=1,m=1;BQYH\033\\\r\nUPLOAD_STARTED'; read second; printf '{start}\033_Gm=0;/w==\033\\{end}\r\nUPLOAD_RETIRED'; read third; printf '\033_Ga=p,i=41,p=4\033\\\r\nUPLOAD_COMPLETE'"
         );
         let (tx, _rx) = crossbeam_channel::unbounded();
         let terminal = Terminal::new(
@@ -1123,6 +1123,16 @@ fn retransmission_releases_old_owners_through_a_real_pty() {
         wait_for("UPLOAD_READY");
         let root = Arc::downgrade(&terminal.images.lock().unwrap()[0].img.rgba);
         let frame = Arc::downgrade(&terminal.anims.lock().unwrap()[&41].imgs[1].rgba);
+        terminal.write(b"continue\n");
+        wait_for("UPLOAD_STARTED");
+        // The first chunk retires nothing: the old image stays in place
+        // until the replacement decodes.
+        assert_eq!(terminal.images.lock().unwrap().len(), 1);
+        assert_eq!(terminal.virtuals.lock().unwrap().len(), 1);
+        assert_eq!(terminal.relatives.lock().unwrap().len(), 1);
+        assert!(terminal.anims.lock().unwrap().contains_key(&41));
+        assert!(root.upgrade().is_some());
+        assert!(frame.upgrade().is_some());
         terminal.write(b"continue\n");
         wait_for("UPLOAD_RETIRED");
         assert!(terminal.images.lock().unwrap().is_empty());
