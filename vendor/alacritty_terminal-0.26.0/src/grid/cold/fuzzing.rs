@@ -856,8 +856,8 @@ pub(crate) fn rows_of(
 }
 
 /// The written leading spacers a widening to `c` keeps, found one spacer
-/// at a time: M3's `survivors`, kept as the oracle for the walk by runs
-/// ([`Shape::kept_leads`]).
+/// at a time: the first version of `survivors`, kept as the oracle for the
+/// walk by runs ([`Shape::kept_leads`]).
 pub(crate) fn survivors_by_spacer(
     shape: &Shape,
     st: &rewrap::State,

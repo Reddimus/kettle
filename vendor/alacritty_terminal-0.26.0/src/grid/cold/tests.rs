@@ -2165,9 +2165,9 @@ fn a_widening_keeps_spacers_by_runs() {
 // ------------------------------------------------------ the offset change
 
 /// The display-offset attribution per old row, walking the rows one at a
-/// time as the grid's loop does (M3's per-row rule, kept as an oracle for
-/// [`rewrap::offset_delta`]). `open`: every row wraps, and the loop stops
-/// at the end of the last one.
+/// time as the grid's loop does (the first, per-row rule, kept as an oracle
+/// for [`rewrap::offset_delta`]). `open`: every row wraps, and the loop
+/// stops at the end of the last one.
 fn walk_attribution(shape: &Shape, st: &State, w: u32, c: u32, open: bool) -> Vec<i32> {
     let k = if open { st.k } else { st.k.max(1) };
     let mut out = vec![0; k as usize];
