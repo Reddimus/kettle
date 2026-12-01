@@ -133,6 +133,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # A new target has no saved corpus yet, and one whose seeds no
+          # workspace sweep writes (the engine's cold_* targets) gets none
+          # from the step above; libFuzzer needs the directory to exist.
+          mkdir -p "$CORPUS"
           dictionary=()
           if [ -f "fuzz/dict/$TARGET.dict" ]; then
             dictionary=("-dict=$GITHUB_WORKSPACE/fuzz/dict/$TARGET.dict")
