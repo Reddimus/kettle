@@ -1145,6 +1145,13 @@ Use the recipes below rather than assuming `cargo test --workspace` covers them.
 `just vendor-check` combines `vendor-parser-check`, `vendor-pty-check`, and
 `vendor-clipboard-check`.
 The parser gate tests and lints `vte` with `ansi` and `alacritty_terminal`.
+In `alacritty_terminal`, `term/reader_tests.rs` compares the readers that walk
+history (copy, regex search, bracket, semantic and line searches, vi motions)
+with their versions from before they read rows through `grid/rows.rs`, kept in
+`term/search/legacy.rs`, on random output. Its ignored `reader_timings` test
+times both versions over 100,000 lines; run it with `cargo test --release
+--manifest-path vendor/Cargo.toml -p alacritty_terminal reader_timings --
+--ignored --nocapture`.
 The PTY gate uses `serde_support` for compatibility with serialized builders.
 The clipboard gate runs display-free Linux URI-list tests, then the X11 INCR
 paste test under `xvfb-run` when xvfb-run and xclip are installed. Other hosts

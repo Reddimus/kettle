@@ -3009,6 +3009,18 @@ expanding the ones it does not rewrite, and compacts history again afterward.
 Rows on screen are never compact, so code that slices a row (`row[..]`) is
 limited to rows on screen; debug builds assert it.
 
+Code that walks history reads it through grid calls that do not depend on how
+rows are stored, rather than holding `&Row` from `grid[line]`.
+`Grid::with_row`, `Grid::visit_rows` and `Grid::visit_rows_rev` lend rows to a
+closure for the length of the call; `Grid::visit_cells_after` and
+`Grid::visit_cells_before` visit the cells on either side of a point; and
+`Grid::row_end`, `Grid::row_ends`, `Grid::row_occupied` and
+`Grid::row_is_clear` describe how a row ends without its cells. The engine's
+copy, regex, bracket, semantic and line searches and vi motions use them.
+Kettle's own readers in `kettle-core` and `kettle-ui` still index rows. Once
+every reader uses these calls, history kept in another form only has to
+answer them.
+
 `scrollback-bytes` still counts each history line at the screen's full width.
 That keeps the line limit for a given budget where it was, and makes the
 budget an upper bound on the cells history stores.
