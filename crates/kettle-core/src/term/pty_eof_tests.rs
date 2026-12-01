@@ -424,6 +424,66 @@ fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
     )
 }
 
+/// A full PTY wakes its writer as soon as the program reads: `wait_writable`
+/// times out while nothing reads, and returns long before its timeout once a
+/// reader drains the input (the PTY input worker used to sleep a fixed
+/// millisecond per full buffer, which held large pastes to about 8 MB/s).
+#[cfg(unix)]
+#[test]
+fn wait_writable_returns_when_the_program_reads() {
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
+    use std::time::{Duration, Instant};
+    let (mut stdin, mut slave) = native_stdin_pair();
+    // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
+    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
+    // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
+    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
+    // Raw input, as a program reading a paste has it: no canonical line limit.
+    attrs.c_lflag &= !libc::ICANON;
+    assert_eq!(
+        // SAFETY: slave owns the live descriptor and attrs stays initialized from tcgetattr.
+        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
+        0
+    );
+    let chunk = [b'x'; 4096];
+    let mut queued = 0;
+    loop {
+        let written = stdin.try_write(&chunk).unwrap();
+        if written == 0 {
+            break;
+        }
+        queued += written;
+        assert!(queued < 64 << 20, "the PTY never filled");
+    }
+
+    let start = Instant::now();
+    stdin.wait_writable(Duration::from_millis(50));
+    assert!(
+        start.elapsed() >= Duration::from_millis(40),
+        "returned while full"
+    );
+    assert_eq!(stdin.try_write(&chunk).unwrap(), 0);
+
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        let mut buf = vec![0; 1 << 16];
+        let mut read = 0;
+        while read < queued {
+            read += slave.read(&mut buf).unwrap();
+        }
+        slave
+    });
+    let start = Instant::now();
+    stdin.wait_writable(Duration::from_secs(30));
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "did not wake when read"
+    );
+    assert!(stdin.try_write(&chunk).unwrap() > 0);
+    drop(reader.join().unwrap());
+}
+
 #[cfg(unix)]
 fn read_native_record(slave: &mut std::fs::File) -> Vec<u8> {
     use std::io::Read as _;

@@ -10266,6 +10266,30 @@ struct PendingPtyEof {
 }
 
 impl PtyStdin {
+    /// Wait up to `timeout` for the PTY to take more input, returning as soon
+    /// as it can (or reports an error or hangup, which the next write sees).
+    ///
+    /// A writer whose [`Self::try_write`] returned `Ok(0)` waits here instead
+    /// of sleeping a fixed time, so input moves as fast as the program reads
+    /// it rather than one kernel buffer per sleep. Without Unix readiness this
+    /// returns at once.
+    pub fn wait_writable(&self, timeout: std::time::Duration) {
+        #[cfg(unix)]
+        {
+            let mut fd = libc::pollfd {
+                fd: self.lease.fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let timeout_ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: fd is a live, exclusively writable pollfd and the count is one. An
+            // interrupted or failed poll only ends the wait early.
+            let _ = unsafe { libc::poll(&mut fd, 1, timeout_ms) };
+        }
+        #[cfg(not(unix))]
+        let _ = timeout;
+    }
+
     /// Try one exact write without waiting for Unix PTY capacity. `Ok(0)`
     /// means the nonblocking Unix descriptor would block.
     pub fn try_write(&mut self, bytes: &[u8]) -> Result<usize> {
