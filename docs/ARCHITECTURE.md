@@ -6415,6 +6415,9 @@ sized from the shaped text, and the same string is a polite live region.
 The chip is static: the resize or font change that shows it draws it, and
 `about_to_wait_inner` wakes once at its expiry (`resize_chip_wait`) for the
 frame that erases it, rather than redrawing it at the ~30 fps animation tick.
+Under `after-first`, `window_resize_chip` skips a resize that enters or leaves
+fullscreen or maximized (winit's live state at each committed resize; macOS
+reads fullscreen only) and clears a chip left up from before it.
 
 ### Paste consent and context-menu nesting
 

@@ -75,6 +75,49 @@ pub(super) fn font_size_chip(
     ws.accessibility_pending = true;
 }
 
+/// Whether the window is fullscreen or, outside macOS, maximized: a size the
+/// window manager sets in one step. macOS leaves zoom out because winit
+/// answers `is_maximized` there by briefly restyling a borderless window.
+pub(super) fn window_snapped(window: &winit::window::Window) -> bool {
+    window.fullscreen().is_some() || (!cfg!(target_os = "macos") && window.is_maximized())
+}
+
+/// After a committed window resize to `(cols, rows)`, show the size chip or
+/// end one that is up. `snapped` is whether the window is now fullscreen or
+/// maximized (`window_snapped`). `after-first` shows the chip while someone
+/// resizes the window, not for its first placement and not when it enters or
+/// leaves fullscreen or maximized: those land in one step, so the chip would
+/// only outlast the change. A chip still up from an earlier resize or font
+/// change would name a grid the window no longer has, so it goes too.
+pub(super) fn window_resize_chip(
+    ws: &mut WindowState,
+    mode: kettle_config::ResizeOverlayMode,
+    (cols, rows): (usize, usize),
+    snapped: bool,
+    now: std::time::Instant,
+) {
+    use kettle_config::ResizeOverlayMode as Mode;
+    let was_snapped = std::mem::replace(&mut ws.resize_snapped, snapped);
+    let shown = match mode {
+        Mode::Never => false,
+        Mode::Always => true,
+        Mode::AfterFirst => {
+            ws.seen_first_resize
+                && now.saturating_duration_since(ws.spawned_at)
+                    > std::time::Duration::from_millis(1500)
+                && !was_snapped
+                && !snapped
+        }
+    };
+    ws.seen_first_resize = true;
+    if shown {
+        ws.resize_overlay = Some((cols as u16, rows as u16, now));
+        ws.resize_overlay_label = None;
+    } else if ws.resize_overlay.take().is_some() && ws.resize_overlay_label.take().is_some() {
+        ws.accessibility_pending = true;
+    }
+}
+
 /// The tab bar's band: where it draws and where a dragged tab docks. A bottom
 /// bar sits above the search bar and a bottom status bar. A side strip excludes
 /// search and status bands, so the docking target matches what is painted.
@@ -638,20 +681,15 @@ impl App {
         self.resize_all(ws);
         // The reflow can move the line a keyboard-opened menu sits beside.
         self.follow_line_menu(ws);
-        let show_chip = match self.cfg.resize_overlay {
-            kettle_config::ResizeOverlayMode::Never => false,
-            kettle_config::ResizeOverlayMode::Always => true,
-            kettle_config::ResizeOverlayMode::AfterFirst => {
-                ws.seen_first_resize
-                    && ws.spawned_at.elapsed() > std::time::Duration::from_millis(1500)
-            }
-        };
-        ws.seen_first_resize = true;
-        if show_chip {
-            let (cols, rows) = self.grid_of(ws, self.area(ws));
-            ws.resize_overlay = Some((cols as u16, rows as u16, std::time::Instant::now()));
-            ws.resize_overlay_label = None;
-        }
+        let grid = self.grid_of(ws, self.area(ws));
+        let snapped = ws.window.as_deref().is_some_and(window_snapped);
+        window_resize_chip(
+            ws,
+            self.cfg.resize_overlay,
+            grid,
+            snapped,
+            std::time::Instant::now(),
+        );
     }
 
     /// After a font-size change the user asked for, from a key, a menu or

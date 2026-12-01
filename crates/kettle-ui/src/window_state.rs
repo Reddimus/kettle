@@ -1918,6 +1918,9 @@ pub(crate) struct WindowState {
     /// placement, not a user resize — `resize-overlay = after-first`
     /// (the default) skips it.
     pub(crate) seen_first_resize: bool,
+    /// Whether the window was fullscreen or maximized at its last committed
+    /// resize: leaving either state shows no size chip either.
+    pub(crate) resize_snapped: bool,
     /// When this WindowState was created. Session
     /// restore / `window-state = maximised` / tear-off creation deliver a
     /// short STORM of placement `Resized` events, not just one —
@@ -2389,6 +2392,7 @@ impl WindowState {
             tab_hint_peek: TabHintPeek::default(),
             picker_view: PickerView::default(),
             seen_first_resize: false,
+            resize_snapped: false,
             spawned_at: std::time::Instant::now(),
             pane_snapshots: Vec::new(),
             pane_snapshot_keys: Vec::new(),

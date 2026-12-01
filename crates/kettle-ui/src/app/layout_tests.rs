@@ -680,3 +680,81 @@ fn the_size_chip_caption_is_part_of_the_accessibility_key() {
     assert_ne!(fourteen, fifteen);
     assert_eq!(fourteen, key(Some("Font size 14 · 80×24")));
 }
+
+/// `resize-overlay = after-first` shows the size chip for a resize someone
+/// makes, not for the first placement or a change into or out of fullscreen
+/// or maximized, and such a change ends a chip that an earlier resize or font
+/// change left up. `always` shows it for every resize; `never` for none.
+#[test]
+fn fullscreen_and_maximize_changes_show_no_size_chip() {
+    use kettle_config::ResizeOverlayMode as Mode;
+    use std::time::Duration;
+    // Each step: the committed grid, whether the window is then fullscreen or
+    // maximized, and whether `after-first` shows the chip.
+    let steps = [
+        ((163, 48), false, false), // first placement
+        ((165, 48), false, true),  // a resize someone makes
+        ((240, 67), true, false),  // enter fullscreen or maximize
+        ((240, 65), true, false),  // a resize while fullscreen
+        ((165, 48), false, false), // leave it
+        ((167, 48), false, true),  // the next resize someone makes
+    ];
+    let mut ws = WindowState::new(1, Mux::new());
+    let placed = ws.spawned_at + Duration::from_secs(2);
+    for (i, &(grid, snapped, shown)) in steps.iter().enumerate() {
+        let now = placed + Duration::from_millis(100 * i as u64);
+        super::window_resize_chip(&mut ws, Mode::AfterFirst, grid, snapped, now);
+        let want = shown.then_some((grid.0 as u16, grid.1 as u16, now));
+        assert_eq!(ws.resize_overlay, want, "step {i}");
+    }
+
+    // A chip up from a drag or a font change ends when the window snaps.
+    let mut ws = WindowState::new(1, Mux::new());
+    super::window_resize_chip(&mut ws, Mode::AfterFirst, (80, 24), false, placed);
+    super::window_resize_chip(&mut ws, Mode::AfterFirst, (82, 24), false, placed);
+    assert!(ws.resize_overlay.is_some());
+    super::window_resize_chip(&mut ws, Mode::AfterFirst, (197, 51), true, placed);
+    assert_eq!(ws.resize_overlay, None);
+    ws.resize_overlay = Some((197, 51, placed));
+    ws.resize_overlay_label = Some("Font size 15 · 197×51".to_owned());
+    ws.accessibility_pending = false;
+    super::window_resize_chip(&mut ws, Mode::AfterFirst, (82, 24), false, placed);
+    assert_eq!((ws.resize_overlay, ws.resize_overlay_label), (None, None));
+    assert!(ws.accessibility_pending, "the live region empties");
+
+    // A restored window can open maximized: leaving it is no drag either.
+    let mut ws = WindowState::new(1, Mux::new());
+    super::window_resize_chip(&mut ws, Mode::AfterFirst, (197, 51), true, placed);
+    super::window_resize_chip(&mut ws, Mode::AfterFirst, (80, 24), false, placed);
+    assert_eq!(ws.resize_overlay, None);
+
+    for (mode, shown) in [(Mode::Always, true), (Mode::Never, false)] {
+        let mut ws = WindowState::new(1, Mux::new());
+        for (i, &(grid, snapped, _)) in steps.iter().enumerate() {
+            super::window_resize_chip(&mut ws, mode, grid, snapped, placed);
+            assert_eq!(ws.resize_overlay.is_some(), shown, "{mode:?} step {i}");
+        }
+    }
+}
+
+/// The window resize path asks `window_resize_chip` with the window's live
+/// fullscreen-or-maximized state, and macOS never asks winit's
+/// `is_maximized`, which restyles a borderless window to answer.
+#[test]
+fn window_resizes_pass_the_snapped_state_to_the_size_chip() {
+    let src = include_str!("layout.rs");
+    let apply = src
+        .split("pub(super) fn apply_window_resize(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("apply_window_resize body");
+    assert!(apply.contains("ws.window.as_deref().is_some_and(window_snapped)"));
+    assert!(apply.contains("window_resize_chip("));
+    assert!(!apply.contains("ws.resize_overlay ="));
+    let snapped = src
+        .split("pub(super) fn window_snapped(")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("window_snapped body");
+    assert!(snapped.contains("!cfg!(target_os = \"macos\") && window.is_maximized()"));
+}

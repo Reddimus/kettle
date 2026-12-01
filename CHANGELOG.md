@@ -1207,6 +1207,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- Entering or leaving fullscreen, or maximizing or restoring a window, no
+  longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
+  the window had settled. Resizing a window by hand still shows it.
+
 - OSC 52 copy notices dismiss after seven seconds or when you type in the pane.
 
 - Fixed mouse hover tracking, stepper clicks, and submenu dwell and diagonal

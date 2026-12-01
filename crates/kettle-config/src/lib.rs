@@ -1355,7 +1355,8 @@ pub enum ResizeOverlayMode {
     Always,
     Never,
     /// Every resize EXCEPT the first one after window creation (the
-    /// initial placement isn't a user action) — Ghostty's default.
+    /// initial placement isn't a user action) and those that enter or leave
+    /// fullscreen or maximized, which the window manager makes in one step.
     AfterFirst,
 }
 
@@ -2116,7 +2117,8 @@ pub struct Config {
     pub scrollbar_width: f32,
     /// Ghostty parity: when to show the transient `cols×rows`
     /// chip during a live window resize. Default `after-first` (every
-    /// resize except the initial window placement).
+    /// resize except the initial window placement and entering or leaving
+    /// fullscreen or maximized).
     pub resize_overlay: ResizeOverlayMode,
     /// Explicit split-divider/border color for *inactive* panes (else
     /// theme `palette[8]`, the dim color).
