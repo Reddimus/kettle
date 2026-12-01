@@ -424,64 +424,93 @@ fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
     )
 }
 
-/// A full PTY wakes its writer as soon as the program reads: `wait_writable`
-/// times out while nothing reads, and returns long before its timeout once a
-/// reader drains the input (the PTY input worker used to sleep a fixed
-/// millisecond per full buffer, which held large pastes to about 8 MB/s).
 #[cfg(unix)]
 #[test]
 fn wait_writable_returns_when_the_program_reads() {
     use std::io::Read as _;
     use std::os::fd::AsRawFd as _;
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    const FILL_WAIT: Duration = Duration::from_millis(50);
+    const IO_DEADLINE: Duration = Duration::from_secs(2);
+    const WRITABLE_WAIT: Duration = Duration::from_secs(5);
+
     let (mut stdin, mut slave) = native_stdin_pair();
     // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
     let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
     // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
     assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
-    // Raw input, as a program reading a paste has it: no canonical line limit.
-    attrs.c_lflag &= !libc::ICANON;
+    // SAFETY: attrs is initialized and exclusively borrowed for cfmakeraw.
+    unsafe { libc::cfmakeraw(&mut attrs) };
+    attrs.c_cc[libc::VMIN] = 1;
+    attrs.c_cc[libc::VTIME] = 0;
     assert_eq!(
-        // SAFETY: slave owns the live descriptor and attrs stays initialized from tcgetattr.
+        // SAFETY: slave owns the live descriptor and attrs contains valid raw settings.
         unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
         0
     );
-    let chunk = [b'x'; 4096];
-    let mut queued = 0;
+
+    let payload: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+    let mut pending = payload.as_slice();
+    let filling = Instant::now();
     loop {
-        let written = stdin.try_write(&chunk).unwrap();
-        if written == 0 {
+        assert!(
+            filling.elapsed() < IO_DEADLINE,
+            "the full PTY never blocked the wait"
+        );
+        assert!(!pending.is_empty(), "the PTY never filled");
+        let written = stdin.try_write(pending).unwrap();
+        pending = &pending[written..];
+        if written != 0 {
+            continue;
+        }
+
+        // Linux can move queued input into the slave's line discipline before
+        // the program reads. Keep filling through early wakes until a wait blocks.
+        let waiting = Instant::now();
+        stdin.wait_writable(FILL_WAIT).unwrap();
+        if waiting.elapsed() >= FILL_WAIT {
             break;
         }
-        queued += written;
-        assert!(queued < 64 << 20, "the PTY never filled");
     }
 
-    let start = Instant::now();
-    stdin.wait_writable(Duration::from_millis(50));
-    assert!(
-        start.elapsed() >= Duration::from_millis(40),
-        "returned while full"
-    );
-    assert_eq!(stdin.try_write(&chunk).unwrap(), 0);
-
+    let len = payload.len();
+    let (received_tx, received_rx) = mpsc::channel();
+    let draining = Instant::now();
     let reader = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        let mut buf = vec![0; 1 << 16];
-        let mut read = 0;
-        while read < queued {
-            read += slave.read(&mut buf).unwrap();
-        }
-        slave
+        let mut received = vec![0; len];
+        let result = slave.read_exact(&mut received).map(|()| received);
+        let _ = received_tx.send((slave, result));
     });
-    let start = Instant::now();
-    stdin.wait_writable(Duration::from_secs(30));
+    // Wait before retrying the first blocked write so this also checks readiness.
+    while !pending.is_empty() {
+        stdin.wait_writable(WRITABLE_WAIT).unwrap();
+        assert!(
+            draining.elapsed() < IO_DEADLINE,
+            "writer did not wake when read"
+        );
+        let written = stdin.try_write(pending).unwrap();
+        pending = &pending[written..];
+    }
+    let (_slave, received) = received_rx
+        .recv_timeout(IO_DEADLINE)
+        .expect("the program did not receive the full input");
     assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "did not wake when read"
+        received.unwrap() == payload,
+        "the PTY changed the input byte stream"
     );
-    assert!(stdin.try_write(&chunk).unwrap() > 0);
-    drop(reader.join().unwrap());
+    reader.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_writable_reports_slave_hangup() {
+    use std::time::Duration;
+
+    let (stdin, slave) = native_stdin_pair();
+    drop(slave);
+    assert!(stdin.wait_writable(Duration::from_secs(1)).is_err());
 }
 
 #[cfg(unix)]

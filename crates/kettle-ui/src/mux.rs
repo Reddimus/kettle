@@ -533,14 +533,12 @@ impl PtyInputQueue {
                     &worker_waker,
                     &worker_backpressured,
                     |bytes| {
-                        // A full PTY: wait up to the worker's 1 ms backoff for the
-                        // program to read, then try again, so a large paste moves
-                        // as fast as it is read instead of one buffer per sleep.
+                        // Retry when the PTY has room, up to the worker's 1 ms backoff.
                         let written = pty_stdin.try_write(bytes)?;
                         if written != 0 {
                             return Ok(written);
                         }
-                        pty_stdin.wait_writable(Duration::from_millis(1));
+                        pty_stdin.wait_writable(Duration::from_millis(1))?;
                         pty_stdin.try_write(bytes)
                     },
                 );

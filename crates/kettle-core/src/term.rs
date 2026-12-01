@@ -10275,14 +10275,14 @@ struct PendingPtyEof {
 }
 
 impl PtyStdin {
-    /// Wait up to `timeout` for the PTY to take more input, returning as soon
-    /// as it can (or reports an error or hangup, which the next write sees).
+    /// Wait up to `timeout` for the PTY to take more input. A hangup or poll
+    /// error is returned to the caller, even if the master can still accept bytes.
     ///
     /// A writer whose [`Self::try_write`] returned `Ok(0)` waits here instead
     /// of sleeping a fixed time, so input moves as fast as the program reads
     /// it rather than one kernel buffer per sleep. Without Unix readiness this
     /// returns at once.
-    pub fn wait_writable(&self, timeout: std::time::Duration) {
+    pub fn wait_writable(&self, timeout: std::time::Duration) -> Result<()> {
         #[cfg(unix)]
         {
             let mut fd = libc::pollfd {
@@ -10291,12 +10291,21 @@ impl PtyStdin {
                 revents: 0,
             };
             let timeout_ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
-            // SAFETY: fd is a live, exclusively writable pollfd and the count is one. An
-            // interrupted or failed poll only ends the wait early.
-            let _ = unsafe { libc::poll(&mut fd, 1, timeout_ms) };
+            // SAFETY: fd is a live, exclusively writable pollfd and the count is one.
+            let result = unsafe { libc::poll(&mut fd, 1, timeout_ms) };
+            if result < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error).context("cannot poll PTY input for writability");
+                }
+            }
+            if fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                anyhow::bail!("PTY input is unavailable (poll events: {:#x})", fd.revents);
+            }
         }
         #[cfg(not(unix))]
         let _ = timeout;
+        Ok(())
     }
 
     /// Try one exact write without waiting for Unix PTY capacity. `Ok(0)`
