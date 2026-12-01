@@ -19,7 +19,7 @@ use crate::term::cell::{Cell, CellExtra, Flags, Hyperlink};
 use crate::vte::ansi::{Color, NamedColor, Rgb};
 
 use super::codec::{self, Block, BlockBuilder, Caps, Decoded, NAMED, RecMeta};
-use super::reference::reflow_ref;
+use super::reference::{reflow_ref, reflow_ref_open};
 use super::rewrap;
 use super::shape::{Shape, shape_of};
 
@@ -200,7 +200,7 @@ impl Default for Pen {
 }
 
 impl Pen {
-    fn random(e: &mut impl Entropy, links: &[Hyperlink]) -> Self {
+    pub(crate) fn random(e: &mut impl Entropy, links: &[Hyperlink]) -> Self {
         if e.chance(1, 3) {
             return Pen::default();
         }
@@ -826,10 +826,68 @@ pub(crate) fn check_codec(
     (enc, lines)
 }
 
+/// Every row of a line at width `w` in state `st` ([`rewrap::materialize`]).
+pub(crate) fn rows_of(
+    shape: &Shape,
+    written: &[Cell],
+    st: &rewrap::State,
+    w: u32,
+    open: bool,
+) -> Vec<Row<Cell>> {
+    let mut rows = Vec::new();
+    let mut first = 0;
+    // `count` is a `u32`: ask in pieces.
+    while first < st.k {
+        let count = (st.k - first).min(u64::from(u32::MAX)) as u32;
+        rewrap::materialize(
+            shape,
+            written,
+            st,
+            w,
+            open,
+            Flags::empty(),
+            first,
+            count,
+            &mut |r| rows.push(r),
+        );
+        first += u64::from(count);
+    }
+    rows
+}
+
+/// The sum of the attribution of the last `below` rows.
+pub(crate) fn attribution_below(attribution: &[i32], below: u64) -> i64 {
+    let below = (below as usize).min(attribution.len());
+    attribution[attribution.len() - below..]
+        .iter()
+        .map(|&a| i64::from(a))
+        .sum()
+}
+
+/// Check [`rewrap::offset_delta`] against an attribution list for several
+/// counts of rows below the view.
+fn check_offsets(
+    shape: &Shape,
+    st: &rewrap::State,
+    w: usize,
+    c: usize,
+    open: bool,
+    attribution: &[i32],
+) {
+    let k = st.k;
+    for below in [0, 1, 2, k / 2, k.saturating_sub(1), k, k + 3] {
+        assert_eq!(
+            rewrap::offset_delta(shape, st, w as u32, c as u32, open, below),
+            attribution_below(attribution, below),
+            "offset of {below} rows below the view, {w} -> {c}, open {open}"
+        );
+    }
+}
+
 /// Rewrap a complete regular line through `widths` with [`rewrap::step`]
 /// and [`rewrap::materialize`], and check each step against
 /// [`reflow_ref`] on the rows the step before gave: rows, row counts and
-/// the display-offset attribution.
+/// [`rewrap::offset_delta`] against the reference's attribution.
 pub(crate) fn check_rewrap(
     line: &DecodedLine,
     original: &[Row<Cell>],
@@ -839,57 +897,136 @@ pub(crate) fn check_rewrap(
     let shape = line.shape(w0 as u32);
     let mut st = rewrap::written_state(&shape);
     let mut rows = original.to_vec();
-    let mut got = Vec::new();
-    rewrap::materialize(
-        &shape,
-        &line.written,
-        &st,
-        w0 as u32,
-        Flags::empty(),
-        &mut got,
-    );
+    let got = rows_of(&shape, &line.written, &st, w0 as u32, false);
     assert_eq!(got, rows, "the written state is the written rows");
     let mut w = w0;
     for &c in widths {
         if c == w || c < 2 {
             continue;
         }
-        let (next, attribution) = rewrap::step(&shape, &st, w as u32, c as u32);
-        let (want, want_attribution) = reflow_ref(rows, w, c);
-        got.clear();
-        rewrap::materialize(
-            &shape,
-            &line.written,
-            &next,
-            c as u32,
-            Flags::empty(),
-            &mut got,
+        let next = rewrap::step(&shape, &st, w as u32, c as u32);
+        // A cut never falls before the line's last row ([`check_open`] and
+        // `carry_cells` rely on it).
+        assert!(
+            next.l >= shape.boundary(next.h, next.k - 1, c as u32),
+            "{next:?}"
         );
+        let (want, attribution) = reflow_ref(rows, w, c);
+        let got = rows_of(&shape, &line.written, &next, c as u32, false);
         assert_eq!(next.k as usize, want.len(), "rows after {w} -> {c}");
         assert_eq!(got.len(), want.len(), "materialized rows after {w} -> {c}");
         for (r, (a, b)) in got.iter().zip(&want).enumerate() {
             assert!(a == b, "row {r} after {w} -> {c}: {a:?} vs {b:?}");
         }
-        assert_eq!(
-            attribution, want_attribution,
-            "attribution after {w} -> {c}"
-        );
-        let k = st.k;
-        for below in [0, 1, k / 2, k.saturating_sub(1), k] {
-            let sum: i64 = attribution[(k - below.min(k)) as usize..]
-                .iter()
-                .map(|&a| i64::from(a))
-                .sum();
-            assert_eq!(
-                rewrap::attribution_below(&shape, &st, w as u32, c as u32, below),
-                sum
-            );
-        }
-        assert_eq!(rewrap::step_state(&shape, &st, w as u32, c as u32), next);
+        check_offsets(&shape, &st, w, c, false, &attribution);
         rows = want;
         st = next;
         w = c;
     }
+}
+
+/// The carry as the grid's loop first uses it: when widening, the row's
+/// wrap and a trailing leading spacer come off before the next row is
+/// pulled in.
+pub(crate) fn carry_used(mut carry: Vec<Cell>, widening: bool) -> Vec<Cell> {
+    if widening && let Some(last) = carry.last_mut() {
+        last.flags.remove(Flags::WRAPLINE);
+        if last.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            carry.pop();
+        }
+    }
+    carry
+}
+
+/// What [`check_open`] saw.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OpenSeen {
+    pub steps: u64,
+    pub cells: u64,
+    pub spacers: u64,
+    pub none: u64,
+    /// Widenings that carried the whole cold part.
+    pub emptied: u64,
+}
+
+/// Step the cold part of an open regular line (`cold`: its rows, all
+/// wrapping) through `widths` with [`rewrap::step_open`], and check each
+/// step against [`reflow_ref_open`]: the rows that stay cold, the carry
+/// and the display-offset change.
+pub(crate) fn check_open(
+    line: &DecodedLine,
+    cold: &[Row<Cell>],
+    w0: usize,
+    widths: &[usize],
+) -> OpenSeen {
+    let mut seen = OpenSeen::default();
+    let shape = line.shape(w0 as u32);
+    let mut st = rewrap::written_state(&shape);
+    st.k = shape.k0;
+    let mut rows = cold.to_vec();
+    assert_eq!(rows_of(&shape, &line.written, &st, w0 as u32, true), rows);
+    let mut w = w0;
+    for &c in widths {
+        if c == w || c < 2 {
+            continue;
+        }
+        let (next, carry) = rewrap::step_open(&shape, &st, w as u32, c as u32);
+        // Nor before the end of an open line's cold rows: no carried cell
+        // is cut.
+        assert!(
+            next.l >= shape.boundary(next.h, next.k, c as u32),
+            "{next:?}"
+        );
+        let (want, attribution, want_carry) = reflow_ref_open(rows, w, c);
+        let got = rows_of(&shape, &line.written, &next, c as u32, true);
+        assert_eq!(next.k as usize, want.len(), "rows after {w} -> {c}");
+        for (r, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!(a == b, "row {r} after {w} -> {c}: {a:?} vs {b:?}");
+        }
+        assert!(
+            want_carry.len() < c && (carry.len() as usize) < c,
+            "a carry is less than a row"
+        );
+        let cells = rewrap::carry_cells(&shape, &line.written, 0, &carry, c > w, Flags::empty());
+        let (a, b) = (
+            carry_used(cells, c > w),
+            carry_used(want_carry.clone(), c > w),
+        );
+        assert_eq!(
+            a.len(),
+            b.len(),
+            "carry {carry:?} after {w} -> {c}: {want_carry:?}"
+        );
+        for (x, y) in a.iter().zip(&b) {
+            assert!(
+                same_cell(x, y),
+                "carry {carry:?} after {w} -> {c}: {x:?} vs {y:?}"
+            );
+        }
+        assert_eq!(
+            carry.is_empty(),
+            want_carry.is_empty(),
+            "carry {carry:?}: {want_carry:?}"
+        );
+        if c > w && want_carry.len() == 1 && carry_used(want_carry, true).is_empty() {
+            assert_eq!(carry, rewrap::Carry::Spacer, "a lone spacer");
+        }
+        check_offsets(&shape, &st, w, c, true, &attribution);
+        seen.steps += 1;
+        match carry {
+            rewrap::Carry::None => seen.none += 1,
+            rewrap::Carry::Cells(_) => seen.cells += 1,
+            rewrap::Carry::Spacer => seen.spacers += 1,
+        }
+        if next.k == 0 {
+            seen.emptied += 1;
+            break;
+        }
+        rows = want;
+        st = next;
+        w = c;
+    }
+    seen
 }
 
 // ---------------------------------------------------------- entry points
@@ -918,7 +1055,15 @@ pub fn codec(data: &[u8]) {
     let caps = caps(&mut e);
     let links = link_pool();
     let lines = 1 + e.below(12) as usize;
-    let rows = rows(&mut e, width, lines, Mix::Any, &links);
+    let mut rows = rows(&mut e, width, lines, Mix::Any, &links);
+    // Sometimes the newest line is open: the first rows of a printed one.
+    if e.chance(1, 2) {
+        let line = printed_line(&mut e, width, &links);
+        if line.len() >= 2 {
+            let k = 1 + e.below(line.len() as u64 - 1) as usize;
+            rows.extend_from_slice(&line[..k]);
+        }
+    }
     let (enc, decoded) = check_codec(&rows, width, &caps);
     if width < 2 {
         return;
@@ -926,8 +1071,13 @@ pub fn codec(data: &[u8]) {
     let widths: Vec<usize> = (0..e.below(5)).map(|_| 2 + e.below(200) as usize).collect();
     for (l, d) in enc.lines.iter().zip(&decoded) {
         let original = &rows[l.rows.clone()];
-        if l.complete && !l.irregular {
+        if l.irregular {
+            continue;
+        }
+        if l.complete {
             check_rewrap(d, original, width, &widths);
+        } else {
+            check_open(d, original, width, &widths);
         }
     }
 }
@@ -972,22 +1122,27 @@ pub fn decode(data: &[u8]) {
     }
     if let Some(layout) = layout {
         let shape = shape_of(&layout.recs, &layout.map, block.width() as u32);
+        let cells = decoded.as_ref().map_or(&[][..], |d| &d.cells);
         let st = rewrap::written_state(&shape);
         for (w, c) in [(shape.w0.max(2), 2), (2, 3), (shape.w0.max(2), 200)] {
-            let next = rewrap::step_state(&shape, &st, w, c);
-            let _ = rewrap::trim_front(&shape, &next, c, next.k / 2);
-            let _ = rewrap::rows_nat(&shape, 0, c);
-            if next.k <= 512 {
-                let mut out = Vec::new();
-                rewrap::materialize(
-                    &shape,
-                    decoded.as_ref().map_or(&[][..], |d| &d.cells),
-                    &next,
-                    c,
-                    Flags::empty(),
-                    &mut out,
-                );
-                assert_eq!(out.len() as u64, next.k);
+            for open in [false, true] {
+                let (next, carry) = if open {
+                    rewrap::step_open(&shape, &st, w, c)
+                } else {
+                    (rewrap::step(&shape, &st, w, c), rewrap::Carry::None)
+                };
+                let _ = rewrap::offset_delta(&shape, &st, w, c, open, st.k / 2);
+                let _ = rewrap::trim_front(&shape, &next, c, next.k / 2);
+                let _ = rewrap::rows_nat(&shape, 0, c);
+                if carry.len() <= 512 {
+                    let carried =
+                        rewrap::carry_cells(&shape, cells, 0, &carry, c > w, Flags::empty());
+                    assert_eq!(carried.len() as u64, carry.len());
+                }
+                if next.k <= 512 {
+                    let out = rows_of(&shape, cells, &next, c, open);
+                    assert_eq!(out.len() as u64, next.k);
+                }
             }
         }
     }

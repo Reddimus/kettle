@@ -1,7 +1,9 @@
 //! The grid's reflow loop for a run of history rows, ported verbatim from
 //! `grid/resize.rs` (`grow_columns` and `shrink_columns`, without the
 //! cursor, the view and the screen). Irregular lines are rewrapped with it,
-//! and the tests check [`super::rewrap`] and it against the grid itself.
+//! a run that reaches the open newest line hands the hot pass its carry
+//! ([`reflow_ref_open`]), and the tests check [`super::rewrap`] and it
+//! against the grid itself.
 
 use std::cmp::min;
 use std::mem;
@@ -10,23 +12,50 @@ use crate::grid::{GridCell, Row};
 use crate::index::Column;
 use crate::term::cell::{Cell, Flags};
 
-use super::rewrap::Attribution;
+/// Per original row of a run, oldest first, how a column change moves the
+/// rows below the view: `+n` for the rows a narrowing adds while
+/// processing it, `-1` when a widening drops it. [`super::rewrap`] sums the
+/// same rule without a list ([`super::rewrap::offset_delta`]).
+pub type Attribution = Vec<i32>;
 
 /// Reflow `rows` (oldest first, `from` columns wide) to `to` columns, as
-/// the grid's resize would reflow them in history. Returns the new rows and,
-/// per original row, how it moves the rows below the view (as
-/// [`super::rewrap::step`]).
+/// the grid's resize would reflow them in history. Returns the new rows and
+/// their [`Attribution`].
 ///
 /// The run should end with a complete line. If its last row still wraps, a
 /// narrowing keeps the cells it would carry into the next row as one more
-/// row of their own.
+/// row of their own; [`reflow_ref_open`] hands them back instead.
 pub fn reflow_ref(rows: Vec<Row<Cell>>, from: usize, to: usize) -> (Vec<Row<Cell>>, Attribution) {
+    let (rows, attribution, _) = reflow(rows, from, to, false);
+    (rows, attribution)
+}
+
+/// [`reflow_ref`] for a run whose last line goes on in the hot rows (an
+/// irregular run that reaches the open newest line). Also returns the
+/// loop's state where the run ends, which the hot pass starts from: the
+/// cells `buffered` when narrowing, or when widening the last row if it
+/// wraps and is short (the row being filled, which the next row is pulled
+/// into). Either is shorter than one row.
+pub fn reflow_ref_open(
+    rows: Vec<Row<Cell>>,
+    from: usize,
+    to: usize,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
+    reflow(rows, from, to, true)
+}
+
+fn reflow(
+    rows: Vec<Row<Cell>>,
+    from: usize,
+    to: usize,
+    open: bool,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
     match to.cmp(&from) {
-        std::cmp::Ordering::Greater => grow(rows, to),
-        std::cmp::Ordering::Less => shrink(rows, to),
+        std::cmp::Ordering::Greater => grow(rows, to, open),
+        std::cmp::Ordering::Less => shrink(rows, to, open),
         std::cmp::Ordering::Equal => {
             let n = rows.len();
-            (rows, vec![0; n])
+            (rows, vec![0; n], Vec::new())
         }
     }
 }
@@ -37,7 +66,11 @@ fn lead_spacer() -> Cell {
     cell
 }
 
-fn grow(rows: Vec<Row<Cell>>, columns: usize) -> (Vec<Row<Cell>>, Attribution) {
+fn grow(
+    rows: Vec<Row<Cell>>,
+    columns: usize,
+    open: bool,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
     let should_reflow = |row: &Row<Cell>| -> bool {
         let len = row.len();
         len > 0 && len < columns && row[Column(len - 1)].flags.contains(Flags::WRAPLINE)
@@ -98,15 +131,27 @@ fn grow(rows: Vec<Row<Cell>>, columns: usize) -> (Vec<Row<Cell>>, Attribution) {
 
         out.push(row);
     }
+    // An open run ends with the row being filled, if it is short and wraps.
+    let mut carry = Vec::new();
+    if open && out.last().is_some_and(should_reflow) {
+        carry = out
+            .pop()
+            .map(|row| row.into_iter().cloned().collect())
+            .unwrap_or_default();
+    }
     for row in &mut out {
         if row.len() < columns {
             row.grow(columns);
         }
     }
-    (out, attribution)
+    (out, attribution, carry)
 }
 
-fn shrink(rows: Vec<Row<Cell>>, columns: usize) -> (Vec<Row<Cell>>, Attribution) {
+fn shrink(
+    rows: Vec<Row<Cell>>,
+    columns: usize,
+    open: bool,
+) -> (Vec<Row<Cell>>, Attribution, Vec<Cell>) {
     let mut attribution = vec![0; rows.len()];
     let mut out: Vec<Row<Cell>> = Vec::with_capacity(rows.len());
     let mut buffered: Option<Vec<Cell>> = None;
@@ -195,6 +240,9 @@ fn shrink(rows: Vec<Row<Cell>>, columns: usize) -> (Vec<Row<Cell>>, Attribution)
             row = Row::from_vec(wrapped, occ);
         }
     }
+    if open {
+        return (out, attribution, buffered.unwrap_or_default());
+    }
     if let Some(cells) = buffered {
         // The run ended inside a line: keep what it carried as a row.
         let occ = cells.len();
@@ -202,5 +250,5 @@ fn shrink(rows: Vec<Row<Cell>>, columns: usize) -> (Vec<Row<Cell>>, Attribution)
         cells.resize_with(columns.max(occ), Cell::default);
         out.push(Row::from_vec(cells, occ));
     }
-    (out, attribution)
+    (out, attribution, Vec::new())
 }

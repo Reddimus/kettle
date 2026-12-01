@@ -85,6 +85,12 @@ pub struct Shape {
     written: u64,
     wide: Vec<WideRun>,
     leads: Vec<LeadRun>,
+    /// The stored cells end with a leading spacer and the line goes on past
+    /// them, with a wide character at `d`: the first hot cell of an open
+    /// line's cold part, or the first cell of the next record. `wide` then
+    /// ends with `d`, and the next unit pushed, or a record that ends the
+    /// line, takes it back.
+    lead_end: bool,
 }
 
 /// The shape of a line whose records, in order, are `records`, with cell
@@ -114,6 +120,7 @@ impl Shape {
         self.written = 0;
         self.wide.clear();
         self.leads.clear();
+        self.lead_end = false;
     }
 
     pub fn wide_runs(&self) -> &[WideRun] {
@@ -127,6 +134,15 @@ impl Shape {
     /// Written cells, leading spacers included.
     pub fn written_len(&self) -> u64 {
         self.written
+    }
+
+    /// Whether the stored cells end with a leading spacer that the line
+    /// goes on past: the cold part of an open line, whose first hot cell
+    /// was printed wide. [`Shape::is_wide`] counts a wide cell at `d`, so
+    /// the cold part's last row ends where the written one did, before the
+    /// spacer, whatever the hot row holds by now.
+    pub fn lead_end(&self) -> bool {
+        self.lead_end
     }
 
     /// Append the line's next record; `entries` are its cell-map entries.
@@ -146,6 +162,11 @@ impl Shape {
             u64::from(rec.cells),
             "a cell map that disagrees"
         );
+        if self.lead_end && !rec.cont {
+            // The line ends here: an erased continuation row follows the
+            // spacer, or the line is irregular. No wide cell comes next.
+            self.take_lead_end();
+        }
         if rec.nonempty() > 0 {
             self.n = start + u64::from(rec.nonempty());
         }
@@ -167,6 +188,9 @@ impl Shape {
         if count == 0 {
             return;
         }
+        if self.lead_end {
+            self.take_lead_end();
+        }
         match kind {
             K_WIDE => {
                 self.push_wide(self.d, count, 2);
@@ -181,10 +205,28 @@ impl Shape {
             K_LEAD => {
                 self.push_lead(self.written, self.d, count);
                 self.written = self.written.saturating_add(count);
+                // Until another unit follows, the spacer says the next cell
+                // is wide.
+                self.push_wide(self.d, 1, 0);
+                self.lead_end = true;
             }
             _ => {
                 self.d = self.d.saturating_add(count);
                 self.written = self.written.saturating_add(count);
+            }
+        }
+    }
+
+    /// Take back the wide character at `d` that a trailing leading spacer
+    /// implied: the next unit is the line's own next cell.
+    fn take_lead_end(&mut self) {
+        self.lead_end = false;
+        if let Some(last) = self.wide.last_mut() {
+            debug_assert_eq!(last.last(), self.d, "the implied wide cell");
+            if last.count == 1 {
+                self.wide.pop();
+            } else {
+                last.count -= 1;
             }
         }
     }
