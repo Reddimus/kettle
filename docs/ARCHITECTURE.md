@@ -2826,18 +2826,24 @@ whole scrollback buffer:
   until the user explicitly retries navigation.
 - **Work is hybrid and bounded.** Typing searches at most 1000 physical lines
   around the viewport immediately. When that finds nothing, a 500 ms idle
-  deadline advances through nominal 1000-line history ranges, with at most one
-  bounded core work slice per event-loop turn; explicit Next/Previous starts
-  the same resumable traversal immediately. Nearby highlights cover the visible
+  deadline advances through nominal 1000-line history ranges; explicit
+  Next/Previous starts the same resumable traversal immediately. Each
+  event-loop turn holds the grid lock for about `SEARCH_TURN_BUDGET` (8 ms):
+  the traversal runs bounded core work slices for three quarters of it and
+  the exact count for the rest, each at least one slice per turn. Searching
+  1,000,000 lines of 160 columns takes about 200 turns, against about 3,900
+  at one slice per turn. The slices themselves cost about a microsecond per
+  row, since they inspect every column, blank ones included. Nearby highlights cover the visible
   viewport plus 100 physical lines on each side.
   One synchronous regex invocation receives at most 64 KiB of UTF-8. One
   bounded core call has the same 64 KiB aggregate text ceiling plus limits of
   262,144 inspected terminal cells and 256 complete logical-line haystacks.
   Reaching an aggregate work ceiling returns an exact continuation at the first
   unscanned hard logical line; it never splits a complete logical line, never
-  sets Results limited, and the UI resumes it on a later event-loop turn. The
-  nearby phase, background traversal, and visible projection each run at most
-  one such core work slice per turn; visible projection yields to foreground
+  sets Results limited, and the UI resumes it with the next slice. The nearby
+  phase and visible projection each run at most one such core work slice per
+  turn, and the background traversal and exact count as many as fit their
+  share of the turn's budget; visible projection yields to foreground
   navigation and resumes on the next turn.
 
   A single soft-wrapped logical haystack is separately capped at 256 physical

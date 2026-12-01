@@ -1221,6 +1221,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   is more than 262,144 cells away is now selected alone, as an unmatched one
   is.
 
+- Find reaches old scrollback sooner. Each frame now scans history for up to
+  8 ms instead of one bounded step, so finding the oldest of 1,000,000 lines
+  takes about 200 frames instead of about 3,900, and the window keeps drawing
+  between them. The match count finishes in about 650 frames instead of
+  5,300.
+
 - Entering or leaving fullscreen, or maximizing or restoring a window, no
   longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
   the window had settled. Resizing a window by hand still shows it, and so

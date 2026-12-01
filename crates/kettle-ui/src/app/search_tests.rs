@@ -1668,3 +1668,91 @@ fn search_step_match_in_anchored_fast_path_clears_stale_visible_and_preserves_fo
     let next_focus = ws.search.focused.expect("stepped focus");
     assert_ne!(next_focus, first_focus);
 }
+
+/// A pane whose oldest line holds `needle`, under `lines` filler lines, and a
+/// find bar that has searched for it and then asked for an older match
+/// (Shift+Return), as C31's history search does.
+fn deep_search_fixture(lines: usize) -> (WindowState, u64) {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(80, 24));
+        term.grid_mut().update_history(lines + 100);
+        let mut parser: Processor = Default::default();
+        parser.advance(&mut *term, b"needle\r\n");
+        parser.advance(&mut *term, "plain filler line\r\n".repeat(lines).as_bytes());
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("needle", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    App::update_search_for_pane_within(&mut ws, pane, 0, std::time::Duration::ZERO);
+    App::search_step_match_in(&mut ws, true);
+    (ws, pane)
+}
+
+/// Turns until the search focuses the oldest line, each given `budget`.
+fn turns_to_oldest_line(ws: &mut WindowState, pane: u64, budget: std::time::Duration) -> usize {
+    use kettle_core::Dimensions as _;
+
+    for turn in 1..=10_000 {
+        App::update_search_for_pane_within(ws, pane, 0, budget);
+        let top = ws.mux.panes[&pane].term.term.lock().unwrap().topmost_line().0;
+        if ws.search.focused.is_some_and(|span| span.start.line == top) {
+            return turn;
+        }
+    }
+    panic!("the search never reached the oldest line");
+}
+
+/// A turn scans history chunk after chunk until its budget is spent, instead
+/// of one 1,000-line chunk per turn: with no budget it still scans one, so
+/// the search always advances, and with an ample one it finishes at once.
+#[test]
+fn a_history_search_turn_scans_until_its_budget() {
+    use std::time::Duration;
+
+    let lines = 20_000;
+    let (mut ws, pane) = deep_search_fixture(lines);
+    let one_chunk_per_turn = turns_to_oldest_line(&mut ws, pane, Duration::ZERO);
+    assert!(
+        one_chunk_per_turn >= lines / 1_000,
+        "{one_chunk_per_turn} turns"
+    );
+
+    let (mut ws, pane) = deep_search_fixture(lines);
+    // One turn shows the viewport's highlights first; the next scans.
+    assert!(turns_to_oldest_line(&mut ws, pane, Duration::from_secs(60)) <= 2);
+
+    // The exact count, once typing pauses, gets a share of the same budget.
+    let (mut ws, pane) = deep_search_fixture(lines);
+    ws.search.typing_pause_until = None;
+    App::update_search_for_pane_within(&mut ws, pane, 0, Duration::ZERO);
+    let scan = ws.search.count_scan.as_ref().unwrap();
+    assert!(!scan.complete, "one count step per turn without a budget");
+    App::update_search_for_pane_within(&mut ws, pane, 0, Duration::from_secs(60));
+    let scan = ws.search.count_scan.as_ref().unwrap();
+    assert!(scan.complete && !scan.limited);
+    assert_eq!(scan.spans.len(), 1);
+}
+
+/// With more history than a turn's budget covers, each turn returns soon
+/// after the budget and leaves the rest of the search for later turns.
+#[test]
+fn a_history_search_turn_stops_at_its_budget() {
+    use std::time::{Duration, Instant};
+
+    let (mut ws, pane) = deep_search_fixture(300_000);
+    for _ in 0..3 {
+        let start = Instant::now();
+        App::update_search_for_pane_within(&mut ws, pane, 0, super::SEARCH_TURN_BUDGET);
+        let spent = start.elapsed();
+        assert!(spent < Duration::from_millis(250), "{spent:?}");
+    }
+    assert!(ws.search.background.is_some(), "the search continues");
+    assert!(ws.search.focused.is_none());
+}

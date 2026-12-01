@@ -299,10 +299,11 @@ in inserted text are rejected; pasted tabs and newlines normalize to spaces.
 Typing scans up to 1000 physical lines around the viewport immediately. If that
 bounded pass has no match, a 500 ms idle retry walks the remaining history in
 1000-line chunks without blocking the event loop. The 1000-line range is a
-navigation bound, not permission for one long synchronous call: one exact core
-work slice runs per event-loop turn and yields only between complete hard
-logical lines. Its continuation resumes on a later turn without showing
-Results limited.
+navigation bound, not permission for one long synchronous call: exact core
+work slices run for about 6 ms of each event-loop turn (at least one) and yield
+only between complete hard logical lines. The continuation resumes on a later
+turn without showing Results limited. A search through 1,000,000 lines takes
+about 200 turns.
 
 Chunk progress is kept while a PTY keeps producing output. Because rows can
 shift during that pass, Kettle verifies a non-navigation scan again from a fresh

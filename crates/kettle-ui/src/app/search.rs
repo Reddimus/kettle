@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// How long one event-loop turn may scan history for the find bar, holding
+/// the terminal lock. The search for the next match gets three quarters of it
+/// and the exact count the rest. Each still runs at least one bounded engine
+/// step per turn, and a step that starts before its deadline finishes, so a
+/// turn can run over by one step. At one step per turn, searching 1,000,000
+/// lines took about 3,900 turns; with this budget it takes about 200.
+pub(super) const SEARCH_TURN_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 impl App {
     /// Height reserved by the responsive search lane. The renderer owns the
     /// layout formula; the app reuses it for PTY sizing and hit-testing so no
@@ -36,6 +44,17 @@ impl App {
         ws: &mut WindowState,
         pane_id: u64,
         output_generation: u64,
+    ) {
+        Self::update_search_for_pane_within(ws, pane_id, output_generation, SEARCH_TURN_BUDGET);
+    }
+
+    /// One event-loop turn of the find bar's work, scanning history for at
+    /// most about `budget` (see [`SEARCH_TURN_BUDGET`]).
+    pub(super) fn update_search_for_pane_within(
+        ws: &mut WindowState,
+        pane_id: u64,
+        output_generation: u64,
+        budget: std::time::Duration,
     ) {
         const TYPING_SEARCH_LINES: usize = 1_000;
         const BACKGROUND_CHUNK_LINES: usize = 1_000;
@@ -132,16 +151,15 @@ impl App {
             .typing_pause_until
             .is_none_or(|until| now >= until)
         {
-            ws.search
-                .count_scan
-                .as_mut()
-                .expect("count initialized")
-                .advance(&term);
-            if ws
-                .search
-                .count_scan
-                .as_ref()
-                .is_some_and(|scan| !scan.complete)
+            let scan = ws.search.count_scan.as_mut().expect("count initialized");
+            let deadline = std::time::Instant::now() + budget / 4;
+            loop {
+                scan.advance(&term);
+                if scan.complete || std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            if !scan.complete
                 && let Some(window) = &ws.window
             {
                 window.request_redraw();
@@ -408,9 +426,10 @@ impl App {
             }
         }
 
-        // After 500 ms idle, continue in logical-line-aligned chunks. Only one
-        // chunk runs per event-loop turn. A reflow or query change cancels
-        // stale work; plain output advances the job's scan token instead.
+        // After 500 ms idle, continue in logical-line-aligned chunks, as many
+        // as fit in three quarters of the turn's budget (at least one). A
+        // reflow or query change cancels stale work; plain output advances
+        // the job's scan token instead.
         let background_due = !prioritize_visible
             && !foreground_scan_ran
             && !nearby_yielded_this_turn
@@ -512,7 +531,8 @@ impl App {
                 ws.search.unlimited_retry_at = None;
             }
 
-            if let Some(mut job) = ws.search.background.take()
+            let deadline = std::time::Instant::now() + budget * 3 / 4;
+            while let Some(mut job) = ws.search.background.take()
                 && job.token == current_token
             {
                 if !job.nearby {
@@ -710,6 +730,9 @@ impl App {
                             default_direction,
                         ),
                     );
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
                 }
             }
         }
