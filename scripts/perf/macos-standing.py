@@ -920,7 +920,7 @@ hide-on-lose-focus http-proxy icon-bell inactive-bg-color-offset inactive-color-
 keybind keybind-yield language light-theme link-single-click link-underline linux-titlebar-style log-strip-ansi login-shell lua-sandbox
 macos-cursor-blink-layer macos-option-as-alt macos-titlebar-style menu-item minimum-contrast modify-other-keys mouse-autohide mouse-hide
 mouse-hide-while-typing mouse-scroll-multiplier new-tab-after-current-tab osc52 osc52-notify padding-x padding-y
-palette paste-files paste-image paste-image-preview paste-images paste-protection paste-video-preview
+palette paste-files paste-image paste-image-preview paste-images paste-max-bytes paste-protection paste-video-preview
 media-open-mode preview-lane-side putty-paste-style putty-paste-style-source-clipboard quick-terminal-animation quick-terminal-autohide quick-terminal-hotkey quick-terminal-position quick-terminal-size record record-dir record-max-bytes
 record-max-directory-bytes record-max-files record-raw-input reduce-motion renderer resize-overlay restore-session restore-scrollback-lines restore-scrollback-remote
 scroll-multiplier scroll-on-input scroll-on-keystroke scroll-on-output scroll-tabbar scrollback
