@@ -855,6 +855,34 @@ pub(crate) fn rows_of(
     rows
 }
 
+/// The written leading spacers a widening to `c` keeps, found one spacer
+/// at a time: M3's `survivors`, kept as the oracle for the walk by runs
+/// ([`Shape::kept_leads`]).
+pub(crate) fn survivors_by_spacer(
+    shape: &Shape,
+    st: &rewrap::State,
+    c: u32,
+    rows: u64,
+) -> rewrap::SmallSet {
+    let mut walk = shape.rows(st.h, c);
+    let mut keep = Vec::new();
+    let mut check = |x: u64| {
+        if x <= st.h {
+            return;
+        }
+        walk.seek(x);
+        if walk.start == x && walk.index < rows && x - walk.prev == u64::from(c) - 1 {
+            keep.push(x);
+        }
+    };
+    if st.written {
+        shape.lead_xs_after(st.h).for_each(&mut check);
+    } else {
+        st.alive.iter().for_each(&mut check);
+    }
+    keep.into_iter().collect()
+}
+
 /// The sum of the attribution of the last `below` rows.
 pub(crate) fn attribution_below(attribution: &[i32], below: u64) -> i64 {
     let below = (below as usize).min(attribution.len());
@@ -905,6 +933,10 @@ pub(crate) fn check_rewrap(
             continue;
         }
         let next = rewrap::step(&shape, &st, w as u32, c as u32);
+        if c > w {
+            let want = survivors_by_spacer(&shape, &st, c as u32, next.k);
+            assert_eq!(next.alive, want, "spacers kept, {w} -> {c}");
+        }
         // A cut never falls before the line's last row ([`check_open`] and
         // `carry_cells` rely on it).
         assert!(
@@ -971,6 +1003,10 @@ pub(crate) fn check_open(
             continue;
         }
         let (next, carry) = rewrap::step_open(&shape, &st, w as u32, c as u32);
+        if c > w {
+            let want = survivors_by_spacer(&shape, &st, c as u32, next.k + 1);
+            assert_eq!(next.alive, want, "spacers kept, open, {w} -> {c}");
+        }
         // Nor before the end of an open line's cold rows: no carried cell
         // is cut.
         assert!(

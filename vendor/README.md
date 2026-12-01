@@ -450,7 +450,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   walks its row starts at any width by arithmetic per run. A cold part
   that ends with a leading spacer lists the wide cell after it. `rewrap.rs`
   rewraps a regular line lazily as the grid's reflow would (`next`, `step`,
-  `trim_front`, and `materialize`, one row at a time). It steps the open
+  `trim_front`, and `materialize`, one row at a time). A widening finds the
+  printed leading spacers it keeps from the line's runs too, so its work
+  follows the spacers kept, not those that go. It steps the open
   newest line's cold rows and returns what the grid's loop carries into
   the first hot row (`step_open`, `Carry`): buffered cells, the row being
   filled, or a lone leading spacer. It sums the display-offset change of

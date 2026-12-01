@@ -8,7 +8,7 @@
 //! of one wide character repeated, costs a few words, and finding where its
 //! rows start takes arithmetic per run rather than work per cell.
 
-use std::cmp::min;
+use std::cmp::{max, min};
 
 use super::codec::{K_LEAD, K_WIDE, K_WIDE_LONE, RecMeta, tag_kind};
 
@@ -340,6 +340,71 @@ impl Shape {
         Some(r.x_at(k))
     }
 
+    /// Calls `f`, in order, with each reflow position `x` of a wide
+    /// character that a written leading spacer precedes and before which a
+    /// row at width `c` from `h` ends with a spacer: one of the first
+    /// `rows - 1` rows has `c - 1` cells and ends at `x`. A widening to `c`
+    /// keeps those spacers.
+    ///
+    /// The work is in runs, not spacers: within a stretch of the row walk
+    /// whose rows have `c - 1` cells, the row ends are an arithmetic
+    /// progression, as are a lead run's positions, so each pair meets in
+    /// a progression found in constant time. A line of ten million rows
+    /// whose spacers all die costs a few steps.
+    pub fn kept_leads(&self, h: u64, c: u32, rows: u64, mut f: impl FnMut(u64)) {
+        let c1 = u64::from(c).saturating_sub(1);
+        // `y`, the start of the row that ends at `x`, is a row of index at
+        // most `last`.
+        let Some(last) = rows.checked_sub(2) else {
+            return;
+        };
+        if c < 2 {
+            return;
+        }
+        let mut walk = self.rows(h, c);
+        for run in &self.leads {
+            work();
+            // Side by side, the spacers all precede one wide character.
+            let (x0, step, count) = if run.step == 1 {
+                (run.x, 1, 1)
+            } else {
+                (run.x, run.step - 1, run.count)
+            };
+            let x_last = x0.saturating_add((count - 1).saturating_mul(step));
+            let first = max(x0, h.saturating_add(c1));
+            if first > x_last {
+                continue;
+            }
+            let y_last = x_last - c1;
+            walk.seek(first - c1);
+            loop {
+                work();
+                if walk.index > last {
+                    return;
+                }
+                if walk.start > y_last {
+                    break;
+                }
+                let (len, avail) = walk.stretch();
+                let avail = avail.max(1);
+                if len == c1 {
+                    // Rows start at `start + j (c - 1)` and end at the next
+                    // start, for `j` up to `avail - 1` and the row limit.
+                    let j_last = min(avail - 1, last - walk.index);
+                    let ends = walk.start.saturating_add(c1);
+                    let ends_last = walk.start.saturating_add((j_last + 1).saturating_mul(c1));
+                    common(ends, c1, ends_last, x0, step, x_last, &mut f);
+                }
+                // The next stretch starts past this run's last row: the
+                // next run may still end rows in this one.
+                if walk.start.saturating_add(avail.saturating_mul(len)) > y_last {
+                    break;
+                }
+                walk.skip_rows(avail);
+            }
+        }
+    }
+
     /// Where the row that starts at `pos` ends at width `w` (at least 2):
     /// `pos + w`, or one less when the cell at `pos + w - 1` is a
     /// `WIDE_CHAR`, which the row then leaves for the next one, ending with
@@ -477,6 +542,7 @@ impl Rows<'_> {
 
     fn walk(&mut self, target: Target) {
         loop {
+            work();
             let want = match target {
                 Target::Rows(r) if self.index >= r => return,
                 Target::Rows(r) => r - self.index,
@@ -497,5 +563,106 @@ impl Rows<'_> {
                 return;
             }
         }
+    }
+}
+
+/// Calls `f`, in order, with the values that `a, a + p, ...` up to `a_last`
+/// and `b, b + q, ...` up to `b_last` share (`p` at most `u32::MAX`, `p`
+/// and `q` at least 1): from the first, every `lcm(p, q)`.
+fn common(a: u64, p: u64, a_last: u64, b: u64, q: u64, b_last: u64, f: &mut impl FnMut(u64)) {
+    let (lo, hi) = (max(a, b), min(a_last, b_last));
+    if lo > hi {
+        return;
+    }
+    // x = b + j q with b + j q = a (mod p): solvable when gcd(p, q) divides
+    // a - b, and then j is fixed modulo p / gcd and x modulo lcm(p, q).
+    // Working modulo `p` keeps every product below 2^64.
+    let (p, q) = (i128::from(p.max(1)), i128::from(q.max(1)));
+    let (g, s) = gcd_inverse(q, p);
+    let diff = i128::from(a) - i128::from(b);
+    if diff % g != 0 {
+        return;
+    }
+    let (pg, lcm) = (p / g, p / g * q);
+    let j = (s.rem_euclid(pg) * (diff / g).rem_euclid(pg)).rem_euclid(pg);
+    let x = i128::from(b) + j * q;
+    let Ok(mut x) = u64::try_from(i128::from(lo) + (x - i128::from(lo)).rem_euclid(lcm)) else {
+        return;
+    };
+    let period = u64::try_from(lcm).unwrap_or(u64::MAX);
+    while x <= hi {
+        work();
+        f(x);
+        match x.checked_add(period) {
+            Some(next) => x = next,
+            None => break,
+        }
+    }
+}
+
+/// `gcd(p, q)` and an `s` with `s * p = gcd (mod q)`, for `p` and `q`
+/// below 2^64.
+fn gcd_inverse(p: i128, q: i128) -> (i128, i128) {
+    let (mut r0, mut r1, mut s0, mut s1) = (p, q, 1i128, 0i128);
+    while r1 != 0 {
+        let t = r0 / r1;
+        (r0, r1) = (r1, r0 - t * r1);
+        (s0, s1) = (s1, s0 - t * s1);
+    }
+    (r0, s0)
+}
+
+#[cfg(test)]
+impl Shape {
+    /// A shape from its runs, for tests whose lines are too long to push
+    /// unit by unit. The runs must be what pushing the units would give.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_runs(
+        w0: u32,
+        k0: u64,
+        d: u64,
+        n: u64,
+        written: u64,
+        wide: Vec<WideRun>,
+        leads: Vec<LeadRun>,
+        lead_end: bool,
+    ) -> Self {
+        Self {
+            w0,
+            k0,
+            d,
+            n,
+            written,
+            wide,
+            leads,
+            lead_end,
+        }
+    }
+}
+
+/// One step of a walk, counted in tests.
+#[inline]
+fn work() {
+    #[cfg(test)]
+    counter::step();
+}
+
+/// Counts walk steps in tests, so they can check that a walk's work
+/// follows a line's runs, not its rows or spacers.
+#[cfg(test)]
+pub(crate) mod counter {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn step() {
+        STEPS.with(|s| s.set(s.get() + 1));
+    }
+
+    /// The steps since the last call, on this thread.
+    pub(crate) fn take() -> u64 {
+        STEPS.with(|s| s.replace(0))
     }
 }

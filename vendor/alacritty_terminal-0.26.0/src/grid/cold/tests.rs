@@ -23,7 +23,7 @@ use super::fuzzing::{
 };
 use super::reference::{reflow_ref, reflow_ref_open};
 use super::rewrap::{self, ALL, State};
-use super::shape::Shape;
+use super::shape::{LeadRun, Shape, WideRun};
 
 /// Seeds for the property tests; `COLD_SEEDS` raises it.
 fn seeds(default: u64) -> u64 {
@@ -1995,6 +1995,172 @@ fn open_lines_resize_as_the_grid() {
             && promoted > 500,
         "{seen:?}, {runs} through the reference loop, {promoted} promoted"
     );
+}
+
+// ------------------------------------------- the spacers a widening keeps
+
+/// `Shape::kept_leads` walks runs; it finds what the spacer-by-spacer walk
+/// finds, on shapes of any units (spacers side by side, spacers before
+/// narrow cells), from any start, at any width and row limit.
+#[test]
+fn kept_leads_match_the_spacer_walk_on_any_shape() {
+    let (mut sets, mut kept) = (0u64, 0u64);
+    for seed in 0..seeds(3000) {
+        let mut e = Rng::new(seed);
+        let mut shape = Shape::new(2 + e.below(40) as u32);
+        for _ in 0..e.below(40) {
+            let kind = *e.pick(&[K_NARROW, K_WIDE, K_WIDE, K_LEAD, K_LEAD, K_WIDE_LONE]);
+            shape.push_units(kind, 1 + e.below(if kind == K_WIDE { 40 } else { 6 }));
+        }
+        shape.n = shape.d;
+        let h = if e.chance(1, 2) {
+            0
+        } else {
+            e.below(shape.d + 1)
+        };
+        let st = State {
+            h,
+            ..rewrap::written_state(&shape)
+        };
+        for _ in 0..4 {
+            let c = 2 + e.below(30) as u32;
+            let rows = e.below(shape.rows_to(h, shape.d + 4, c) + 3);
+            let mut got = Vec::new();
+            shape.kept_leads(h, c, rows, |x| got.push(x));
+            got.dedup();
+            let want = fuzzing::survivors_by_spacer(&shape, &st, c, rows);
+            assert_eq!(
+                got.iter().copied().collect::<rewrap::SmallSet>(),
+                want,
+                "{c} columns, {rows} rows from {h}: {shape:?}"
+            );
+            assert!(got.windows(2).all(|p| p[0] < p[1]), "in order");
+            assert_eq!(rewrap::survivors(&shape, &st, c, rows), want);
+            sets += 1;
+            kept += want.len() as u64;
+        }
+    }
+    eprintln!("{sets} sets, {kept} spacers kept");
+    assert!(
+        sets > 6_000 && kept > 700,
+        "{sets} sets, {kept} spacers kept"
+    );
+}
+
+/// `rows` rows of wide characters printed at 3 columns: each row is a wide
+/// character, its spacer and a leading spacer, so every row but the last
+/// of a complete line ends with one. Built from runs.
+fn wide_prefix(rows: u64, open: bool) -> Shape {
+    let leads = if open { rows } else { rows - 1 };
+    Shape::from_runs(
+        3,
+        rows,
+        2 * rows,
+        2 * rows,
+        2 * rows + leads,
+        vec![WideRun {
+            start: 0,
+            // An open part's last spacer lists the first hot cell.
+            count: rows + u64::from(open),
+            stride: 2,
+        }],
+        vec![LeadRun {
+            written: 2,
+            x: 2,
+            step: 3,
+            count: leads,
+            before: 0,
+        }],
+        open,
+    )
+}
+
+/// Greptile's case on #996: an open prefix of ten million rows of wide
+/// characters at 3 columns, widened to an even width, keeps none of its
+/// spacers, and finding that costs a few steps, not one per spacer. An odd
+/// width keeps every `(c - 1) / 2`th spacer, at a cost of one step per
+/// spacer kept.
+#[test]
+fn a_widening_keeps_spacers_by_runs() {
+    use super::shape::counter;
+    // The runs are what printing gives.
+    for open in [false, true] {
+        let rows = print_text(3, &Pen::default(), &"\u{754c}".repeat(1000));
+        let rows = if open { &rows[..999] } else { &rows[..] };
+        let printed = decode_all(&encode(rows, 3, &Caps::PRODUCT))[0].shape(3);
+        assert_eq!(printed, wide_prefix(rows.len() as u64, open));
+    }
+    const ROWS: u64 = 10_000_000;
+    for open in [false, true] {
+        let shape = wide_prefix(ROWS, open);
+        let mut st = rewrap::written_state(&shape);
+        st.k = ROWS;
+        for c in [4u32, 6, 8, 200] {
+            counter::take();
+            let next = if open {
+                rewrap::step_open(&shape, &st, 3, c).0
+            } else {
+                rewrap::step(&shape, &st, 3, c)
+            };
+            let steps = counter::take();
+            assert!(next.alive.is_empty(), "nothing kept at {c}");
+            eprintln!("open {open}, 3 -> {c}: {steps} steps");
+            assert!(
+                steps < 100,
+                "{steps} steps for {ROWS} rows at {c}, open {open}"
+            );
+        }
+    }
+    // Every (c - 1) / 2th spacer kept at odd widths: work follows them.
+    const KEPT_ROWS: u64 = 1_000_000;
+    for open in [false, true] {
+        let shape = wide_prefix(KEPT_ROWS, open);
+        let mut st = rewrap::written_state(&shape);
+        st.k = KEPT_ROWS;
+        for c in [5u32, 7, 9] {
+            counter::take();
+            let next = if open {
+                rewrap::step_open(&shape, &st, 3, c).0
+            } else {
+                rewrap::step(&shape, &st, 3, c)
+            };
+            let steps = counter::take();
+            let c1 = u64::from(c) - 1;
+            // Rows of `c - 1` cells end at multiples of `c - 1`; spacers
+            // stand before every even position up to the last one.
+            let last_lead = if open {
+                2 * KEPT_ROWS
+            } else {
+                2 * KEPT_ROWS - 2
+            };
+            let limit = if open { next.k } else { next.k - 1 };
+            let kept = (last_lead / c1).min(limit);
+            let got: Vec<u64> = next.alive.iter().collect();
+            assert_eq!(got.len() as u64, kept, "kept at {c}, open {open}");
+            assert!(
+                got.iter()
+                    .enumerate()
+                    .all(|(i, &x)| x == (i as u64 + 1) * c1)
+            );
+            eprintln!("open {open}, 3 -> {c}: {steps} steps, {kept} kept");
+            assert!(steps < kept + 100, "{steps} steps for {kept} kept at {c}");
+        }
+    }
+    // The spacer-by-spacer walk takes a step or more per spacer.
+    let n = if cfg!(debug_assertions) {
+        100_000
+    } else {
+        ROWS
+    };
+    let shape = wide_prefix(n, true);
+    let mut st = rewrap::written_state(&shape);
+    st.k = n;
+    counter::take();
+    let old = fuzzing::survivors_by_spacer(&shape, &st, 4, n + 1);
+    let steps = counter::take();
+    assert!(old.is_empty());
+    eprintln!("spacer by spacer, {n} rows, 3 -> 4: {steps} steps");
+    assert!(steps >= n);
 }
 
 // ------------------------------------------------------ the offset change

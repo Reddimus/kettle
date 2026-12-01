@@ -324,23 +324,29 @@ fn open_rows(shape: &Shape, st: &State, w: u32, c: u32) -> Open {
 /// The written leading spacers a widening to `c` keeps: those where a new
 /// row among the first `rows` ends with a spacer before the same wide
 /// character. The last row of a complete line ends no other way, so it is
-/// not among them; an open line's last cold row is.
-fn survivors(shape: &Shape, st: &State, c: u32, rows: u64) -> SmallSet {
-    let mut walk = shape.rows(st.h, c);
+/// not among them; an open line's last cold row is. The work follows the
+/// line's runs and the spacers kept, never the spacers that die
+/// ([`Shape::kept_leads`]); after a widening only the kept ones are left
+/// to check.
+pub(crate) fn survivors(shape: &Shape, st: &State, c: u32, rows: u64) -> SmallSet {
     let mut keep = SmallSet::new();
-    let mut check = |x: u64| {
+    if st.written {
+        shape.kept_leads(st.h, c, rows, |x| {
+            if keep.0.last() != Some(&x) {
+                keep.0.push(x);
+            }
+        });
+        return keep;
+    }
+    let mut walk = shape.rows(st.h, c);
+    for x in st.alive.iter() {
         if x <= st.h {
-            return;
+            continue;
         }
         walk.seek(x);
         if walk.start == x && walk.index < rows && x - walk.prev == u64::from(c) - 1 {
             keep.0.push(x);
         }
-    };
-    if st.written {
-        shape.lead_xs_after(st.h).for_each(&mut check);
-    } else {
-        st.alive.iter().for_each(&mut check);
     }
     keep
 }
