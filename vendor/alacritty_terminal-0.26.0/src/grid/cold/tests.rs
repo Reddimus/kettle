@@ -398,6 +398,94 @@ fn a_link_table_kept_beside_the_block_drops_entries() {
     assert_eq!(kept.allocation(), links[1].as_ref().unwrap().allocation());
 }
 
+/// A line's last row given as the cells a compact history row stores
+/// encodes exactly as the whole row: every cell past them is default.
+/// Rows are compacted, partly rewritten, and compacted again, with wide
+/// characters and leading spacers at the compacted edge.
+#[test]
+fn a_compact_last_row_encodes_as_the_whole_row() {
+    let mut e = Rng::new(0xc0);
+    let pool = link_pool();
+    let mut compacted = 0;
+    let seeds = seeds(400);
+    for _ in 0..seeds {
+        let width = 2 + e.below(30) as usize;
+        let lines = 1 + e.below(6) as usize;
+        let mut rows = fuzzing::rows(&mut e, width, lines, Mix::Any, &pool);
+        // Rows that end in a wide character and its spacer, or a leading
+        // spacer, right before their blank end.
+        if width >= 4 {
+            let mut edge = print_text(width, &Pen::default(), "a\u{754c}");
+            rows.append(&mut edge);
+            let mut lead: Row<Cell> = Row::new(width);
+            lead[Column(1)]
+                .flags
+                .insert(Flags::LEADING_WIDE_CHAR_SPACER);
+            rows.push(lead);
+        }
+        let (mut full, mut compact) = (BlockBuilder::new(width), BlockBuilder::new(width));
+        let mut open = false;
+        let mut rec_rows = 0u32;
+        for row in &mut rows {
+            let wraps = row[Column(width - 1)].flags.contains(Flags::WRAPLINE);
+            let mut stored = row.clone();
+            stored.compact();
+            if e.chance(1, 2) {
+                // Rewrite a cell (not a wrapping row's last) in both, and
+                // compact the stored copy again.
+                let last = if wraps { width - 1 } else { width };
+                let column = Column(e.below(last as u64) as usize);
+                let cell = if e.chance(1, 2) {
+                    Cell::default()
+                } else {
+                    cell('r')
+                };
+                row[column] = cell.clone();
+                stored[column] = cell;
+                stored.compact();
+            }
+            assert!(
+                !wraps || !stored.is_compact(),
+                "a row that wraps is never compact"
+            );
+            compacted += usize::from(stored.is_compact());
+            rec_rows += 1;
+            for (b, cells, occ) in [
+                (&mut full, &row[..], row.occ),
+                (&mut compact, stored.stored(), stored.occ),
+            ] {
+                if !open {
+                    b.begin_line();
+                    b.begin_record();
+                }
+                b.push_cells(cells, occ, wraps);
+                if !wraps {
+                    let rows = (b.rec_cells() as u32).div_ceil(width as u32).max(1);
+                    b.end_record(false, rec_rows.saturating_sub(rows));
+                }
+            }
+            if !wraps {
+                rec_rows = 0;
+            }
+            open = wraps;
+        }
+        if open {
+            full.end_record(true, 0);
+            compact.end_record(true, 0);
+        }
+        assert_eq!(full.peek_layout(), compact.peek_layout());
+        let decode = |b: &BlockBuilder| {
+            let links: Vec<Option<Hyperlink>> = b.links().iter().cloned().map(Some).collect();
+            codec::decode_block_with(&b.peek_all(), &links).expect("decodes")
+        };
+        let (a, b) = (decode(&full), decode(&compact));
+        assert_eq!(a.cells, b.cells);
+        assert_eq!(full.text_len(), compact.text_len());
+        assert_eq!(full.irregular(), compact.irregular());
+    }
+    assert!(compacted as u64 >= seeds, "only {compacted} compact rows");
+}
+
 // ------------------------------------------------------------- decoding
 
 #[test]

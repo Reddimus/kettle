@@ -53,12 +53,18 @@ use crate::term::cell::{Cell, Flags, Hyperlink};
 /// card band (13) and the reach of hint selection (16).
 pub const VIEW_MARGIN: usize = 16;
 
-/// Bytes of decoded blocks the store keeps for reuse. A block bigger than
-/// this is kept alone.
+/// Bytes of decoded blocks the store keeps for reuse, at most.
 pub const CACHE_BYTES: usize = 2 << 20;
 
-/// Parsed layouts the store keeps for reuse.
+/// Bytes of parsed layouts the store keeps for reuse, at most, and entries.
+const LAYOUT_BYTES: usize = 1 << 20;
 const LAYOUT_ENTRIES: usize = 16;
+
+/// What the caches may hold per cold row, so that reading history never
+/// makes it cost more per line than rows did before the store: a compact
+/// row takes at least 64 bytes, an empty cold line about two.
+const DECODED_PER_ROW: usize = 24;
+const LAYOUT_PER_ROW: usize = 24;
 
 /// Rows per arena chunk. A chunk never grows, so rows in it never move.
 const ARENA_CHUNK: usize = 64;
@@ -73,23 +79,24 @@ struct Key {
     version: u64,
 }
 
-/// A least-recently-used cache, bounded in bytes and entries; it keeps at
-/// least the newest entry whatever its size.
+/// A least-recently-used cache, bounded in bytes and entries. With
+/// `keep_one` it keeps the newest entry whatever its size; without, an entry
+/// over the bound is not kept at all.
 #[derive(Debug)]
 struct Lru<V> {
     entries: VecDeque<(Key, V, usize)>,
     bytes: usize,
-    max_bytes: usize,
     max_entries: usize,
+    keep_one: bool,
 }
 
 impl<V: Clone> Lru<V> {
-    fn new(max_bytes: usize, max_entries: usize) -> Self {
+    fn new(max_entries: usize, keep_one: bool) -> Self {
         Self {
             entries: VecDeque::new(),
             bytes: 0,
-            max_bytes,
             max_entries,
+            keep_one,
         }
     }
 
@@ -101,11 +108,15 @@ impl<V: Clone> Lru<V> {
         Some(value)
     }
 
-    fn insert(&mut self, key: Key, value: V, bytes: usize) {
+    /// Keep `value` within `max_bytes`, dropping the least recently used.
+    fn insert(&mut self, key: Key, value: V, bytes: usize, max_bytes: usize) {
+        if bytes > max_bytes && !self.keep_one {
+            return;
+        }
         self.bytes += bytes;
         self.entries.push_back((key, value, bytes));
         while self.entries.len() > 1
-            && (self.bytes > self.max_bytes || self.entries.len() > self.max_entries)
+            && (self.bytes > max_bytes || self.entries.len() > self.max_entries)
         {
             if let Some((_, _, b)) = self.entries.pop_front() {
                 self.bytes -= b;
@@ -132,25 +143,69 @@ impl<V: Clone> Lru<V> {
     }
 }
 
-/// A block's layout with each record's rows at the block's width.
+/// What reads need of a block's layout, about 20 bytes a record: each
+/// record's rows at the block's width, whether it goes on, its stored cells,
+/// its last non-empty cell, and the cell map of records that are not all
+/// narrow one-scalar units.
 #[derive(Debug)]
 struct Parsed {
-    layout: Layout,
     /// `before[r]`: the rows of records `0..r`; one entry per record and one
     /// past the last.
     before: Vec<u64>,
+    /// Per record: bit 31, it goes on; bit 30, its map is trivial; the rest,
+    /// its first entry in `map`.
+    info: Vec<u32>,
+    /// Per record: stored cells.
+    cells: Vec<u32>,
+    /// Per record: the reflow end of its last cell that is not empty.
+    nonempty: Vec<u32>,
+    map: Vec<(u8, u32)>,
 }
+
+const INFO_CONT: u32 = 1 << 31;
+const INFO_TRIVIAL: u32 = 1 << 30;
+const INFO_MAP: u32 = INFO_TRIVIAL - 1;
 
 impl Parsed {
     fn new(layout: Layout, width: usize) -> Self {
-        let mut before = Vec::with_capacity(layout.recs.len() + 1);
+        let records = layout.recs.len();
+        let mut parsed = Self {
+            before: Vec::with_capacity(records + 1),
+            info: Vec::with_capacity(records),
+            cells: Vec::with_capacity(records),
+            nonempty: Vec::with_capacity(records),
+            map: Vec::new(),
+        };
         let mut rows = 0u64;
-        before.push(0);
+        parsed.before.push(0);
         for rec in &layout.recs {
             rows = rows.saturating_add(rec.rows(width));
-            before.push(rows);
+            parsed.before.push(rows);
+            let mut info = (parsed.map.len() as u32) & INFO_MAP;
+            if rec.cont {
+                info |= INFO_CONT;
+            }
+            if rec.trivial {
+                info |= INFO_TRIVIAL;
+            } else {
+                parsed
+                    .map
+                    .extend_from_slice(layout.map.get(rec.map.clone()).unwrap_or(&[]));
+            }
+            parsed.info.push(info);
+            parsed.cells.push(rec.cells);
+            parsed.nonempty.push(rec.nonempty());
         }
-        Self { layout, before }
+        parsed.before.shrink_to_fit();
+        parsed.map.shrink_to_fit();
+        parsed
+    }
+
+    /// Bytes the parsed layout takes.
+    fn bytes(&self) -> usize {
+        self.before.capacity() * 8
+            + (self.info.capacity() + self.cells.capacity() + self.nonempty.capacity()) * 4
+            + self.map.capacity() * mem::size_of::<(u8, u32)>()
     }
 
     fn rows(&self, rec: u32) -> u64 {
@@ -162,20 +217,33 @@ impl Parsed {
     }
 
     fn cont(&self, rec: u32) -> bool {
-        self.layout.recs.get(rec as usize).is_some_and(|m| m.cont)
+        self.info
+            .get(rec as usize)
+            .is_some_and(|i| i & INFO_CONT != 0)
+    }
+
+    /// Record `rec`'s cell-map entries; empty for a trivial map.
+    fn entries(&self, rec: u32) -> &[(u8, u32)] {
+        let r = rec as usize;
+        let Some(&info) = self.info.get(r) else {
+            return &[];
+        };
+        if info & INFO_TRIVIAL != 0 {
+            return &[];
+        }
+        let start = (info & INFO_MAP) as usize;
+        let end = self
+            .info
+            .get(r + 1)
+            .map_or(self.map.len(), |&next| (next & INFO_MAP) as usize);
+        self.map.get(start..end).unwrap_or(&[])
     }
 
     /// The unit kind of record `rec`'s stored cell `cell`: [`K_NARROW`] past
     /// the stored cells, and for the spacer half of a [`K_WIDE`] unit.
     fn kind_at(&self, rec: u32, cell: u64) -> u8 {
-        let Some(m) = self.layout.recs.get(rec as usize) else {
-            return K_NARROW;
-        };
-        if m.trivial {
-            return K_NARROW;
-        }
         let mut pos = 0u64;
-        for &(tag, count) in self.layout.map.get(m.map.clone()).unwrap_or(&[]) {
+        for &(tag, count) in self.entries(rec) {
             let kind = tag_kind(tag);
             let span = u64::from(count) * if kind == K_WIDE { 2 } else { 1 };
             if cell < pos + span {
@@ -192,8 +260,33 @@ impl Parsed {
 
     /// Record `rec`'s last stored cell is a leading spacer.
     fn ends_with_lead(&self, rec: u32) -> bool {
-        let cells = self.layout.recs.get(rec as usize).map_or(0, |m| m.cells);
+        let cells = self.cells.get(rec as usize).copied().unwrap_or(0);
         cells > 0 && self.kind_at(rec, u64::from(cells) - 1) == K_LEAD
+    }
+
+    /// One past the stored position of record `rec`'s last cell that is not
+    /// empty, or 0: the reflow end the record keeps, mapped back through its
+    /// leading spacers (which take no reflow position).
+    fn nonempty_end(&self, rec: u32) -> u64 {
+        let end = u64::from(self.nonempty.get(rec as usize).copied().unwrap_or(0));
+        let entries = self.entries(rec);
+        if end == 0 || entries.is_empty() {
+            return end;
+        }
+        let target = end - 1;
+        let (mut written, mut reflow) = (0u64, 0u64);
+        for &(tag, count) in entries {
+            let kind = tag_kind(tag);
+            let cells = if kind == K_WIDE { 2 } else { 1 };
+            let per = if kind == K_LEAD { 0 } else { cells };
+            let span = u64::from(count) * per;
+            if per > 0 && target < reflow + span {
+                return written + (target - reflow) + 1;
+            }
+            written += u64::from(count) * cells;
+            reflow += span;
+        }
+        written
     }
 }
 
@@ -409,6 +502,8 @@ pub struct Stats {
     pub epochs: u64,
     /// Rows the view window decoded.
     pub window_rows: u64,
+    /// Rows pushed in compact form, fewer cells than the width.
+    pub compact_rows: u64,
 }
 
 impl Stats {
@@ -423,6 +518,7 @@ impl Stats {
         self.links_dropped += other.links_dropped;
         self.epochs += other.epochs;
         self.window_rows += other.window_rows;
+        self.compact_rows += other.compact_rows;
     }
 }
 
@@ -478,8 +574,8 @@ impl Clone for ColdStore {
             next_id: self.next_id,
             window: self.window.clone(),
             arena: Arena::default(),
-            layouts: RefCell::new(Lru::new(usize::MAX, LAYOUT_ENTRIES)),
-            decoded: RefCell::new(Lru::new(CACHE_BYTES, usize::MAX)),
+            layouts: RefCell::new(Lru::new(LAYOUT_ENTRIES, true)),
+            decoded: RefCell::new(Lru::new(usize::MAX, false)),
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
             stats: self.stats,
@@ -527,8 +623,8 @@ impl ColdStore {
             next_id: 0,
             window: Window::default(),
             arena: Arena::default(),
-            layouts: RefCell::new(Lru::new(usize::MAX, LAYOUT_ENTRIES)),
-            decoded: RefCell::new(Lru::new(CACHE_BYTES, usize::MAX)),
+            layouts: RefCell::new(Lru::new(LAYOUT_ENTRIES, true)),
+            decoded: RefCell::new(Lru::new(usize::MAX, false)),
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
             stats: Stats::default(),
@@ -628,11 +724,12 @@ impl ColdStore {
     }
 
     /// Append the row leaving the hot ring: `cells` at the store's width,
+    /// or the cells a compact row stores (every later one is default), and
     /// `occ` as [`Row`] keeps it. Its last cell's `WRAPLINE` says whether
-    /// its line goes on.
+    /// its line goes on; a row that wraps is never compact.
     pub fn push_row(&mut self, cells: &[Cell], occ: usize) {
         let width = self.width;
-        debug_assert_eq!(cells.len(), width, "a row of another width");
+        debug_assert!(cells.len() <= width, "a row of another width");
         let wraps = cells
             .get(width - 1)
             .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
@@ -671,6 +768,7 @@ impl ColdStore {
         open.version += 1;
         self.end += 1;
         self.stats.rows_pushed += 1;
+        self.stats.compact_rows += u64::from(cells.len() < width);
         self.line_open = wraps;
         let open = self.open.as_mut().unwrap();
         if !wraps || open.b.cut(&caps) {
@@ -778,7 +876,9 @@ impl ColdStore {
         let layout = codec::parse_layout(&e.block, &mut scratch);
         debug_assert!(layout.is_some(), "a cold block's layout does not parse");
         let parsed = Arc::new(Parsed::new(layout?, e.block.width()));
-        self.layouts.borrow_mut().insert(key, parsed.clone(), 0);
+        self.layouts
+            .borrow_mut()
+            .insert(key, parsed.clone(), parsed.bytes(), self.layout_budget());
         Some(parsed)
     }
 
@@ -793,9 +893,10 @@ impl ColdStore {
         let layout = open.b.peek_layout();
         debug_assert!(layout.is_some(), "the open block's layout does not parse");
         let parsed = Arc::new(Parsed::new(layout?, open.b.width()));
+        let budget = self.layout_budget();
         let mut layouts = self.layouts.borrow_mut();
         layouts.purge(open.id);
-        layouts.insert(key, parsed.clone(), 0);
+        layouts.insert(key, parsed.clone(), parsed.bytes(), budget);
         Some(parsed)
     }
 
@@ -806,7 +907,23 @@ impl ColdStore {
         }
     }
 
+    /// Bytes the parsed-layout cache may hold now.
+    fn layout_budget(&self) -> usize {
+        LAYOUT_BYTES.min(self.rows() as usize * LAYOUT_PER_ROW)
+    }
+
+    /// Bytes the decoded-block cache may hold now.
+    fn decoded_budget(&self) -> usize {
+        CACHE_BYTES.min(self.rows() as usize * DECODED_PER_ROW)
+    }
+
+    /// Block `block` decoded, from the cache or kept there (`keep`) if it
+    /// fits its budget. Bulk readers do not keep what they decode.
     fn decoded(&self, block: usize) -> Option<Arc<Decoded>> {
+        self.decoded_keep(block, true)
+    }
+
+    fn decoded_keep(&self, block: usize, keep: bool) -> Option<Arc<Decoded>> {
         let entry = self.blocks.get(block);
         let open = match entry {
             Some(_) => None,
@@ -838,11 +955,14 @@ impl ColdStore {
         let decoded = Arc::new(decoded?);
         let bytes = decoded.cells.len() * mem::size_of::<Cell>()
             + decoded.layout.recs.len() * mem::size_of::<codec::RecMeta>();
-        let mut cache = self.decoded.borrow_mut();
-        if key.version != 0 {
-            cache.purge(key.id);
+        if keep {
+            let budget = self.decoded_budget();
+            let mut cache = self.decoded.borrow_mut();
+            if key.version != 0 {
+                cache.purge(key.id);
+            }
+            cache.insert(key, decoded.clone(), bytes, budget);
         }
-        cache.insert(key, decoded.clone(), bytes);
         Some(decoded)
     }
 
@@ -1004,15 +1124,22 @@ impl ColdStore {
     /// The written end of cold row `id` ([`Row::occupied`]). A row that
     /// wraps ends with `WRAPLINE`, which is content.
     pub fn row_occupied(&self, id: u64) -> Column {
-        if self.row_end(id).wraps {
+        let Some((at, parsed)) = self.locate(id) else {
+            return Column(0);
+        };
+        if parsed.cont(at.rec) || at.row + 1 != parsed.rows(at.rec) {
             return Column(self.width);
         }
-        self.row(id).occupied()
+        // A line's last row is its record's last: its written end is the
+        // record's last non-empty cell, if that cell is in it.
+        let width = self.width as u64;
+        let end = parsed.nonempty_end(at.rec);
+        Column(end.saturating_sub(at.row * width).min(width) as usize)
     }
 
     /// Whether every cell of cold row `id` is empty ([`Row::is_clear`]).
     pub fn row_is_clear(&self, id: u64) -> bool {
-        !self.row_end(id).wraps && self.row(id).is_clear()
+        self.row_occupied(id) == Column(0)
     }
 
     /// Call `f` with each cold row of `ids` in order (from the newest when
@@ -1022,6 +1149,18 @@ impl ColdStore {
         &self,
         ids: Range<u64>,
         rev: bool,
+        f: impl FnMut(u64, &Row<Cell>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        self.visit_keep(ids, rev, false, f)
+    }
+
+    /// [`ColdStore::visit`], keeping what it decodes in the cache when
+    /// `keep` (the view window, which reads the same blocks again).
+    fn visit_keep<B>(
+        &self,
+        ids: Range<u64>,
+        rev: bool,
+        keep: bool,
         mut f: impl FnMut(u64, &Row<Cell>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         let ids = max(ids.start, self.base)..min(ids.end, self.end);
@@ -1033,7 +1172,7 @@ impl ColdStore {
                 break;
             };
             let parsed = self.parsed(block);
-            let decoded = self.decoded(block);
+            let decoded = self.decoded_keep(block, keep);
             // The block's rows, as ids.
             let (first, stop) = match &parsed {
                 Some(p) => {
@@ -1099,6 +1238,13 @@ impl ColdStore {
     /// the cold rows are kept as wanted, for rows that leave the hot ring
     /// later), dropping every other.
     pub fn set_view(&mut self, want: Range<u64>) {
+        let before = self.window.rows.len() as u64;
+        self.fill_view(want);
+        let after = self.window.rows.len() as u64;
+        self.stats.window_rows += after.saturating_sub(before);
+    }
+
+    fn fill_view(&mut self, want: Range<u64>) {
         self.window.want = want.clone();
         let lo = max(want.start, self.base);
         let hi = min(want.end, self.end);
@@ -1122,7 +1268,7 @@ impl ColdStore {
         if self.window.rows.is_empty() {
             self.window.top = lo;
             let mut rows = VecDeque::with_capacity((hi - lo) as usize);
-            let _ = self.visit(lo..hi, false, |_, row| {
+            let _ = self.visit_keep(lo..hi, false, true, |_, row| {
                 rows.push_back(row.clone());
                 ControlFlow::<()>::Continue(())
             });
@@ -1131,7 +1277,7 @@ impl ColdStore {
         }
         if lo < top {
             let mut rows = Vec::with_capacity((top - lo) as usize);
-            let _ = self.visit(lo..top, false, |_, row| {
+            let _ = self.visit_keep(lo..top, false, true, |_, row| {
                 rows.push(row.clone());
                 ControlFlow::<()>::Continue(())
             });
@@ -1142,7 +1288,7 @@ impl ColdStore {
         }
         if end < hi {
             let mut rows = Vec::with_capacity((hi - end) as usize);
-            let _ = self.visit(end..hi, false, |_, row| {
+            let _ = self.visit_keep(end..hi, false, true, |_, row| {
                 rows.push(row.clone());
                 ControlFlow::<()>::Continue(())
             });
@@ -1161,8 +1307,12 @@ impl ColdStore {
         } else if w.end() != id {
             return;
         }
-        let mut row = Row::new(self.width);
-        row.refill(|r| r.extend_from_slice(cells));
+        let width = self.width;
+        let mut row = Row::new(width);
+        row.refill(|r| {
+            r.extend_from_slice(cells);
+            r.resize_with(width, Cell::default);
+        });
         w.rows.push_back(row);
     }
 

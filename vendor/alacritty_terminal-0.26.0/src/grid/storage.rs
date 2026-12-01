@@ -33,11 +33,11 @@ const ROW_WORDS: usize = 5;
 ///
 /// A grid of [`Cell`]s keeps the rest of its history in a [`ColdStore`]:
 /// the ring then holds the screen and at most a fixed number of the newest
-/// history rows (the hot ring), at full width and never compacted, and each
-/// row that leaves it goes to the store. Lines are numbered as before, cold
-/// rows above the hot ones. A grid without a store (other cell types, and
-/// tests that switch it off) keeps every history row in the ring, compacted,
-/// as before.
+/// history rows (the hot ring), compacted as before, and each row that
+/// leaves it goes to the store in the form it has. Lines are numbered as
+/// before, cold rows above the hot ones. A grid without a store (other cell
+/// types, and tests that switch it off) keeps every history row in the
+/// ring.
 ///
 /// [`slice::rotate_left`]: https://doc.rust-lang.org/std/primitive.slice.html#method.rotate_left
 /// [`Deref`]: std::ops::Deref
@@ -634,10 +634,8 @@ impl<T> Storage<T> {
                 if index >= len {
                     index -= len;
                 }
-                let row = &mut self.inner[index];
-                row.make_full();
-                let occ = row.occ;
-                cold.store.push_row(to_cells(&row[..]), occ);
+                let row = &self.inner[index];
+                cold.store.push_row(to_cells(row.stored()), row.occ);
             }
         }
         let new_len = free_from + n;
@@ -679,9 +677,7 @@ impl<T> Storage<T> {
         for position in (self.len - migrate..self.len).rev() {
             let index = (self.zero + position) % len;
             let row = &mut self.inner[index];
-            row.make_full();
-            let occ = row.occ;
-            cold.store.push_row(to_cells(&row[..]), occ);
+            cold.store.push_row(to_cells(row.stored()), row.occ);
             *row = Row::new_compact(columns);
         }
         self.len -= migrate;

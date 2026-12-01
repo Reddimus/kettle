@@ -10,6 +10,7 @@
 //! except where the design's section 5.13 lets the store give charges back
 //! earlier. The unit tests below it check the store's parts directly.
 
+use std::cmp::min;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
@@ -284,6 +285,15 @@ fn output(rng: &mut Rng, pair: &Pair) -> String {
                 out.push_str(&"e".repeat(columns + rng.range(1, columns)));
                 out.push_str("\x1b[2K\r\n");
             }
+            17 if rng.chance(1, 2) => {
+                // Rewrite rows near the top, where a wide character over
+                // the first cell clears a leading spacer on `Line(-1)`, and
+                // end a line with a wide character at the compacted edge.
+                out.push_str(
+                    ["\x1b[Hx\u{754c}", "\x1b[H\u{754c}", "\x1b[2;3Hrw\x1b[K"][rng.below(3)],
+                );
+                out.push_str(["ab\u{754c}\r\n", "\u{754c}x\x1b[K\r\n", ""][rng.below(3)]);
+            }
             17 => {
                 // A wide character into the last column, then DECCARA on
                 // a wide cell alone, or DCH on a wrapped row.
@@ -499,6 +509,25 @@ fn compare_grids(oracle: &Grid<Cell>, model: &Grid<Cell>, ctx: &str, full: bool)
             assert_same_row(&oracle[line], row, &format!("{ctx}: visit_rev {}", line.0));
             ControlFlow::<()>::Continue(())
         });
+        // Ranges that start and end inside blocks, both ways.
+        for start in (top.0..=bottom.0).step_by(7) {
+            let end = min(start + 9, bottom.0);
+            let expected: Vec<i32> = (start..=end).rev().collect();
+            let mut seen = Vec::new();
+            let _ = model.visit_rows_rev(Line(start)..=Line(end), |line, row| {
+                assert_same_row(&oracle[line], row, &format!("{ctx}: range_rev {}", line.0));
+                seen.push(line.0);
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(seen, expected, "{ctx}: range_rev lines");
+            seen.clear();
+            let _ = model.visit_rows(Line(start)..=Line(end), |line, row| {
+                assert_same_row(&oracle[line], row, &format!("{ctx}: range {}", line.0));
+                seen.push(line.0);
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(seen.len(), expected.len(), "{ctx}: range lines");
+        }
         for line in (top.0..=bottom.0).map(Line) {
             assert_same_row(
                 &oracle[line],
@@ -638,6 +667,8 @@ fn the_cold_store_matches_the_grid_without_it() {
         100,
         "width changes with cold rows",
     );
+    floor(s.compact_rows, 10_000, "rows pushed in compact form");
+    floor(s.window_rows, 15_000, "rows the view window decoded");
 }
 
 // ------------------------------------------------------------ unit tests
@@ -706,10 +737,58 @@ fn rows_past_the_hot_ring_go_cold_and_read_back() {
     let grid = t.1.grid();
     assert_eq!(grid.hot_history_rows(), 4);
     assert_eq!(store(&t.1).rows() as usize, grid.history_size() - 4);
-    // The hot ring is never compact: every row stores its full width.
-    for line in grid.ring_top_line().0..grid.screen_lines() as i32 {
-        assert_eq!(grid[Line(line)].capacity(), 10, "ring row {line}");
+    // Hot rows are compact as history rows were before the store; the
+    // screen's store their full width.
+    for line in grid.ring_top_line().0..0 {
+        let row = &grid[Line(line)];
+        assert!(row.capacity() < row.len(), "hot row {line} is not compact");
     }
+    for line in 0..grid.screen_lines() as i32 {
+        assert_eq!(grid[Line(line)].capacity(), 10, "screen row {line}");
+    }
+    // The ring holds no more than the screen and the hot rows, each as the
+    // grid without the store holds its newest history rows.
+    let (oracle, model) = (t.0.grid(), t.1.grid());
+    for line in grid.ring_top_line().0..0 {
+        assert_eq!(
+            oracle[Line(line)].capacity(),
+            model[Line(line)].capacity(),
+            "hot row {line}"
+        );
+    }
+}
+
+/// Rows written over in history, or pulled onto the screen, rewritten and
+/// scrolled back, are compacted again and leave the ring in that form, wide
+/// characters and leading spacers at the compacted edge included.
+#[test]
+fn rewritten_and_recompacted_rows_go_cold_as_the_grid() {
+    let mut t = terms(10, 4, 1000, 2, TINY);
+    feed(
+        &mut t,
+        "ab\u{754c}\r\n\u{754c}x\x1b[K\r\nwide at the \u{754c}\u{754c}\r\n",
+    );
+    feed(&mut t, "123456789\u{754c}tail\r\n");
+    same(&t, "edges");
+    // Pull rows back, rewrite part of them, and scroll them into history.
+    for size in [(10, 9), (10, 4)] {
+        t.0.resize(TermSize::new(size.0, size.1));
+        t.1.resize(TermSize::new(size.0, size.1));
+        feed(&mut t, "\x1b[H\x1b[3Crw\x1b[2;1H\u{754c}\x1b[3;9H\u{754c}");
+        same(&t, "rewritten");
+        feed(&mut t, &"\r\n".repeat(6));
+        same(&t, "recompacted");
+    }
+    // A wide character written over the screen's first cell clears the
+    // leading spacer it left on `Line(-1)`, a history row.
+    feed(
+        &mut t,
+        "\x1b[4;1H0123456789\u{754c}more\r\n\r\n\r\n\x1b[Hx\u{754c}",
+    );
+    same(&t, "history write");
+    feed(&mut t, &"\r\n".repeat(8));
+    same(&t, "after");
+    assert!(store(&t.1).stats().rows_pushed > 12);
 }
 
 #[test]
@@ -750,6 +829,24 @@ fn eviction_cuts_into_the_oldest_line() {
     let stats = store(&t.1).stats();
     assert!(stats.head_trims >= 4, "{stats:?}");
     assert_eq!(t.0.grid().history_origin(), t.1.grid().history_origin());
+}
+
+/// A head trim keeps a link whose last cell is the first one left, and
+/// gives its charge back once that cell goes too.
+#[test]
+fn a_head_trim_keeps_a_link_on_the_first_cell_left() {
+    let mut t = terms(4, 2, 3, 1, Caps::PRODUCT);
+    // Rows "abcd", "Lefg", "hijk"; the link is on "L" alone.
+    feed(
+        &mut t,
+        "abcd\x1b]8;id=x;https://example.com/x\x1b\\L\x1b]8;;\x1b\\efghijk\r\n",
+    );
+    for i in 0..6 {
+        feed(&mut t, &format!("{i}\r\n"));
+        same(&t, &format!("line {i}"));
+    }
+    assert!(store(&t.1).stats().head_trims >= 1);
+    assert_eq!(t.1.hyperlink_budget().used(), 0);
 }
 
 #[test]

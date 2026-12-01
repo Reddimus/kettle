@@ -363,8 +363,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   the `occ` invariant are closed: `Row::grow` after a coloured reset and
   `Row::append` onto a row with unoccupied cells. `grid/compact_tests.rs`
   compares compacting and full-width terminals under random output,
-  controls and resizes. A grid with a cold store (below) keeps its hot ring
-  at full width instead; compaction stays for grids without one. Upstream
+  controls and resizes. A grid with a cold store (below) compacts the rows
+  of its hot ring the same way, and the store encodes them from that form.
+  Upstream
   `master` at `791efff6` (2026-11-18) still stores full rows.
 - Local changes: a growing history reserves rows geometrically
   (`Storage::initialize_history`). Upstream's `Storage::initialize` reserves
@@ -487,9 +488,11 @@ date. Recheck that before upgrading a crate or dropping a patch.
 - Local changes: a grid of `Cell`s keeps its history past a fixed hot ring
   in that store (`grid/cold/store.rs`), behind `Storage`, as the design's
   sections 5.1, 5.4 to 5.8 and 5.13 specify. The ring holds the screen and
-  at most `max(4 × lines, 256)` of the newest history rows, at full width
-  and never compacted; each row that scrolls past them is encoded into the
-  store's open block on the parser thread, which replaces compaction there.
+  at most `max(4 × lines, 256)` of the newest history rows, compacted as
+  history rows were before, so no history costs more than it did; each row
+  that scrolls past them is encoded into the store's open block on the
+  parser thread from the cells it stores (a non-wrapping row's missing
+  cells are default, so it encodes as the whole row would).
   Lines keep their numbers, and every row, `history_size`, `history_origin`
   and `display_offset` stay what the grid without the store gives. The
   line cap evicts from the oldest end, cutting into the oldest line by rows.
@@ -506,9 +509,12 @@ date. Recheck that before upgrading a crate or dropping a patch.
   is built into an append-only arena that the next change clears, and
   `Grid::cold_fallback_reads` counts those. The calls in `grid/rows.rs` read
   cold rows from layout records, or decode one block at a time into a row of
-  their own, never into the arena. Decoded blocks (2 MiB) and parsed layouts
-  are cached behind `RefCell`, so `Grid` is no longer `Sync`; it is only used
-  under the terminal's lock. A block keeps its links beside it with the live
+  their own, never into the arena; a row's written end and whether it is
+  clear come from layout records too. Decoded blocks (at most 2 MiB) and
+  parsed layouts (1 MiB) are cached behind `RefCell`, each within 24 bytes
+  per cold row, and bulk reads keep nothing, so reading history never makes
+  a line cost more than its row did; `Grid` is no longer `Sync`, and is only
+  used under the terminal's lock. A block keeps its links beside it with the live
   records that use each, and drops a link once none does, so the OSC 8
   budget charges what live cells hold. One accounting detail changes
   (section 5.13): history rows that leave give their link charges back at
@@ -518,7 +524,7 @@ date. Recheck that before upgrading a crate or dropping a patch.
   store. `GridCell` gains hidden items, `COLD` and three conversions that
   are identities for `Cell`; other cell types, grids wider than 65,535
   columns, and test or fuzzing builds that switch the store off
-  (`grid::with_cold_config`) keep the compacting ring.
+  (`grid::with_cold_config`) keep all history in the ring.
   `grid/cold_store_tests.rs` runs grids with the store (hot rings of 1 to 8
   rows, caps from one cell up) against grids without it on random output,
   resizes, view scrolls, line caps, clears, links and screens, comparing

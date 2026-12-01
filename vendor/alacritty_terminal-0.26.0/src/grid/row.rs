@@ -375,6 +375,13 @@ impl<T> Row<T> {
         max(self.inner.len(), self.compact_len)
     }
 
+    /// The cells the row stores: all of them, or for a compact row the
+    /// ones before its blank end and one blank that stands for the rest.
+    #[inline]
+    pub(crate) fn stored(&self) -> &[T] {
+        &self.inner
+    }
+
     /// Rebuild the row from scratch in its own allocation: `fill` gets the
     /// emptied cell buffer and must leave the row's cells in it. Every cell
     /// counts as occupied, as in [`Row::from_vec`].

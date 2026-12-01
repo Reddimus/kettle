@@ -176,10 +176,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut count = 0u32;
         for line in lines {
             let row = &self.raw[Line(line)];
-            let Some(cells) = T::cold_cells(&row[..]) else {
+            let Some(cells) = T::cold_cells(row.stored()) else {
                 return 1;
             };
-            let wraps = cells[width - 1].flags.contains(Flags::WRAPLINE);
+            let wraps = cells.len() == width && cells[width - 1].flags.contains(Flags::WRAPLINE);
             b.push_cells(cells, row.occ, wraps);
             count += 1;
         }

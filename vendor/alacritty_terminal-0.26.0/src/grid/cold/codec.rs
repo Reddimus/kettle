@@ -775,8 +775,13 @@ impl BlockBuilder {
     /// reset (`Row::occ`): cells past it all equal the last one. `wraps`:
     /// the row is not its line's last, so its last cell's `WRAPLINE` is
     /// layout and implied (the cell must carry it).
+    ///
+    /// A line's last row may also come as fewer cells, the ones a compact
+    /// history row stores: every cell past them is `Cell::default()`, so it
+    /// encodes exactly as the whole row would. A row that wraps never
+    /// stores fewer, since its last cell carries `WRAPLINE`.
     pub fn push_cells(&mut self, cells: &[Cell], occ: usize, wraps: bool) {
-        if cells.len() != self.width {
+        if cells.len() > self.width || (wraps && cells.len() != self.width) {
             debug_assert_eq!(cells.len(), self.width, "a row of another width");
             let mut row = cells[..cells.len().min(self.width)].to_vec();
             row.resize_with(self.width, Cell::default);
@@ -791,10 +796,14 @@ impl BlockBuilder {
             self.begin_record();
         }
         let width = self.width;
-        let end = stored_end(cells, occ, wraps);
+        let end = stored_end(cells, occ.min(cells.len()), wraps);
         self.row_linked = false;
         self.text.reserve(end + 1);
-        if self.prev_lead && !cells[0].flags.contains(Flags::WIDE_CHAR) {
+        if self.prev_lead
+            && !cells
+                .first()
+                .is_some_and(|cell| cell.flags.contains(Flags::WIDE_CHAR))
+        {
             self.irregular = true;
         }
         let mut i = 0;

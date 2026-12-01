@@ -537,7 +537,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
 
-        if region.start == 0 && !self.raw.is_cold() {
+        if region.start == 0 {
             self.compact_new_history(region.end, positions);
         }
 
@@ -558,7 +558,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// rows it evicts store the next ones (see [`Row::recycle`]).
     #[inline(never)]
     fn compact_new_history(&mut self, end: Line, positions: usize) {
-        let retained = min(positions, self.history_size());
+        // Only rows in the ring; with a cold store a scroll can move rows
+        // straight past a tiny hot ring.
+        let retained = min(positions, self.raw.hot_rows());
         for i in 0..retained as i32 {
             let cleared = end - positions + i;
             // A scroll by more than its region also clears history rows.
@@ -578,18 +580,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         for line in (0..self.lines as i32).map(Line::from) {
             self.raw[line].make_full();
         }
-        if self.raw.is_cold() {
-            // The hot ring is never compact, and rows past its bound go
-            // cold.
-            for line in (-(self.raw.hot_rows() as i32)..0).map(Line::from) {
-                self.raw[line].make_full();
-            }
-            self.raw.settle_hot(self.columns);
-            return;
-        }
-        for line in (self.topmost_line().0..0).map(Line::from) {
+        // Cold rows are stored apart; only the ring's are compacted.
+        for line in (self.raw.ring_top()..0).map(Line::from) {
             self.raw[line].compact();
         }
+        self.raw.settle_hot(self.columns);
     }
 
     /// Rows on screen must store every cell: code that slices a row relies
