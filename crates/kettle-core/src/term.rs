@@ -132,6 +132,11 @@ const LOCAL_OUTPUT_QUEUE_DEPTH: usize = 4;
 /// paste the UI may queue (256 MiB, the ceiling of `paste-max-bytes`). Other
 /// input is held to smaller limits before it gets here.
 pub const MAX_LOCAL_ECHO_BYTES: usize = 256 * 1024 * 1024 + 64;
+/// Most local output or echo the PTY reader parses under one hold of the
+/// graphics gate and `term`: one PTY read's worth. An echo can be as large as
+/// [`MAX_LOCAL_ECHO_BYTES`]; parsed whole, it would keep redraws and new input
+/// waiting on `term` until it was done.
+const LOCAL_PARSE_PIECE_BYTES: usize = PTY_READ_BUFFER_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyboardInputError {
@@ -3337,6 +3342,45 @@ fn advance_terminal_bytes_with_commit_hook(
     }
 }
 
+/// Parse local output or an echo the way the PTY reader parses child output:
+/// in pieces of at most [`LOCAL_PARSE_PIECE_BYTES`], each under its own hold
+/// of `graphics_gate` and then `term`, so a redraw, a resize or new input
+/// waits for one piece at most. The pieces are one stream to `processor`, so
+/// a UTF-8 sequence or control split between two parses as it would whole.
+///
+/// `under_gate` runs before each piece with the gate held: the reader drops
+/// placements a reflow invalidated there. `between` runs before every piece
+/// after the first with neither lock held; returning `false` stops the parse.
+fn advance_local_bytes(
+    processor: &mut Processor,
+    (term, graphics_gate): (&SharedTerm, &Mutex<()>),
+    bytes: &[u8],
+    context: &mut SyncGraphicsContext<'_>,
+    mut under_gate: impl FnMut(&mut SyncGraphicsContext<'_>),
+    mut between: impl FnMut(&Processor) -> bool,
+) -> AdvanceOutcome {
+    let mut pieces = bytes.chunks(LOCAL_PARSE_PIECE_BYTES);
+    // Empty output is still one parse, as it always was.
+    let first = pieces.next().unwrap_or(bytes);
+    let mut outcome: Option<AdvanceOutcome> = None;
+    for piece in std::iter::once(first).chain(pieces) {
+        if outcome.is_some() && !between(processor) {
+            break;
+        }
+        let _graphics_guard = graphics_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        under_gate(context);
+        let advanced = advance_terminal_bytes(processor, term, piece, context);
+        outcome = Some(AdvanceOutcome {
+            pruner_key: advanced.pruner_key,
+            graphics_touched: advanced.graphics_touched
+                || outcome.is_some_and(|outcome| outcome.graphics_touched),
+        });
+    }
+    outcome.expect("one piece at least")
+}
+
 /// Borrowed state for [`force_sync_update_flush`], which force-applies a
 /// pending DEC 2026 update, prunes image rows evicted by the buffered
 /// mutation, then publishes exactly one redraw.
@@ -4497,6 +4541,35 @@ mod local_output_tests {
             .contains("READYECHOCHILD")));
         echo_ready(&terminal, b"\x1b[?2026hDEADLINE");
         assert!(wait_for(&terminal, &events, |_, text| text.contains("DEADLINE")));
+    }
+
+    /// An echo parsed in pieces is acknowledged once, after its last piece,
+    /// so the child still answers after all of it.
+    #[test]
+    fn an_echo_of_many_pieces_is_whole_before_the_child_answers() {
+        let argv = [
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            r"stty raw -echo; printf '\033[12lREADY\r\n'; dd bs=1 count=1 >/dev/null 2>&1; printf 'CHILD'; exec sleep 10".to_string(),
+        ];
+        let (terminal, events) = spawn_terminal(&argv).expect("test PTY");
+        assert!(wait_for(&terminal, &events, |_, text| text.contains("READY")));
+        let lines = 4 * LOCAL_PARSE_PIECE_BYTES / 13;
+        let mut echo = b"\x1b[200~".to_vec();
+        for line in 0..lines {
+            echo.extend_from_slice(format!("line {line:06}\r\n").as_bytes());
+        }
+        echo.extend_from_slice(b"tail\x1b[201~");
+        assert!(echo.len() > 4 * LOCAL_PARSE_PIECE_BYTES);
+        echo_ready(&terminal, &echo);
+        let screen = terminal.screen_text(0).unwrap().text;
+        assert!(
+            screen.contains(&format!("line {:06}", lines - 1)),
+            "{screen}"
+        );
+        assert!(screen.contains("tail"), "{screen}");
+        terminal.write(b"x");
+        assert!(wait_for(&terminal, &events, |_, text| text.contains("tailCHILD")));
     }
 
     #[test]
@@ -6977,6 +7050,9 @@ impl Terminal {
                                     break;
                                 }
                                 let mut echo_ack = None;
+                                // An echo is parsed from the input's own
+                                // allocation, which may hold a whole paste.
+                                let mut echo_bytes = None;
                                 let (read_generation, buffer, n, from_child) = match input {
                                     ParserInput::Pty(generation, buffer, n) => {
                                         handled_generation = generation;
@@ -6988,8 +7064,8 @@ impl Terminal {
                                     }
                                     ParserInput::Echo(bytes, ack) => {
                                         echo_ack = Some(ack);
-                                        let n = bytes.len();
-                                        (reader_progress.load().generation, bytes.to_vec(), n, false)
+                                        echo_bytes = Some(bytes);
+                                        (reader_progress.load().generation, Vec::new(), 0, false)
                                     }
                                 };
                                 // Track control state even without a writer, so enabling
@@ -7629,22 +7705,11 @@ impl Terminal {
                                 // bytes. The VT parser never sees a string the
                                 // extractor holds, so parsing local output there
                                 // applies it at once and leaves the child's
-                                // string captured.
+                                // string captured. A large echo is parsed in
+                                // pieces, each published, and the window can
+                                // take `term` between them.
+                                let mut local_stopped = false;
                                 if !from_child {
-                                    let _graphics_guard = graphics_gate
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    let generation = graphics_reflow_generation
-                                        .load(std::sync::atomic::Ordering::Acquire);
-                                    if generation != observed_reflow_generation {
-                                        clear_reflowed_regular_placements(
-                                            &images,
-                                            &relatives,
-                                            &inactive_graphics,
-                                        );
-                                        extractor.clear_reflowed_regular_placements();
-                                        observed_reflow_generation = generation;
-                                    }
                                     let mut sync_graphics = SyncGraphicsContext {
                                         active_alternate: &mut active_alternate,
                                         deferred: &mut deferred_graphics,
@@ -7666,16 +7731,45 @@ impl Terminal {
                                         },
                                         extractor: &mut extractor,
                                     };
-                                    let outcome = advance_terminal_bytes(
+                                    let outcome = advance_local_bytes(
                                         &mut processor,
-                                        &term,
-                                        &buffer[..n],
+                                        (&term, &graphics_gate),
+                                        echo_bytes.as_deref().unwrap_or(&buffer[..n]),
                                         &mut sync_graphics,
+                                        |context| {
+                                            let generation = graphics_reflow_generation
+                                                .load(std::sync::atomic::Ordering::Acquire);
+                                            if generation != observed_reflow_generation {
+                                                clear_reflowed_regular_placements(
+                                                    context.registries.images,
+                                                    context.registries.relatives,
+                                                    context.registries.inactive,
+                                                );
+                                                context.extractor.clear_reflowed_regular_placements();
+                                                observed_reflow_generation = generation;
+                                            }
+                                        },
+                                        |processor| {
+                                            local_stopped = stop.load(Ordering::Relaxed);
+                                            if !local_stopped {
+                                                publish_output_if_ready(
+                                                    processor,
+                                                    &out_gen_reader,
+                                                    &output_wake,
+                                                );
+                                            }
+                                            !local_stopped
+                                        },
                                     );
                                     pruner_key = Some(outcome.pruner_key);
                                     if outcome.graphics_touched {
                                         images_may_exist = true;
                                     }
+                                }
+                                // A pane closing mid-echo never acknowledges
+                                // it, so the input worker writes none of it.
+                                if local_stopped {
+                                    break;
                                 }
                                 if other_processor.is_some() {
                                     let reset = term.lock()
@@ -11701,6 +11795,9 @@ mod atomic_geometry_tests;
 
 #[cfg(test)]
 mod output_publish_guard;
+
+#[cfg(test)]
+mod local_parse_tests;
 
 #[cfg(test)]
 mod output_sender_tests;

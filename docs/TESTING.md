@@ -2265,9 +2265,12 @@ refusal. Real PTYs cover split UTF-8 against a child's unfinished control and
 synchronized-update source changes and deadlines. Hard reset clears partial
 local controls, including a reset buffered inside a synchronized update. Queue fixtures cover
 backpressure, stopped readers, parser acknowledgment, rejected messages,
-keyboard lock, and mouse/focus ordering without local echo. Removing lock
-activation, the echo-before-write barrier or parser separation makes the
-corresponding regressions fail. The two native KAM/SRM conformance cases pass;
+keyboard lock, and mouse/focus ordering without local echo. A pasted echo of
+over 64 pieces releases the graphics gate and terminal lock between pieces,
+parses one piece per hold, and leaves the grid cell for cell as one parse of
+the whole message does; a real PTY shows the child answering only after the
+last piece. Removing lock activation, the echo-before-write barrier, parser
+separation or the pieces makes the corresponding regressions fail. The two native KAM/SRM conformance cases pass;
 the full integrated conformance run verifies the 67 intentional policy
 exceptions. No case in that list remains an unexplained missing feature.
 

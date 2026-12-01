@@ -3293,7 +3293,10 @@ The terminal lock is released before completion effects are classified.
 The input worker submits that ticket to the parser and waits for its receipt
 before its first PTY write. Refused or discarded queued messages have no echo;
 queue depth and byte bounds are unchanged. The echo shares the input's byte
-allocation until the reader consumes it. Only the first echo allocates a
+allocation, and the reader parses it from there in pieces of one PTY read
+(64 KiB), taking the graphics gate and terminal lock for one piece at a time,
+so a pasted echo of any size leaves redraws and new input waiting for one
+piece at most. The receipt follows the last piece. Only the first echo allocates a
 second VT/UTF-8 processor, so a partial child control cannot absorb typed text.
 Switching sources commits the prior source's synchronized update before the
 other stream mutates the shared grid; an idle source retains the ordinary
