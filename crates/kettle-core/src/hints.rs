@@ -944,9 +944,25 @@ pub fn detect(rows: &[&str]) -> Vec<HintSpan> {
 /// per soft-wrapped logical line, so a URL the terminal wrapped onto the next
 /// row is one target with its whole text, labelled where it starts; its
 /// `end` is the last column on that first row. A hard line break ends a line.
+/// Text overlapping a refused OSC 8 link cannot become a hint.
 pub fn detect_rows(grid: &Grid<Cell>, lines: &[i32], cols: usize) -> Vec<HintSpan> {
     let mut out = Vec::new();
     detect_logical_lines(grid, lines, cols, |mut span, cells| {
+        // Refused links have no clickable entry. Check the grid on every
+        // covered row before keeping only the first row for label placement.
+        if cells.chunk_by(|a, b| a.0 == b.0).any(|row_cells| {
+            let (row, start) = row_cells[0];
+            let (_, end) = row_cells[row_cells.len() - 1];
+            let line = lines[row];
+            (start..=through_spacer(grid, line, end, cols)).any(|col| {
+                grid[Point::new(Line(line), Column(col))]
+                    .hyperlink()
+                    .as_ref()
+                    .is_some_and(crate::links::osc8_target_is_refused)
+            })
+        }) {
+            return;
+        }
         let (row, start) = cells[0];
         let end = cells
             .iter()

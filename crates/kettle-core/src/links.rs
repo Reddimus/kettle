@@ -4,6 +4,7 @@
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::Hyperlink;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -12,6 +13,10 @@ use crate::event::EventProxy;
 /// Maximum byte length accepted for an opened URL. The terminal keeps no
 /// longer OSC 8 address (`MAX_HYPERLINK_URI_BYTES`), so every kept one opens.
 pub const MAX_URL_BYTES: usize = 4096;
+
+pub(crate) fn osc8_target_is_refused(link: &Hyperlink) -> bool {
+    link.is_refused() || link.uri().len() > MAX_URL_BYTES
+}
 
 /// A clickable link in viewport (visible-row) coordinates.
 #[derive(Debug, Clone)]
@@ -310,7 +315,7 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                 // A refused or oversized target links nothing, but its cells
                 // stay covered, so their text is not linked in its place.
                 covered[row].insert(start, end + 1);
-                if h.is_refused() || h.uri().len() > MAX_URL_BYTES {
+                if osc8_target_is_refused(&h) {
                     continue;
                 }
                 let continuation = row > 0 && start == 0 && {
@@ -1171,21 +1176,29 @@ mod tests {
         for size in [4096, 4097, 64 * 1024] {
             let uri = format!("https://target.test/{}", "a".repeat(size - 20));
             assert_eq!(uri.len(), size);
-            let output =
-                format!("\x1b]8;;{uri}\x1b\\https://visible.test/a\r\n/etc/hosts\x1b]8;;\x1b\\");
+            let output = format!(
+                "\x1b]8;;{uri}\x1b\\https://visible.test/a /etc/hosts\x1b]8;;\x1b\\ https://plain.test/d"
+            );
             let term = term_fed(80, 2, output.as_bytes());
             let found = links_with_cwd(&term, Some("/work"));
             let kept = term.grid()[Point::new(Line(0), Column(0))]
                 .hyperlink()
                 .expect("the cells stay linked");
             if size > 4096 {
-                assert!(found.is_empty(), "{found:?}");
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(found[0].uri, "https://plain.test/d");
+                assert!(!found[0].explicit);
+                let spans = crate::hints::detect_rows(term.grid(), &[0], 80);
+                assert_eq!(spans.len(), 1, "{spans:?}");
+                assert_eq!(spans[0].text, "https://plain.test/d");
                 // Refused, not truncated: none of the address is kept.
                 assert!(kept.is_refused());
                 assert_eq!(kept.uri(), "");
             } else {
                 assert_eq!(found.len(), 2);
-                assert!(found.iter().all(|link| link.uri == uri));
+                assert!(found[0].explicit);
+                assert_eq!(found[0].uri, uri);
+                assert_eq!(found[1].uri, "https://plain.test/d");
                 assert_eq!(kept.uri(), uri);
             }
         }
@@ -1195,26 +1208,53 @@ mod tests {
     /// same way: no link, and no fallback to the URL its text shows.
     #[test]
     fn osc8_links_past_the_allowance_do_not_open() {
+        use crate::hints::{self, Kind};
+
         let mut term = term_fed(80, 3, b"");
-        term.hyperlink_budget().set_limit(1);
         let mut processor: alacritty_terminal::vte::ansi::Processor =
             alacritty_terminal::vte::ansi::Processor::new();
         processor.advance(
             &mut term,
-            b"\x1b]8;;https://target.test/a\x1b\\https://visible.test/b\x1b]8;;\x1b\\\r\n",
+            b"\x1b]8;;https://target.test/c\x1b\\keep\x1b]8;;\x1b\\ ",
         );
-        let found = links_with_cwd(&term, Some("/work"));
-        assert!(found.is_empty(), "{found:?}");
-        assert_eq!(term.hyperlink_budget().used(), 0);
-
-        term.hyperlink_budget().set_limit(0);
+        let used = term.hyperlink_budget().used();
+        assert!(used > 0);
+        term.hyperlink_budget().set_limit(used);
         processor.advance(
             &mut term,
-            b"\x1b]8;;https://target.test/c\x1b\\https://visible.test/d\x1b]8;;\x1b\\\r\n",
+            b"\x1b]8;;https://target.test/a\x1b\\https://visible.test/b /etc/hosts\x1b]8;;\x1b\\ https://plain.test/d",
         );
         let found = links_with_cwd(&term, Some("/work"));
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].uri, "https://target.test/c");
+        assert_eq!(
+            found
+                .iter()
+                .map(|link| (link.explicit, link.uri.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (true, "https://target.test/c"),
+                (false, "https://plain.test/d")
+            ]
+        );
+        assert_eq!(term.hyperlink_budget().used(), used);
+
+        let spans = hints::detect_rows(term.grid(), &[0], 80);
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| (span.kind, span.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(Kind::Url, "https://plain.test/d")]
+        );
+    }
+
+    #[test]
+    fn a_refused_osc8_target_on_a_wrapped_row_blocks_the_whole_url() {
+        let uri = format!("https://target.test/{}", "a".repeat(MAX_URL_BYTES));
+        let output = format!("https://visible.\x1b]8;;{uri}\x1b\\test/b\x1b]8;;\x1b\\ ");
+        let term = term_fed(16, 2, output.as_bytes());
+        assert!(links(&term).is_empty());
+        let spans = crate::hints::detect_rows(term.grid(), &[0, 1], 16);
+        assert!(spans.is_empty(), "{spans:?}");
     }
 
     /// A URL wrapped in from above the first visible row, or running past the
