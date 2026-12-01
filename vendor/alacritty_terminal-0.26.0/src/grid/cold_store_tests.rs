@@ -878,16 +878,18 @@ fn eviction_cuts_into_the_oldest_line() {
 }
 
 /// A head trim keeps a link whose last cell is the first one left, and
-/// gives its charge back once that cell goes too.
+/// gives its charge back once that cell goes too. The history is long
+/// enough that the trimmed line is read from its block, not from a copy the
+/// view window made before the trim.
 #[test]
 fn a_head_trim_keeps_a_link_on_the_first_cell_left() {
-    let mut t = terms(4, 2, 3, 1, Caps::PRODUCT);
+    let mut t = terms(4, 2, 40, 1, Caps::PRODUCT);
     // Rows "abcd", "Lefg", "hijk"; the link is on "L" alone.
     feed(
         &mut t,
         "abcd\x1b]8;id=x;https://example.com/x\x1b\\L\x1b]8;;\x1b\\efghijk\r\n",
     );
-    for i in 0..6 {
+    for i in 0..44 {
         feed(&mut t, &format!("{i}\r\n"));
         same(&t, &format!("line {i}"));
     }
