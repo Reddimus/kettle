@@ -1240,6 +1240,50 @@ fn a_blink_over_a_wide_glyph_restores_the_glyph() {
 }
 
 parity_scene! {
+/// Scrolled output shows last frame's rows a line higher, and a full-screen
+/// redraw often repeats a row. Such a row takes the shaped line of the row
+/// with its content instead of being shaped again, and the frame is the one
+/// a renderer that shapes every row draws.
+fn moved_and_repeated_rows_reuse_shaped_lines() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(320, 120) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let overlay = focused(true);
+    // Grapheme mode, with a row of clusters, so rows placed cell by cell
+    // move too; the row of single ASCII scalars is shaped as a whole.
+    let text = |rows: &[&str]| format!("\x1b[?2027h\x1b[?25l{}", rows.join("\r\n"));
+    let frames: [(&str, &[&str], u64); 4] = [
+        ("first", &["one ->", "two e\u{301}", "three", "four", "five"], 5),
+        ("scrolled", &["two e\u{301}", "three", "four", "five", "six"], 1),
+        ("repeated", &["same", "same", "x", "same", "same"], 2),
+        ("scrolled back", &["one ->", "same", "same", "x", "same"], 1),
+    ];
+    for (what, rows, shaped) in frames {
+        let snap = snapshot_of(20, 5, text(rows).as_bytes());
+        let before = renderer.rows_shaped;
+        let frame = capture(&mut renderer, &cfg, &[pane(&snap, 320, 120)], &overlay);
+        assert_eq!(renderer.rows_shaped - before, shaped, "{what}: rows shaped");
+        let drawn: Vec<String> = renderer.pane_buffers[0]
+            .lines
+            .iter()
+            .map(|line| line.text().trim_end().to_string())
+            .collect();
+        assert_eq!(drawn, rows, "{what}: each row holds its own text");
+        let Some((mut fresh, _)) = super::headless_tests::renderer(320, 120) else {
+            return;
+        };
+        let expected = capture(&mut fresh, &cfg, &[pane(&snap, 320, 120)], &overlay);
+        assert!(
+            frame == expected,
+            "{what}: a reused line draws what shaping the row draws"
+        );
+    }
+}
+}
+
+parity_scene! {
 /// A blank cell draws no ink, so a row is shaped only up to its last inked
 /// cell. Recolouring the blanks after it (a prompt's padding, keyblock's
 /// reverse-video block on blank rows) changes no row key, so no row is

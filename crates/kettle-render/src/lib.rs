@@ -635,6 +635,9 @@ pub struct Renderer {
     /// should add none.
     text_prepares: u64,
     chrome_prepares: u64,
+    /// Pane rows shaped so far. A row whose content another row showed last
+    /// frame takes that row's shaped line and is not counted.
+    rows_shaped: u64,
     /// Frames presented to the window so far.
     frames_presented: u64,
     /// What the frame on screen drew, so `present_cursor_patch` can encode

@@ -4514,7 +4514,11 @@ a fixed colour. These blanks preserve the maximum ascent and descent used
 for the baseline, including when font variant families have different metrics.
 A completely blank row shapes empty text. The row key hashes the retained
 text and attributes plus the pad face mask, so recolouring only the cut
-blanks leaves it unchanged. Background and decoration quads still cover
+blanks leaves it unchanged. A changed row whose key another row had last
+frame, as when output scrolls, takes a copy of that row's shaped line and
+mark offsets, copied before any row is rewritten; one whose key an earlier
+row has this frame takes that row's line once it is shaped. Only the other
+changed rows are shaped. Background and decoration quads still cover
 every cell. The grid pass has its own damage gate. Pane
 text/style/geometry changes refresh glyph instances. A cursor blink changes
 only what is drawn: the cursor's quads are built and uploaded in both phases,

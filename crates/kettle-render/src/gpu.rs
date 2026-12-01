@@ -1264,6 +1264,7 @@ impl Renderer {
             quad_scratch: Vec::new(),
             cursor_quad_range: None,
             text_prepares: 0,
+            rows_shaped: 0,
             chrome_prepares: 0,
             frames_presented: 0,
             last_scene: None,

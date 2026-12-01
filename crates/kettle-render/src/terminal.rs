@@ -1735,35 +1735,116 @@ impl Renderer {
         // Row r's runs are `spans[breaks[r-1]..breaks[r]]`. `span_line_breaks`
         // records the live run count at each row transition (one entry per
         // crossed row, `rows - 1` total).
-        let mut start = 0usize;
-        let mut grapheme_rows_to_validate = Vec::new();
-        let mut reshaped_rows = Vec::new();
-        for row in 0..rows {
-            let end = span_line_breaks.get(row).copied().unwrap_or(n).min(n);
-            let runs = &spans[start.min(end)..end];
-            start = end;
-            // Shape the row only up to its last inked cell (see `ShapedRow`).
-            // The key covers exactly what is shaped, so recolouring the
-            // blanks after that cell reshapes nothing.
-            let shaped = ShapedRow::of(runs);
-            let positions = cell_positions
+        let row_end = |row: usize| span_line_breaks.get(row).copied().unwrap_or(n).min(n);
+        let row_runs = |row: usize| {
+            let end = row_end(row);
+            let start = row.checked_sub(1).map_or(0, row_end);
+            &spans[start.min(end)..end]
+        };
+        let row_positions = |row: usize| {
+            cell_positions
                 .get(row)
                 .and_then(Option::as_deref)
-                .unwrap_or_default();
-            let key = shaped.key_with_positions(runs, positions);
+                .unwrap_or_default()
+        };
+        // Shape each row only up to its last inked cell (see `ShapedRow`).
+        // The key covers exactly what is shaped, so recolouring the blanks
+        // after that cell reshapes nothing.
+        let row_keys: Vec<u64> = (0..rows)
+            .map(|row| {
+                ShapedRow::of(row_runs(row)).key_with_positions(row_runs(row), row_positions(row))
+            })
+            .collect();
+        // Rows that need no shaping of their own: a row whose key another
+        // row had last frame (scrolled output) takes a copy of that row's
+        // shaped line, taken before any row is rewritten; a row whose key an
+        // earlier row has this frame takes that row's line once it is shaped.
+        use std::collections::HashMap;
+        let mut plan = vec![RowPlan::Shape; rows];
+        let mut moved_lines: HashMap<usize, (usize, BufferLine)> = HashMap::new();
+        if row_keys
+            .iter()
+            .enumerate()
+            .any(|(row, key)| keys.get(row) != Some(key))
+        {
+            let mut last_frame: HashMap<u64, usize> = HashMap::with_capacity(keys.len());
+            for (row, &key) in keys.iter().enumerate().take(buf.lines.len()) {
+                last_frame.entry(key).or_insert(row);
+            }
+            let mut this_frame: HashMap<u64, usize> = HashMap::with_capacity(rows);
+            for (row, &key) in row_keys.iter().enumerate() {
+                let first = *this_frame.entry(key).or_insert(row);
+                plan[row] = if keys.get(row) == Some(&key) {
+                    RowPlan::Kept
+                } else if first < row {
+                    RowPlan::Copy(first)
+                } else if let Some(&from) = last_frame.get(&key) {
+                    // The last row to take a line moves it; the others copy.
+                    moved_lines
+                        .entry(from)
+                        .and_modify(|(last, _)| *last = row)
+                        .or_insert_with(|| (row, buf.lines[from].clone()));
+                    RowPlan::Move(from)
+                } else {
+                    RowPlan::Shape
+                };
+            }
+        } else {
+            plan.fill(RowPlan::Kept);
+        }
+        let last_shifts = if moved_lines.is_empty() {
+            Vec::new()
+        } else {
+            self.pane_mark_shifts[idx].clone()
+        };
+        let mut moved_rows = Vec::new();
+        let mut copied_rows = Vec::new();
+        let mut grapheme_rows_to_validate = Vec::new();
+        let mut reshaped_rows = Vec::new();
+        for (row, &key) in row_keys.iter().enumerate() {
+            let runs = row_runs(row);
+            let shaped = ShapedRow::of(runs);
+            let positions = row_positions(row);
             let prev = keys.get(row).copied();
+            // A moved or copied line was validated where it was shaped.
             if grapheme_row_needs_validation(
                 !positions.is_empty(),
-                prev == Some(key),
+                plan[row] != RowPlan::Shape,
                 height_changed,
             ) {
                 grapheme_rows_to_validate.push(row);
             }
-            if prev == Some(key) {
+            if plan[row] == RowPlan::Kept {
                 continue;
             }
-            // This row reshapes — the buffer's glyph vertices will differ.
+            // This row changes — the buffer's glyph vertices will differ.
             text_changed = true;
+            if keys.len() <= row {
+                keys.push(key);
+            } else {
+                keys[row] = key;
+            }
+            match plan[row] {
+                RowPlan::Move(from) => {
+                    let line = match moved_lines.get(&from) {
+                        Some(&(last, _)) if last == row => {
+                            moved_lines.remove(&from).map(|(_, line)| line)
+                        }
+                        Some((_, line)) => Some(line.clone()),
+                        None => None,
+                    };
+                    if let Some(line) = line {
+                        buf.lines[row] = line;
+                    }
+                    moved_rows.push((row, from));
+                    continue;
+                }
+                RowPlan::Copy(first) => {
+                    copied_rows.push((row, first));
+                    continue;
+                }
+                RowPlan::Kept | RowPlan::Shape => {}
+            }
             reshaped_rows.push(row);
             row_text.clear();
             let mut attrs_list = AttrsList::new(&default_attrs);
@@ -1841,13 +1922,9 @@ impl Renderer {
             } else {
                 buf.lines[row].reset_new(row_text.as_str(), LineEnding::Lf, attrs_list, shaping);
             }
-            if keys.len() <= row {
-                keys.push(key);
-            } else {
-                keys[row] = key;
-            }
         }
         self.line_text_scratch = row_text;
+        self.rows_shaped += reshaped_rows.len() as u64;
         // Shapes whatever the loop dirtied; cached rows walk their warm
         // layout caches. (The buffer's scroll provably stays at the default
         // (0, 0.0) on this path: `shape_until_scroll` only moves it when
@@ -1865,6 +1942,9 @@ impl Renderer {
             buf.shape_until_scroll(&mut self.font_system, false);
             reshaped_rows.extend_from_slice(&grapheme_rows_to_validate);
         }
+        for &(row, first) in &copied_rows {
+            buf.lines[row] = buf.lines[first].clone();
+        }
         // Fallback mark placement is a function of the shaped row alone, in
         // ems, so it is redone only for the rows shaped above. A relayout
         // (zoom, resize) keeps it. A row past the buffer's height has no
@@ -1874,9 +1954,16 @@ impl Renderer {
         for &row in &reshaped_rows {
             shifts[row] = None;
         }
+        for &(row, from) in &moved_rows {
+            shifts[row] = last_shifts.get(from).cloned().flatten();
+        }
+        for &(row, _) in &copied_rows {
+            shifts[row] = None;
+        }
         self.mark_cache.use_features(&ff);
-        for (line, shifts) in buf.lines.iter().zip(shifts.iter_mut()) {
+        for (row, (line, shifts)) in buf.lines.iter().zip(shifts.iter_mut()).enumerate() {
             if shifts.is_none()
+                && !copied_rows.iter().any(|&(copy, _)| copy == row)
                 && let Some(layout) = line.layout_opt().and_then(|layout| layout.first())
             {
                 *shifts = Some(super::mark_fallback::line_shifts(
@@ -1887,6 +1974,9 @@ impl Renderer {
                     &mut self.mark_cache,
                 ));
             }
+        }
+        for &(row, first) in &copied_rows {
+            shifts[row] = shifts[first].clone();
         }
         // Right-to-left and Arabic text can be drawn wider than its cells: a
         // wide Arabic final overhangs its open side, a wide isolated letter
@@ -2437,6 +2527,19 @@ pub(crate) struct CellGlyphSpan {
     pub bytes: std::ops::Range<usize>,
     pub cell: super::geometry::GridGlyphCell,
     pub family: Option<std::sync::Arc<str>>,
+}
+
+/// What a pane row needs this frame (`build_pane_cells`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowPlan {
+    /// Its line already holds this content.
+    Kept,
+    /// The line this row number held last frame.
+    Move(usize),
+    /// The line of this earlier row, once shaped.
+    Copy(usize),
+    /// Shape it.
+    Shape,
 }
 
 pub(crate) fn apply_cell_positions(
