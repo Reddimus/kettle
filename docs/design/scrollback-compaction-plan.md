@@ -513,8 +513,9 @@ metadata recount of design 5.3 and 5.5, and land the differential test.
 **Invariants.** As M5, plus:
 
 - A resize decodes no cells and builds no rows for ordinary cold lines.
-  Decoding is limited to the newest open line's carry cells (one block), the
-  irregular runs and the promoted rows.
+  Decoding is limited to the newest open line's carry cells, fewer than one
+  row at the new width, from each block they overlap; the irregular runs;
+  and the promoted rows.
 - No resize promotes more than `pull + H` or `lines + H` rows.
 - A resize allocates nothing proportional to history.
 
@@ -528,12 +529,16 @@ cell alone, DCH on wrapped rows, wide characters into the last column, a
 wide paragraph followed by scrolling into history and a resize, a completed
 line many times longer than the hot ring followed by a small pull, and an
 open line as long (sometimes made irregular by DCH on a wrapped row)
-followed by a column change and more output on it. A fixed seed budget runs
+followed by a column change and more output on it, including a carry that
+crosses a block boundary (an open ASCII line written at 100 columns past
+the 64 KiB text cap, then widened to 500) and one that spans several blocks
+the attribute cap sealed early. A fixed seed budget runs
 in CI (about 30 s); `COLD_MODEL_SEEDS` raises it. Reintroduce each defect
 listed in design section 7.1 once, by hand, and record that the test
 catches it. Counters on the store prove the first invariant: blocks decoded
 and rows built per resize, by cause (carry, irregular run, promotion), and
-none for ordinary lines.
+none for ordinary lines. Carry decodes are checked against the blocks the
+carry overlaps, not against one block.
 
 **Acceptance.** The differential test passes 1,000,000 operations;
 `just vendor-parser-check` and `just gauntlet` pass; at 1M filler lines a
@@ -560,8 +565,8 @@ run-streamed recount measured 15–44 ms and 0.14–0.41 s for text, and
   legacy grid does not fit. The resize itself is not expected to be
   independent of history size: the pass is linear. A counter check runs at
   1M lines: a width change decodes no cells and builds no rows for ordinary
-  cold lines. Decoding is limited to the open line's carry (one block), the
-  irregular runs and the promoted rows.
+  cold lines. Decoding is limited to the open line's carry (the blocks it
+  overlaps), the irregular runs and the promoted rows.
 - History memory at small sizes, as in M5's test, on the finished store.
 - Fuzzing: `cold_codec`, `cold_decode`, and the existing `term` target with
   the cold store and tiny caps, one hour each.

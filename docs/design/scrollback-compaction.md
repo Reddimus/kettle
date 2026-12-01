@@ -701,8 +701,12 @@ one-column rules apply.
 The cold pass is history-wide: `history_size` must be exact after a column
 change, and it is a sum over every cold line. For ordinary lines it reads
 layout frames only. It decodes no cells and builds no rows for them, and it
-allocates nothing per line. The only cells it decodes are the carry's (one
-block) and those of irregular runs. Section 7.3 measures the pass at 1M and
+allocates nothing per line. The only cells it decodes are the carry's,
+fewer than one row at the new width, and those of irregular runs. A carry
+can span several blocks: a block boundary can fall anywhere in an open line,
+and a block the attribute or layout cap seals early holds few cells. The
+pass decodes each block the carry overlaps, one at a time through the cache,
+and no other. Section 7.3 measures the pass at 1M and
 10M lines. Making it lazy per block would need row counts that are not
 yet known, both for the cap's truncation and for the view. The pass therefore
 stays eager.
@@ -1318,7 +1322,8 @@ foreign CPU).
   stays under section 7.3's ceilings at 1M and 10M lines. Store counters
   show that a column change decodes no cells and builds no rows for
   ordinary cold lines. The only work of that kind is the open line's carry
-  (one block), irregular runs and promoted rows.
+  (the blocks it overlaps, fewer than one row of cells), irregular runs and
+  promoted rows.
 - **Representation tests** that pin `Row::capacity` or compaction keep
   passing: hot rows keep today's compaction.
 - **Memory at small histories**: panes of 1 to `H + 200` lines of `seq`
