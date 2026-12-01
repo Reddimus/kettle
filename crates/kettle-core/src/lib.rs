@@ -55,6 +55,8 @@ pub mod search;
 // `asciicast` feature in normal builds; always available under `cfg(test)` so
 // the in-crate tests + the `replays_asciicast_v2_output_into_grid` replay
 // test exercise it without the feature flag.
+#[cfg(test)]
+mod reader_tests;
 #[cfg(any(feature = "asciicast", test))]
 pub mod record;
 pub mod shell_startup;

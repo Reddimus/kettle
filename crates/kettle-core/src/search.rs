@@ -3,6 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
+use std::ops::ControlFlow;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
@@ -375,28 +376,26 @@ pub fn bounded_line_search_right<T>(
     point: SearchPoint,
     max_extra_lines: usize,
 ) -> (SearchPoint, bool) {
-    use alacritty_terminal::term::cell::Flags;
-
     let mut point: Point = point.into();
     point.line = point
         .line
         .max(term.topmost_line())
         .min(term.bottommost_line());
-    let bottom = term.bottommost_line();
-    let mut advanced = 0usize;
-    while point.line < bottom
-        && term.grid()[point.line][term.last_column()]
-            .flags
-            .contains(Flags::WRAPLINE)
-        && advanced < max_extra_lines
+    let mut truncated = false;
+    for (advanced, (line, end)) in term
+        .grid()
+        .row_ends(point.line..term.bottommost_line())
+        .enumerate()
     {
-        point.line += 1;
-        advanced += 1;
+        if !end.wraps {
+            break;
+        }
+        if advanced == max_extra_lines {
+            truncated = true;
+            break;
+        }
+        point.line = line + 1;
     }
-    let truncated = point.line < bottom
-        && term.grid()[point.line][term.last_column()]
-            .flags
-            .contains(Flags::WRAPLINE);
     point.column = term.last_column();
     (point.into(), truncated)
 }
@@ -407,28 +406,27 @@ pub fn bounded_line_search_left<T>(
     point: SearchPoint,
     max_extra_lines: usize,
 ) -> (SearchPoint, bool) {
-    use alacritty_terminal::term::cell::Flags;
-
     let mut point: Point = point.into();
     point.line = point
         .line
         .max(term.topmost_line())
         .min(term.bottommost_line());
-    let top = term.topmost_line();
-    let mut advanced = 0usize;
-    while point.line > top
-        && term.grid()[point.line - 1i32][term.last_column()]
-            .flags
-            .contains(Flags::WRAPLINE)
-        && advanced < max_extra_lines
+    let mut truncated = false;
+    for (advanced, (line, end)) in term
+        .grid()
+        .row_ends(term.topmost_line()..point.line)
+        .rev()
+        .enumerate()
     {
-        point.line -= 1;
-        advanced += 1;
+        if !end.wraps {
+            break;
+        }
+        if advanced == max_extra_lines {
+            truncated = true;
+            break;
+        }
+        point.line = line;
     }
-    let truncated = point.line > top
-        && term.grid()[point.line - 1i32][term.last_column()]
-            .flags
-            .contains(Flags::WRAPLINE);
     point.column = Column(0);
     (point.into(), truncated)
 }
@@ -1085,27 +1083,36 @@ impl SearchHaystack {
 }
 
 fn row_wraps<T>(term: &Term<T>, line: i32) -> bool {
-    term.grid()[Line(line)][term.last_column()]
-        .flags
-        .contains(Flags::WRAPLINE)
+    term.grid().row_end(Line(line)).wraps
 }
 
 fn forward_chunk_end<T>(term: &Term<T>, start: i32, maximum: i32) -> i32 {
     let mut end = start;
-    let mut rows = 1usize;
-    while end < maximum && row_wraps(term, end) && rows < MAX_SEARCH_LOGICAL_LINE_CONTEXT {
+    for (_, row_end) in term
+        .grid()
+        .row_ends(Line(start)..Line(maximum))
+        .take(MAX_SEARCH_LOGICAL_LINE_CONTEXT - 1)
+    {
+        if !row_end.wraps {
+            break;
+        }
         end += 1;
-        rows += 1;
     }
     end
 }
 
 fn reverse_chunk_start<T>(term: &Term<T>, end: i32, minimum: i32) -> i32 {
     let mut start = end;
-    let mut rows = 1usize;
-    while start > minimum && row_wraps(term, start - 1) && rows < MAX_SEARCH_LOGICAL_LINE_CONTEXT {
-        start -= 1;
-        rows += 1;
+    for (line, row_end) in term
+        .grid()
+        .row_ends(Line(minimum)..Line(end))
+        .rev()
+        .take(MAX_SEARCH_LOGICAL_LINE_CONTEXT - 1)
+    {
+        if !row_end.wraps {
+            break;
+        }
+        start = line.0;
     }
     start
 }
@@ -1127,20 +1134,21 @@ fn previous_context_char<T>(
     if line <= term.topmost_line().0 {
         return None;
     }
-    let previous = line - 1;
-    for column in (0..term.columns()).rev() {
-        if !take_cell_inspection(inspected_cells, max_cells) {
-            return None;
+    term.grid().with_row(Line(line - 1), |row| {
+        for column in (0..term.columns()).rev() {
+            if !take_cell_inspection(inspected_cells, max_cells) {
+                return None;
+            }
+            let cell = &row[Column(column)];
+            if grid_text::is_spacer(cell.flags) {
+                continue;
+            }
+            let (base, marks) =
+                crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default());
+            return marks.last().copied().or(Some(base));
         }
-        let cell = &term.grid()[Line(previous)][Column(column)];
-        if grid_text::is_spacer(cell.flags) {
-            continue;
-        }
-        let (base, marks) =
-            crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default());
-        return marks.last().copied().or(Some(base));
-    }
-    None
+        None
+    })
 }
 
 fn next_context_char<T>(
@@ -1152,19 +1160,20 @@ fn next_context_char<T>(
     if line >= term.bottommost_line().0 {
         return None;
     }
-    let next = line + 1;
-    for column in 0..term.columns() {
-        if !take_cell_inspection(inspected_cells, max_cells) {
-            return None;
+    term.grid().with_row(Line(line + 1), |row| {
+        for column in 0..term.columns() {
+            if !take_cell_inspection(inspected_cells, max_cells) {
+                return None;
+            }
+            let cell = &row[Column(column)];
+            if !grid_text::is_spacer(cell.flags) {
+                return Some(
+                    crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default()).0,
+                );
+            }
         }
-        let cell = &term.grid()[Line(next)][Column(column)];
-        if !grid_text::is_spacer(cell.flags) {
-            return Some(
-                crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default()).0,
-            );
-        }
-    }
-    None
+        None
+    })
 }
 
 fn push_unmapped_char(
@@ -1241,7 +1250,10 @@ fn materialize_chunk<T>(
     let mut truncated = !complete_start || !complete_end;
     let mut omitted_context = None;
 
-    'rows: for line in start_line..=end_line {
+    let grid = term.grid();
+    let last_column = term.last_column();
+    let _ = grid.visit_rows(Line(start_line)..=Line(end_line), |row_line, row| {
+        let line = row_line.0;
         for column in 0..term.columns() {
             if !take_cell_inspection(&mut inspected_cells, max_cells) {
                 if cell_limit_is_work {
@@ -1249,9 +1261,9 @@ fn materialize_chunk<T>(
                 } else {
                     capacity_truncated = true;
                 }
-                break 'rows;
+                return ControlFlow::Break(());
             }
-            let cell = &term.grid()[Line(line)][Column(column)];
+            let cell = &row[Column(column)];
             if grid_text::is_spacer(cell.flags) {
                 continue;
             }
@@ -1265,7 +1277,7 @@ fn materialize_chunk<T>(
                 } else {
                     capacity_truncated = true;
                 }
-                break 'rows;
+                return ControlFlow::Break(());
             };
             let start_len = haystack.text.len();
             let (base, marks) =
@@ -1274,8 +1286,8 @@ fn materialize_chunk<T>(
             haystack.text.extend(marks.iter().copied());
             debug_assert_eq!(haystack.text.len() - start_len, cell_len);
             let end_column = if cell.flags.contains(Flags::WIDE_CHAR)
-                && column < term.last_column().0
-                && term.grid()[Line(line)][Column(column + 1)]
+                && column < last_column.0
+                && row[Column(column + 1)]
                     .flags
                     .contains(Flags::WIDE_CHAR_SPACER)
             {
@@ -1286,12 +1298,10 @@ fn materialize_chunk<T>(
             let leading_spacer = column == 0
                 && cell.flags.contains(Flags::WIDE_CHAR)
                 && line > term.topmost_line().0
-                && term.grid()[Line(line - 1)][term.last_column()]
-                    .flags
-                    .contains(Flags::LEADING_WIDE_CHAR_SPACER);
+                && grid.row_end(Line(line - 1)).leading_spacer;
             let start_line = if leading_spacer { line - 1 } else { line };
             let start_column = if leading_spacer {
-                term.last_column().0
+                last_column.0
             } else {
                 column
             };
@@ -1301,7 +1311,7 @@ fn materialize_chunk<T>(
                 u32::try_from(haystack.text.len()),
             ) else {
                 capacity_truncated = true;
-                break 'rows;
+                return ControlFlow::Break(());
             };
             haystack.map.push(ByteMap {
                 byte_end,
@@ -1311,7 +1321,8 @@ fn materialize_chunk<T>(
                 end_column,
             });
         }
-    }
+        ControlFlow::Continue(())
+    });
     haystack.search_end = haystack.text.len();
     let trailing_context = omitted_context.or_else(|| {
         (!complete_end)
@@ -1411,6 +1422,9 @@ pub fn reveal_offset(match_line: i32, cur_off: usize, hist: usize, screen_lines:
     let want_top = (target - sl / 3).max(0);
     (h - want_top).clamp(0, h) as usize
 }
+
+#[cfg(test)]
+mod legacy_readers;
 
 #[cfg(test)]
 mod tests {

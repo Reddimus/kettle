@@ -954,11 +954,14 @@ pub fn detect_rows(grid: &Grid<Cell>, lines: &[i32], cols: usize) -> Vec<HintSpa
             let (row, start) = row_cells[0];
             let (_, end) = row_cells[row_cells.len() - 1];
             let line = lines[row];
-            (start..=through_spacer(grid, line, end, cols)).any(|col| {
-                grid[Point::new(Line(line), Column(col))]
-                    .hyperlink()
-                    .as_ref()
-                    .is_some_and(crate::links::osc8_target_is_refused)
+            let end = through_spacer(grid, line, end, cols);
+            grid.with_row(Line(line), |cells| {
+                (start..=end).any(|col| {
+                    cells[Column(col)]
+                        .hyperlink()
+                        .as_ref()
+                        .is_some_and(crate::links::osc8_target_is_refused)
+                })
             })
         }) {
             return;
@@ -1025,9 +1028,11 @@ fn detect_logical_lines(
 /// character: a target covers both of a wide character's cells.
 fn through_spacer(grid: &Grid<Cell>, line: i32, col: usize, cols: usize) -> usize {
     let wide = col + 1 < cols
-        && grid[Point::new(Line(line), Column(col))]
-            .flags
-            .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR);
+        && grid.with_row(Line(line), |row| {
+            row[Column(col)]
+                .flags
+                .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR)
+        });
     col + usize::from(wide)
 }
 
@@ -1128,6 +1133,9 @@ pub fn labels(n: usize, alphabet: &str) -> Vec<String> {
     }
     labels
 }
+
+#[cfg(test)]
+mod legacy_readers;
 
 #[cfg(test)]
 mod tests {

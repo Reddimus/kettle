@@ -453,19 +453,20 @@ fn column_of_unfinished_row(
 /// A hash of the text in `line`'s cells from `column` to the row's end, the
 /// part of a row a prompt written after D would cover. `line` is a retained
 /// row, from the top of history to the bottom of the screen.
-fn rest_of_row(
+pub(super) fn rest_of_row(
     grid: &alacritty_terminal::grid::Grid<alacritty_terminal::term::cell::Cell>,
     line: alacritty_terminal::index::Line,
     column: usize,
 ) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let row = &grid[line];
-    for column in column.min(grid.columns())..grid.columns() {
-        let cell = &row[alacritty_terminal::index::Column(column)];
-        cell.c.hash(&mut hasher);
-        cell.zerowidth().hash(&mut hasher);
-    }
+    grid.with_row(line, |row| {
+        for column in column.min(grid.columns())..grid.columns() {
+            let cell = &row[alacritty_terminal::index::Column(column)];
+            cell.c.hash(&mut hasher);
+            cell.zerowidth().hash(&mut hasher);
+        }
+    });
     hasher.finish()
 }
 
