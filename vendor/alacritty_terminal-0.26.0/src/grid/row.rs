@@ -375,6 +375,17 @@ impl<T> Row<T> {
         max(self.inner.len(), self.compact_len)
     }
 
+    /// Rebuild the row from scratch in its own allocation: `fill` gets the
+    /// emptied cell buffer and must leave the row's cells in it. Every cell
+    /// counts as occupied, as in [`Row::from_vec`].
+    #[inline]
+    pub(crate) fn refill(&mut self, fill: impl FnOnce(&mut Vec<T>)) {
+        self.inner.clear();
+        fill(&mut self.inner);
+        self.occ = self.inner.len();
+        self.compact_len = 0;
+    }
+
     /// Whether the row stores fewer cells than it has.
     #[inline]
     pub(crate) fn is_compact(&self) -> bool {

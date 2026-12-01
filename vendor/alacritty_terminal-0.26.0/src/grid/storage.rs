@@ -1,13 +1,16 @@
 use std::cmp::{max, min};
 use std::mem;
 use std::mem::MaybeUninit;
-use std::ops::{Index, IndexMut, Range};
+use std::ops::{ControlFlow, Index, IndexMut, Range};
 
 #[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::Row;
+use super::cold::codec::Caps;
+use super::cold::store::{ColdStore, VIEW_MARGIN};
+use super::{GridCell, Row};
 use crate::index::Line;
+use crate::term::cell::Cell;
 
 /// Maximum number of buffered lines outside of the grid for performance optimization.
 const MAX_CACHE_SIZE: usize = 1_000;
@@ -28,11 +31,18 @@ const ROW_WORDS: usize = 5;
 /// implementation is provided. Anything from [`Vec`] that should be exposed must be done so
 /// manually.
 ///
+/// A grid of [`Cell`]s keeps the rest of its history in a [`ColdStore`]:
+/// the ring then holds the screen and at most a fixed number of the newest
+/// history rows (the hot ring), at full width and never compacted, and each
+/// row that leaves it goes to the store. Lines are numbered as before, cold
+/// rows above the hot ones. A grid without a store (other cell types, and
+/// tests that switch it off) keeps every history row in the ring, compacted,
+/// as before.
+///
 /// [`slice::rotate_left`]: https://doc.rust-lang.org/std/primitive.slice.html#method.rotate_left
 /// [`Deref`]: std::ops::Deref
 /// [`zero`]: #structfield.zero
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Storage<T> {
     inner: Vec<Row<T>>,
 
@@ -52,16 +62,230 @@ pub struct Storage<T> {
     /// having to truncate the raw `inner` buffer.
     /// As long as `len` is bigger than `inner`, it is also possible to grow the scrollback buffer
     /// without any additional insertions.
+    ///
+    /// With a cold store this counts the ring's rows only.
     len: usize,
+
+    /// The cold store, for a grid of [`Cell`]s; `None` keeps all history
+    /// in the ring.
+    cold: Option<Box<Cold<T>>>,
+}
+
+/// The hot ring's history rows at most, for a screen of `lines` lines.
+#[inline]
+pub fn hot_rows_for(lines: usize) -> usize {
+    max(4 * lines, 256)
+}
+
+/// How grids made on this thread keep their history; tests and fuzzing
+/// switch the cold store off, or give it a tiny hot ring and tiny caps.
+#[cfg(any(test, feature = "fuzzing"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColdConfig {
+    /// The hot ring's history rows at most; `None` for [`hot_rows_for`].
+    pub hot: Option<usize>,
+    pub caps: Caps,
+}
+
+#[cfg(any(test, feature = "fuzzing"))]
+thread_local! {
+    static COLD_CONFIG: std::cell::Cell<Option<ColdConfig>> = const {
+        std::cell::Cell::new(Some(ColdConfig { hot: None, caps: Caps::PRODUCT }))
+    };
+}
+
+/// Run `f` with grids made on this thread keeping history as `config` says
+/// (`None`: all of it in the ring, as before the cold store).
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn with_cold_config<R>(config: Option<ColdConfig>, f: impl FnOnce() -> R) -> R {
+    let old = COLD_CONFIG.with(|c| c.replace(config));
+    struct Restore(Option<ColdConfig>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COLD_CONFIG.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    f()
+}
+
+/// Make grids on this thread keep all history in the ring, as before the
+/// cold store, until the guard drops: for tests of that path.
+#[cfg(test)]
+pub(crate) fn legacy_grids() -> impl Drop {
+    struct Restore(Option<ColdConfig>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COLD_CONFIG.with(|c| c.set(self.0));
+        }
+    }
+    Restore(COLD_CONFIG.with(|c| c.replace(None)))
+}
+
+/// The hot ring's bound and caps a new grid's store takes, or `None` for
+/// no store.
+#[inline]
+fn cold_config() -> Option<(Option<usize>, Caps)> {
+    #[cfg(any(test, feature = "fuzzing"))]
+    {
+        COLD_CONFIG.with(|c| c.get()).map(|c| (c.hot, c.caps))
+    }
+    #[cfg(not(any(test, feature = "fuzzing")))]
+    {
+        Some((None, Caps::PRODUCT))
+    }
+}
+
+/// A grid's cold store, with the conversions between its rows and the
+/// grid's; only grids of [`Cell`]s have one, so these are identities.
+pub(crate) struct Cold<T> {
+    pub(crate) store: ColdStore,
+    /// The hot ring's history rows at most (`H`).
+    pub(crate) hot_max: usize,
+    /// A fixed `hot_max`, from a test configuration.
+    fixed_hot: Option<usize>,
+    /// Keep every hot row in the ring for now, past `hot_max`: a resize
+    /// does, so that the rows it promoted stay hot until it is done.
+    pub(crate) hold: bool,
+    view: for<'a> fn(&'a Row<Cell>) -> &'a Row<T>,
+    from_cold: fn(Row<Cell>) -> Row<T>,
+    cells: for<'a> fn(&'a [T]) -> &'a [Cell],
+}
+
+impl<T> Clone for Cold<T> {
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            hot_max: self.hot_max,
+            fixed_hot: self.fixed_hot,
+            hold: self.hold,
+            view: self.view,
+            from_cold: self.from_cold,
+            cells: self.cells,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for Cold<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cold")
+            .field("store", &self.store)
+            .field("hot_max", &self.hot_max)
+            .finish_non_exhaustive()
+    }
+}
+
+fn cold_view<T: GridCell>(row: &Row<Cell>) -> &Row<T> {
+    T::cold_row_ref(row).expect("only grids of cells keep cold rows")
+}
+
+fn from_cold<T: GridCell>(row: Row<Cell>) -> Row<T> {
+    T::from_cold_row(row).expect("only grids of cells keep cold rows")
+}
+
+fn cold_cells<T: GridCell>(cells: &[T]) -> &[Cell] {
+    T::cold_cells(cells).expect("only grids of cells keep cold rows")
 }
 
 impl<T: PartialEq> PartialEq for Storage<T> {
     fn eq(&self, other: &Self) -> bool {
+        if self.cold.is_some() || other.cold.is_some() {
+            // Compare what the rows hold, wherever they are kept.
+            if self.len() != other.len() || self.visible_lines != other.visible_lines {
+                return false;
+            }
+            let top = self.visible_lines as i32 - self.len() as i32;
+            return (top..self.visible_lines as i32)
+                .all(|line| self[Line(line)] == other[Line(line)]);
+        }
+
         // Both storage buffers need to be truncated and zeroed.
         assert_eq!(self.zero, 0);
         assert_eq!(other.zero, 0);
 
         self.inner == other.inner && self.len == other.len
+    }
+}
+
+/// The serialized form is the ring's: a grid with a cold store writes its
+/// cold rows rebuilt at the current width after the hot ones, so the form
+/// is what a grid without one writes. Reading it back gives a grid that
+/// keeps all of its history in the ring.
+#[cfg(feature = "serde")]
+#[derive(Deserialize)]
+struct RawStorage<T> {
+    inner: Vec<Row<T>>,
+    zero: usize,
+    visible_lines: usize,
+    len: usize,
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize> Serialize for Storage<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeSeq, SerializeStruct};
+
+        let Some(cold) = &self.cold else {
+            let mut raw = serializer.serialize_struct("RawStorage", 4)?;
+            raw.serialize_field("inner", &self.inner)?;
+            raw.serialize_field("zero", &self.zero)?;
+            raw.serialize_field("visible_lines", &self.visible_lines)?;
+            raw.serialize_field("len", &self.len)?;
+            return raw.end();
+        };
+
+        /// Ring rows from the bottom up, then cold rows from the newest.
+        struct Rows<'a, T>(&'a Storage<T>, &'a Cold<T>);
+
+        impl<T: Serialize> Serialize for Rows<'_, T> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let Rows(storage, cold) = self;
+                let mut seq = serializer.serialize_seq(Some(storage.len()))?;
+                let bottom = storage.visible_lines as i32;
+                for line in (bottom - storage.len as i32..bottom).rev() {
+                    seq.serialize_element(&storage[Line(line)])?;
+                }
+                let store = &cold.store;
+                let mut result = Ok(());
+                let _ = store.visit(store.base()..store.end(), true, |_, row| {
+                    match seq.serialize_element(&(cold.from_cold)(row.clone())) {
+                        Ok(()) => std::ops::ControlFlow::Continue(()),
+                        Err(err) => {
+                            result = Err(err);
+                            std::ops::ControlFlow::Break(())
+                        }
+                    }
+                });
+                result?;
+                seq.end()
+            }
+        }
+
+        let mut raw = serializer.serialize_struct("RawStorage", 4)?;
+        raw.serialize_field("inner", &Rows(self, cold))?;
+        raw.serialize_field("zero", &0usize)?;
+        raw.serialize_field("visible_lines", &self.visible_lines)?;
+        raw.serialize_field("len", &self.len())?;
+        raw.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Storage<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let RawStorage {
+            inner,
+            zero,
+            visible_lines,
+            len,
+        } = RawStorage::deserialize(deserializer)?;
+        Ok(Storage {
+            inner,
+            zero,
+            visible_lines,
+            len,
+            cold: None,
+        })
     }
 }
 
@@ -80,7 +304,36 @@ impl<T> Storage<T> {
             zero: 0,
             visible_lines,
             len: visible_lines,
+            cold: None,
         }
+    }
+
+    /// Keep history beyond the hot ring in a cold store, if `T` can and
+    /// this thread's configuration says so. Only a new storage switches.
+    pub(crate) fn enable_cold(&mut self, columns: usize)
+    where
+        T: GridCell,
+    {
+        if !T::COLD || self.len != self.visible_lines {
+            return;
+        }
+        let Some((fixed_hot, caps)) = cold_config() else {
+            return;
+        };
+        // The codec holds rows of at most `MAX_WIDTH` cells; wider grids
+        // keep their history in the ring.
+        if columns > super::cold::codec::MAX_WIDTH {
+            return;
+        }
+        self.cold = Some(Box::new(Cold {
+            store: ColdStore::new(columns, caps),
+            hot_max: fixed_hot.unwrap_or_else(|| hot_rows_for(self.visible_lines)),
+            fixed_hot,
+            hold: false,
+            view: cold_view::<T>,
+            from_cold: from_cold::<T>,
+            cells: cold_cells::<T>,
+        }));
     }
 
     /// Increase the number of lines in the buffer.
@@ -170,9 +423,303 @@ impl<T> Storage<T> {
         self.len += additional_rows;
     }
 
+    /// Rows of the whole buffer: the screen and all history, cold rows
+    /// included.
     #[inline]
     pub fn len(&self) -> usize {
+        self.len + self.cold_rows()
+    }
+
+    /// Every row the ring buffer holds, hidden ones included, in buffer
+    /// order; for tests that account for what rows keep alive.
+    #[cfg(test)]
+    pub(crate) fn buffer_rows(&self) -> &[Row<T>] {
+        &self.inner
+    }
+
+    /// Rows in the ring: the screen and the hot history rows.
+    #[inline]
+    pub(crate) fn ring_len(&self) -> usize {
         self.len
+    }
+
+    /// History rows in the ring.
+    #[inline]
+    pub(crate) fn hot_rows(&self) -> usize {
+        self.len - self.visible_lines
+    }
+
+    /// History rows in the cold store.
+    #[inline]
+    pub(crate) fn cold_rows(&self) -> usize {
+        match &self.cold {
+            Some(cold) => cold.store.rows() as usize,
+            None => 0,
+        }
+    }
+
+    /// Whether this storage keeps a cold store.
+    #[inline]
+    pub(crate) fn is_cold(&self) -> bool {
+        self.cold.is_some()
+    }
+
+    #[inline]
+    pub(crate) fn cold(&self) -> Option<&ColdStore> {
+        self.cold.as_ref().map(|c| &c.store)
+    }
+
+    /// The cold store, for a change; the rows indexing built go.
+    #[inline]
+    pub(crate) fn cold_mut(&mut self) -> Option<&mut ColdStore> {
+        let cold = self.cold.as_deref_mut()?;
+        cold.store.clear_arena();
+        Some(&mut cold.store)
+    }
+
+    /// The hot ring's bound, if this storage keeps a cold store.
+    #[inline]
+    pub(crate) fn hot_max(&self) -> Option<usize> {
+        self.cold.as_ref().map(|c| c.hot_max)
+    }
+
+    /// Keep every hot row in the ring until [`Storage::settle_hot`], or
+    /// stop.
+    pub(crate) fn hold_hot(&mut self, hold: bool) {
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.hold = hold;
+        }
+    }
+
+    /// Fit the hot ring's bound to a screen of `lines` lines.
+    pub(crate) fn set_hot_max_for(&mut self, lines: usize) {
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.hot_max = cold.fixed_hot.unwrap_or_else(|| hot_rows_for(lines));
+        }
+    }
+
+    /// The topmost line in the ring: lines above it are cold.
+    #[inline]
+    pub(crate) fn ring_top(&self) -> i32 {
+        self.visible_lines as i32 - self.len as i32
+    }
+
+    /// Call `f` with cold row `line`, rebuilt for the call.
+    pub(crate) fn with_cold_row<R>(&self, line: Line, f: impl FnOnce(&Row<T>) -> R) -> R {
+        let cold = self
+            .cold
+            .as_deref()
+            .expect("a cold row without a cold store");
+        let id = self.cold_id(line);
+        match cold.store.window_row(id) {
+            Some(row) => f((cold.view)(row)),
+            None => f((cold.view)(&cold.store.row(id))),
+        }
+    }
+
+    /// Call `f` with each cold row of `lines` (all above the ring) in order,
+    /// from the bottom when `rev`, until it breaks.
+    pub(crate) fn visit_cold<B>(
+        &self,
+        lines: Range<i32>,
+        rev: bool,
+        mut f: impl FnMut(Line, &Row<T>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let Some(cold) = self.cold.as_deref() else {
+            return ControlFlow::Continue(());
+        };
+        let start = self.cold_id(Line(lines.start));
+        let end = self.cold_id(Line(lines.end));
+        let shift = lines.start as i64 - start as i64;
+        cold.store.visit(start..end, rev, |id, row| {
+            f(Line((id as i64 + shift) as i32), (cold.view)(row))
+        })
+    }
+
+    /// How cold row `line` ends.
+    pub(crate) fn cold_row_end(&self, line: Line) -> super::RowEnd {
+        self.cold()
+            .map_or_else(Default::default, |store| store.row_end(self.cold_id(line)))
+    }
+
+    /// [`Row::occupied`] of cold row `line`.
+    pub(crate) fn cold_row_occupied(&self, line: Line) -> crate::index::Column {
+        self.cold().map_or(crate::index::Column(0), |store| {
+            store.row_occupied(self.cold_id(line))
+        })
+    }
+
+    /// [`Row::is_clear`] of cold row `line`.
+    pub(crate) fn cold_row_is_clear(&self, line: Line) -> bool {
+        self.cold()
+            .is_none_or(|store| store.row_is_clear(self.cold_id(line)))
+    }
+
+    /// Whether `line` is a cold row (or past the oldest one).
+    #[inline]
+    pub(crate) fn is_cold_line(&self, line: Line) -> bool {
+        (line.0 as i64) < self.visible_lines as i64 - self.len as i64
+    }
+
+    /// The id of row `line` in the cold store's numbering: a cold row's
+    /// own, and for a ring row the id it takes when it leaves the ring, if
+    /// nothing else changes first.
+    #[inline]
+    pub(crate) fn cold_id(&self, line: Line) -> u64 {
+        let end = self.cold().map_or(0, ColdStore::end) as i64;
+        let hot = self.len as i64 - self.visible_lines as i64;
+        (end + hot + line.0 as i64).max(0) as u64
+    }
+
+    /// Hold the cold rows near a view `display_offset` rows up from the
+    /// bottom, `VIEW_MARGIN` rows past each side, in the view window.
+    pub(crate) fn update_view(&mut self, display_offset: usize) {
+        if self.cold.is_none() {
+            return;
+        }
+        let top = Line(-(display_offset as i32) - VIEW_MARGIN as i32);
+        let bottom = Line(self.visible_lines as i32 - display_offset as i32 + VIEW_MARGIN as i32);
+        let want = self.cold_id(top)..self.cold_id(bottom);
+        if let Some(cold) = self.cold.as_deref_mut() {
+            cold.store.set_view(want);
+        }
+    }
+
+    /// Prepare the ring for a scroll of the whole screen by `n` rows, in a
+    /// storage with a cold store: history must hold `min(history + n,
+    /// max_history)` rows once the rotation that follows is done. The
+    /// oldest rows past that are evicted (cold rows first), the oldest past
+    /// the hot ring's bound move to the cold store, and the `n` rows the
+    /// rotation brings to the bottom are free. Returns the rows evicted.
+    pub(crate) fn prepare_scroll_cold(
+        &mut self,
+        n: usize,
+        max_history: usize,
+        columns: usize,
+    ) -> usize
+    where
+        T: GridCell + Default,
+    {
+        let lines = self.visible_lines;
+        let hot = self.len - lines;
+        let Some(cold) = self.cold.as_deref_mut() else {
+            return 0;
+        };
+        cold.store.clear_arena();
+        let cold_rows = cold.store.rows() as usize;
+        let history = hot + cold_rows;
+        let target = min(history + n, max_history);
+        let evict = history + n - target;
+        let from_cold = min(evict, cold_rows);
+        cold.store.evict_front(from_cold as u64);
+        let from_hot = min(evict - from_cold, hot);
+        let direct = evict - from_cold - from_hot;
+        let hot_after = hot - from_hot + (n - direct);
+        let migrate = if cold.hold {
+            0
+        } else {
+            hot_after.saturating_sub(cold.hot_max)
+        };
+        // The ring's top rows that leave: the evicted ones, then the ones
+        // that go cold, oldest first.
+        let top = self.len - from_hot - direct;
+        debug_assert!(top >= migrate, "moving rows that are not in the ring");
+        let migrate = min(migrate, top);
+        let free_from = top - migrate;
+        if migrate > 0 {
+            let len = self.inner.len();
+            let to_cells = cold.cells;
+            for position in (free_from..top).rev() {
+                let mut index = self.zero + position;
+                if index >= len {
+                    index -= len;
+                }
+                let row = &mut self.inner[index];
+                row.make_full();
+                let occ = row.occ;
+                cold.store.push_row(to_cells(&row[..]), occ);
+            }
+        }
+        let new_len = free_from + n;
+        if new_len > self.inner.len() {
+            self.rezero();
+            self.inner
+                .resize_with(new_len, || Row::new_compact(columns));
+        }
+        // Rows that leave but that the rotation does not reuse stay hidden
+        // above the ring; drop what they hold now, as the rotation would.
+        let wrap_from = self.inner.len() - n;
+        for position in free_from..min(self.len, wrap_from) {
+            let index = (self.zero + position) % self.inner.len();
+            let row = &mut self.inner[index];
+            if row.len() != columns || row.occ != 0 {
+                *row = Row::new_compact(columns);
+            }
+        }
+        self.len = new_len;
+        evict
+    }
+
+    /// Move the oldest hot rows past the hot ring's bound to the cold store.
+    pub(crate) fn settle_hot(&mut self, columns: usize)
+    where
+        T: GridCell + Default,
+    {
+        let hot = self.hot_rows();
+        let Some(cold) = self.cold.as_deref_mut() else {
+            return;
+        };
+        let migrate = hot.saturating_sub(cold.hot_max);
+        if migrate == 0 {
+            return;
+        }
+        cold.store.clear_arena();
+        let to_cells = cold.cells;
+        let len = self.inner.len();
+        for position in (self.len - migrate..self.len).rev() {
+            let index = (self.zero + position) % len;
+            let row = &mut self.inner[index];
+            row.make_full();
+            let occ = row.occ;
+            cold.store.push_row(to_cells(&row[..]), occ);
+            *row = Row::new_compact(columns);
+        }
+        self.len -= migrate;
+    }
+
+    /// Put `rows`, oldest first, above the oldest hot row: rows promoted
+    /// from the cold store.
+    pub(crate) fn push_top(&mut self, rows: Vec<Row<Cell>>) {
+        let Some(cold) = self.cold.as_deref() else {
+            return;
+        };
+        let from_cold = cold.from_cold;
+        self.rezero();
+        for row in rows.into_iter().rev() {
+            let row = from_cold(row);
+            if self.len < self.inner.len() {
+                self.inner[self.len] = row;
+            } else {
+                self.inner.push(row);
+            }
+            self.len += 1;
+        }
+    }
+
+    /// Promote the newest cold record into the ring; false when the store
+    /// is empty.
+    pub(crate) fn promote_record(&mut self) -> bool {
+        let Some(cold) = self.cold.as_deref_mut() else {
+            return false;
+        };
+        cold.store.clear_arena();
+        match cold.store.pop_back_record() {
+            Some(rows) => {
+                self.push_top(rows);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Swap implementation for Row<T>.
@@ -348,11 +895,34 @@ impl<T> Storage<T> {
     }
 }
 
+impl<T> Storage<T> {
+    /// A cold row by line, from the view window or the arena.
+    #[cold]
+    #[inline(never)]
+    fn cold_index<'a>(&'a self, cold: &'a Cold<T>, line: Line) -> &'a Row<T> {
+        (cold.view)(cold.store.index_row(self.cold_id(line)))
+    }
+
+    /// Writing a cold row never happens while promotion keeps every row the
+    /// engine writes hot; if it did, the rows down to it come back first.
+    #[cold]
+    #[inline(never)]
+    fn promote_to(&mut self, line: Line) {
+        debug_assert!(false, "a write to cold row {line:?}");
+        while self.is_cold_line(line) && self.promote_record() {}
+    }
+}
+
 impl<T> Index<Line> for Storage<T> {
     type Output = Row<T>;
 
     #[inline]
     fn index(&self, index: Line) -> &Self::Output {
+        if self.is_cold_line(index)
+            && let Some(cold) = self.cold.as_deref()
+        {
+            return self.cold_index(cold, index);
+        }
         let index = self.compute_index(index);
         &self.inner[index]
     }
@@ -361,6 +931,9 @@ impl<T> Index<Line> for Storage<T> {
 impl<T> IndexMut<Line> for Storage<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Self::Output {
+        if self.is_cold_line(index) && self.cold.is_some() {
+            self.promote_to(index);
+        }
         let index = self.compute_index(index);
         &mut self.inner[index]
     }
@@ -457,6 +1030,7 @@ mod tests {
             zero: 0,
             visible_lines: 3,
             len: 3,
+            cold: None,
         };
 
         // Grow buffer.
@@ -468,6 +1042,7 @@ mod tests {
             zero: 0,
             visible_lines: 4,
             len: 4,
+            cold: None,
         };
         expected
             .inner
@@ -500,6 +1075,7 @@ mod tests {
             zero: 1,
             visible_lines: 3,
             len: 3,
+            cold: None,
         };
 
         // Grow buffer.
@@ -511,6 +1087,7 @@ mod tests {
             zero: 0,
             visible_lines: 4,
             len: 4,
+            cold: None,
         };
         expected
             .inner
@@ -540,6 +1117,7 @@ mod tests {
             zero: 1,
             visible_lines: 3,
             len: 3,
+            cold: None,
         };
 
         // Shrink buffer.
@@ -551,6 +1129,7 @@ mod tests {
             zero: 1,
             visible_lines: 2,
             len: 2,
+            cold: None,
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -576,6 +1155,7 @@ mod tests {
             zero: 0,
             visible_lines: 3,
             len: 3,
+            cold: None,
         };
 
         // Shrink buffer.
@@ -587,6 +1167,7 @@ mod tests {
             zero: 0,
             visible_lines: 2,
             len: 2,
+            cold: None,
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -625,6 +1206,7 @@ mod tests {
             zero: 2,
             visible_lines: 6,
             len: 6,
+            cold: None,
         };
 
         // Shrink buffer.
@@ -643,6 +1225,7 @@ mod tests {
             zero: 2,
             visible_lines: 2,
             len: 2,
+            cold: None,
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -677,6 +1260,7 @@ mod tests {
             zero: 2,
             visible_lines: 1,
             len: 2,
+            cold: None,
         };
 
         // Truncate buffer.
@@ -688,6 +1272,7 @@ mod tests {
             zero: 0,
             visible_lines: 1,
             len: 2,
+            cold: None,
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -712,6 +1297,7 @@ mod tests {
             zero: 2,
             visible_lines: 1,
             len: 2,
+            cold: None,
         };
 
         // Truncate buffer.
@@ -723,6 +1309,7 @@ mod tests {
             zero: 0,
             visible_lines: 1,
             len: 2,
+            cold: None,
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(storage.inner, expected.inner);
@@ -769,6 +1356,7 @@ mod tests {
             zero: 2,
             visible_lines: 0,
             len: 6,
+            cold: None,
         };
 
         // Shrink buffer.
@@ -787,6 +1375,7 @@ mod tests {
             zero: 2,
             visible_lines: 0,
             len: 3,
+            cold: None,
         };
         assert_eq!(storage.inner, shrinking_expected.inner);
         assert_eq!(storage.zero, shrinking_expected.zero);
@@ -808,6 +1397,7 @@ mod tests {
             zero: 2,
             visible_lines: 0,
             len: 4,
+            cold: None,
         };
 
         assert_eq!(storage.inner, growing_expected.inner);
@@ -830,6 +1420,7 @@ mod tests {
             zero: 2,
             visible_lines: 0,
             len: 6,
+            cold: None,
         };
 
         // Initialize additional lines.
@@ -852,6 +1443,7 @@ mod tests {
             zero: 0,
             visible_lines: 0,
             len: 9,
+            cold: None,
         };
 
         assert_eq!(storage.len, expected_storage.len);
@@ -866,6 +1458,7 @@ mod tests {
             zero: 2,
             visible_lines: 0,
             len: 3,
+            cold: None,
         };
 
         storage.rotate(2);

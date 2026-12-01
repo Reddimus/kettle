@@ -1,0 +1,919 @@
+//! The cold store against the grid without it.
+//!
+//! The differential test feeds the same random output, resizes, view scrolls,
+//! line-cap changes, clears and alternate-screen switches to a terminal whose
+//! grids keep all history in the ring (the oracle) and to one whose grids
+//! keep a cold store with a tiny hot ring and tiny caps (the model), and
+//! after every step requires that both hold the same rows, row counts,
+//! document rows, view and cursor, that every row reader of the model agrees
+//! with the oracle's rows, and that both charge the same OSC 8 link bytes,
+//! except where the design's section 5.13 lets the store give charges back
+//! earlier. The unit tests below it check the store's parts directly.
+
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+
+use super::cold::codec::Caps;
+use super::cold::store::ColdStore;
+use super::storage::{ColdConfig, with_cold_config};
+use super::*;
+
+use crate::event::VoidListener;
+use crate::index::{Column, Line};
+use crate::term::cell::{Cell, HYPERLINK_OVERHEAD_BYTES};
+use crate::term::test::TermSize;
+use crate::term::{Config, Term};
+use crate::vte::ansi;
+
+/// xorshift64 from a SplitMix64-mixed seed: every seed has its own stream.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        Self((z ^ (z >> 31)).max(1))
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A number below `bound` (0 when `bound` is 0).
+    fn below(&mut self, bound: usize) -> usize {
+        if bound == 0 {
+            0
+        } else {
+            (self.next() % bound as u64) as usize
+        }
+    }
+
+    fn chance(&mut self, num: usize, den: usize) -> bool {
+        self.below(den) < num
+    }
+
+    fn range(&mut self, lo: usize, hi: usize) -> usize {
+        lo + self.below(hi - lo + 1)
+    }
+}
+
+/// Seeds for the differential test; `COLD_MODEL_SEEDS` raises it.
+fn seeds(default: u64) -> u64 {
+    std::env::var("COLD_MODEL_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
+const TEXT: &[&str] = &[
+    "abc",
+    "hello world",
+    "x",
+    "0123456789",
+    "(nested [brackets] {here})",
+    "  ",
+    "\t",
+    "a\tb",
+    "\u{754c}",
+    "\u{65e5}\u{672c}\u{8a9e}",
+    "\u{1f44d}",
+    "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+    "\u{1f1fa}\u{1f1f8}",
+    "x\u{754c}",
+    "e\u{301}",
+    "a\u{300}\u{301}\u{302}\u{303}",
+    "\u{915}\u{94d}\u{937}",
+];
+
+const CONTROLS: &[&str] = &[
+    "\x1b[31m",
+    "\x1b[42m",
+    "\x1b[0m",
+    "\x1b[1;7m",
+    "\x1b[4:3m",
+    "\x1b[58;5;3m",
+    "\x1b[58;2;1;2;3m",
+    "\x1b[38;2;10;20;30m",
+    "\x1b[9;53m",
+    "\x1b[44m\x1b[K\x1b[0m",
+    "\x1b[45m\r\n\x1b[0m",
+    "\x1b[1\"qprot\x1b[0\"q",
+    "\x1b[1\"q \u{754c} \x1b[0\"q",
+    "\x1bVspa\x1bW",
+    "\x1b[?K",
+    "\x1b[?1K",
+    "\x1b[?69h\x1b[3;12s",
+    "\x1b[?69h\x1b[2;5s",
+    "\x1b[?69l",
+    "\x1b[K",
+    "\x1b[1K",
+    "\x1b[2K",
+    "\x1b[3X",
+    "\x1b[H",
+    "\x1b[5;3H",
+    "\x1b[2;7H",
+    "\x1b[3S",
+    "\x1b[2T",
+    "\x1bM",
+    "\x1bD",
+    "\x1bE",
+    "\x1b[2;5r",
+    "\x1b[r",
+    "\x1b[L",
+    "\x1b[M",
+    "\x1b[P",
+    "\x1b[3P",
+    "\x1b[@",
+    "\x1b[A",
+    "\x1b[2A",
+    "\x1b[B",
+    "\x1b[C",
+    "\x1b[1;1;3;6;1;5;3;1$v",
+    "\x1b[2;2;4;8;1$r",
+    "\x1b[1;1;1;1;1$r",
+    "\x1b[42;1;1;2;9$x",
+    "\x1b[1;1;2;5$z",
+    "\x1b[2*x\x1b[1;1;3;9;4$r\x1b[0*x",
+    "\x1b[?7l",
+    "\x1b[?7h",
+    "\x1b[4h",
+    "\x1b[4l",
+    "\x1b[?2027h",
+    "\x1b[?2027l",
+    "\x08",
+    "\r",
+    "\n",
+];
+
+/// Output that clears history or switches screens: sent rarely.
+const RARE: &[&str] = &[
+    "\x1b[2J",
+    "\x1b[3J",
+    "\x1b[?1049h",
+    "\x1b[?1049l",
+    "\x1b[?1047h",
+    "\x1b[?1047l",
+    "\x1b[?47h",
+    "\x1b[?47l",
+    "\x1b#8",
+    "\x1bc",
+];
+
+/// What a run reached, summed over its terminals' stores.
+#[derive(Clone, Copy, Debug, Default)]
+struct Reach {
+    steps: u64,
+    cold_rows_seen: u64,
+    view_in_cold: u64,
+    width_changes_with_cold: u64,
+    stats: super::cold::store::Stats,
+}
+
+impl Reach {
+    fn add(&mut self, other: &Reach) {
+        self.steps += other.steps;
+        self.cold_rows_seen += other.cold_rows_seen;
+        self.view_in_cold += other.view_in_cold;
+        self.width_changes_with_cold += other.width_changes_with_cold;
+        self.stats.add(&other.stats);
+    }
+}
+
+/// One run's two terminals and their parsers.
+struct Pair {
+    oracle: Term<VoidListener>,
+    model: Term<VoidListener>,
+    oracle_parser: ansi::Processor,
+    model_parser: ansi::Processor,
+    config: Config,
+    /// Links are budgeted tightly. Such runs leave out what makes the
+    /// oracle's ring keep rows that left the grid, with their link charges,
+    /// until it reuses them (clears, a lower line cap, and changes to the
+    /// screen's lines: design section 5.13), so both charge the same bytes,
+    /// keep the same links and refuse the same.
+    tight_links: bool,
+    seed: u64,
+    step: usize,
+}
+
+impl Pair {
+    fn new(rng: &mut Rng, seed: u64) -> Self {
+        let tight_links = rng.chance(1, 3);
+        let config = Config {
+            scrolling_history: [3, 10, 40, 200, 600, 3000][rng.below(6)],
+            grapheme_clustering: rng.chance(1, 2),
+            hyperlink_bytes: if tight_links { rng.range(200, 4000) } else { 0 },
+            ..Config::default()
+        };
+        let size = TermSize::new(rng.range(2, 80), rng.range(1, 20));
+        let caps = if rng.chance(1, 4) {
+            Caps::PRODUCT
+        } else {
+            Caps {
+                block_text: rng.range(1, 600),
+                block_attr: rng.range(1, 2000),
+                block_records: rng.range(1, 40),
+                seg_cells: rng.range(1, 400),
+                seg_text: rng.range(1, 400),
+            }
+        };
+        let cold = ColdConfig {
+            hot: Some(rng.range(1, 8)),
+            caps,
+        };
+        let oracle = with_cold_config(None, || Term::new(config.clone(), &size, VoidListener));
+        let model = with_cold_config(Some(cold), || {
+            Term::new(config.clone(), &size, VoidListener)
+        });
+        assert!(model.grid().cold_store().is_some());
+        assert!(oracle.grid().cold_store().is_none());
+        Self {
+            oracle,
+            model,
+            oracle_parser: ansi::Processor::new(),
+            model_parser: ansi::Processor::new(),
+            config,
+            tight_links,
+            seed,
+            step: 0,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        self.oracle_parser.advance(&mut self.oracle, bytes);
+        self.model_parser.advance(&mut self.model, bytes);
+    }
+
+    fn both(&mut self, f: impl Fn(&mut Term<VoidListener>)) {
+        f(&mut self.oracle);
+        f(&mut self.model);
+    }
+
+    fn ctx(&self) -> String {
+        format!("seed {} step {}", self.seed, self.step)
+    }
+}
+
+/// A random step's output.
+fn output(rng: &mut Rng, pair: &Pair) -> String {
+    let columns = pair.model.columns();
+    let mut out = String::new();
+    let pieces = rng.range(1, 30);
+    for _ in 0..pieces {
+        match rng.below(20) {
+            0..=6 => out.push_str(TEXT[rng.below(TEXT.len())]),
+            7..=9 => out.push_str(CONTROLS[rng.below(CONTROLS.len())]),
+            10..=13 => out.push_str("\r\n"),
+            14 => {
+                // A long line that wraps, ASCII or wide.
+                let piece = if rng.chance(1, 2) { "long" } else { "\u{754c}" };
+                out.push_str(&piece.repeat(rng.range(1, 3 * columns)));
+            }
+            15 => {
+                // A line padded with typed spaces.
+                out.push_str("pad");
+                out.push_str(&" ".repeat(rng.range(1, 2 * columns + 2)));
+                out.push_str("\r\n");
+            }
+            16 => {
+                // An erased continuation row.
+                out.push_str(&"e".repeat(columns + rng.range(1, columns)));
+                out.push_str("\x1b[2K\r\n");
+            }
+            17 => {
+                // A wide character into the last column, then DECCARA on
+                // a wide cell alone, or DCH on a wrapped row.
+                out.push_str(&format!("\x1b[{}G\u{754c}\u{754c}", columns));
+                match rng.below(3) {
+                    0 => out.push_str("\x1b[1;1;1;1;1$r"),
+                    1 => out.push_str("\x1b[A\x1b[2P\x1b[B"),
+                    _ => (),
+                }
+            }
+            18 => {
+                // An OSC 8 link with an explicit id (generated ids differ
+                // between the two terminals).
+                let id = rng.below(12);
+                let uri = rng.below(if pair.tight_links { 40 } else { 8 });
+                out.push_str(&format!(
+                    "\x1b]8;id=l{id};https://example.com/{uri}\x1b\\link{id}\x1b]8;;\x1b\\"
+                ));
+            }
+            _ => out.push_str(&"word ".repeat(rng.range(1, 6))),
+        }
+    }
+    out
+}
+
+/// One random step: output, or a resize, a view scroll, a line-cap change,
+/// a clear or a switch of screens.
+fn step(rng: &mut Rng, pair: &mut Pair, reach: &mut Reach) {
+    pair.step += 1;
+    let cold_before = pair
+        .model
+        .primary_grid()
+        .cold_store()
+        .map_or(0, ColdStore::rows);
+    match rng.below(40) {
+        0..=2 => {
+            let lines = if pair.tight_links {
+                pair.model.screen_lines()
+            } else {
+                rng.range(1, 20)
+            };
+            let columns = rng.range(2, 80);
+            let size = || TermSize::new(columns, lines);
+            let width_change = columns != pair.model.columns();
+            if width_change && cold_before > 0 {
+                reach.width_changes_with_cold += 1;
+            }
+            if rng.chance(1, 3) {
+                let pull = rng.below(6);
+                pair.both(|t| t.resize_pulling_history(size(), pull));
+            } else {
+                pair.both(|t| t.resize(size()));
+            }
+        }
+        3..=4 => {
+            let scroll = match rng.below(6) {
+                0 => Scroll::PageUp,
+                1 => Scroll::PageDown,
+                2 => Scroll::Top,
+                3 => Scroll::Bottom,
+                _ => Scroll::Delta(rng.below(40) as i32 - 15),
+            };
+            pair.both(|t| t.scroll_display(scroll));
+        }
+        5 if !pair.tight_links => {
+            // A line-cap change, as Kettle's byte budget makes them.
+            let mut config = pair.config.clone();
+            config.scrolling_history = [3, 10, 40, 200, 600, 3000][rng.below(6)];
+            if rng.chance(1, 2) {
+                pair.both(|t| t.set_options(config.clone()));
+            } else {
+                pair.both(|t| t.set_options_preserving_history(config.clone()));
+            }
+            pair.config = config;
+        }
+        6 => {
+            let rare = RARE[rng.below(RARE.len())];
+            let clears = rare == "\x1b[3J" || rare == "\x1bc";
+            if clears && pair.tight_links {
+                return;
+            }
+            pair.feed(rare.as_bytes());
+        }
+        _ => {
+            let out = output(rng, pair);
+            pair.feed(out.as_bytes());
+        }
+    }
+    reach.steps += 1;
+}
+
+/// Whether two cells are the same, links compared by id and address.
+fn same_cell(a: &Cell, b: &Cell) -> bool {
+    a == b
+        && match (a.hyperlink(), b.hyperlink()) {
+            (Some(x), Some(y)) => x.id() == y.id() && x.uri() == y.uri(),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn assert_same_row(a: &Row<Cell>, b: &Row<Cell>, what: &str) {
+    assert_eq!(a.len(), b.len(), "{what}: row length");
+    for column in 0..a.len() {
+        let (x, y) = (&a[Column(column)], &b[Column(column)]);
+        assert!(
+            same_cell(x, y),
+            "{what} column {column}:\n oracle {x:?}\n model  {y:?}"
+        );
+    }
+}
+
+/// Every row and count of `model` against `oracle`, and every reader of
+/// `model` against `oracle`'s rows.
+fn compare_grids(oracle: &Grid<Cell>, model: &Grid<Cell>, ctx: &str, full: bool) {
+    assert_eq!(oracle.screen_lines(), model.screen_lines(), "{ctx}: lines");
+    assert_eq!(oracle.columns(), model.columns(), "{ctx}: columns");
+    assert_eq!(
+        oracle.history_size(),
+        model.history_size(),
+        "{ctx}: history"
+    );
+    assert_eq!(
+        oracle.display_offset(),
+        model.display_offset(),
+        "{ctx}: offset"
+    );
+    assert_eq!(
+        oracle.history_origin(),
+        model.history_origin(),
+        "{ctx}: origin"
+    );
+    assert_eq!(oracle.cursor.point, model.cursor.point, "{ctx}: cursor");
+    assert_eq!(
+        oracle.cursor.input_needs_wrap, model.cursor.input_needs_wrap,
+        "{ctx}: wrap pending"
+    );
+    assert_eq!(
+        oracle.saved_cursor.point, model.saved_cursor.point,
+        "{ctx}: saved cursor"
+    );
+
+    if let Some(store) = model.cold_store()
+        && !store.is_empty()
+    {
+        assert!(model.hot_history_rows() >= 1, "{ctx}: Line(-1) is cold");
+    }
+
+    let top = oracle.topmost_line();
+    let bottom = oracle.bottommost_line();
+    // The rows in and near the view come from the window, not the arena.
+    let fallback = model.cold_fallback_reads();
+    let view_top = Line(-(model.display_offset() as i32));
+    for line in view_top.0..view_top.0 + model.screen_lines() as i32 {
+        assert_same_row(
+            &oracle[Line(line)],
+            &model[Line(line)],
+            &format!("{ctx}: view {line}"),
+        );
+    }
+    assert_eq!(
+        fallback,
+        model.cold_fallback_reads(),
+        "{ctx}: the view read the arena"
+    );
+
+    // Every row through the visitor, oldest first.
+    let mut expected = top.0;
+    let _ = model.visit_rows(.., |line, row| {
+        assert_eq!(line.0, expected, "{ctx}: visit order");
+        expected += 1;
+        assert_same_row(&oracle[line], row, &format!("{ctx}: visit {}", line.0));
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(expected, bottom.0 + 1, "{ctx}: visit count");
+
+    // Row ends, written ends and clear rows, through the layout records.
+    for line in (top.0..=bottom.0).map(Line) {
+        assert_eq!(
+            oracle.row_end(line),
+            model.row_end(line),
+            "{ctx}: row_end {}",
+            line.0
+        );
+        assert_eq!(
+            oracle.row_occupied(line),
+            model.row_occupied(line),
+            "{ctx}: row_occupied {}",
+            line.0
+        );
+        assert_eq!(
+            oracle.row_is_clear(line),
+            model.row_is_clear(line),
+            "{ctx}: row_is_clear {}",
+            line.0
+        );
+    }
+    assert!(
+        oracle.row_ends(..).eq(model.row_ends(..)),
+        "{ctx}: row_ends"
+    );
+    assert!(
+        oracle.row_ends(..).rev().eq(model.row_ends(..).rev()),
+        "{ctx}: row_ends rev"
+    );
+
+    if full {
+        // Newest first, and by `Index<Line>` (the arena) and `with_row`.
+        let mut expected = bottom.0;
+        let _ = model.visit_rows_rev(.., |line, row| {
+            assert_eq!(line.0, expected, "{ctx}: visit_rev order");
+            expected -= 1;
+            assert_same_row(&oracle[line], row, &format!("{ctx}: visit_rev {}", line.0));
+            ControlFlow::<()>::Continue(())
+        });
+        for line in (top.0..=bottom.0).map(Line) {
+            assert_same_row(
+                &oracle[line],
+                &model[line],
+                &format!("{ctx}: index {}", line.0),
+            );
+            model.with_row(line, |row| {
+                assert_same_row(&oracle[line], row, &format!("{ctx}: with_row {}", line.0));
+            });
+        }
+    }
+}
+
+fn compare(pair: &Pair, full: bool) {
+    let ctx = pair.ctx();
+    assert_eq!(pair.oracle.mode(), pair.model.mode(), "{ctx}: modes");
+    compare_grids(
+        pair.oracle.grid(),
+        pair.model.grid(),
+        &format!("{ctx} active"),
+        full,
+    );
+    compare_grids(
+        pair.oracle.primary_grid(),
+        pair.model.primary_grid(),
+        &format!("{ctx} primary"),
+        full,
+    );
+    let (oracle, model) = (
+        pair.oracle.hyperlink_budget().used(),
+        pair.model.hyperlink_budget().used(),
+    );
+    // Each terminal charges exactly the links its cells hold: the store
+    // keeps none past the last live cold cell that holds it.
+    assert_eq!(
+        oracle,
+        held_charge(&pair.oracle),
+        "{ctx}: oracle's own charge"
+    );
+    assert_eq!(model, held_charge(&pair.model), "{ctx}: model's own charge");
+    if pair.tight_links {
+        assert_eq!(oracle, model, "{ctx}: link charge");
+    }
+}
+
+/// The bytes the links held by `term`'s cells charge: every cell of its
+/// ring buffers (hidden rows too, which keep their cells until reused),
+/// every live cold row, and the templates; each allocation once.
+fn held_charge(term: &Term<VoidListener>) -> usize {
+    let mut links = HashMap::new();
+    let mut hold = |cell: &Cell| {
+        if let Some(link) = cell.hyperlink()
+            && !link.is_refused()
+        {
+            links.insert(
+                link.allocation(),
+                link.id().len() + link.uri().len() + HYPERLINK_OVERHEAD_BYTES,
+            );
+        }
+    };
+    let (grids, cells) = term.link_holders();
+    for cell in cells {
+        hold(cell);
+    }
+    for grid in grids {
+        for row in grid.buffer_rows() {
+            for cell in row {
+                hold(cell);
+            }
+        }
+        if let Some(store) = grid.cold_store() {
+            let _ = store.visit(store.base()..store.end(), false, |_, row| {
+                for cell in row {
+                    hold(cell);
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+    }
+    links.values().sum()
+}
+
+fn run(seed: u64, steps: usize) -> Reach {
+    let mut rng = Rng::new(seed);
+    let mut pair = Pair::new(&mut rng, seed);
+    let mut reach = Reach::default();
+    for _ in 0..steps {
+        step(&mut rng, &mut pair, &mut reach);
+        let full = pair.step % 16 == 0;
+        compare(&pair, full);
+        let grid = pair.model.primary_grid();
+        let cold = grid.cold_store().map_or(0, ColdStore::rows);
+        reach.cold_rows_seen += cold;
+        if cold > 0 && grid.display_offset() > grid.hot_history_rows() {
+            reach.view_in_cold += 1;
+        }
+    }
+    for grid in [pair.model.grid(), pair.model.primary_grid()] {
+        if let Some(store) = grid.cold_store() {
+            reach.stats.add(&store.stats());
+        }
+    }
+    reach
+}
+
+/// The grid with the cold store against the grid without it, on random
+/// output, resizes, view scrolls, line caps, clears, links and screens.
+#[test]
+fn the_cold_store_matches_the_grid_without_it() {
+    let seeds = seeds(48);
+    let mut total = Reach::default();
+    for seed in 0..seeds {
+        total.add(&run(seed, 300));
+    }
+    // Floors well below what the default seeds reach, so that a change to
+    // the generator that stops reaching the store fails loudly.
+    let s = &total.stats;
+    eprintln!("{total:?}");
+    // Floors are for the default 48 seeds; other counts scale them.
+    let floor = |value: u64, min: u64, what: &str| {
+        let min = min * seeds / 48;
+        assert!(value >= min, "{what}: {value} below {min}");
+    };
+    floor(total.steps, 10_000, "steps");
+    floor(s.rows_pushed, 20_000, "rows pushed cold");
+    floor(s.blocks_sealed, 2_000, "blocks sealed");
+    floor(s.rows_evicted, 2_000, "cold rows evicted");
+    floor(s.head_trims, 100, "head trims");
+    floor(s.records_promoted, 500, "records promoted");
+    floor(s.reflows, 100, "cold reflows");
+    floor(s.irregular_lines, 50, "irregular lines");
+    floor(s.links_dropped, 50, "links dropped");
+    floor(s.epochs, 5, "partial-wrap epochs");
+    floor(total.view_in_cold, 200, "steps with the view in cold rows");
+    floor(
+        total.width_changes_with_cold,
+        100,
+        "width changes with cold rows",
+    );
+}
+
+// ------------------------------------------------------------ unit tests
+
+/// A terminal without a cold store and one with a hot ring of `hot` rows,
+/// both `columns` by `lines` with `history` rows of history.
+fn terms(
+    columns: usize,
+    lines: usize,
+    history: usize,
+    hot: usize,
+    caps: Caps,
+) -> (Term<VoidListener>, Term<VoidListener>) {
+    let config = Config {
+        scrolling_history: history,
+        hyperlink_bytes: 0,
+        ..Config::default()
+    };
+    let size = TermSize::new(columns, lines);
+    let oracle = with_cold_config(None, || Term::new(config.clone(), &size, VoidListener));
+    let model = with_cold_config(
+        Some(ColdConfig {
+            hot: Some(hot),
+            caps,
+        }),
+        || Term::new(config.clone(), &size, VoidListener),
+    );
+    (oracle, model)
+}
+
+fn feed(terms: &mut (Term<VoidListener>, Term<VoidListener>), bytes: &str) {
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut terms.0, bytes.as_bytes());
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut terms.1, bytes.as_bytes());
+}
+
+fn same(terms: &(Term<VoidListener>, Term<VoidListener>), what: &str) {
+    compare_grids(terms.0.grid(), terms.1.grid(), what, true);
+    compare_grids(terms.0.primary_grid(), terms.1.primary_grid(), what, true);
+    assert_eq!(
+        held_charge(&terms.1),
+        terms.1.hyperlink_budget().used(),
+        "{what}"
+    );
+}
+
+fn store(term: &Term<VoidListener>) -> &ColdStore {
+    term.primary_grid().cold_store().expect("a cold store")
+}
+
+const TINY: Caps = Caps {
+    block_text: 40,
+    block_attr: 200,
+    block_records: 3,
+    seg_cells: 24,
+    seg_text: 24,
+};
+
+#[test]
+fn rows_past_the_hot_ring_go_cold_and_read_back() {
+    let mut t = terms(10, 3, 1000, 4, Caps::PRODUCT);
+    let text: String = (0..40).map(|i| format!("line {i}\r\n")).collect();
+    feed(&mut t, &text);
+    same(&t, "plain");
+    let grid = t.1.grid();
+    assert_eq!(grid.hot_history_rows(), 4);
+    assert_eq!(store(&t.1).rows() as usize, grid.history_size() - 4);
+    // The hot ring is never compact: every row stores its full width.
+    for line in grid.ring_top_line().0..grid.screen_lines() as i32 {
+        assert_eq!(grid[Line(line)].capacity(), 10, "ring row {line}");
+    }
+}
+
+#[test]
+fn wrapped_wide_padded_linked_and_irregular_lines_go_cold() {
+    let mut t = terms(8, 2, 1000, 2, TINY);
+    feed(&mut t, "abcdefghijklmnopqrstuvwxyz\r\n");
+    feed(
+        &mut t,
+        "\u{754c}\u{754c}\u{754c}x\u{754c}\u{754c}\u{754c}\u{754c}\r\n",
+    );
+    feed(&mut t, "pad            \r\n");
+    feed(
+        &mut t,
+        "\x1b]8;id=a;https://example.com/a\x1b\\linked text here\x1b]8;;\x1b\\\r\n",
+    );
+    // DCH on a wrapped row moves its WRAPLINE: the line is irregular.
+    feed(&mut t, "0123456789abcdef\x1b[A\x1b[3G\x1b[2P\x1b[B\r\n");
+    // An erased continuation row, and a wide character at the edge.
+    feed(&mut t, "eeeeeeeeeee\x1b[2K\r\n\x1b[8G\u{754c}\r\n");
+    feed(&mut t, &"\r\n".repeat(6));
+    same(&t, "shapes");
+    let stats = store(&t.1).stats();
+    assert!(stats.rows_pushed >= 12, "{stats:?}");
+    assert!(stats.irregular_lines >= 1, "{stats:?}");
+    assert!(stats.blocks_sealed >= 3, "{stats:?}");
+}
+
+#[test]
+fn eviction_cuts_into_the_oldest_line() {
+    let mut t = terms(6, 2, 10, 2, TINY);
+    // A line of 8 rows, then single rows that push it out row by row.
+    feed(&mut t, &"x".repeat(48));
+    feed(&mut t, "\r\n");
+    for i in 0..12 {
+        feed(&mut t, &format!("{i}\r\n"));
+        same(&t, &format!("row {i}"));
+    }
+    let stats = store(&t.1).stats();
+    assert!(stats.head_trims >= 4, "{stats:?}");
+    assert_eq!(t.0.grid().history_origin(), t.1.grid().history_origin());
+}
+
+#[test]
+fn a_taller_screen_promotes_cold_rows() {
+    let mut t = terms(10, 3, 1000, 2, TINY);
+    let text: String = (0..30).map(|i| format!("row {i}\r\n")).collect();
+    feed(&mut t, &text);
+    let before = store(&t.1).stats().records_promoted;
+    t.0.resize(TermSize::new(10, 9));
+    t.1.resize(TermSize::new(10, 9));
+    same(&t, "taller");
+    assert!(store(&t.1).stats().records_promoted > before);
+    // A limited pull promotes only what the ring needs.
+    t.0.resize_pulling_history(TermSize::new(10, 14), 2);
+    t.1.resize_pulling_history(TermSize::new(10, 14), 2);
+    same(&t, "pull");
+}
+
+#[test]
+fn a_column_change_rewraps_cold_lines_as_the_grid() {
+    for (from, to) in [(12, 5), (5, 12), (9, 4), (4, 30)] {
+        let mut t = terms(from, 3, 1000, 2, TINY);
+        feed(&mut t, "short\r\n");
+        feed(&mut t, &"wrapping line of text ".repeat(3));
+        feed(
+            &mut t,
+            "\r\n\u{754c}a\u{754c}b\u{754c}c\u{754c}d\u{754c}\r\npad     \r\n",
+        );
+        feed(&mut t, "eeeeeeeeeeeeeeee\x1b[2K\r\n");
+        feed(&mut t, &"\r\n".repeat(8));
+        // View in cold history, so the rewrap moves it.
+        t.0.scroll_display(Scroll::Delta(9));
+        t.1.scroll_display(Scroll::Delta(9));
+        same(&t, "before");
+        t.0.resize(TermSize::new(to, 3));
+        t.1.resize(TermSize::new(to, 3));
+        same(&t, &format!("{from} to {to}"));
+        assert!(store(&t.1).stats().reflows >= 1);
+    }
+}
+
+#[test]
+fn clears_and_reset_drop_the_store() {
+    let mut t = terms(10, 3, 1000, 2, TINY);
+    let text: String = (0..30).map(|i| format!("row {i}\r\n")).collect();
+    feed(&mut t, &text);
+    assert!(!store(&t.1).is_empty());
+    feed(&mut t, "\x1b[3J");
+    same(&t, "CSI 3J");
+    assert!(store(&t.1).is_empty());
+    feed(&mut t, &text);
+    feed(&mut t, "\x1bc");
+    same(&t, "RIS");
+    assert!(store(&t.1).is_empty());
+}
+
+#[test]
+fn the_store_moves_with_the_primary_screen() {
+    let mut t = terms(10, 3, 1000, 2, TINY);
+    let text: String = (0..30).map(|i| format!("row {i}\r\n")).collect();
+    feed(&mut t, &text);
+    let rows = store(&t.1).rows();
+    feed(&mut t, "\x1b[?1049halt screen\r\n\r\n\r\n\r\n");
+    same(&t, "alternate");
+    assert_eq!(store(&t.1).rows(), rows);
+    assert!(t.1.grid().cold_store().unwrap().is_empty());
+    t.0.resize(TermSize::new(7, 4));
+    t.1.resize(TermSize::new(7, 4));
+    same(&t, "alternate resized");
+    feed(&mut t, "\x1b[?1049l");
+    same(&t, "back");
+}
+
+#[test]
+fn readers_answer_cold_rows_without_the_arena() {
+    let mut t = terms(6, 2, 1000, 1, TINY);
+    feed(
+        &mut t,
+        &"wide \u{754c}\u{754c}\u{754c} and wrapped text\r\n".repeat(20),
+    );
+    let (oracle, model) = (t.0.grid(), t.1.grid());
+    let before = model.cold_fallback_reads();
+    for line in (oracle.topmost_line().0..0).map(Line) {
+        assert_eq!(oracle.row_end(line), model.row_end(line));
+        assert_eq!(oracle.row_occupied(line), model.row_occupied(line));
+        assert_eq!(oracle.row_is_clear(line), model.row_is_clear(line));
+        model.with_row(line, |row| assert_same_row(&oracle[line], row, "with_row"));
+    }
+    let _ = model.visit_rows_rev(.., |line, row| {
+        assert_same_row(&oracle[line], row, "visit_rows_rev");
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(
+        model.cold_fallback_reads(),
+        before,
+        "a reader used the arena"
+    );
+    // Indexing a cold row outside the view does, and counts.
+    let _ = &model[model.topmost_line()];
+    assert_eq!(model.cold_fallback_reads(), before + 1);
+}
+
+#[test]
+fn link_charges_follow_eviction_and_promotion() {
+    let mut t = terms(8, 2, 6, 1, TINY);
+    for i in 0..10 {
+        feed(
+            &mut t,
+            &format!("\x1b]8;id=k{i};https://example.com/{i}\x1b\\link{i}\x1b]8;;\x1b\\\r\n"),
+        );
+        same(&t, &format!("link {i}"));
+    }
+    assert!(store(&t.1).stats().links_dropped >= 3);
+    assert_eq!(t.0.hyperlink_budget().used(), t.1.hyperlink_budget().used());
+    t.0.resize(TermSize::new(8, 6));
+    t.1.resize(TermSize::new(8, 6));
+    same(&t, "promoted");
+    t.0.resize(TermSize::new(5, 6));
+    t.1.resize(TermSize::new(5, 6));
+    same(&t, "rewrapped");
+}
+
+#[test]
+fn partial_wraps_clear_on_cold_rows() {
+    let mut t = terms(12, 3, 1000, 1, TINY);
+    feed(
+        &mut t,
+        "\x1b[?69h\x1b[2;6s\x1b[1;2Hpartial wrap inside\r\n\x1b[?69l",
+    );
+    feed(&mut t, &"\r\n".repeat(8));
+    same(&t, "partial wraps");
+    t.0.resize(TermSize::new(12, 4));
+    t.1.resize(TermSize::new(12, 4));
+    same(&t, "cleared");
+    assert!(store(&t.1).stats().epochs >= 1);
+}
+
+#[test]
+fn a_clone_shares_sealed_blocks_and_reads_the_same() {
+    let mut t = terms(10, 3, 1000, 2, TINY);
+    let text: String = (0..30).map(|i| format!("row {i} \u{754c}\r\n")).collect();
+    feed(&mut t, &text);
+    let copy = t.1.grid().clone();
+    compare_grids(t.0.grid(), &copy, "clone", true);
+    assert_eq!(
+        copy.cold_store().unwrap().sealed_blocks(),
+        store(&t.1).sealed_blocks()
+    );
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_cold_grid_serializes_as_the_grid_without_a_store() {
+    let mut t = terms(10, 3, 1000, 2, TINY);
+    let text: String = (0..30).map(|i| format!("row {i}\r\n")).collect();
+    feed(&mut t, &text);
+    let mut oracle = t.0.grid().clone();
+    oracle.truncate();
+    let model = t.1.grid();
+    let read: Grid<Cell> = serde_json::from_str(&serde_json::to_string(model).unwrap()).unwrap();
+    assert!(read.cold_store().is_none());
+    // Cursors and the view are not serialized; rows and sizes are.
+    assert_eq!(oracle.history_size(), read.history_size());
+    for line in (oracle.topmost_line().0..oracle.screen_lines() as i32).map(Line) {
+        assert_same_row(&oracle[line], &read[line], &format!("read back {}", line.0));
+    }
+}

@@ -1,0 +1,1523 @@
+//! The cold store: history rows older than the hot ring, kept as format 2
+//! blocks (Kettle's compact scrollback design, sections 5.1, 5.4, 5.5, 5.7
+//! and 5.8).
+//!
+//! Rows leave the hot ring one at a time, oldest first, into the open block
+//! ([`ColdStore::push_row`]); a full block seals. Every cold row has an id:
+//! the oldest live row is [`ColdStore::base`], the newest
+//! [`ColdStore::end`] - 1, and a hot row that leaves the ring next takes
+//! `end`. Ids only grow, except that a column change
+//! ([`ColdStore::reflow`]) numbers the rows again from `base`.
+//!
+//! Sealed blocks are immutable and shared between clones. Beside each the
+//! store keeps its live record range and rows, its links with the live
+//! records that use each, and the records that end irregular lines.
+//! Removing rows (eviction at the oldest end, promotion at the newest) seals
+//! the open block first, so only sealed blocks shrink, and a link leaves the
+//! store, giving back its OSC 8 charge, as soon as no live cell holds it.
+//!
+//! Every block is written at the store's width: a column change decodes
+//! each line, rewraps it with the grid's own loop ([`reflow_ref`]) and
+//! encodes it again. A row is therefore its record's written row, from the
+//! oldest line's head trim on.
+//!
+//! Reads come in three kinds. The view window holds copies of the rows near
+//! the viewport, refreshed by every `&mut` path that moves the view or the
+//! rows under it, so per-frame readers index them like hot rows. The row
+//! calls ([`ColdStore::row_end`], [`ColdStore::visit`] and the rest) answer
+//! from layout records, or decode one block at a time into a reader's own
+//! row. Any other indexing falls back to an append-only arena that the next
+//! `&mut` access clears, and counts as a fallback read.
+//!
+//! Terminal output is untrusted. The store's own counts are bounded by what
+//! it was given: rows by the grid's line cap, records and cells per block by
+//! the codec's caps, links by the terminal's OSC 8 budget. A block that does
+//! not decode reads as blank rows (and fails a debug assertion).
+
+use std::cell::{Cell as StdCell, RefCell, UnsafeCell};
+use std::cmp::{max, min};
+use std::collections::VecDeque;
+use std::mem;
+use std::ops::{ControlFlow, Range};
+use std::sync::Arc;
+
+use super::codec::{
+    self, Block, BlockBuilder, Caps, Decoded, K_LEAD, K_NARROW, K_WIDE, Layout, LineCarry, tag_kind,
+};
+use super::reference::reflow_ref;
+use crate::grid::{Row, RowEnd};
+use crate::index::Column;
+use crate::term::cell::{Cell, Flags, Hyperlink};
+
+/// Rows the view window keeps beyond the viewport on each side: the media
+/// card band (13) and the reach of hint selection (16).
+pub const VIEW_MARGIN: usize = 16;
+
+/// Bytes of decoded blocks the store keeps for reuse. A block bigger than
+/// this is kept alone.
+pub const CACHE_BYTES: usize = 2 << 20;
+
+/// Parsed layouts the store keeps for reuse.
+const LAYOUT_ENTRIES: usize = 16;
+
+/// Rows per arena chunk. A chunk never grows, so rows in it never move.
+const ARENA_CHUNK: usize = 64;
+
+// ------------------------------------------------------------------ caches
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    /// The block's id.
+    id: u64,
+    /// The open block's version; 0 for a sealed block.
+    version: u64,
+}
+
+/// A least-recently-used cache, bounded in bytes and entries; it keeps at
+/// least the newest entry whatever its size.
+#[derive(Debug)]
+struct Lru<V> {
+    entries: VecDeque<(Key, V, usize)>,
+    bytes: usize,
+    max_bytes: usize,
+    max_entries: usize,
+}
+
+impl<V: Clone> Lru<V> {
+    fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+            max_entries,
+        }
+    }
+
+    fn get(&mut self, key: Key) -> Option<V> {
+        let i = self.entries.iter().position(|e| e.0 == key)?;
+        let entry = self.entries.remove(i)?;
+        let value = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: Key, value: V, bytes: usize) {
+        self.bytes += bytes;
+        self.entries.push_back((key, value, bytes));
+        while self.entries.len() > 1
+            && (self.bytes > self.max_bytes || self.entries.len() > self.max_entries)
+        {
+            if let Some((_, _, b)) = self.entries.pop_front() {
+                self.bytes -= b;
+            }
+        }
+    }
+
+    /// Forget every entry of block `id`.
+    fn purge(&mut self, id: u64) {
+        let mut bytes = 0;
+        self.entries.retain(|e| {
+            let keep = e.0.id != id;
+            if !keep {
+                bytes += e.2;
+            }
+            keep
+        });
+        self.bytes -= bytes;
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
+/// A block's layout with each record's rows at the block's width.
+#[derive(Debug)]
+struct Parsed {
+    layout: Layout,
+    /// `before[r]`: the rows of records `0..r`; one entry per record and one
+    /// past the last.
+    before: Vec<u64>,
+}
+
+impl Parsed {
+    fn new(layout: Layout, width: usize) -> Self {
+        let mut before = Vec::with_capacity(layout.recs.len() + 1);
+        let mut rows = 0u64;
+        before.push(0);
+        for rec in &layout.recs {
+            rows = rows.saturating_add(rec.rows(width));
+            before.push(rows);
+        }
+        Self { layout, before }
+    }
+
+    fn rows(&self, rec: u32) -> u64 {
+        let r = rec as usize;
+        match (self.before.get(r), self.before.get(r + 1)) {
+            (Some(a), Some(b)) => b - a,
+            _ => 0,
+        }
+    }
+
+    fn cont(&self, rec: u32) -> bool {
+        self.layout.recs.get(rec as usize).is_some_and(|m| m.cont)
+    }
+
+    /// The unit kind of record `rec`'s stored cell `cell`: [`K_NARROW`] past
+    /// the stored cells, and for the spacer half of a [`K_WIDE`] unit.
+    fn kind_at(&self, rec: u32, cell: u64) -> u8 {
+        let Some(m) = self.layout.recs.get(rec as usize) else {
+            return K_NARROW;
+        };
+        if m.trivial {
+            return K_NARROW;
+        }
+        let mut pos = 0u64;
+        for &(tag, count) in self.layout.map.get(m.map.clone()).unwrap_or(&[]) {
+            let kind = tag_kind(tag);
+            let span = u64::from(count) * if kind == K_WIDE { 2 } else { 1 };
+            if cell < pos + span {
+                return if kind == K_WIDE && (cell - pos) % 2 == 1 {
+                    K_NARROW
+                } else {
+                    kind
+                };
+            }
+            pos += span;
+        }
+        K_NARROW
+    }
+
+    /// Record `rec`'s last stored cell is a leading spacer.
+    fn ends_with_lead(&self, rec: u32) -> bool {
+        let cells = self.layout.recs.get(rec as usize).map_or(0, |m| m.cells);
+        cells > 0 && self.kind_at(rec, u64::from(cells) - 1) == K_LEAD
+    }
+}
+
+// ------------------------------------------------------------------ blocks
+
+/// The links a record uses, each with its last stored cell in the record.
+#[derive(Clone, Debug)]
+struct RecUses {
+    rec: u32,
+    links: Vec<(u32, u64)>,
+}
+
+/// A sealed block and what the store keeps beside it.
+#[derive(Clone, Debug)]
+struct Entry {
+    id: u64,
+    block: Arc<Block>,
+    /// The block's links by table index; `None` once no live record uses
+    /// one.
+    links: Vec<Option<Hyperlink>>,
+    /// Live records using each link.
+    counts: Vec<u32>,
+    /// The records that use links, in order.
+    uses: VecDeque<RecUses>,
+    /// The records that end an irregular line, in order.
+    irregular: VecDeque<u32>,
+    /// Live records.
+    live: Range<u32>,
+    /// The id of the first live record's first row (head-trimmed rows
+    /// included).
+    start: u64,
+    /// Rows of the live records.
+    rows: u64,
+    /// The partial-wrap epoch the block was written in.
+    epoch: u64,
+}
+
+impl Entry {
+    fn end(&self) -> u64 {
+        self.start + self.rows
+    }
+
+    /// Forget record `rec`'s link uses and give back what it held; true if
+    /// a link left the block.
+    fn release(&mut self, rec: u32, front: bool) -> bool {
+        let uses = if front {
+            match self.uses.front() {
+                Some(u) if u.rec == rec => self.uses.pop_front(),
+                _ => None,
+            }
+        } else {
+            match self.uses.back() {
+                Some(u) if u.rec == rec => self.uses.pop_back(),
+                _ => None,
+            }
+        };
+        let mut dropped = false;
+        for (link, _) in uses.map(|u| u.links).unwrap_or_default() {
+            dropped |= self.unuse(link);
+        }
+        dropped
+    }
+
+    /// One live record fewer uses `link`; true if that was the last.
+    fn unuse(&mut self, link: u32) -> bool {
+        let i = link as usize;
+        let Some(count) = self.counts.get_mut(i) else {
+            return false;
+        };
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            if let Some(slot) = self.links.get_mut(i) {
+                *slot = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn is_irregular(&self, rec: u32) -> bool {
+        self.irregular.binary_search(&rec).is_ok()
+    }
+}
+
+/// The block being written.
+#[derive(Clone)]
+struct Open {
+    id: u64,
+    b: BlockBuilder,
+    /// A record is open: its rows are in `b` but it is not closed.
+    rec_open: bool,
+    /// Rows of the open record.
+    rec_rows: u32,
+    /// Links the open record uses, with their last cell in it.
+    rec_uses: Vec<(u32, u64)>,
+    /// Rows pushed into the block.
+    rows: u64,
+    counts: Vec<u32>,
+    uses: VecDeque<RecUses>,
+    irregular: VecDeque<u32>,
+    start: u64,
+    epoch: u64,
+    /// Changes with every row, so cached reads of the block go stale.
+    version: u64,
+}
+
+/// One open block's worth of reads: the block (closed records plus the
+/// open one as a segment that goes on) and its links.
+struct OpenPeek {
+    block: Block,
+    links: Vec<Option<Hyperlink>>,
+}
+
+// ------------------------------------------------------------ view window
+
+/// Copies of the cold rows near the viewport.
+#[derive(Clone, Debug, Default)]
+struct Window {
+    /// The id of `rows[0]`.
+    top: u64,
+    rows: VecDeque<Row<Cell>>,
+    /// The ids the window should hold; may reach past the cold rows, into
+    /// hot rows that will leave the ring later.
+    want: Range<u64>,
+}
+
+impl Window {
+    fn end(&self) -> u64 {
+        self.top + self.rows.len() as u64
+    }
+
+    fn get(&self, id: u64) -> Option<&Row<Cell>> {
+        id.checked_sub(self.top)
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| self.rows.get(i))
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.top = 0;
+    }
+}
+
+/// Rows that indexing outside the view window built: append-only, so the
+/// references it hands out stay valid until the next `&mut` access clears
+/// it.
+#[derive(Default)]
+struct Arena {
+    chunks: UnsafeCell<Vec<Vec<Row<Cell>>>>,
+}
+
+impl Arena {
+    fn alloc(&self, row: Row<Cell>) -> &Row<Cell> {
+        // SAFETY: `UnsafeCell` makes the store `!Sync`, so only this thread
+        // reaches the arena while `&self` lives, and nothing here can call
+        // back into it. Chunks are created with their final capacity and
+        // never grow, so pushing to one never moves a row an earlier call
+        // handed out; reallocating the outer vector moves only the chunks'
+        // headers, not their rows. Rows are dropped only by `clear`, which
+        // takes `&mut self`, so no reference handed out here outlives them.
+        unsafe {
+            let chunks = &mut *self.chunks.get();
+            if chunks
+                .last()
+                .is_none_or(|chunk| chunk.len() == chunk.capacity())
+            {
+                chunks.push(Vec::with_capacity(ARENA_CHUNK));
+            }
+            let chunk = chunks.last_mut().unwrap_unchecked();
+            chunk.push(row);
+            let row: *const Row<Cell> = chunk.last().unwrap_unchecked();
+            &*row
+        }
+    }
+
+    fn clear(&mut self) {
+        let chunks = self.chunks.get_mut();
+        if !chunks.is_empty() {
+            chunks.clear();
+        }
+    }
+}
+
+impl Clone for Arena {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Arena {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Arena")
+    }
+}
+
+// ------------------------------------------------------------------- store
+
+/// What a store has done, for tests and measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub rows_pushed: u64,
+    pub blocks_sealed: u64,
+    pub rows_evicted: u64,
+    /// Evictions that cut into a record, leaving the rest of it.
+    pub head_trims: u64,
+    pub records_promoted: u64,
+    /// Column changes that rewrapped cold rows.
+    pub reflows: u64,
+    pub irregular_lines: u64,
+    /// Links that left a block once no live record used them.
+    pub links_dropped: u64,
+    /// Partial-wrap epochs begun with cold rows.
+    pub epochs: u64,
+    /// Rows the view window decoded.
+    pub window_rows: u64,
+}
+
+impl Stats {
+    pub fn add(&mut self, other: &Stats) {
+        self.rows_pushed += other.rows_pushed;
+        self.blocks_sealed += other.blocks_sealed;
+        self.rows_evicted += other.rows_evicted;
+        self.head_trims += other.head_trims;
+        self.records_promoted += other.records_promoted;
+        self.reflows += other.reflows;
+        self.irregular_lines += other.irregular_lines;
+        self.links_dropped += other.links_dropped;
+        self.epochs += other.epochs;
+        self.window_rows += other.window_rows;
+    }
+}
+
+/// What a reflow did to the rows below the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reflowed {
+    /// The change to the display offset from rows below the view.
+    pub offset: i64,
+}
+
+/// The cold rows of a grid of [`Cell`]s. See the module documentation.
+pub struct ColdStore {
+    caps: Caps,
+    /// The width every block is written at.
+    width: usize,
+    blocks: VecDeque<Entry>,
+    open: Option<Open>,
+    /// Rows of the oldest line's first live record already evicted.
+    head: u64,
+    base: u64,
+    end: u64,
+    /// The newest line goes on in the hot ring.
+    line_open: bool,
+    /// The newest line's regularity state, to resume it in a new block.
+    carry: LineCarry,
+    /// Partial-wrap epoch: blocks written in an earlier one read without
+    /// `PARTIAL_WRAPLINE`.
+    epoch: u64,
+    next_id: u64,
+    window: Window,
+    arena: Arena,
+    layouts: RefCell<Lru<Arc<Parsed>>>,
+    decoded: RefCell<Lru<Arc<Decoded>>>,
+    /// The open block's reads, by version.
+    peek: RefCell<Option<(u64, Arc<OpenPeek>)>>,
+    fallback_reads: StdCell<u64>,
+    stats: Stats,
+}
+
+impl Clone for ColdStore {
+    fn clone(&self) -> Self {
+        Self {
+            caps: self.caps,
+            width: self.width,
+            blocks: self.blocks.clone(),
+            open: self.open.clone(),
+            head: self.head,
+            base: self.base,
+            end: self.end,
+            line_open: self.line_open,
+            carry: self.carry,
+            epoch: self.epoch,
+            next_id: self.next_id,
+            window: self.window.clone(),
+            arena: Arena::default(),
+            layouts: RefCell::new(Lru::new(usize::MAX, LAYOUT_ENTRIES)),
+            decoded: RefCell::new(Lru::new(CACHE_BYTES, usize::MAX)),
+            peek: RefCell::new(None),
+            fallback_reads: StdCell::new(0),
+            stats: self.stats,
+        }
+    }
+}
+
+impl std::fmt::Debug for ColdStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ColdStore")
+            .field("width", &self.width)
+            .field("blocks", &self.blocks.len())
+            .field("base", &self.base)
+            .field("end", &self.end)
+            .field("head", &self.head)
+            .field("line_open", &self.line_open)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a cold row is.
+#[derive(Clone, Copy, Debug)]
+struct At {
+    /// Index into the sealed blocks, or their count for the open block.
+    block: usize,
+    rec: u32,
+    /// The row within the record.
+    row: u64,
+}
+
+impl ColdStore {
+    /// An empty store for rows of `width` cells.
+    pub fn new(width: usize, caps: Caps) -> Self {
+        Self {
+            caps,
+            width: width.clamp(1, codec::MAX_WIDTH),
+            blocks: VecDeque::new(),
+            open: None,
+            head: 0,
+            base: 0,
+            end: 0,
+            line_open: false,
+            carry: LineCarry::default(),
+            epoch: 0,
+            next_id: 0,
+            window: Window::default(),
+            arena: Arena::default(),
+            layouts: RefCell::new(Lru::new(usize::MAX, LAYOUT_ENTRIES)),
+            decoded: RefCell::new(Lru::new(CACHE_BYTES, usize::MAX)),
+            peek: RefCell::new(None),
+            fallback_reads: StdCell::new(0),
+            stats: Stats::default(),
+        }
+    }
+
+    /// What the store has done.
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// The id of the oldest cold row.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// One past the id of the newest cold row; the id the next row pushed
+    /// takes.
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// Cold rows.
+    pub fn rows(&self) -> u64 {
+        self.end - self.base
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.end == self.base
+    }
+
+    /// The newest cold line goes on in the hot ring.
+    pub fn line_open(&self) -> bool {
+        self.line_open && !self.is_empty()
+    }
+
+    /// Reads that fell back to the arena, since the store was made.
+    pub fn fallback_reads(&self) -> u64 {
+        self.fallback_reads.get()
+    }
+
+    /// Sealed blocks, for tests and measurements.
+    pub fn sealed_blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Bytes the store holds for its rows: compressed frames, link strings
+    /// and index entries (not the view window or caches).
+    pub fn stored_bytes(&self) -> usize {
+        let mut bytes = 0;
+        for e in &self.blocks {
+            bytes += mem::size_of::<Entry>() + mem::size_of::<Block>() + e.block.frame_bytes();
+            bytes += e.links.len() * mem::size_of::<Option<Hyperlink>>() + e.counts.len() * 4;
+            for link in e.links.iter().flatten() {
+                bytes += link.id().len() + link.uri().len();
+            }
+        }
+        if let Some(open) = &self.open {
+            bytes += open.b.text_len() + open.b.attr_len();
+        }
+        bytes
+    }
+
+    // ------------------------------------------------------------ writing
+
+    fn open_block(&mut self) -> &mut Open {
+        if self.open.is_none() {
+            let mut b = BlockBuilder::new(self.width);
+            if self.line_open {
+                b.resume_line(self.carry);
+            }
+            self.open = Some(Open {
+                id: self.next_id,
+                b,
+                rec_open: false,
+                rec_rows: 0,
+                rec_uses: Vec::new(),
+                rows: 0,
+                counts: Vec::new(),
+                uses: VecDeque::new(),
+                irregular: VecDeque::new(),
+                start: self.end,
+                epoch: self.epoch,
+                version: 0,
+            });
+            self.next_id += 1;
+        }
+        self.open.as_mut().unwrap()
+    }
+
+    /// Append the row leaving the hot ring: `cells` at the store's width,
+    /// `occ` as [`Row`] keeps it. Its last cell's `WRAPLINE` says whether
+    /// its line goes on.
+    pub fn push_row(&mut self, cells: &[Cell], occ: usize) {
+        let width = self.width;
+        debug_assert_eq!(cells.len(), width, "a row of another width");
+        let wraps = cells
+            .get(width - 1)
+            .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
+        let caps = self.caps;
+        let line_open = self.line_open;
+        let id = self.end;
+        let open = self.open_block();
+        if !open.rec_open {
+            if !line_open {
+                open.b.begin_line();
+            }
+            open.b.begin_record();
+            open.rec_open = true;
+            open.rec_rows = 0;
+            open.rec_uses.clear();
+        }
+        open.b.push_cells(cells, occ, wraps);
+        if open.b.row_linked() {
+            let base = u64::from(open.rec_rows) * width as u64;
+            for (i, cell) in cells.iter().enumerate() {
+                let Some(index) = cell
+                    .link_allocation()
+                    .and_then(|alloc| open.b.link_index(alloc))
+                else {
+                    continue;
+                };
+                let last = base + i as u64;
+                match open.rec_uses.iter_mut().find(|u| u.0 == index) {
+                    Some(u) => u.1 = last,
+                    None => open.rec_uses.push((index, last)),
+                }
+            }
+        }
+        open.rec_rows += 1;
+        open.rows += 1;
+        open.version += 1;
+        self.end += 1;
+        self.stats.rows_pushed += 1;
+        self.line_open = wraps;
+        let open = self.open.as_mut().unwrap();
+        if !wraps || open.b.cut(&caps) {
+            Self::close_record(open, wraps);
+            if !wraps && open.b.irregular() {
+                self.stats.irregular_lines += 1;
+            }
+            if open.b.full(&caps) {
+                self.seal();
+            }
+        }
+        self.offer(id, cells);
+    }
+
+    /// Close the open record of `open`; `cont`: its line goes on.
+    fn close_record(open: &mut Open, cont: bool) {
+        let width = open.b.width() as u32;
+        let extra = if cont {
+            0
+        } else {
+            open.rec_rows
+                .saturating_sub((open.b.rec_cells() as u32).div_ceil(width).max(1))
+        };
+        open.b.end_record(cont, extra);
+        let rec = (open.b.records() - 1) as u32;
+        debug_assert_eq!(
+            {
+                let mut a: Vec<u32> = open.rec_uses.iter().map(|u| u.0).collect();
+                a.sort_unstable();
+                a
+            },
+            {
+                let mut b = open.b.record_links().to_vec();
+                b.sort_unstable();
+                b
+            },
+            "the links a record uses"
+        );
+        if !open.rec_uses.is_empty() {
+            open.counts.resize(open.b.links().len(), 0);
+            for &(link, _) in &open.rec_uses {
+                open.counts[link as usize] += 1;
+            }
+            open.uses.push_back(RecUses {
+                rec,
+                links: mem::take(&mut open.rec_uses),
+            });
+        }
+        if !cont && open.b.irregular() {
+            open.irregular.push_back(rec);
+        }
+        open.rec_open = false;
+        open.rec_rows = 0;
+    }
+
+    /// Seal the open block, if it holds rows. A record still open is closed
+    /// as a segment that goes on.
+    pub fn seal(&mut self) {
+        let Some(mut open) = self.open.take() else {
+            return;
+        };
+        if open.rec_open {
+            Self::close_record(&mut open, true);
+        }
+        self.peek.get_mut().take();
+        self.layouts.get_mut().purge(open.id);
+        self.decoded.get_mut().purge(open.id);
+        if open.b.is_empty() {
+            return;
+        }
+        if self.line_open {
+            self.carry = open.b.line_carry();
+        }
+        let records = open.b.records() as u32;
+        self.stats.blocks_sealed += 1;
+        let mut block = open.b.seal();
+        let links: Vec<Option<Hyperlink>> = block.take_links().into_iter().map(Some).collect();
+        let mut counts = open.counts;
+        counts.resize(links.len(), 0);
+        self.blocks.push_back(Entry {
+            id: open.id,
+            block: Arc::new(block),
+            links,
+            counts,
+            uses: open.uses,
+            irregular: open.irregular,
+            live: 0..records,
+            start: open.start,
+            rows: open.rows,
+            epoch: open.epoch,
+        });
+    }
+
+    // ------------------------------------------------------------ reading
+
+    fn parsed_entry(&self, e: &Entry) -> Option<Arc<Parsed>> {
+        let key = Key {
+            id: e.id,
+            version: 0,
+        };
+        if let Some(p) = self.layouts.borrow_mut().get(key) {
+            return Some(p);
+        }
+        let mut scratch = Vec::new();
+        let layout = codec::parse_layout(&e.block, &mut scratch);
+        debug_assert!(layout.is_some(), "a cold block's layout does not parse");
+        let parsed = Arc::new(Parsed::new(layout?, e.block.width()));
+        self.layouts.borrow_mut().insert(key, parsed.clone(), 0);
+        Some(parsed)
+    }
+
+    fn parsed_open(&self, open: &Open) -> Option<Arc<Parsed>> {
+        let key = Key {
+            id: open.id,
+            version: open.version,
+        };
+        if let Some(p) = self.layouts.borrow_mut().get(key) {
+            return Some(p);
+        }
+        let layout = open.b.peek_layout();
+        debug_assert!(layout.is_some(), "the open block's layout does not parse");
+        let parsed = Arc::new(Parsed::new(layout?, open.b.width()));
+        let mut layouts = self.layouts.borrow_mut();
+        layouts.purge(open.id);
+        layouts.insert(key, parsed.clone(), 0);
+        Some(parsed)
+    }
+
+    fn parsed(&self, block: usize) -> Option<Arc<Parsed>> {
+        match self.blocks.get(block) {
+            Some(e) => self.parsed_entry(e),
+            None => self.parsed_open(self.open.as_ref()?),
+        }
+    }
+
+    fn decoded(&self, block: usize) -> Option<Arc<Decoded>> {
+        let entry = self.blocks.get(block);
+        let open = match entry {
+            Some(_) => None,
+            None => Some(self.open.as_ref()?),
+        };
+        let key = match (entry, open) {
+            (Some(e), _) => Key {
+                id: e.id,
+                version: 0,
+            },
+            (None, Some(o)) => Key {
+                id: o.id,
+                version: o.version,
+            },
+            (None, None) => return None,
+        };
+        if let Some(d) = self.decoded.borrow_mut().get(key) {
+            return Some(d);
+        }
+        let decoded = match (entry, open) {
+            (Some(e), _) => codec::decode_block_with(&e.block, &e.links),
+            (None, Some(o)) => {
+                let peek = self.peek_open(o);
+                codec::decode_block_with(&peek.block, &peek.links)
+            }
+            (None, None) => None,
+        };
+        debug_assert!(decoded.is_some(), "a cold block does not decode");
+        let decoded = Arc::new(decoded?);
+        let bytes = decoded.cells.len() * mem::size_of::<Cell>()
+            + decoded.layout.recs.len() * mem::size_of::<codec::RecMeta>();
+        let mut cache = self.decoded.borrow_mut();
+        if key.version != 0 {
+            cache.purge(key.id);
+        }
+        cache.insert(key, decoded.clone(), bytes);
+        Some(decoded)
+    }
+
+    fn peek_open(&self, open: &Open) -> Arc<OpenPeek> {
+        if let Some((version, peek)) = &*self.peek.borrow()
+            && *version == open.version
+        {
+            return peek.clone();
+        }
+        let peek = Arc::new(OpenPeek {
+            block: open.b.peek_all(),
+            links: open.b.links().iter().cloned().map(Some).collect(),
+        });
+        *self.peek.borrow_mut() = Some((open.version, peek.clone()));
+        peek
+    }
+
+    /// The sealed blocks' end, where the open block starts.
+    fn sealed_end(&self) -> u64 {
+        self.blocks.back().map_or(self.base, Entry::end)
+    }
+
+    /// The block holding `id` and its first live record's first row id and
+    /// live records.
+    fn block_of(&self, id: u64) -> Option<(usize, u64, Range<u32>)> {
+        if id < self.base || id >= self.end {
+            return None;
+        }
+        if id >= self.sealed_end() {
+            let open = self.open.as_ref()?;
+            let records = open.b.records() as u32;
+            return Some((self.blocks.len(), open.start, 0..records));
+        }
+        let i = self.blocks.partition_point(|e| e.end() <= id);
+        let e = self.blocks.get(i)?;
+        Some((i, e.start, e.live.clone()))
+    }
+
+    fn locate(&self, id: u64) -> Option<(At, Arc<Parsed>)> {
+        let (block, start, live) = self.block_of(id)?;
+        let parsed = self.parsed(block)?;
+        let first = *parsed.before.get(live.start as usize)?;
+        let off = id - start + first;
+        let upto = parsed.before.get(..=live.end as usize)?;
+        let rec = upto.partition_point(|&b| b <= off).checked_sub(1)?;
+        let row = off - parsed.before[rec];
+        if rec >= live.end as usize || row >= parsed.rows(rec as u32) {
+            debug_assert!(false, "a cold row outside its block");
+            return None;
+        }
+        Some((
+            At {
+                block,
+                rec: rec as u32,
+                row,
+            },
+            parsed,
+        ))
+    }
+
+    fn block_epoch(&self, block: usize) -> u64 {
+        match self.blocks.get(block) {
+            Some(e) => e.epoch,
+            None => self.open.as_ref().map_or(self.epoch, |o| o.epoch),
+        }
+    }
+
+    fn is_irregular(&self, block: usize, rec: u32) -> bool {
+        match self.blocks.get(block) {
+            Some(e) => e.is_irregular(rec),
+            None => self
+                .open
+                .as_ref()
+                .is_some_and(|o| o.irregular.binary_search(&rec).is_ok()),
+        }
+    }
+
+    /// Row `at` rebuilt into `out` (a row of the store's width).
+    fn fill_row(&self, at: At, parsed: &Parsed, decoded: Option<&Decoded>, out: &mut Row<Cell>) {
+        let width = self.width;
+        let last = !parsed.cont(at.rec) && at.row + 1 == parsed.rows(at.rec);
+        let strip = self.block_epoch(at.block) < self.epoch;
+        let cells = decoded.map_or(&[][..], |d| d.record(at.rec as usize));
+        let from = usize::try_from(at.row.saturating_mul(width as u64))
+            .unwrap_or(usize::MAX)
+            .min(cells.len());
+        let to = from.saturating_add(width).min(cells.len());
+        out.refill(|row| {
+            row.extend_from_slice(&cells[from..to]);
+            row.resize_with(width, Cell::default);
+            if strip {
+                for cell in row.iter_mut() {
+                    cell.flags.remove(Flags::PARTIAL_WRAPLINE);
+                }
+            }
+            if !last {
+                row[width - 1].flags.insert(Flags::WRAPLINE);
+            }
+        });
+    }
+
+    /// Cold row `id`, rebuilt (blank if it is not a cold row).
+    pub fn row(&self, id: u64) -> Row<Cell> {
+        let mut out = Row::new(self.width);
+        if let Some(row) = self.window.get(id) {
+            out.clone_from(row);
+            return out;
+        }
+        if let Some((at, parsed)) = self.locate(id) {
+            let decoded = self.decoded(at.block);
+            self.fill_row(at, &parsed, decoded.as_deref(), &mut out);
+        }
+        out
+    }
+
+    /// Cold row `id` for `Index<Line>`: from the view window, or else built
+    /// into the arena, which counts as a fallback read.
+    pub fn index_row(&self, id: u64) -> &Row<Cell> {
+        if let Some(row) = self.window.get(id) {
+            return row;
+        }
+        self.fallback_reads.set(self.fallback_reads.get() + 1);
+        self.arena.alloc(self.row(id))
+    }
+
+    /// Drop the rows that indexing built; every `&mut` access does this.
+    #[inline]
+    pub fn clear_arena(&mut self) {
+        self.arena.clear();
+    }
+
+    /// How cold row `id` ends, from its layout record; only the last row of
+    /// an irregular line is decoded.
+    pub fn row_end(&self, id: u64) -> RowEnd {
+        let Some((at, parsed)) = self.locate(id) else {
+            return RowEnd::default();
+        };
+        let width = self.width as u64;
+        let last = !parsed.cont(at.rec) && at.row + 1 == parsed.rows(at.rec);
+        if !last {
+            let cell = (at.row + 1) * width - 1;
+            return RowEnd {
+                wraps: true,
+                leading_spacer: parsed.kind_at(at.rec, cell) == K_LEAD,
+            };
+        }
+        if !self.is_irregular(at.block, at.rec) {
+            // A regular line's last row holds no leading spacer.
+            return RowEnd::default();
+        }
+        let row = self.row(id);
+        let flags = row[Column(self.width - 1)].flags;
+        RowEnd {
+            wraps: flags.contains(Flags::WRAPLINE),
+            leading_spacer: flags.contains(Flags::LEADING_WIDE_CHAR_SPACER),
+        }
+    }
+
+    /// The written end of cold row `id` ([`Row::occupied`]). A row that
+    /// wraps ends with `WRAPLINE`, which is content.
+    pub fn row_occupied(&self, id: u64) -> Column {
+        if self.row_end(id).wraps {
+            return Column(self.width);
+        }
+        self.row(id).occupied()
+    }
+
+    /// Whether every cell of cold row `id` is empty ([`Row::is_clear`]).
+    pub fn row_is_clear(&self, id: u64) -> bool {
+        !self.row_end(id).wraps && self.row(id).is_clear()
+    }
+
+    /// Call `f` with each cold row of `ids` in order (from the newest when
+    /// `rev`), one block decoded at a time into one reused row, until it
+    /// breaks.
+    pub fn visit<B>(
+        &self,
+        ids: Range<u64>,
+        rev: bool,
+        mut f: impl FnMut(u64, &Row<Cell>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let ids = max(ids.start, self.base)..min(ids.end, self.end);
+        let mut scratch = Row::new(self.width);
+        let mut next = if rev { ids.end } else { ids.start };
+        while ids.contains(&if rev { next.wrapping_sub(1) } else { next }) {
+            let id = if rev { next - 1 } else { next };
+            let Some((block, start, live)) = self.block_of(id) else {
+                break;
+            };
+            let parsed = self.parsed(block);
+            let decoded = self.decoded(block);
+            // The block's rows, as ids.
+            let (first, stop) = match &parsed {
+                Some(p) => {
+                    let first_row = p.before[live.start as usize];
+                    let block_end = start + p.before[live.end as usize] - first_row;
+                    (max(start, self.base), block_end)
+                }
+                None => (id, id + 1),
+            };
+            let span = if rev {
+                max(first, ids.start)..id + 1
+            } else {
+                id..min(stop, ids.end)
+            };
+            let Some(p) = parsed else {
+                // Fail closed: blank rows.
+                for row_id in span.clone() {
+                    scratch.refill(|row| row.resize_with(self.width, Cell::default));
+                    f(row_id, &scratch)?;
+                }
+                next = if rev { span.start } else { span.end };
+                continue;
+            };
+            let first_row = p.before[live.start as usize];
+            let mut walk = |row_id: u64, scratch: &mut Row<Cell>| -> ControlFlow<B> {
+                if let Some(row) = self.window.get(row_id) {
+                    return f(row_id, row);
+                }
+                let off = row_id - start + first_row;
+                let rec = p.before.partition_point(|&b| b <= off) - 1;
+                let at = At {
+                    block,
+                    rec: rec as u32,
+                    row: off - p.before[rec],
+                };
+                self.fill_row(at, &p, decoded.as_deref(), scratch);
+                f(row_id, scratch)
+            };
+            if rev {
+                for row_id in span.clone().rev() {
+                    walk(row_id, &mut scratch)?;
+                }
+                next = span.start;
+            } else {
+                for row_id in span.clone() {
+                    walk(row_id, &mut scratch)?;
+                }
+                next = span.end;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    // ---------------------------------------------------------- the window
+
+    /// The window's copy of cold row `id`, if it holds one.
+    #[inline]
+    pub fn window_row(&self, id: u64) -> Option<&Row<Cell>> {
+        self.window.get(id)
+    }
+
+    /// Hold copies of the cold rows of `want` in the view window (ids past
+    /// the cold rows are kept as wanted, for rows that leave the hot ring
+    /// later), dropping every other.
+    pub fn set_view(&mut self, want: Range<u64>) {
+        self.window.want = want.clone();
+        let lo = max(want.start, self.base);
+        let hi = min(want.end, self.end);
+        if lo >= hi {
+            self.window.clear();
+            return;
+        }
+        let w = &mut self.window;
+        if w.rows.is_empty() || w.end() <= lo || w.top >= hi {
+            w.clear();
+            w.top = lo;
+        }
+        while w.top < lo {
+            w.rows.pop_front();
+            w.top += 1;
+        }
+        while w.end() > hi {
+            w.rows.pop_back();
+        }
+        let (top, end) = (self.window.top, self.window.end());
+        if self.window.rows.is_empty() {
+            self.window.top = lo;
+            let mut rows = VecDeque::with_capacity((hi - lo) as usize);
+            let _ = self.visit(lo..hi, false, |_, row| {
+                rows.push_back(row.clone());
+                ControlFlow::<()>::Continue(())
+            });
+            self.window.rows = rows;
+            return;
+        }
+        if lo < top {
+            let mut rows = Vec::with_capacity((top - lo) as usize);
+            let _ = self.visit(lo..top, false, |_, row| {
+                rows.push(row.clone());
+                ControlFlow::<()>::Continue(())
+            });
+            for row in rows.into_iter().rev() {
+                self.window.rows.push_front(row);
+            }
+            self.window.top = lo;
+        }
+        if end < hi {
+            let mut rows = Vec::with_capacity((hi - end) as usize);
+            let _ = self.visit(end..hi, false, |_, row| {
+                rows.push(row.clone());
+                ControlFlow::<()>::Continue(())
+            });
+            self.window.rows.extend(rows);
+        }
+    }
+
+    /// A row just pushed as `id`: the window copies it if it wants it.
+    fn offer(&mut self, id: u64, cells: &[Cell]) {
+        let w = &mut self.window;
+        if !w.want.contains(&id) {
+            return;
+        }
+        if w.rows.is_empty() {
+            w.top = id;
+        } else if w.end() != id {
+            return;
+        }
+        let mut row = Row::new(self.width);
+        row.refill(|r| r.extend_from_slice(cells));
+        w.rows.push_back(row);
+    }
+
+    /// Strip `PARTIAL_WRAPLINE` from every cold row: blocks written before
+    /// now read without it.
+    pub fn clear_partial_wraps(&mut self) {
+        if self.is_empty() {
+            return;
+        }
+        self.seal();
+        self.epoch += 1;
+        self.stats.epochs += 1;
+        for row in &mut self.window.rows {
+            for cell in row {
+                cell.flags.remove(Flags::PARTIAL_WRAPLINE);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ removing
+
+    /// Drop every cold row.
+    pub fn clear(&mut self) {
+        self.blocks.clear();
+        self.open = None;
+        self.head = 0;
+        self.base = self.end;
+        self.line_open = false;
+        self.carry = LineCarry::default();
+        self.window.clear();
+        self.arena.clear();
+        self.layouts.get_mut().clear();
+        self.decoded.get_mut().clear();
+        self.peek.get_mut().take();
+    }
+
+    /// Evict the oldest `rows` cold rows (all of them at most); returns how
+    /// many went.
+    pub fn evict_front(&mut self, rows: u64) -> u64 {
+        let total = min(rows, self.rows());
+        let mut n = total;
+        if n == 0 {
+            return 0;
+        }
+        self.stats.rows_evicted += total;
+        let width = self.width as u64;
+        while n > 0 {
+            if self.blocks.is_empty() {
+                self.seal();
+            }
+            let Some(e) = self.blocks.front() else {
+                debug_assert!(false, "cold rows with no block");
+                self.base = self.end;
+                break;
+            };
+            let Some(parsed) = self.parsed_entry(e) else {
+                // Fail closed: drop the block whole.
+                let e = self.blocks.pop_front().unwrap();
+                let left = e.end() - self.base;
+                self.base = e.end();
+                self.head = 0;
+                n = n.saturating_sub(left);
+                self.forget(e.id);
+                continue;
+            };
+            let e = self.blocks.front_mut().unwrap();
+            let rec = e.live.start;
+            let rec_rows = parsed.rows(rec);
+            let left = rec_rows - self.head;
+            if n >= left {
+                e.live.start += 1;
+                e.start += rec_rows;
+                e.rows -= rec_rows;
+                let dropped = e.release(rec, true);
+                self.stats.links_dropped += u64::from(dropped);
+                while e.irregular.front().is_some_and(|&r| r <= rec) {
+                    e.irregular.pop_front();
+                }
+                self.head = 0;
+                self.base += left;
+                n -= left;
+                let id = e.id;
+                if e.live.is_empty() {
+                    self.blocks.pop_front();
+                    self.forget(id);
+                } else if dropped {
+                    self.decoded.get_mut().purge(id);
+                }
+            } else {
+                self.head += n;
+                self.base += n;
+                n = 0;
+                self.stats.head_trims += 1;
+                // Links whose last cell in the record went with the trim.
+                let cut = self.head * width;
+                let mut dropped = false;
+                if let Some(u) = e.uses.front_mut()
+                    && u.rec == rec
+                {
+                    let gone: Vec<u32> =
+                        u.links.iter().filter(|l| l.1 < cut).map(|l| l.0).collect();
+                    u.links.retain(|l| l.1 >= cut);
+                    if u.links.is_empty() {
+                        e.uses.pop_front();
+                    }
+                    for link in gone {
+                        let gone = e.unuse(link);
+                        self.stats.links_dropped += u64::from(gone);
+                        dropped |= gone;
+                    }
+                }
+                if dropped {
+                    let id = e.id;
+                    self.decoded.get_mut().purge(id);
+                }
+            }
+        }
+        if self.is_empty() {
+            self.line_open = false;
+        }
+        self.trim_window();
+        total
+    }
+
+    fn forget(&mut self, id: u64) {
+        self.layouts.get_mut().purge(id);
+        self.decoded.get_mut().purge(id);
+    }
+
+    fn trim_window(&mut self) {
+        let w = &mut self.window;
+        while !w.rows.is_empty() && w.top < self.base {
+            w.rows.pop_front();
+            w.top += 1;
+        }
+        while !w.rows.is_empty() && w.end() > self.end {
+            w.rows.pop_back();
+        }
+        if w.rows.is_empty() {
+            w.top = 0;
+        }
+    }
+
+    /// Take the newest live record out of the store and return its rows
+    /// (from the head trim on, for the oldest), oldest first: the unit of
+    /// promotion. A record holds at most one segment's cells, so this is
+    /// bounded. `None` when the store is empty.
+    pub fn pop_back_record(&mut self) -> Option<Vec<Row<Cell>>> {
+        if self.is_empty() {
+            return None;
+        }
+        self.seal();
+        let bi = self.blocks.len().checked_sub(1)?;
+        let parsed = self.parsed(bi);
+        let decoded = self.decoded(bi);
+        let e = &self.blocks[bi];
+        let rec = e.live.end - 1;
+        let (rec_rows, ends_line) = match &parsed {
+            Some(p) => (p.rows(rec), !p.cont(rec)),
+            None => (e.rows, true),
+        };
+        let skip = if bi == 0 && rec == e.live.start {
+            self.head
+        } else {
+            0
+        };
+        let mut rows = Vec::with_capacity((rec_rows - skip) as usize);
+        for row in skip..rec_rows {
+            let mut out = Row::new(self.width);
+            match &parsed {
+                Some(p) => self.fill_row(
+                    At {
+                        block: bi,
+                        rec,
+                        row,
+                    },
+                    p,
+                    decoded.as_deref(),
+                    &mut out,
+                ),
+                None => out.refill(|r| r.resize_with(self.width, Cell::default)),
+            }
+            rows.push(out);
+        }
+        let irregular = self.is_irregular(bi, rec);
+        let e = &mut self.blocks[bi];
+        e.live.end -= 1;
+        e.rows -= rec_rows;
+        self.stats.links_dropped += u64::from(e.release(rec, false));
+        self.stats.records_promoted += 1;
+        if e.irregular.back() == Some(&rec) {
+            e.irregular.pop_back();
+        }
+        let id = e.id;
+        let empty = e.live.is_empty();
+        self.end -= rec_rows - skip;
+        if empty {
+            self.blocks.pop_back();
+            if self.blocks.is_empty() {
+                self.head = 0;
+            }
+        }
+        self.forget(id);
+        // The newest line now ends where the newest live record says.
+        let newest = self.blocks.len().checked_sub(1);
+        let carry_irregular = if ends_line {
+            irregular
+        } else {
+            self.carry.irregular()
+        };
+        self.line_open = false;
+        if let Some(b) = newest
+            && let Some(p) = self.parsed(b)
+        {
+            let last = self.blocks[b].live.end - 1;
+            if p.cont(last) {
+                self.line_open = true;
+                // Whether the line was irregular before this record is not
+                // kept; assuming so only costs a rewrap.
+                self.carry = LineCarry::new(carry_irregular, p.ends_with_lead(last));
+            }
+        }
+        if self.is_empty() {
+            self.base = self.end;
+        }
+        self.trim_window();
+        Some(rows)
+    }
+
+    /// Whether the newest cold line ends irregular (design section 5.3).
+    pub fn newest_irregular(&self) -> bool {
+        if self.line_open() {
+            return match &self.open {
+                Some(o) => o.b.irregular(),
+                None => self.carry.irregular(),
+            };
+        }
+        if let Some(open) = &self.open
+            && open.b.records() > 0
+        {
+            return open.irregular.back() == Some(&(open.b.records() as u32 - 1));
+        }
+        self.blocks
+            .back()
+            .is_some_and(|e| e.live.end > 0 && e.is_irregular(e.live.end - 1))
+    }
+
+    // ------------------------------------------------------------ reflow
+
+    /// Rewrap every cold line to `to` columns as the grid's reflow would,
+    /// and encode it again at that width. The newest cold line must be
+    /// complete and regular, so no line runs on into the hot ring. Rows
+    /// with an id at or past `below` are below the view: the result is the
+    /// change their rewrap makes to the display offset. Ids start again from
+    /// [`ColdStore::base`].
+    pub fn reflow(&mut self, to: usize, below: u64) -> Reflowed {
+        let to = to.clamp(1, codec::MAX_WIDTH);
+        let from = self.width;
+        self.seal();
+        debug_assert!(!self.line_open(), "reflowing an open cold line");
+        let old = mem::take(&mut self.blocks);
+        let head = mem::take(&mut self.head);
+        let base = self.base;
+        let epoch = self.epoch;
+        self.window.clear();
+        self.window.want = 0..0;
+        self.arena.clear();
+        self.layouts.get_mut().clear();
+        self.decoded.get_mut().clear();
+        self.peek.get_mut().take();
+        self.width = to;
+        self.end = base;
+        self.line_open = false;
+        self.carry = LineCarry::default();
+        let mut offset = 0i64;
+        if from == to {
+            // Nothing moves; keep the blocks.
+            self.blocks = old;
+            self.head = head;
+            self.end = self.blocks.back().map_or(base, Entry::end);
+            return Reflowed::default();
+        }
+        if !old.is_empty() {
+            self.stats.reflows += 1;
+        }
+        let mut run: Vec<Row<Cell>> = Vec::new();
+        let mut run_first = base;
+        let mut id = base;
+        let mut flush = |store: &mut ColdStore, run: &mut Vec<Row<Cell>>, run_first: u64| {
+            if run.is_empty() {
+                return;
+            }
+            let (rows, attribution) = reflow_ref(mem::take(run), from, to);
+            for (j, a) in attribution.into_iter().enumerate() {
+                if run_first + j as u64 >= below {
+                    offset += i64::from(a);
+                }
+            }
+            for row in &rows {
+                store.push_row(&row[..], row.occ);
+            }
+        };
+        for (bi, e) in old.iter().enumerate() {
+            let mut scratch = Vec::new();
+            let parsed = codec::parse_layout(&e.block, &mut scratch).map(|l| Parsed::new(l, from));
+            let decoded = codec::decode_block_with(&e.block, &e.links);
+            debug_assert!(
+                parsed.is_some() && decoded.is_some(),
+                "a cold block does not decode"
+            );
+            for rec in e.live.clone() {
+                let rec_rows = parsed.as_ref().map_or(0, |p| p.rows(rec));
+                let skip = if bi == 0 && rec == e.live.start {
+                    head
+                } else {
+                    0
+                };
+                let ends_line = parsed.as_ref().is_none_or(|p| !p.cont(rec));
+                let strip = e.epoch < epoch;
+                let cells = decoded.as_ref().map_or(&[][..], |d| d.record(rec as usize));
+                for row in skip..rec_rows {
+                    let from_cell = (row as usize * from).min(cells.len());
+                    let to_cell = (from_cell + from).min(cells.len());
+                    let mut v: Vec<Cell> = cells[from_cell..to_cell].to_vec();
+                    v.resize_with(from, Cell::default);
+                    if strip {
+                        for cell in &mut v {
+                            cell.flags.remove(Flags::PARTIAL_WRAPLINE);
+                        }
+                    }
+                    if !(ends_line && row + 1 == rec_rows) {
+                        v[from - 1].flags.insert(Flags::WRAPLINE);
+                    }
+                    if run.is_empty() {
+                        run_first = id;
+                    }
+                    run.push(Row::from_vec(v, from));
+                    id += 1;
+                }
+                // A regular line never runs into the next one, so the rows
+                // so far rewrap alone.
+                if ends_line && !e.is_irregular(rec) {
+                    flush(self, &mut run, run_first);
+                }
+            }
+        }
+        flush(self, &mut run, run_first);
+        self.seal_if_line_closed();
+        Reflowed { offset }
+    }
+
+    /// After a reflow the newest line is complete; nothing else to do but
+    /// keep the open block for the rows that follow.
+    fn seal_if_line_closed(&mut self) {
+        debug_assert!(!self.line_open, "a reflow ended inside a line");
+        self.line_open = false;
+    }
+}

@@ -5,8 +5,9 @@
 //! ([`rewrap`]), and the grid's own reflow loop for the lines that rule
 //! cannot take ([`reference`]).
 //!
-//! Nothing here is wired into the grid yet; the tests check it against the
-//! grid's reflow.
+//! [`store`] keeps a grid's cold rows in blocks of that format: the grid's
+//! `Storage` moves rows that leave its hot ring into it, and reads them
+//! back through it.
 
 pub mod codec;
 #[cfg(any(test, feature = "fuzzing"))]
@@ -14,5 +15,6 @@ pub mod fuzzing;
 pub mod reference;
 pub mod rewrap;
 pub mod shape;
+pub mod store;
 #[cfg(test)]
 mod tests;

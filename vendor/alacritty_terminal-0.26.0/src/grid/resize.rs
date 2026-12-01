@@ -6,6 +6,8 @@ use std::mem;
 use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
+use crate::grid::cold::codec::BlockBuilder;
+use crate::grid::cold::{rewrap, shape};
 use crate::grid::row::Row;
 use crate::grid::{Dimensions, Grid, GridCell};
 
@@ -38,6 +40,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
 
+        if self.raw.is_cold() {
+            self.promote_for_resize(reflow, lines, columns, history_pull);
+            // Rows the screen change scrolls into history stay hot until
+            // the columns are done, so the cold rows still end before them.
+            self.raw.hold_hot(true);
+        }
+
         match self.lines.cmp(&lines) {
             Ordering::Less => {
                 let pulled = self.lines + min(lines - self.lines, history_pull);
@@ -58,11 +67,151 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Ordering::Equal => (),
         }
 
+        self.raw.hold_hot(false);
         self.settle_rows();
+        self.raw.update_view(self.display_offset);
 
         // Restore template cell.
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
+    }
+
+    /// Promotion (design section 5.5, step 1): before a resize, move the
+    /// newest cold rows back into the hot ring until the resize can treat
+    /// the ring as all history. The ring must keep `H` rows past those a
+    /// taller screen pulls; and for a column change, the newest cold line
+    /// must end before the ring and be regular (so no line runs across the
+    /// boundary), and the ring's complete lines must take at least the
+    /// screen plus `H` rows at the new width. A one-column grid, or a
+    /// column change without reflow, takes all of history back.
+    fn promote_for_resize(
+        &mut self,
+        reflow: bool,
+        lines: usize,
+        columns: usize,
+        history_pull: usize,
+    ) {
+        self.raw.set_hot_max_for(lines);
+        let hot_max = self.raw.hot_max().unwrap_or(0);
+        if self.raw.cold_rows() == 0 {
+            return;
+        }
+        let widths = columns != self.columns;
+        if widths && (!reflow || columns < 2 || self.columns < 2) {
+            while self.raw.promote_record() {}
+            return;
+        }
+        let pulled = if lines > self.lines {
+            min(lines - self.lines, history_pull)
+        } else {
+            0
+        };
+        while self.raw.cold_rows() > 0 && self.raw.hot_rows() < pulled + hot_max {
+            self.raw.promote_record();
+        }
+        if !widths {
+            return;
+        }
+        let need = (lines + hot_max) as u64;
+        let mut counted: Option<u64> = None;
+        loop {
+            // The newest cold line must end, and be regular.
+            while self
+                .raw
+                .cold()
+                .is_some_and(|store| store.line_open() || store.newest_irregular())
+            {
+                self.raw.promote_record();
+            }
+            let have = match counted {
+                Some(have) => have,
+                None => *counted.insert(self.hot_line_rows_at(0, columns)),
+            };
+            if have >= need || self.raw.cold_rows() == 0 {
+                break;
+            }
+            // Promote one more line, and count it.
+            let before = self.raw.hot_rows();
+            loop {
+                self.raw.promote_record();
+                if !self.raw.cold().is_some_and(|store| store.line_open()) {
+                    break;
+                }
+            }
+            let promoted = self.raw.hot_rows() - before;
+            let added = self.hot_line_rows_at(promoted, columns);
+            counted = Some(have + added.max(1));
+        }
+    }
+
+    /// The rows the complete lines among the oldest `rows` hot rows (all
+    /// of them when 0) take at width `columns`, by the rewrap rule: a lower
+    /// bound for irregular lines (one row each), exact for the rest.
+    fn hot_line_rows_at(&self, rows: usize, columns: usize) -> u64 {
+        let hot = self.raw.hot_rows();
+        let rows = if rows == 0 { hot } else { min(rows, hot) };
+        let width = self.columns;
+        let top = -(hot as i32);
+        let mut total = 0u64;
+        let mut start = top;
+        for line in top..top + rows as i32 {
+            if self.raw[Line(line)][Column(width - 1)]
+                .flags()
+                .contains(Flags::WRAPLINE)
+            {
+                continue;
+            }
+            total += self.line_rows_at(start..line + 1, columns);
+            start = line + 1;
+        }
+        total
+    }
+
+    /// The rows the line on ring rows `lines` takes at width `columns`.
+    fn line_rows_at(&self, lines: std::ops::Range<i32>, columns: usize) -> u64 {
+        let width = self.columns;
+        let mut b = BlockBuilder::new(width);
+        b.begin_line();
+        b.begin_record();
+        let mut count = 0u32;
+        for line in lines {
+            let row = &self.raw[Line(line)];
+            let Some(cells) = T::cold_cells(&row[..]) else {
+                return 1;
+            };
+            let wraps = cells[width - 1].flags.contains(Flags::WRAPLINE);
+            b.push_cells(cells, row.occ, wraps);
+            count += 1;
+        }
+        let extra = count.saturating_sub((b.rec_cells() as u32).div_ceil(width as u32).max(1));
+        b.end_record(false, extra);
+        if b.irregular() {
+            return 1;
+        }
+        let Some(layout) = b.peek_layout() else {
+            return 1;
+        };
+        let shape = shape::shape_of(&layout.recs, &layout.map, width as u32);
+        let state = rewrap::written_state(&shape);
+        rewrap::step(&shape, &state, width as u32, columns as u32).k
+    }
+
+    /// Rewrap the cold rows from `from` to `to` columns before the ring's
+    /// reflow, moving the view by what the rows below it do.
+    fn reflow_cold(&mut self, to: usize) {
+        let ring = self.raw.ring_len();
+        let offset = self.display_offset;
+        let Some(store) = self.raw.cold_mut() else {
+            return;
+        };
+        // Cold rows whose buffer index (counted from the bottom row of the
+        // screen) is below the view's offset are below the view.
+        let below = match offset.checked_sub(ring) {
+            Some(rows) if rows > 0 => store.end().saturating_sub(rows as u64),
+            _ => u64::MAX,
+        };
+        let moved = store.reflow(to, below);
+        self.display_offset = (offset as i64 + moved.offset).max(0) as usize;
     }
 
     /// Add lines to the visible area.
@@ -166,8 +315,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
 
         self.columns = columns;
+        self.reflow_cold(columns);
 
-        let mut reversed: Vec<Row<T>> = Vec::with_capacity(self.raw.len());
+        let mut reversed: Vec<Row<T>> = Vec::with_capacity(self.raw.ring_len());
         let mut cursor_line_delta = 0;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
@@ -307,6 +457,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Shrink number of columns in each row, reflowing if necessary.
     fn shrink_columns(&mut self, reflow: bool, columns: usize) {
         self.columns = columns;
+        self.reflow_cold(columns);
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
         if self.cursor.input_needs_wrap && reflow {
@@ -314,7 +465,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.column += 1;
         }
 
-        let mut new_raw = Vec::with_capacity(self.raw.len());
+        let mut new_raw = Vec::with_capacity(self.raw.ring_len());
         let mut buffered: Option<Vec<T>> = None;
 
         let mut rows = self.raw.take_all();
@@ -488,9 +639,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // long lines into several. The excess dropped here is the oldest end of
         // the document, so the origin has to move with it or surviving anchors
         // alias content that replaced what they referred to.
-        let before = reversed.len();
-        reversed.truncate(self.max_scroll_limit + self.lines);
-        self.forget_oldest_rows(before - reversed.len());
+        // Cold rows are the oldest, so they go first.
+        let cold = self.raw.cold_rows();
+        let excess = (cold + reversed.len()).saturating_sub(self.max_scroll_limit + self.lines);
+        let from_cold = self
+            .raw
+            .cold_mut()
+            .map_or(0, |store| store.evict_front(excess as u64) as usize);
+        reversed.truncate(reversed.len() - (excess - from_cold));
+        self.forget_oldest_rows(excess);
         self.raw.replace_inner(reversed);
 
         // Clamp display offset in case some lines went off.
