@@ -37,18 +37,24 @@ File ownership, so parallel agents do not collide:
 
 | Files | Owner |
 |---|---|
-| vendored `src/grid/read.rs` (new), `src/selection.rs`, `src/term/search.rs`, `src/vi_mode.rs`, the copy functions in `src/term/mod.rs` | M1 |
+| vendored `src/grid/rows.rs` (new), `src/selection.rs`, `src/term/search.rs`, `src/vi_mode.rs`, the copy functions in `src/term/mod.rs` | M1 |
 | `crates/kettle-core/src/{search,grid_text,restore,hints}.rs`, `crates/kettle-core/src/term.rs` text helpers, `crates/kettle-core/src/term/command_marks.rs`, `crates/kettle-ui/src/app/ctl.rs` | M2 |
 | vendored `src/grid/cold/` (new), `fuzz/` targets `cold_*` | M3 |
 | vendored `src/grid/{storage,mod,row}.rs`, `src/grid/cold/store.rs`, the rest of `src/term/mod.rs`, `src/term/horizontal.rs` | M5 |
 | vendored `src/grid/resize.rs`, `src/grid/cold_tests.rs` | M6 |
 
-`src/grid/mod.rs`'s module list is the one shared line: M1 adds `mod read;`,
+`src/grid/mod.rs`'s module list is the one shared line: M1 added `mod rows;`,
 M3 adds `pub mod cold;`. Rebase rather than resolve by hand.
 
 ---
 
 ## M1: read primitives and the vendored deep readers
+
+**Status.** Landed in #992. The calls live in `src/grid/rows.rs` and take
+`impl RangeBounds<Line>` with a separate `visit_rows_rev`, rather than the
+`Order` argument sketched below; `with_row`, `row_occupied`,
+`row_is_clear`, `Row::occupied` and `visit_cells_after/before` were added
+too. Code against `rows.rs`, not the sketch.
 
 **Goal.** Give the grid two read primitives that a cold store can answer
 cheaply, implement them over today's ring, and move every vendored reader
@@ -131,6 +137,8 @@ converted function indexes a row other than through the primitives, except
 ---
 
 ## M2: Kettle deep readers
+
+**Status.** In review as #993, on M1's `rows.rs` calls.
 
 **Goal.** Move every `kettle-core` and `kettle-ui` reader that can reach
 deep history onto `row_end`/`row_ends`/`visit_rows`. No behaviour changes.
