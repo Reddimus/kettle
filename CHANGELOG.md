@@ -1209,7 +1209,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 - Entering or leaving fullscreen, or maximizing or restoring a window, no
   longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
-  the window had settled. Resizing a window by hand still shows it.
+  the window had settled. Resizing a window by hand still shows it, and so
+  does the macOS zoom button.
 
 - Leaving macOS fullscreen no longer shows the size chip when Kettle puts
   back the window's earlier size after AppKit restored a different one.

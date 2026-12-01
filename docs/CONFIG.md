@@ -147,7 +147,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `accent-color` | `auto` \| `theme` \| color | **`auto`** | The UI-chrome accent — active-tab strip, focused-pane border, per-pane titlebars, drag ghost, settings/menu highlights. **`auto` (the default) is Peacock behavior, per *window***: each window claims a distinct hue from the theme's accent pool, seeded by the working directory (same project → same starting hue, stable across launches) and live-deduped against every other kettle window — including other kettle processes — so two open windows never share a hue while the pool has a free one. A theme switch keeps each window's pool slot. **`theme`** (also `off`/`none`) opts out: every window uses the theme's signature accent (the default TokyoNight Night's blue `#7aa2f7`, matching the app icon; Catppuccin Mocha instead uses its mauve `#cba6f7`; `palette[4]` for themes without an `accent`). A `#rrggbb`/`#rgb`/`0xRRGGBB`/X11 color pins one color for every window (skips the dedupe). CLI `--accent COLOR` wins over the config. `palette[3]` broadcast yellow and the cursor are not affected by design |
 | `status-bar` (`statusbar`) | `off\|top\|bottom` | `off` | Show a thin strip at the configured edge with `HH:MM:SS` in local time, the theme, and the focused pane title. Disabled by default. Aliases: `none` / `false` = off, `on` / `true` = bottom |
 | `trigger` | regex \[`:: cmd args`\] | — | Repeatable. Triggers run only while the window is unfocused: a match against any of its panes' output then requests attention. `^` and `$` anchor to each row of output. A 2 second throttle coalesces storms. With ` :: cmd args`, Kettle spawns the argv directly without a shell; `{0}` and `{1}` substitute capture values but cannot add arguments |
-| `resize-overlay` (`resize_overlay`) | `always`\|`never`\|`after-first` | `after-first` | Show a centered `cols×rows` chip while resizing, and the new font size with the grid (`Font size 14 · 80×24`) after making the font larger, smaller or resetting it. `after-first` skips the initial window placement and entering or leaving fullscreen or maximized; `never` disables both |
+| `resize-overlay` (`resize_overlay`) | `always`\|`never`\|`after-first` | `after-first` | Show a centered `cols×rows` chip while resizing, and the new font size with the grid (`Font size 14 · 80×24`) after making the font larger, smaller or resetting it. `after-first` skips the initial window placement and entering or leaving fullscreen or maximized (on macOS, fullscreen only: the green button's zoom still shows the chip); `never` disables both |
 | `theme-mode` (`theme_mode`) | `explicit`\|`light`\|`dark`\|`auto` (`system`/`follow-system`) | `auto` (or `explicit` when `theme` is set without a mode) | How the active theme is picked. `explicit` uses `theme`; `light`/`dark` force `light-theme`/`dark-theme`; `auto` follows the OS light/dark preference (XDG Settings portal on Linux, native appearance on macOS/Windows); no preference or unavailable detection selects dark. If `theme-schedule` is set, the schedule owns the switch instead |
 | `light-theme` / `dark-theme` | string | `Kettle Day` / `TokyoNight Night` | The two themes `theme-mode` switches between (also swapped by `Action::ToggleLightDark`; lookup is case insensitive). Any bundled theme name (`kettle --list-themes`). Kettle Day is TokyoNight Day with darker text: foreground 7:1 and ANSI colours 1–7 and 9–15 at least 4.5:1 against its background. `TokyoNight Day` itself keeps upstream's colours |
 | `theme-schedule` | string | — | Scheduled light/dark switch for `theme-mode = auto`; when present, it takes precedence over OS appearance following. Either two `HH:MM <role>` entries in local time (`role` = `dark`/`light`), comma-separated — e.g. `19:00 dark,07:00 light` — or `auto` (aliases `sunrise/sunset`, `solar`) for sunrise/sunset (needs `theme-schedule-lat`/`-long`) |
@@ -572,10 +572,13 @@ table. For example, `show-titlebar` and `show_titlebar` are equivalent.
 
 Close confirmations appear in a centered dialog with Cancel focused. Enter
 activates the focused button, Space activates on release, and Esc cancels. Tab,
-Shift+Tab, Left, or Right moves focus between buttons. Clicking outside the
-dialog leaves the question open. A button activates when the pointer is released
+Shift+Tab, Left, or Right moves focus through the **Don't ask again** checkbox
+and the buttons; Up moves from a button to the checkbox and Down returns to
+Cancel. Enter or Space on the checkbox toggles it. Clicking outside the dialog
+leaves the question open. A button activates when the pointer is released
 inside the button where the press began. In short windows, use the wheel,
-Up/Down, Page Up/Page Down, or Home/End to scroll the dialog.
+Page Up/Page Down, or Home/End to scroll the dialog; in a confirmation with
+only a row of buttons, Up/Down scroll it too.
 
 The automatically discovered `<config-dir>/init.lua` uses the same trusted
 directory and leaf checks as the default config because even `safe` Lua can type
