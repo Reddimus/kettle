@@ -132,7 +132,10 @@ fn a_preview_lane_drops_wheel_motion_before_it_is_banked() {
         .nth(1)
         .and_then(|body| body.split("WindowEvent::DroppedFile(").next())
         .expect("native wheel");
-    for (path, body) in [("ctl", ctl), ("native", native)] {
+    for (path, body, accumulator) in [
+        ("ctl", ctl, "ws.wheel.feed("),
+        ("native", native, "ws.wheel.feed_with_platform("),
+    ] {
         let body = if path == "native" {
             let (modal, terminal) = body
                 .split_once("// A preview lane owns the wheel over it.")
@@ -148,7 +151,7 @@ fn a_preview_lane_drops_wheel_motion_before_it_is_banked() {
             .find("if self.lane_takes_wheel(ws) {\n")
             .unwrap_or_else(|| panic!("{path} asks the lanes"));
         let feed = body
-            .find("ws.wheel.feed(")
+            .find(accumulator)
             .unwrap_or_else(|| panic!("{path} banks motion"));
         assert!(gate < feed, "{path}: the lanes are asked before banking");
         assert!(

@@ -1027,7 +1027,7 @@ fn a_lanes_wheel_motion_goes_with_its_gesture() {
             .contains("ws.wheel.reset();\n                    ws.lane_wheel.reset();")
     );
     assert!(wheel[lane..].contains(
-        "ws.lane_wheel.reset();\n                let steps = ws.wheel.feed(&delta, self.cfg.scroll_multiplier);"
+        "ws.lane_wheel.reset();\n                let steps = ws.wheel.feed_with_platform("
     ));
     let body = |name: &str| {
         src.split(&format!("fn {name}("))

@@ -1416,7 +1416,11 @@ impl App {
                     return;
                 }
                 ws.lane_wheel.reset();
-                let steps = ws.wheel.feed(&delta, self.cfg.scroll_multiplier);
+                let steps = ws.wheel.feed_with_platform(
+                    &delta,
+                    self.cfg.scroll_multiplier,
+                    cfg!(target_os = "macos"),
+                );
                 // Numbers only — never terminal content. Makes the
                 // precision-touchpad class of bug diagnosable from a user's
                 // `RUST_LOG=debug` run instead of requiring a custom build.

@@ -99,8 +99,8 @@ pub struct WheelSteps {
     /// Whole horizontal detents. Positive = wheel/swipe right.
     pub cols: i32,
     /// Vertical wheel reports for a mouse-reporting program: one per detent,
-    /// or one per [`PIXELS_PER_REPORT`] of trackpad travel, never scaled by
-    /// `scroll-multiplier`. Positive = wheel up.
+    /// or one per [`PIXELS_PER_REPORT`] of trackpad travel. A slow classic
+    /// macOS wheel click can report before reaching a detent. Positive = up.
     pub report_lines: i32,
     /// Horizontal wheel reports, counted as `report_lines` is. Signed as
     /// `cols`.
@@ -146,9 +146,17 @@ impl WheelAccum {
         *self = Self::default();
     }
 
-    /// Fold one winit delta into the residue and return whatever whole steps
-    /// that made available.
+    /// Accumulate wheel motion, including fractional detents from synthetic input.
     pub fn feed(&mut self, delta: &winit::event::MouseScrollDelta, multiplier: f32) -> WheelSteps {
+        self.feed_with_platform(delta, multiplier, false)
+    }
+
+    pub(crate) fn feed_with_platform(
+        &mut self,
+        delta: &winit::event::MouseScrollDelta,
+        multiplier: f32,
+        macos: bool,
+    ) -> WheelSteps {
         use winit::event::MouseScrollDelta;
         // Detents, and wheel reports: a wheel's detent is one report, and
         // trackpad travel is one report per line it would scroll at 1.0.
@@ -182,23 +190,20 @@ impl WheelAccum {
         if wheel_reverses(dx, self.cols) {
             self.cols = 0.0;
         }
-        if wheel_reverses(ry, self.report_lines) {
-            self.report_lines = 0.0;
-        }
-        if wheel_reverses(rx, self.report_cols) {
-            self.report_cols = 0.0;
-        }
         self.notches = clamp_residual(self.notches + dy);
         self.lines = clamp_residual(self.lines + dy * LINES_PER_NOTCH * multiplier.max(0.0));
         self.cols = clamp_residual(self.cols + dx);
-        self.report_lines = clamp_residual(self.report_lines + ry);
-        self.report_cols = clamp_residual(self.report_cols + rx);
+        let macos_line_delta = macos && matches!(delta, MouseScrollDelta::LineDelta(..));
+        let (report_lines, line_residue) = wheel_reports(ry, self.report_lines, macos_line_delta);
+        let (report_cols, col_residue) = wheel_reports(rx, self.report_cols, macos_line_delta);
+        self.report_lines = line_residue;
+        self.report_cols = col_residue;
         WheelSteps {
             notches: drain_residual(&mut self.notches),
             lines: drain_residual(&mut self.lines),
             cols: drain_residual(&mut self.cols),
-            report_lines: drain_residual(&mut self.report_lines),
-            report_cols: drain_residual(&mut self.report_cols),
+            report_lines,
+            report_cols,
         }
     }
 }
@@ -248,6 +253,19 @@ pub fn wheel_route(steps: WheelSteps, mode: TermMode, shift: bool, read_only: bo
 /// True when `delta` pushes against non-zero residue of the opposite sign.
 fn wheel_reverses(delta: f32, residual: f32) -> bool {
     delta != 0.0 && residual != 0.0 && (delta < 0.0) != (residual < 0.0)
+}
+
+fn wheel_reports(delta: f32, mut residual: f32, macos_line_delta: bool) -> (i32, f32) {
+    if wheel_reverses(delta, residual) {
+        residual = 0.0;
+    }
+    // macOS can scale a single classic wheel click below one detent. Count
+    // that click once and leave no residue to count it again.
+    if macos_line_delta && residual == 0.0 && delta != 0.0 && delta.abs() < 1.0 {
+        return (delta.signum() as i32, 0.0);
+    }
+    residual = clamp_residual(residual + delta);
+    (drain_residual(&mut residual), residual)
 }
 
 fn clamp_residual(v: f32) -> f32 {
@@ -4088,6 +4106,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn slow_macos_wheel_clicks_each_send_one_report() {
+        use winit::event::MouseScrollDelta::LineDelta;
+        let mut accum = WheelAccum::default();
+        for _ in 0..10 {
+            let steps = accum.feed_with_platform(&LineDelta(0.0, 0.1), 1.0, true);
+            assert_eq!(
+                wheel_route(steps, mouse_app(), false, false),
+                WheelRoute::Report(vec![64])
+            );
+        }
+        let steps = accum.feed_with_platform(&LineDelta(0.0, 3.0), 1.0, true);
+        assert_eq!(
+            wheel_route(steps, mouse_app(), false, false),
+            WheelRoute::Report(vec![64; 3])
+        );
+        let steps = accum.feed_with_platform(&LineDelta(0.0, 40.0), 1.0, true);
+        assert_eq!(
+            wheel_route(steps, mouse_app(), false, false),
+            WheelRoute::Report(vec![64; 8])
+        );
+    }
+
+    #[test]
+    fn fractional_line_deltas_elsewhere_accumulate_to_whole_wheel_reports() {
+        use winit::event::MouseScrollDelta::LineDelta;
+        let mut accum = WheelAccum::default();
+        for click in 1..=10 {
+            let steps = accum.feed_with_platform(&LineDelta(0.0, 0.1), 1.0, false);
+            let buttons = if click == 10 { vec![64] } else { vec![] };
+            assert_eq!(
+                wheel_route(steps, mouse_app(), false, false),
+                WheelRoute::Report(buttons)
+            );
+        }
+        let steps = accum.feed_with_platform(&LineDelta(0.0, 3.0), 1.0, false);
+        assert_eq!(
+            wheel_route(steps, mouse_app(), false, false),
+            WheelRoute::Report(vec![64; 3])
+        );
+    }
+
+    #[test]
+    fn slow_macos_wheel_click_respects_pending_fraction_per_axis() {
+        use winit::event::MouseScrollDelta::LineDelta;
+        let mut accum = WheelAccum::default();
+        let mut route = |x, y| {
+            let steps = accum.feed_with_platform(&LineDelta(x, y), 1.0, true);
+            wheel_route(steps, mouse_app(), false, false)
+        };
+        assert_eq!(route(1.25, 1.25), WheelRoute::Report(vec![64, 66]));
+        assert_eq!(route(0.0, 0.25), WheelRoute::Report(vec![]));
+        assert_eq!(route(-0.25, 0.5), WheelRoute::Report(vec![64, 67]));
+        assert_eq!(route(-0.25, -0.25), WheelRoute::Report(vec![65, 67]));
+    }
+
     /// N detents are N reports, whether they arrive one per event or
     /// together, and a burst sends at most eight per event.
     #[test]
@@ -4127,22 +4201,19 @@ mod tests {
         use winit::dpi::PhysicalPosition;
         use winit::event::MouseScrollDelta::PixelDelta;
         let px = |x: f64, y: f64| PixelDelta(PhysicalPosition::new(x, y));
-        for multiplier in [0.1, 1.0, 5.0] {
-            let routes = wheel_routes(&[px(0.0, 5.0); 8], multiplier, mouse_app());
-            assert_eq!(
-                routes,
-                [
-                    WheelRoute::Report(vec![]),
-                    WheelRoute::Report(vec![]),
-                    WheelRoute::Report(vec![]),
-                    WheelRoute::Report(vec![64]),
-                    WheelRoute::Report(vec![]),
-                    WheelRoute::Report(vec![]),
-                    WheelRoute::Report(vec![]),
-                    WheelRoute::Report(vec![64]),
-                ],
-                "x{multiplier}"
-            );
+        for macos in [false, true] {
+            for multiplier in [0.1, 1.0, 5.0] {
+                let mut accum = WheelAccum::default();
+                for event in 1..=8 {
+                    let steps = accum.feed_with_platform(&px(0.0, 5.0), multiplier, macos);
+                    let buttons = if event % 4 == 0 { vec![64] } else { vec![] };
+                    assert_eq!(
+                        wheel_route(steps, mouse_app(), false, false),
+                        WheelRoute::Report(buttons),
+                        "event {event}, x{multiplier}, macOS {macos}"
+                    );
+                }
+            }
         }
         assert_eq!(
             reported(&wheel_routes(&[px(0.0, -60.0)], 1.0, mouse_app())),
