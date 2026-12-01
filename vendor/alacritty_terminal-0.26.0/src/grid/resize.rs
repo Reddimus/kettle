@@ -32,6 +32,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.mark_changed();
         // Resize can scroll internally; only output may enforce this budget.
         let history_limit_on_growth = self.history_limit_on_growth.take();
         // Use empty template cell for resetting cells due to resize.

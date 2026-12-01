@@ -19,6 +19,11 @@ explicit copy leaves the clipboard untouched unless `smart-copy = false`.
 - **Whitespace and wrapping:** Stream selections join soft-wrapped lines, while
   blocks keep each row's column slice separate. Trailing spaces are trimmed by
   default; set `copy-trim-whitespace = false` to preserve them.
+- **Brackets and long words:** Double-clicking a bracket selects through its
+  matching bracket. Kettle looks up to 262,144 cells away for the partner
+  (about 1,300 rows of 200 columns); past that, the bracket is selected alone,
+  as an unmatched one is. A double-clicked word runs at most that far from the
+  click in each direction. Vi-mode bracket motions have no such limit.
 - **Safety and appearance:** Selections larger than 16 MiB leave the clipboard
   unchanged. Unfocused windows use a neutral highlight and, by default, a steady
   hollow cursor unless the running program hides it. Find all copy and cursor

@@ -389,6 +389,19 @@ date. Recheck that before upgrading a crate or dropping a patch.
   instead of when it is reused, so a row that leaves the history frees its
   links then. `term/hyperlink_tests.rs` covers the caps and the budget. Not
   yet checked against upstream `master`.
+- Local changes: a semantic (double-click) selection is resolved once per
+  grid change. Upstream re-resolves it on every `Selection::to_range`, which
+  renderers call every frame, and a double-click on an unmatched bracket
+  walks the whole grid: 655 ms per frame at 1,000,000 lines. `Grid::revision`
+  changes with every mutable access to a row or cell, scroll, resize, reset
+  and history change (a clone starts its own range, so grids never share
+  one), and `Selection` keeps its resolved range with that revision and its
+  ends. A change of semantic escape characters marks the grid changed. The
+  bracket and word walks of that resolution inspect at most
+  `MAX_SEMANTIC_EXPANSION_CELLS` (2^18) cells each; a farther partner counts
+  as unmatched. Vi motions and the public search functions stay unbounded.
+  `selection.rs` tests count the walks and the bounds. Not yet checked
+  against upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since

@@ -500,6 +500,15 @@ impl<T> Term<T> {
 
     /// Find next matching bracket.
     pub fn bracket_search(&self, point: Point) -> Option<Point> {
+        self.bracket_search_within(point, usize::MAX)
+    }
+
+    /// [`Term::bracket_search`], giving up after inspecting `max_cells` cells.
+    pub(crate) fn bracket_search_within(
+        &self,
+        point: Point,
+        mut max_cells: usize,
+    ) -> Option<Point> {
         let start_char = self.grid[point].semantic_char();
 
         // Find the matching bracket we're looking for
@@ -520,6 +529,11 @@ impl<T> Term<T> {
         let mut skip_pairs = 0;
 
         loop {
+            if max_cells == 0 {
+                return None;
+            }
+            max_cells -= 1;
+
             // Check the next cell
             let cell = if forward { iter.next() } else { iter.prev() };
 
@@ -545,7 +559,13 @@ impl<T> Term<T> {
     /// Find left end of semantic block.
     #[must_use]
     pub fn semantic_search_left(&self, point: Point) -> Point {
-        match self.inline_search_left(point, self.semantic_escape_chars()) {
+        self.semantic_search_left_within(point, usize::MAX)
+    }
+
+    /// [`Term::semantic_search_left`], stopping after `max_cells` cells.
+    #[must_use]
+    pub(crate) fn semantic_search_left_within(&self, point: Point, max_cells: usize) -> Point {
+        match self.inline_search_left_within(point, self.semantic_escape_chars(), max_cells) {
             // If we found a match, reverse for at least one cell, skipping over wide cell spacers.
             Ok(point) => {
                 let wide_spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
@@ -561,7 +581,13 @@ impl<T> Term<T> {
     /// Find right end of semantic block.
     #[must_use]
     pub fn semantic_search_right(&self, point: Point) -> Point {
-        match self.inline_search_right(point, self.semantic_escape_chars()) {
+        self.semantic_search_right_within(point, usize::MAX)
+    }
+
+    /// [`Term::semantic_search_right`], stopping after `max_cells` cells.
+    #[must_use]
+    pub(crate) fn semantic_search_right_within(&self, point: Point, max_cells: usize) -> Point {
+        match self.inline_search_right_within(point, self.semantic_escape_chars(), max_cells) {
             Ok(point) => self
                 .grid
                 .iter_from(point)
@@ -572,7 +598,17 @@ impl<T> Term<T> {
     }
 
     /// Searching to the left, find the next character contained in `needles`.
-    pub fn inline_search_left(&self, mut point: Point, needles: &str) -> Result<Point, Point> {
+    pub fn inline_search_left(&self, point: Point, needles: &str) -> Result<Point, Point> {
+        self.inline_search_left_within(point, needles, usize::MAX)
+    }
+
+    /// [`Term::inline_search_left`], stopping after `max_cells` cells.
+    fn inline_search_left_within(
+        &self,
+        mut point: Point,
+        needles: &str,
+        mut max_cells: usize,
+    ) -> Result<Point, Point> {
         // Limit the starting point to the last line in the history
         point.line = max(point.line, self.topmost_line());
 
@@ -584,6 +620,10 @@ impl<T> Term<T> {
             if cell.point.column == last_column && !cell.flags.contains(Flags::WRAPLINE) {
                 break;
             }
+            if max_cells == 0 {
+                break;
+            }
+            max_cells -= 1;
 
             point = cell.point;
 
@@ -596,7 +636,17 @@ impl<T> Term<T> {
     }
 
     /// Searching to the right, find the next character contained in `needles`.
-    pub fn inline_search_right(&self, mut point: Point, needles: &str) -> Result<Point, Point> {
+    pub fn inline_search_right(&self, point: Point, needles: &str) -> Result<Point, Point> {
+        self.inline_search_right_within(point, needles, usize::MAX)
+    }
+
+    /// [`Term::inline_search_right`], stopping after `max_cells` cells.
+    fn inline_search_right_within(
+        &self,
+        mut point: Point,
+        needles: &str,
+        mut max_cells: usize,
+    ) -> Result<Point, Point> {
         // Limit the starting point to the last line in the history
         point.line = max(point.line, self.topmost_line());
 
@@ -618,6 +668,10 @@ impl<T> Term<T> {
             if point.column == last_column && !cell.flags.contains(Flags::WRAPLINE) {
                 break;
             }
+            if max_cells <= 1 {
+                break;
+            }
+            max_cells -= 1;
         }
 
         Err(point)

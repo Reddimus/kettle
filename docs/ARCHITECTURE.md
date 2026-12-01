@@ -2952,6 +2952,16 @@ The individual readers behave as follows:
 | Accessibility (`accessibility_key`, `publish_accessibility_if_due`, `accessibility_tree`) | Samples the key before `screen_text` locks the grid. An unchanged key can briefly retain the prior tree; the frame retry observes the changed key and schedules another update. The update throttle retains a pending deadline, so throttling cannot consume the final change. |
 | Output activity and scroll-on-output (`App::redraw`, `window_has_new_output`) | Compare the counter with the last observed/painted value. Publication follows mutation and precedes the wake, and the frame cutoff/recheck preserves a retry for delayed activity or scrolling. Hidden panes retain a dirty wake; GPU recovery rebuilds snapshots. |
 
+Unlike that counter, the engine's `Grid::revision` is exact: every mutable
+access to a row or cell, scroll, resize, reset and history change moves it,
+under the grid mutex, and no two grids share a value. A double-click
+(semantic) selection keeps the range it resolved to with the revision and
+its ends, so `Selection::to_range`, which every frame calls through the
+snapshot and the cursor layer, walks the grid only after a change.
+Each walk (bracket match, and each end of the word) inspects at most
+`MAX_SEMANTIC_EXPANSION_CELLS` (2^18) cells, so the walk after a change stays
+about a millisecond whatever the history holds.
+
 The required order is grid commit, generation increment, then gated wake.
 A frame must retain the generation sampled before any dependent cache check or
 capture, and recheck after presentation; reused snapshots retain their original

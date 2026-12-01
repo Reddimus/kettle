@@ -984,6 +984,11 @@ impl<T> Term<T> {
         } else if self.config.scrolling_history != old_config.scrolling_history {
             grid.update_history(self.config.scrolling_history);
         }
+        // A semantic selection resolved with the old escape characters is
+        // stale: see `Grid::revision`.
+        if self.config.semantic_escape_chars != old_config.semantic_escape_chars {
+            self.grid.mark_changed();
+        }
         self.normalize_selection_to_grid();
 
         if self.config.kitty_keyboard != old_config.kitty_keyboard {
@@ -1848,6 +1853,7 @@ impl<T> Term<T> {
 
     #[cfg(test)]
     pub(crate) fn set_semantic_escape_chars(&mut self, semantic_escape_chars: &str) {
+        self.grid.mark_changed();
         self.config.semantic_escape_chars = semantic_escape_chars.into();
     }
 

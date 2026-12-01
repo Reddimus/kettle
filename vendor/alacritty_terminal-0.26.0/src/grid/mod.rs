@@ -3,6 +3,7 @@
 use std::cmp::{max, min};
 use std::mem;
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,38 @@ mod tests;
 
 pub use self::row::{Row, RowIter};
 use self::storage::Storage;
+
+/// Where the next grid's revisions start. Each grid counts from its own
+/// start, 2^40 past the previous one, so two grids never share a revision.
+static NEXT_REVISION_START: AtomicU64 = AtomicU64::new(0);
+
+/// A grid's revision: see [`Grid::revision`]. A clone counts from a new
+/// start, since it changes apart from the grid it was copied from.
+#[derive(Debug)]
+struct Revision(u64);
+
+impl Revision {
+    fn new() -> Self {
+        Self(NEXT_REVISION_START.fetch_add(1 << 40, Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn bump(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
+
+impl Default for Revision {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for Revision {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
 
 pub trait GridCell: Sized {
     /// Check if the cell contains any content.
@@ -191,6 +224,10 @@ pub struct Grid<T> {
     /// scroll into history after them.
     #[cfg_attr(feature = "serde", serde(skip))]
     spare_rows: Vec<Vec<T>>,
+
+    /// Changes with every change to the cells, the size or the history.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    revision: Revision,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -207,7 +244,27 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             columns,
             history_origin: 0,
             spare_rows: Vec::new(),
+            revision: Revision::new(),
         }
+    }
+
+    /// A value that changes whenever the cells, the size or the history may
+    /// have changed: every mutable access to a row or cell, and every scroll,
+    /// resize, reset and history change. A result derived from the cells,
+    /// such as a resolved selection, is current while this is unchanged.
+    /// Scrolling the view (`scroll_display`) leaves it alone. Two grids never
+    /// share a value, so a result from one is never taken for the other's.
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision.0
+    }
+
+    /// Change [`Grid::revision`] without changing the cells, for a change
+    /// that alters what they mean to its readers, such as new semantic
+    /// escape characters.
+    #[inline]
+    pub fn mark_changed(&mut self) {
+        self.revision.bump();
     }
 
     /// Record that `count` of the oldest document rows are gone for good.
@@ -224,6 +281,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
+        self.revision.bump();
         self.history_limit_on_growth = None;
         let current_history_size = self.history_size();
         if current_history_size > history_size {
@@ -237,6 +295,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Preserve history through resize, then apply the limit on new output.
     pub fn update_history_on_growth(&mut self, history_size: usize) {
+        self.revision.bump();
         self.max_scroll_limit = max(self.max_scroll_limit, history_size);
         self.history_limit_on_growth = Some(history_size);
     }
@@ -276,6 +335,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -340,6 +400,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -466,6 +527,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         // Determine how many lines to scroll up by: through the last visible
         // line holding content. Without history the backward walk ends on the
         // top line rather than above it, so count only a line where content
@@ -500,6 +562,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         self.clear_history();
         // Every visible row is reset below, so advance beyond their identifiers
         // as well. This lets retained semantic anchors fail closed after RIS
@@ -526,6 +589,7 @@ impl<T> Grid<T> {
         T: ResetDiscriminant<D> + GridCell + Default,
         D: PartialEq,
     {
+        self.revision.bump();
         let start = match bounds.start_bound() {
             Bound::Included(line) => *line,
             Bound::Excluded(line) => *line + 1,
@@ -548,6 +612,7 @@ impl<T> Grid<T> {
 
     #[inline]
     pub fn clear_history(&mut self) {
+        self.revision.bump();
         // Explicitly purge all lines from history.
         let removed = self.history_size();
         self.raw.shrink_lines(removed);
@@ -577,6 +642,7 @@ impl<T> Grid<T> {
     /// This is used only for truncating before saving ref-tests.
     #[inline]
     pub fn truncate(&mut self) {
+        self.revision.bump();
         self.raw.truncate();
     }
 
@@ -653,6 +719,7 @@ impl<T> Index<Line> for Grid<T> {
 impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
+        self.revision.bump();
         &mut self.raw[index]
     }
 }

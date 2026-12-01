@@ -1214,6 +1214,13 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   10,000 lines carrying 64 KiB addresses held about 636 MiB at the default
   history.
 
+- A double-click selection no longer walks the whole scrollback on every
+  frame. Kettle resolves the selected word or bracket block once and keeps it
+  until the pane's text changes, so a double-click on an unmatched bracket at
+  1,000,000 lines no longer costs 655 ms per frame. A bracket whose partner
+  is more than 262,144 cells away is now selected alone, as an unmatched one
+  is.
+
 - Entering or leaving fullscreen, or maximizing or restoring a window, no
   longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
   the window had settled. Resizing a window by hand still shows it, and so
