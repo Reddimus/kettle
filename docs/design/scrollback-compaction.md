@@ -579,7 +579,12 @@ up to `e`, and stops:
   into it. One case needs care. When a pull takes all of the last old row
   except its leading spacer, the new row is full and the spacer stays
   behind as a one-cell row, so the first hot row is pulled into that row.
-  The carry is then the spacer alone.
+  The carry is then the spacer alone. A second case arises once the line
+  stores cells past `e`, after a carry or a promotion cut: if the first of
+  them is wide, a new row of `c - 1` cells can end exactly at `e`. The grid
+  ends that row with its leading spacer only when it pulls the first hot
+  row in, so the row is still being filled and is the carry, not a kept
+  row.
 
 The carried cells leave the line (`l` becomes `a` or `g`) and go to the hot
 pass (section 5.5). A carry is always shorter than one row.

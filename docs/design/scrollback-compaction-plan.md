@@ -532,7 +532,9 @@ open line as long (sometimes made irregular by DCH on a wrapped row)
 followed by a column change and more output on it, including a carry that
 crosses a block boundary (an open ASCII line written at 100 columns past
 the 64 KiB text cap, then widened to 500) and one that spans several blocks
-the attribute cap sealed early. A fixed seed budget runs
+the attribute cap sealed early, and a widening whose new row of `c - 1`
+cells ends at the cold end before a wide cell the line stores past it. A
+fixed seed budget runs
 in CI (about 30 s); `COLD_MODEL_SEEDS` raises it. Reintroduce each defect
 listed in design section 7.1 once, by hand, and record that the test
 catches it. Counters on the store prove the first invariant: blocks decoded
