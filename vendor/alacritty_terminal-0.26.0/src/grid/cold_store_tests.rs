@@ -1196,6 +1196,19 @@ fn read_memory_stays_within_its_bound() {
         before,
         "the view read the arena"
     );
+    // A bulk read keeps nothing it decodes; single-row reads across every
+    // block keep at most the cache's bound.
+    let cached = store.cached_bytes();
+    let _ = grid.visit_rows(.., |_, _| ControlFlow::<()>::Continue(()));
+    assert_eq!(store.cached_bytes(), cached, "a bulk read filled the cache");
+    for line in grid.topmost_line().0..0 {
+        grid.with_row(Line(line), |_| ());
+    }
+    let cached = store.cached_bytes();
+    assert!(
+        cached > 0 && cached <= super::cold::store::CACHE_BYTES,
+        "{cached} bytes cached"
+    );
 }
 
 // ---------------------------------------------------- history memory
@@ -1310,4 +1323,32 @@ fn a_lower_cap_evicts_a_cut_line() {
     feed(&mut t, &"more".repeat(30));
     feed(&mut t, "\r\nend\r\n");
     same(&t, "grown");
+}
+
+/// Rows of stray spacers store no text and merge into one cell-map entry,
+/// so their blocks seal only at the codec's cell ceiling and decode to more
+/// than the cache's bound: such a block is used for the read and not kept.
+#[test]
+fn a_block_past_the_cache_bound_is_used_and_not_kept() {
+    let (width, rows) = (300, 1000);
+    let config = ColdConfig {
+        hot: Some(1),
+        caps: Caps::PRODUCT,
+    };
+    let mut grid: Grid<Cell> = with_cold_config(Some(config), || Grid::new(1, width, 10_000));
+    let mut row: Row<Cell> = Row::new(width);
+    for column in 0..width {
+        row[Column(column)]
+            .flags
+            .insert(crate::term::cell::Flags::WIDE_CHAR_SPACER);
+    }
+    for _ in 0..rows {
+        grid[Line(0)] = row.clone();
+        grid.scroll_up(&(Line(0)..Line(1)), 1);
+    }
+    let store = grid.cold_store().unwrap();
+    assert!(store.rows() > 900);
+    let top = grid.topmost_line();
+    grid.with_row(top, |read| assert_same_row(&row, read, "spacer row"));
+    assert_eq!(store.cached_bytes(), 0, "a block past the bound was kept");
 }
