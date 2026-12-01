@@ -1275,3 +1275,37 @@ fn compact_empty_and_wrapping_rows_round_trip() {
     let stats = t.1.primary_grid().cold_stats();
     assert!(stats.compact_rows >= 6, "{stats:?}");
 }
+
+/// A line cut by a pull, then a lower line cap that evicts every cold row,
+/// the cut record's included, before the line grows again: the record goes
+/// with its live rows only, and the line goes on.
+#[test]
+fn a_lower_cap_evicts_a_cut_line() {
+    let hot = 2;
+    let mut t = terms(10, 3, 10_000, hot, Caps::PRODUCT);
+    feed(&mut t, &"cut".repeat(10 * 12));
+    same(&t, "open");
+    t.0.resize(TermSize::new(10, 4));
+    t.1.resize(TermSize::new(10, 4));
+    same(&t, "cut");
+    assert!(t.1.primary_grid().cold_stats().rows_cut >= 1);
+    let mut config = Config {
+        scrolling_history: t.1.grid().hot_history_rows(),
+        hyperlink_bytes: 0,
+        ..Config::default()
+    };
+    t.0.set_options(config.clone());
+    t.1.set_options(config.clone());
+    same(&t, "evicted");
+    assert!(
+        t.1.primary_grid()
+            .cold_store()
+            .is_none_or(ColdStore::is_empty)
+    );
+    config.scrolling_history = 10_000;
+    t.0.set_options(config.clone());
+    t.1.set_options(config);
+    feed(&mut t, &"more".repeat(30));
+    feed(&mut t, "\r\nend\r\n");
+    same(&t, "grown");
+}
