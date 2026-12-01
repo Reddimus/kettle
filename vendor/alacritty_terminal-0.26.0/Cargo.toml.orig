@@ -12,6 +12,7 @@ rust-version.workspace = true
 
 [features]
 default = ["serde"]
+fuzzing = []
 serde = ["dep:serde", "bitflags/serde", "vte/serde"]
 
 [dependencies]
@@ -20,6 +21,7 @@ bitflags = "2.4.1"
 home = "0.5.5"
 libc = "0.2"
 log = "0.4"
+lz4_flex = { version = "0.14.2", default-features = false, features = ["safe-encode", "safe-decode", "std"] }
 parking_lot = "0.12.0"
 polling = "3.8.0"
 regex-automata = "0.4.3"

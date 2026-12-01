@@ -101,6 +101,13 @@ impl Hyperlink {
     pub fn uri(&self) -> &str {
         &self.inner.uri
     }
+
+    /// The address of the link's shared allocation. Two links are one link,
+    /// holding one [`HyperlinkBudget`] charge, exactly when these are equal;
+    /// `==` compares only the id and the address.
+    pub(crate) fn allocation(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
 }
 
 /// The bytes a terminal's links may hold, and the bytes they hold now.

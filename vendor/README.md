@@ -432,6 +432,37 @@ date. Recheck that before upgrading a crate or dropping a patch.
   Kettle does not call the engine's regex search.
 
   Upstream has no such calls. Not checked against upstream `master`.
+- Local changes: a compact store for cold scrollback lines
+  (`grid/cold/`), not yet wired into the grid; Kettle's
+  [compact scrollback design](../docs/design/scrollback-compaction.md)
+  (sections 5.2, 5.3 and 5.10) specifies it. `codec.rs` writes and reads
+  format 2: blocks of records whose text, layout and attribute frames are
+  LZ4-compressed when that saves space, with a link table that holds the
+  cells' own `Hyperlink` allocations, so decoding shares them and the OSC 8
+  budget charges each once. Every cell round-trips exactly (up to the 30
+  combining marks a cell can hold). The decoder treats blocks as untrusted:
+  it checks every varint, length, kind, table index and UTF-8 boundary,
+  fails closed, never panics, and allocates at most the declared frame
+  sizes (each at most 16 MiB), per-record metadata and 2^19 cells; the
+  builder seals blocks below those bounds whatever caps it is given.
+  `shape.rs` reads a line's shape from its layout records alone, with wide
+  characters and leading spacers as runs and 64-bit line positions, and
+  walks its row starts at any width by arithmetic per run. `rewrap.rs`
+  rewraps a regular line lazily as the grid's reflow would (`next`, `step`,
+  `trim_front`, `materialize` and the display-offset attribution), and
+  `reference.rs` ports the grid's reflow loop for history rows, for the
+  irregular lines that rule cannot take. `Hyperlink::allocation`
+  (crate-private) tells links apart by allocation. The `fuzzing` feature
+  exports `grid::cold::fuzzing::{codec, decode}` for the `cold_codec` and
+  `cold_decode` fuzz targets. `grid/cold/tests.rs` checks round trips,
+  layout fields and regularity flags against scans of the cells, and the
+  rewrap against the reference loop and the reference loop against
+  `Grid::resize` (rows and view offset) on random regular lines and width
+  sequences of 2 to 200 columns, the review's shapes, the cases the
+  differential model found, and a line past `u32::MAX` cells; the ignored
+  `cold_encode_speed` times the encoder. New dependency: `lz4_flex` 0.14
+  (MIT), with default features off and only its safe encoder and decoder.
+  Upstream has no counterpart.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since
@@ -449,8 +480,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   ordering/coalescing, overflow recovery, region scrolls against the
   row-by-row swap, the query replies (including Neovim's exact undercurl
   and truecolor probes), the restore clear guard, compact history rows
-  against full-width ones, and the row readers against their previous
-  versions; run them with
+  against full-width ones, the row readers against their previous
+  versions, and the cold-line codec and rewrap against the grid's reflow;
+  run them with
   `cargo test --locked --manifest-path vendor/Cargo.toml --target-dir
   target/vendor-check -p alacritty_terminal`.
 
