@@ -24,8 +24,15 @@ use crate::term::TermSize;
 pub(crate) struct Rng(u64);
 
 impl Rng {
+    /// Each seed starts from its own state. (`seed | 1` gave every even
+    /// seed the state of the odd seed after it.) SplitMix64's mix is a
+    /// bijection, so distinct seeds stay distinct, and xorshift needs a
+    /// state other than zero.
     pub(crate) fn new(seed: u64) -> Self {
-        Self(seed | 1)
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        Self((z ^ (z >> 31)).max(1))
     }
 
     /// A number below `bound`, which must not be zero.
@@ -309,6 +316,15 @@ pub(crate) fn timing_term(history: usize) -> Term<EventProxy> {
     }
     parser.advance(&mut term, bytes.as_bytes());
     term
+}
+
+/// Consecutive seeds, as the differential tests use, start distinct streams.
+#[test]
+fn every_seed_starts_its_own_stream() {
+    let firsts: std::collections::HashSet<usize> = (0..1_000)
+        .map(|seed| Rng::new(seed).below(usize::MAX))
+        .collect();
+    assert_eq!(firsts.len(), 1_000);
 }
 
 /// The production code of every reader converted to the row visits indexes
