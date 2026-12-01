@@ -106,6 +106,10 @@ more harm than none.
 - **Memory:** until the program has read the paste, Kettle holds about one
   copy of it (briefly a few while encoding it), so the limit bounds the memory
   any clipboard owner can make Kettle use.
+- **Behind a pasted image:** pastes made while a clipboard image is still
+  being encoded wait for it, up to `paste-max-bytes` or 64 MiB in all,
+  whichever is larger. Keys typed meanwhile wait in 16 MiB of their own, so a
+  paste of the largest size never crowds them out.
 - **Same protections at any size:** the confirmation rules and bracketed-paste
   sanitizing below apply to every byte, however large the paste.
 

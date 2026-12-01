@@ -812,7 +812,9 @@ remaining aggregate budget and removes a failed/partial object through its
 creating handle. The window thread only checks a bitmap and reserves its
 PNG's room (`reserve_png`); one `PngEncoder` thread encodes in paste order and
 the window keeps the result (`keep_png`). Pastes made meanwhile wait in a
-bounded queue behind it (64 entries, 16 MiB of text), so they land in order.
+bounded queue behind it, so they land in order: 64 entries, pastes up to
+`paste-max-bytes` or 64 MiB in all (whichever is larger), and keys typed
+behind them in 16 MiB that pastes never take.
 An empty bootstrap object establishes and identifies the owner-private session
 directory before any clipboard content is written.
 Every Unix PNG is then created with `openat` beneath that held descriptor, so a

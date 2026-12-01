@@ -726,12 +726,7 @@ impl App {
 
     /// Whether one more paste of `bytes` may wait in the queue.
     pub(super) fn paste_queue_admits(&self, bytes: usize) -> bool {
-        let waiting = self
-            .queued_pastes
-            .iter()
-            .map(|paste| paste.content.bytes())
-            .fold(bytes, usize::saturating_add);
-        self.queued_pastes.len() < QUEUED_PASTES_MAX && waiting <= QUEUED_PASTE_BYTES_MAX
+        queue_admits_paste(&self.queued_pastes, bytes, self.cfg.paste_max_bytes)
     }
 
     /// Queue `content` to paste where a paste made now would go, once the
@@ -1553,10 +1548,34 @@ impl App {
     }
 }
 
+/// Whether one more paste of `bytes` may wait in `queue`, with
+/// `paste-max-bytes` at `paste_max`. Typed input waiting there has its own
+/// room ([`QUEUED_INPUT_BYTES_MAX`]), which pastes never take.
+pub(super) fn queue_admits_paste(
+    queue: &std::collections::VecDeque<QueuedPaste>,
+    bytes: usize,
+    paste_max: usize,
+) -> bool {
+    queue.len() < QUEUED_PASTES_MAX
+        && queued_bytes(queue, false).saturating_add(bytes) <= queued_paste_bytes_max(paste_max)
+}
+
+/// The bytes waiting in `queue` that are typed input, or with `input` false,
+/// that are pastes.
+fn queued_bytes(queue: &std::collections::VecDeque<QueuedPaste>, input: bool) -> usize {
+    queue
+        .iter()
+        .filter(|paste| paste.content.is_input() == input)
+        .map(|paste| paste.content.bytes())
+        .fold(0, usize::saturating_add)
+}
+
 /// Queue input typed while a paste ahead of it is still being prepared, so
 /// it reaches the panes after that paste. `None` when nothing is waiting and
 /// the input can go now. Input for the same panes as the entry before it
-/// joins that entry, so a held key cannot fill the queue's entries.
+/// joins that entry, so a held key cannot fill the queue's entries. It waits
+/// in room of its own, so keys typed behind a paste of the largest size
+/// still queue.
 pub(super) fn defer_authored_input(
     queue: &mut std::collections::VecDeque<QueuedPaste>,
     input: QueuedPaste,
@@ -1574,11 +1593,7 @@ pub(super) fn defer_authored_input(
             return Some(PaneInputResult::Oversize);
         }
     }
-    let bytes = queue
-        .iter()
-        .map(|paste| paste.content.bytes())
-        .fold(input.content.bytes(), usize::saturating_add);
-    if bytes > QUEUED_PASTE_BYTES_MAX {
+    if queued_bytes(queue, true).saturating_add(input.content.bytes()) > QUEUED_INPUT_BYTES_MAX {
         return Some(PaneInputResult::Oversize);
     }
     if let (
@@ -1710,12 +1725,31 @@ impl QueuedPasteContent {
     fn encoding(&self) -> bool {
         matches!(self, Self::Image { path: None, .. })
     }
+
+    /// Whether it is typed input rather than a paste.
+    fn is_input(&self) -> bool {
+        matches!(self, Self::Input { .. })
+    }
 }
 
-/// Most pastes that may wait behind encoding images, and their text bytes:
-/// room for one paste of the default largest size.
+/// Most entries, pastes and typed input, that may wait behind encoding
+/// images.
 pub(super) const QUEUED_PASTES_MAX: usize = 64;
-pub(super) const QUEUED_PASTE_BYTES_MAX: usize = kettle_config::PASTE_MAX_BYTES_DEFAULT;
+/// Most bytes of typed input (keys, input-method text, `text:` actions) that
+/// may wait behind encoding images: four ordinary input messages, each entry
+/// at most one. Pastes never take this room, so keys typed behind a paste of
+/// the largest size queue.
+pub(super) const QUEUED_INPUT_BYTES_MAX: usize = 4 * crate::mux::MAX_USER_INPUT_MESSAGE_BYTES;
+
+/// Most paste bytes (text, path lists, an image's fallback text) that may
+/// wait behind encoding images with `paste-max-bytes` at `paste_max`: one
+/// paste of the largest size, and never less than the default limit, so
+/// several smaller pastes or a path list still fit under a low limit. With
+/// [`QUEUED_INPUT_BYTES_MAX`], the queue holds at most 256 MiB of pastes and
+/// 16 MiB of typed input.
+fn queued_paste_bytes_max(paste_max: usize) -> usize {
+    paste_max.max(kettle_config::PASTE_MAX_BYTES_DEFAULT)
+}
 
 /// Terminator parity (`terminal.py:real_copy_clipboard` +
 /// `config.py:smart_copy`): what `Action::Copy` writes to the clipboard.
