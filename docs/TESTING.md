@@ -1152,6 +1152,15 @@ with their versions from before they read rows through `grid/rows.rs`, kept in
 times both versions over 100,000 lines; run it with `cargo test --release
 --manifest-path vendor/Cargo.toml -p alacritty_terminal reader_timings --
 --ignored --nocapture`.
+Kettle's own history readers in `kettle-core` (search chunks, row and
+logical-line text, screen-reader output, hints, links, session save and reflow
+boundaries, the control API scrape and byte counts, command marks) are checked
+the same way: each module's `legacy_readers.rs` keeps its version from before
+it read rows through `grid/rows.rs` and compares the two on the random
+terminals of `reader_tests.rs`, and `readers_do_not_index_rows` (with
+`kettle-ui`'s `ctl_and_hint_labels_do_not_index_rows`) fails if production code
+indexes a row again. Time both versions with `cargo test --release -p
+kettle-core reader_timings -- --ignored --nocapture --test-threads=1`.
 The PTY gate uses `serde_support` for compatibility with serialized builders.
 The clipboard gate runs display-free Linux URI-list tests, then the X11 INCR
 paste test under `xvfb-run` when xvfb-run and xclip are installed. Other hosts
