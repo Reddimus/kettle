@@ -43,6 +43,8 @@ on:
       - "crates/*/src/fuzzing/**"
       # kettle-core's harness sits in a submodule, src/term/fuzzing.rs.
       - "crates/*/src/**/fuzzing.rs"
+      # The cold scrollback codec and its entry points, in the vendored engine.
+      - "vendor/alacritty_terminal-0.26.0/src/grid/cold/**"
 
 permissions:
   contents: read

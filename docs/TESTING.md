@@ -1554,6 +1554,13 @@ The times below are minutes per target, not total workflow duration.
 | `ctl` | `kettle-ctl` | Request framing and serialization agree; pages stay bounded | 10 / 10 |
 | `update` | `kettle-update` | Signatures, asset names, hashes, and archive paths obey trust rules | 10 / 10 |
 | `config` | `kettle-config` | BOM/line endings preserve parsing; keybinds and colors round-trip | 10 / 10 |
+| `cold_codec` | `kettle-core` | Cold scrollback rows round-trip exactly; layouts and regularity match a scan; regular lines rewrap as the grid's reflow does | 10 / 10 |
+| `cold_decode` | `kettle-core` | The cold scrollback decoder fails closed on arbitrary and damaged blocks | 10 / 10 |
+
+The `cold_*` entry points live in the vendored engine
+(`vendor/alacritty_terminal-0.26.0/src/grid/cold/fuzzing.rs`), whose own tests
+run them as sweeps. They write no seeds; the planner seeds only Kettle crates,
+so the table names `kettle-core`, which builds on the engine.
 
 ### What CI runs
 
@@ -1565,7 +1572,8 @@ Only `term`, `vt`, `render`, and `pdf` get the longer Sunday duration.
 
 A matching PR runs every target for 60 seconds.
 The PR path filter covers the workflow, `fuzz/**`, the planner,
-`crates/kettle-test-support/src/mutate.rs`, and crate fuzzing modules.
+`crates/kettle-test-support/src/mutate.rs`, crate fuzzing modules, and the
+vendored cold scrollback module.
 It does not trigger on every ordinary parser source edit.
 
 Manual dispatch accepts space-separated target names; empty means all targets.
