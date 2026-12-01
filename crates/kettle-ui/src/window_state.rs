@@ -1921,6 +1921,9 @@ pub(crate) struct WindowState {
     /// Whether the window was fullscreen or maximized at its last committed
     /// resize: leaving either state shows no size chip either.
     pub(crate) resize_snapped: bool,
+    /// The physical size of the last committed resize; a commit at the same
+    /// size leaves the size chip as it is.
+    pub(crate) resized_to: Option<(u32, u32)>,
     /// When this WindowState was created. Session
     /// restore / `window-state = maximised` / tear-off creation deliver a
     /// short STORM of placement `Resized` events, not just one —
@@ -2393,6 +2396,7 @@ impl WindowState {
             picker_view: PickerView::default(),
             seen_first_resize: false,
             resize_snapped: false,
+            resized_to: None,
             spawned_at: std::time::Instant::now(),
             pane_snapshots: Vec::new(),
             pane_snapshot_keys: Vec::new(),

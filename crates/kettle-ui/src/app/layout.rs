@@ -82,22 +82,28 @@ pub(super) fn window_snapped(window: &winit::window::Window) -> bool {
     window.fullscreen().is_some() || (!cfg!(target_os = "macos") && window.is_maximized())
 }
 
-/// After a committed window resize to `(cols, rows)`, show the size chip or
-/// end one that is up. `snapped` is whether the window is now fullscreen or
-/// maximized (`window_snapped`). `after-first` shows the chip while someone
-/// resizes the window, not for its first placement and not when it enters or
-/// leaves fullscreen or maximized: those land in one step, so the chip would
-/// only outlast the change. A chip still up from an earlier resize or font
-/// change would name a grid the window no longer has, so it goes too.
+/// After a window resize committed at `size` with the grid `(cols, rows)`,
+/// show the size chip or end one that is up. `snapped` is whether the window
+/// is now fullscreen or maximized (`window_snapped`). `after-first` shows the
+/// chip while someone resizes the window, not for its first placement and not
+/// when it enters or leaves fullscreen or maximized: those land in one step,
+/// so the chip would only outlast the change. A chip still up from an earlier
+/// resize or font change would name a grid the window no longer has, so it
+/// goes too. A commit at the size the window already had changes nothing: a
+/// native fullscreen exit can commit its restored size twice.
 pub(super) fn window_resize_chip(
     ws: &mut WindowState,
     mode: kettle_config::ResizeOverlayMode,
+    size: (u32, u32),
     (cols, rows): (usize, usize),
     snapped: bool,
     now: std::time::Instant,
 ) {
     use kettle_config::ResizeOverlayMode as Mode;
     let was_snapped = std::mem::replace(&mut ws.resize_snapped, snapped);
+    if ws.resized_to.replace(size) == Some(size) {
+        return;
+    }
     let shown = match mode {
         Mode::Never => false,
         Mode::Always => true,
@@ -686,6 +692,7 @@ impl App {
         window_resize_chip(
             ws,
             self.cfg.resize_overlay,
+            (width, height),
             grid,
             snapped,
             std::time::Instant::now(),

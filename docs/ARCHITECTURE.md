@@ -6417,7 +6417,9 @@ The chip is static: the resize or font change that shows it draws it, and
 frame that erases it, rather than redrawing it at the ~30 fps animation tick.
 Under `after-first`, `window_resize_chip` skips a resize that enters or leaves
 fullscreen or maximized (winit's live state at each committed resize; macOS
-reads fullscreen only) and clears a chip left up from before it.
+reads fullscreen only) and clears a chip left up from before it. A commit at
+the size the window already had leaves the chip as it is: a native fullscreen
+exit that restores the saved frame commits that size twice.
 
 ### Paste consent and context-menu nesting
 

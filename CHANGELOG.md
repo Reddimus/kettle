@@ -1211,6 +1211,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
   the window had settled. Resizing a window by hand still shows it.
 
+- Leaving macOS fullscreen no longer shows the size chip when Kettle puts
+  back the window's earlier size after AppKit restored a different one.
+
 - OSC 52 copy notices dismiss after seven seconds or when you type in the pane.
 
 - Fixed mouse hover tracking, stepper clicks, and submenu dwell and diagonal
