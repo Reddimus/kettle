@@ -6,6 +6,95 @@ comparisons; Kettle 4.0+ maintains macOS and Linux comparators in-tree, while
 Windows results remain archival from the
 [v3.3.0 source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
 
+## v6.0.0 — large pastes and full-screen redraw (Linux)
+
+Measured on 2026-12-01 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
+50.1) with release builds of `c1f769789` (before) and of this change
+(after), each run in a fresh private headless GNOME Shell session at
+1600x1000 with the window maximized (51 rows of 187 columns). Each run
+started at a 1-minute load under 2 with under 0.7 busy cores, and every
+measured phase saw under 0.5 cores of other CPU. The two builds ran
+interleaved in a seeded shuffled order, three runs each; values are
+medians. The other terminals' figures come from the same harness in an
+earlier panel round; Ghostty 1.4.0, run again in this session as a check,
+came within about 10% of its figures there.
+
+### Pasting into a raw bracketed-paste reader
+
+Time from the paste key to the reader seeing the end marker, end to end:
+the clipboard read, Kettle's checks and encoding, and the program reading.
+
+| Size | Before | After | MiB/s before → after | Ghostty (this session) | Other terminals |
+|---|---:|---:|---:|---:|---:|
+| 64 KiB | 4.2 ms | **3.1 ms** | 15 → 20 | 3.3 ms | 3.0–3.8 ms |
+| 1 MiB | 28.8 ms | **13.5 ms** | 35 → 74 | 26.8 ms | 15.2–24.3 ms |
+| 4 MiB | 106.8 ms | **51.1 ms** | 37 → 78 | 95.4 ms | not measured |
+| 16 MiB | refused (over 4 MiB) | **209.7 ms** | — → 76 | 389.7 ms | 395–436 ms |
+
+The other terminals are GNOME Terminal, Ptyxis, Terminator and Ghostty;
+Konsole asks before every paste, so its times are not comparable.
+
+- **Encoding.** Before, Kettle spent about 15 ms per MiB on the UI thread
+  encoding the paste, pushing every byte and checking it against the
+  bracketed-paste markers. Copying plain runs whole makes it about 1.5 ms per
+  MiB, with byte-for-byte the same output. After the change, the first byte
+  of a 16 MiB paste arrives in 124 ms, against 144 ms for Ghostty; most of
+  that is the clipboard owner sending the text.
+- **Memory.** Peak resident memory during the paste, above the proportional
+  memory before it, in MiB. About 7 MiB of it is the difference between the
+  two measures, as the 64 KiB paste shows. A 16 MiB paste holds the clipboard
+  text, its encoded copy and, briefly, the copy into the input queue. The
+  proportional memory after each paste was back within 4 MiB of where it
+  started.
+
+  | Size | Before | After |
+  |---|---:|---:|
+  | 64 KiB | 7.1 | 6.8 |
+  | 1 MiB | 9.7 | 8.8 |
+  | 4 MiB | 21.8 | 18.5 |
+  | 16 MiB | 10.7 (read 4 MiB, then refused) | 55.1 |
+
+- **Limit.** `paste-max-bytes` (64 MiB by default, at most 256 MiB) bounds
+  that memory whatever owns the clipboard.
+
+### A full-screen redraw 60 times a second
+
+Frames the compositor showed while a program rewrote all 51 rows 60 times a
+second for 5 s (300 updates), counted on a screen cast.
+
+| Renderer | Before | After | Other terminals |
+|---|---:|---:|---:|
+| CPU (`wl_shm`, the default) | 111 frames (107–117) | **224** (210–228) | Ghostty 203.5 (this session) |
+| CPU, at 1, 10 and 50 tabs | 115, 113, 107 | **229, 243, 239** | 186–204 at 50 tabs |
+| GPU (`renderer = gpu`, NVIDIA Vulkan) | 109 (107–113) | **211** (205–215) | |
+
+The median interval between frames fell from 40.5 ms to 21.0 ms on the CPU
+renderer.
+
+Where the frame time went, from `perf` on a build with symbols:
+
+1. **Output pacing.** Sustained output stretched the paint budget to about 30,
+   then 20 frames a second, to give the PTY reader the `Term` lock during a
+   flood. A program redrawing the screen counted as a flood, even though
+   Kettle parsed each update as it came. The pacing now backs off only while
+   a parser is behind its output.
+2. **Shaping.** With grapheme clustering (mode 2027, on by default) every
+   printed cell carries its grid position into the shaper, so every row was
+   shaped cell by cell. Building those spans and shaping took about half of
+   the UI thread's time. A row of single ASCII scalars is now shaped as a
+   whole on the grid renderer, which draws it the same. Rows whose content
+   another row had last frame, or an earlier row has this frame, reuse that
+   row's shaped line. This redraw shapes 7 rows a frame instead of 51.
+3. **Rasterization and presentation** were not the limit: 1.3–1.6 ms to draw
+   a nearly full frame and 0.4 ms to compute its damage. After the change,
+   rasterizing glyphs is the largest cost (about a third of the frame's CPU),
+   and a frame takes 6–7 ms of CPU across threads.
+
+The 16 MiB print at 1, 10 and 50 tabs (0.12–0.14 s), the 32 MiB prints at
+line lengths from 80 B to 1 MB and new-tab latency were unchanged within their
+run-to-run variation. Memory at 1, 10 and 50 tabs rose by 1–2 MiB (34.6, 44.3
+and 70.6 MiB before; 36.6, 44.8 and 72.4 MiB after).
+
 ## v6.0.0 — final candidate checks (2026-11-29)
 
 Measured on release build `68fa3888129a` (`kettle 6.0.0`, post-`#978`–`#983`).
