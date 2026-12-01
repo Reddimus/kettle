@@ -1114,6 +1114,12 @@ impl App {
         // frame outcome so the flood detector advances only after
         // presentation (see `effective_output_budget`).
         let was_coalescing_paint = ws.output_pacer.begin_frame();
+        // Whether some pane's parser is behind its output: chunks read from
+        // the PTY that it has not parsed yet. Only then does painting less
+        // often help the flood, by leaving the reader the `Term` lock and the
+        // cores; output that comes in time, such as a full-screen redraw 60
+        // times a second, paints at the monitor's rate.
+        let parser_behind = output_parser_behind(ws);
 
         // Capture each visible pane's renderable state into a pooled snapshot
         // under the Term lock, then drop the guard at once (a microsecond-scale
@@ -1437,10 +1443,11 @@ impl App {
                             ws.output_frame_budget,
                         );
                         // Track sustained-flood depth. A frame that flushed
-                        // coalesced output bumps the counter; any other paint
-                        // resets it. Failed presentation does neither because
-                        // no output was actually flushed to the display.
-                        ws.flood_paints = if was_coalescing_paint {
+                        // coalesced output while a parser was behind bumps the
+                        // counter; any other paint resets it. Failed
+                        // presentation does neither because no output was
+                        // actually flushed to the display.
+                        ws.flood_paints = if was_coalescing_paint && parser_behind {
                             ws.flood_paints.saturating_add(1)
                         } else {
                             0

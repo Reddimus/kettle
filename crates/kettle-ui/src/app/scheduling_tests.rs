@@ -239,6 +239,28 @@ fn effective_output_budget_grows_under_sustained_flood() {
     assert!(effective_output_budget(OUTPUT_FRAME_BUDGET, u32::MAX) <= Duration::from_millis(50));
 }
 
+/// Only a parser that is behind its output makes sustained output a flood:
+/// output that is parsed as it comes, however often, paints at the monitor
+/// rate.
+#[test]
+fn a_flood_needs_a_parser_behind_its_output() {
+    use super::parser_behind;
+    use kettle_core::{PtyReadProgress, PtyReadStatus};
+    let pane = |pending_chunks| PtyReadProgress {
+        status: PtyReadStatus::Reading,
+        generation: 7,
+        pending_chunks,
+    };
+    assert!(!parser_behind([]));
+    assert!(!parser_behind([pane(0), pane(0)]));
+    assert!(parser_behind([pane(0), pane(2)]));
+    let redraw = include_str!("redraw.rs");
+    assert!(
+        redraw.contains("ws.flood_paints = if was_coalescing_paint && parser_behind {"),
+        "the flood tier advances only while a parser is behind"
+    );
+}
+
 #[test]
 fn output_frame_budget_tracks_monitor_refresh_with_safe_bounds() {
     use super::{OUTPUT_FRAME_BUDGET, output_frame_budget_for_refresh};

@@ -3025,6 +3025,17 @@ holding the link is dropped. Kettle sets its limit to `scrollback-bytes`
 (none when that is `0`); a link that would pass it is refused the same way
 until older links leave the history.
 
+### Output paint pacing
+
+Output paints at most once per frame budget, derived from the monitor's
+refresh rate (`output_frame_budget_for_refresh`). Under a sustained flood the
+budget stretches to about 30 and then 20 frames a second
+(`effective_output_budget`), so fewer snapshots take the `Term` lock the PTY
+reader needs. A paint counts toward the flood only while some pane's parser
+is behind its output (`PtyReadProgress::pending_chunks`): output parsed as it
+arrives, such as a program redrawing the whole screen 60 times a second,
+paints at the monitor's rate.
+
 ### Typed echo
 
 Output within `TYPING_ECHO_WINDOW` (150 ms) of a keystroke skips the output

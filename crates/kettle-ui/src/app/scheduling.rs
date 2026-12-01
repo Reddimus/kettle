@@ -185,6 +185,24 @@ pub(super) fn effective_output_budget(
     }
 }
 
+/// Whether a pane of `ws` has PTY output read but not yet parsed: the
+/// parser is behind, which is when sustained output is a flood that the
+/// stretched budget of [`effective_output_budget`] relieves.
+pub(super) fn output_parser_behind(ws: &WindowState) -> bool {
+    parser_behind(
+        ws.mux
+            .panes
+            .values()
+            .map(|pane| pane.term.pty_read_progress()),
+    )
+}
+
+pub(super) fn parser_behind(panes: impl IntoIterator<Item = kettle_core::PtyReadProgress>) -> bool {
+    panes
+        .into_iter()
+        .any(|progress| progress.pending_chunks > 0)
+}
+
 pub(super) fn animation_wait(
     animation_active: bool,
     background_ms: Option<u64>,

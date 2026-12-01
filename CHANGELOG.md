@@ -467,6 +467,13 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Changed
 
+- A program that redraws the whole screen 60 times a second is shown at
+  about 45 frames a second on Linux's CPU renderer, where Kettle showed about
+  22. Sustained output is now painted less often only while Kettle cannot
+  parse it as fast as it arrives, and each frame shapes less text: with
+  grapheme clustering on, a row of plain ASCII is shaped as a whole rather
+  than cell by cell, and rows that scroll or repeat reuse their shaped text.
+
 - Text pastes of up to 64 MiB are accepted; before, a paste over 4 MiB was
   refused. The new `paste-max-bytes` key sets the limit, from 1 KiB to
   256 MiB, and a larger paste is still refused with a notice, never cut
