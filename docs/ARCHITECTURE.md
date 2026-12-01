@@ -6723,6 +6723,10 @@ protected.
 Rows, encoded bytes and pane/window counts
 are bounded. `kettle-ui::session_content` stores a versioned, SHA-256-bound
 sidecar next to the session layout through `kettle-state` private durable writes.
+It writes version 2, whose rows are `[text, wrapped, cells, protected]`, and
+also reads version 1, whose rows may lack `protected`. A loaded file of either
+version is brought to the current form, with no protected runs where the file
+had none, before the same validation.
 The digest prevents applying an old sidecar to a changed layout; it is not an
 authentication mechanism. Content remains untrusted and is validated again on
 load. One coalescing writer thread serializes layout, content and

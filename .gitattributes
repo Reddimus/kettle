@@ -31,6 +31,11 @@ crates/kettle-media-render/tests/fixtures/mermaid/*.mmd -text
 # were selected or copied: most end where the selection did, mid-line.
 crates/kettle-core/tests/fixtures/diagram-copy/** -text
 
+# Saved sessions kept exactly as Kettle wrote them, with no final newline:
+# the tests compare what the writer saves with them byte for byte.
+crates/kettle-ui/testdata/session-restore/*.json -text
+crates/kettle-ui/testdata/session-restore/*.content -text
+
 # Preserve upstream license and notice bytes, including their final newlines.
 docs/licenses/merman/*/LICENSE* -text
 docs/licenses/merman/*/THIRD_PARTY_NOTICES.md -text

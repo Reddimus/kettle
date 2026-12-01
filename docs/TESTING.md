@@ -4250,7 +4250,13 @@ remote session's boundary keeps its lines through narrowing, widening and
 eviction. `kettle-ui::session_content::tests` checks the serialized 8 MiB
 cap, private round trips, corrupt and mismatched sidecars, unsafe controls,
 removal, and, on Unix, that remote output stays out of the saved file when the
-pane's width changes.
+pane's width changes. Fixtures in `crates/kettle-ui/testdata/session-restore`
+pin upgrades. `session::tests` loads a layout Kettle 5.9.0 saved and saves it
+again byte for byte. The content tests check three things. A version 1 file
+with three-field rows restores as the rows the current writer saves for the
+same output. The version 2 fixture matches the writer byte for byte. Damaged
+fixtures, unknown versions, rows of the wrong length and oversized version 1
+files all fail closed.
 Session writer tests cover output-disable cleanup. Config and Settings tests
 cover defaults, bounds, both key spellings and persisted values. Run the full
 `kettle-ui`, `kettle-core`, `kettle-state`, `kettle-config` and `kettle-i18n`

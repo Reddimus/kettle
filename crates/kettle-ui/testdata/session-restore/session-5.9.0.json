@@ -1,0 +1,154 @@
+{
+  "tabs": [
+    {
+      "root": {
+        "Split": {
+          "vertical": true,
+          "ratio": 0.5,
+          "a": {
+            "Leaf": {
+              "cwd": "/home/user/project",
+              "cmd": [],
+              "group": null
+            }
+          },
+          "b": {
+            "Split": {
+              "vertical": false,
+              "ratio": 0.25,
+              "a": {
+                "Leaf": {
+                  "cwd": "/home/user/project/docs",
+                  "cmd": [],
+                  "group": "build"
+                }
+              },
+              "b": {
+                "Leaf": {
+                  "cwd": "/home/user",
+                  "cmd": [],
+                  "group": "build"
+                }
+              }
+            }
+          }
+        }
+      },
+      "focus": 1,
+      "title_override": "work",
+      "zoomed": false
+    },
+    {
+      "root": {
+        "Leaf": {
+          "cwd": null,
+          "cmd": [],
+          "group": null
+        }
+      },
+      "focus": 0,
+      "title_override": null,
+      "zoomed": false
+    }
+  ],
+  "active": 1,
+  "theme": null,
+  "windows": [
+    {
+      "tabs": [
+        {
+          "root": {
+            "Split": {
+              "vertical": true,
+              "ratio": 0.5,
+              "a": {
+                "Leaf": {
+                  "cwd": "/home/user/project",
+                  "cmd": [],
+                  "group": null
+                }
+              },
+              "b": {
+                "Split": {
+                  "vertical": false,
+                  "ratio": 0.25,
+                  "a": {
+                    "Leaf": {
+                      "cwd": "/home/user/project/docs",
+                      "cmd": [],
+                      "group": "build"
+                    }
+                  },
+                  "b": {
+                    "Leaf": {
+                      "cwd": "/home/user",
+                      "cmd": [],
+                      "group": "build"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "focus": 1,
+          "title_override": "work",
+          "zoomed": false
+        },
+        {
+          "root": {
+            "Leaf": {
+              "cwd": null,
+              "cmd": [],
+              "group": null
+            }
+          },
+          "focus": 0,
+          "title_override": null,
+          "zoomed": false
+        }
+      ],
+      "active": 1,
+      "geometry": {
+        "x": 40,
+        "y": 60,
+        "w": 1200,
+        "h": 800
+      }
+    },
+    {
+      "tabs": [
+        {
+          "root": {
+            "Split": {
+              "vertical": false,
+              "ratio": 0.6,
+              "a": {
+                "Leaf": {
+                  "cwd": "/tmp",
+                  "cmd": [],
+                  "group": null
+                }
+              },
+              "b": {
+                "Leaf": {
+                  "cwd": "/var/log",
+                  "cmd": [
+                    "tail",
+                    "-f",
+                    "build.log"
+                  ],
+                  "group": null
+                }
+              }
+            }
+          },
+          "focus": 0,
+          "title_override": null,
+          "zoomed": true
+        }
+      ],
+      "active": 0,
+      "geometry": null
+    }
+  ]
+}

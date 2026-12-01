@@ -68,3 +68,24 @@ Windows), replaced atomically and removed once restored or disabled. Corrupt or
 untrusted sidecars are ignored safely. Because Kettle cannot detect hidden
 password prompts in terminal output, set `restore-scrollback-lines = 0` before
 handling sensitive text (explicit recordings and logs have their own controls).
+
+## File formats and upgrades
+
+`session.json` keeps the format Kettle 5.9 wrote. Updating keeps the saved
+windows, tabs, splits and directories, and 5.9 can still read a layout that
+6.0 saved.
+
+`session.content` is new in 6.0 and carries a version number. Kettle writes
+version 2: each saved row holds its text with SGR, its soft wrap, its cell
+boundaries and its DECSCA-protected cells. Kettle also reads version 1, which
+6.0 pre-release builds wrote, with or without the protected cells. Text saved
+without them restores unprotected. Every version goes through the same checks
+on load: 8 MiB per file, 10,000 rows per pane, 16 KiB per row, printable text
+and numeric SGR only, and cell and protection boundaries inside their row. A
+file that fails them, or has any other version, is ignored: the layout
+restores with empty panes, and the next save replaces the file.
+
+Kettle 5.9 and earlier do not read or remove `session.content`. After a
+downgrade, panes open empty and the file stays on disk. If a later 6.0 launch
+finds the layout unchanged, it restores that older output. Set
+`restore-scrollback-lines = 0` before downgrading to delete the file.
