@@ -402,6 +402,37 @@ date. Recheck that before upgrading a crate or dropping a patch.
   as unmatched. Vi motions and the public search functions stay unbounded.
   `selection.rs` tests count the walks and the bounds. Not yet checked
   against upstream `master`.
+- Local changes: rows are read through calls that do not depend on how the
+  grid stores them (`grid/rows.rs`), so that a history kept in another form
+  needs to answer only these. `Grid::with_row`, `Grid::visit_rows` and
+  `Grid::visit_rows_rev` lend a row, or a range of rows in order, to a
+  closure for the length of the call; `Grid::visit_cells_after` and
+  `Grid::visit_cells_before` visit the cells `GridIterator` gives on either
+  side of a point. `Grid::row_end` reads a row's last-column wrap and
+  leading-spacer flags, and `Grid::row_ends` walks them either way.
+  `Grid::row_occupied` gives a row's written end, through its last cell
+  that is not `GridCell::is_empty`, looking only at the cells before `occ`
+  when the last one is empty; `Grid::row_is_clear` is `Row::is_clear`.
+  Copying (`selection_to_string`, `bounds_to_string`), regex search and
+  `RegexIter`, bracket, semantic, inline and line searches,
+  `Term::expand_wide` and the vi motions read history only through them. A
+  copied line that ends in a leading spacer takes the wide character from
+  the next row in the same visit. Results are unchanged:
+  `term/reader_tests.rs` compares each reader with its previous version,
+  kept in `term/search/legacy.rs`, on random output with wide characters at
+  the edge, soft and partial wraps, DECSCA and ISO protection, combining
+  marks, grapheme clusters and OSC 8 links, and `grid/rows_tests.rs`
+  compares the new calls with direct reads. The ignored `reader_timings`
+  test times both versions over 100,000 lines; each new one is within noise
+  or faster. Two existing bugs are kept, in both versions:
+  - a regex walk whose end is a wide character that starts a row after a
+    leading spacer skips past it and, if no match follows, circles the
+    buffer for good; `search_next` and `RegexIter` can circle the same way.
+    Kettle does not call the engine's regex search;
+  - vi `Last` follows a wrap on the bottom row past the grid, and `Middle`
+    in a one-line view at the top of history reads above it.
+
+  Upstream has no such calls. Not checked against upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since
@@ -418,8 +449,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   origin, selection eviction, alternate-screen semantics, graphics-event
   ordering/coalescing, overflow recovery, region scrolls against the
   row-by-row swap, the query replies (including Neovim's exact undercurl
-  and truecolor probes), the restore clear guard, and compact history rows
-  against full-width ones; run them with
+  and truecolor probes), the restore clear guard, compact history rows
+  against full-width ones, and the row readers against their previous
+  versions; run them with
   `cargo test --locked --manifest-path vendor/Cargo.toml --target-dir
   target/vendor-check -p alacritty_terminal`.
 

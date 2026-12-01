@@ -1,6 +1,6 @@
 //! Exports the `Term` type which is a high-level API for the Grid.
 
-use std::ops::{Index, IndexMut, Range};
+use std::ops::{ControlFlow, Index, IndexMut, Range, RangeInclusive};
 use std::sync::Arc;
 use std::{cmp, mem, ptr, slice, str};
 
@@ -14,7 +14,7 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
-use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
+use crate::grid::{Dimensions, Grid, GridIterator, Row, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, HyperlinkBudget, LineLength};
@@ -42,6 +42,8 @@ mod column_tests;
 mod grapheme_width_tests;
 #[cfg(test)]
 mod hyperlink_tests;
+#[cfg(test)]
+mod reader_tests;
 #[cfg(test)]
 mod rectangle_tests;
 #[cfg(test)]
@@ -1044,32 +1046,22 @@ impl<T> Term<T> {
                 ty: SelectionType::Block,
                 ..
             }) => {
-                for line in (start.line.0..end.line.0).map(Line::from) {
-                    let text = self.line_to_string_mode(
-                        line,
-                        start.column..end.column,
-                        start.column.0 != 0,
-                        trim_padding,
-                    );
-                    res += if trim_padding.is_none() {
-                        text.trim_end()
-                    } else {
-                        text.trim_end_matches('\n')
-                    };
-                    res += "\n";
-                }
-
-                let text = self.line_to_string_mode(
-                    end.line,
-                    start.column..end.column,
-                    true,
+                let lead = start.column.0 != 0;
+                self.lines_to_strings(
+                    start.line..=end.line,
+                    |line| (start.column..end.column, lead || line == end.line),
                     trim_padding,
+                    |line, text| {
+                        res += if trim_padding.is_none() {
+                            text.trim_end()
+                        } else {
+                            text.trim_end_matches('\n')
+                        };
+                        if line != end.line {
+                            res += "\n";
+                        }
+                    },
                 );
-                res += if trim_padding.is_none() {
-                    text.trim_end()
-                } else {
-                    text.trim_end_matches('\n')
-                };
             }
             Some(Selection {
                 ty: SelectionType::Lines,
@@ -1097,61 +1089,109 @@ impl<T> Term<T> {
         trim_padding: Option<bool>,
     ) -> String {
         let mut res = String::new();
+        let last_column = self.last_column();
 
-        for line in (start.line.0..=end.line.0).map(Line::from) {
-            let start_col = if line == start.line {
-                start.column
-            } else {
-                Column(0)
-            };
-            let end_col = if line == end.line {
-                end.column
-            } else {
-                self.last_column()
-            };
-
-            res +=
-                &self.line_to_string_mode(line, start_col..end_col, line == end.line, trim_padding);
-        }
+        self.lines_to_strings(
+            start.line..=end.line,
+            |line| {
+                let start_col = if line == start.line {
+                    start.column
+                } else {
+                    Column(0)
+                };
+                let end_col = if line == end.line {
+                    end.column
+                } else {
+                    last_column
+                };
+                (start_col..end_col, line == end.line)
+            },
+            trim_padding,
+            |_, text| res += &text,
+        );
 
         res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
     }
 
-    /// Convert a single line in the grid to a String.
-    fn line_to_string_mode(
+    /// Pass the text of each line of `lines` to `emit`, in order. `columns`
+    /// gives a line's columns and whether its text takes the wide character
+    /// that a leading spacer at its end moved to the next row.
+    ///
+    /// The rows are visited once, from the top. A line's text that ends with
+    /// such a character waits for the next row before it is emitted.
+    fn lines_to_strings(
         &self,
+        lines: RangeInclusive<Line>,
+        mut columns: impl FnMut(Line) -> (Range<Column>, bool),
+        trim_padding: Option<bool>,
+        mut emit: impl FnMut(Line, String),
+    ) {
+        let (first, last) = lines.into_inner();
+        let mut pending: Option<(Line, String)> = None;
+        let _ = self.grid.visit_rows(first..=last + 1, |line, row| {
+            if let Some((pending_line, mut text)) = pending.take() {
+                push_cell_text(&mut text, &row[Column(0)]);
+                emit(pending_line, text);
+            }
+            if line > last {
+                return ControlFlow::Break(());
+            }
+
+            let (cols, include_wrapped_wide) = columns(line);
+            let (text, takes_next) =
+                self.row_to_string_mode(row, line, cols, include_wrapped_wide, trim_padding);
+            if takes_next {
+                pending = Some((line, text));
+            } else {
+                emit(line, text);
+            }
+            ControlFlow::Continue(())
+        });
+
+        // A line takes the next row's character only above the last line of
+        // the grid, so the visit reached that row.
+        debug_assert!(pending.is_none(), "a wrapped wide character was not read");
+        if let Some((line, text)) = pending {
+            emit(line, text);
+        }
+    }
+
+    /// Convert a single row of the grid to a String.
+    ///
+    /// Also returns whether the text takes the wide character that a
+    /// leading spacer at the row's end moved to the next row, which the
+    /// caller appends.
+    fn row_to_string_mode(
+        &self,
+        row: &Row<Cell>,
         line: Line,
         mut cols: Range<Column>,
         include_wrapped_wide: bool,
         trim_padding: Option<bool>,
-    ) -> String {
+    ) -> (String, bool) {
         let mut text = String::new();
 
-        let grid_line = &self.grid[line];
         let occupied = match trim_padding {
-            None => grid_line.line_length(),
+            None => row.line_length(),
             Some(false) => Column(self.columns()),
             Some(true) => {
-                let printed = grid_line
+                let printed = row
                     .into_iter()
                     .rposition(|cell| cell.flags.contains(Flags::DRAWN))
                     .map_or(Column(0), |column| Column(column + 1));
-                cmp::max(grid_line.line_length(), printed)
+                cmp::max(row.line_length(), printed)
             }
         };
         let line_length = cmp::min(occupied, cols.end + 1);
 
         // Include wide char when trailing spacer is selected.
-        if grid_line[cols.start]
-            .flags
-            .contains(Flags::WIDE_CHAR_SPACER)
-        {
+        if row[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
             cols.start -= 1;
         }
 
         let mut tab_mode = false;
         for column in (cols.start.0..line_length.0).map(Column::from) {
-            let cell = &grid_line[column];
+            let cell = &row[column];
 
             // Skip over cells until next tab-stop once a tab was found.
             if tab_mode {
@@ -1181,31 +1221,21 @@ impl<T> Term<T> {
         }
 
         if cols.end >= self.columns() - 1
-            && (line_length.0 == 0
-                || !self.grid[line][line_length - 1]
-                    .flags
-                    .contains(Flags::WRAPLINE))
+            && (line_length.0 == 0 || !row[line_length - 1].flags.contains(Flags::WRAPLINE))
         {
             text.push('\n');
         }
 
         // If wide char is not part of the selection, but leading spacer is, include it.
-        if line_length == self.columns()
+        let takes_next = line_length == self.columns()
             && line_length.0 >= 2
-            && grid_line[line_length - 1]
+            && row[line_length - 1]
                 .flags
                 .contains(Flags::LEADING_WIDE_CHAR_SPACER)
             && include_wrapped_wide
-            && line < self.bottommost_line()
-        {
-            let cell = &self.grid[line + 1i32][Column(0)];
-            text.push(cell.c);
-            for c in cell.zerowidth().into_iter().flatten() {
-                text.push(*c);
-            }
-        }
+            && line < self.bottommost_line();
 
-        text
+        (text, takes_next)
     }
 
     /// Terminal content required for rendering.
@@ -1811,7 +1841,7 @@ impl<T> Term<T> {
 
     /// Jump to the end of a wide cell.
     pub fn expand_wide(&self, mut point: Point, direction: Direction) -> Point {
-        let flags = self.grid[point.line][point.column].flags;
+        let flags = self.cell_flags(point);
 
         match direction {
             Direction::Right if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) => {
@@ -1827,8 +1857,8 @@ impl<T> Term<T> {
                 }
 
                 let prev = point.sub(self, Boundary::Grid, 1);
-                if self.grid[prev]
-                    .flags
+                if self
+                    .cell_flags(prev)
                     .contains(Flags::LEADING_WIDE_CHAR_SPACER)
                 {
                     point = prev;
@@ -1838,6 +1868,13 @@ impl<T> Term<T> {
         }
 
         point
+    }
+
+    /// Flags of the cell at `point`, which may be in history.
+    #[inline]
+    pub(crate) fn cell_flags(&self, point: Point) -> Flags {
+        self.grid
+            .with_row(point.line, |row| row[point.column].flags)
     }
 
     #[inline]
@@ -4604,6 +4641,15 @@ impl From<bool> for ModeState {
 
 /// The most capability names one XTGETTCAP request is answered for.
 const TERMCAP_NAMES_MAX: usize = 32;
+
+/// Push a cell's character and its combining marks, as copying writes them.
+#[inline]
+fn push_cell_text(text: &mut String, cell: &Cell) {
+    text.push(cell.c);
+    for c in cell.zerowidth().into_iter().flatten() {
+        text.push(*c);
+    }
+}
 
 /// The SGR parameters that rebuild `cell`'s attributes from a reset, in the
 /// DECRQSS form: `0`, then each attribute, `;`-separated, with colour and

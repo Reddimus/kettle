@@ -7,7 +7,7 @@ use crate::event::EventListener;
 use crate::grid::{Dimensions, GridCell};
 use crate::index::{Boundary, Column, Direction, Line, Point, Side};
 use crate::term::Term;
-use crate::term::cell::Flags;
+use crate::term::cell::{Cell, Flags};
 
 /// Possible vi mode motion movements.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -109,11 +109,14 @@ impl ViModeCursor {
             }
             ViMotion::First => {
                 self.point = term.expand_wide(self.point, Direction::Left);
-                while self.point.column == 0
-                    && self.point.line > term.topmost_line()
-                    && is_wrap(term, Point::new(self.point.line - 1, term.last_column()))
-                {
-                    self.point.line -= 1;
+                if self.point.column == 0 {
+                    let wrapped = term
+                        .grid()
+                        .row_ends(term.topmost_line()..self.point.line)
+                        .rev()
+                        .take_while(|(_, end)| end.wraps)
+                        .count();
+                    self.point.line -= wrapped;
                 }
                 self.point.column = Column(0);
             }
@@ -173,8 +176,8 @@ impl ViModeCursor {
                 let topmost_line = term.topmost_line();
                 self.point.line = (*topmost_line..*self.point.line)
                     .rev()
-                    .skip_while(|line| term.grid()[Line(*line)].is_clear())
-                    .find(|line| term.grid()[Line(*line)].is_clear())
+                    .skip_while(|line| term.grid().row_is_clear(Line(*line)))
+                    .find(|line| term.grid().row_is_clear(Line(*line)))
                     .map_or(topmost_line, Line);
                 self.point.column = Column(0);
             }
@@ -183,8 +186,8 @@ impl ViModeCursor {
                 // then skip over the paragraph until we reach the next empty line.
                 let bottommost_line = term.bottommost_line();
                 self.point.line = (*self.point.line..*bottommost_line)
-                    .skip_while(|line| term.grid()[Line(*line)].is_clear())
-                    .find(|line| term.grid()[Line(*line)].is_clear())
+                    .skip_while(|line| term.grid().row_is_clear(Line(*line)))
+                    .find(|line| term.grid().row_is_clear(Line(*line)))
                     .map_or(bottommost_line, Line);
                 self.point.column = Column(0);
             }
@@ -253,8 +256,8 @@ fn first_occupied<T>(term: &Term<T>, mut point: Point) -> Point {
         let mut occupied = None;
 
         // Search for non-empty cell in previous lines.
-        for line in (term.topmost_line().0..point.line.0).rev().map(Line::from) {
-            if !is_wrap(term, Point::new(line, last_column)) {
+        for (line, end) in term.grid().row_ends(term.topmost_line()..point.line).rev() {
+            if !end.wraps {
                 break;
             }
 
@@ -292,11 +295,12 @@ fn semantic<T: EventListener>(
     // Expand semantically based on movement direction.
     let expand_semantic = |point: Point| {
         // Do not expand when currently on a semantic escape char.
-        let cell = &term.grid()[point];
-        if term.semantic_escape_chars().contains(cell.semantic_char())
-            && !cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        let (c, flags) = term.grid().with_row(point.line, |row| {
+            let cell = &row[point.column];
+            (cell.semantic_char(), cell.flags)
+        });
+        if term.semantic_escape_chars().contains(c)
+            && !flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
         {
             point
         } else if direction == Direction::Left {
@@ -382,16 +386,22 @@ fn word<T: EventListener>(
 
 /// Find first non-empty cell in line.
 fn first_occupied_in_line<T>(term: &Term<T>, line: Line) -> Option<Point> {
-    (0..term.columns())
-        .map(|col| Point::new(line, Column(col)))
-        .find(|&point| !is_space(term, point))
+    let column = term.grid().with_row(line, |row| {
+        (0..term.columns())
+            .map(Column)
+            .find(|&column| !is_space_cell(&row[column]))
+    });
+    column.map(|column| Point::new(line, column))
 }
 
 /// Find last non-empty cell in line.
 fn last_occupied_in_line<T>(term: &Term<T>, line: Line) -> Option<Point> {
-    (0..term.columns())
-        .map(|col| Point::new(line, Column(col)))
-        .rfind(|&point| !is_space(term, point))
+    let column = term.grid().with_row(line, |row| {
+        (0..term.columns())
+            .map(Column)
+            .rfind(|&column| !is_space_cell(&row[column]))
+    });
+    column.map(|column| Point::new(line, column))
 }
 
 /// Advance point based on direction.
@@ -405,7 +415,12 @@ fn advance<T>(term: &Term<T>, point: Point, direction: Direction) -> Point {
 
 /// Check if cell at point contains whitespace.
 fn is_space<T>(term: &Term<T>, point: Point) -> bool {
-    let cell = &term.grid()[point.line][point.column];
+    term.grid()
+        .with_row(point.line, |row| is_space_cell(&row[point.column]))
+}
+
+/// Check if a cell contains whitespace.
+fn is_space_cell(cell: &Cell) -> bool {
     !cell
         .flags()
         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -414,7 +429,7 @@ fn is_space<T>(term: &Term<T>, point: Point) -> bool {
 
 /// Check if the cell at a point contains the WRAPLINE flag.
 fn is_wrap<T>(term: &Term<T>, point: Point) -> bool {
-    term.grid()[point].flags.contains(Flags::WRAPLINE)
+    term.cell_flags(point).contains(Flags::WRAPLINE)
 }
 
 /// Check if point is at screen boundary.
