@@ -1176,20 +1176,29 @@ fn assert_scrollback_search_survives_continuous_output(wrapped: bool) {
         let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
         term.resize(kettle_core::term::TermSize::new(20, 24));
         term.grid_mut().update_history(10_000);
-        parser.advance(&mut *term, "plain\r\n".repeat(6_000).as_bytes());
-        assert!(term.topmost_line().0 < -5_500);
-        // Short soft-wrapped groups let the nearby range finish in one work slice.
-        for line in term.topmost_line().0..term.bottommost_line().0 {
-            if line % 5 != 0 {
-                term.grid_mut()[Line(line)][Column(19)]
+        // Six thousand rows of "plain", each edited while it is still on
+        // screen: older history rows are stored apart and are not written
+        // in place. Once all are printed, row `i` is `Line(i - 5_977)`.
+        // Short soft-wrapped groups let the nearby range finish in one work
+        // slice, and one row holds the needle.
+        let target: i32 = if wrapped { -5_500 } else { -500 };
+        for i in 0..6_000i32 {
+            parser.advance(&mut *term, b"plain\r\n");
+            let row = Line(term.grid().cursor.point.line.0 - 1);
+            let line = i - 5_977;
+            if line % 5 != 0 && line < 23 {
+                term.grid_mut()[row][Column(19)]
                     .flags
                     .insert(kettle_core::Flags::WRAPLINE);
             }
+            if line == target {
+                for (column, ch) in "needle".chars().enumerate() {
+                    term.grid_mut()[row][Column(column)].c = ch;
+                }
+            }
         }
-        let target = if wrapped { -5_500 } else { -500 };
-        for (column, ch) in "needle".chars().enumerate() {
-            term.grid_mut()[Line(target)][Column(column)].c = ch;
-        }
+        assert!(term.topmost_line().0 < -5_500);
+        assert!(term.grid().row_end(Line(target - 1)).wraps);
         term.scroll_display(kettle_core::Scroll::Delta(4_000));
     }
     ws.search.open = true;
@@ -1244,8 +1253,26 @@ fn return_to_live_only_scrolls_the_clicked_pane() {
         assert!(term.grid().display_offset() > 0);
     }
     App::return_pane_to_live(&mut ws, panes[0]);
-    assert_eq!(ws.mux.panes[&panes[0]].term.term.lock().unwrap().grid().display_offset(), 0);
-    assert!(ws.mux.panes[&panes[1]].term.term.lock().unwrap().grid().display_offset() > 0);
+    assert_eq!(
+        ws.mux.panes[&panes[0]]
+            .term
+            .term
+            .lock()
+            .unwrap()
+            .grid()
+            .display_offset(),
+        0
+    );
+    assert!(
+        ws.mux.panes[&panes[1]]
+            .term
+            .term
+            .lock()
+            .unwrap()
+            .grid()
+            .display_offset()
+            > 0
+    );
     assert!(ws.accessibility_pending);
 }
 
@@ -1385,12 +1412,16 @@ fn review_regression_regex_default_filters_text_and_preserves_altgr() {
 #[test]
 fn review_regression_regex_shortcut_leaves_terminal_input_alone_when_search_is_closed() {
     let source = production_source();
-    let body = source.split("fn chord_falls_through(").nth(1)
+    let body = source
+        .split("fn chord_falls_through(")
+        .nth(1)
         .and_then(|rest| rest.split("\n    }\n").next())
         .expect("shared native/control keyboard routing");
     let compact = body.split_whitespace().collect::<String>();
-    assert!(compact.contains("!ws.search.open&&matches!(action,Action::ToggleSearchRegex)"),
-        "the search-only shortcut must fall through before global dispatch");
+    assert!(
+        compact.contains("!ws.search.open&&matches!(action,Action::ToggleSearchRegex)"),
+        "the search-only shortcut must fall through before global dispatch"
+    );
 }
 
 /// Closing the search lane gives each pane back only the rows resizes pushed
@@ -1422,7 +1453,10 @@ fn closing_search_takes_back_only_what_the_lane_pushed() {
     assert_eq!(records, HashMap::from([(1, 3), (2, 2), (3, 0)]));
 
     let pushed = HashMap::from([(1, 2), (2, 0)]);
-    assert_eq!(search_lane_history_pulls(pushed.clone(), Some(1), None), pushed);
+    assert_eq!(
+        search_lane_history_pulls(pushed.clone(), Some(1), None),
+        pushed
+    );
     for (offset, pull) in [(0, 0), (1, 1), (2, 2), (9, 2)] {
         assert_eq!(
             search_lane_history_pulls(pushed.clone(), Some(1), Some(offset)),
@@ -1701,7 +1735,13 @@ fn turns_to_oldest_line(ws: &mut WindowState, pane: u64, budget: std::time::Dura
 
     for turn in 1..=10_000 {
         App::update_search_for_pane_within(ws, pane, 0, budget);
-        let top = ws.mux.panes[&pane].term.term.lock().unwrap().topmost_line().0;
+        let top = ws.mux.panes[&pane]
+            .term
+            .term
+            .lock()
+            .unwrap()
+            .topmost_line()
+            .0;
         if ws.search.focused.is_some_and(|span| span.start.line == top) {
             return turn;
         }
