@@ -1,7 +1,7 @@
 //! Tests for the cold-line codec, shapes and rewrap: round trips, layout
 //! and regularity against scans, the rewrap against the grid's reflow loop
-//! and against `Grid::resize` itself, the review's shapes, what the M0
-//! model found, and lines past `u32::MAX` cells.
+//! and against `Grid::resize` itself, line shapes that need care, defects
+//! the design's differential model found, and lines past `u32::MAX` cells.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -766,7 +766,7 @@ fn natural_lines_stay_natural_and_store_nothing() {
     assert!(natural > 40);
 }
 
-// --------------------------------------------------- the review's shapes
+// ----------------------------------------------- shapes that need care
 
 /// `lines` copies of a line, checked through the codec and the rewrap
 /// against the grid holding all of them, at each width in turn.
@@ -2075,11 +2075,10 @@ fn wide_prefix(rows: u64, open: bool) -> Shape {
     )
 }
 
-/// Greptile's case on #996: an open prefix of ten million rows of wide
-/// characters at 3 columns, widened to an even width, keeps none of its
-/// spacers, and finding that costs a few steps, not one per spacer. An odd
-/// width keeps every `(c - 1) / 2`th spacer, at a cost of one step per
-/// spacer kept.
+/// An open prefix of ten million rows of wide characters at 3 columns,
+/// widened to an even width, keeps none of its spacers, and finding that
+/// costs a few steps, not one per spacer. An odd width keeps every
+/// `(c - 1) / 2`th spacer, at a cost of one step per spacer kept.
 #[test]
 fn a_widening_keeps_spacers_by_runs() {
     use super::shape::counter;
