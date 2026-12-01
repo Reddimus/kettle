@@ -467,6 +467,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Changed
 
+- Pasting is faster. Kettle prepares pasted text for the program about seven
+  times faster than before (2 ms per MiB instead of 15), so on Linux a 1 MiB
+  paste reaches the program in about 14 ms instead of 29.
+
 - Native-rendered topbar chrome: macOS `macos-titlebar-style = tabs` renders
   its `22 pt` vertically inset joined `+ ▾` split pill from native SF Symbols
   (`plus`, `chevron.down`) with neutral hover and active fills; GNOME Wayland

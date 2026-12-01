@@ -1376,6 +1376,11 @@ pub(crate) fn bracketed_paste_drops(byte: u8, delayed_suspend: bool) -> bool {
 
 /// [`paste_payload`] with the platform's delayed-suspend byte made explicit,
 /// so every platform's encoding is tested on every platform.
+///
+/// Every marker ends in `~`, so only a `~` can complete one: runs of other
+/// bytes that need no rewriting are copied whole, which keeps a paste of
+/// many megabytes to a few milliseconds. The result is byte for byte what
+/// pushing each byte through [`push_without_paste_markers`] gives.
 pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bool) -> Vec<u8> {
     // Strip *both* bracketed-paste markers from a body, in every mode. The
     // closing marker is the well-known injection target (close the bracket
@@ -1385,10 +1390,27 @@ pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bo
     // "still pasted text" and never leaving paste mode, swallowing further
     // input. Alacritty/iTerm2/WezTerm all strip both. The C1 forms go too: a
     // program that accepts 8-bit controls would read them as the same marker.
-    let mut safe = Vec::with_capacity(text.len());
+    //
+    // The bracketed opener goes in first, and nothing below it is removed
+    // (`floor`), so the body is built in the buffer that is sent.
+    let header: &[u8] = if bracketed { b"\x1b[200~" } else { b"" };
+    let floor = header.len();
+    let mut safe = Vec::with_capacity(text.len() + 2 * floor);
+    safe.extend_from_slice(header);
     let bytes = text.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
+        // Copy up to the next byte that is rewritten or may end a marker.
+        let rest = &bytes[index..];
+        let plain = rest
+            .iter()
+            .position(|&byte| byte == b'\r' || byte == b'~' || (!bracketed && byte == b'\n'))
+            .unwrap_or(rest.len());
+        safe.extend_from_slice(&rest[..plain]);
+        index += plain;
+        if index == bytes.len() {
+            break;
+        }
         let byte = if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
             index += 2;
             if bracketed { b'\n' } else { b'\r' }
@@ -1401,7 +1423,7 @@ pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bo
                 byte
             }
         };
-        push_without_paste_markers(&mut safe, byte, 0);
+        push_without_paste_markers(&mut safe, byte, floor);
     }
     if bracketed {
         // No ESC from the clipboard may reach the bracketed body, including
@@ -1418,17 +1440,34 @@ pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bo
         // Dropping a byte can join the halves of a C1 marker (an ESC marker
         // cannot survive: every ESC is gone), so strip markers once more.
         // Preserve `\n` line endings; only CRLF was normalized, to LF.
-        let mut body = Vec::with_capacity(safe.len() + 12);
-        body.extend_from_slice(b"\x1b[200~");
-        let header_len = body.len();
-        for byte in safe
-            .into_iter()
-            .filter(|byte| !bracketed_paste_drops(*byte, delayed_suspend))
-        {
-            push_without_paste_markers(&mut body, byte, header_len);
+        //
+        // The second pass runs in place: it writes no faster than it reads,
+        // and the stack it rebuilds is `safe[..write]`.
+        let first = safe[floor..]
+            .iter()
+            .position(|&byte| byte == b'~' || bracketed_paste_drops(byte, delayed_suspend))
+            .map_or(safe.len(), |at| floor + at);
+        let mut write = first;
+        for read in first..safe.len() {
+            let byte = safe[read];
+            if bracketed_paste_drops(byte, delayed_suspend) {
+                continue;
+            }
+            safe[write] = byte;
+            write += 1;
+            if byte == b'~' {
+                while write >= floor + PASTE_MARKERS[0].len()
+                    && PASTE_MARKERS
+                        .iter()
+                        .any(|marker| safe[..write].ends_with(marker))
+                {
+                    write -= PASTE_MARKERS[0].len();
+                }
+            }
         }
-        body.extend_from_slice(b"\x1b[201~");
-        body
+        safe.truncate(write);
+        safe.extend_from_slice(b"\x1b[201~");
+        safe
     } else {
         // Every newline was normalized to CR so a trailing/interior newline
         // can't auto-run a command via the shell's line discipline.
@@ -2592,6 +2631,99 @@ mod tests {
             paste_payload_for("é\x03界", true, false),
             "\x1b[200~é界\x1b[201~".as_bytes()
         );
+    }
+
+    /// The encoder as it pushed every byte, kept to check that copying runs
+    /// whole changes no output.
+    fn byte_at_a_time_payload(text: &str, bracketed: bool, delayed_suspend: bool) -> Vec<u8> {
+        let mut safe = Vec::new();
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+                if bracketed { b'\n' } else { b'\r' }
+            } else {
+                let byte = bytes[index];
+                index += 1;
+                if !bracketed && byte == b'\n' {
+                    b'\r'
+                } else {
+                    byte
+                }
+            };
+            push_without_paste_markers(&mut safe, byte, 0);
+        }
+        if !bracketed {
+            return safe;
+        }
+        let mut body = b"\x1b[200~".to_vec();
+        for byte in safe
+            .into_iter()
+            .filter(|byte| !bracketed_paste_drops(*byte, delayed_suspend))
+        {
+            push_without_paste_markers(&mut body, byte, 6);
+        }
+        body.extend_from_slice(b"\x1b[201~");
+        body
+    }
+
+    #[test]
+    fn run_copying_encoder_matches_the_byte_at_a_time_encoder() {
+        // Marker pieces, line endings, dropped bytes and plain text, mixed
+        // so that markers nest, straddle dropped bytes and CRLF, and sit at
+        // either end of the text.
+        const PIECES: [&str; 18] = [
+            "\x1b",
+            "[",
+            "2",
+            "0",
+            "1",
+            "~",
+            "\u{9b}",
+            "\r",
+            "\n",
+            "\x03",
+            "\x1a",
+            "\x1c",
+            "\x19",
+            "a",
+            "é",
+            "\x1b[20",
+            "\u{9b}20",
+            "\x1b[201~",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut texts = vec![
+            String::new(),
+            "~".to_string(),
+            "\r".to_string(),
+            "a\r".to_string(),
+            "~\x1b[200~~".to_string(),
+            "a\x1b[20\x1b[201~1~b".to_string(),
+            "x".repeat(70_000) + "\x1b[201~" + &"y\r\n".repeat(30_000),
+        ];
+        for _ in 0..4_000 {
+            let len = (next() % 40) as usize;
+            texts.push((0..len).map(|_| PIECES[(next() % 18) as usize]).collect());
+        }
+        for text in &texts {
+            for (bracketed, delayed_suspend) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                assert_eq!(
+                    paste_payload_for(text, bracketed, delayed_suspend),
+                    byte_at_a_time_payload(text, bracketed, delayed_suspend),
+                    "{text:?} bracketed={bracketed} delayed_suspend={delayed_suspend}"
+                );
+            }
+        }
     }
 
     #[test]
