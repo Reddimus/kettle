@@ -46,6 +46,8 @@ mod hyperlink_tests;
 mod rectangle_tests;
 #[cfg(test)]
 mod restore_clear_guard_tests;
+#[cfg(test)]
+pub(crate) mod varied_output;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ProtectionMode {

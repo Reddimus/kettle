@@ -16,11 +16,15 @@ use crate::vte::ansi::{CharsetIndex, StandardCharset};
 mod compact_tests;
 pub mod resize;
 mod row;
+mod rows;
+#[cfg(test)]
+mod rows_tests;
 mod storage;
 #[cfg(test)]
 mod tests;
 
 pub use self::row::{Row, RowIter};
+pub use self::rows::{RowEnd, RowEnds};
 use self::storage::Storage;
 
 /// Where the next grid's revisions start. Each grid counts from its own

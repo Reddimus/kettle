@@ -435,6 +435,35 @@ impl<T> Row<T> {
         self.inner.iter().all(GridCell::is_empty)
     }
 
+    /// The columns up to and including the last cell that is not empty
+    /// ([`GridCell::is_empty`]), or zero when [`Row::is_clear`] holds.
+    ///
+    /// Cells past `occ` all equal the last one, so when that one is empty
+    /// only the cells before `occ` are looked at.
+    #[inline]
+    pub fn occupied(&self) -> Column
+    where
+        T: GridCell,
+    {
+        let Some(last) = self.inner.last() else {
+            return Column(0);
+        };
+        if !last.is_empty() {
+            return Column(self.len());
+        }
+        let written = min(self.occ, self.inner.len() - 1);
+        debug_assert!(
+            self.inner[written..].iter().all(GridCell::is_empty),
+            "a cell past `occ` differs from the last cell"
+        );
+        Column(
+            self.inner[..written]
+                .iter()
+                .rposition(|cell| !cell.is_empty())
+                .map_or(0, |index| index + 1),
+        )
+    }
+
     #[inline]
     pub fn front_split_off(&mut self, at: usize) -> Vec<T>
     where
