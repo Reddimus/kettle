@@ -417,20 +417,19 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `RegexIter`, bracket, semantic, inline and line searches,
   `Term::expand_wide` and the vi motions read history only through them. A
   copied line that ends in a leading spacer takes the wide character from
-  the next row in the same visit. Results are unchanged:
-  `term/reader_tests.rs` compares each reader with its previous version,
-  kept in `term/search/legacy.rs`, on random output with wide characters at
-  the edge, soft and partial wraps, DECSCA and ISO protection, combining
-  marks, grapheme clusters and OSC 8 links, and `grid/rows_tests.rs`
-  compares the new calls with direct reads. The ignored `reader_timings`
-  test times both versions over 100,000 lines; each new one is within noise
-  or faster. Two existing bugs are kept, in both versions:
-  - a regex walk whose end is a wide character that starts a row after a
-    leading spacer skips past it and, if no match follows, circles the
-    buffer for good; `search_next` and `RegexIter` can circle the same way.
-    Kettle does not call the engine's regex search;
-  - vi `Last` follows a wrap on the bottom row past the grid, and `Middle`
-    in a one-line view at the top of history reads above it.
+  the next row in the same visit. `term/reader_tests.rs` compares each reader
+  with the direct row readers in `term/search/legacy.rs` on random output with
+  wide characters at the edge, soft and partial wraps, DECSCA and ISO
+  protection, combining marks, grapheme clusters and OSC 8 links.
+  `grid/rows_tests.rs` compares the new calls with direct reads. The ignored
+  `reader_timings` test times both versions over 100,000 lines. Each new one
+  is within noise or faster. In both versions, vi `Last` and `FirstOccupied`
+  stop following wraps at the bottom row, and `Middle` stays on the top row
+  of history when the viewport is one line tall and scrolled to the top.
+  A regex walk whose end is a wide character that starts a row after a
+  leading spacer still skips past it and, if no match follows, circles the
+  buffer for good. `search_next` and `RegexIter` can circle the same way.
+  Kettle does not call the engine's regex search.
 
   Upstream has no such calls. Not checked against upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`

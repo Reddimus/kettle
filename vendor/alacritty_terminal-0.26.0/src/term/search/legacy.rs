@@ -1,6 +1,7 @@
 //! The row readers as they were before they read rows through the grid's
 //! row visitors (`Grid::with_row`, `Grid::visit_rows`, `Grid::row_ends`),
-//! kept verbatim as the oracle for `term/reader_tests.rs`.
+//! with the vi motion bounds fixes applied to keep the direct-read oracle
+//! for `term/reader_tests.rs`.
 
 use std::cmp::{self, max, min};
 use std::error::Error;
@@ -876,7 +877,7 @@ impl<T> Iterator for LegacyRegexIter<'_, T> {
     }
 }
 
-/// [`ViModeCursor::motion`] as it was.
+/// [`ViModeCursor::motion`] using direct row reads.
 pub(crate) fn legacy_motion<T: EventListener>(
     mut cursor: ViModeCursor,
     term: &mut Term<T>,
@@ -934,7 +935,8 @@ pub(crate) fn legacy_motion<T: EventListener>(
         }
         ViMotion::Middle => {
             let display_offset = term.grid().display_offset() as i32;
-            let line = Line(-display_offset + term.screen_lines() as i32 / 2 - 1);
+            let line = Line(-display_offset + term.screen_lines() as i32 / 2 - 1)
+                .grid_clamp(term, Boundary::Grid);
             let col = legacy_vi_first_occupied_in_line(term, line)
                 .unwrap_or_default()
                 .column;
@@ -1008,7 +1010,9 @@ pub(crate) fn legacy_motion<T: EventListener>(
 /// Find next end of line to move to.
 fn legacy_vi_last<T>(term: &Term<T>, mut point: Point) -> Point {
     // Expand across wide cells.
-    point = term.legacy_expand_wide(point, Direction::Right);
+    point = term
+        .legacy_expand_wide(point, Direction::Right)
+        .grid_clamp(term, Boundary::Grid);
 
     // Find last non-empty cell in the current line.
     let occupied = legacy_vi_last_occupied_in_line(term, point.line).unwrap_or_default();
@@ -1016,9 +1020,10 @@ fn legacy_vi_last<T>(term: &Term<T>, mut point: Point) -> Point {
     if point.column < occupied.column {
         // Jump to last occupied cell when not already at or beyond it.
         occupied
-    } else if legacy_vi_is_wrap(term, point) {
+    } else if point.line < term.bottommost_line() && legacy_vi_is_wrap(term, point) {
         // Jump to last occupied cell across linewraps.
-        while legacy_vi_is_wrap(term, point) {
+        point.line += 1;
+        while point.line < term.bottommost_line() && legacy_vi_is_wrap(term, point) {
             point.line += 1;
         }
 
@@ -1062,7 +1067,7 @@ fn legacy_vi_first_occupied<T>(term: &Term<T>, mut point: Point) -> Point {
                 }
 
                 let last_cell = Point::new(line, last_column);
-                if !legacy_vi_is_wrap(term, last_cell) {
+                if line == term.bottommost_line() || !legacy_vi_is_wrap(term, last_cell) {
                     break last_cell;
                 }
 

@@ -1,8 +1,6 @@
 //! The readers that walk history through the grid's row visitors give the
-//! same answers as they did when they indexed rows directly
+//! same answers as the direct row readers
 //! (`search/legacy.rs`), on varied output (`varied_output.rs`).
-
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::event::VoidListener;
 use crate::grid::{Dimensions, Scroll};
@@ -145,12 +143,9 @@ fn assert_same_walks(term: &Term<VoidListener>, point: Point, case: &str) {
     );
 }
 
-/// Every vi motion from `point`, each from the same view. Returns how many
-/// motions read outside the grid, which both versions do alike: `Last`
-/// follows a wrap off the bottom row, and `Middle` in a one-line view at the
-/// top of history reads above it.
+/// Every vi motion from `point`, each from the same view.
 #[track_caller]
-fn assert_same_motions(term: &mut Term<VoidListener>, point: Point, case: &str) -> usize {
+fn assert_same_motions(term: &mut Term<VoidListener>, point: Point, case: &str) {
     let offset = term.grid().display_offset();
     let saved = term.vi_mode_cursor;
     let restore = |term: &mut Term<VoidListener>| {
@@ -158,32 +153,16 @@ fn assert_same_motions(term: &mut Term<VoidListener>, point: Point, case: &str) 
         term.grid.scroll_display(Scroll::Delta(offset as i32));
         term.vi_mode_cursor = saved;
     };
-    let mut outside = 0;
     for motion in MOTIONS {
         let cursor = ViModeCursor::new(point);
-        let new = catch_unwind(AssertUnwindSafe(|| {
-            let moved = cursor.motion(term, motion);
-            (moved.point, term.grid().display_offset())
-        }));
+        let moved = cursor.motion(term, motion);
+        let new = (moved.point, term.grid().display_offset());
         restore(term);
-        let old = catch_unwind(AssertUnwindSafe(|| {
-            let moved = legacy_motion(cursor, term, motion);
-            (moved.point, term.grid().display_offset())
-        }));
+        let moved = legacy_motion(cursor, term, motion);
+        let old = (moved.point, term.grid().display_offset());
         restore(term);
-        match (new, old) {
-            (Ok(new), Ok(old)) => {
-                assert_eq!(new, old, "{case}: {motion:?} from {point:?}")
-            }
-            (Err(_), Err(_)) => outside += 1,
-            (new, old) => panic!(
-                "{case}: {motion:?} from {point:?} panicked in one version: {:?} vs {:?}",
-                new.ok(),
-                old.ok()
-            ),
-        }
+        assert_eq!(new, old, "{case}: {motion:?} from {point:?}");
     }
-    outside
 }
 
 /// Copying selections of each kind, with and without trimming.
@@ -379,21 +358,16 @@ fn walks_match_direct_row_reads() {
 
 #[test]
 fn motions_match_direct_row_reads() {
-    let (mut history_rows, mut motions, mut outside) = (0, 0, 0);
+    let mut history_rows = 0;
     for (mut rng, mut term, case) in terms(0x5eed_0002, 300) {
         history_rows += term.history_size();
         for point in points(&term, &mut rng, 16) {
-            motions += MOTIONS.len();
-            outside += assert_same_motions(&mut term, point, &case);
+            assert_same_motions(&mut term, point, &case);
         }
     }
     assert!(
         history_rows > HISTORY_ROWS_MOTIONS,
         "only {history_rows} history rows"
-    );
-    assert!(
-        outside * 100 < motions,
-        "{outside} of {motions} motions left the grid"
     );
 }
 
