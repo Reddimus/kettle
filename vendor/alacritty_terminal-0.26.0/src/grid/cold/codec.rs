@@ -985,11 +985,18 @@ impl BlockBuilder {
         }
         self.records += 1;
         self.cells = self.cells.saturating_add(self.rec_cells as usize);
-        RecInfo {
+        let info = RecInfo {
             cells: self.rec_cells,
             reflow: self.rec_reflow,
             nonempty: self.rec_nonempty,
-        }
+        };
+        // The record now counts in the block's totals, so the open-record
+        // counts start again: `cells`, `attr_len` and `rec_text` count it
+        // once between here and the next `begin_record`.
+        self.rec_cells = 0;
+        self.rec_runs.clear();
+        self.rec_text_start = self.text.len();
+        info
     }
 
     /// The attribute frame: the table, then every record's runs.
@@ -1369,8 +1376,11 @@ pub fn decode_block(block: &Block) -> Option<Decoded> {
     block.attrs.unpack_into(&mut attr_raw)?;
     let mut ar = Reader::new(&attr_raw);
 
-    // The table: each entry takes at least five bytes.
-    let count = ar.at_most((attr_raw.len() / 5) as u64)? as usize;
+    // The table: each entry takes at least five bytes, and belongs to at
+    // least one written cell, so a block the builder made never has more
+    // entries than a block holds cells (`peek` includes the open record's).
+    // That bounds `protos` by the cells the decoder would reserve anyway.
+    let count = ar.at_most(((attr_raw.len() / 5).min(MAX_BLOCK_CELLS)) as u64)? as usize;
     let mut protos = Vec::with_capacity(count);
     for _ in 0..count {
         let key = AttrKey {

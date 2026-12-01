@@ -377,6 +377,23 @@ fn the_decoder_refuses_counts_past_its_bounds_before_allocating() {
     claim.push(v as u8);
     let n = claim.len() as u32;
     assert!(codec::parse_layout(&rebuild(1, (n, claim, false)), &mut scratch).is_none());
+    // An attribute table longer than a block holds cells, though the frame
+    // has the bytes for it, is refused.
+    let mut table = Vec::new();
+    let mut v = MAX_BLOCK_CELLS as u64 + 1;
+    while v >= 0x80 {
+        table.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    table.push(v as u8);
+    table.resize(table.len() + 5 * (MAX_BLOCK_CELLS + 1), 0);
+    let long = codec::Block::from_parts(
+        8,
+        1,
+        [text.clone(), layout.clone(), (table.len() as u32, table, false)],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&long).is_none());
     // Width zero and a width past the cap.
     for width in [0, 70_000] {
         let block = codec::Block::from_parts(
@@ -386,6 +403,35 @@ fn the_decoder_refuses_counts_past_its_bounds_before_allocating() {
             vec![],
         );
         assert!(codec::decode_block(&block).is_none());
+    }
+}
+
+/// The open block's sizes count a closed record once, so `full` (called
+/// after `end_record`) and `cut` see the block as it is.
+#[test]
+fn a_closed_record_counts_once_in_the_open_block() {
+    let red = Pen { fg: Color::Named(NamedColor::Red), ..Pen::default() };
+    let pens = [Pen::default(), red];
+    let mut b = BlockBuilder::new(8);
+    let mut closed = 0;
+    for (i, text) in ["hello", "a longer line that wraps"].iter().enumerate() {
+        let rows = print_text(8, &pens[i], text);
+        b.begin_line();
+        b.begin_record();
+        for (r, row) in rows.iter().enumerate() {
+            b.push_cells(&row[..], row.occ, r + 1 < rows.len());
+        }
+        let open = b.cells();
+        let info = b.end_record(false, 0);
+        closed += info.cells as usize;
+        assert_eq!(b.cells(), closed);
+        assert_eq!(b.cells(), open);
+        assert_eq!((b.rec_cells(), b.rec_text()), (0, 0));
+        let attr = b.attr_len();
+        b.begin_record();
+        assert_eq!(b.attr_len(), attr, "line {i}");
+        assert_eq!(b.cells(), closed);
+        b.end_record(false, 0);
     }
 }
 
