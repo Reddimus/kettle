@@ -3018,10 +3018,14 @@ closure for the length of the call; `Grid::visit_cells_after` and
 `Grid::visit_cells_before` visit the cells on either side of a point; and
 `Grid::row_end`, `Grid::row_ends`, `Grid::row_occupied` and
 `Grid::row_is_clear` describe how a row ends without its cells. The engine's
-copy, regex, bracket, semantic and line searches and vi motions use them.
-Kettle's own readers in `kettle-core` and `kettle-ui` still index rows. Once
-every reader uses these calls, history kept in another form only has to
-answer them.
+copy, regex, bracket, semantic and line searches and vi motions use them, and
+so do Kettle's: find-bar search, row and logical-line text, screen-reader
+output, quick-select hints and Smart Selection, links, session save and the
+restore boundary across a reflow, the control API's scrape and byte counts,
+and command marks. Only per-frame viewport reads still index rows: the
+renderer's snapshot (`display_iter` and the inline-card band around the
+viewport) and placeholder scanning. History kept in another form has to
+answer these calls, and to serve those viewport rows directly.
 
 `scrollback-bytes` still counts each history line at the screen's full width.
 That keeps the line limit for a given budget where it was, and makes the

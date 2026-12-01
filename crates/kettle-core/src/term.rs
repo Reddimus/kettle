@@ -11,6 +11,7 @@ use local_echo::LocalPayload;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -3749,6 +3750,12 @@ fn commit_local_geometry(
     );
 }
 
+/// Whether the row above the cursor's soft-wraps into it.
+fn row_above_cursor_wraps(grid: &alacritty_terminal::grid::Grid<Cell>) -> bool {
+    let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
+    preceding >= grid.topmost_line() && grid.row_end(preceding).wraps
+}
+
 /// Returns how many rows the resize pushed off the primary screen into its
 /// history, measured under the `Term` lock so no output is counted, or `None`
 /// when the columns changed and reflow makes the rows incomparable.
@@ -3767,14 +3774,7 @@ fn commit_local_geometry_inner(
     // snapshots: Term first, geometry second.
     let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let old_columns = term.columns();
-    let preceding_row_wrapped = {
-        let grid = term.grid();
-        let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
-        preceding >= grid.topmost_line()
-            && grid[preceding][alacritty_terminal::index::Column(old_columns - 1)]
-                .flags
-                .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
-    };
+    let preceding_row_wrapped = row_above_cursor_wraps(term.grid());
     let old_cursor = {
         let grid = term.grid();
         stable_grid_line_id(
@@ -9734,45 +9734,60 @@ fn cells_within(
     range: &alacritty_terminal::selection::SelectionRange,
     cap: usize,
 ) -> Result<(), SelectionTextTooLarge> {
-    use alacritty_terminal::index::{Column, Line, Point};
     let columns = term.columns();
     if columns == 0 {
         return Err(SelectionTextTooLarge);
     }
     let mut bytes = 0usize;
-    let mut add = |more: usize| {
-        bytes = bytes.saturating_add(more);
-        if bytes > cap {
-            Err(SelectionTextTooLarge)
-        } else {
-            Ok(())
-        }
-    };
-    for line in range.start.line.0..=range.end.line.0 {
-        // A line break, and what a wrapped wide character adds.
-        add(8)?;
-        let first = if range.is_block || line == range.start.line.0 {
-            range.start.column.0
-        } else {
-            0
-        }
-        .saturating_sub(1)
-        .min(columns - 1);
-        let last = if range.is_block || line == range.end.line.0 {
-            range.end.column.0
-        } else {
-            columns - 1
-        }
-        .min(columns - 1);
-        for column in first..=last {
-            let cell = &term.grid()[Point::new(Line(line), Column(column))];
-            add(cell.c.len_utf8())?;
-            for mark in cell.zerowidth().into_iter().flatten() {
-                add(mark.len_utf8())?;
+    let counted = term
+        .grid()
+        .visit_rows(range.start.line..=range.end.line, |line, row| {
+            // A line break, and what a wrapped wide character adds.
+            bytes = bytes.saturating_add(8);
+            if bytes > cap {
+                return ControlFlow::Break(());
             }
-        }
+            // From the cell before the start: the engine copies the whole
+            // wide character a selection starts on the spacer of.
+            let first = if range.is_block || line == range.start.line {
+                range.start.column.0
+            } else {
+                0
+            }
+            .saturating_sub(1)
+            .min(columns - 1);
+            let last = if range.is_block || line == range.end.line {
+                range.end.column.0
+            } else {
+                columns - 1
+            }
+            .min(columns - 1);
+            for cell in row.into_iter().take(last + 1).skip(first) {
+                bytes = bytes.saturating_add(cell.c.len_utf8());
+                for mark in cell.zerowidth().into_iter().flatten() {
+                    bytes = bytes.saturating_add(mark.len_utf8());
+                }
+                if bytes > cap {
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+    if counted.is_break() {
+        Err(SelectionTextTooLarge)
+    } else {
+        Ok(())
     }
-    Ok(())
+}
+
+/// Whether the text of `range`'s cells is sure to fit in `cap` bytes; see
+/// [`selection_text_bounded`], which counts the same way.
+pub fn selection_range_fits(
+    term: &Term<EventProxy>,
+    range: &alacritty_terminal::selection::SelectionRange,
+    cap: usize,
+) -> bool {
+    cells_within(term, range, cap).is_ok()
 }
 
 /// The Mermaid sources in the selection, or `None` with nothing selected,
@@ -9822,27 +9837,76 @@ pub fn selected_diagram_sources(
     crate::diagram_sources(&text, Some(term.columns())).map(Some)
 }
 
+/// Most history rows [`screen_text_of`] returns.
+const MAX_SCREEN_TEXT_SCROLLBACK_LINES: usize = 10_000;
+
+/// The grid lines [`screen_text_of`] reads: up to `scrollback_lines` of the
+/// newest history rows and the screen, or the viewport without history.
+fn screen_text_lines(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    scrollback_lines: usize,
+) -> std::ops::Range<alacritty_terminal::index::Line> {
+    use alacritty_terminal::index::Line;
+    let take = scrollback_lines
+        .min(grid.history_size())
+        .min(MAX_SCREEN_TEXT_SCROLLBACK_LINES);
+    let display_adjust = if take == 0 {
+        grid.display_offset() as i32
+    } else {
+        0
+    };
+    Line(-(take as i32) - display_adjust)..Line(grid.screen_lines() as i32 - display_adjust)
+}
+
+/// Whether [`screen_text_of`]'s text for `scrollback_lines` is sure to fit
+/// in `cap` bytes, by a count of a line break per row and each cell's
+/// character and combining marks. The count stops at the cap, so it reads
+/// at most `cap` cells.
+pub fn screen_text_fits(t: &Term<EventProxy>, scrollback_lines: usize, cap: usize) -> bool {
+    use alacritty_terminal::index::Column;
+    let grid = t.grid();
+    let columns = grid.columns();
+    if columns == 0 {
+        return false;
+    }
+    let mut bytes = 0usize;
+    grid.visit_rows(screen_text_lines(grid, scrollback_lines), |_, row| {
+        bytes = bytes.saturating_add(1);
+        for column in 0..columns {
+            let cell = &row[Column(column)];
+            bytes = bytes.saturating_add(cell.c.len_utf8());
+            for mark in cell.zerowidth().into_iter().flatten() {
+                bytes = bytes.saturating_add(mark.len_utf8());
+            }
+            if bytes > cap {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    })
+    .is_continue()
+}
+
 /// Pure body of [`Terminal::screen_text`], factored on a raw `Term` so the
 /// no-PTY conformance harness can exercise it without spawning a child.
 pub fn screen_text_of(t: &Term<EventProxy>, scrollback_lines: usize) -> ScreenText {
-    const MAX_SCROLLBACK_LINES: usize = 10_000;
     let grid = t.grid();
     let cols = grid.columns();
     let rows = grid.screen_lines();
     let history_size = grid.history_size();
     let display_offset = grid.display_offset();
-    let take = scrollback_lines.min(history_size).min(MAX_SCROLLBACK_LINES);
-    let mut text = String::with_capacity((take + rows) * (cols + 1));
+    let lines = screen_text_lines(grid, scrollback_lines);
+    let mut text = String::with_capacity((lines.end.0 - lines.start.0) as usize * (cols + 1));
     let mut line = String::with_capacity(cols);
-    let display_adjust = if take == 0 { display_offset as i32 } else { 0 };
-    for r in -(take as i32)..rows as i32 {
+    let _ = grid.visit_rows(lines, |_, row| {
         line.clear();
         // Spacer-aware so the agent screen-scrape doesn't inject a space after
         // every wide (CJK/emoji) glyph.
-        crate::grid_text::append_row_text(grid, r - display_adjust, cols, &mut line);
+        crate::grid_text::append_row_cells(row, cols, &mut line, &mut |_| {});
         text.push_str(line.trim_end());
         text.push('\n');
-    }
+        ControlFlow::<()>::Continue(())
+    });
     let cur = grid.cursor.point;
     ScreenText {
         text,
@@ -11655,6 +11719,9 @@ mod home_dir_tests;
 
 #[cfg(test)]
 mod conformance;
+
+#[cfg(test)]
+mod legacy_readers;
 
 #[cfg(test)]
 mod teardown_tests;

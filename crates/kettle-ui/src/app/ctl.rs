@@ -736,7 +736,6 @@ impl App {
         let Ok(term) = p.term.term.lock() else {
             return Response::err(req.id, ec::INTERNAL, "could not read the grid");
         };
-        use kettle_core::Dimensions as _;
         let range = term
             .selection
             .as_ref()
@@ -748,49 +747,7 @@ impl App {
         // ever materializing the oversized selection.
         let selection_fits = !include_selection
             || range.as_ref().is_none_or(|range| {
-                let columns = term.columns();
-                let mut bytes = 0usize;
-                for line in range.start.line.0..=range.end.line.0 {
-                    // Newline plus wide-cell boundary behavior. Eight bytes is
-                    // a conservative allowance for both.
-                    bytes = bytes.saturating_add(8);
-                    if bytes > MAX_CTL_SELECTION_BYTES || columns == 0 {
-                        return false;
-                    }
-                    let start_col = (if range.is_block || line == range.start.line.0 {
-                        range.start.column.0
-                    } else {
-                        0
-                    })
-                    // Alacritty includes the leading wide character when a
-                    // selection starts on its spacer. Count that whole cell,
-                    // including any combining marks, before allocation.
-                    .saturating_sub(1)
-                    .min(columns - 1);
-                    let end_col = if range.is_block || line == range.end.line.0 {
-                        range.end.column.0
-                    } else {
-                        columns - 1
-                    }
-                    .min(columns - 1);
-                    if start_col > end_col {
-                        continue;
-                    }
-                    for column in start_col..=end_col {
-                        let cell = &term.grid()[kettle_core::Point::new(
-                            kettle_core::Line(line),
-                            kettle_core::Column(column),
-                        )];
-                        bytes = bytes.saturating_add(cell.c.len_utf8());
-                        for mark in cell.zerowidth().into_iter().flatten() {
-                            bytes = bytes.saturating_add(mark.len_utf8());
-                        }
-                        if bytes > MAX_CTL_SELECTION_BYTES {
-                            return false;
-                        }
-                    }
-                }
-                true
+                kettle_core::term::selection_range_fits(&term, range, MAX_CTL_SELECTION_BYTES)
             });
         let raw_selection = (include_selection && selection_fits)
             .then(|| term.selection_to_string())
@@ -808,36 +765,7 @@ impl App {
         // Account for every cell before `screen_text` reserves and fills its
         // complete snapshot String. Each visited cell consumes at least one
         // byte, so the scan itself is bounded by the same byte budget.
-        let columns = term.columns();
-        let rows = term.screen_lines();
-        let take = scrollback
-            .min(term.grid().history_size())
-            .min(MAX_CTL_SCROLLBACK_LINES);
-        let display_adjust = if take == 0 {
-            term.grid().display_offset() as i32
-        } else {
-            0
-        };
-        let mut screen_bytes = 0usize;
-        let mut screen_fits = columns > 0;
-        'screen: for row in -(take as i32)..rows as i32 {
-            screen_bytes = screen_bytes.saturating_add(1);
-            for column in 0..columns {
-                let cell = &term.grid()[kettle_core::Point::new(
-                    kettle_core::Line(row - display_adjust),
-                    kettle_core::Column(column),
-                )];
-                screen_bytes = screen_bytes.saturating_add(cell.c.len_utf8());
-                for mark in cell.zerowidth().into_iter().flatten() {
-                    screen_bytes = screen_bytes.saturating_add(mark.len_utf8());
-                }
-                if screen_bytes > MAX_CTL_SCREEN_SNAPSHOT_BYTES {
-                    screen_fits = false;
-                    break 'screen;
-                }
-            }
-        }
-        if !screen_fits {
+        if !kettle_core::term::screen_text_fits(&term, scrollback, MAX_CTL_SCREEN_SNAPSHOT_BYTES) {
             return Response::err(
                 req.id,
                 ec::RESPONSE_TOO_LARGE,

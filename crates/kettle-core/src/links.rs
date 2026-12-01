@@ -3,9 +3,10 @@
 
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Hyperlink;
 use regex::Regex;
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
 use crate::event::EventProxy;
@@ -290,14 +291,19 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
     // Columns already linked on each row, half-open.
     let mut covered: Vec<crate::hints::Taken> = (0..rows).map(|_| Default::default()).collect();
     let mut group = 0usize;
-    for (row, &gl) in lines.iter().enumerate() {
+    // The link on the last cell of the row before, when that row wraps into
+    // this one: a link there continues here.
+    let mut wrapped_link = None;
+    let _ = grid.visit_rows(Line(-off)..Line(rows as i32 - off), |line, cells| {
+        let row = (line.0 + off) as usize;
+        let continued = wrapped_link.take();
         let mut c = 0usize;
         while c < cols {
-            let cell = &grid[Point::new(Line(gl), Column(c))];
+            let cell = &cells[Column(c)];
             if let Some(h) = cell.hyperlink() {
                 let start = c;
                 while c < cols {
-                    let cc = &grid[Point::new(Line(gl), Column(c))];
+                    let cc = &cells[Column(c)];
                     // The same link, or the same target linked again beside
                     // it. A target past the cap is never compared by its
                     // bytes, which would cost its length at every cell.
@@ -318,13 +324,7 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                 if osc8_target_is_refused(&h) {
                     continue;
                 }
-                let continuation = row > 0 && start == 0 && {
-                    let previous = &grid[Point::new(Line(lines[row - 1]), Column(cols - 1))];
-                    previous
-                        .flags
-                        .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
-                        && previous.hyperlink().as_ref() == Some(&h)
-                };
+                let continuation = row > 0 && start == 0 && continued.as_ref() == Some(&h);
                 let previous_group = continuation
                     .then(|| out.last())
                     .flatten()
@@ -349,7 +349,15 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                 c += 1;
             }
         }
-    }
+        if let Some(last) = cols.checked_sub(1).map(|last| &cells[Column(last)])
+            && last
+                .flags
+                .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
+        {
+            wrapped_link = last.hyperlink();
+        }
+        ControlFlow::<()>::Continue(())
+    });
 
     // Reuse the scan buffers across every logical line instead of allocating
     // per line each time links are recomputed (every redraw).
@@ -379,9 +387,11 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                 // A wide character's spacer cell is part of the link too.
                 for (row, _, end) in &mut segments {
                     if *end + 1 < cols
-                        && grid[Point::new(Line(lines[*row]), Column(*end))]
-                            .flags
-                            .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR)
+                        && grid.with_row(Line(lines[*row]), |cells| {
+                            cells[Column(*end)]
+                                .flags
+                                .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR)
+                        })
                     {
                         *end += 1;
                     }
@@ -1080,6 +1090,9 @@ fn is_local_file_url(uri: &str) -> bool {
         // `%00` and a bad escape spell traversal or garbage only once decoded.
         && decoded_file_url_path(uri).is_some()
 }
+
+#[cfg(test)]
+mod legacy_readers;
 
 #[cfg(test)]
 mod tests {

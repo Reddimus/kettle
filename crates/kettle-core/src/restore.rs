@@ -1,10 +1,10 @@
 //! Bounded display-only snapshots of primary-screen text. No PTY input is replayed.
 
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 
-use crate::{AnsiColor, Column, Dimensions, Flags, Line, Point};
+use crate::{AnsiColor, Column, Dimensions, Flags, Line};
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::GridCell;
 use alacritty_terminal::term::Term;
 
 pub const MAX_RESTORE_LINES: usize = 10_000;
@@ -55,8 +55,7 @@ pub(crate) fn boundary_before_reflow<T: EventListener>(term: &Term<T>, end: u64)
         return ReflowBoundary::Gone(end);
     }
     let top = grid.topmost_line().0;
-    let last = grid.last_column();
-    let wraps = |line: i32| grid[Line(line)][last].flags.contains(Flags::WRAPLINE);
+    let wraps = |line: i32| grid.row_end(Line(line)).wraps;
     let mut cursor_line = grid.cursor.point.line.0;
     while cursor_line > top && wraps(cursor_line - 1) {
         cursor_line -= 1;
@@ -70,7 +69,11 @@ pub(crate) fn boundary_before_reflow<T: EventListener>(term: &Term<T>, end: u64)
     while wraps(line - 1) {
         line += 1;
     }
-    ReflowBoundary::LinesAboveCursor((line..cursor_line).filter(|&l| !wraps(l)).count())
+    ReflowBoundary::LinesAboveCursor(
+        grid.row_ends(Line(line)..Line(cursor_line))
+            .filter(|(_, end)| !end.wraps)
+            .count(),
+    )
 }
 
 /// The document row `before` stands for after the reflow, in the reflowed
@@ -84,8 +87,7 @@ pub(crate) fn reflowed_boundary<T: EventListener>(term: &Term<T>, before: Reflow
     };
     let grid = term.primary_grid();
     let top = grid.topmost_line().0;
-    let last = grid.last_column();
-    let wraps = |line: i32| grid[Line(line)][last].flags.contains(Flags::WRAPLINE);
+    let wraps = |line: i32| grid.row_end(Line(line)).wraps;
     let mut line = grid.cursor.point.line.0;
     while line > top && wraps(line - 1) {
         line -= 1;
@@ -126,12 +128,7 @@ pub fn snapshot_from<T: EventListener>(
     }
     let grid = term.primary_grid();
     let mut end = grid.screen_lines() as i32;
-    while end > grid.cursor.point.line.0 + 1
-        && (0..grid.columns()).all(|col| {
-            let cell = &grid[Point::new(Line(end - 1), Column(col))];
-            cell.is_empty()
-        })
-    {
+    while end > grid.cursor.point.line.0 + 1 && grid.row_is_clear(Line(end - 1)) {
         end -= 1;
     }
     // Document row `first` sits at line `first - origin - history`.
@@ -143,20 +140,26 @@ pub fn snapshot_from<T: EventListener>(
         .max(-(grid.history_size() as i32))
         .max(first_line);
     let mut rows = Vec::new();
-    for row in (start..end).rev() {
+    // Rows are read newest first. The style of a wide character that starts
+    // a row is kept for the row read after it, the one above.
+    let mut wide_below: Option<CellStyle> = None;
+    let _ = grid.visit_rows_rev(Line(start)..Line(end), |_, row| {
+        let first = &row[Column(0)];
+        let next = std::mem::replace(
+            &mut wide_below,
+            first
+                .flags
+                .contains(Flags::WIDE_CHAR)
+                .then(|| cell_style(first)),
+        );
         let mut line = String::new();
         let mut cells = Vec::new();
         let mut protected: Vec<(usize, usize)> = Vec::new();
         let mut previous = None;
-        let mut wrapped = grid[Point::new(Line(row), Column(grid.columns() - 1))]
-            .flags
-            .contains(Flags::WRAPLINE);
-        let last = (0..grid.columns()).rfind(|&col| {
-            let cell = &grid[Point::new(Line(row), Column(col))];
-            wrapped || !cell.is_empty()
-        });
-        'cells: for col in 0..last.map_or(0, |col| col + 1) {
-            let cell = &grid[Point::new(Line(row), Column(col))];
+        let mut wrapped = row[grid.last_column()].flags.contains(Flags::WRAPLINE);
+        // A wrap's cell is never empty, so a wrapped row is written to its end.
+        'cells: for col in 0..row.occupied().0 {
+            let cell = &row[Column(col)];
             // Replay writes a wide character's second half, and the blank
             // before one that did not fit, from the character itself. That
             // blank comes from the next row only when that row still starts
@@ -166,10 +169,8 @@ pub fn snapshot_from<T: EventListener>(
             // character's, which a protected character's input does too,
             // where saving it as text would add a space to the line.
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-                || (cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) && row + 1 < end && {
-                    let next = &grid[Point::new(Line(row + 1), Column(0))];
-                    next.flags.contains(Flags::WIDE_CHAR) && cell_style(next) == cell_style(cell)
-                })
+                || (cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                    && next.is_some_and(|style| style == cell_style(cell)))
             {
                 continue;
             }
@@ -246,11 +247,12 @@ pub fn snapshot_from<T: EventListener>(
                 .map(|&(start, end)| json_digits(start) + json_digits(end) + 4)
                 .sum::<usize>();
         if cost > *budget {
-            break;
+            return ControlFlow::Break(());
         }
         *budget -= cost;
         rows.push((line, wrapped, cells, protected));
-    }
+        ControlFlow::Continue(())
+    });
     rows.reverse();
     rows
 }
@@ -261,11 +263,11 @@ fn json_digits(n: usize) -> usize {
 }
 
 /// What a cell's saved SGR records: colours and every SGR text attribute.
-/// `PROTECTED` is DECSCA, not SGR: the row saves it as runs of cells. Links
-/// never cross the boundary.
-fn cell_style(
-    cell: &alacritty_terminal::term::cell::Cell,
-) -> (AnsiColor, AnsiColor, Option<AnsiColor>, Flags) {
+type CellStyle = (AnsiColor, AnsiColor, Option<AnsiColor>, Flags);
+
+/// See [`CellStyle`]. `PROTECTED` is DECSCA, not SGR: the row saves it as
+/// runs of cells. Links never cross the boundary.
+fn cell_style(cell: &alacritty_terminal::term::cell::Cell) -> CellStyle {
     (
         cell.fg,
         cell.bg,
@@ -490,10 +492,13 @@ pub fn replay(
 }
 
 #[cfg(test)]
+mod legacy_readers;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::term::TermSize;
-    use crate::{EventProxy, NamedColor, Waker};
+    use crate::{EventProxy, NamedColor, Point, Waker};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::{Processor as GenericProcessor, StdSyncHandler};
     type Processor = GenericProcessor<StdSyncHandler>;

@@ -538,3 +538,21 @@ fn the_control_server_start_is_attempted_once() {
     assert_eq!(ready, super::CtlStart::Ready);
     assert!(files.iter().all(|file| file.exists()));
 }
+
+/// The control API's byte counts and quick select's labels read rows through
+/// kettle-core and the grid's row visits, never by indexing them, so history
+/// kept in another form only has to answer those (see kettle-core's
+/// `reader_tests.rs`).
+#[test]
+fn ctl_and_hint_labels_do_not_index_rows() {
+    for (file, source) in [
+        ("ctl.rs", include_str!("ctl.rs")),
+        ("modals.rs", include_str!("modals.rs")),
+    ] {
+        let code = kettle_test_support::code_only(&kettle_test_support::production_source(source))
+            .replace(char::is_whitespace, "");
+        for indexing in ["grid()[", "grid[", "g[Point"] {
+            assert!(!code.contains(indexing), "{file} indexes rows: {indexing}");
+        }
+    }
+}

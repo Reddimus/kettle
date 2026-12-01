@@ -38,10 +38,11 @@ const MOTIONS: [ViMotion; 21] = [
 ];
 
 /// History rows each test's terminals hold at least, together, so a change
-/// to the generator that empties history fails loudly.
-const HISTORY_ROWS_WALKS: usize = 4_000;
-const HISTORY_ROWS_MOTIONS: usize = 4_500;
-const HISTORY_ROWS_COPIES: usize = 6_000;
+/// to the generator that empties history fails loudly. Each sits about a
+/// fifth below what its seed gives, so another seed stream still passes.
+const HISTORY_ROWS_WALKS: usize = 3_500;
+const HISTORY_ROWS_MOTIONS: usize = 3_500;
+const HISTORY_ROWS_COPIES: usize = 5_500;
 const HISTORY_ROWS_SEARCHES: usize = 2_500;
 
 const PATTERNS: [&str; 5] = ["lon|g\\s+\\S", "\u{754c}+", "x*", "x+", "k$|^p.\u{754c}"];
@@ -327,6 +328,14 @@ fn assert_same_searches(
             "{case}: regex left {origin:?}..{other:?}"
         );
     }
+}
+
+/// Consecutive seeds, as the differential tests use, start distinct streams.
+#[test]
+fn every_seed_starts_its_own_stream() {
+    let firsts: std::collections::HashSet<usize> =
+        (0..1_000).map(|seed| Rng::new(seed).below(usize::MAX)).collect();
+    assert_eq!(firsts.len(), 1_000);
 }
 
 /// Terminals of random output, from one-column panes up, with history,

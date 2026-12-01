@@ -834,15 +834,17 @@ impl App {
                     col
                 } else {
                     hint_label_column(col, end, label.len(), cols, |column| {
-                        let cell = &g[Point::new(Line(lines[row]), Column(column))];
-                        cell.c == ' '
-                            && !occupied.contains(&(row, column))
-                            && !cards.iter().any(|((top, left), (bottom, right), _)| {
-                                (*top..=*bottom).contains(&row)
-                                    && (*left..=*right).contains(&column)
-                            })
-                            && cell.hyperlink().is_none()
-                            && !cell.flags.contains(kettle_core::Flags::WIDE_CHAR_SPACER)
+                        g.with_row(Line(lines[row]), |cells| {
+                            let cell = &cells[Column(column)];
+                            cell.c == ' '
+                                && !occupied.contains(&(row, column))
+                                && !cards.iter().any(|((top, left), (bottom, right), _)| {
+                                    (*top..=*bottom).contains(&row)
+                                        && (*left..=*right).contains(&column)
+                                })
+                                && cell.hyperlink().is_none()
+                                && !cell.flags.contains(kettle_core::Flags::WIDE_CHAR_SPACER)
+                        })
                     })
                 };
                 for column in label_col..label_col.saturating_add(label.len()).min(cols) {
