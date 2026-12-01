@@ -217,6 +217,7 @@ impl Pair {
             Caps {
                 block_text: rng.range(1, 600),
                 block_attr: rng.range(1, 2000),
+                block_layout: rng.range(1, 600),
                 block_records: rng.range(1, 40),
                 seg_cells: rng.range(1, 400),
                 seg_text: rng.range(1, 400),
@@ -723,6 +724,7 @@ fn store(term: &Term<VoidListener>) -> &ColdStore {
 const TINY: Caps = Caps {
     block_text: 40,
     block_attr: 200,
+    block_layout: 60,
     block_records: 3,
     seg_cells: 24,
     seg_text: 24,

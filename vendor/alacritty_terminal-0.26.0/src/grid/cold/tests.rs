@@ -44,6 +44,7 @@ fn tiny_caps(e: &mut Rng) -> Caps {
     Caps {
         block_text: 1 + e.below(512) as usize,
         block_attr: 1 + e.below(1024) as usize,
+        block_layout: 1 + e.below(2048) as usize,
         block_records: 1 + e.below(16) as usize,
         seg_cells: 1 + e.below(300) as usize,
         seg_text: 1 + e.below(300) as usize,
@@ -484,6 +485,59 @@ fn a_compact_last_row_encodes_as_the_whole_row() {
         assert_eq!(full.irregular(), compact.irregular());
     }
     assert!(compacted as u64 >= seeds, "only {compacted} compact rows");
+}
+
+/// Stray spacers store no text, so a row of them grows only the cell map:
+/// the layout cap seals such a block long before the text cap, every block
+/// decodes, and a layout frame past the decoder's bound is refused before
+/// it is unpacked.
+#[test]
+fn the_layout_cap_seals_blocks_of_stray_spacers() {
+    let width = 200;
+    let mut row: Row<Cell> = Row::new(width);
+    for i in 0..width {
+        if i % 2 == 0 {
+            row[Column(i)].flags.insert(Flags::WIDE_CHAR_SPACER);
+        } else {
+            row[Column(i)] = cell('x');
+        }
+    }
+    let caps = Caps::PRODUCT;
+    let mut b = BlockBuilder::new(width);
+    let mut sealed = 0;
+    for _ in 0..1000 {
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&row[..], width, false);
+        b.end_record(false, 0);
+        if b.full(&caps) {
+            assert!(b.layout_len() >= caps.block_layout);
+            assert!(
+                b.text_len() < caps.block_text,
+                "{} bytes of text",
+                b.text_len()
+            );
+            let full = std::mem::replace(&mut b, BlockBuilder::new(width));
+            let block = full.seal();
+            assert!(codec::decode_block(&block).is_some());
+            sealed += 1;
+        }
+    }
+    assert!(sealed >= 2, "{sealed} blocks sealed");
+
+    let big = codec::MAX_LAYOUT_BYTES as u32 + 1;
+    let block = codec::Block::from_parts(
+        8,
+        1,
+        [
+            (0, Vec::new(), false),
+            (big, vec![0; 16], true),
+            (0, Vec::new(), false),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::parse_layout(&block, &mut Vec::new()).is_none());
+    assert!(codec::decode_block(&block).is_none());
 }
 
 // ------------------------------------------------------------- decoding

@@ -58,6 +58,9 @@ pub const MAX_BLOCK_RECORDS: usize = 1 << 17;
 pub const MAX_BLOCK_CELLS: usize = 1 << 19;
 /// The largest raw (decompressed) frame.
 pub const MAX_FRAME_BYTES: usize = 1 << 24;
+/// The largest raw layout frame: the builder's ceiling plus the one row that
+/// can pass it (at most six bytes of cell map per cell, and a header).
+pub const MAX_LAYOUT_BYTES: usize = HARD_LAYOUT + MAX_WIDTH * 6 + 64;
 
 // Ceilings `BlockBuilder::full` applies whatever the caps say, so that every
 // block it seals decodes: a block can pass one only by the row that reached
@@ -67,6 +70,7 @@ const HARD_RECORDS: usize = 1 << 16;
 const HARD_CELLS: usize = 1 << 18;
 const HARD_TEXT: usize = 1 << 22;
 const HARD_ATTR: usize = 1 << 22;
+const HARD_LAYOUT: usize = 1 << 20;
 
 // Record header bits; a decoder refuses any other.
 const H_TRIVIAL: u8 = 1;
@@ -104,13 +108,17 @@ const VISIBLE_BLANK: Flags = Flags::INVERSE
 /// When a block seals and a segment is cut. A block is full once its text
 /// reaches `block_text` bytes, its attribute frame plus link table (each
 /// link counted as id + URI + `HYPERLINK_OVERHEAD_BYTES`) reaches
-/// `block_attr` bytes, or it holds `block_records` records. A segment is
+/// `block_attr` bytes, its layout frame reaches `block_layout` bytes, or it
+/// holds `block_records` records. The layout cap is for hostile rows: stray
+/// spacers store no text, so a row of them grows the cell map alone. A
+/// segment is
 /// cut at the row that takes it to `seg_cells` cells or `seg_text` bytes of
 /// text. Fixed ceilings apply above these (see [`BlockBuilder::full`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
     pub block_text: usize,
     pub block_attr: usize,
+    pub block_layout: usize,
     pub block_records: usize,
     pub seg_cells: usize,
     pub seg_text: usize,
@@ -121,6 +129,7 @@ impl Caps {
     pub const PRODUCT: Caps = Caps {
         block_text: 64 * 1024,
         block_attr: 256 * 1024,
+        block_layout: 128 * 1024,
         block_records: 4096,
         seg_cells: 65_536,
         seg_text: 256 * 1024,
@@ -562,6 +571,17 @@ impl BlockBuilder {
         self.attr_table_bytes + self.runs.len() + self.link_bytes + self.rec_runs.len() * 4
     }
 
+    /// Bytes the layout frame holds so far, the open record's at most (a
+    /// header, a count and six bytes per cell-map entry) included.
+    pub fn layout_len(&self) -> usize {
+        let open = if self.rec_open {
+            12 + self.rec_map.len() * 6
+        } else {
+            0
+        };
+        self.layout.len() + open
+    }
+
     /// Cells so far, the open record's included.
     pub fn cells(&self) -> usize {
         self.cells.saturating_add(self.rec_cells as usize)
@@ -571,6 +591,7 @@ impl BlockBuilder {
     pub fn full(&self, caps: &Caps) -> bool {
         self.text.len() >= caps.block_text.min(HARD_TEXT)
             || self.attr_len() >= caps.block_attr.min(HARD_ATTR)
+            || self.layout_len() >= caps.block_layout.min(HARD_LAYOUT)
             || self.records() >= caps.block_records.min(HARD_RECORDS)
             || self.cells() >= HARD_CELLS
     }
@@ -1358,7 +1379,10 @@ pub fn tag_scalars(tag: u8) -> u8 {
 
 /// Parse a block's layout frame (decompressed into `scratch`). Fails closed.
 pub fn parse_layout(block: &Block, scratch: &mut Vec<u8>) -> Option<Layout> {
-    if block.width == 0 || block.width as usize > MAX_WIDTH {
+    if block.width == 0
+        || block.width as usize > MAX_WIDTH
+        || block.layout.raw_len as usize > MAX_LAYOUT_BYTES
+    {
         return None;
     }
     block.layout.unpack_into(scratch)?;
