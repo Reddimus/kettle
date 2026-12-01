@@ -477,7 +477,12 @@ date. Recheck that before upgrading a crate or dropping a patch.
   corpus, and a line of 10,000,000 rows past `u32::MAX` cells is stepped
   without allocating. The ignored `cold_encode_speed` times the encoder. New dependency: `lz4_flex` 0.14
   (MIT), with default features off and only its safe encoder and decoder.
-  Upstream has no counterpart.
+  For the store below, the builder also reads back its open block, the
+  open record included as a segment that goes on (`peek_all`,
+  `peek_layout`), and says which links the last row holds (`row_linked`,
+  `link_index`); a sealed block's link table can move out beside it
+  (`take_links`, `decode_block_with`), so its entries can go while the
+  block stays immutable. Upstream has no counterpart.
 - Local changes: line and screen erases (`EL 0/1/2`, `ED 0/1/2`, `DECSEL`,
   `DECSED`), `ECH`, `ICH`, `DCH`, `LF`, and `IND` clear `input_needs_wrap`
   after operating at the stored cursor, matching xterm (`ClearRight`,

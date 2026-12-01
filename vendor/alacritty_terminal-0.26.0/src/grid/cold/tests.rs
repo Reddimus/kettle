@@ -324,6 +324,80 @@ fn an_open_block_can_be_read_before_it_seals() {
     assert_eq!(peek.record(0).len(), 11);
 }
 
+/// `peek_all` also reads the open record, as a segment that goes on, and
+/// `peek_layout` gives the same layout; both match what the sealed block
+/// says once the record closes the same way.
+#[test]
+fn the_open_record_reads_back_with_peek_all() {
+    let width = 8;
+    let rows = print_text(width, &Pen::default(), "a line that wraps over three rows");
+    let mut b = BlockBuilder::new(width);
+    b.begin_line();
+    b.begin_record();
+    for row in &rows[..2] {
+        b.push_cells(&row[..], row.occ, true);
+    }
+    let peek = b.peek_all();
+    let links: Vec<Option<Hyperlink>> = b.links().iter().cloned().map(Some).collect();
+    let decoded = codec::decode_block_with(&peek, &links).unwrap();
+    assert_eq!(decoded.layout, b.peek_layout().unwrap());
+    assert_eq!(decoded.layout.recs.len(), 1);
+    assert!(decoded.layout.recs[0].cont);
+    let written: Vec<Cell> = rows[..2].iter().flat_map(|r| r[..].to_vec()).collect();
+    let mut expected = written.clone();
+    expected[width - 1].flags.remove(Flags::WRAPLINE);
+    expected[2 * width - 1].flags.remove(Flags::WRAPLINE);
+    assert_eq!(decoded.record(0), &expected[..]);
+
+    b.end_record(true, 0);
+    let mut sealed = b.seal();
+    let links: Vec<Option<Hyperlink>> = sealed.take_links().into_iter().map(Some).collect();
+    let sealed = codec::decode_block_with(&sealed, &links).unwrap();
+    assert_eq!(sealed.layout, decoded.layout);
+    assert_eq!(sealed.cells, decoded.cells);
+}
+
+/// A link table kept beside its block: a dropped entry decodes the cells
+/// that held it without a link, and the others keep their allocations.
+#[test]
+fn a_link_table_kept_beside_the_block_drops_entries() {
+    let width = 6;
+    let pool = link_pool();
+    let mut rows = Vec::new();
+    // Two links of separate allocations.
+    for (i, link) in [&pool[0], &pool[3]].into_iter().enumerate() {
+        let mut linked = Cell::default();
+        linked.set_hyperlink(Some(link.clone()));
+        let pen = Pen {
+            extra: linked.extra,
+            ..Pen::default()
+        };
+        rows.extend(print_text(width, &pen, if i == 0 { "one" } else { "two" }));
+    }
+    let mut b = BlockBuilder::new(width);
+    for row in &rows {
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&row[..], row.occ, false);
+        assert!(b.row_linked());
+        let alloc = row[Column(0)].hyperlink().unwrap().allocation();
+        assert!(b.link_index(alloc).is_some());
+        b.end_record(false, 0);
+        assert_eq!(b.record_links(), &[b.link_index(alloc).unwrap()]);
+    }
+    let carry = b.line_carry();
+    assert_eq!(codec::LineCarry::new(carry.irregular(), false), carry);
+    let mut block = b.seal();
+    let mut links: Vec<Option<Hyperlink>> = block.take_links().into_iter().map(Some).collect();
+    assert!(block.links().is_empty());
+    links[0] = None;
+    let decoded = codec::decode_block_with(&block, &links).unwrap();
+    assert!(decoded.record(0)[0].hyperlink().is_none());
+    assert_eq!(decoded.record(0)[0].c, 'o');
+    let kept = decoded.record(1)[0].hyperlink().unwrap();
+    assert_eq!(kept.allocation(), links[1].as_ref().unwrap().allocation());
+}
+
 // ------------------------------------------------------------- decoding
 
 #[test]
