@@ -4503,6 +4503,47 @@ fn grapheme_unsupported_zwj_emoji_uses_one_image_and_keeps_the_next_cell_clear()
 }
 
 parity_scene! {
+/// Mode 2027 flags every printed cell. On the grid renderer a row of single
+/// ASCII scalars is shaped as a whole, as with the mode off, and a row with
+/// a cluster keeps its cells' places; the legacy renderer, which places a
+/// row without them continuously, keeps every grapheme row's cells.
+fn grapheme_mode_shapes_ascii_rows_whole_on_the_grid_renderer() {
+    use super::geometry::GridGlyphCell;
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
+        eprintln!("GRAPHEME_ASCII_ROWS_SKIP: no adapter");
+        return;
+    };
+    let snap = snapshot_of(
+        20,
+        4,
+        "\x1b[?2027hstd::cout;\r\ne\u{301}x\x1b[?25l".as_bytes(),
+    );
+    for (mode, ascii_row_placed) in [
+        (TextRendererMode::Grid, false),
+        (TextRendererMode::Legacy, true),
+    ] {
+        cfg.text_renderer = mode;
+        let _frame = capture(
+            &mut renderer,
+            &cfg,
+            &[pane(&snap, 640, 180)],
+            &focused(false),
+        );
+        let placed = |line: usize| {
+            renderer.pane_buffers[0]
+                .layout_runs()
+                .filter(|run| run.line_i == line)
+                .flat_map(|run| run.glyphs.iter())
+                .any(|glyph| GridGlyphCell::from_metadata(glyph.metadata).is_some())
+        };
+        assert_eq!(placed(0), ascii_row_placed, "{mode:?}: the ASCII row");
+        assert!(placed(1), "{mode:?}: the row with a cluster");
+    }
+}
+}
+
+parity_scene! {
 /// Mode 2027 flags every printed cell as a grapheme, but only a cell that
 /// holds more than one scalar is a cluster to the renderer.
 fn grapheme_mode_marks_only_multi_scalar_cells_as_clusters() {

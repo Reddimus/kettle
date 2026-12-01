@@ -3386,7 +3386,10 @@ the complete retained cluster and leaves its final cell open to combining input.
 
 The `GRAPHEME` cell flag survives copying and reflow without enlarging the cell.
 Rows containing these cells carry explicit grid ownership through shaping
-metadata, including neighboring legacy cells. Prefixes remain in their original
+metadata, including neighboring legacy cells. Mode 2027 flags every printed
+cell, so on the grid renderer a row whose cells are all single ASCII scalars,
+which draws the same either way, is shaped as a whole instead; per-cell spans
+make shaping a row several times dearer. Prefixes remain in their original
 text order; shaping and cursor overlays anchor the first spacing base, and word
 and bracket navigation classify that base. Both renderer settings use those
 positions for stored clusters even after mode 2027 is disabled. Legacy rows

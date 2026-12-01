@@ -977,11 +977,33 @@ impl Renderer {
             }
         }
         if !cell_positions.is_empty() {
+            // Mode 2027 flags every printed cell, but on the grid renderer a
+            // row of single ASCII scalars draws exactly as it does with the
+            // mode off (see
+            // `grapheme_mode_draws_single_scalar_cells_as_without_it`), so
+            // only a grapheme row that holds some other cell is placed cell
+            // by cell. Per-cell spans make shaping the row several times
+            // dearer, and full-screen output is mostly such rows. The legacy
+            // renderer places a row without cell metadata continuously, so
+            // there every grapheme row keeps its cells.
+            let whole_ascii_rows = cfg.text_renderer == TextRendererMode::Grid;
+            let mut grapheme_rows = vec![(false, !whole_ascii_rows); cell_positions.len()];
             for cell in &snap.cells {
-                if cell.flags.contains(Flags::GRAPHEME)
-                    && let Ok(row) = usize::try_from(cell.line + display_off)
-                    && let Some(positions) = cell_positions.get_mut(row)
+                if let Ok(row) = usize::try_from(cell.line + display_off)
+                    && let Some((grapheme, other)) = grapheme_rows.get_mut(row)
                 {
+                    *grapheme |= cell.flags.contains(Flags::GRAPHEME);
+                    *other |= !cell.c.is_ascii()
+                        || !cell.zerowidth().is_empty()
+                        || cell.flags.intersects(
+                            Flags::WIDE_CHAR
+                                | Flags::WIDE_CHAR_SPACER
+                                | Flags::LEADING_WIDE_CHAR_SPACER,
+                        );
+                }
+            }
+            for (positions, (grapheme, other)) in cell_positions.iter_mut().zip(grapheme_rows) {
+                if grapheme && other {
                     positions.get_or_insert_with(Vec::new);
                 }
             }
