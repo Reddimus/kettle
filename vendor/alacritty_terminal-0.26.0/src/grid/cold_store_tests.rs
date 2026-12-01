@@ -1249,7 +1249,16 @@ fn history_never_costs_more_than_without_the_store() {
                 .cold_store()
                 .is_some_and(|store| store.rows() > 100)
         );
-        eprintln!("long {long}: worst excess {worst} bytes");
+        // The store's fixed part, made with the first cold row.
+        assert!(
+            ColdStore::fixed_bytes() <= 1024,
+            "{}",
+            ColdStore::fixed_bytes()
+        );
+        eprintln!(
+            "long {long}: worst excess {worst} bytes; fixed {}",
+            ColdStore::fixed_bytes()
+        );
     }
 }
 

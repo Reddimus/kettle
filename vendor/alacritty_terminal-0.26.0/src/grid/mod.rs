@@ -26,6 +26,8 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub use self::cold::store::unbounded_cold_reads;
 pub use self::row::{Row, RowIter};
 pub use self::rows::{RowEnd, RowEnds};
 use self::storage::Storage;

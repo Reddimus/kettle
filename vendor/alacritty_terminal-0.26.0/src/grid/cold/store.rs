@@ -53,18 +53,15 @@ use crate::term::cell::{Cell, Flags, Hyperlink};
 /// card band (13) and the reach of hint selection (16).
 pub const VIEW_MARGIN: usize = 16;
 
-/// Bytes of decoded blocks the store keeps for reuse, at most.
+/// Bytes of decoded blocks the store keeps for reuse, at most: read memory,
+/// a fixed amount per pane (design section 5.8), not history memory. A
+/// block bigger than this is decoded for the read and not kept.
 pub const CACHE_BYTES: usize = 2 << 20;
 
-/// Bytes of parsed layouts the store keeps for reuse, at most, and entries.
+/// Bytes of parsed layouts the store keeps for reuse, at most (but always
+/// the newest), and entries.
 const LAYOUT_BYTES: usize = 1 << 20;
 const LAYOUT_ENTRIES: usize = 16;
-
-/// What the caches may hold per cold row, so that reading history never
-/// makes it cost more per line than rows did before the store: a compact
-/// row takes at least 64 bytes, an empty cold line about two.
-const DECODED_PER_ROW: usize = 24;
-const LAYOUT_PER_ROW: usize = 24;
 
 /// Rows per arena chunk. A chunk never grows, so rows in it never move.
 const ARENA_CHUNK: usize = 64;
@@ -395,6 +392,9 @@ struct Open {
     version: u64,
 }
 
+/// The open block's reads, with the version they were taken at.
+type Peeked = (u64, Arc<OpenPeek>);
+
 /// One open block's worth of reads: the block (closed records plus the
 /// open one as a segment that goes on) and its links.
 struct OpenPeek {
@@ -439,10 +439,28 @@ impl Window {
 struct Arena {
     chunks: UnsafeCell<Vec<Vec<Row<Cell>>>>,
     rows: StdCell<usize>,
+    /// The id of the newest row, so that reading it again (cell by cell,
+    /// as direct readers do) does not build it again.
+    last: StdCell<Option<u64>>,
 }
 
 impl Arena {
-    fn alloc(&self, row: Row<Cell>) -> &Row<Cell> {
+    /// The newest row, if it is row `id`.
+    fn last(&self, id: u64) -> Option<&Row<Cell>> {
+        if self.last.get() != Some(id) {
+            return None;
+        }
+        // SAFETY: as in `alloc`: only this thread reaches the arena while
+        // `&self` lives, and rows are dropped only by `clear` (`&mut self`).
+        unsafe {
+            let chunks = &*self.chunks.get();
+            let row: *const Row<Cell> = chunks.last()?.last()?;
+            Some(&*row)
+        }
+    }
+
+    fn alloc(&self, id: u64, row: Row<Cell>) -> &Row<Cell> {
+        self.last.set(Some(id));
         // SAFETY: `UnsafeCell` makes the store `!Sync`, so only this thread
         // reaches the arena while `&self` lives, and nothing here can call
         // back into it. Chunks are created with their final capacity and
@@ -471,6 +489,7 @@ impl Arena {
         if !chunks.is_empty() {
             chunks.clear();
             self.rows.set(0);
+            self.last.set(None);
         }
     }
 }
@@ -489,7 +508,22 @@ impl std::fmt::Debug for Arena {
 
 // ------------------------------------------------------------------- store
 
-/// What a store has done, for tests and measurements.
+/// Count `$value` into statistic `$field`, in test and fuzzing builds; a
+/// product build evaluates `$value` and keeps nothing.
+macro_rules! count {
+    ($store:expr, $field:ident += $value:expr) => {{
+        let value = $value;
+        #[cfg(any(test, feature = "fuzzing"))]
+        {
+            $store.stats.$field += value;
+        }
+        #[cfg(not(any(test, feature = "fuzzing")))]
+        let _ = value;
+    }};
+}
+
+/// What a store has done, for tests and measurements (test and fuzzing
+/// builds only; a product build reports zeros).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub rows_pushed: u64,
@@ -567,18 +601,26 @@ pub struct ColdStore {
     layouts: RefCell<Lru<Arc<Parsed>>>,
     decoded: RefCell<Lru<Arc<Decoded>>>,
     /// The open block's reads, by version.
-    peek: RefCell<Option<(u64, Arc<OpenPeek>)>>,
+    peek: RefCell<Option<Box<Peeked>>>,
     fallback_reads: StdCell<u64>,
     /// The blank row a fallback read gets once the arena is full.
-    blank: OnceCell<Row<Cell>>,
+    blank: OnceCell<Box<Row<Cell>>>,
+    #[cfg(any(test, feature = "fuzzing"))]
     stats: Stats,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fuzzing"))]
 thread_local! {
-    /// Lets the reader tests' direct-row oracles index cold rows past the
-    /// arena's bound.
+    /// Lets tests whose oracles index every row directly read cold rows
+    /// past the arena's bound.
     pub(crate) static UNBOUNDED_ARENA: StdCell<bool> = const { StdCell::new(false) };
+}
+
+/// Let indexing on this thread read cold rows past the arena's bound: for
+/// test oracles that index every row directly. Test and fuzzing builds only.
+#[cfg(any(test, feature = "fuzzing"))]
+pub fn unbounded_cold_reads(on: bool) {
+    UNBOUNDED_ARENA.with(|u| u.set(on));
 }
 
 impl Clone for ColdStore {
@@ -603,6 +645,7 @@ impl Clone for ColdStore {
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
             blank: OnceCell::new(),
+            #[cfg(any(test, feature = "fuzzing"))]
             stats: self.stats,
         }
     }
@@ -655,13 +698,17 @@ impl ColdStore {
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
             blank: OnceCell::new(),
+            #[cfg(any(test, feature = "fuzzing"))]
             stats: Stats::default(),
         }
     }
 
     /// What the store has done.
     pub fn stats(&self) -> Stats {
-        self.stats
+        #[cfg(any(test, feature = "fuzzing"))]
+        return self.stats;
+        #[cfg(not(any(test, feature = "fuzzing")))]
+        Stats::default()
     }
 
     pub fn width(&self) -> usize {
@@ -700,6 +747,18 @@ impl ColdStore {
     /// Reads that fell back to the arena, since the store was made.
     pub fn fallback_reads(&self) -> u64 {
         self.fallback_reads.get()
+    }
+
+    /// Bytes a product build's store takes before any content: itself and
+    /// its open block, whose buffers then grow with what they hold. (Test
+    /// and fuzzing builds also keep statistics.)
+    pub fn fixed_bytes() -> usize {
+        let stats = if cfg!(any(test, feature = "fuzzing")) {
+            mem::size_of::<Stats>()
+        } else {
+            0
+        };
+        mem::size_of::<ColdStore>() + mem::size_of::<Open>() - stats
     }
 
     /// Bytes the decoded-block cache holds.
@@ -808,14 +867,14 @@ impl ColdStore {
         open.rows += 1;
         open.version += 1;
         self.end += 1;
-        self.stats.rows_pushed += 1;
-        self.stats.compact_rows += u64::from(cells.len() < width);
+        count!(self, rows_pushed += 1);
+        count!(self, compact_rows += u64::from(cells.len() < width));
         self.line_open = wraps;
         let open = self.open.as_mut().unwrap();
         if !wraps || open.b.cut(&caps) {
             Self::close_record(open, wraps);
             if !wraps && open.b.irregular() {
-                self.stats.irregular_lines += 1;
+                count!(self, irregular_lines += 1);
             }
             if open.b.full(&caps) {
                 self.seal();
@@ -884,7 +943,7 @@ impl ColdStore {
             self.carry = open.b.line_carry();
         }
         let records = open.b.records() as u32;
-        self.stats.blocks_sealed += 1;
+        count!(self, blocks_sealed += 1);
         let mut block = open.b.seal();
         let links: Vec<Option<Hyperlink>> = block.take_links().into_iter().map(Some).collect();
         let mut counts = open.counts;
@@ -948,14 +1007,14 @@ impl ColdStore {
         }
     }
 
-    /// Bytes the parsed-layout cache may hold now.
+    /// Bytes the parsed-layout cache may hold.
     fn layout_budget(&self) -> usize {
-        LAYOUT_BYTES.min(self.rows() as usize * LAYOUT_PER_ROW)
+        LAYOUT_BYTES
     }
 
-    /// Bytes the decoded-block cache may hold now.
+    /// Bytes the decoded-block cache may hold.
     fn decoded_budget(&self) -> usize {
-        CACHE_BYTES.min(self.rows() as usize * DECODED_PER_ROW)
+        CACHE_BYTES
     }
 
     /// Block `block` decoded, from the cache or kept there (`keep`) if it
@@ -1008,16 +1067,16 @@ impl ColdStore {
     }
 
     fn peek_open(&self, open: &Open) -> Arc<OpenPeek> {
-        if let Some((version, peek)) = &*self.peek.borrow()
-            && *version == open.version
+        if let Some(cached) = &*self.peek.borrow()
+            && cached.0 == open.version
         {
-            return peek.clone();
+            return cached.1.clone();
         }
         let peek = Arc::new(OpenPeek {
             block: open.b.peek_all(),
             links: open.b.links().iter().cloned().map(Some).collect(),
         });
-        *self.peek.borrow_mut() = Some((open.version, peek.clone()));
+        *self.peek.borrow_mut() = Some(Box::new((open.version, peek.clone())));
         peek
     }
 
@@ -1128,7 +1187,10 @@ impl ColdStore {
             return row;
         }
         self.fallback_reads.set(self.fallback_reads.get() + 1);
-        #[cfg(test)]
+        if let Some(row) = self.arena.last(id) {
+            return row;
+        }
+        #[cfg(any(test, feature = "fuzzing"))]
         let cap = if UNBOUNDED_ARENA.with(StdCell::get) {
             usize::MAX
         } else {
@@ -1136,9 +1198,9 @@ impl ColdStore {
         };
         if self.arena.rows.get() >= cap {
             debug_assert!(false, "more than {cap} cold rows read outside the view");
-            return self.blank.get_or_init(|| Row::new(self.width));
+            return self.blank.get_or_init(|| Box::new(Row::new(self.width)));
         }
-        self.arena.alloc(self.row(id))
+        self.arena.alloc(id, self.row(id))
     }
 
     /// Drop the rows that indexing built; every `&mut` access does this.
@@ -1294,7 +1356,7 @@ impl ColdStore {
         let before = self.window.rows.len() as u64;
         self.fill_view(want);
         let after = self.window.rows.len() as u64;
-        self.stats.window_rows += after.saturating_sub(before);
+        count!(self, window_rows += after.saturating_sub(before));
     }
 
     fn fill_view(&mut self, want: Range<u64>) {
@@ -1377,7 +1439,7 @@ impl ColdStore {
         }
         self.seal();
         self.epoch += 1;
-        self.stats.epochs += 1;
+        count!(self, epochs += 1);
         for row in &mut self.window.rows {
             for cell in row {
                 cell.flags.remove(Flags::PARTIAL_WRAPLINE);
@@ -1411,7 +1473,7 @@ impl ColdStore {
         if n == 0 {
             return 0;
         }
-        self.stats.rows_evicted += total;
+        count!(self, rows_evicted += total);
         let width = self.width as u64;
         while n > 0 {
             if self.blocks.is_empty() {
@@ -1448,7 +1510,7 @@ impl ColdStore {
                 e.start += rec_rows;
                 e.rows -= rec_rows;
                 let dropped = e.release(rec, true);
-                self.stats.links_dropped += u64::from(dropped);
+                count!(self, links_dropped += u64::from(dropped));
                 while e.irregular.front().is_some_and(|&r| r <= rec) {
                     e.irregular.pop_front();
                 }
@@ -1466,7 +1528,7 @@ impl ColdStore {
                 self.head += n;
                 self.base += n;
                 n = 0;
-                self.stats.head_trims += 1;
+                count!(self, head_trims += 1);
                 // Links whose last cell in the record went with the trim.
                 let cut = self.head * width;
                 let mut dropped = false;
@@ -1481,7 +1543,7 @@ impl ColdStore {
                     }
                     for link in gone {
                         let gone = e.unuse(link);
-                        self.stats.links_dropped += u64::from(gone);
+                        count!(self, links_dropped += u64::from(gone));
                         dropped |= gone;
                     }
                 }
@@ -1563,8 +1625,8 @@ impl ColdStore {
         let e = &mut self.blocks[bi];
         e.live.end -= 1;
         e.rows -= rec_rows;
-        self.stats.links_dropped += u64::from(e.release(rec, false));
-        self.stats.records_promoted += 1;
+        count!(self, links_dropped += u64::from(e.release(rec, false)));
+        count!(self, records_promoted += 1);
         if e.irregular.back() == Some(&rec) {
             e.irregular.pop_back();
         }
@@ -1681,7 +1743,7 @@ impl ColdStore {
                 }
                 for link in gone {
                     let gone = e.unuse(link);
-                    self.stats.links_dropped += u64::from(gone);
+                    count!(self, links_dropped += u64::from(gone));
                     dropped |= gone;
                 }
             }
@@ -1693,7 +1755,7 @@ impl ColdStore {
             self.end -= want;
             self.line_open = true;
             self.carry = LineCarry::new(irregular, ends_with_lead);
-            self.stats.rows_cut += want;
+            count!(self, rows_cut += want);
             self.trim_window();
             chunks.push(out);
             want = 0;
@@ -1779,7 +1841,7 @@ impl ColdStore {
         if let Some(lead) = goes_on {
             self.carry = LineCarry::new(irregular, lead);
         }
-        self.stats.regrown_rows += rows.len() as u64;
+        count!(self, regrown_rows += rows.len() as u64);
         for row in &rows {
             self.push_row(row.stored(), row.occ);
         }
@@ -1841,7 +1903,7 @@ impl ColdStore {
             return Reflowed::default();
         }
         if !old.is_empty() {
-            self.stats.reflows += 1;
+            count!(self, reflows += 1);
         }
         let mut run: Vec<Row<Cell>> = Vec::new();
         let mut run_first = base;

@@ -479,10 +479,7 @@ fn searches_match_direct_row_reads() {
             assert_same_searches(&term, &patterns, origin, other, &case);
         }
     }
-    assert!(
-        history_rows > floor,
-        "only {history_rows} history rows"
-    );
+    assert!(history_rows > floor, "only {history_rows} history rows");
 }
 
 /// The medians of nine timed runs of `new` and of `old`, taken in turn so
