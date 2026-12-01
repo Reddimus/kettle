@@ -34,6 +34,14 @@ gesture. Detected URLs and paths stay unstyled at rest unless
 keep a dotted underline. Selecting across a link hides hover decoration on the
 selected portion.
 
+An OSC 8 address may be up to 4,096 bytes long, the most Kettle opens; VTE
+stops at 2,083 and Ghostty at about 2,048. A longer address is dropped, not
+shortened, since a shortened address would open somewhere else: its text
+shows without the dotted underline, does not open, and is not detected as a
+URL of its own. Link addresses also share an allowance as large as
+`scrollback-bytes`; once a pane's links hold that much, new ones are dropped
+the same way until older ones leave the scrollback.
+
 When links or paths are visible on screen, press `Ctrl+Shift+H` (or choose
 **Quick-select hints** from the palette or menu) to overlay short key labels:
 

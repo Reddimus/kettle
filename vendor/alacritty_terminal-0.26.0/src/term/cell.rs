@@ -1,6 +1,7 @@
+use std::hash::{Hash, Hasher};
 use std::ptr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use bitflags::bitflags;
 #[cfg(feature = "serde")]
@@ -46,6 +47,22 @@ bitflags! {
 /// Counter for hyperlinks without explicit ID.
 static HYPERLINK_ID_SUFFIX: AtomicU32 = AtomicU32::new(0);
 
+/// Longest OSC 8 address a link keeps, in bytes.
+///
+/// Every link in the history keeps its address, and terminal output is
+/// untrusted. A longer address is refused, not truncated, because a truncated
+/// address opens somewhere else: the link becomes [`Hyperlink::refused`].
+/// VTE ignores addresses over 2083 bytes and Ghostty an OSC 8 over 2048.
+pub const MAX_HYPERLINK_URI_BYTES: usize = 4096;
+
+/// Longest OSC 8 `id` a link keeps, in bytes. A longer one is ignored, as
+/// VTE ignores one over 250 bytes, and the link gets a generated id.
+pub const MAX_HYPERLINK_ID_BYTES: usize = 256;
+
+/// The bytes [`HyperlinkBudget`] charges a link besides its address and id:
+/// an estimate of its own allocation and of the cell storage that holds it.
+pub const HYPERLINK_OVERHEAD_BYTES: usize = 128;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Hyperlink {
@@ -58,6 +75,25 @@ impl Hyperlink {
         Self { inner }
     }
 
+    /// The link a cell keeps when its address was refused, for its length or
+    /// for the terminal's [`HyperlinkBudget`].
+    ///
+    /// The cells stay linked, so their text is not taken for an address of
+    /// its own, but the address is empty and opens nothing. OSC 8 cannot
+    /// store an empty address otherwise: an empty address ends a link. Every
+    /// refused link shares one allocation.
+    pub fn refused() -> Self {
+        static REFUSED: OnceLock<Hyperlink> = OnceLock::new();
+        REFUSED
+            .get_or_init(|| Self::new(None::<String>, String::new()))
+            .clone()
+    }
+
+    /// Whether this is a [`Hyperlink::refused`] link, with nothing to open.
+    pub fn is_refused(&self) -> bool {
+        self.inner.uri.is_empty()
+    }
+
     pub fn id(&self) -> &str {
         &self.inner.id
     }
@@ -65,6 +101,105 @@ impl Hyperlink {
     pub fn uri(&self) -> &str {
         &self.inner.uri
     }
+}
+
+/// The bytes a terminal's links may hold, and the bytes they hold now.
+///
+/// [`HyperlinkBudget::admit`] charges each link it stores its address, its id
+/// and [`HYPERLINK_OVERHEAD_BYTES`]. The charge is returned when the last cell,
+/// cursor template or copy holding the link drops it, so `used` follows the
+/// links actually kept, in the history and on both screens.
+#[derive(Debug, Default)]
+pub struct HyperlinkBudget {
+    /// Zero: no limit.
+    limit: AtomicUsize,
+    used: AtomicUsize,
+}
+
+impl HyperlinkBudget {
+    /// A budget of `limit` bytes; zero means no limit.
+    pub fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit: AtomicUsize::new(limit),
+            used: AtomicUsize::new(0),
+        })
+    }
+
+    /// Change the limit. Links already kept stay; new ones are refused until
+    /// enough of them are gone.
+    pub fn set_limit(&self, limit: usize) {
+        self.limit.store(limit, Ordering::Relaxed);
+    }
+
+    /// The limit in bytes; zero means no limit.
+    pub fn limit(&self) -> usize {
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    /// The bytes charged to links that still exist.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// The link to store for an OSC 8 `id` and address.
+    ///
+    /// An address over [`MAX_HYPERLINK_URI_BYTES`], or one that would take the
+    /// links past the limit, gives [`Hyperlink::refused`]. An id over
+    /// [`MAX_HYPERLINK_ID_BYTES`] is replaced by a generated one.
+    pub fn admit(self: &Arc<Self>, id: Option<String>, uri: String) -> Hyperlink {
+        if uri.len() > MAX_HYPERLINK_URI_BYTES {
+            return Hyperlink::refused();
+        }
+        let id = id.filter(|id| id.len() <= MAX_HYPERLINK_ID_BYTES);
+        let mut inner = HyperlinkInner::new(id, uri);
+        let bytes = inner.id.len() + inner.uri.len() + HYPERLINK_OVERHEAD_BYTES;
+        let limit = self.limit();
+        let mut used = self.used.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = used
+                .checked_add(bytes)
+                .filter(|&next| limit == 0 || next <= limit)
+            else {
+                return Hyperlink::refused();
+            };
+            match self
+                .used
+                .compare_exchange_weak(used, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(now) => used = now,
+            }
+        }
+        inner.charge = HyperlinkCharge(Some((Arc::clone(self), bytes)));
+        Hyperlink {
+            inner: Arc::new(inner),
+        }
+    }
+}
+
+/// What a link holds of its terminal's [`HyperlinkBudget`], given back when
+/// the link is dropped. It takes no part in comparing or hashing links.
+#[derive(Debug, Default)]
+struct HyperlinkCharge(Option<(Arc<HyperlinkBudget>, usize)>);
+
+impl Drop for HyperlinkCharge {
+    fn drop(&mut self) {
+        if let Some((budget, bytes)) = self.0.take() {
+            budget.used.fetch_sub(bytes, Ordering::Relaxed);
+        }
+    }
+}
+
+impl PartialEq for HyperlinkCharge {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for HyperlinkCharge {}
+
+impl Hash for HyperlinkCharge {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 impl From<VteHyperlink> for Hyperlink {
@@ -90,6 +225,10 @@ struct HyperlinkInner {
 
     /// Resource identifier of the hyperlink.
     uri: String,
+
+    /// Budget charge, when the link came through [`HyperlinkBudget::admit`].
+    #[cfg_attr(feature = "serde", serde(skip))]
+    charge: HyperlinkCharge,
 }
 
 impl HyperlinkInner {
@@ -105,7 +244,11 @@ impl HyperlinkInner {
             }
         };
 
-        Self { id, uri }
+        Self {
+            id,
+            uri,
+            charge: HyperlinkCharge::default(),
+        }
     }
 }
 

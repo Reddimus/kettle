@@ -375,6 +375,20 @@ date. Recheck that before upgrading a crate or dropping a patch.
   the spare rows are compact placeholders. `grid/storage.rs` counts the
   reservations for 200,000 rows and `grid/tests.rs` checks the rows' order.
   Not yet checked against upstream `master`.
+- Local changes: OSC 8 links are bounded. 0.26.0 keeps any address the
+  parser passes (Kettle's extractor allows 16 MiB) on every cell's link, and
+  nothing counts it: 10,000 lines with 64 KiB addresses held 636 MiB at the
+  default history. `Term::set_hyperlink` now stores links through a per-term
+  `HyperlinkBudget`. An address over `MAX_HYPERLINK_URI_BYTES` (4,096) becomes
+  the shared, empty `Hyperlink::refused` link rather than a truncated one, an
+  `id` over `MAX_HYPERLINK_ID_BYTES` (256) is replaced by a generated one, and
+  a link that would take the term's links past `Config::hyperlink_bytes`
+  (default 64 MB, `0` for none) is refused too. Each kept link is charged its
+  address, id and `HYPERLINK_OVERHEAD_BYTES` until its last holder drops it.
+  `Row::recycle` now empties a row's old buffer as it joins the spares
+  instead of when it is reused, so a row that leaves the history frees its
+  links then. `term/hyperlink_tests.rs` covers the caps and the budget. Not
+  yet checked against upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since

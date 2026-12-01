@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 
 use crate::event::EventProxy;
 
-/// Maximum byte length accepted for an opened URL.
+/// Maximum byte length accepted for an opened URL. The terminal keeps no
+/// longer OSC 8 address (`MAX_HYPERLINK_URI_BYTES`), so every kept one opens.
 pub const MAX_URL_BYTES: usize = 4096;
 
 /// A clickable link in viewport (visible-row) coordinates.
@@ -306,10 +307,10 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                     }
                 }
                 let end = c.saturating_sub(1);
-                // An oversized target links nothing, but its cells stay
-                // covered, so their text is not linked in its place.
+                // A refused or oversized target links nothing, but its cells
+                // stay covered, so their text is not linked in its place.
                 covered[row].insert(start, end + 1);
-                if h.uri().len() > MAX_URL_BYTES {
+                if h.is_refused() || h.uri().len() > MAX_URL_BYTES {
                     continue;
                 }
                 let continuation = row > 0 && start == 0 && {
@@ -1078,13 +1079,13 @@ fn is_local_file_url(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_safe_url, links, links_with_cwd, names_program_or_shortcut, path_candidates,
-        path_match_to_file_uri,
+        MAX_URL_BYTES, is_safe_url, links, links_with_cwd, names_program_or_shortcut,
+        path_candidates, path_match_to_file_uri,
     };
     use crate::event::EventProxy;
     use crate::term::TermSize;
     use alacritty_terminal::Term;
-    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::index::{Column, Line, Point};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::term::cell::Flags;
 
@@ -1162,20 +1163,58 @@ mod tests {
 
     #[test]
     fn oversized_osc8_targets_do_not_fall_back_to_text() {
-        for size in [4096, 4097] {
+        assert_eq!(
+            MAX_URL_BYTES,
+            alacritty_terminal::term::cell::MAX_HYPERLINK_URI_BYTES,
+            "every address the terminal keeps can be opened"
+        );
+        for size in [4096, 4097, 64 * 1024] {
             let uri = format!("https://target.test/{}", "a".repeat(size - 20));
             assert_eq!(uri.len(), size);
             let output =
                 format!("\x1b]8;;{uri}\x1b\\https://visible.test/a\r\n/etc/hosts\x1b]8;;\x1b\\");
             let term = term_fed(80, 2, output.as_bytes());
             let found = links_with_cwd(&term, Some("/work"));
+            let kept = term.grid()[Point::new(Line(0), Column(0))]
+                .hyperlink()
+                .expect("the cells stay linked");
             if size > 4096 {
                 assert!(found.is_empty(), "{found:?}");
+                // Refused, not truncated: none of the address is kept.
+                assert!(kept.is_refused());
+                assert_eq!(kept.uri(), "");
             } else {
                 assert_eq!(found.len(), 2);
                 assert!(found.iter().all(|link| link.uri == uri));
+                assert_eq!(kept.uri(), uri);
             }
         }
+    }
+
+    /// A link past the pane's allowance for OSC 8 addresses is refused the
+    /// same way: no link, and no fallback to the URL its text shows.
+    #[test]
+    fn osc8_links_past_the_allowance_do_not_open() {
+        let mut term = term_fed(80, 3, b"");
+        term.hyperlink_budget().set_limit(1);
+        let mut processor: alacritty_terminal::vte::ansi::Processor =
+            alacritty_terminal::vte::ansi::Processor::new();
+        processor.advance(
+            &mut term,
+            b"\x1b]8;;https://target.test/a\x1b\\https://visible.test/b\x1b]8;;\x1b\\\r\n",
+        );
+        let found = links_with_cwd(&term, Some("/work"));
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(term.hyperlink_budget().used(), 0);
+
+        term.hyperlink_budget().set_limit(0);
+        processor.advance(
+            &mut term,
+            b"\x1b]8;;https://target.test/c\x1b\\https://visible.test/d\x1b]8;;\x1b\\\r\n",
+        );
+        let found = links_with_cwd(&term, Some("/work"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].uri, "https://target.test/c");
     }
 
     /// A URL wrapped in from above the first visible row, or running past the

@@ -234,8 +234,10 @@ impl<T: Default> Row<T> {
     /// `history` stores its cells in the newest of `spares` close to the size
     /// it needs, and the allocation `cleared` stored its cells in joins the
     /// spares, so scrolling through a full history seldom allocates or frees,
-    /// whatever the lengths of its lines. A spare keeps its old cells until it
-    /// is reused or dropped. `cleared` then holds only default cells.
+    /// whatever the lengths of its lines. A spare's old cells are dropped as
+    /// it joins the spares, so what they held (OSC 8 links among it) goes
+    /// when their row leaves the history. `cleared` then holds only default
+    /// cells.
     pub(crate) fn recycle(history: &mut Row<T>, cleared: &mut Row<T>, spares: &mut Vec<Vec<T>>)
     where
         T: GridCell + PartialEq,
@@ -245,16 +247,13 @@ impl<T: Default> Row<T> {
         };
         let fits = |spare: &Vec<T>| spare.capacity() > end && spare.capacity() <= end + end / 2 + 8;
         let stored = match spares.iter().rposition(fits) {
-            Some(index) => {
-                let mut spare = spares.remove(index);
-                T::clear_cells(&mut spare);
-                spare
-            }
+            Some(index) => spares.remove(index),
             None => Vec::with_capacity(end + 1),
         };
         let buffer = history.store_compact(end, stored);
         if cleared.compact_len == buffer.len() {
-            let spare = mem::replace(&mut cleared.inner, buffer);
+            let mut spare = mem::replace(&mut cleared.inner, buffer);
+            T::clear_cells(&mut spare);
             cleared.occ = 0;
             cleared.compact_len = 0;
             // Drop the oldest, so the spares follow the lengths output has now.

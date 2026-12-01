@@ -466,6 +466,51 @@ fn output_after_widening_reapplies_the_scrollback_byte_budget() {
     }
 }
 
+/// OSC 8 addresses get an allowance as large as `scrollback-bytes`, at spawn
+/// and after an edit, even one that leaves the line cap where it was.
+#[cfg(unix)]
+#[test]
+fn the_scrollback_byte_budget_sets_the_link_allowance() {
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut terminal = Terminal::new_with_env(
+        &["/bin/sh".into(), "-c".into(), "read ready".into()],
+        None,
+        1000,
+        5_000_000,
+        20,
+        24,
+        8,
+        16,
+        false,
+        CursorShape::Block,
+        None,
+        "xterm-256color",
+        "truecolor",
+        false,
+        tx,
+        Arc::new(|| {}),
+    )
+    .expect("link allowance fixture");
+    let limit = |terminal: &Terminal| terminal.term.lock().unwrap().hyperlink_budget().limit();
+    assert_eq!(limit(&terminal), 5_000_000);
+
+    assert!(!terminal.set_scrollback_limits(1000, 64_000_000));
+    assert_eq!(limit(&terminal), 64_000_000);
+
+    let bytes = scrollback_line_bytes(20) * 100;
+    assert!(terminal.set_scrollback_limits(1000, bytes));
+    assert_eq!(limit(&terminal), bytes);
+    // A resize re-applies the engine options; the allowance stays.
+    terminal
+        .try_resize_geometry(PtyGeometry::new(30, 24, 240, 384))
+        .unwrap();
+    assert_eq!(limit(&terminal), bytes);
+
+    // No byte budget: no limit beyond each address's own cap.
+    assert!(terminal.set_scrollback_limits(1000, 0));
+    assert_eq!(limit(&terminal), 0);
+}
+
 #[test]
 fn scrollback_byte_budget_derives_history_lines() {
     let line_bytes = scrollback_line_bytes(100);

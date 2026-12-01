@@ -2973,7 +2973,9 @@ combining marks is content and stays. The row's full-width buffer goes to the
 row the scroll clears at the bottom. That row's small allocation joins up to 32
 spares on the grid, and each new history row is stored in the newest spare
 close to its size, so scrolling through a full history moves cells but seldom
-allocates or frees, and full-width buffers never fragment the heap. A cell type
+allocates or frees, and full-width buffers never fragment the heap. A spare
+drops its old cells as it joins the spares, so what a row that left the
+history held, such as its links, is freed then. A cell type
 moves the run of stored cells and refills it with defaults
 (`GridCell::take_cells`), and empties a spare (`GridCell::clear_cells`). The
 provided versions handle one cell at a time; `Cell` copies the run and one
@@ -2994,6 +2996,18 @@ limited to rows on screen; debug builds assert it.
 `scrollback-bytes` still counts each history line at the screen's full width.
 That keeps the line limit for a given budget where it was, and makes the
 budget an upper bound on the cells history stores.
+
+OSC 8 links are stored outside the cells, one shared allocation per link, so
+the line estimate does not see them. The engine keeps an address of at most
+4,096 bytes and an `id` of at most 256 (`MAX_HYPERLINK_URI_BYTES`,
+`MAX_HYPERLINK_ID_BYTES`). A longer address is refused rather than truncated,
+since a truncated address opens somewhere else: the cells keep a shared,
+empty `Hyperlink::refused` link, so their text is not detected as a link of
+its own either. Each pane's `HyperlinkBudget` charges a kept link its address,
+id and 128 bytes of overhead, and gives the charge back when the last cell
+holding the link is dropped. Kettle sets its limit to `scrollback-bytes`
+(none when that is `0`); a link that would pass it is refused the same way
+until older links leave the history.
 
 ### Typed echo
 

@@ -17,7 +17,7 @@ use crate::event::{Event, EventListener};
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
-use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::cell::{Cell, Flags, HyperlinkBudget, LineLength};
 use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
@@ -40,6 +40,8 @@ mod ascii_run_tests;
 mod column_tests;
 #[cfg(test)]
 mod grapheme_width_tests;
+#[cfg(test)]
+mod hyperlink_tests;
 #[cfg(test)]
 mod rectangle_tests;
 #[cfg(test)]
@@ -418,6 +420,8 @@ pub struct Term<T> {
     conformance_level: u8,
     input_reset_generation: u64,
     partial_scroll_generation: u64,
+    /// What the links on both screens and in the history may hold.
+    hyperlink_budget: Arc<HyperlinkBudget>,
     keyboard_locked: bool,
     local_echo: bool,
     reverse_wrap: bool,
@@ -693,6 +697,12 @@ pub struct Config {
     /// `None` leaves both silent. Only seeds a new terminal: change it with
     /// [`Term::set_color_scheme`].
     pub color_scheme_dark: Option<bool>,
+
+    /// Bytes the OSC 8 links of this terminal may hold together, counted by
+    /// [`HyperlinkBudget`]; zero means no limit. Once they hold this much, a
+    /// new link is stored as [`Hyperlink::refused`](cell::Hyperlink::refused)
+    /// until older ones leave the history or the screen.
+    pub hyperlink_bytes: usize,
 }
 
 impl Default for Config {
@@ -709,9 +719,14 @@ impl Default for Config {
             osc52: Default::default(),
             xtversion: None,
             color_scheme_dark: None,
+            hyperlink_bytes: DEFAULT_HYPERLINK_BYTES,
         }
     }
 }
+
+/// The default [`Config::hyperlink_bytes`]: 64 MB, Kettle's default
+/// scrollback memory budget.
+pub const DEFAULT_HYPERLINK_BYTES: usize = 64_000_000;
 
 /// OSC 52 behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -772,6 +787,7 @@ impl<T> Term<T> {
         let history_size = config.scrolling_history;
         let grid = Grid::new(num_lines, num_cols, history_size);
         let inactive_grid = Grid::new(num_lines, num_cols, 0);
+        let hyperlink_budget = HyperlinkBudget::new(config.hyperlink_bytes);
 
         let tabs = TabStops::new(grid.columns());
 
@@ -791,6 +807,7 @@ impl<T> Term<T> {
             conformance_level: 5,
             input_reset_generation: 0,
             partial_scroll_generation: 0,
+            hyperlink_budget,
             keyboard_locked: false,
             local_echo: false,
             reverse_wrap: false,
@@ -944,6 +961,7 @@ impl<T> Term<T> {
         // configured reset default or a mode selected by its application.
         options.grapheme_clustering = self.config.grapheme_clustering;
         let old_config = mem::replace(&mut self.config, options);
+        self.hyperlink_budget.set_limit(self.config.hyperlink_bytes);
         if !self.config.keyboard_input_modes {
             self.keyboard_locked = false;
             self.local_echo = false;
@@ -1818,6 +1836,14 @@ impl<T> Term<T> {
     #[inline]
     pub fn semantic_escape_chars(&self) -> &str {
         &self.config.semantic_escape_chars
+    }
+
+    /// What this terminal's OSC 8 links hold and may hold. Its limit can be
+    /// changed in place; [`Term::set_options`] sets it from
+    /// [`Config::hyperlink_bytes`].
+    #[inline]
+    pub fn hyperlink_budget(&self) -> &HyperlinkBudget {
+        &self.hyperlink_budget
     }
 
     #[cfg(test)]
@@ -3968,10 +3994,8 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
         trace!("Setting hyperlink: {hyperlink:?}");
-        self.grid
-            .cursor
-            .template
-            .set_hyperlink(hyperlink.map(|e| e.into()));
+        let hyperlink = hyperlink.map(|link| self.hyperlink_budget.admit(link.id, link.uri));
+        self.grid.cursor.template.set_hyperlink(hyperlink);
     }
 
     /// Set a terminal attribute.

@@ -5895,10 +5895,12 @@ const fn libc_esrch() -> i32 {
 /// evaluation, on the PTY reader's path.
 ///
 /// That is sound only because the dynamic part is separately bounded.
-/// Combining marks are capped per cell (`MAX_ZEROWIDTH_PER_CELL`), and
-/// hyperlink storage is shared behind an `Arc` across the cells of one link.
-/// So the estimate understates by a bounded factor, as `docs/CONFIG.md` tells
-/// users.
+/// Combining marks are capped per cell (`MAX_ZEROWIDTH_PER_CELL`). OSC 8
+/// links are shared behind an `Arc` across the cells of one link, keep at
+/// most `MAX_HYPERLINK_URI_BYTES` of address, and are counted by the engine's
+/// `HyperlinkBudget`, which the pane gives an allowance as large as this
+/// budget. So the estimate understates by a bounded factor, as
+/// `docs/CONFIG.md` tells users.
 fn scrollback_line_bytes(columns: usize) -> usize {
     const ROW_OVERHEAD_BYTES: usize = 64;
     let columns = columns.max(1);
@@ -6371,6 +6373,9 @@ impl Terminal {
             default_cursor_style,
             xtversion: Some(xtversion()),
             color_scheme_dark: capabilities.color_scheme_dark,
+            // OSC 8 addresses get an allowance of their own, as large as the
+            // scrollback budget; with no byte budget they have no limit.
+            hyperlink_bytes: scrollback_bytes,
             ..TermConfig::default()
         };
         // Word delimiters drive double-click word selection (and the
@@ -9146,7 +9151,8 @@ impl Terminal {
     }
 
     /// Apply an edited `scrollback` / `scrollback-bytes` budget to a pane that
-    /// is already running. Returns whether the effective cap moved.
+    /// is already running. Returns whether the effective cap moved. The
+    /// allowance for OSC 8 link addresses follows `bytes` either way.
     ///
     /// Unlike resize, an edited budget may discard old history immediately.
     /// Resize defers a lower limit until the next history-producing scroll.
@@ -9169,16 +9175,19 @@ impl Terminal {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .geometry;
         let history = effective_scrollback_lines(lines, bytes, geometry.columns, geometry.rows);
-        if history == self.term_config.scrolling_history {
-            return false;
-        }
+        let history_changed = history != self.term_config.scrolling_history;
         self.term_config.scrolling_history = history;
-        let options = self.term_config.clone();
-        self.term
+        self.term_config.hyperlink_bytes = bytes;
+        let mut term = self
+            .term
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_options(options);
-        true
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if history_changed {
+            term.set_options(self.term_config.clone());
+        } else {
+            term.hyperlink_budget().set_limit(bytes);
+        }
+        history_changed
     }
 
     /// Resize to exact geometry, preserving retry state when the native PTY

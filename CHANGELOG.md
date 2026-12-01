@@ -1207,6 +1207,13 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- OSC 8 link addresses no longer grow memory past the scrollback budget.
+  Kettle keeps an address of up to 4,096 bytes, the most it opens, and drops
+  a longer one rather than shortening it, so its text does not open. Link
+  addresses also share an allowance as large as `scrollback-bytes`. Before,
+  10,000 lines carrying 64 KiB addresses held about 636 MiB at the default
+  history.
+
 - Entering or leaving fullscreen, or maximizing or restoring a window, no
   longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
   the window had settled. Resizing a window by hand still shows it, and so
