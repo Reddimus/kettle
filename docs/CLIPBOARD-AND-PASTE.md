@@ -89,9 +89,25 @@ read deadline:
 
 | Format | Limit and fallback behavior |
 | --- | --- |
-| Text | 4 MiB max. |
+| Text | `paste-max-bytes`: 64 MiB by default, 256 MiB at most. |
 | Copied files | 1 MiB and 32 local paths max. HTTP/SFTP links and remote `file:` URIs fall back to plain text; malformed or oversized lists paste nothing and show a notice when `paste-files = on`. |
 | PNG | 64 MiB encoded, capped before pixel allocation at 16,384 px per side and 256 MiB decoded. Images are re-encoded cleanly without source metadata. Unreadable images paste nothing and show a notice. |
+
+### Large pastes
+
+Kettle pastes text of up to `paste-max-bytes` (64 MiB by default,
+configurable from 1 KiB to 256 MiB). A larger paste is refused with a notice
+rather than cut short, since a truncated command, patch or encoded file can do
+more harm than none.
+
+- **Delivery:** Kettle writes the paste to the program in small chunks as fast
+  as the program reads them, so the window stays responsive. Keys you type
+  meanwhile wait behind the paste; they never land inside it.
+- **Memory:** until the program has read the paste, Kettle holds about one
+  copy of it (briefly a few while encoding it), so the limit bounds the memory
+  any clipboard owner can make Kettle use.
+- **Same protections at any size:** the confirmation rules and bracketed-paste
+  sanitizing below apply to every byte, however large the paste.
 
 ## Paste protection
 

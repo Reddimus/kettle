@@ -128,8 +128,10 @@ mod test_pump_gate {
 }
 /// Pending [`Terminal::apply_local_output`] requests per pane.
 const LOCAL_OUTPUT_QUEUE_DEPTH: usize = 4;
-/// One bounded user input, including bracketed-paste framing.
-pub const MAX_LOCAL_ECHO_BYTES: usize = 4 * 1024 * 1024 + 64;
+/// One bounded user input, including bracketed-paste framing: the largest
+/// paste the UI may queue (256 MiB, the ceiling of `paste-max-bytes`). Other
+/// input is held to smaller limits before it gets here.
+pub const MAX_LOCAL_ECHO_BYTES: usize = 256 * 1024 * 1024 + 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyboardInputError {

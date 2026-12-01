@@ -36,10 +36,21 @@ const TERM_EVENT_QUEUE_DEPTH: usize = 1024;
 /// a worker so a child that stops reading cannot block the window thread.
 const PTY_INPUT_QUEUE_DEPTH: usize = 64;
 const PTY_INPUT_WRITE_CHUNK_BYTES: usize = 8 * 1024;
-// `LOCAL_PASTE_MAX` is 4 MiB; leave room for the bracketed-paste envelope and
-// a small amount of already-queued interactive input.
-pub(crate) const MAX_USER_INPUT_MESSAGE_BYTES: usize = kettle_core::term::MAX_LOCAL_ECHO_BYTES;
+/// One user input message other than a paste: 4 MiB with room for framing.
+pub(crate) const MAX_USER_INPUT_MESSAGE_BYTES: usize = 4 * 1024 * 1024 + 64;
+/// One paste: the largest `paste-max-bytes` allows, with its bracketed-paste
+/// envelope. The configured limit is enforced before the paste is encoded.
+pub(crate) const MAX_PASTE_MESSAGE_BYTES: usize = kettle_core::term::MAX_LOCAL_ECHO_BYTES;
+const _: () = assert!(
+    kettle_config::PASTE_MAX_BYTES_LIMIT + 12 <= MAX_PASTE_MESSAGE_BYTES
+        && MAX_USER_INPUT_MESSAGE_BYTES <= MAX_PASTE_MESSAGE_BYTES
+);
+/// Leaves room for a small amount of interactive input behind a full message.
 const MAX_QUEUED_USER_INPUT_BYTES: usize = MAX_USER_INPUT_MESSAGE_BYTES + 64 * 1024;
+/// What a paste may queue past one ordinary message: one paste of the
+/// largest size. That part is charged here, so input typed behind a large
+/// paste still finds the room the user lane keeps.
+const MAX_QUEUED_PASTE_EXCESS_BYTES: usize = MAX_PASTE_MESSAGE_BYTES - MAX_USER_INPUT_MESSAGE_BYTES;
 // A 1 MiB OSC 52 clipboard payload expands to roughly 1.34 MiB after base64.
 const MAX_PROTOCOL_REPLY_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_QUEUED_PROTOCOL_REPLY_BYTES: usize = 2 * 1024 * 1024;
@@ -334,12 +345,19 @@ struct QueuedPtyInput {
     bytes: Arc<[u8]>,
     echo: Option<kettle_core::term::LocalEcho>,
     queued_bytes: Arc<AtomicUsize>,
+    /// A paste's bytes past one ordinary message, and the paste budget they
+    /// are charged to instead of `queued_bytes`.
+    paste_excess: Option<(Arc<AtomicUsize>, usize)>,
 }
 
 impl Drop for QueuedPtyInput {
     fn drop(&mut self) {
+        let excess = self.paste_excess.as_ref().map_or(0, |(_, excess)| *excess);
         self.queued_bytes
-            .fetch_sub(self.bytes.len(), Ordering::AcqRel);
+            .fetch_sub(self.bytes.len() - excess, Ordering::AcqRel);
+        if let Some((budget, excess)) = &self.paste_excess {
+            budget.fetch_sub(*excess, Ordering::AcqRel);
+        }
     }
 }
 
@@ -499,6 +517,8 @@ struct PtyInputQueue {
     user_tx: Sender<QueuedPtyInput>,
     reply_tx: Sender<QueuedPtyInput>,
     queued_user_bytes: Arc<AtomicUsize>,
+    /// The user lane's paste bytes past one ordinary message each.
+    queued_paste_excess: Arc<AtomicUsize>,
     queued_reply_bytes: Arc<AtomicUsize>,
     /// Replies dropped since one last queued: see [`Self::enqueue_reply`].
     dropped_replies: AtomicUsize,
@@ -551,6 +571,7 @@ impl PtyInputQueue {
             user_tx,
             reply_tx,
             queued_user_bytes,
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes,
             dropped_replies: AtomicUsize::new(0),
             failed,
@@ -573,6 +594,7 @@ impl PtyInputQueue {
             user_tx,
             reply_tx,
             queued_user_bytes: Arc::new(AtomicUsize::new(0)),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
             dropped_replies: AtomicUsize::new(0),
             failed: Arc::new(AtomicBool::new(false)),
@@ -649,38 +671,51 @@ impl PtyInputQueue {
     }
 
     fn enqueue_user(&self, reporting_mode: TermMode, bytes: Arc<[u8]>) -> PaneInputResult {
-        self.enqueue_user_with_echo(reporting_mode, bytes, None)
+        self.enqueue_user_with_echo(reporting_mode, bytes, None, false)
     }
 
+    /// Queue user input, or with `paste` a paste, which may be as large as
+    /// [`MAX_PASTE_MESSAGE_BYTES`].
     fn enqueue_user_with_echo(
         &self,
         reporting_mode: TermMode,
         bytes: Arc<[u8]>,
         echo: Option<kettle_core::term::LocalEcho>,
+        paste: bool,
     ) -> PaneInputResult {
         let result = self.retry_pending_reports(reporting_mode);
         if !result.is_queued() {
             return result;
         }
-        self.enqueue_user_raw_with_echo(bytes, echo)
+        self.enqueue_user_raw_with_echo(bytes, echo, paste)
     }
 
     fn enqueue_user_raw(&self, bytes: Arc<[u8]>) -> PaneInputResult {
-        self.enqueue_user_raw_with_echo(bytes, None)
+        self.enqueue_user_raw_with_echo(bytes, None, false)
     }
 
     fn enqueue_user_raw_with_echo(
         &self,
         bytes: Arc<[u8]>,
         echo: Option<kettle_core::term::LocalEcho>,
+        paste: bool,
     ) -> PaneInputResult {
-        let required = bytes.len();
+        // A paste charges the user lane as one ordinary message at most;
+        // the rest goes to the paste budget.
+        let (max_message_bytes, excess) = if paste {
+            let excess = bytes.len().saturating_sub(MAX_USER_INPUT_MESSAGE_BYTES);
+            (MAX_PASTE_MESSAGE_BYTES, excess)
+        } else {
+            (MAX_USER_INPUT_MESSAGE_BYTES, 0)
+        };
+        let required = bytes.len() - excess;
         let result = self.enqueue(
             &self.user_tx,
             &self.queued_user_bytes,
-            (MAX_USER_INPUT_MESSAGE_BYTES, MAX_QUEUED_USER_INPUT_BYTES),
+            (max_message_bytes, MAX_QUEUED_USER_INPUT_BYTES),
             PTY_INPUT_QUEUE_DEPTH,
             (bytes, echo),
+            (excess > 0).then_some((&self.queued_paste_excess, MAX_QUEUED_PASTE_EXCESS_BYTES)),
             false,
         );
         if result == PaneInputResult::Backpressured {
@@ -689,6 +724,8 @@ impl PtyInputQueue {
             if self.user_tx.len() < PTY_INPUT_QUEUE_DEPTH
                 && self.queued_user_bytes.load(Ordering::Acquire)
                     <= MAX_QUEUED_USER_INPUT_BYTES.saturating_sub(required)
+                && self.queued_paste_excess.load(Ordering::Acquire)
+                    <= MAX_QUEUED_PASTE_EXCESS_BYTES.saturating_sub(excess)
             {
                 (self.waker)();
             }
@@ -709,6 +746,7 @@ impl PtyInputQueue {
             ),
             PTY_INPUT_QUEUE_DEPTH + MOUSE_RELEASE_RESERVE_DEPTH,
             (bytes, None),
+            None,
             false,
         )
     }
@@ -728,6 +766,7 @@ impl PtyInputQueue {
             ),
             PTY_INPUT_QUEUE_DEPTH,
             (bytes, None),
+            None,
             false,
         );
         match result {
@@ -755,6 +794,9 @@ impl PtyInputQueue {
 
     /// Queue `bytes` on a lane: refused past `max_message_bytes` for one
     /// message, `max_queued_bytes` in all, or `max_depth` messages waiting.
+    /// With a paste `budget`, the bytes past one ordinary message are
+    /// charged to it, at most its `max` in all, instead of to the lane.
+    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &self,
         tx: &Sender<QueuedPtyInput>,
@@ -762,6 +804,7 @@ impl PtyInputQueue {
         (max_message_bytes, max_queued_bytes): (usize, usize),
         max_depth: usize,
         (bytes, echo): (Arc<[u8]>, Option<kettle_core::term::LocalEcho>),
+        budget: Option<(&Arc<AtomicUsize>, usize)>,
         fail_on_reject: bool,
     ) -> PaneInputResult {
         if bytes.is_empty() {
@@ -790,14 +833,30 @@ impl PtyInputQueue {
             }
             return PaneInputResult::Backpressured;
         }
+        let excess = budget.map_or(0, |_| {
+            bytes.len().saturating_sub(MAX_USER_INPUT_MESSAGE_BYTES)
+        });
+        let charged = bytes.len() - excess;
         // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
-        let reserved = queued_bytes.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            current
-                .checked_add(bytes.len())
-                .filter(|next| *next <= max_queued_bytes)
-        });
-        if reserved.is_err() {
+        let reserve = |counter: &AtomicUsize, amount: usize, max: usize| {
+            counter
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    current.checked_add(amount).filter(|next| *next <= max)
+                })
+                .is_ok()
+        };
+        let reserved = reserve(queued_bytes, charged, max_queued_bytes)
+            && match budget {
+                Some((budget, max)) if excess > 0 => {
+                    reserve(budget, excess, max) || {
+                        queued_bytes.fetch_sub(charged, Ordering::AcqRel);
+                        false
+                    }
+                }
+                _ => true,
+            };
+        if !reserved {
             if fail_on_reject {
                 self.fail();
                 return PaneInputResult::Failed;
@@ -809,6 +868,9 @@ impl PtyInputQueue {
             bytes,
             echo,
             queued_bytes: queued_bytes.clone(),
+            paste_excess: budget
+                .filter(|_| excess > 0)
+                .map(|(budget, _)| (budget.clone(), excess)),
         };
         match tx.try_send(message) {
             Ok(()) => PaneInputResult::Queued,
@@ -1299,13 +1361,15 @@ impl Pane {
 
     pub fn feed_input_shared(&self, bytes: Arc<[u8]>) -> PaneInputResult {
         let typed_text = crate::typed_echo::is_typed_text(&bytes);
-        self.feed_user_input(bytes, typed_text)
+        self.feed_user_input(bytes, typed_text, false)
     }
 
     /// Write a paste, or keys replayed in one block after one, as user input.
     /// It is the same input as [`Self::feed_input`] except that it is never
     /// typed text, however short: a paste is not one keystroke, so it never
-    /// teaches or arms the typed-echo settle (`crate::typed_echo`).
+    /// teaches or arms the typed-echo settle (`crate::typed_echo`). A paste
+    /// may be as large as [`MAX_PASTE_MESSAGE_BYTES`]; the caller holds it to
+    /// `paste-max-bytes`.
     pub fn feed_paste(&self, bytes: &[u8]) -> PaneInputResult {
         if let Some(result) = pane_input_policy(
             !self.held && self.pty_input.failed(),
@@ -1313,7 +1377,7 @@ impl Pane {
         ) {
             return result;
         }
-        if bytes.len() > MAX_USER_INPUT_MESSAGE_BYTES {
+        if bytes.len() > MAX_PASTE_MESSAGE_BYTES {
             return PaneInputResult::Oversize;
         }
         self.feed_paste_shared(Arc::from(bytes))
@@ -1321,10 +1385,10 @@ impl Pane {
 
     /// [`Self::feed_paste`] for a payload shared between panes.
     pub fn feed_paste_shared(&self, bytes: Arc<[u8]>) -> PaneInputResult {
-        self.feed_user_input(bytes, false)
+        self.feed_user_input(bytes, false, true)
     }
 
-    fn feed_user_input(&self, bytes: Arc<[u8]>, typed_text: bool) -> PaneInputResult {
+    fn feed_user_input(&self, bytes: Arc<[u8]>, typed_text: bool, paste: bool) -> PaneInputResult {
         if let Some(result) = pane_input_policy(
             !self.held && self.pty_input.failed(),
             self.read_only || self.held,
@@ -1335,9 +1399,12 @@ impl Pane {
         let reporting_mode = self.input_reporting_mode();
         self.term
             .with_keyboard_input_admission(&[input], bytes.clone(), |echo| {
-                let result =
-                    self.pty_input
-                        .enqueue_user_with_echo(reporting_mode, bytes.clone(), echo);
+                let result = self.pty_input.enqueue_user_with_echo(
+                    reporting_mode,
+                    bytes.clone(),
+                    echo,
+                    paste,
+                );
                 self.record_user_input(result, !bytes.is_empty());
                 self.record_typed_text(result, typed_text);
                 self.record_bell_answer(result, !bytes.is_empty());
@@ -1377,9 +1444,9 @@ impl Pane {
         let joined: Arc<[u8]> = Arc::from(joined);
         self.term
             .with_keyboard_input_admission(&boundaries, joined.clone(), |echo| {
-                let result = self
-                    .pty_input
-                    .enqueue_user_with_echo(reporting_mode, joined, echo);
+                let result =
+                    self.pty_input
+                        .enqueue_user_with_echo(reporting_mode, joined, echo, false);
                 self.record_user_input(result, nonempty);
                 self.record_typed_text(result, nonempty && typed_text);
                 self.record_bell_answer(result, nonempty);
@@ -6836,6 +6903,7 @@ mod node_tests {
                 user_tx,
                 reply_tx,
                 queued_user_bytes: Arc::new(AtomicUsize::new(0)),
+                queued_paste_excess: Arc::new(AtomicUsize::new(0)),
                 queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
                 dropped_replies: AtomicUsize::new(0),
                 failed: Arc::new(AtomicBool::new(false)),
@@ -7476,6 +7544,7 @@ mod node_tests {
             user_tx,
             reply_tx,
             queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
             dropped_replies: AtomicUsize::new(0),
             failed: Arc::new(AtomicBool::new(false)),
@@ -7538,6 +7607,7 @@ mod node_tests {
             user_tx,
             reply_tx,
             queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
             dropped_replies: AtomicUsize::new(0),
             failed: Arc::new(AtomicBool::new(false)),
@@ -7626,6 +7696,73 @@ mod node_tests {
     }
 
     #[test]
+    fn a_large_paste_keeps_the_user_lane_room_and_its_own_budget() {
+        let (user_tx, user_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
+        let (reply_tx, _reply_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
+        let queued_user_bytes = Arc::new(AtomicUsize::new(0));
+        let queued_paste_excess = Arc::new(AtomicUsize::new(0));
+        let queue = PtyInputQueue {
+            pending_focus: Mutex::default(),
+            pending_key_releases: Mutex::default(),
+            user_backpressured: Arc::default(),
+            user_tx,
+            reply_tx,
+            queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: queued_paste_excess.clone(),
+            queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
+            dropped_replies: AtomicUsize::new(0),
+            failed: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            waker: Arc::new(|| {}),
+        };
+        let mode = TermMode::empty();
+        let paste = |len: usize| -> Arc<[u8]> { Arc::from(vec![b'p'; len]) };
+        // The paste budget holds one paste of the largest size. Past it, a
+        // paste waits for the one ahead and gives back what it reserved on
+        // the lane. (The budget is filled by hand: no test allocates 256 MiB.)
+        queued_paste_excess.store(MAX_QUEUED_PASTE_EXCESS_BYTES, Ordering::Release);
+        assert_eq!(
+            queue.enqueue_user_with_echo(mode, paste(MAX_USER_INPUT_MESSAGE_BYTES + 1), None, true),
+            PaneInputResult::Backpressured
+        );
+        assert_eq!(queued_user_bytes.load(Ordering::Acquire), 0);
+        queued_paste_excess.store(0, Ordering::Release);
+        // A 16 MiB paste is one message: the lane is charged one ordinary
+        // message, the paste budget the rest.
+        let large = 16 * 1024 * 1024 + 12;
+        assert_eq!(
+            queue.enqueue_user_with_echo(mode, paste(large), None, true),
+            PaneInputResult::Queued
+        );
+        assert_eq!(
+            queued_user_bytes.load(Ordering::Acquire),
+            MAX_USER_INPUT_MESSAGE_BYTES
+        );
+        assert_eq!(
+            queued_paste_excess.load(Ordering::Acquire),
+            large - MAX_USER_INPUT_MESSAGE_BYTES
+        );
+        // Keys typed behind it still queue, in order.
+        assert_eq!(
+            queue.enqueue_user(mode, Arc::from(&b"k"[..])),
+            PaneInputResult::Queued
+        );
+        // Other input keeps its own limit.
+        assert_eq!(
+            queue.enqueue_user(mode, paste(MAX_USER_INPUT_MESSAGE_BYTES + 1)),
+            PaneInputResult::Oversize
+        );
+        let lane: Vec<_> = user_rx.try_iter().collect();
+        assert_eq!(
+            lane.iter().map(|m| m.bytes.len()).collect::<Vec<_>>(),
+            [large, 1]
+        );
+        drop(lane);
+        assert_eq!(queued_user_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(queued_paste_excess.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn pty_input_queues_preserve_paste_contract_and_drop_unread_replies() {
         let (user_tx, user_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
@@ -7641,6 +7778,7 @@ mod node_tests {
             user_tx,
             reply_tx,
             queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: queued_reply_bytes.clone(),
             dropped_replies: AtomicUsize::new(0),
             failed: failed.clone(),
@@ -7755,6 +7893,7 @@ mod node_tests {
                 echo: None,
                 bytes: user_bytes.clone(),
                 queued_bytes: queued_user_bytes.clone(),
+                paste_excess: None,
             })
             .unwrap();
         drop(user_tx);
@@ -7785,6 +7924,7 @@ mod node_tests {
                             echo: None,
                             bytes: reply_bytes.clone(),
                             queued_bytes: queued_reply_bytes.clone(),
+                            paste_excess: None,
                         })
                         .unwrap();
                 }
@@ -7811,6 +7951,7 @@ mod node_tests {
                 echo: None,
                 bytes: Arc::from(&b"u"[..]),
                 queued_bytes: queued_user_bytes.clone(),
+                paste_excess: None,
             })
             .unwrap();
         drop(user_tx);
@@ -7820,6 +7961,7 @@ mod node_tests {
                     echo: None,
                     bytes: Arc::from(&[byte][..]),
                     queued_bytes: queued_reply_bytes.clone(),
+                    paste_excess: None,
                 })
                 .unwrap();
         }

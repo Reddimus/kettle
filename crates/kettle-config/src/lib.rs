@@ -51,6 +51,13 @@ pub const MIN_RECORD_BYTES: u64 = 1024;
 pub const MIN_RECORD_DIRECTORY_BYTES: u64 = 1024 * 1024;
 /// Largest accepted per-pane scrollback byte budget.
 pub const MAX_SCROLLBACK_BYTES: usize = 1 << 40;
+/// Largest text paste, by default (`paste-max-bytes`).
+pub const PASTE_MAX_BYTES_DEFAULT: usize = 64 << 20;
+/// `paste-max-bytes` accepts `PASTE_MAX_BYTES_MIN..=PASTE_MAX_BYTES_LIMIT`.
+/// The ceiling bounds the memory one paste can take whatever the config
+/// says: the clipboard read, the text and its encoded copy.
+pub const PASTE_MAX_BYTES_MIN: usize = 1 << 10;
+pub const PASTE_MAX_BYTES_LIMIT: usize = 256 << 20;
 const NEAR_OPAQUE_BACKGROUND_OPACITY: f32 = 0.99;
 const NATIVE_MATERIAL_BACKGROUND_OPACITY: f32 = 0.86;
 
@@ -103,6 +110,11 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
         "false" | "no" | "off" | "0" | "disabled" | "disable" | "n" => Some(false),
         _ => None,
     }
+}
+
+/// A `paste-max-bytes` value, or `None` outside its range.
+fn parse_paste_max_bytes(s: &str) -> Option<usize> {
+    parse_byte_size(s).filter(|n| (PASTE_MAX_BYTES_MIN..=PASTE_MAX_BYTES_LIMIT).contains(n))
 }
 
 pub(crate) fn parse_byte_size(s: &str) -> Option<usize> {
@@ -1540,6 +1552,9 @@ pub struct Config {
     pub paste_files: PasteFiles,
     /// Confirm unsafe or multi-line terminal pastes (default: auto).
     pub paste_protection: PasteProtection,
+    /// Largest text paste in bytes; a larger one is refused, never cut
+    /// short (default [`PASTE_MAX_BYTES_DEFAULT`]).
+    pub paste_max_bytes: usize,
     /// Paste a clipboard BITMAP (screenshot) as a temporary-PNG path.
     pub paste_images: PasteImages,
     /// Show a short-lived thumbnail receipt after the initiating pane queues a
@@ -3826,6 +3841,7 @@ impl Default for Config {
             keybind_yield: KeybindYield::Auto,
             paste_files: PasteFiles::On,
             paste_protection: PasteProtection::Auto,
+            paste_max_bytes: PASTE_MAX_BYTES_DEFAULT,
             paste_images: PasteImages::On,
             paste_image_preview: true,
             paste_video_preview: true,
@@ -5041,6 +5057,7 @@ impl Config {
                     matches!(v.to_ascii_lowercase().as_str(), "auto" | "off")
                 }
                 "paste-protection" => matches!(v.to_ascii_lowercase().as_str(), "auto" | "always" | "off"),
+                "paste-max-bytes" => parse_paste_max_bytes(v).is_some(),
                 "paste-files" | "paste-images" | "paste-image" => {
                     parse_paste_policy(v).is_some()
                 }
@@ -5673,6 +5690,11 @@ impl Config {
                         "off" => PasteProtection::Off,
                         _ => PasteProtection::Auto,
                     };
+                }
+                "paste-max-bytes" | "paste_max_bytes" => {
+                    if let Some(n) = parse_paste_max_bytes(&e.value) {
+                        cfg.paste_max_bytes = n;
+                    }
                 }
                 "paste-files" => {
                     cfg.paste_files = if parse_paste_policy(&e.value) == Some(false) {
@@ -11493,6 +11515,40 @@ split_horiz = <Control><Shift>j
              record-max-directory-bytes = 0\n",
         );
         assert_eq!(bad.len(), 3, "zero and junk budgets should flag: {bad:?}");
+    }
+
+    #[test]
+    fn paste_max_bytes_parses_within_its_range() {
+        assert_eq!(Config::default().paste_max_bytes, 64 << 20);
+        for (text, bytes) in [
+            ("paste-max-bytes = 16MiB", 16 << 20),
+            ("paste_max_bytes = 256MiB", 256 << 20),
+            ("paste-max-bytes = 1KiB", 1 << 10),
+            ("paste-max-bytes = 100M", 100_000_000),
+        ] {
+            assert_eq!(Config::parse_text(text).paste_max_bytes, bytes, "{text}");
+            assert!(Config::detect_malformed_values(text).is_empty(), "{text}");
+        }
+        // Zero, a value past the ceiling and junk keep the default and are
+        // flagged: a paste is refused past the limit, never cut short.
+        for text in [
+            "paste-max-bytes = 0",
+            "paste-max-bytes = 512",
+            "paste-max-bytes = 257MiB",
+            "paste-max-bytes = 1GiB",
+            "paste-max-bytes = lots",
+        ] {
+            assert_eq!(
+                Config::parse_text(text).paste_max_bytes,
+                PASTE_MAX_BYTES_DEFAULT,
+                "{text}"
+            );
+            assert_eq!(
+                Config::detect_malformed_values(text).len(),
+                1,
+                "{text} is flagged"
+            );
+        }
     }
 
     #[test]

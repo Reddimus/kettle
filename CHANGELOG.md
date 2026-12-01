@@ -467,6 +467,15 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Changed
 
+- Text pastes of up to 64 MiB are accepted; before, a paste over 4 MiB was
+  refused. The new `paste-max-bytes` key sets the limit, from 1 KiB to
+  256 MiB, and a larger paste is still refused with a notice, never cut
+  short. The paste reaches the program in small writes as fast as it reads
+  them, so a large one does not stall the window; keys typed meanwhile wait
+  behind it. The paste confirmation and bracketed-paste sanitizing apply at
+  any size. See
+  [Large pastes](docs/CLIPBOARD-AND-PASTE.md#large-pastes).
+
 - Pasting is faster. Kettle prepares pasted text for the program about seven
   times faster than before (2 ms per MiB instead of 15), so on Linux a 1 MiB
   paste reaches the program in about 14 ms instead of 29.

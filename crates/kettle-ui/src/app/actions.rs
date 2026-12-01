@@ -1805,7 +1805,7 @@ impl App {
             // PRIMARY is the last mouse-highlighted text, distinct from the
             // CLIPBOARD; `paste_primary` reads PRIMARY on Linux and falls back
             // to the clipboard on Wayland/macOS/Windows. It shares `paste_text`
-            // so the LOCAL_PASTE_MAX clamp, bracketed-paste wrap, and broadcast
+            // so the `paste-max-bytes` limit, bracketed-paste wrap, and broadcast
             // scoping all match Action::Paste.
             Action::PastePrimary => self.paste_primary(ws),
             // In-process Quake toggle. Same tri-state

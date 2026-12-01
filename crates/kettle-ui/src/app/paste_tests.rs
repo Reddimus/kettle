@@ -829,10 +829,11 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
 
 #[test]
 fn local_paste_limit_rejects_instead_of_silently_truncating() {
-    let at_limit = "x".repeat(4 << 20);
-    assert!(local_paste_within_limit(&at_limit));
+    let max = kettle_config::PASTE_MAX_BYTES_DEFAULT;
+    let at_limit = "x".repeat(max);
+    assert!(local_paste_within_limit(&at_limit, max));
     let over_limit = format!("{at_limit}y");
-    assert!(!local_paste_within_limit(&over_limit));
+    assert!(!local_paste_within_limit(&over_limit, max));
     assert!(
         input_rejection_message(PaneInputResult::Oversize).is_some(),
         "oversized paste rejection must have visible feedback"
@@ -1350,7 +1351,7 @@ fn coalesced_input_never_exceeds_one_pty_message() {
         fallback: String::new(),
         path: None,
     })]);
-    let limit = kettle_core::term::MAX_LOCAL_ECHO_BYTES;
+    let limit = crate::mux::MAX_USER_INPUT_MESSAGE_BYTES;
     let size = limit / 2 + 1;
     for byte in *b"ab" {
         assert_eq!(
@@ -1394,7 +1395,7 @@ fn bounded_clipboard_errors_reject_paste_with_translated_feedback() {
             kettle_i18n::Text::NotifyBodyClipboardTimeout,
         ),
     ] {
-        let reason = super::paste::clipboard_paste_result(Err(error));
+        let reason = super::paste::clipboard_paste_result(Err(error), 4 << 20);
         assert!(
             reason.is_err(),
             "clipboard budget failure must reject paste with feedback"
@@ -1407,11 +1408,12 @@ fn bounded_clipboard_errors_reject_paste_with_translated_feedback() {
         assert_ne!(en, es);
     }
     assert_eq!(
-        super::paste::clipboard_paste_result(Ok("text".into())).unwrap(),
+        super::paste::clipboard_paste_result(Ok("text".into()), 4 << 20).unwrap(),
         "text"
     );
     assert_eq!(
-        super::paste::clipboard_paste_result(Err(arboard::Error::ContentNotAvailable)).unwrap(),
+        super::paste::clipboard_paste_result(Err(arboard::Error::ContentNotAvailable), 4 << 20)
+            .unwrap(),
         ""
     );
 }
@@ -1419,11 +1421,13 @@ fn bounded_clipboard_errors_reject_paste_with_translated_feedback() {
 #[test]
 fn bounded_clipboard_extra_byte_rejects_instead_of_truncating() {
     use super::paste::clipboard_paste_result;
-    assert!(clipboard_paste_result(Ok("x".repeat(4 << 20))).is_ok());
-    assert_eq!(
-        clipboard_paste_result(Ok("x".repeat((4 << 20) + 1))),
-        Err(kettle_i18n::Text::NotifyBodyClipboardLimitExceeded)
-    );
+    for max in [4 << 20, kettle_config::PASTE_MAX_BYTES_DEFAULT] {
+        assert!(clipboard_paste_result(Ok("x".repeat(max)), max).is_ok());
+        assert_eq!(
+            clipboard_paste_result(Ok("x".repeat(max + 1)), max),
+            Err(kettle_i18n::Text::NotifyBodyClipboardLimitExceeded)
+        );
+    }
 }
 
 /// A paste question as `confirm_text_paste` asks it, with access keys.
