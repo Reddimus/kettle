@@ -500,18 +500,26 @@ date. Recheck that before upgrading a crate or dropping a patch.
   Lines keep their numbers, and every row, `history_size`, `history_origin`
   and `display_offset` stay what the grid without the store gives. The
   line cap evicts from the oldest end, cutting into the oldest line by rows.
-  Before a resize, the newest cold records move back into the ring until it
-  holds what a taller screen pulls plus the hot ring's bound and, for a
-  column change, until the newest cold line ends regular before the ring and
-  the ring's complete lines fill the screen plus that bound at the new width;
-  the column change then decodes each cold line, rewraps it with the grid's
-  own loop and encodes it again, moving the view by the rows below it.
+  Before a taller screen pulls rows, exactly the newest `pull + H - hot`
+  cold rows move back into the ring: whole records while they fit, then the
+  last rows of the next, which cuts that line; it goes on in the ring, the
+  links only its moved rows used are given back, and when it grows again
+  its last live record (at most one segment) is encoded again before the
+  new rows. For a column change the newest cold records also move back
+  until the newest cold line ends regular before the ring and the ring's
+  complete lines fill the screen plus `H` at the new width; the column
+  change then decodes each cold line, rewraps it with the grid's own loop
+  and encodes it again, moving the view by the rows below it. (A later
+  change replaces this with a lazy rewrap that moves only a carry.)
   Clearing partial wraps reads cold rows back without `PARTIAL_WRAPLINE` (a
   per-block epoch) instead of rewriting them. `Index<Line>` serves the cold
   rows near the view from a window of copies that every `&mut` path moving
   the view or its rows refreshes, 16 rows past each side; any other cold row
-  is built into an append-only arena that the next change clears, and
-  `Grid::cold_fallback_reads` counts those. The calls in `grid/rows.rs` read
+  is built into an append-only arena that the next change clears, at most
+  the screen and 32 rows (a read past that gets a blank row and fails a
+  debug assertion), and `Grid::cold_fallback_reads` counts those. The store
+  itself is made with the first row that goes cold, at most 1 KiB before
+  its buffers grow, and dropped when history is cleared. The calls in `grid/rows.rs` read
   cold rows from layout records, or decode one block at a time into a row of
   their own, never into the arena; a row's written end and whether it is
   clear come from layout records too. Decoded blocks (at most 2 MiB) and
@@ -533,8 +541,12 @@ date. Recheck that before upgrading a crate or dropping a patch.
   rows, caps from one cell up) against grids without it on random output,
   resizes, view scrolls, line caps, clears, links and screens, comparing
   every row, count, reader and link charge after every step, and tests each
-  part of the store; `grid/compact_tests.rs` runs without the store. Upstream
-  has no counterpart.
+  part of the store, including history memory line by line against the grid
+  without the store (counted by the test binary's allocator) and read
+  memory for a 300 x 100 view of rows with 30 combining marks a cell;
+  `term/reader_tests.rs` also runs its readers over a two-row hot ring;
+  `grid/compact_tests.rs` runs without the store. Upstream has no
+  counterpart.
 - Local changes: line and screen erases (`EL 0/1/2`, `ED 0/1/2`, `DECSEL`,
   `DECSED`), `ECH`, `ICH`, `DCH`, `LF`, and `IND` clear `input_needs_wrap`
   after operating at the stored cursor, matching xterm (`ClearRight`,

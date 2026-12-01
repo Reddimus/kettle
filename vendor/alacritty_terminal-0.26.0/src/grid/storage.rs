@@ -7,7 +7,7 @@ use std::ops::{ControlFlow, Index, IndexMut, Range};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::cold::codec::Caps;
-use super::cold::store::{ColdStore, VIEW_MARGIN};
+use super::cold::store::{ColdStore, Stats, VIEW_MARGIN};
 use super::{GridCell, Row};
 use crate::index::Line;
 use crate::term::cell::Cell;
@@ -68,7 +68,7 @@ pub struct Storage<T> {
 
     /// The cold store, for a grid of [`Cell`]s; `None` keeps all history
     /// in the ring.
-    cold: Option<Box<Cold<T>>>,
+    cold: Option<Cold<T>>,
 }
 
 /// The hot ring's history rows at most, for a screen of `lines` lines.
@@ -136,10 +136,15 @@ fn cold_config() -> Option<(Option<usize>, Caps)> {
     }
 }
 
-/// A grid's cold store, with the conversions between its rows and the
-/// grid's; only grids of [`Cell`]s have one, so these are identities.
+/// A grid's cold history: the store, made with the first row that goes
+/// cold and dropped when history is cleared, and the conversions between
+/// its rows and the grid's (only grids of [`Cell`]s have one, so these are
+/// identities).
 pub(crate) struct Cold<T> {
-    pub(crate) store: ColdStore,
+    pub(crate) store: Option<Box<ColdStore>>,
+    caps: Caps,
+    /// What stores dropped by a clear had done.
+    past: Stats,
     /// The hot ring's history rows at most (`H`).
     pub(crate) hot_max: usize,
     /// A fixed `hot_max`, from a test configuration.
@@ -156,6 +161,8 @@ impl<T> Clone for Cold<T> {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
+            caps: self.caps,
+            past: self.past,
             hot_max: self.hot_max,
             fixed_hot: self.fixed_hot,
             hold: self.hold,
@@ -172,6 +179,15 @@ impl<T> std::fmt::Debug for Cold<T> {
             .field("store", &self.store)
             .field("hot_max", &self.hot_max)
             .finish_non_exhaustive()
+    }
+}
+
+impl<T> Cold<T> {
+    /// The store, made now if no row went cold yet.
+    fn store_for(&mut self, columns: usize) -> &mut ColdStore {
+        let caps = self.caps;
+        self.store
+            .get_or_insert_with(|| Box::new(ColdStore::new(columns, caps)))
     }
 }
 
@@ -225,7 +241,7 @@ impl<T: Serialize> Serialize for Storage<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{SerializeSeq, SerializeStruct};
 
-        let Some(cold) = &self.cold else {
+        let Some(cold) = self.cold.as_ref().filter(|c| c.store.is_some()) else {
             let mut raw = serializer.serialize_struct("RawStorage", 4)?;
             raw.serialize_field("inner", &self.inner)?;
             raw.serialize_field("zero", &self.zero)?;
@@ -245,7 +261,7 @@ impl<T: Serialize> Serialize for Storage<T> {
                 for line in (bottom - storage.len as i32..bottom).rev() {
                     seq.serialize_element(&storage[Line(line)])?;
                 }
-                let store = &cold.store;
+                let store = cold.store.as_deref().expect("a cold store");
                 let mut result = Ok(());
                 let _ = store.visit(store.base()..store.end(), true, |_, row| {
                     match seq.serialize_element(&(cold.from_cold)(row.clone())) {
@@ -325,15 +341,17 @@ impl<T> Storage<T> {
         if columns > super::cold::codec::MAX_WIDTH {
             return;
         }
-        self.cold = Some(Box::new(Cold {
-            store: ColdStore::new(columns, caps),
+        self.cold = Some(Cold {
+            store: None,
+            caps,
+            past: Stats::default(),
             hot_max: fixed_hot.unwrap_or_else(|| hot_rows_for(self.visible_lines)),
             fixed_hot,
             hold: false,
             view: cold_view::<T>,
             from_cold: from_cold::<T>,
             cells: cold_cells::<T>,
-        }));
+        });
     }
 
     /// Increase the number of lines in the buffer.
@@ -452,10 +470,7 @@ impl<T> Storage<T> {
     /// History rows in the cold store.
     #[inline]
     pub(crate) fn cold_rows(&self) -> usize {
-        match &self.cold {
-            Some(cold) => cold.store.rows() as usize,
-            None => 0,
-        }
+        self.cold().map_or(0, |store| store.rows() as usize)
     }
 
     /// Whether this storage keeps a cold store.
@@ -466,15 +481,37 @@ impl<T> Storage<T> {
 
     #[inline]
     pub(crate) fn cold(&self) -> Option<&ColdStore> {
-        self.cold.as_ref().map(|c| &c.store)
+        self.cold.as_ref()?.store.as_deref()
     }
 
     /// The cold store, for a change; the rows indexing built go.
     #[inline]
     pub(crate) fn cold_mut(&mut self) -> Option<&mut ColdStore> {
-        let cold = self.cold.as_deref_mut()?;
-        cold.store.clear_arena();
-        Some(&mut cold.store)
+        let store = self.cold.as_mut()?.store.as_deref_mut()?;
+        store.clear_arena();
+        Some(store)
+    }
+
+    /// Drop the cold store with every cold row; the next row that goes cold
+    /// makes a new one.
+    pub(crate) fn drop_cold_store(&mut self) {
+        if let Some(cold) = self.cold.as_mut()
+            && let Some(store) = cold.store.take()
+        {
+            cold.past.add(&store.stats());
+        }
+    }
+
+    /// What this storage's cold stores have done, dropped ones included.
+    pub(crate) fn cold_stats(&self) -> Stats {
+        let Some(cold) = self.cold.as_ref() else {
+            return Stats::default();
+        };
+        let mut stats = cold.past;
+        if let Some(store) = cold.store.as_deref() {
+            stats.add(&store.stats());
+        }
+        stats
     }
 
     /// The hot ring's bound, if this storage keeps a cold store.
@@ -486,14 +523,14 @@ impl<T> Storage<T> {
     /// Keep every hot row in the ring until [`Storage::settle_hot`], or
     /// stop.
     pub(crate) fn hold_hot(&mut self, hold: bool) {
-        if let Some(cold) = self.cold.as_deref_mut() {
+        if let Some(cold) = self.cold.as_mut() {
             cold.hold = hold;
         }
     }
 
     /// Fit the hot ring's bound to a screen of `lines` lines.
     pub(crate) fn set_hot_max_for(&mut self, lines: usize) {
-        if let Some(cold) = self.cold.as_deref_mut() {
+        if let Some(cold) = self.cold.as_mut() {
             cold.hot_max = cold.fixed_hot.unwrap_or_else(|| hot_rows_for(lines));
         }
     }
@@ -506,14 +543,15 @@ impl<T> Storage<T> {
 
     /// Call `f` with cold row `line`, rebuilt for the call.
     pub(crate) fn with_cold_row<R>(&self, line: Line, f: impl FnOnce(&Row<T>) -> R) -> R {
-        let cold = self
-            .cold
+        let cold = self.cold.as_ref().expect("a cold row without a cold store");
+        let store = cold
+            .store
             .as_deref()
             .expect("a cold row without a cold store");
         let id = self.cold_id(line);
-        match cold.store.window_row(id) {
+        match store.window_row(id) {
             Some(row) => f((cold.view)(row)),
-            None => f((cold.view)(&cold.store.row(id))),
+            None => f((cold.view)(&store.row(id))),
         }
     }
 
@@ -525,13 +563,16 @@ impl<T> Storage<T> {
         rev: bool,
         mut f: impl FnMut(Line, &Row<T>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        let Some(cold) = self.cold.as_deref() else {
+        let Some(cold) = self.cold.as_ref() else {
+            return ControlFlow::Continue(());
+        };
+        let Some(store) = cold.store.as_deref() else {
             return ControlFlow::Continue(());
         };
         let start = self.cold_id(Line(lines.start));
         let end = self.cold_id(Line(lines.end));
         let shift = lines.start as i64 - start as i64;
-        cold.store.visit(start..end, rev, |id, row| {
+        store.visit(start..end, rev, |id, row| {
             f(Line((id as i64 + shift) as i32), (cold.view)(row))
         })
     }
@@ -574,14 +615,14 @@ impl<T> Storage<T> {
     /// Hold the cold rows near a view `display_offset` rows up from the
     /// bottom, `VIEW_MARGIN` rows past each side, in the view window.
     pub(crate) fn update_view(&mut self, display_offset: usize) {
-        if self.cold.is_none() {
+        if self.cold().is_none() {
             return;
         }
         let top = Line(-(display_offset as i32) - VIEW_MARGIN as i32);
         let bottom = Line(self.visible_lines as i32 - display_offset as i32 + VIEW_MARGIN as i32);
         let want = self.cold_id(top)..self.cold_id(bottom);
-        if let Some(cold) = self.cold.as_deref_mut() {
-            cold.store.set_view(want);
+        if let Some(store) = self.cold_mut() {
+            store.set_view(want);
         }
     }
 
@@ -602,16 +643,21 @@ impl<T> Storage<T> {
     {
         let lines = self.visible_lines;
         let hot = self.len - lines;
-        let Some(cold) = self.cold.as_deref_mut() else {
+        let Some(cold) = self.cold.as_mut() else {
             return 0;
         };
-        cold.store.clear_arena();
-        let cold_rows = cold.store.rows() as usize;
+        let cold_rows = cold
+            .store
+            .as_deref()
+            .map_or(0, |store| store.rows() as usize);
         let history = hot + cold_rows;
         let target = min(history + n, max_history);
         let evict = history + n - target;
         let from_cold = min(evict, cold_rows);
-        cold.store.evict_front(from_cold as u64);
+        if let Some(store) = cold.store.as_deref_mut() {
+            store.clear_arena();
+            store.evict_front(from_cold as u64);
+        }
         let from_hot = min(evict - from_cold, hot);
         let direct = evict - from_cold - from_hot;
         let hot_after = hot - from_hot + (n - direct);
@@ -629,13 +675,14 @@ impl<T> Storage<T> {
         if migrate > 0 {
             let len = self.inner.len();
             let to_cells = cold.cells;
+            let store = cold.store_for(columns);
             for position in (free_from..top).rev() {
                 let mut index = self.zero + position;
                 if index >= len {
                     index -= len;
                 }
                 let row = &self.inner[index];
-                cold.store.push_row(to_cells(row.stored()), row.occ);
+                store.push_row(to_cells(row.stored()), row.occ);
             }
         }
         let new_len = free_from + n;
@@ -664,20 +711,21 @@ impl<T> Storage<T> {
         T: GridCell + Default,
     {
         let hot = self.hot_rows();
-        let Some(cold) = self.cold.as_deref_mut() else {
+        let Some(cold) = self.cold.as_mut() else {
             return;
         };
         let migrate = hot.saturating_sub(cold.hot_max);
         if migrate == 0 {
             return;
         }
-        cold.store.clear_arena();
         let to_cells = cold.cells;
+        let store = cold.store_for(columns);
+        store.clear_arena();
         let len = self.inner.len();
         for position in (self.len - migrate..self.len).rev() {
             let index = (self.zero + position) % len;
             let row = &mut self.inner[index];
-            cold.store.push_row(to_cells(row.stored()), row.occ);
+            store.push_row(to_cells(row.stored()), row.occ);
             *row = Row::new_compact(columns);
         }
         self.len -= migrate;
@@ -686,7 +734,7 @@ impl<T> Storage<T> {
     /// Put `rows`, oldest first, above the oldest hot row: rows promoted
     /// from the cold store.
     pub(crate) fn push_top(&mut self, rows: Vec<Row<Cell>>) {
-        let Some(cold) = self.cold.as_deref() else {
+        let Some(cold) = self.cold.as_ref() else {
             return;
         };
         let from_cold = cold.from_cold;
@@ -702,14 +750,25 @@ impl<T> Storage<T> {
         }
     }
 
+    /// Promote the newest `rows` cold rows into the ring (cutting a line if
+    /// that is where they end).
+    pub(crate) fn promote_rows(&mut self, rows: usize) {
+        let Some(store) = self.cold_mut() else {
+            return;
+        };
+        let rows = store.pop_back_rows(rows as u64);
+        if !rows.is_empty() {
+            self.push_top(rows);
+        }
+    }
+
     /// Promote the newest cold record into the ring; false when the store
     /// is empty.
     pub(crate) fn promote_record(&mut self) -> bool {
-        let Some(cold) = self.cold.as_deref_mut() else {
+        let Some(store) = self.cold_mut() else {
             return false;
         };
-        cold.store.clear_arena();
-        match cold.store.pop_back_record() {
+        match store.pop_back_record() {
             Some(rows) => {
                 self.push_top(rows);
                 true
@@ -896,7 +955,11 @@ impl<T> Storage<T> {
     #[cold]
     #[inline(never)]
     fn cold_index<'a>(&'a self, cold: &'a Cold<T>, line: Line) -> &'a Row<T> {
-        (cold.view)(cold.store.index_row(self.cold_id(line)))
+        let store = cold
+            .store
+            .as_deref()
+            .expect("a cold row without a cold store");
+        (cold.view)(store.index_row(self.cold_id(line), self.visible_lines + 2 * VIEW_MARGIN))
     }
 
     /// Writing a cold row never happens while promotion keeps every row the
@@ -915,7 +978,8 @@ impl<T> Index<Line> for Storage<T> {
     #[inline]
     fn index(&self, index: Line) -> &Self::Output {
         if self.is_cold_line(index)
-            && let Some(cold) = self.cold.as_deref()
+            && let Some(cold) = self.cold.as_ref()
+            && cold.store.is_some()
         {
             return self.cold_index(cold, index);
         }
@@ -927,7 +991,7 @@ impl<T> Index<Line> for Storage<T> {
 impl<T> IndexMut<Line> for Storage<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Self::Output {
-        if self.is_cold_line(index) && self.cold.is_some() {
+        if self.is_cold_line(index) && self.cold().is_some() {
             self.promote_to(index);
         }
         let index = self.compute_index(index);

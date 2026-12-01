@@ -773,7 +773,9 @@ fn run_walks_agree_with_walking_one_row_at_a_time() {
 /// `rows` in the history of a grid with one screen line, which holds a
 /// marker, the cursor on it.
 fn grid_holding(rows: &[Row<Cell>], width: usize) -> Grid<Cell> {
-    let mut grid = Grid::<Cell>::new(1, width, rows.len() * 64 + 1024);
+    // The grid as it was before the cold store: the reference.
+    let new = || Grid::<Cell>::new(1, width, rows.len() * 64 + 1024);
+    let mut grid = crate::grid::with_cold_config(None, new);
     for row in rows {
         grid[Line(0)] = row.clone();
         grid.scroll_up(&(Line(0)..Line(1)), 1);
@@ -1746,7 +1748,9 @@ impl Scene {
 
     fn grid(&self) -> Grid<Cell> {
         let lines = self.lines;
-        let mut grid = Grid::<Cell>::new(lines, self.w, self.rows.len() * 64 + 1024);
+        // The grid as it was before the cold store: the reference.
+        let new = || Grid::<Cell>::new(lines, self.w, self.rows.len() * 64 + 1024);
+        let mut grid = crate::grid::with_cold_config(None, new);
         let (history, screen) = self.rows.split_at(self.rows.len() - lines);
         for row in history {
             grid[Line(0)] = row.clone();
@@ -2527,58 +2531,7 @@ fn offset_delta_sums_the_per_row_walk() {
 
 /// Counts this thread's allocations while a closure runs, so a test can
 /// check that a walk over a line allocates nothing per row.
-mod counting {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    pub struct Counting;
-
-    thread_local! {
-        static COUNT: Cell<Option<u64>> = const { Cell::new(None) };
-    }
-
-    fn count() {
-        let _ = COUNT.try_with(|c| {
-            if let Some(n) = c.get() {
-                c.set(Some(n + 1));
-            }
-        });
-    }
-
-    // SAFETY: every call goes straight to `System`; counting touches only a
-    // thread-local `Cell` that needs no allocation.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            count();
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            count();
-            unsafe { System.alloc_zeroed(layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            count();
-            unsafe { System.realloc(ptr, layout, new_size) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
-
-    /// `f`'s result and the allocations it made on this thread.
-    pub fn allocations<R>(f: impl FnOnce() -> R) -> (R, u64) {
-        COUNT.with(|c| c.set(Some(0)));
-        let r = f();
-        let n = COUNT.with(|c| c.replace(None)).unwrap_or(0);
-        (r, n)
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: counting::Counting = counting::Counting;
+use super::alloc_count as counting;
 
 /// `f`'s result, which must not allocate.
 fn no_alloc<R>(what: &str, f: impl FnOnce() -> R) -> R {

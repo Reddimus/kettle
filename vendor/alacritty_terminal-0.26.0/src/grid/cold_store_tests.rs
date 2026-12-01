@@ -197,6 +197,8 @@ struct Pair {
     /// screen's lines: design section 5.13), so both charge the same bytes,
     /// keep the same links and refuse the same.
     tight_links: bool,
+    /// The model's hot ring bound.
+    hot: usize,
     seed: u64,
     step: usize,
 }
@@ -223,16 +225,17 @@ impl Pair {
                 seg_text: rng.range(1, 400),
             }
         };
+        let hot = rng.range(1, 8);
         let cold = ColdConfig {
-            hot: Some(rng.range(1, 8)),
+            hot: Some(hot),
             caps,
         };
         let oracle = with_cold_config(None, || Term::new(config.clone(), &size, VoidListener));
         let model = with_cold_config(Some(cold), || {
             Term::new(config.clone(), &size, VoidListener)
         });
-        assert!(model.grid().cold_store().is_some());
-        assert!(oracle.grid().cold_store().is_none());
+        assert!(model.grid().keeps_cold_history());
+        assert!(!oracle.grid().keeps_cold_history());
         Self {
             oracle,
             model,
@@ -240,6 +243,7 @@ impl Pair {
             model_parser: ansi::Processor::new(),
             config,
             tight_links,
+            hot,
             seed,
             step: 0,
         }
@@ -320,6 +324,41 @@ fn output(rng: &mut Rng, pair: &Pair) -> String {
     out
 }
 
+/// A line many times longer than the hot ring, complete or still open (the
+/// cursor on it), then a small pull that cuts it, and sometimes more output
+/// on it (made irregular now and then by DCH on a wrapped row) and a column
+/// change.
+fn long_line(rng: &mut Rng, pair: &mut Pair) {
+    let columns = pair.model.columns();
+    let rows = 20 * pair.hot + rng.below(10);
+    let open = rng.chance(1, 2);
+    let mut text = String::from("\r\n");
+    text.push_str(&"q".repeat(columns * rows - rng.below(columns)));
+    if !open {
+        text.push_str("\r\n");
+    }
+    pair.feed(text.as_bytes());
+    compare(pair, false);
+    let lines = pair.model.screen_lines() + rng.range(1, 2);
+    pair.both(|t| t.resize(TermSize::new(columns, lines)));
+    compare(pair, false);
+    if rng.chance(2, 3) {
+        let mut more = "r".repeat(columns * (pair.hot + rng.below(4)));
+        if rng.chance(1, 3) {
+            more.push_str("\x1b[A\x1b[3G\x1b[2P\x1b[B");
+        }
+        more.push_str(&"s".repeat(rng.below(3 * columns)));
+        more.push_str("\r\n");
+        pair.feed(more.as_bytes());
+        compare(pair, false);
+    }
+    if rng.chance(1, 2) {
+        let columns = rng.range(2, 80);
+        let lines = pair.model.screen_lines();
+        pair.both(|t| t.resize(TermSize::new(columns, lines)));
+    }
+}
+
 /// One random step: output, or a resize, a view scroll, a line-cap change,
 /// a clear or a switch of screens.
 fn step(rng: &mut Rng, pair: &mut Pair, reach: &mut Reach) {
@@ -330,6 +369,7 @@ fn step(rng: &mut Rng, pair: &mut Pair, reach: &mut Reach) {
         .cold_store()
         .map_or(0, ColdStore::rows);
     match rng.below(40) {
+        7 if !pair.tight_links && rng.chance(1, 3) => long_line(rng, pair),
         0..=2 => {
             let lines = if pair.tight_links {
                 pair.model.screen_lines()
@@ -529,6 +569,9 @@ fn compare_grids(oracle: &Grid<Cell>, model: &Grid<Cell>, ctx: &str, full: bool)
             });
             assert_eq!(seen.len(), expected.len(), "{ctx}: range lines");
         }
+        // Indexing every row reads cold rows through the arena, past its
+        // bound.
+        super::cold::store::UNBOUNDED_ARENA.with(|u| u.set(true));
         for line in (top.0..=bottom.0).map(Line) {
             assert_same_row(
                 &oracle[line],
@@ -539,6 +582,7 @@ fn compare_grids(oracle: &Grid<Cell>, model: &Grid<Cell>, ctx: &str, full: bool)
                 assert_same_row(&oracle[line], row, &format!("{ctx}: with_row {}", line.0));
             });
         }
+        super::cold::store::UNBOUNDED_ARENA.with(|u| u.set(false));
     }
 }
 
@@ -627,9 +671,7 @@ fn run(seed: u64, steps: usize) -> Reach {
         }
     }
     for grid in [pair.model.grid(), pair.model.primary_grid()] {
-        if let Some(store) = grid.cold_store() {
-            reach.stats.add(&store.stats());
-        }
+        reach.stats.add(&grid.cold_stats());
     }
     reach
 }
@@ -670,6 +712,8 @@ fn the_cold_store_matches_the_grid_without_it() {
     );
     floor(s.compact_rows, 10_000, "rows pushed in compact form");
     floor(s.window_rows, 15_000, "rows the view window decoded");
+    floor(s.rows_cut, 100, "rows promoted by cutting a line");
+    floor(s.regrown_rows, 200, "rows of cut lines encoded again");
 }
 
 // ------------------------------------------------------------ unit tests
@@ -790,7 +834,7 @@ fn rewritten_and_recompacted_rows_go_cold_as_the_grid() {
     same(&t, "history write");
     feed(&mut t, &"\r\n".repeat(8));
     same(&t, "after");
-    assert!(store(&t.1).stats().rows_pushed > 12);
+    assert!(t.1.primary_grid().cold_stats().rows_pushed > 12);
 }
 
 #[test]
@@ -812,7 +856,7 @@ fn wrapped_wide_padded_linked_and_irregular_lines_go_cold() {
     feed(&mut t, "eeeeeeeeeee\x1b[2K\r\n\x1b[8G\u{754c}\r\n");
     feed(&mut t, &"\r\n".repeat(6));
     same(&t, "shapes");
-    let stats = store(&t.1).stats();
+    let stats = t.1.primary_grid().cold_stats();
     assert!(stats.rows_pushed >= 12, "{stats:?}");
     assert!(stats.irregular_lines >= 1, "{stats:?}");
     assert!(stats.blocks_sealed >= 3, "{stats:?}");
@@ -828,7 +872,7 @@ fn eviction_cuts_into_the_oldest_line() {
         feed(&mut t, &format!("{i}\r\n"));
         same(&t, &format!("row {i}"));
     }
-    let stats = store(&t.1).stats();
+    let stats = t.1.primary_grid().cold_stats();
     assert!(stats.head_trims >= 4, "{stats:?}");
     assert_eq!(t.0.grid().history_origin(), t.1.grid().history_origin());
 }
@@ -847,7 +891,7 @@ fn a_head_trim_keeps_a_link_on_the_first_cell_left() {
         feed(&mut t, &format!("{i}\r\n"));
         same(&t, &format!("line {i}"));
     }
-    assert!(store(&t.1).stats().head_trims >= 1);
+    assert!(t.1.primary_grid().cold_stats().head_trims >= 1);
     assert_eq!(t.1.hyperlink_budget().used(), 0);
 }
 
@@ -856,11 +900,11 @@ fn a_taller_screen_promotes_cold_rows() {
     let mut t = terms(10, 3, 1000, 2, TINY);
     let text: String = (0..30).map(|i| format!("row {i}\r\n")).collect();
     feed(&mut t, &text);
-    let before = store(&t.1).stats().records_promoted;
+    let before = t.1.primary_grid().cold_stats().records_promoted;
     t.0.resize(TermSize::new(10, 9));
     t.1.resize(TermSize::new(10, 9));
     same(&t, "taller");
-    assert!(store(&t.1).stats().records_promoted > before);
+    assert!(t.1.primary_grid().cold_stats().records_promoted > before);
     // A limited pull promotes only what the ring needs.
     t.0.resize_pulling_history(TermSize::new(10, 14), 2);
     t.1.resize_pulling_history(TermSize::new(10, 14), 2);
@@ -886,7 +930,7 @@ fn a_column_change_rewraps_cold_lines_as_the_grid() {
         t.0.resize(TermSize::new(to, 3));
         t.1.resize(TermSize::new(to, 3));
         same(&t, &format!("{from} to {to}"));
-        assert!(store(&t.1).stats().reflows >= 1);
+        assert!(t.1.primary_grid().cold_stats().reflows >= 1);
     }
 }
 
@@ -898,11 +942,14 @@ fn clears_and_reset_drop_the_store() {
     assert!(!store(&t.1).is_empty());
     feed(&mut t, "\x1b[3J");
     same(&t, "CSI 3J");
-    assert!(store(&t.1).is_empty());
+    assert!(
+        t.1.primary_grid().cold_store().is_none(),
+        "the store goes with its rows"
+    );
     feed(&mut t, &text);
     feed(&mut t, "\x1bc");
     same(&t, "RIS");
-    assert!(store(&t.1).is_empty());
+    assert!(t.1.primary_grid().cold_store().is_none());
 }
 
 #[test]
@@ -914,7 +961,10 @@ fn the_store_moves_with_the_primary_screen() {
     feed(&mut t, "\x1b[?1049halt screen\r\n\r\n\r\n\r\n");
     same(&t, "alternate");
     assert_eq!(store(&t.1).rows(), rows);
-    assert!(t.1.grid().cold_store().unwrap().is_empty());
+    assert!(
+        t.1.grid().cold_store().is_none(),
+        "the alternate screen keeps no store"
+    );
     t.0.resize(TermSize::new(7, 4));
     t.1.resize(TermSize::new(7, 4));
     same(&t, "alternate resized");
@@ -961,7 +1011,7 @@ fn link_charges_follow_eviction_and_promotion() {
         );
         same(&t, &format!("link {i}"));
     }
-    assert!(store(&t.1).stats().links_dropped >= 3);
+    assert!(t.1.primary_grid().cold_stats().links_dropped >= 3);
     assert_eq!(t.0.hyperlink_budget().used(), t.1.hyperlink_budget().used());
     t.0.resize(TermSize::new(8, 6));
     t.1.resize(TermSize::new(8, 6));
@@ -983,7 +1033,7 @@ fn partial_wraps_clear_on_cold_rows() {
     t.0.resize(TermSize::new(12, 4));
     t.1.resize(TermSize::new(12, 4));
     same(&t, "cleared");
-    assert!(store(&t.1).stats().epochs >= 1);
+    assert!(t.1.primary_grid().cold_stats().epochs >= 1);
 }
 
 #[test]
@@ -1015,4 +1065,204 @@ fn a_cold_grid_serializes_as_the_grid_without_a_store() {
     for line in (oracle.topmost_line().0..oracle.screen_lines() as i32).map(Line) {
         assert_same_row(&oracle[line], &read[line], &format!("read back {}", line.0));
     }
+}
+
+/// Indexing cold rows outside the view builds them into an arena that holds
+/// at most the screen and 32 rows until the next change; the read past
+/// that gets a blank row, counts, and fails a debug assertion.
+#[test]
+fn the_arena_holds_the_screen_and_32_rows() {
+    let mut t = terms(10, 3, 1000, 2, TINY);
+    let text: String = (0..80).map(|i| format!("row {i}\r\n")).collect();
+    feed(&mut t, &text);
+    let grid = t.1.grid();
+    let top = grid.topmost_line().0;
+    for line in top..top + 35 {
+        assert_same_row(&t.0.grid()[Line(line)], &grid[Line(line)], "arena");
+    }
+    assert_eq!(grid.cold_fallback_reads(), 35);
+    let past = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        grid[Line(top + 35)][Column(0)].c
+    }));
+    if cfg!(debug_assertions) {
+        assert!(past.is_err(), "the read past the bound asserts");
+    } else {
+        assert_eq!(past.unwrap(), ' ', "the read past the bound is blank");
+    }
+    assert_eq!(grid.cold_fallback_reads(), 36);
+    // The next change clears it.
+    t.1.scroll_display(Scroll::Delta(1));
+    assert_same_row(&t.0.grid()[Line(top)], &t.1.grid()[Line(top)], "after");
+}
+
+// ------------------------------------------------- promotion by rows
+
+/// A completed line twenty times the hot ring's length, then a pull of one
+/// row: promotion moves at most one row plus the hot ring's bound, the line
+/// stays partly cold, and every row reads back unchanged.
+#[test]
+fn a_pull_promotes_rows_of_a_long_line_not_the_line() {
+    let hot = 4;
+    // Product caps: the line is one record, which the pull cuts.
+    let mut t = terms(10, 3, 10_000, hot, Caps::PRODUCT);
+    feed(
+        &mut t,
+        "\x1b]8;id=a;https://example.com/a\x1b\\head\x1b]8;;\x1b\\",
+    );
+    feed(&mut t, &"long".repeat(10 * 20 * hot / 4));
+    feed(
+        &mut t,
+        "\x1b]8;id=b;https://example.com/b\x1b\\tail\x1b]8;;\x1b\\\r\n",
+    );
+    feed(&mut t, "after\r\n");
+    same(&t, "printed");
+    let cold = store(&t.1).rows();
+    assert!(cold >= 15 * hot as u64, "{cold} cold rows");
+    t.0.resize(TermSize::new(10, 4));
+    t.1.resize(TermSize::new(10, 4));
+    same(&t, "pulled");
+    let moved = cold - store(&t.1).rows();
+    assert!(moved <= 1 + hot as u64, "{moved} rows promoted");
+    assert!(t.1.primary_grid().cold_stats().rows_cut >= 1);
+    // More output, and the cut line's rows go cold again.
+    feed(&mut t, &"more\r\n".repeat(12));
+    same(&t, "after the cut");
+}
+
+/// An open line (the cursor still on it) twenty times the hot ring's
+/// length, cut by a pull, then more output on it: the cut record is encoded
+/// again and the line goes on, rows, links and history as without the store.
+#[test]
+fn a_cut_open_line_grows_again() {
+    let hot = 3;
+    let mut t = terms(8, 2, 10_000, hot, TINY);
+    feed(
+        &mut t,
+        "start\r\n\x1b]8;id=c;https://example.com/c\x1b\\linked\x1b]8;;\x1b\\",
+    );
+    feed(&mut t, &"x".repeat(8 * 20 * hot));
+    same(&t, "open");
+    assert!(store(&t.1).line_open());
+    t.0.resize(TermSize::new(8, 3));
+    t.1.resize(TermSize::new(8, 3));
+    same(&t, "cut");
+    for i in 0..6 {
+        let piece = format!("\x1b]8;id=d{i};https://example.com/d{i}\x1b\\y{i}\x1b]8;;\x1b\\");
+        feed(&mut t, &(piece + &"z".repeat(8 * hot)));
+        same(&t, &format!("grown {i}"));
+    }
+    feed(&mut t, "\r\nend\r\n");
+    same(&t, "ended");
+    assert!(t.1.primary_grid().cold_stats().regrown_rows > 0);
+    assert_eq!(t.0.grid().history_size(), t.1.grid().history_size());
+}
+
+// ------------------------------------------------------ read memory
+
+/// A 300 x 100 view scrolled into cold rows whose every cell has 30
+/// combining marks: the decoded-block cache stays within 2 MiB, the view
+/// window holds the screen and 32 rows, and nothing reads the arena.
+#[test]
+fn read_memory_stays_within_its_bound() {
+    let (columns, lines) = (300, 100);
+    let mut t = terms(columns, lines, 10_000, 8, Caps::PRODUCT);
+    let cell: String = std::iter::once('a')
+        .chain(std::iter::repeat_n('\u{301}', 30))
+        .collect();
+    let row = cell.repeat(columns);
+    for _ in 0..(2 * lines + 100) {
+        feed(&mut t, &row);
+    }
+    let history = t.1.grid().history_size();
+    let hot = t.1.grid().hot_history_rows();
+    assert!(history > hot + lines + 40, "{history} rows of history");
+    // The view wholly in cold rows, with 16 rows on each side.
+    let offset = hot + lines + 20;
+    t.0.scroll_display(Scroll::Delta(offset as i32));
+    t.1.scroll_display(Scroll::Delta(offset as i32));
+    let grid = t.1.grid();
+    let store = grid.cold_store().unwrap();
+    assert_eq!(store.window_rows(), lines + 32);
+    assert!(store.cached_bytes() <= super::cold::store::CACHE_BYTES);
+    let view = -(grid.display_offset() as i32);
+    let before = grid.cold_fallback_reads();
+    for line in view..view + lines as i32 {
+        assert_same_row(&t.0.grid()[Line(line)], &grid[Line(line)], "view");
+    }
+    assert_eq!(
+        grid.cold_fallback_reads(),
+        before,
+        "the view read the arena"
+    );
+}
+
+// ---------------------------------------------------- history memory
+
+/// Heap bytes this thread holds, counted by the test binary's allocator.
+use super::cold::alloc_count as counting;
+
+/// Panes of 1 to `H + 200` lines of history, `seq` output and 100-character
+/// lines at 190 columns, measured line by line with and without the store:
+/// the store's side never holds more than the other plus its fixed overhead
+/// (at most 1 KiB).
+#[test]
+fn history_never_costs_more_than_without_the_store() {
+    for long in [false, true] {
+        let size = TermSize::new(190, 24);
+        let config = Config::default();
+        let start = counting::live();
+        let mut oracle = with_cold_config(None, || Term::new(config.clone(), &size, VoidListener));
+        let oracle_made = counting::live() - start;
+        let start = counting::live();
+        let mut model = Term::new(config.clone(), &size, VoidListener);
+        let model_made = counting::live() - start;
+        let (mut oracle_bytes, mut model_bytes) = (oracle_made, model_made);
+        let hot = super::storage::hot_rows_for(24);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        let mut model_parser: ansi::Processor = ansi::Processor::new();
+        let mut worst = isize::MIN;
+        for i in 0..hot + 200 + 24 {
+            let line = if long {
+                let text = format!("{i:09} {}", "the quick brown fox jumps over ".repeat(3));
+                format!("{}\r\n", &text[..100])
+            } else {
+                format!("{i}\r\n")
+            };
+            let before = counting::live();
+            parser.advance(&mut oracle, line.as_bytes());
+            oracle_bytes += counting::live() - before;
+            let before = counting::live();
+            model_parser.advance(&mut model, line.as_bytes());
+            model_bytes += counting::live() - before;
+            worst = worst.max(model_bytes - oracle_bytes);
+            assert!(
+                model_bytes <= oracle_bytes + 1024,
+                "{} lines of history ({}): {model_bytes} bytes with the store, {oracle_bytes} \
+                 without",
+                oracle.grid().history_size(),
+                if long { "100 characters" } else { "seq" },
+            );
+        }
+        assert!(
+            model
+                .grid()
+                .cold_store()
+                .is_some_and(|store| store.rows() > 100)
+        );
+        eprintln!("long {long}: worst excess {worst} bytes");
+    }
+}
+
+/// Rows compacted to a few cells, rows of only default cells, and rows that
+/// wrap all leave the ring in the form they have and read back as the grid
+/// holds them.
+#[test]
+fn compact_empty_and_wrapping_rows_round_trip() {
+    let mut t = terms(12, 2, 1000, 1, TINY);
+    feed(&mut t, "ab\r\n\r\n\r\n\x1b[44mc\x1b[K\x1b[0m\r\n");
+    feed(&mut t, "wrapping over three rows of twelve\r\n\r\nx\r\n");
+    feed(&mut t, &"\r\n".repeat(6));
+    same(&t, "rows");
+    let stats = t.1.primary_grid().cold_stats();
+    assert!(stats.compact_rows >= 6, "{stats:?}");
 }

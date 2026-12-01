@@ -34,7 +34,7 @@
 //! the codec's caps, links by the terminal's OSC 8 budget. A block that does
 //! not decode reads as blank rows (and fails a debug assertion).
 
-use std::cell::{Cell as StdCell, RefCell, UnsafeCell};
+use std::cell::{Cell as StdCell, OnceCell, RefCell, UnsafeCell};
 use std::cmp::{max, min};
 use std::collections::VecDeque;
 use std::mem;
@@ -292,11 +292,13 @@ impl Parsed {
 
 // ------------------------------------------------------------------ blocks
 
-/// The links a record uses, each with its last stored cell in the record.
+/// The links a record uses, each with its first and last stored cell in
+/// the record: a head trim drops a link whose last cell it removes, a cut
+/// one whose first.
 #[derive(Clone, Debug)]
 struct RecUses {
     rec: u32,
-    links: Vec<(u32, u64)>,
+    links: Vec<(u32, u64, u64)>,
 }
 
 /// A sealed block and what the store keeps beside it.
@@ -344,7 +346,7 @@ impl Entry {
             }
         };
         let mut dropped = false;
-        for (link, _) in uses.map(|u| u.links).unwrap_or_default() {
+        for (link, ..) in uses.map(|u| u.links).unwrap_or_default() {
             dropped |= self.unuse(link);
         }
         dropped
@@ -380,8 +382,8 @@ struct Open {
     rec_open: bool,
     /// Rows of the open record.
     rec_rows: u32,
-    /// Links the open record uses, with their last cell in it.
-    rec_uses: Vec<(u32, u64)>,
+    /// Links the open record uses, with their first and last cell in it.
+    rec_uses: Vec<(u32, u64, u64)>,
     /// Rows pushed into the block.
     rows: u64,
     counts: Vec<u32>,
@@ -436,6 +438,7 @@ impl Window {
 #[derive(Default)]
 struct Arena {
     chunks: UnsafeCell<Vec<Vec<Row<Cell>>>>,
+    rows: StdCell<usize>,
 }
 
 impl Arena {
@@ -457,6 +460,7 @@ impl Arena {
             }
             let chunk = chunks.last_mut().unwrap_unchecked();
             chunk.push(row);
+            self.rows.set(self.rows.get() + 1);
             let row: *const Row<Cell> = chunk.last().unwrap_unchecked();
             &*row
         }
@@ -466,6 +470,7 @@ impl Arena {
         let chunks = self.chunks.get_mut();
         if !chunks.is_empty() {
             chunks.clear();
+            self.rows.set(0);
         }
     }
 }
@@ -504,6 +509,10 @@ pub struct Stats {
     pub window_rows: u64,
     /// Rows pushed in compact form, fewer cells than the width.
     pub compact_rows: u64,
+    /// Rows promoted by cutting a line.
+    pub rows_cut: u64,
+    /// Rows of cut lines encoded again when the line grew.
+    pub regrown_rows: u64,
 }
 
 impl Stats {
@@ -519,6 +528,8 @@ impl Stats {
         self.epochs += other.epochs;
         self.window_rows += other.window_rows;
         self.compact_rows += other.compact_rows;
+        self.rows_cut += other.rows_cut;
+        self.regrown_rows += other.regrown_rows;
     }
 }
 
@@ -535,9 +546,12 @@ pub struct ColdStore {
     /// The width every block is written at.
     width: usize,
     blocks: VecDeque<Entry>,
-    open: Option<Open>,
+    open: Option<Box<Open>>,
     /// Rows of the oldest line's first live record already evicted.
     head: u64,
+    /// Rows of the newest live record promoted to the hot ring: the line
+    /// was cut, and goes on in the ring. Only while no block is open.
+    tail: u64,
     base: u64,
     end: u64,
     /// The newest line goes on in the hot ring.
@@ -555,7 +569,16 @@ pub struct ColdStore {
     /// The open block's reads, by version.
     peek: RefCell<Option<(u64, Arc<OpenPeek>)>>,
     fallback_reads: StdCell<u64>,
+    /// The blank row a fallback read gets once the arena is full.
+    blank: OnceCell<Row<Cell>>,
     stats: Stats,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lets the reader tests' direct-row oracles index cold rows past the
+    /// arena's bound.
+    pub(crate) static UNBOUNDED_ARENA: StdCell<bool> = const { StdCell::new(false) };
 }
 
 impl Clone for ColdStore {
@@ -566,6 +589,7 @@ impl Clone for ColdStore {
             blocks: self.blocks.clone(),
             open: self.open.clone(),
             head: self.head,
+            tail: self.tail,
             base: self.base,
             end: self.end,
             line_open: self.line_open,
@@ -578,6 +602,7 @@ impl Clone for ColdStore {
             decoded: RefCell::new(Lru::new(usize::MAX, false)),
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
+            blank: OnceCell::new(),
             stats: self.stats,
         }
     }
@@ -591,6 +616,7 @@ impl std::fmt::Debug for ColdStore {
             .field("base", &self.base)
             .field("end", &self.end)
             .field("head", &self.head)
+            .field("tail", &self.tail)
             .field("line_open", &self.line_open)
             .finish_non_exhaustive()
     }
@@ -615,6 +641,7 @@ impl ColdStore {
             blocks: VecDeque::new(),
             open: None,
             head: 0,
+            tail: 0,
             base: 0,
             end: 0,
             line_open: false,
@@ -627,6 +654,7 @@ impl ColdStore {
             decoded: RefCell::new(Lru::new(usize::MAX, false)),
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
+            blank: OnceCell::new(),
             stats: Stats::default(),
         }
     }
@@ -674,6 +702,16 @@ impl ColdStore {
         self.fallback_reads.get()
     }
 
+    /// Bytes the decoded-block cache holds.
+    pub fn cached_bytes(&self) -> usize {
+        self.decoded.borrow().bytes
+    }
+
+    /// Rows the view window holds.
+    pub fn window_rows(&self) -> usize {
+        self.window.rows.len()
+    }
+
     /// Sealed blocks, for tests and measurements.
     pub fn sealed_blocks(&self) -> usize {
         self.blocks.len()
@@ -704,7 +742,7 @@ impl ColdStore {
             if self.line_open {
                 b.resume_line(self.carry);
             }
-            self.open = Some(Open {
+            self.open = Some(Box::new(Open {
                 id: self.next_id,
                 b,
                 rec_open: false,
@@ -717,7 +755,7 @@ impl ColdStore {
                 start: self.end,
                 epoch: self.epoch,
                 version: 0,
-            });
+            }));
             self.next_id += 1;
         }
         self.open.as_mut().unwrap()
@@ -728,6 +766,9 @@ impl ColdStore {
     /// `occ` as [`Row`] keeps it. Its last cell's `WRAPLINE` says whether
     /// its line goes on; a row that wraps is never compact.
     pub fn push_row(&mut self, cells: &[Cell], occ: usize) {
+        if self.tail > 0 {
+            self.regrow();
+        }
         let width = self.width;
         debug_assert!(cells.len() <= width, "a row of another width");
         let wraps = cells
@@ -758,8 +799,8 @@ impl ColdStore {
                 };
                 let last = base + i as u64;
                 match open.rec_uses.iter_mut().find(|u| u.0 == index) {
-                    Some(u) => u.1 = last,
-                    None => open.rec_uses.push((index, last)),
+                    Some(u) => u.2 = last,
+                    None => open.rec_uses.push((index, last, last)),
                 }
             }
         }
@@ -809,7 +850,7 @@ impl ColdStore {
         );
         if !open.rec_uses.is_empty() {
             open.counts.resize(open.b.links().len(), 0);
-            for &(link, _) in &open.rec_uses {
+            for &(link, ..) in &open.rec_uses {
                 open.counts[link as usize] += 1;
             }
             open.uses.push_back(RecUses {
@@ -1079,12 +1120,24 @@ impl ColdStore {
     }
 
     /// Cold row `id` for `Index<Line>`: from the view window, or else built
-    /// into the arena, which counts as a fallback read.
-    pub fn index_row(&self, id: u64) -> &Row<Cell> {
+    /// into the arena, which counts as a fallback read. The arena holds at
+    /// most `cap` rows until the next change; a read past that gets a blank
+    /// row (and fails a debug assertion).
+    pub fn index_row(&self, id: u64, cap: usize) -> &Row<Cell> {
         if let Some(row) = self.window.get(id) {
             return row;
         }
         self.fallback_reads.set(self.fallback_reads.get() + 1);
+        #[cfg(test)]
+        let cap = if UNBOUNDED_ARENA.with(StdCell::get) {
+            usize::MAX
+        } else {
+            cap
+        };
+        if self.arena.rows.get() >= cap {
+            debug_assert!(false, "more than {cap} cold rows read outside the view");
+            return self.blank.get_or_init(|| Row::new(self.width));
+        }
         self.arena.alloc(self.row(id))
     }
 
@@ -1339,6 +1392,7 @@ impl ColdStore {
         self.blocks.clear();
         self.open = None;
         self.head = 0;
+        self.tail = 0;
         self.base = self.end;
         self.line_open = false;
         self.carry = LineCarry::default();
@@ -1378,11 +1432,18 @@ impl ColdStore {
                 self.forget(e.id);
                 continue;
             };
+            let newest = self.blocks.len() == 1 && self.open.is_none();
             let e = self.blocks.front_mut().unwrap();
             let rec = e.live.start;
-            let rec_rows = parsed.rows(rec);
+            let cut = if newest && rec + 1 == e.live.end {
+                self.tail
+            } else {
+                0
+            };
+            let rec_rows = parsed.rows(rec) - cut;
             let left = rec_rows - self.head;
             if n >= left {
+                self.tail -= cut;
                 e.live.start += 1;
                 e.start += rec_rows;
                 e.rows -= rec_rows;
@@ -1413,8 +1474,8 @@ impl ColdStore {
                     && u.rec == rec
                 {
                     let gone: Vec<u32> =
-                        u.links.iter().filter(|l| l.1 < cut).map(|l| l.0).collect();
-                    u.links.retain(|l| l.1 >= cut);
+                        u.links.iter().filter(|l| l.2 < cut).map(|l| l.0).collect();
+                    u.links.retain(|l| l.2 >= cut);
                     if u.links.is_empty() {
                         e.uses.pop_front();
                     }
@@ -1470,8 +1531,9 @@ impl ColdStore {
         let decoded = self.decoded(bi);
         let e = &self.blocks[bi];
         let rec = e.live.end - 1;
+        let tail = mem::take(&mut self.tail);
         let (rec_rows, ends_line) = match &parsed {
-            Some(p) => (p.rows(rec), !p.cont(rec)),
+            Some(p) => (p.rows(rec) - tail, !p.cont(rec) && tail == 0),
             None => (e.rows, true),
         };
         let skip = if bi == 0 && rec == e.live.start {
@@ -1542,6 +1604,187 @@ impl ColdStore {
         Some(rows)
     }
 
+    /// Take the newest `rows` cold rows out of the store (all of them at
+    /// most) and return them, oldest first: whole records from the newest
+    /// end while they fit, then the last rows of the next one. That line is
+    /// cut and goes on in the hot ring; the links only its moved rows used
+    /// go (design section 5.5, promoting rows).
+    pub fn pop_back_rows(&mut self, rows: u64) -> Vec<Row<Cell>> {
+        let mut want = min(rows, self.rows());
+        let mut chunks = Vec::new();
+        while want > 0 {
+            self.seal();
+            let Some(bi) = self.blocks.len().checked_sub(1) else {
+                break;
+            };
+            let e = &self.blocks[bi];
+            let rec = e.live.end - 1;
+            let skip = if bi == 0 && rec == e.live.start {
+                self.head
+            } else {
+                0
+            };
+            let Some(parsed) = self.parsed(bi) else {
+                match self.pop_back_record() {
+                    Some(rows) => {
+                        want = want.saturating_sub(rows.len() as u64);
+                        chunks.push(rows);
+                        continue;
+                    }
+                    None => break,
+                }
+            };
+            let live_end = parsed.rows(rec) - self.tail;
+            if want >= live_end - skip {
+                let Some(rows) = self.pop_back_record() else {
+                    break;
+                };
+                want -= rows.len() as u64;
+                chunks.push(rows);
+                continue;
+            }
+            // Cut the record: its last `want` rows go.
+            let from = live_end - want;
+            let decoded = self.decoded_keep(bi, false);
+            let mut out = Vec::with_capacity(want as usize);
+            for row in from..live_end {
+                let mut cells = Row::new(self.width);
+                self.fill_row(
+                    At {
+                        block: bi,
+                        rec,
+                        row,
+                    },
+                    &parsed,
+                    decoded.as_deref(),
+                    &mut cells,
+                );
+                out.push(cells);
+            }
+            let irregular = if self.tail > 0 || parsed.cont(rec) {
+                self.carry.irregular()
+            } else {
+                self.is_irregular(bi, rec)
+            };
+            let cut = from * self.width as u64;
+            let ends_with_lead = parsed.kind_at(rec, cut - 1) == K_LEAD;
+            let e = &mut self.blocks[bi];
+            e.rows -= want;
+            let mut dropped = false;
+            if let Some(u) = e.uses.back_mut()
+                && u.rec == rec
+            {
+                let gone: Vec<u32> = u.links.iter().filter(|l| l.1 >= cut).map(|l| l.0).collect();
+                u.links.retain(|l| l.1 < cut);
+                if u.links.is_empty() {
+                    e.uses.pop_back();
+                }
+                for link in gone {
+                    let gone = e.unuse(link);
+                    self.stats.links_dropped += u64::from(gone);
+                    dropped |= gone;
+                }
+            }
+            let id = e.id;
+            if dropped {
+                self.decoded.get_mut().purge(id);
+            }
+            self.tail += want;
+            self.end -= want;
+            self.line_open = true;
+            self.carry = LineCarry::new(irregular, ends_with_lead);
+            self.stats.rows_cut += want;
+            self.trim_window();
+            chunks.push(out);
+            want = 0;
+        }
+        chunks.reverse();
+        chunks.into_iter().flatten().collect()
+    }
+
+    /// A cut line grows again: re-encode its last live record up to the
+    /// end of its cold rows (at most one segment) into the open block, so
+    /// that the rows that leave the hot ring next go on after them.
+    fn regrow(&mut self) {
+        debug_assert!(self.open.is_none(), "a cut line with an open block");
+        let Some(bi) = self.blocks.len().checked_sub(1) else {
+            self.tail = 0;
+            return;
+        };
+        let rec = self.blocks[bi].live.end - 1;
+        let first = self.blocks[bi].live.start;
+        let Some(parsed) = self.parsed(bi) else {
+            self.tail = 0;
+            return;
+        };
+        let skip = if bi == 0 && rec == first {
+            self.head
+        } else {
+            0
+        };
+        let live_end = parsed.rows(rec) - self.tail;
+        let decoded = self.decoded_keep(bi, false);
+        let mut rows = Vec::with_capacity((live_end - skip) as usize);
+        for row in skip..live_end {
+            let mut cells = Row::new(self.width);
+            self.fill_row(
+                At {
+                    block: bi,
+                    rec,
+                    row,
+                },
+                &parsed,
+                decoded.as_deref(),
+                &mut cells,
+            );
+            rows.push(cells);
+        }
+        // Whether the line began in an earlier record.
+        let goes_on = if rec > first {
+            Some(parsed.cont(rec - 1))
+                .filter(|&c| c)
+                .map(|_| parsed.ends_with_lead(rec - 1))
+        } else if bi > 0 && skip == 0 {
+            let prev = &self.blocks[bi - 1];
+            let last = prev.live.end - 1;
+            self.parsed_entry(prev)
+                .filter(|p| p.cont(last))
+                .map(|p| p.ends_with_lead(last))
+        } else {
+            None
+        };
+        // Take the record out, as promotion would, and push its rows again.
+        let irregular = self.carry.irregular();
+        let e = &mut self.blocks[bi];
+        e.live.end -= 1;
+        e.rows -= live_end;
+        e.release(rec, false);
+        if e.irregular.back() == Some(&rec) {
+            e.irregular.pop_back();
+        }
+        let id = e.id;
+        if e.live.is_empty() {
+            self.blocks.pop_back();
+            if self.blocks.is_empty() {
+                self.head = 0;
+            }
+        }
+        self.forget(id);
+        self.tail = 0;
+        self.end -= live_end - skip;
+        if self.is_empty() {
+            self.base = self.end;
+        }
+        self.line_open = goes_on.is_some();
+        if let Some(lead) = goes_on {
+            self.carry = LineCarry::new(irregular, lead);
+        }
+        self.stats.regrown_rows += rows.len() as u64;
+        for row in &rows {
+            self.push_row(row.stored(), row.occ);
+        }
+    }
+
     /// Whether the newest cold line ends irregular (design section 5.3).
     pub fn newest_irregular(&self) -> bool {
         if self.line_open() {
@@ -1573,6 +1816,7 @@ impl ColdStore {
         let from = self.width;
         self.seal();
         debug_assert!(!self.line_open(), "reflowing an open cold line");
+        debug_assert_eq!(self.tail, 0, "reflowing a cut line");
         let old = mem::take(&mut self.blocks);
         let head = mem::take(&mut self.head);
         let base = self.base;
@@ -1580,6 +1824,7 @@ impl ColdStore {
         self.window.clear();
         self.window.want = 0..0;
         self.arena.clear();
+        self.blank.take();
         self.layouts.get_mut().clear();
         self.decoded.get_mut().clear();
         self.peek.get_mut().take();

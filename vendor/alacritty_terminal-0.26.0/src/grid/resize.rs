@@ -106,8 +106,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         } else {
             0
         };
-        while self.raw.cold_rows() > 0 && self.raw.hot_rows() < pulled + hot_max {
-            self.raw.promote_record();
+        // Rows, not lines: exactly what the pull needs past the margin.
+        let need = (pulled + hot_max).saturating_sub(self.raw.hot_rows());
+        if need > 0 {
+            self.raw.promote_rows(need);
         }
         if !widths {
             return;

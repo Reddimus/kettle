@@ -694,9 +694,7 @@ impl<T> Grid<T> {
         // Explicitly purge all lines from history.
         let removed = self.history_size();
         let cold = self.raw.cold_rows();
-        if let Some(store) = self.raw.cold_mut() {
-            store.clear();
-        }
+        self.raw.drop_cold_store();
         self.raw.shrink_lines(removed - cold);
         // Keep the first active-screen row's document identifier stable:
         // before the purge it was `origin + removed`, afterwards history is
@@ -722,6 +720,17 @@ impl<T> Grid<T> {
         self.raw
             .cold()
             .map_or(0, cold::store::ColdStore::fallback_reads)
+    }
+
+    /// Whether this grid keeps history past its hot ring in a cold store.
+    #[inline]
+    pub fn keeps_cold_history(&self) -> bool {
+        self.raw.is_cold()
+    }
+
+    /// What this grid's cold stores have done, for tests and measurements.
+    pub fn cold_stats(&self) -> cold::store::Stats {
+        self.raw.cold_stats()
     }
 
     /// History rows in the hot ring.

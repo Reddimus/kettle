@@ -9,6 +9,8 @@
 //! `Storage` moves rows that leave its hot ring into it, and reads them
 //! back through it.
 
+#[cfg(test)]
+pub(crate) mod alloc_count;
 pub mod codec;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod fuzzing;

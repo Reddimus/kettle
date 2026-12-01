@@ -3,7 +3,8 @@
 //! (`search/legacy.rs`), on varied output (`varied_output.rs`).
 
 use crate::event::VoidListener;
-use crate::grid::{Dimensions, Scroll};
+use crate::grid::cold::codec::Caps;
+use crate::grid::{ColdConfig, Dimensions, Scroll, with_cold_config};
 use crate::index::{Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{MAX_SEMANTIC_EXPANSION_CELLS, Selection, SelectionType};
 use crate::term::Term;
@@ -344,10 +345,65 @@ fn every_seed_starts_its_own_stream() {
 fn terms(seed: u64, count: usize) -> impl Iterator<Item = (Rng, Term<VoidListener>, String)> {
     let mut rng = Rng::new(seed);
     (0..count).map(move |case| {
-        let term = varied_term(&mut rng, 40);
+        let term = with_cold_config(cold(), || varied_term(&mut rng, 40));
         let case = format!("seed {seed:#x} case {case}");
         (Rng::new(rng.below(usize::MAX) as u64), term, case)
     })
+}
+
+thread_local! {
+    /// How the terminals of these tests keep history: the product's hot
+    /// ring, or (the `_over_cold_rows` variants) a two-row ring with tiny
+    /// caps, so that the readers walk cold rows, decoded through the row
+    /// calls, while the direct readers index them.
+    static COLD: std::cell::Cell<Option<ColdConfig>> = const { std::cell::Cell::new(None) };
+}
+
+fn cold() -> Option<ColdConfig> {
+    COLD.with(|c| c.get()).or(Some(ColdConfig {
+        hot: None,
+        caps: Caps::PRODUCT,
+    }))
+}
+
+/// Run `test` with terminals whose history is mostly cold. The direct row
+/// readers index every cold row they read, past the arena's bound.
+fn over_cold_rows(test: fn()) {
+    crate::grid::cold::store::UNBOUNDED_ARENA.with(|u| u.set(true));
+    COLD.with(|c| {
+        c.set(Some(ColdConfig {
+            hot: Some(2),
+            caps: Caps {
+                block_text: 200,
+                block_attr: 600,
+                block_layout: 200,
+                block_records: 5,
+                seg_cells: 40,
+                seg_text: 40,
+            },
+        }))
+    });
+    test();
+}
+
+#[test]
+fn walks_match_direct_row_reads_over_cold_rows() {
+    over_cold_rows(walks_match_direct_row_reads);
+}
+
+#[test]
+fn motions_match_direct_row_reads_over_cold_rows() {
+    over_cold_rows(motions_match_direct_row_reads);
+}
+
+#[test]
+fn copies_match_direct_row_reads_over_cold_rows() {
+    over_cold_rows(copies_match_direct_row_reads);
+}
+
+#[test]
+fn searches_match_direct_row_reads_over_cold_rows() {
+    over_cold_rows(searches_match_direct_row_reads);
 }
 
 #[test]
@@ -406,7 +462,14 @@ fn searches_match_direct_row_reads() {
         .map(|pattern| RegexSearch::new(pattern).unwrap())
         .collect();
     let mut history_rows = 0;
-    for (mut rng, term, case) in terms(0x5eed_0004, 200) {
+    // The direct readers index every cell; over cold rows each read
+    // rebuilds its row, so that variant takes a fifth of the cases.
+    let (cases, floor) = if COLD.with(|c| c.get()).is_some() {
+        (40, 300)
+    } else {
+        (200, HISTORY_ROWS_SEARCHES)
+    };
+    for (mut rng, term, case) in terms(0x5eed_0004, cases) {
         history_rows += term.history_size();
         let top = Point::new(term.topmost_line(), Column(0));
         let bottom = Point::new(term.bottommost_line(), term.last_column());
@@ -417,7 +480,7 @@ fn searches_match_direct_row_reads() {
         }
     }
     assert!(
-        history_rows > HISTORY_ROWS_SEARCHES,
+        history_rows > floor,
         "only {history_rows} history rows"
     );
 }
