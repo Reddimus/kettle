@@ -120,6 +120,8 @@ fn legacy_selection_at(grid: &Grid<Cell>, line: i32, col: usize) -> Option<(Poin
 
 #[test]
 fn hint_readers_match_legacy() {
+    // The direct-row oracle indexes every history row, cold ones included.
+    alacritty_terminal::grid::unbounded_cold_reads(true);
     // Tokens found across a wrap, so a generator that stops wrapping them
     // fails.
     let mut wrapped_tokens = 0;

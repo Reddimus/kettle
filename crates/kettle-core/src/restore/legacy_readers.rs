@@ -202,6 +202,8 @@ fn legacy_snapshot_from<T: EventListener>(
 
 #[test]
 fn restore_readers_match_legacy() {
+    // The direct-row oracle indexes every history row, cold ones included.
+    alacritty_terminal::grid::unbounded_cold_reads(true);
     let mut saved_rows = 0;
     for seed in 0..1_000 {
         let mut rng = Rng::new(seed);

@@ -86,6 +86,8 @@ fn line_feeds(term: &Term<EventProxy>) -> usize {
 }
 
 fn assert_same_grid(whole: &Term<EventProxy>, pieces: &Term<EventProxy>) {
+    // Indexing every row reads cold rows past the arena's bound.
+    alacritty_terminal::grid::unbounded_cold_reads(true);
     let (a, b) = (whole.grid(), pieces.grid());
     assert_eq!(a.history_origin(), b.history_origin());
     assert_eq!(a.history_size(), b.history_size());

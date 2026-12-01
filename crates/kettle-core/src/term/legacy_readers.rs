@@ -210,6 +210,8 @@ fn point(term: &Term<EventProxy>, rng: &mut Rng) -> Point {
 
 #[test]
 fn terminal_readers_match_legacy() {
+    // The direct-row oracle indexes every history row, cold ones included.
+    alacritty_terminal::grid::unbounded_cold_reads(true);
     const KINDS: [SelectionType; 4] = [
         SelectionType::Simple,
         SelectionType::Block,
