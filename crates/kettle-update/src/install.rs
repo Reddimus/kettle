@@ -1717,6 +1717,9 @@ fn expected_linux_destinations() -> Vec<PathBuf> {
         .chain(std::iter::once(
             Path::new(LINUX_CHANGELOG_DESTINATION).join("CHANGELOG-0.x.md"),
         ))
+        .chain(std::iter::once(
+            Path::new(LINUX_MERMAN_LICENSES_DESTINATION).join("README.md"),
+        ))
         .collect()
 }
 
@@ -3398,11 +3401,17 @@ fn apply_staged_update(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 const LINUX_CHANGELOG_DIRECTORY: &str = "docs/changelog";
 
 #[cfg(any(target_os = "linux", test))]
 const LINUX_CHANGELOG_DESTINATION: &str = "share/doc/kettle/docs/changelog";
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const LINUX_MERMAN_LICENSES_DIRECTORY: &str = "docs/licenses/merman";
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const LINUX_MERMAN_LICENSES_DESTINATION: &str = "share/doc/kettle/docs/licenses/merman";
 
 #[cfg(any(target_os = "linux", test))]
 const LINUX_STATIC_INSTALL_MAP: &[(&str, &str, u32)] = &[
@@ -3470,7 +3479,7 @@ const LINUX_STATIC_INSTALL_MAP: &[(&str, &str, u32)] = &[
     ("packaging/linux/kettle.1", "share/man/man1/kettle.1", 0o644),
 ];
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 struct LinuxInstallEntry {
     source: PathBuf,
     destination: PathBuf,
@@ -3490,7 +3499,7 @@ fn is_linux_changelog_archive_name(name: &str) -> bool {
         && (major == "0" || !major.starts_with('0'))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn linux_install_map<'a>(
     package_files: impl IntoIterator<Item = &'a Path>,
 ) -> Result<Vec<LinuxInstallEntry>, UpdateError> {
@@ -3500,49 +3509,75 @@ fn linux_install_map<'a>(
         mode: *mode,
     };
     let mut changelogs = Vec::new();
+    let mut merman_licenses = Vec::new();
     for source in package_files {
-        if !source.starts_with(LINUX_CHANGELOG_DIRECTORY) {
-            continue;
-        }
-        validate_archive_path(source)?;
-        let relative = source
-            .strip_prefix(LINUX_CHANGELOG_DIRECTORY)
-            .map_err(|_| {
+        if source.starts_with(LINUX_CHANGELOG_DIRECTORY) {
+            validate_archive_path(source)?;
+            let relative = source
+                .strip_prefix(LINUX_CHANGELOG_DIRECTORY)
+                .map_err(|_| {
+                    UpdateError::UnsafeArchive(format!(
+                        "invalid changelog archive path {}",
+                        source.display()
+                    ))
+                })?;
+            let mut components = relative.components();
+            let name = match (components.next(), components.next()) {
+                (Some(Component::Normal(name)), None) => name.to_str(),
+                _ => None,
+            }
+            .ok_or_else(|| {
                 UpdateError::UnsafeArchive(format!(
-                    "invalid changelog archive path {}",
+                    "unexpected changelog archive path {}",
                     source.display()
                 ))
             })?;
-        let mut components = relative.components();
-        let name = match (components.next(), components.next()) {
-            (Some(Component::Normal(name)), None) => name.to_str(),
-            _ => None,
+            if !is_linux_changelog_archive_name(name) {
+                return Err(UpdateError::UnsafeArchive(format!(
+                    "unexpected changelog archive file {}",
+                    source.display()
+                )));
+            }
+            changelogs.push(LinuxInstallEntry {
+                source: source.to_path_buf(),
+                destination: Path::new(LINUX_CHANGELOG_DESTINATION).join(name),
+                mode: 0o644,
+            });
+            continue;
         }
-        .ok_or_else(|| {
-            UpdateError::UnsafeArchive(format!(
-                "unexpected changelog archive path {}",
-                source.display()
-            ))
-        })?;
-        if !is_linux_changelog_archive_name(name) {
-            return Err(UpdateError::UnsafeArchive(format!(
-                "unexpected changelog archive file {}",
-                source.display()
-            )));
+        if source.starts_with(LINUX_MERMAN_LICENSES_DIRECTORY) {
+            validate_archive_path(source)?;
+            let relative = source
+                .strip_prefix(LINUX_MERMAN_LICENSES_DIRECTORY)
+                .map_err(|_| {
+                    UpdateError::UnsafeArchive(format!(
+                        "invalid Merman license archive path {}",
+                        source.display()
+                    ))
+                })?;
+            if relative.as_os_str().is_empty() {
+                return Err(UpdateError::UnsafeArchive(format!(
+                    "unexpected Merman license archive path {}",
+                    source.display()
+                )));
+            }
+            validate_archive_path(relative)?;
+            merman_licenses.push(LinuxInstallEntry {
+                source: source.to_path_buf(),
+                destination: Path::new(LINUX_MERMAN_LICENSES_DESTINATION).join(relative),
+                mode: 0o644,
+            });
         }
-        changelogs.push(LinuxInstallEntry {
-            source: source.to_path_buf(),
-            destination: Path::new(LINUX_CHANGELOG_DESTINATION).join(name),
-            mode: 0o644,
-        });
     }
     changelogs.sort_by(|left, right| left.source.cmp(&right.source));
+    merman_licenses.sort_by(|left, right| left.source.cmp(&right.source));
 
     let mut map = LINUX_STATIC_INSTALL_MAP
         .iter()
         .map(static_entry)
         .collect::<Vec<_>>();
     map.extend(changelogs);
+    map.extend(merman_licenses);
 
     let mut destinations = std::collections::HashSet::new();
     for entry in &map {
@@ -7125,6 +7160,128 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn linux_update_maps_every_merman_notice_within_entry_limits() {
+        fn collect_relative_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) {
+            let mut entries = fs::read_dir(current)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .collect::<Vec<_>>();
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                let path = entry.path();
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                assert!(
+                    !metadata.file_type().is_symlink(),
+                    "unexpected symlink in repository tree: {}",
+                    path.display()
+                );
+                if metadata.is_dir() {
+                    collect_relative_files(root, &path, out);
+                } else {
+                    out.push(path.strip_prefix(root).unwrap().to_path_buf());
+                }
+            }
+        }
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut merman_files = Vec::new();
+        collect_relative_files(
+            &repo_root,
+            &repo_root.join(LINUX_MERMAN_LICENSES_DIRECTORY),
+            &mut merman_files,
+        );
+        assert!(
+            !merman_files.is_empty(),
+            "docs/licenses/merman must contain license notices"
+        );
+
+        let mut changelog_files = Vec::new();
+        collect_relative_files(
+            &repo_root,
+            &repo_root.join(LINUX_CHANGELOG_DIRECTORY),
+            &mut changelog_files,
+        );
+        let mut shell_files = Vec::new();
+        collect_relative_files(
+            &repo_root,
+            &repo_root.join("shell-integration"),
+            &mut shell_files,
+        );
+
+        let package_files = merman_files
+            .iter()
+            .chain(changelog_files.iter())
+            .map(PathBuf::as_path);
+        let mapped = linux_install_map(package_files).expect("valid Linux install map");
+
+        for source in &merman_files {
+            let expected_destination = Path::new("share/doc/kettle").join(source);
+            assert!(
+                mapped.iter().any(|entry| {
+                    entry.source == *source
+                        && entry.destination == expected_destination
+                        && entry.mode == 0o644
+                }),
+                "Linux install map missed {} -> {}",
+                source.display(),
+                expected_destination.display()
+            );
+        }
+
+        // Verify the full Linux release stays within MAX_ARCHIVE_ENTRIES for
+        // archive entries (files + manifest + kettle root dir), installed files,
+        // and unique parent directories.
+        let mut destinations = mapped
+            .iter()
+            .map(|entry| entry.destination.clone())
+            .collect::<Vec<_>>();
+        for shell in &shell_files {
+            let relative = shell.strip_prefix("shell-integration").unwrap();
+            destinations.push(Path::new("share/kettle/shell-integration").join(relative));
+        }
+        destinations.push(PathBuf::from("bin/kettle"));
+        destinations.push(PathBuf::from("bin/kettle-media-worker"));
+        destinations.push(PathBuf::from("share/kettle/install.json"));
+        destinations.push(PathBuf::from(UNIX_INSTALL_PROVENANCE_FILE));
+        assert!(
+            destinations.len() <= MAX_ARCHIVE_ENTRIES,
+            "installed Linux file count {} exceeds MAX_ARCHIVE_ENTRIES ({MAX_ARCHIVE_ENTRIES})",
+            destinations.len()
+        );
+
+        let archive_entries = mapped.len() + shell_files.len() + 2 + 1 + 1;
+        assert!(
+            archive_entries <= MAX_ARCHIVE_ENTRIES,
+            "Linux archive entry count {archive_entries} exceeds MAX_ARCHIVE_ENTRIES ({MAX_ARCHIVE_ENTRIES})"
+        );
+
+        let mut directories = std::collections::BTreeSet::new();
+        for destination in &destinations {
+            let mut current = destination.parent();
+            while let Some(dir) = current {
+                if dir.as_os_str().is_empty() {
+                    break;
+                }
+                directories.insert(dir.to_path_buf());
+                current = dir.parent();
+            }
+        }
+        assert!(
+            directories.len() <= MAX_ARCHIVE_ENTRIES,
+            "installed Linux directory count {} exceeds MAX_ARCHIVE_ENTRIES ({MAX_ARCHIVE_ENTRIES})",
+            directories.len()
+        );
+
+        // Case-aliased collisions under docs/licenses/merman are rejected.
+        let collision = [
+            Path::new("docs/licenses/merman/README.md"),
+            Path::new("docs/licenses/merman/readme.md"),
+        ];
+        assert!(linux_install_map(collision).is_err());
+    }
+
     #[test]
     fn archive_hardening_tests_have_no_test_only_extractor() {
         let source = include_str!("install.rs");
@@ -9293,6 +9450,9 @@ mod tests {
         assert!(installer.contains(&format!(
             "UPDATER_CHANGELOG_DIRECTORY = \"{LINUX_CHANGELOG_DESTINATION}\""
         )));
+        assert!(installer.contains(
+            "UPDATER_MERMAN_LICENSES_DIRECTORY = \"share/doc/kettle/docs/licenses/merman\""
+        ));
         assert!(installer.contains("UPDATER_SHELL_DIRECTORY = \"share/kettle/shell-integration\""));
     }
 
@@ -10166,6 +10326,17 @@ mod tests {
                 include_bytes!("../../../docs/licenses/tokyonight.nvim/README.md").as_slice(),
                 0o644,
             ),
+            (
+                "docs/licenses/merman/README.md",
+                include_bytes!("../../../docs/licenses/merman/README.md").as_slice(),
+                0o755,
+            ),
+            (
+                "docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
+                include_bytes!("../../../docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE")
+                    .as_slice(),
+                0o644,
+            ),
             ("docs/changelog/CHANGELOG-3.x.md", b"3.x".as_slice(), 0o644),
             ("docs/changelog/CHANGELOG-1.x.md", b"1.x".as_slice(), 0o644),
             ("docs/changelog/CHANGELOG-4.x.md", b"4.x".as_slice(), 0o755),
@@ -10549,6 +10720,8 @@ mod tests {
                 "share/doc/kettle/docs/changelog/CHANGELOG-2.x.md",
                 "share/doc/kettle/docs/changelog/CHANGELOG-3.x.md",
                 "share/doc/kettle/docs/changelog/CHANGELOG-4.x.md",
+                "share/doc/kettle/docs/licenses/merman/README.md",
+                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
             ])
             .collect::<Vec<_>>();
         let publications = transaction
@@ -10648,6 +10821,14 @@ mod tests {
                 "share/doc/kettle/docs/licenses/tokyonight.nvim/README.md",
             ),
             (
+                "docs/licenses/merman/README.md",
+                "share/doc/kettle/docs/licenses/merman/README.md",
+            ),
+            (
+                "docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
+                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
+            ),
+            (
                 "docs/changelog/CHANGELOG-0.x.md",
                 "share/doc/kettle/docs/changelog/CHANGELOG-0.x.md",
             ),
@@ -10682,7 +10863,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("the fixture archive must ship {source}: {error}"));
             let got = fs::read(prefix.join(destination))
                 .unwrap_or_else(|error| panic!("{destination} was not installed: {error}"));
-            if source.starts_with("docs/licenses/tokyonight.nvim/") {
+            if source.starts_with("docs/licenses/") {
                 use std::os::unix::fs::PermissionsExt as _;
                 assert_eq!(
                     fs::metadata(prefix.join(destination))

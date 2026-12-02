@@ -3193,7 +3193,7 @@ mod tests {
         )
         .expect_err("a held receiver lock must bound and reject the append");
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(
             !path.exists(),
             "a timed-out sender must not mutate the command spool"

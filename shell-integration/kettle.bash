@@ -224,7 +224,7 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
     "declare -a"*) PROMPT_COMMAND=(__kettle_pc "${PROMPT_COMMAND[@]}" __kettle_prompt_ready) ;;
     *) PROMPT_COMMAND="__kettle_pc${PROMPT_COMMAND:+; $PROMPT_COMMAND}"$'\n__kettle_prompt_ready' ;;
   esac
-  PS1='\[\033]133;B\007\]'"$PS1"
+  PS1="$PS1"'\[\033]133;B\007\]'
   __kettle_command_ready=0
   trap 'if [[ ${__kettle_command_ready:-0} == 1 && $BASH_COMMAND != __kettle_pc &&
       $BASH_COMMAND != __kettle_prompt_ready &&

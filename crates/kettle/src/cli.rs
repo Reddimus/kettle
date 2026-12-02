@@ -9,7 +9,7 @@ pub(crate) const KETTLE_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), env!(
 #[command(
     name = "kettle",
     version = KETTLE_VERSION,
-    about = "A fast terminal emulator for macOS and Linux"
+    about = "A fast, cross-platform terminal emulator"
 )]
 pub(crate) struct Cli {
     /// List every bundled theme and exit.

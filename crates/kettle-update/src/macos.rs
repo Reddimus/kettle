@@ -1871,7 +1871,12 @@ fn install_bundle_update_with_download(
     // deleted here: this process still reads its icon and asset catalog out of
     // those bytes, and pulling the directory away from a live app buys nothing.
     // Startup sweeps it once nothing is running from it.
-    let _ = std::fs::rename(&staging.path, parent.join(format!("{PREVIOUS_PREFIX}{id}")));
+    if let (Some(from_name), Ok(to_name)) = (
+        staging.path.file_name().and_then(|name| c_name(name).ok()),
+        c_name(std::ffi::OsStr::new(&format!("{PREVIOUS_PREFIX}{id}"))),
+    ) {
+        let _ = rename_between(&parent_directory, &from_name, &parent_directory, &to_name);
+    }
 
     Ok(InstallOutcome {
         version: update.version.clone(),
@@ -4306,5 +4311,43 @@ mod tests {
             || sweep_leftovers_beside_with_state_root(&executable, &root.join("state")),
         );
         assert_eq!(lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn rename_between_refuses_to_overwrite_existing_previous_directory() {
+        let temp = kettle_test_support::private_tempdir("kettle-macos-rename-excl-");
+        let root = temp.path();
+        let parent_fd = open_directory(root).unwrap();
+        let staged = format!("{STAGED_PREFIX}1-1");
+        let previous = format!("{PREVIOUS_PREFIX}1-1");
+        std::fs::create_dir(root.join(&staged)).unwrap();
+        std::fs::write(root.join(&staged).join("marker"), b"staged").unwrap();
+        std::fs::create_dir(root.join(&previous)).unwrap();
+        std::fs::write(root.join(&previous).join("marker"), b"existing").unwrap();
+
+        let from = c_name(std::ffi::OsStr::new(&staged)).unwrap();
+        let to = c_name(std::ffi::OsStr::new(&previous)).unwrap();
+        let err = rename_between(&parent_fd, &from, &parent_fd, &to)
+            .expect_err("RENAME_EXCL must refuse overwriting an existing target");
+        assert!(
+            matches!(err, UpdateError::Io(io_err) if io_err.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(
+            std::fs::read(root.join(&staged).join("marker")).unwrap(),
+            b"staged"
+        );
+        assert_eq!(
+            std::fs::read(root.join(&previous).join("marker")).unwrap(),
+            b"existing"
+        );
+
+        let fresh = format!("{PREVIOUS_PREFIX}2-2");
+        let fresh_name = c_name(std::ffi::OsStr::new(&fresh)).unwrap();
+        rename_between(&parent_fd, &from, &parent_fd, &fresh_name).unwrap();
+        assert!(!root.join(&staged).exists());
+        assert_eq!(
+            std::fs::read(root.join(&fresh).join("marker")).unwrap(),
+            b"staged"
+        );
     }
 }

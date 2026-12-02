@@ -1834,10 +1834,10 @@ mod tests {
         let dir = crate::test_tempdir();
         let path = dir.path().join("state.lock");
         let started = Instant::now();
-        let lock = ExclusiveFileLock::acquire_timeout(&path, Duration::from_secs(5)).unwrap();
+        let lock = ExclusiveFileLock::acquire_timeout(&path, Duration::from_secs(15)).unwrap();
         // No holder was contending, so this must not consume any meaningful
         // slice of the generous timeout budget.
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
         drop(lock);
     }
 

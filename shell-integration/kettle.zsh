@@ -220,6 +220,6 @@ __kettle_preexec() {
 }
 add-zsh-hook precmd __kettle_precmd
 add-zsh-hook preexec __kettle_preexec
-if [[ "$PS1" != $'%{\e]133;B\a%}'* ]]; then
-  PS1=$'%{\e]133;B\a%}'"$PS1"
+if [[ "$PS1" != *$'%{\e]133;B\a%}' ]]; then
+  PS1="$PS1"$'%{\e]133;B\a%}'
 fi

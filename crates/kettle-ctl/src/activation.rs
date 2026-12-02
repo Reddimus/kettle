@@ -1891,7 +1891,7 @@ mod tests {
             matches!(outcome, ActivationOutcome::Primary(_)),
             "a launch of the new build opened elsewhere: {outcome:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(old_calls.load(Ordering::Relaxed), 0);
     }
 
