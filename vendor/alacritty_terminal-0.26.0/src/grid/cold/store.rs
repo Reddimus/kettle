@@ -98,7 +98,11 @@ impl<V: Clone> Lru<V> {
     }
 
     fn get(&mut self, key: Key) -> Option<V> {
-        let i = self.entries.iter().position(|e| e.0 == key)?;
+        let last = self.entries.len().checked_sub(1)?;
+        if self.entries[last].0 == key {
+            return Some(self.entries[last].1.clone());
+        }
+        let i = self.entries.iter().rposition(|e| e.0 == key)?;
         let entry = self.entries.remove(i)?;
         let value = entry.1.clone();
         self.entries.push_back(entry);
@@ -547,6 +551,8 @@ pub struct Stats {
     pub rows_cut: u64,
     /// Rows of cut lines encoded again when the line grew.
     pub regrown_rows: u64,
+    /// Blocks decoded on read cache misses.
+    pub blocks_decoded: u64,
 }
 
 impl Stats {
@@ -564,6 +570,7 @@ impl Stats {
         self.compact_rows += other.compact_rows;
         self.rows_cut += other.rows_cut;
         self.regrown_rows += other.regrown_rows;
+        self.blocks_decoded += other.blocks_decoded;
     }
 }
 
@@ -605,8 +612,13 @@ pub struct ColdStore {
     fallback_reads: StdCell<u64>,
     /// The blank row a fallback read gets once the arena is full.
     blank: OnceCell<Box<Row<Cell>>>,
+    /// Reused scratch row for [`ColdStore::visit`], kept empty between visits
+    /// so it retains no cell extras or links.
+    scratch: RefCell<Option<Box<Row<Cell>>>>,
     #[cfg(any(test, feature = "fuzzing"))]
     stats: Stats,
+    #[cfg(any(test, feature = "fuzzing"))]
+    blocks_decoded: StdCell<u64>,
 }
 
 #[cfg(any(test, feature = "fuzzing"))]
@@ -645,8 +657,11 @@ impl Clone for ColdStore {
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
             blank: OnceCell::new(),
+            scratch: RefCell::new(None),
             #[cfg(any(test, feature = "fuzzing"))]
             stats: self.stats,
+            #[cfg(any(test, feature = "fuzzing"))]
+            blocks_decoded: StdCell::new(self.blocks_decoded.get()),
         }
     }
 }
@@ -698,15 +713,21 @@ impl ColdStore {
             peek: RefCell::new(None),
             fallback_reads: StdCell::new(0),
             blank: OnceCell::new(),
+            scratch: RefCell::new(None),
             #[cfg(any(test, feature = "fuzzing"))]
             stats: Stats::default(),
+            #[cfg(any(test, feature = "fuzzing"))]
+            blocks_decoded: StdCell::new(0),
         }
     }
 
     /// What the store has done.
     pub fn stats(&self) -> Stats {
         #[cfg(any(test, feature = "fuzzing"))]
-        return self.stats;
+        return Stats {
+            blocks_decoded: self.blocks_decoded.get(),
+            ..self.stats
+        };
         #[cfg(not(any(test, feature = "fuzzing")))]
         Stats::default()
     }
@@ -754,7 +775,7 @@ impl ColdStore {
     /// and fuzzing builds also keep statistics.)
     pub fn fixed_bytes() -> usize {
         let stats = if cfg!(any(test, feature = "fuzzing")) {
-            mem::size_of::<Stats>()
+            mem::size_of::<Stats>() + mem::size_of::<StdCell<u64>>()
         } else {
             0
         };
@@ -1043,6 +1064,8 @@ impl ColdStore {
         if let Some(d) = self.decoded.borrow_mut().get(key) {
             return Some(d);
         }
+        #[cfg(any(test, feature = "fuzzing"))]
+        self.blocks_decoded.set(self.blocks_decoded.get() + 1);
         let decoded = match (entry, open) {
             (Some(e), _) => codec::decode_block_with(&e.block, &e.links),
             (None, Some(o)) => {
@@ -1269,8 +1292,9 @@ impl ColdStore {
         self.visit_keep(ids, rev, false, f)
     }
 
-    /// [`ColdStore::visit`], keeping what it decodes in the cache when
-    /// `keep` (the view window, which reads the same blocks again).
+    /// [`ColdStore::visit`], keeping what it decodes in the cache when `keep`
+    /// (the view window) or when the visit reads only part of a block (such as
+    /// line-by-line scans), while full-block sweeps leave the cache unchanged.
     fn visit_keep<B>(
         &self,
         ids: Range<u64>,
@@ -1279,7 +1303,27 @@ impl ColdStore {
         mut f: impl FnMut(u64, &Row<Cell>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         let ids = max(ids.start, self.base)..min(ids.end, self.end);
-        let mut scratch = Row::new(self.width);
+        if ids.is_empty() {
+            return ControlFlow::Continue(());
+        }
+        struct ScratchGuard<'a> {
+            slot: &'a RefCell<Option<Box<Row<Cell>>>>,
+            row: Option<Box<Row<Cell>>>,
+        }
+        impl Drop for ScratchGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(mut row) = self.row.take() {
+                    row.clear_cells();
+                    if let Ok(mut slot) = self.slot.try_borrow_mut() {
+                        *slot = Some(row);
+                    }
+                }
+            }
+        }
+        let mut scratch = ScratchGuard {
+            slot: &self.scratch,
+            row: None,
+        };
         let mut next = if rev { ids.end } else { ids.start };
         while ids.contains(&if rev { next.wrapping_sub(1) } else { next }) {
             let id = if rev { next - 1 } else { next };
@@ -1287,13 +1331,12 @@ impl ColdStore {
                 break;
             };
             let parsed = self.parsed(block);
-            let decoded = self.decoded_keep(block, keep);
-            // The block's rows, as ids.
+            // The block's live rows, as ids.
             let (first, stop) = match &parsed {
                 Some(p) => {
                     let first_row = p.before[live.start as usize];
                     let block_end = start + p.before[live.end as usize] - first_row;
-                    (max(start, self.base), block_end)
+                    (max(start, self.base), min(block_end, self.end))
                 }
                 None => (id, id + 1),
             };
@@ -1302,15 +1345,45 @@ impl ColdStore {
             } else {
                 id..min(stop, ids.end)
             };
+            let in_window = !self.window.rows.is_empty()
+                && span.start >= self.window.top
+                && span.end <= self.window.end();
+            if in_window {
+                if rev {
+                    for row_id in span.clone().rev() {
+                        if let Some(row) = self.window.get(row_id) {
+                            f(row_id, row)?;
+                        }
+                    }
+                    next = span.start;
+                } else {
+                    for row_id in span.clone() {
+                        if let Some(row) = self.window.get(row_id) {
+                            f(row_id, row)?;
+                        }
+                    }
+                    next = span.end;
+                }
+                continue;
+            }
+            let scratch: &mut Row<Cell> = scratch.row.get_or_insert_with(|| {
+                self.scratch
+                    .try_borrow_mut()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+                    .unwrap_or_else(|| Box::new(Row::from_vec(Vec::with_capacity(self.width), 0)))
+            });
             let Some(p) = parsed else {
                 // Fail closed: blank rows.
                 for row_id in span.clone() {
                     scratch.refill(|row| row.resize_with(self.width, Cell::default));
-                    f(row_id, &scratch)?;
+                    f(row_id, scratch)?;
                 }
                 next = if rev { span.start } else { span.end };
                 continue;
             };
+            let partial = span.start > first || span.end < stop;
+            let decoded = self.decoded_keep(block, keep || partial);
             let first_row = p.before[live.start as usize];
             let mut walk = |row_id: u64, scratch: &mut Row<Cell>| -> ControlFlow<B> {
                 if let Some(row) = self.window.get(row_id) {
@@ -1328,12 +1401,12 @@ impl ColdStore {
             };
             if rev {
                 for row_id in span.clone().rev() {
-                    walk(row_id, &mut scratch)?;
+                    walk(row_id, scratch)?;
                 }
                 next = span.start;
             } else {
                 for row_id in span.clone() {
-                    walk(row_id, &mut scratch)?;
+                    walk(row_id, scratch)?;
                 }
                 next = span.end;
             }
@@ -1463,6 +1536,7 @@ impl ColdStore {
         self.layouts.get_mut().clear();
         self.decoded.get_mut().clear();
         self.peek.get_mut().take();
+        self.scratch.get_mut().take();
     }
 
     /// Evict the oldest `rows` cold rows (all of them at most); returns how
@@ -1890,6 +1964,7 @@ impl ColdStore {
         self.layouts.get_mut().clear();
         self.decoded.get_mut().clear();
         self.peek.get_mut().take();
+        self.scratch.get_mut().take();
         self.width = to;
         self.end = base;
         self.line_open = false;

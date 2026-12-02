@@ -519,14 +519,17 @@ date. Recheck that before upgrading a crate or dropping a patch.
   blank row and fails a debug assertion; `grid::unbounded_cold_reads`, in test
   and fuzzing builds, lifts the bound for test oracles that index every row),
   and `Grid::cold_fallback_reads` counts those. The store itself is made with
-  the first row that goes cold, 1,000 bytes before its buffers grow, and
+  the first row that goes cold, 1,016 bytes before its buffers grow, and
   dropped when history is cleared; its statistics exist only in test and
   fuzzing builds. The calls in `grid/rows.rs` read cold rows from layout
-  records, or decode one block at a time into a row of their own, never into
+  records, or decode one block at a time into a single reused scratch row
+  (emptied between visits so it retains no extras or links), never into
   the arena; a row's written end and whether it is clear come from layout
   records too. Decoded blocks (at most 2 MiB) and parsed layouts (1 MiB) are
-  cached behind `RefCell`, a fixed amount of read memory per pane, and bulk
-  reads keep nothing, so reading history never makes a line cost more than its
+  cached behind `RefCell`, a fixed amount of read memory per pane: full-block
+  bulk visits keep nothing, partial-block visits (such as line-by-line
+  scans) reuse the 2 MiB LRU cache, and visits covered by the view window
+  skip block decoding, so reading history never makes a line cost more than its
   row did; `Grid` is no longer `Sync`, and is only used under the terminal's
   lock. A block keeps its links beside it with the live records that use each,
   and drops a link once none does, so the OSC 8 budget charges what live cells

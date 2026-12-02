@@ -386,10 +386,25 @@ impl<T> Row<T> {
     /// emptied cell buffer and must leave the row's cells in it. Every cell
     /// counts as occupied, as in [`Row::from_vec`].
     #[inline]
-    pub(crate) fn refill(&mut self, fill: impl FnOnce(&mut Vec<T>)) {
-        self.inner.clear();
+    pub(crate) fn refill(&mut self, fill: impl FnOnce(&mut Vec<T>))
+    where
+        T: GridCell,
+    {
+        T::clear_cells(&mut self.inner);
         fill(&mut self.inner);
         self.occ = self.inner.len();
+        self.compact_len = 0;
+    }
+
+    /// Drop every stored cell without freeing the buffer, so a reused scratch
+    /// row never keeps cell extras or links alive between visits.
+    #[inline]
+    pub(crate) fn clear_cells(&mut self)
+    where
+        T: GridCell,
+    {
+        T::clear_cells(&mut self.inner);
+        self.occ = 0;
         self.compact_len = 0;
     }
 

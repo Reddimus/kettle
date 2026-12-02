@@ -1352,3 +1352,219 @@ fn a_block_past_the_cache_bound_is_used_and_not_kept() {
     grid.with_row(top, |read| assert_same_row(&row, read, "spacer row"));
     assert_eq!(store.cached_bytes(), 0, "a block past the bound was kept");
 }
+
+/// Sequential single-row `visit_rows` calls across multiple sealed blocks
+/// decode each block once (both forward and reverse) and stay within the
+/// decoded-block cache bound.
+#[test]
+fn sequential_single_row_visits_decode_each_block_once() {
+    let mut t = terms(120, 4, 10_000, 4, Caps::PRODUCT);
+    let mut text = String::new();
+    for i in 0..2_200 {
+        text.push_str(&format!("{i:09} {}\r\n", "abcdefghij".repeat(9)));
+    }
+    feed(&mut t, &text);
+    let (oracle, model) = (t.0.grid(), t.1.grid());
+    let sealed = model.cold_store().unwrap().sealed_blocks();
+    assert!(sealed >= 3, "expected multiple sealed blocks, got {sealed}");
+    let top = model.topmost_line().0;
+    let ring_top = model.ring_top_line().0;
+    let open_block = usize::from(model.cold_store().unwrap().rows() > 0).min(1);
+    let expected_max = (sealed + open_block) as u64;
+
+    // Forward single-row scan on a fresh clone (empty decoded cache).
+    let fwd = model.clone();
+    let fwd_store = fwd.cold_store().unwrap();
+    let before = fwd_store.stats().blocks_decoded;
+    for line in top..ring_top {
+        let mut seen = 0usize;
+        let _ = fwd.visit_rows(Line(line)..=Line(line), |got, row| {
+            assert_eq!(got, Line(line));
+            assert_same_row(&oracle[got], row, "fwd single-row visit");
+            seen += 1;
+            ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(seen, 1);
+    }
+    let decoded_fwd = fwd_store.stats().blocks_decoded - before;
+    assert!(
+        decoded_fwd >= sealed as u64 && decoded_fwd <= expected_max,
+        "forward single-row scan decoded {decoded_fwd} blocks for {sealed} sealed"
+    );
+    let cached = fwd_store.cached_bytes();
+    assert!(
+        cached > 0 && cached <= super::cold::store::CACHE_BYTES,
+        "forward cached {cached} bytes"
+    );
+
+    // Reverse single-row scan on a fresh clone (empty decoded cache).
+    let rev = model.clone();
+    let rev_store = rev.cold_store().unwrap();
+    let before = rev_store.stats().blocks_decoded;
+    for line in (top..ring_top).rev() {
+        let mut seen = 0usize;
+        let _ = rev.visit_rows(Line(line)..=Line(line), |got, row| {
+            assert_eq!(got, Line(line));
+            assert_same_row(&oracle[got], row, "rev single-row visit");
+            seen += 1;
+            ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(seen, 1);
+    }
+    let decoded_rev = rev_store.stats().blocks_decoded - before;
+    assert!(
+        decoded_rev >= sealed as u64 && decoded_rev <= expected_max,
+        "reverse single-row scan decoded {decoded_rev} blocks for {sealed} sealed"
+    );
+    let cached = rev_store.cached_bytes();
+    assert!(
+        cached > 0 && cached <= super::cold::store::CACHE_BYTES,
+        "reverse cached {cached} bytes"
+    );
+}
+
+/// Full bulk `visit_rows` and `visit_rows_rev` leave the decoded-block cache
+/// unchanged, whether the cache starts empty, warm, or with a tail-cut newest
+/// record.
+#[test]
+fn bulk_visit_leaves_the_decoded_cache_unchanged() {
+    // Use product caps so the tail-cut newest block holds more rows than
+    // `VIEW_MARGIN` and is not wholly covered by the view window.
+    let mut t = terms(10, 3, 10_000, 4, Caps::PRODUCT);
+    let mut text = String::new();
+    for i in 0..40 {
+        text.push_str(&format!("row {i:03}\r\n"));
+    }
+    // End with a long wrapped line and pull one row so the newest cold block
+    // has a tail-cut record (`tail > 0`).
+    text.push_str(&"q".repeat(10 * 40));
+    text.push_str("\r\n");
+    feed(&mut t, &text);
+    t.0.resize(TermSize::new(10, 4));
+    t.1.resize(TermSize::new(10, 4));
+    assert!(t.1.primary_grid().cold_stats().rows_cut >= 1);
+
+    let (oracle, model) = (t.0.grid(), t.1.grid());
+    let empty = model.clone();
+    assert_eq!(empty.cold_store().unwrap().cached_bytes(), 0);
+    let _ = empty.visit_rows(.., |line, row| {
+        assert_same_row(&oracle[line], row, "bulk fwd");
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(
+        empty.cold_store().unwrap().cached_bytes(),
+        0,
+        "bulk forward visit filled an empty cache"
+    );
+    let _ = empty.visit_rows_rev(.., |line, row| {
+        assert_same_row(&oracle[line], row, "bulk rev");
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(
+        empty.cold_store().unwrap().cached_bytes(),
+        0,
+        "bulk reverse visit filled an empty cache"
+    );
+
+    // Warm the cache with one partial visit, then confirm a bulk visit does
+    // not change `cached_bytes`.
+    let top = empty.topmost_line();
+    let _ = empty.visit_rows(top..=top, |_, _| ControlFlow::<()>::Continue(()));
+    let warmed = empty.cold_store().unwrap().cached_bytes();
+    assert!(warmed > 0);
+    let _ = empty.visit_rows(.., |_, _| ControlFlow::<()>::Continue(()));
+    assert_eq!(empty.cold_store().unwrap().cached_bytes(), warmed);
+    let _ = empty.visit_rows_rev(.., |_, _| ControlFlow::<()>::Continue(()));
+    assert_eq!(empty.cold_store().unwrap().cached_bytes(), warmed);
+}
+
+/// Visiting rows already held by the view window skips block decoding, both
+/// when the whole visit sits in the window and when a wider visit crosses a
+/// block whose rows are all in the window.
+#[test]
+fn visiting_window_rows_does_not_decode_blocks() {
+    let caps = Caps {
+        block_text: 4096,
+        block_attr: 4096,
+        block_layout: 4096,
+        block_records: 8,
+        seg_cells: 64,
+        seg_text: 64,
+    };
+    let mut t = terms(12, 6, 10_000, 4, caps);
+    let text: String = (0..120).map(|i| format!("line {i:04}\r\n")).collect();
+    feed(&mut t, &text);
+    // Scroll into cold history so the window (6 + 32 = 38 rows) covers several
+    // complete 8-row sealed blocks, with cold blocks above and below it.
+    t.0.scroll_display(Scroll::Delta(55));
+    t.1.scroll_display(Scroll::Delta(55));
+    let (oracle, model) = (t.0.grid(), t.1.grid());
+    let view_top = -(model.display_offset() as i32);
+    let view_bottom = view_top + model.screen_lines() as i32 - 1;
+    assert!(view_bottom < model.ring_top_line().0);
+
+    // Clone keeps `window` and starts with an empty decoded-block cache.
+    let copy = model.clone();
+    let store = copy.cold_store().unwrap();
+    let before = store.stats().blocks_decoded;
+    let _ = copy.visit_rows(Line(view_top)..=Line(view_bottom), |line, row| {
+        assert_same_row(&oracle[line], row, "window fwd");
+        ControlFlow::<()>::Continue(())
+    });
+    let _ = copy.visit_rows_rev(Line(view_top)..=Line(view_bottom), |line, row| {
+        assert_same_row(&oracle[line], row, "window rev");
+        ControlFlow::<()>::Continue(())
+    });
+    for line in view_top..=view_bottom {
+        let _ = copy.visit_rows(Line(line)..=Line(line), |got, row| {
+            assert_same_row(&oracle[got], row, "window 1-row");
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    assert_eq!(
+        store.stats().blocks_decoded,
+        before,
+        "visiting window rows decoded a block"
+    );
+    assert_eq!(store.cached_bytes(), 0);
+
+    // A wider range that starts 1 row above the window and ends inside the
+    // window spans an outside block plus at least two full 8-row blocks wholly
+    // inside the window: only the partially-outside block should decode.
+    let copy2 = model.clone();
+    let store2 = copy2.cold_store().unwrap();
+    let before = store2.stats().blocks_decoded;
+    let window_top = view_top - super::cold::store::VIEW_MARGIN as i32;
+    let outside_start = window_top - 1;
+    let inside_end = view_bottom;
+    let _ = copy2.visit_rows(Line(outside_start)..=Line(inside_end), |line, row| {
+        assert_same_row(&oracle[line], row, "mixed range");
+        ControlFlow::<()>::Continue(())
+    });
+    let decoded = store2.stats().blocks_decoded - before;
+    assert_eq!(
+        decoded, 1,
+        "blocks wholly inside the window should not decode (decoded {decoded})"
+    );
+}
+
+/// Reusing a scratch row across visits must drop its cells when a visit ends,
+/// so OSC 8 hyperlink charges go back to zero as soon as their cold rows are
+/// evicted.
+#[test]
+fn visit_scratch_releases_hyperlinks_between_calls() {
+    let mut t = terms(16, 2, 12, 2, TINY);
+    for i in 0..8 {
+        feed(
+            &mut t,
+            &format!("\x1b]8;id=v{i};https://example.com/v{i}\x1b\\link{i}\x1b]8;;\x1b\\\r\n"),
+        );
+    }
+    let top = t.1.grid().topmost_line();
+    let _ =
+        t.1.grid()
+            .visit_rows(top..=top, |_, _| ControlFlow::<()>::Continue(()));
+    // Push plain rows to evict every linked row.
+    feed(&mut t, &"plain\r\n".repeat(20));
+    assert_eq!(t.1.hyperlink_budget().used(), 0);
+}
