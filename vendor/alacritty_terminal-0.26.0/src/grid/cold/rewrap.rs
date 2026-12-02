@@ -70,6 +70,10 @@ impl SmallSet {
             *x = x.saturating_sub(delta);
         }
     }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<u64>()
+    }
 }
 
 impl FromIterator<u64> for SmallSet {

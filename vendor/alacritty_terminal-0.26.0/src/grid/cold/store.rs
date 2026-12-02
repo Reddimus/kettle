@@ -35,6 +35,7 @@
 //! the codec's caps, links by the terminal's OSC 8 budget. A block that does
 //! not decode reads as blank rows (and fails a debug assertion).
 
+use std::borrow::Cow;
 use std::cell::{Cell as StdCell, OnceCell, RefCell, UnsafeCell};
 use std::cmp::{max, min};
 use std::collections::VecDeque;
@@ -1163,10 +1164,10 @@ struct Seg {
 }
 
 /// A resolved encoded line: its segments, shape, active state, and flags.
-struct ResolvedLine {
+struct ResolvedLine<'a> {
     segs: Vec<Seg>,
     shape: Shape,
-    st: State,
+    st: Cow<'a, State>,
     open: bool,
     split_open: bool,
     irregular: bool,
@@ -1460,9 +1461,19 @@ impl ColdStore {
                     bytes += mem::size_of::<EncodedEntry>()
                         + mem::size_of::<Block>()
                         + enc.block.frame_bytes();
-                    bytes += enc.links.len() * mem::size_of::<Option<Hyperlink>>()
-                        + enc.counts.len() * 4;
-                    bytes += enc.states.len() * mem::size_of::<(u32, State)>();
+                    bytes += enc.links.capacity() * mem::size_of::<Option<Hyperlink>>()
+                        + enc.counts.capacity() * mem::size_of::<u32>()
+                        + enc.irregular.capacity() * mem::size_of::<u32>()
+                        + enc.cuts.capacity() * mem::size_of::<(u32, RecCut)>()
+                        + enc.states.capacity() * mem::size_of::<(u32, State)>()
+                        + enc.uses.capacity() * mem::size_of::<RecUses>();
+                    for (_, st) in &enc.states {
+                        bytes += st.alive.heap_bytes();
+                    }
+                    for u in &enc.uses {
+                        bytes += u.spans.capacity() * mem::size_of::<(u32, u32, u32)>()
+                            + u.leads.capacity() * mem::size_of::<(u32, u32)>();
+                    }
                     for link in enc.links.iter().flatten() {
                         bytes += link.id().len() + link.uri().len();
                     }
@@ -1477,6 +1488,13 @@ impl ColdStore {
         }
         if let Some(open) = &self.open {
             bytes += open.b.text_len() + open.b.attr_len();
+            bytes += open.states.capacity() * mem::size_of::<(u32, State)>();
+            for (_, st) in &open.states {
+                bytes += st.alive.heap_bytes();
+            }
+            if let Some(ol) = open.open_line.as_deref() {
+                bytes += ol.st.alive.heap_bytes();
+            }
         }
         bytes
     }
@@ -1538,6 +1556,8 @@ impl ColdStore {
                         } else {
                             r.shape.boundary(r.st.h, r.st.k, self.width as u32)
                         };
+                        let mut st = r.st.into_owned();
+                        st.l = ALL;
 
                         // Move row ownership of the continuing open line to `open`.
                         let e = &mut self.blocks[bi];
@@ -1550,8 +1570,6 @@ impl ColdStore {
                             enc.irregular.pop_back();
                         }
                         enc.version += 1;
-                        let mut st = r.st;
-                        st.l = ALL;
                         open_line = Some(Box::new(OpenLineCarry {
                             st,
                             reflow_pos: prev_e,
@@ -1716,20 +1734,22 @@ impl ColdStore {
                 let st_written = st_ref.map_or(enc.written, |st| st.written);
                 let st_h = st_ref.map_or(0, |st| st.h);
                 let already_irregular = enc.is_irregular(end_rec);
-                if has_cut && st_written && enc.block.width() == width {
-                    // Cut at its written width: re-encode only the last live
-                    // record into the open block, preserving any earlier
-                    // segment chain and head trim.
-                    self.regrow_written();
-                } else if (!st_written || st_h > 0)
+                if (!st_written || st_h > 0)
                     && !already_irregular
                     && !is_regular_single_row(cells, width, wraps, self.open_ends_lead)
                 {
                     // A resized or head-trimmed regular open line just received
                     // an irregular row: split here so its reflow-space state
                     // stays exact and the next column change merges both halves
-                    // through the reference loop.
+                    // through the reference loop. Check this before
+                    // `regrow_written` so a head-trimmed cut prefix cannot flip
+                    // irregular without splitting and mix reflow/written `h`.
                     self.split_resized_open_irregular(bi, end_rec);
+                } else if has_cut && st_written && enc.block.width() == width {
+                    // Cut at its written width: re-encode only the last live
+                    // record into the open block, preserving any earlier
+                    // segment chain and head trim.
+                    self.regrow_written();
                 } else if !st_written
                     && let Some(parsed) = self.parsed_entry_idx(bi)
                     && !enc.rec_chains_next(end_rec, parsed.cont(end_rec))
@@ -1744,9 +1764,9 @@ impl ColdStore {
                             let reflow = meta.reflow();
                             let nonempty = meta.nonempty();
                             let keep_lead = self.open_ends_lead
-                                && enc
-                                    .state_of(end_rec)
-                                    .is_some_and(|s| s.alive.contains(u64::from(reflow)));
+                                && self
+                                    .resolve_line(bi, end_rec)
+                                    .is_some_and(|line| line.st.alive.contains(line.shape.d));
                             RecCut {
                                 reflow,
                                 nonempty,
@@ -2287,7 +2307,7 @@ impl ColdStore {
 
     /// Build the [`Shape`], segment offsets, active [`State`], and flags for
     /// the encoded line ending at `(end_block, end_rec)`.
-    fn resolve_line(&self, end_block: usize, end_rec: u32) -> Option<ResolvedLine> {
+    fn resolve_line(&self, end_block: usize, end_rec: u32) -> Option<ResolvedLine<'_>> {
         let raw_segs = self.line_segments(end_block, end_rec)?;
         let is_last_of_store = self.is_last_record_of_store(end_block, end_rec);
         let split_open = self
@@ -2329,18 +2349,19 @@ impl ColdStore {
             });
         }
 
-        // Look up the stored state or derive the implicit state.
+        // Look up the stored state by reference or derive the implicit state so
+        // read-only queries never clone `State::alive`.
         let stored_state = if end_block < self.blocks.len() {
             self.blocks[end_block]
                 .as_encoded()
-                .and_then(|enc| enc.state_of(end_rec).cloned())
+                .and_then(|enc| enc.state_of(end_rec))
         } else if let Some(o) = self.open.as_ref() {
             let first_rec_ends_open_line =
                 raw_segs[0].0 < self.blocks.len() && o.open_line.is_some();
             if first_rec_ends_open_line {
-                o.open_line.as_deref().map(|ol| ol.st.clone())
+                o.open_line.as_deref().map(|ol| &ol.st)
             } else {
-                o.state_of(end_rec).cloned()
+                o.state_of(end_rec)
             }
         } else {
             None
@@ -2355,15 +2376,15 @@ impl ColdStore {
         };
 
         let st = match stored_state {
-            Some(st) => st,
+            Some(st) => Cow::Borrowed(st),
             None if block_written && self.width as u32 == w0 => {
                 let mut st = rewrap::written_state(&shape);
                 if open {
                     st.k = shape.k0;
                 }
-                st
+                Cow::Owned(st)
             }
-            None => rewrap::natural(&shape, 0, self.width as u32, false),
+            None => Cow::Owned(rewrap::natural(&shape, 0, self.width as u32, false)),
         };
 
         // Sync `shape.lead_end` with whether this open line's last cold row
@@ -2463,7 +2484,7 @@ impl ColdStore {
     /// Fill one row `row_idx` of `line` into `out` at the store's active width.
     fn fill_resolved_row(
         &self,
-        line: &ResolvedLine,
+        line: &ResolvedLine<'_>,
         row_idx: u64,
         single_decoded: Option<&Decoded>,
         keep_cache: bool,
@@ -2641,6 +2662,30 @@ impl ColdStore {
         }
     }
 
+    /// True when sealed encoded record `(block, rec)` is a natural closed
+    /// single-record trivial line at `self.width` (no wide cells, leading
+    /// spacers, stored state, cut, or irregularity), so `fill_written_fast`,
+    /// `row_end`, and `row_occupied` apply directly even after column reflow.
+    #[inline]
+    fn is_fast_natural_trivial_rec(
+        &self,
+        enc: &EncodedEntry,
+        block: usize,
+        rec: u32,
+        parsed: &Parsed,
+    ) -> bool {
+        let Some(meta) = parsed.meta(rec) else {
+            return false;
+        };
+        meta.trivial
+            && !meta.cont
+            && !self.is_last_record_of_store(block, rec)
+            && (enc.states.is_empty() || enc.state_of(rec).is_none())
+            && (enc.cuts.is_empty() || enc.cut_of(rec).is_none())
+            && (enc.irregular.is_empty() || !enc.is_irregular(rec))
+            && (rec == enc.live.start || !enc.rec_chains_next(rec - 1, parsed.cont(rec - 1)))
+    }
+
     /// Cold row `id`, rebuilt (blank if it is not a cold row).
     pub fn row(&self, id: u64) -> Row<Cell> {
         let mut out = Row::new(self.width);
@@ -2660,10 +2705,18 @@ impl ColdStore {
             return out;
         }
         if let Some((at, parsed)) = self.locate_encoded(id) {
-            if self.is_fast_written_block(at.block)
+            let fast_written = self.is_fast_written_block(at.block)
                 && (at.rec == 0 || !parsed.cont(at.rec - 1))
-                && !self.is_last_record_of_store(at.block, at.rec)
-            {
+                && !self.is_last_record_of_store(at.block, at.rec);
+            let fast_natural = !fast_written
+                && self
+                    .blocks
+                    .get(at.block)
+                    .and_then(Entry::as_encoded)
+                    .is_some_and(|enc| {
+                        self.is_fast_natural_trivial_rec(enc, at.block, at.rec, &parsed)
+                    });
+            if fast_written || fast_natural {
                 let decoded = self.decoded(at.block);
                 self.fill_written_fast(at, &parsed, decoded.as_deref(), &mut out);
                 return out;
@@ -2749,6 +2802,17 @@ impl ColdStore {
                 leading_spacer: flags.contains(Flags::LEADING_WIDE_CHAR_SPACER),
             };
         }
+        if self
+            .blocks
+            .get(at.block)
+            .and_then(Entry::as_encoded)
+            .is_some_and(|enc| self.is_fast_natural_trivial_rec(enc, at.block, at.rec, &parsed))
+        {
+            return RowEnd {
+                wraps: at.row + 1 < parsed.rows(at.rec),
+                leading_spacer: false,
+            };
+        }
         let Some(line) = self.resolve_line(at.block, at.rec) else {
             return RowEnd::default();
         };
@@ -2815,6 +2879,19 @@ impl ColdStore {
             }
             let width = self.width as u64;
             let end = parsed.nonempty_end(at.rec);
+            return Column(end.saturating_sub(at.row * width).min(width) as usize);
+        }
+        if self
+            .blocks
+            .get(at.block)
+            .and_then(Entry::as_encoded)
+            .is_some_and(|enc| self.is_fast_natural_trivial_rec(enc, at.block, at.rec, &parsed))
+        {
+            if at.row + 1 < parsed.rows(at.rec) {
+                return Column(self.width);
+            }
+            let width = self.width as u64;
+            let end = u64::from(parsed.meta(at.rec).map_or(0, RecMeta::nonempty));
             return Column(end.saturating_sub(at.row * width).min(width) as usize);
         }
         let Some(line) = self.resolve_line(at.block, at.rec) else {
@@ -2954,16 +3031,15 @@ impl ColdStore {
             let keep_block = keep || partial;
             let decoded = self.decoded_keep(block, keep_block);
             let fast_block = self.is_fast_written_block(block);
-            let live_end = if block < self.blocks.len() {
-                self.blocks[block]
-                    .as_encoded()
-                    .map_or(0, |enc| enc.live.end as usize)
+            let sealed_enc = self.blocks.get(block).and_then(Entry::as_encoded);
+            let live_end = if let Some(enc) = sealed_enc {
+                enc.live.end as usize
             } else {
                 self.open.as_ref().map_or(0, |o| o.b.records())
             };
             let upto = &p.before[..=live_end];
             // Cache the resolved line across consecutive rows of the same line.
-            let mut cached_line: Option<(u32, ResolvedLine)> = None;
+            let mut cached_line: Option<(u32, ResolvedLine<'_>)> = None;
             let mut walk = |row_id: u64, scratch: &mut Row<Cell>| -> ControlFlow<B> {
                 if let Some(row) = self.window.get(row_id) {
                     return f(row_id, row);
@@ -2972,10 +3048,15 @@ impl ColdStore {
                 let rec = upto.partition_point(|&b| b <= off) - 1;
                 let row_in_line = off - upto[rec];
                 let rec_u32 = rec as u32;
-                if fast_block
-                    && (rec_u32 == 0 || !p.cont(rec_u32 - 1))
-                    && !self.is_last_record_of_store(block, rec_u32)
-                {
+                let use_fast = if fast_block {
+                    (rec_u32 == 0 || !p.cont(rec_u32 - 1))
+                        && !self.is_last_record_of_store(block, rec_u32)
+                } else {
+                    sealed_enc.is_some_and(|enc| {
+                        self.is_fast_natural_trivial_rec(enc, block, rec_u32, &p)
+                    })
+                };
+                if use_fast {
                     let at = At {
                         block,
                         rec: rec_u32,
@@ -3335,7 +3416,6 @@ impl ColdStore {
             } else {
                 rewrap::trim_front(&line.shape, &line.st, width, n)
             };
-            count!(self, head_trims += 1);
 
             // Compute the reflow position of the trim point for dropping dead
             // leading segments and pruning links.
@@ -3361,11 +3441,18 @@ impl ColdStore {
             };
 
             // Drop any leading segments whose cells are now wholly evicted.
+            let line_shape_d = line.shape.d;
+            let line_open = line.open;
+            let line_lead_end = line.shape.lead_end();
+            let line_segs = line.segs;
+            drop(line.st);
+            count!(self, head_trims += 1);
+
             let mut dropped_segs = 0usize;
             let mut dropped_reflow = 0u64;
             let mut dropped_written = 0u64;
-            while dropped_segs + 1 < line.segs.len() {
-                let seg = line.segs[dropped_segs];
+            while dropped_segs + 1 < line_segs.len() {
+                let seg = line_segs[dropped_segs];
                 let dead = if raw_written_irregular {
                     seg.written_end <= new_st.h
                 } else {
@@ -3381,7 +3468,7 @@ impl ColdStore {
 
             // Apply the dropped segments from the front of `self.blocks`.
             let mut blocks_popped = 0usize;
-            for seg in &line.segs[..dropped_segs] {
+            for seg in &line_segs[..dropped_segs] {
                 let b = seg.block - blocks_popped;
                 let e = &mut self.blocks[b];
                 let eid = e.id;
@@ -3425,9 +3512,9 @@ impl ColdStore {
             // Prune dead links in the remaining segments of the trimmed line.
             let shifted_h = trim_reflow - dropped_reflow;
             let shifted_l = if raw_written_irregular { ALL } else { new_st.l };
-            let shifted_cold_end = line.shape.d - dropped_reflow;
-            let allow_lead_end = !line.open || self.open_ends_lead;
-            for seg in &line.segs[dropped_segs..] {
+            let shifted_cold_end = line_shape_d - dropped_reflow;
+            let allow_lead_end = !line_open || line_lead_end;
+            for seg in &line_segs[dropped_segs..] {
                 let b = seg.block - blocks_popped;
                 let eid = self.blocks[b].id;
                 let enc = self.blocks[b].as_encoded_mut().unwrap();
@@ -3797,13 +3884,15 @@ impl ColdStore {
                     moved.push(row);
                 }
                 let dec_added = self.blocks_decoded_count() - dec_before;
+                let line_segs = line.segs;
+                drop(line.st);
                 count!(self, promote.blocks += dec_added);
                 count!(self, promote.rows += k);
-                count!(self, records_promoted += line.segs.len() as u64);
+                count!(self, records_promoted += line_segs.len() as u64);
 
                 // Remove every segment of this line from the back of `blocks`.
                 self.blocks[bi].rows -= k;
-                for seg in line.segs.iter().rev() {
+                for seg in line_segs.iter().rev() {
                     let e = &mut self.blocks[seg.block];
                     let eid = e.id;
                     let enc = e.as_encoded_mut().unwrap();
@@ -3846,9 +3935,6 @@ impl ColdStore {
                 moved.push(row);
             }
             let dec_added = self.blocks_decoded_count() - dec_before;
-            count!(self, promote.blocks += dec_added);
-            count!(self, promote.rows += want);
-            count!(self, rows_cut += want);
 
             let raw_written_irregular =
                 line.irregular && !line.split_open && line.st.written && width == line.shape.w0;
@@ -3995,8 +4081,14 @@ impl ColdStore {
             };
 
             // Remove popped trailing segments from the back of `blocks`.
+            let line_irregular = line.irregular;
+            let line_segs = line.segs;
+            drop(line.st);
+            count!(self, promote.blocks += dec_added);
+            count!(self, promote.rows += want);
+            count!(self, rows_cut += want);
             self.blocks[bi].rows -= k;
-            for seg in line.segs[keep_segs..].iter().rev() {
+            for seg in line_segs[keep_segs..].iter().rev() {
                 let e = &mut self.blocks[seg.block];
                 let eid = e.id;
                 let enc = e.as_encoded_mut().unwrap();
@@ -4025,7 +4117,7 @@ impl ColdStore {
             let prune_h = if raw_written_irregular {
                 // Map written `st.h` to reflow offset.
                 let mut rh = 0u64;
-                for seg in &line.segs[..keep_segs] {
+                for seg in &line_segs[..keep_segs] {
                     if new_st.h >= seg.written_end {
                         rh = seg.reflow_end;
                     } else if new_st.h > seg.written_start {
@@ -4042,7 +4134,7 @@ impl ColdStore {
             } else {
                 new_st.h
             };
-            for seg in &line.segs[..keep_segs] {
+            for seg in &line_segs[..keep_segs] {
                 let eid = self.blocks[seg.block].id;
                 let enc = self.blocks[seg.block].as_encoded_mut().unwrap();
                 let d = enc.prune_links(
@@ -4069,7 +4161,7 @@ impl ColdStore {
             if let Some(cut) = new_cut {
                 enc.set_cut(last_seg.rec, cut);
             }
-            if line.irregular {
+            if line_irregular {
                 enc.insert_irregular(last_seg.rec);
             }
             enc.version += 1;
@@ -4078,7 +4170,7 @@ impl ColdStore {
             self.end -= want;
             self.line_open = true;
             self.open_ends_lead = new_ends_lead;
-            self.carry = LineCarry::new(line.irregular, new_ends_lead);
+            self.carry = LineCarry::new(line_irregular, new_ends_lead);
             chunks.push(moved);
             want = 0;
         }
@@ -4211,6 +4303,12 @@ impl ColdStore {
                 .is_some_and(|p| p.ends_with_lead(prev_last.rec))
         });
 
+        let line_h = line.st.h;
+        let line_irregular = line.irregular;
+        let mut prev_segs = line.segs;
+        prev_segs.pop();
+        drop(line.st);
+
         // Remove `end_rec` from `blocks[bi]`.
         let e = &mut self.blocks[bi];
         let eid = e.id;
@@ -4244,11 +4342,11 @@ impl ColdStore {
             prev_owner.rows += prev_rows;
             let prev_enc = prev_owner.as_encoded_mut().unwrap();
             let spans_blocks = prev_segs[0].block != prev_last.block;
-            if spans_blocks || line.st.h > 0 || line.irregular {
+            if spans_blocks || line_h > 0 || line_irregular {
                 prev_enc.set_state(
                     prev_last.rec,
                     State {
-                        h: line.st.h,
+                        h: line_h,
                         k: prev_rows,
                         l: ALL,
                         written: true,
@@ -4256,14 +4354,14 @@ impl ColdStore {
                     },
                 );
             }
-            if line.irregular {
+            if line_irregular {
                 prev_enc.insert_irregular(prev_last.rec);
             }
             prev_enc.version += 1;
             self.purge_layout(prev_id);
             self.line_open = true;
             self.open_ends_lead = prev_ends_lead;
-            self.carry = LineCarry::new(line.irregular, prev_ends_lead);
+            self.carry = LineCarry::new(line_irregular, prev_ends_lead);
         } else {
             if self.is_empty() {
                 self.base = self.end;
@@ -4360,21 +4458,12 @@ impl ColdStore {
         }
         let mut active: Option<ActiveBlock> = None;
 
-        // Pending segments of a logical line that may span records/blocks.
-        #[derive(Clone, Copy)]
-        struct PendingSeg {
-            bi: usize,
-            rec: u32,
-        }
-        let mut pending: Vec<PendingSeg> = Vec::new();
-
-        // Parsed layouts for the current block and any earlier blocks still
-        // referenced by `pending`; older blocks drop immediately once their
-        // continuing line completes, keeping working memory O(1) in history.
-        let mut live_layouts: Vec<(usize, Layout)> = Vec::new();
-        // Mutable copies of `uses` / `links` / `counts` only for active or
-        // pending blocks whose links were pruned on the general path.
-        let mut pruned_entries: Vec<(usize, EncodedEntry)> = Vec::new();
+        // Segments of the continuing logical line currently being assembled
+        // incrementally into `shape_scratch` (zero prior `Layout`s retained).
+        let mut pending_segs: Vec<Seg> = Vec::new();
+        let mut line_segs: Vec<Seg> = Vec::new();
+        // Old blocks `< drop_before` have already been released.
+        let mut drop_before = 0usize;
         // One-block decode cache for irregular runs so adjacent irregular lines
         // in the same block decode that block only once.
         let mut irreg_cache: Option<(usize, Decoded)> = None;
@@ -4391,48 +4480,43 @@ impl ColdStore {
         #[cfg(any(test, feature = "fuzzing"))]
         let mut decoded_blocks_total = 0u64;
 
-        fn layout_of(live_layouts: &[(usize, Layout)], b: usize) -> &Layout {
-            &live_layouts
-                .iter()
-                .rev()
-                .find(|(bi, _)| *bi == b)
-                .expect("layout for live block")
-                .1
-        }
-
         // Helper: flush `active` encoded block slice into `new_blocks`.
         let flush_active = |active: &mut Option<ActiveBlock>,
-                            old_blocks: &[Option<Entry>],
-                            pruned_entries: &mut Vec<(usize, EncodedEntry)>,
+                            old_blocks: &mut [Option<Entry>],
                             new_blocks: &mut VecDeque<Entry>,
                             new_row_cursor: &mut u64,
                             next_id: &mut u64| {
             let Some(act) = active.take() else {
                 return;
             };
-            let pruned_idx = pruned_entries.iter().position(|(b, _)| *b == act.old_bi);
-            let old_e = old_blocks[act.old_bi].as_ref().unwrap();
-            let src = match pruned_idx {
-                Some(i) => &pruned_entries[i].1,
-                None => old_e.as_encoded().unwrap(),
+            let same_live = {
+                let src = old_blocks[act.old_bi]
+                    .as_ref()
+                    .unwrap()
+                    .as_encoded()
+                    .unwrap();
+                act.live == src.live
             };
-            let same_live = act.live == src.live;
-            let enc = if same_live && let Some(i) = pruned_idx {
-                let mut owned = pruned_entries.remove(i).1;
+            let (id, enc) = if same_live {
+                let old_e = old_blocks[act.old_bi].take().unwrap();
+                let id = old_e.id;
+                let BlockKind::Encoded(mut owned) = old_e.kind else {
+                    unreachable!()
+                };
                 owned.states = act.states;
                 owned.cuts = act.cuts;
                 owned.written = false;
                 owned.version += 1;
-                owned
+                (id, owned)
             } else {
-                src.slice(act.live, act.states, act.cuts, false)
-            };
-            let id = if same_live {
-                old_e.id
-            } else {
+                let src = old_blocks[act.old_bi]
+                    .as_ref()
+                    .unwrap()
+                    .as_encoded()
+                    .unwrap();
                 let id = *next_id;
                 *next_id += 1;
-                id
+                (id, Box::new(src.slice(act.live, act.states, act.cuts, false)))
             };
             let start = *new_row_cursor;
             *new_row_cursor += act.rows;
@@ -4440,7 +4524,7 @@ impl ColdStore {
                 id,
                 start,
                 rows: act.rows,
-                kind: BlockKind::Encoded(Box::new(enc)),
+                kind: BlockKind::Encoded(enc),
             });
         };
 
@@ -4449,8 +4533,7 @@ impl ColdStore {
                                irreg_first_id: u64,
                                open: bool,
                                active: &mut Option<ActiveBlock>,
-                               old_blocks: &[Option<Entry>],
-                               pruned_entries: &mut Vec<(usize, EncodedEntry)>,
+                               old_blocks: &mut [Option<Entry>],
                                new_blocks: &mut VecDeque<Entry>,
                                new_row_cursor: &mut u64,
                                next_id: &mut u64,
@@ -4462,14 +4545,7 @@ impl ColdStore {
             if irreg_rows.is_empty() {
                 return;
             }
-            flush_active(
-                active,
-                old_blocks,
-                pruned_entries,
-                new_blocks,
-                new_row_cursor,
-                next_id,
-            );
+            flush_active(active, old_blocks, new_blocks, new_row_cursor, next_id);
             let rows = mem::take(irreg_rows);
             let (out_rows, attribution, carry) = if open {
                 reflow_ref_open(rows, from, to)
@@ -4524,12 +4600,11 @@ impl ColdStore {
         };
 
         // Helper: commit kept segments of a regular line into `active` / `new_blocks`.
-        let commit_segs = |segs: &[PendingSeg],
+        let commit_segs = |segs: &[Seg],
                            new_k: u64,
                            store_state: Option<State>,
                            last_cut: Option<RecCut>,
-                           old_blocks: &[Option<Entry>],
-                           pruned_entries: &mut Vec<(usize, EncodedEntry)>,
+                           old_blocks: &mut [Option<Entry>],
                            active: &mut Option<ActiveBlock>,
                            new_blocks: &mut VecDeque<Entry>,
                            new_row_cursor: &mut u64,
@@ -4539,20 +4614,13 @@ impl ColdStore {
                 let is_last = i == last_i;
                 let extends = active
                     .as_ref()
-                    .is_some_and(|a| a.old_bi == seg.bi && a.live.end == seg.rec);
+                    .is_some_and(|a| a.old_bi == seg.block && a.live.end == seg.rec);
                 if extends {
                     active.as_mut().unwrap().live.end = seg.rec + 1;
                 } else {
-                    flush_active(
-                        active,
-                        old_blocks,
-                        pruned_entries,
-                        new_blocks,
-                        new_row_cursor,
-                        next_id,
-                    );
+                    flush_active(active, old_blocks, new_blocks, new_row_cursor, next_id);
                     *active = Some(ActiveBlock {
-                        old_bi: seg.bi,
+                        old_bi: seg.block,
                         live: seg.rec..seg.rec + 1,
                         rows: 0,
                         states: Vec::new(),
@@ -4570,7 +4638,7 @@ impl ColdStore {
                     if let Some(st) = store_state.clone() {
                         act.states.push((seg.rec, st));
                     }
-                } else if let Some(cut) = old_blocks[seg.bi]
+                } else if let Some(cut) = old_blocks[seg.block]
                     .as_ref()
                     .unwrap()
                     .as_encoded()
@@ -4586,7 +4654,7 @@ impl ColdStore {
 
             // Fast path for clean encoded blocks (zero Layout, zero Shape for
             // ordinary lines, zero cell decoding, and in-place Entry move).
-            let fast_rows = if pending.is_empty() && irreg_rows.is_empty() {
+            let fast_rows = if pending_segs.is_empty() && irreg_rows.is_empty() {
                 let entry_ref = old_blocks[bi].as_ref().unwrap();
                 if let Some(enc) = entry_ref.as_encoded()
                     && enc.irregular.is_empty()
@@ -4616,13 +4684,11 @@ impl ColdStore {
             if let Some(new_rows) = fast_rows {
                 flush_active(
                     &mut active,
-                    &old_blocks,
-                    &mut pruned_entries,
+                    &mut old_blocks,
                     &mut new_blocks,
                     &mut new_row_cursor,
                     &mut next_id,
                 );
-                pruned_entries.clear();
                 let mut moved = old_blocks[bi].take().unwrap();
                 if moved.start >= below {
                     offset += new_rows as i64 - moved.rows as i64;
@@ -4636,12 +4702,16 @@ impl ColdStore {
                 enc.written = false;
                 enc.version += 1;
                 new_blocks.push_back(moved);
+                while drop_before <= bi {
+                    old_blocks[drop_before] = None;
+                    drop_before += 1;
+                }
                 continue;
             }
 
             // Raw entry: already materialized rows from an earlier irregular run.
             if matches!(old_blocks[bi].as_ref().unwrap().kind, BlockKind::Raw(_)) {
-                debug_assert!(pending.is_empty(), "raw block inside an encoded line");
+                debug_assert!(pending_segs.is_empty(), "raw block inside an encoded line");
                 let moved = old_blocks[bi].take().unwrap();
                 let end = moved.end();
                 let BlockKind::Raw(raw) = moved.kind else {
@@ -4661,8 +4731,7 @@ impl ColdStore {
                         irreg_first_id,
                         true,
                         &mut active,
-                        &old_blocks,
-                        &mut pruned_entries,
+                        &mut old_blocks,
                         &mut new_blocks,
                         &mut new_row_cursor,
                         &mut next_id,
@@ -4678,8 +4747,7 @@ impl ColdStore {
                         irreg_first_id,
                         false,
                         &mut active,
-                        &old_blocks,
-                        &mut pruned_entries,
+                        &mut old_blocks,
                         &mut new_blocks,
                         &mut new_row_cursor,
                         &mut next_id,
@@ -4690,10 +4758,16 @@ impl ColdStore {
                         &mut new_carry_meta,
                     );
                 }
+                let keep_from = active.as_ref().map_or(bi + 1, |a| a.old_bi);
+                while drop_before < keep_from {
+                    old_blocks[drop_before] = None;
+                    drop_before += 1;
+                }
                 continue;
             }
 
-            // General path for an encoded block.
+            // General path for an encoded block: only this block's `Layout`
+            // stays live while each record updates `shape_scratch` in place.
             let (live, parsed_ok) = {
                 let enc = old_blocks[bi].as_ref().unwrap().as_encoded().unwrap();
                 (
@@ -4705,85 +4779,87 @@ impl ColdStore {
             let Some(layout) = parsed_ok else {
                 // Fail closed: skip unreadable block.
                 old_row_cursor = old_blocks[bi].as_ref().unwrap().end();
-                pending.clear();
-                live_layouts.clear();
+                pending_segs.clear();
+                let keep_from = active.as_ref().map_or(bi + 1, |a| a.old_bi);
+                while drop_before < keep_from {
+                    old_blocks[drop_before] = None;
+                    drop_before += 1;
+                }
                 continue;
             };
-            live_layouts.push((bi, layout));
 
             for rec in live.clone() {
-                pending.push(PendingSeg { bi, rec });
-                let meta_cont = layout_of(&live_layouts, bi).recs[rec as usize].cont;
-                let enc = old_blocks[bi].as_ref().unwrap().as_encoded().unwrap();
-                let chains = enc.rec_chains_next(rec, meta_cont);
+                let rm = &layout.recs[rec as usize];
+                let entries = if rm.trivial {
+                    &[][..]
+                } else {
+                    layout.map.get(rm.map.clone()).unwrap_or(&[])
+                };
+                let (chains, is_irregular, end_cut, seg_epoch, seg_w0) = {
+                    let enc = old_blocks[bi].as_ref().unwrap().as_encoded().unwrap();
+                    (
+                        enc.rec_chains_next(rec, rm.cont),
+                        enc.is_irregular(rec),
+                        enc.cut_of(rec),
+                        enc.epoch,
+                        enc.block.width() as u32,
+                    )
+                };
                 let is_very_last = is_last_block && rec + 1 == live.end;
-                if chains && !is_very_last {
+                let continues = chains && !is_very_last;
+
+                if pending_segs.is_empty() {
+                    shape_scratch.clear(seg_w0);
+                }
+                let is_split_open = !continues && end_cut.is_some_and(|c| c.split_after);
+                let is_open_newest = !continues && is_very_last && was_open;
+                let is_open_line = is_open_newest || is_split_open;
+
+                let reflow_start = shape_scratch.d;
+                let written_start = shape_scratch.written_len();
+                if let Some(cut) = end_cut {
+                    shape_scratch.push_record_cut(
+                        rm,
+                        entries,
+                        cut.reflow,
+                        cut.nonempty,
+                        cut.keep_lead,
+                        continues || is_open_line,
+                    );
+                } else {
+                    shape_scratch.push_record(rm, entries);
+                }
+                pending_segs.push(Seg {
+                    block: bi,
+                    rec,
+                    epoch: seg_epoch,
+                    reflow_start,
+                    reflow_end: shape_scratch.d,
+                    written_start,
+                    written_end: shape_scratch.written_len(),
+                });
+                if continues {
                     continue;
                 }
 
                 // A logical line ends here at `(bi, rec)`.
-                let segs = mem::take(&mut pending);
-                let is_irregular = enc.is_irregular(rec);
-                let end_cut = enc.cut_of(rec);
-                let is_split_open = end_cut.is_some_and(|c| c.split_after);
-                let is_open_newest = is_very_last && was_open;
-                let is_open_line = is_open_newest || is_split_open;
+                line_segs.clear();
+                mem::swap(&mut line_segs, &mut pending_segs);
+                let first_w0 = shape_scratch.w0;
 
-                // Build Shape and segment offsets from layout frames alone.
-                let first_w0 = old_blocks[segs[0].bi]
-                    .as_ref()
-                    .unwrap()
-                    .as_encoded()
-                    .unwrap()
-                    .block
-                    .width() as u32;
-                shape_scratch.clear(first_w0);
-                let mut seg_infos: Vec<Seg> = Vec::with_capacity(segs.len());
-                let last_seg_i = segs.len() - 1;
-                for (si, pseg) in segs.iter().enumerate() {
-                    let s_enc = old_blocks[pseg.bi].as_ref().unwrap().as_encoded().unwrap();
-                    let s_lay = layout_of(&live_layouts, pseg.bi);
-                    let rm = &s_lay.recs[pseg.rec as usize];
-                    let entries = if rm.trivial {
-                        &[][..]
-                    } else {
-                        s_lay.map.get(rm.map.clone()).unwrap_or(&[])
-                    };
-                    let reflow_start = shape_scratch.d;
-                    let written_start = shape_scratch.written_len();
-                    if let Some(cut) = s_enc.cut_of(pseg.rec) {
-                        shape_scratch.push_record_cut(
-                            rm,
-                            entries,
-                            cut.reflow,
-                            cut.nonempty,
-                            cut.keep_lead,
-                            is_open_line || si < last_seg_i,
-                        );
-                    } else {
-                        shape_scratch.push_record(rm, entries);
-                    }
-                    seg_infos.push(Seg {
-                        block: pseg.bi,
-                        rec: pseg.rec,
-                        epoch: s_enc.epoch,
-                        reflow_start,
-                        reflow_end: shape_scratch.d,
-                        written_start,
-                        written_end: shape_scratch.written_len(),
-                    });
-                }
-
-                let old_st = match enc.state_of(rec) {
-                    Some(st) => st.clone(),
-                    None if enc.written && from_u32 == first_w0 => {
-                        let mut st = rewrap::written_state(&shape_scratch);
-                        if is_open_line {
-                            st.k = shape_scratch.k0;
+                let old_st = {
+                    let enc = old_blocks[bi].as_ref().unwrap().as_encoded().unwrap();
+                    match enc.state_of(rec) {
+                        Some(st) => st.clone(),
+                        None if enc.written && from_u32 == first_w0 => {
+                            let mut st = rewrap::written_state(&shape_scratch);
+                            if is_open_line {
+                                st.k = shape_scratch.k0;
+                            }
+                            st
                         }
-                        st
+                        None => rewrap::natural(&shape_scratch, 0, from_u32, false),
                     }
-                    None => rewrap::natural(&shape_scratch, 0, from_u32, false),
                 };
 
                 if is_open_newest {
@@ -4824,9 +4900,9 @@ impl ColdStore {
                     // Decode only the blocks this line spans and materialize its
                     // rows at width `from`.
                     let mut line_cells: Vec<Cell> = Vec::new();
-                    let single_written_slice = seg_infos.len() == 1;
+                    let single_written_slice = line_segs.len() == 1;
                     if single_written_slice {
-                        let seg = seg_infos[0];
+                        let seg = line_segs[0];
                         let dec_hit = irreg_cache.as_ref().is_some_and(|(b, _)| *b == seg.block);
                         if !dec_hit {
                             let s_enc = old_blocks[seg.block]
@@ -4847,7 +4923,7 @@ impl ColdStore {
                         }
                     } else {
                         line_cells.reserve(shape_scratch.written_len() as usize);
-                        for seg in &seg_infos {
+                        for seg in &line_segs {
                             let dec_hit =
                                 irreg_cache.as_ref().is_some_and(|(b, _)| *b == seg.block);
                             if !dec_hit {
@@ -4896,7 +4972,7 @@ impl ColdStore {
                     }
 
                     let (written_slice, strip_flags) = if single_written_slice {
-                        let seg = seg_infos[0];
+                        let seg = line_segs[0];
                         let s = if seg.epoch < epoch {
                             Flags::PARTIAL_WRAPLINE
                         } else {
@@ -4960,8 +5036,7 @@ impl ColdStore {
                             irreg_first_id,
                             true,
                             &mut active,
-                            &old_blocks,
-                            &mut pruned_entries,
+                            &mut old_blocks,
                             &mut new_blocks,
                             &mut new_row_cursor,
                             &mut next_id,
@@ -4977,8 +5052,7 @@ impl ColdStore {
                             irreg_first_id,
                             false,
                             &mut active,
-                            &old_blocks,
-                            &mut pruned_entries,
+                            &mut old_blocks,
                             &mut new_blocks,
                             &mut new_row_cursor,
                             &mut next_id,
@@ -4989,7 +5063,6 @@ impl ColdStore {
                             &mut new_carry_meta,
                         );
                     }
-                    live_layouts.retain(|(b, _)| *b == bi);
                     continue;
                 }
 
@@ -5041,7 +5114,7 @@ impl ColdStore {
                                 usize::try_from(w_end.saturating_sub(w_start)).unwrap_or(0),
                             );
                             let mut cursor = w_start;
-                            for seg in &seg_infos {
+                            for seg in &line_segs {
                                 if seg.written_end <= cursor {
                                     continue;
                                 }
@@ -5127,7 +5200,6 @@ impl ColdStore {
                         new_line_open = false;
                         new_open_ends_lead = false;
                         new_carry_meta = LineCarry::default();
-                        live_layouts.retain(|(b, _)| *b == bi);
                         continue;
                     }
 
@@ -5140,24 +5212,32 @@ impl ColdStore {
                     new_carry_meta = LineCarry::new(false, ends_lead);
 
                     // Drop any trailing segments starting at or past `new_e`.
-                    let mut keep_segs = segs.len();
-                    while keep_segs > 1 && seg_infos[keep_segs - 1].reflow_start >= new_e {
+                    let mut keep_segs = line_segs.len();
+                    while keep_segs > 1 && line_segs[keep_segs - 1].reflow_start >= new_e {
                         keep_segs -= 1;
                     }
 
                     // Compute updated `RecCut` for the new last segment if cut.
                     let last_si = keep_segs - 1;
-                    let last_seg = seg_infos[last_si];
+                    let last_seg = line_segs[last_si];
                     let cut_local_reflow = (new_e - last_seg.reflow_start) as u32;
                     let seg_full_reflow = (last_seg.reflow_end - last_seg.reflow_start) as u32;
                     let keep_lead = ends_lead && next_st.alive.contains(new_e);
                     let last_cut = if cut_local_reflow < seg_full_reflow {
-                        let s_lay = layout_of(&live_layouts, last_seg.block);
-                        let rm = &s_lay.recs[last_seg.rec as usize];
-                        let entries = if rm.trivial {
-                            &[][..]
+                        let cut_layout_storage = if last_seg.block == bi {
+                            None
                         } else {
-                            s_lay.map.get(rm.map.clone()).unwrap_or(&[])
+                            let s_enc = old_blocks[last_seg.block]
+                                .as_ref()
+                                .unwrap()
+                                .as_encoded()
+                                .unwrap();
+                            codec::parse_layout(&s_enc.block, &mut layout_scratch)
+                        };
+                        let s_lay = if last_seg.block == bi {
+                            Some(&layout)
+                        } else {
+                            cut_layout_storage.as_ref()
                         };
                         let cut_dec = first_carry_decoded
                             .as_ref()
@@ -5167,19 +5247,29 @@ impl ColdStore {
                                     .as_ref()
                                     .filter(|(b, _)| *b == last_seg.block)
                             });
-                        let cut_nonempty = if rm.nonempty() <= cut_local_reflow {
-                            rm.nonempty()
-                        } else if let Some((_, d)) = cut_dec {
-                            cut_nonempty_from_cells(
-                                rm,
-                                entries,
-                                d.record(last_seg.rec as usize),
-                                cut_local_reflow,
-                            )
+                        let cut_nonempty = if let Some(s_lay) = s_lay {
+                            let rm = &s_lay.recs[last_seg.rec as usize];
+                            let entries = if rm.trivial {
+                                &[][..]
+                            } else {
+                                s_lay.map.get(rm.map.clone()).unwrap_or(&[])
+                            };
+                            if rm.nonempty() <= cut_local_reflow {
+                                rm.nonempty()
+                            } else if let Some((_, d)) = cut_dec {
+                                cut_nonempty_from_cells(
+                                    rm,
+                                    entries,
+                                    d.record(last_seg.rec as usize),
+                                    cut_local_reflow,
+                                )
+                            } else {
+                                // `Carry::Cells` always overlaps `last_seg`, so
+                                // this branch is unreachable for valid open
+                                // lines; keep fail-closed fallback.
+                                cut_local_reflow
+                            }
                         } else {
-                            // `Carry::Cells` always overlaps `last_seg`, so this
-                            // branch is unreachable for valid open lines; keep
-                            // fail-closed fallback.
                             cut_local_reflow
                         };
                         Some(RecCut {
@@ -5204,32 +5294,16 @@ impl ColdStore {
                         None
                     };
 
-                    // Prune dead links in kept segments of the open line.
+                    // Prune dead links in kept segments of the open line in place.
                     let prune_l = min(next_st.l, new_e);
-                    for seg in &seg_infos[..keep_segs] {
-                        let has_uses = !old_blocks[seg.block]
-                            .as_ref()
+                    for seg in &line_segs[..keep_segs] {
+                        let s_enc = old_blocks[seg.block]
+                            .as_mut()
                             .unwrap()
-                            .as_encoded()
-                            .unwrap()
-                            .uses
-                            .is_empty();
-                        if has_uses {
-                            let idx = match pruned_entries.iter().position(|(b, _)| *b == seg.block)
-                            {
-                                Some(i) => i,
-                                None => {
-                                    let cloned = old_blocks[seg.block]
-                                        .as_ref()
-                                        .unwrap()
-                                        .as_encoded()
-                                        .unwrap()
-                                        .clone();
-                                    pruned_entries.push((seg.block, cloned));
-                                    pruned_entries.len() - 1
-                                }
-                            };
-                            let d = pruned_entries[idx].1.prune_links(
+                            .as_encoded_mut()
+                            .unwrap();
+                        if !s_enc.uses.is_empty() {
+                            let d = s_enc.prune_links(
                                 seg.rec,
                                 seg.reflow_start,
                                 next_st.h,
@@ -5250,18 +5324,16 @@ impl ColdStore {
 
                     let new_k = next_st.k;
                     commit_segs(
-                        &segs[..keep_segs],
+                        &line_segs[..keep_segs],
                         new_k,
                         Some(next_st),
                         last_cut,
-                        &old_blocks,
-                        &mut pruned_entries,
+                        &mut old_blocks,
                         &mut active,
                         &mut new_blocks,
                         &mut new_row_cursor,
                         &mut next_id,
                     );
-                    live_layouts.retain(|(b, _)| *b == bi);
                     continue;
                 }
 
@@ -5282,30 +5354,15 @@ impl ColdStore {
                     }
                 }
 
-                // Prune dead links in any segment of this line (zero decodes).
-                for seg in &seg_infos {
-                    let has_uses = !old_blocks[seg.block]
-                        .as_ref()
+                // Prune dead links in any segment of this line in place (zero decodes).
+                for seg in &line_segs {
+                    let s_enc = old_blocks[seg.block]
+                        .as_mut()
                         .unwrap()
-                        .as_encoded()
-                        .unwrap()
-                        .uses
-                        .is_empty();
-                    if has_uses {
-                        let idx = match pruned_entries.iter().position(|(b, _)| *b == seg.block) {
-                            Some(i) => i,
-                            None => {
-                                let cloned = old_blocks[seg.block]
-                                    .as_ref()
-                                    .unwrap()
-                                    .as_encoded()
-                                    .unwrap()
-                                    .clone();
-                                pruned_entries.push((seg.block, cloned));
-                                pruned_entries.len() - 1
-                            }
-                        };
-                        let d = pruned_entries[idx].1.prune_links(
+                        .as_encoded_mut()
+                        .unwrap();
+                    if !s_enc.uses.is_empty() {
+                        let d = s_enc.prune_links(
                             seg.rec,
                             seg.reflow_start,
                             next_st.h,
@@ -5324,7 +5381,7 @@ impl ColdStore {
                     }
                 }
 
-                let spans_blocks = segs.first().unwrap().bi != segs.last().unwrap().bi;
+                let spans_blocks = line_segs.first().unwrap().block != line_segs.last().unwrap().block;
                 let store_state =
                     if spans_blocks || !rewrap::is_natural(&shape_scratch, &next_st, to_u32) {
                         Some(next_st.clone())
@@ -5332,24 +5389,24 @@ impl ColdStore {
                         None
                     };
                 commit_segs(
-                    &segs,
+                    &line_segs,
                     next_st.k,
                     store_state,
                     end_cut,
-                    &old_blocks,
-                    &mut pruned_entries,
+                    &mut old_blocks,
                     &mut active,
                     &mut new_blocks,
                     &mut new_row_cursor,
                     &mut next_id,
                 );
-                live_layouts.retain(|(b, _)| *b == bi);
             }
 
-            if pending.is_empty() {
-                live_layouts.clear();
-                let active_bi = active.as_ref().map(|a| a.old_bi);
-                pruned_entries.retain(|(b, _)| Some(*b) == active_bi);
+            if pending_segs.is_empty() {
+                let keep_from = active.as_ref().map_or(bi + 1, |a| a.old_bi);
+                while drop_before < keep_from {
+                    old_blocks[drop_before] = None;
+                    drop_before += 1;
+                }
             }
         }
 
@@ -5359,8 +5416,7 @@ impl ColdStore {
             irreg_first_id,
             true,
             &mut active,
-            &old_blocks,
-            &mut pruned_entries,
+            &mut old_blocks,
             &mut new_blocks,
             &mut new_row_cursor,
             &mut next_id,
@@ -5372,8 +5428,7 @@ impl ColdStore {
         );
         flush_active(
             &mut active,
-            &old_blocks,
-            &mut pruned_entries,
+            &mut old_blocks,
             &mut new_blocks,
             &mut new_row_cursor,
             &mut next_id,

@@ -493,7 +493,7 @@ date. Recheck that before upgrading a crate or dropping a patch.
   counterpart.
 - Local changes: a grid of `Cell`s keeps its history past a fixed hot ring in
   that store (`grid/cold/store.rs`), behind `Storage`, as the design's
-  sections 5.1, 5.4 to 5.8 and 5.13 specify. The ring holds the screen and at
+  sections 5.1, 5.3 to 5.8 and 5.13 specify. The ring holds the screen and at
   most `max(4 x lines, 256)` of the newest history rows, compacted as history
   rows were before, so no history costs more than it did; each row that
   scrolls past them is encoded into the store's open block on the parser

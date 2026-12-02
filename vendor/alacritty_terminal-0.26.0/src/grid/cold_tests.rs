@@ -189,12 +189,8 @@ impl Pair {
     }
 
     fn resize_checked(&mut self, cols: usize, lines: usize, pull: Option<usize>, reflow: bool) {
-        let old_cols = self.model.grid().columns();
-        let old_lines = self.model.grid().screen_lines();
-        let in_alt = self
-            .model
-            .mode()
-            .contains(crate::term::TermMode::ALT_SCREEN);
+        let old_cols = self.model.primary_grid().columns();
+        let old_lines = self.model.primary_grid().screen_lines();
         let stats_before = self.model.primary_grid().cold_stats();
         let cold_before = self
             .model
@@ -242,7 +238,7 @@ impl Pair {
 
         // Check promotion bounds whenever primary screen resized normally
         // (width >= 2 on both sides and reflow enabled).
-        if !in_alt && reflow && cold_before > 0 && old_cols >= 2 && cols >= 2 {
+        if reflow && cold_before > 0 && old_cols >= 2 && cols >= 2 {
             let promoted = stats_after.promote.rows - stats_before.promote.rows;
             let pulled = if lines > old_lines {
                 min(lines - old_lines, pull.unwrap_or(usize::MAX))
@@ -852,7 +848,7 @@ fn run_scripted_step(rng: &mut Rng, pair: &mut Pair, m: &mut Metrics) -> bool {
             let before = pair.model.primary_grid().cold_stats().promote.rows;
             pair.resize_checked(new_cols, lines, None, true);
             let after = pair.model.primary_grid().cold_stats().promote.rows;
-            if new_cols > cols {
+            if cols >= 2 && new_cols > cols {
                 m.max_widen_promoted = max(m.max_widen_promoted, after - before);
             }
             m.long_open_resizes += 1;

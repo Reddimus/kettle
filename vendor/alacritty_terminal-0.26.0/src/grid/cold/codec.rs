@@ -1415,6 +1415,33 @@ pub(crate) fn recount_layout_fast(
     new_states: &mut Vec<(u32, super::rewrap::State)>,
 ) -> Result<u64, ()> {
     new_states.clear();
+    let res = recount_layout_fast_inner(
+        block,
+        live,
+        from,
+        to,
+        block_written,
+        scratch,
+        shape_scratch,
+        new_states,
+    );
+    if res.is_err() {
+        new_states.clear();
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recount_layout_fast_inner(
+    block: &Block,
+    live: Range<u32>,
+    from: u32,
+    to: u32,
+    block_written: bool,
+    scratch: &mut Vec<u8>,
+    shape_scratch: &mut super::shape::Shape,
+    new_states: &mut Vec<(u32, super::rewrap::State)>,
+) -> Result<u64, ()> {
     if from < 2
         || to < 2
         || block.width == 0
@@ -1443,7 +1470,6 @@ pub(crate) fn recount_layout_fast(
     for rec_idx in 0..records {
         let header = r.byte().ok_or(())?;
         if header & !H_ALL != 0 {
-            new_states.clear();
             return Err(());
         }
         let trivial = header & H_TRIVIAL != 0;
@@ -1453,7 +1479,6 @@ pub(crate) fn recount_layout_fast(
         let is_live = rec_idx >= live.start as usize && rec_idx < live.end as usize;
 
         if is_live && cont {
-            new_states.clear();
             return Err(());
         }
 
@@ -1466,25 +1491,21 @@ pub(crate) fn recount_layout_fast(
             } else {
                 let entries = r.varint().ok_or(())?;
                 if entries > (r.remaining() / 2) as u64 {
-                    new_states.clear();
                     return Err(());
                 }
                 for _ in 0..entries {
                     let tag = r.byte().ok_or(())?;
                     if tag & 0x80 != 0 {
-                        new_states.clear();
                         return Err(());
                     }
                     let count = r.at_most(room).ok_or(())?;
                     if count == 0 {
-                        new_states.clear();
                         return Err(());
                     }
                     let kind = tag_kind(tag);
                     let w = if kind == K_WIDE { 2 } else { 1 };
                     cells += count * w;
                     if cells > room {
-                        new_states.clear();
                         return Err(());
                     }
                     if kind == K_LEAD {
@@ -1497,12 +1518,10 @@ pub(crate) fn recount_layout_fast(
                 let _ = r.at_most(reflow).ok_or(())?;
                 let extra = r.at_most(1).ok_or(())?;
                 if cont && extra != 0 {
-                    new_states.clear();
                     return Err(());
                 }
             }
             if cont && cells as usize % block.width as usize != 0 {
-                new_states.clear();
                 return Err(());
             }
             total_cells += cells as usize;
@@ -1520,25 +1539,21 @@ pub(crate) fn recount_layout_fast(
             } else {
                 let entries = r.varint().ok_or(())?;
                 if entries > (r.remaining() / 2) as u64 {
-                    new_states.clear();
                     return Err(());
                 }
                 for _ in 0..entries {
                     let tag = r.byte().ok_or(())?;
                     if tag & 0x80 != 0 {
-                        new_states.clear();
                         return Err(());
                     }
                     let count = r.at_most(room).ok_or(())?;
                     if count == 0 {
-                        new_states.clear();
                         return Err(());
                     }
                     let kind = tag_kind(tag);
                     let w = if kind == K_WIDE { 2 } else { 1 };
                     cells += count * w;
                     if cells > room {
-                        new_states.clear();
                         return Err(());
                     }
                     if kind == K_LEAD {
@@ -1569,7 +1584,6 @@ pub(crate) fn recount_layout_fast(
         } else {
             let entries = r.varint().ok_or(())?;
             if entries > (r.remaining() / 2) as u64 {
-                new_states.clear();
                 return Err(());
             }
             let map_pos = r.pos;
@@ -1580,12 +1594,10 @@ pub(crate) fn recount_layout_fast(
             for _ in 0..entries {
                 let tag = r.byte().ok_or(())?;
                 if tag & 0x80 != 0 {
-                    new_states.clear();
                     return Err(());
                 }
                 let count = r.at_most(room).ok_or(())?;
                 if count == 0 {
-                    new_states.clear();
                     return Err(());
                 }
                 let kind = tag_kind(tag);
@@ -1593,7 +1605,6 @@ pub(crate) fn recount_layout_fast(
                     K_NARROW => {
                         cells += count;
                         if cells > room {
-                            new_states.clear();
                             return Err(());
                         }
                         let tot = col + count;
@@ -1610,7 +1621,6 @@ pub(crate) fn recount_layout_fast(
                     K_WIDE => {
                         cells += count * 2;
                         if cells > room {
-                            new_states.clear();
                             return Err(());
                         }
                         if count == 1 {
@@ -1654,7 +1664,6 @@ pub(crate) fn recount_layout_fast(
                     K_WIDE_LONE => {
                         cells += count;
                         if cells > room {
-                            new_states.clear();
                             return Err(());
                         }
                         if count == 1 {
@@ -1679,7 +1688,6 @@ pub(crate) fn recount_layout_fast(
                     K_LEAD => {
                         cells += count;
                         if cells > room {
-                            new_states.clear();
                             return Err(());
                         }
                         saw_lead = true;
@@ -1713,7 +1721,6 @@ pub(crate) fn recount_layout_fast(
         }
     }
     if !r.done() {
-        new_states.clear();
         return Err(());
     }
     Ok(total_rows)
@@ -2025,4 +2032,64 @@ fn proto_cell(k: &AttrKey, link: &dyn Fn(usize) -> Option<Option<Hyperlink>>) ->
         cell.extra = Some(Arc::new(CellExtra::default()));
     }
     Some(cell)
+}
+
+#[cfg(test)]
+mod recount_tests {
+    use super::*;
+    use crate::grid::Row;
+    use crate::index::Column;
+
+    #[test]
+    fn recount_layout_fast_clears_states_on_truncated_layout_error() {
+        let width = 8;
+        let mut b = BlockBuilder::new(width);
+        // First record: padded line (`has_tail = true`) that narrows into a
+        // non-natural state (`l < shape.d`), pushing into `new_states`.
+        let mut r0: Row<Cell> = Row::new(width);
+        r0[Column(0)].c = 'a';
+        r0[Column(1)].c = 'b';
+        r0[Column(width - 1)].flags.insert(Flags::WRAPLINE);
+        let r1: Row<Cell> = Row::new(width);
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&r0[..], width, true);
+        b.push_cells(&r1[..], 0, false);
+        b.end_record(false, 1);
+
+        // Second record: ordinary line whose bytes will be truncated below.
+        let mut r2: Row<Cell> = Row::new(width);
+        r2[Column(0)].c = 'z';
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&r2[..], 1, false);
+        b.end_record(false, 0);
+
+        let mut block = b.seal();
+        let mut raw = Vec::new();
+        assert!(block.layout.unpack_into(&mut raw).is_some());
+        // Truncate inside the second record so `recount_layout_fast` hits an
+        // early `?` exit after pushing record 0's state into `new_states`.
+        raw.pop();
+        block.layout = Frame::pack(&raw, false);
+
+        let mut scratch = Vec::new();
+        let mut shape = super::super::shape::Shape::new(width as u32);
+        let mut states = Vec::new();
+        let res = recount_layout_fast(
+            &block,
+            0..2,
+            width as u32,
+            4,
+            true,
+            &mut scratch,
+            &mut shape,
+            &mut states,
+        );
+        assert!(res.is_err());
+        assert!(
+            states.is_empty(),
+            "recount_layout_fast left partial states on error: {states:?}"
+        );
+    }
 }

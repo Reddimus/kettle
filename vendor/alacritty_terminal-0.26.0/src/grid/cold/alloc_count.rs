@@ -10,7 +10,9 @@ pub struct Counting;
 
 thread_local! {
     static COUNT: Cell<Option<u64>> = const { Cell::new(None) };
+    static BYTES: Cell<Option<usize>> = const { Cell::new(None) };
     static LIVE: Cell<isize> = const { Cell::new(0) };
+    static PEAK_LIVE: Cell<Option<isize>> = const { Cell::new(None) };
 }
 
 fn count(bytes: isize) {
@@ -21,7 +23,24 @@ fn count(bytes: isize) {
             c.set(Some(n + 1));
         }
     });
-    let _ = LIVE.try_with(|live| live.set(live.get() + bytes));
+    if bytes > 0 {
+        let _ = BYTES.try_with(|b| {
+            if let Some(n) = b.get() {
+                b.set(Some(n.saturating_add(bytes as usize)));
+            }
+        });
+    }
+    let _ = LIVE.try_with(|live| {
+        let next = live.get() + bytes;
+        live.set(next);
+        let _ = PEAK_LIVE.try_with(|peak| {
+            if let Some(p) = peak.get()
+                && next > p
+            {
+                peak.set(Some(next));
+            }
+        });
+    });
 }
 
 // SAFETY: every call goes straight to `System`; counting touches only
@@ -66,4 +85,21 @@ pub fn allocations<R>(f: impl FnOnce() -> R) -> (R, u64) {
 /// Heap bytes this thread holds (allocated less freed), as requested.
 pub fn live() -> isize {
     LIVE.with(Cell::get)
+}
+
+/// `f`'s result and the total heap bytes requested on this thread during `f`.
+pub fn allocated_bytes<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    BYTES.with(|b| b.set(Some(0)));
+    let r = f();
+    let n = BYTES.with(|b| b.replace(None)).unwrap_or(0);
+    (r, n)
+}
+
+/// `f`'s result and the peak live heap delta above the starting level during `f`.
+pub fn peak_live_delta<R>(f: impl FnOnce() -> R) -> (R, isize) {
+    let start = live();
+    PEAK_LIVE.with(|p| p.set(Some(start)));
+    let r = f();
+    let peak = PEAK_LIVE.with(|p| p.replace(None)).unwrap_or(start);
+    (r, peak - start)
 }
