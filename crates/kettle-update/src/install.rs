@@ -3499,6 +3499,65 @@ fn is_linux_changelog_archive_name(name: &str) -> bool {
         && (major == "0" || !major.starts_with('0'))
 }
 
+/// Strip a trailing `-X.Y.Z` (with optional prerelease) version suffix from a
+/// top-level crate directory under `docs/licenses/merman/` so future Merman
+/// bumps overwrite the same installed paths instead of growing install-files.json.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn unversioned_merman_crate_dir(name: &str) -> &str {
+    for (dash, _) in name.match_indices('-') {
+        if dash == 0 {
+            continue;
+        }
+        let suffix = &name[dash + 1..];
+        let core = suffix.split_once('-').map_or(suffix, |(head, _)| head);
+        let mut parts = core.split('.');
+        let valid_core = matches!(
+            (parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some(a), Some(b), Some(c), None)
+                if !a.is_empty()
+                    && !b.is_empty()
+                    && !c.is_empty()
+                    && a.bytes().all(|byte| byte.is_ascii_digit())
+                    && b.bytes().all(|byte| byte.is_ascii_digit())
+                    && c.bytes().all(|byte| byte.is_ascii_digit())
+        );
+        let valid_pre = suffix.split_once('-').is_none_or(|(_, pre)| {
+            !pre.is_empty()
+                && pre
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+        });
+        if valid_core && valid_pre {
+            return &name[..dash];
+        }
+    }
+    name
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn merman_license_destination(relative: &Path) -> Result<PathBuf, UpdateError> {
+    let mut components = relative.components();
+    let Some(Component::Normal(first)) = components.next() else {
+        return Err(UpdateError::UnsafeArchive(format!(
+            "unexpected Merman license archive path {}",
+            relative.display()
+        )));
+    };
+    let rest: PathBuf = components.collect();
+    if rest.as_os_str().is_empty() {
+        return Ok(Path::new(LINUX_MERMAN_LICENSES_DESTINATION).join(first));
+    }
+    let first_str = first.to_str().ok_or_else(|| {
+        UpdateError::UnsafeArchive(format!(
+            "non-UTF-8 Merman license path {}",
+            relative.display()
+        ))
+    })?;
+    Ok(Path::new(LINUX_MERMAN_LICENSES_DESTINATION)
+        .join(unversioned_merman_crate_dir(first_str))
+        .join(rest))
+}
+
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn linux_install_map<'a>(
     package_files: impl IntoIterator<Item = &'a Path>,
@@ -3564,7 +3623,7 @@ fn linux_install_map<'a>(
             validate_archive_path(relative)?;
             merman_licenses.push(LinuxInstallEntry {
                 source: source.to_path_buf(),
-                destination: Path::new(LINUX_MERMAN_LICENSES_DESTINATION).join(relative),
+                destination: merman_license_destination(relative)?,
                 mode: 0o644,
             });
         }
@@ -7217,7 +7276,10 @@ mod tests {
         let mapped = linux_install_map(package_files).expect("valid Linux install map");
 
         for source in &merman_files {
-            let expected_destination = Path::new("share/doc/kettle").join(source);
+            let relative = source
+                .strip_prefix(LINUX_MERMAN_LICENSES_DIRECTORY)
+                .unwrap();
+            let expected_destination = merman_license_destination(relative).unwrap();
             assert!(
                 mapped.iter().any(|entry| {
                     entry.source == *source
@@ -7229,6 +7291,38 @@ mod tests {
                 expected_destination.display()
             );
         }
+
+        // Bumping every Merman crate version must map to the exact same
+        // destination paths so install-files.json stays bounded across upgrades.
+        let bumped_sources = merman_files
+            .iter()
+            .map(|source| {
+                let text = source.to_str().unwrap();
+                PathBuf::from(
+                    text.replace("-0.9.4/", "-0.9.5/")
+                        .replace("-0.12.6/", "-0.12.7/"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let bumped_mapped = linux_install_map(
+            bumped_sources
+                .iter()
+                .chain(changelog_files.iter())
+                .map(PathBuf::as_path),
+        )
+        .expect("bumped Merman paths map cleanly");
+        let original_dests = mapped
+            .iter()
+            .map(|entry| entry.destination.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let bumped_dests = bumped_mapped
+            .iter()
+            .map(|entry| entry.destination.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            original_dests, bumped_dests,
+            "versioned Merman bumps must reuse identical installed notice paths"
+        );
 
         // Verify the full Linux release stays within MAX_ARCHIVE_ENTRIES for
         // archive entries (files + manifest + kettle root dir), installed files,
@@ -10721,7 +10815,7 @@ mod tests {
                 "share/doc/kettle/docs/changelog/CHANGELOG-3.x.md",
                 "share/doc/kettle/docs/changelog/CHANGELOG-4.x.md",
                 "share/doc/kettle/docs/licenses/merman/README.md",
-                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
+                "share/doc/kettle/docs/licenses/merman/merman-render/assets/zenuml/LICENSE",
             ])
             .collect::<Vec<_>>();
         let publications = transaction
@@ -10826,7 +10920,7 @@ mod tests {
             ),
             (
                 "docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
-                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
+                "share/doc/kettle/docs/licenses/merman/merman-render/assets/zenuml/LICENSE",
             ),
             (
                 "docs/changelog/CHANGELOG-0.x.md",

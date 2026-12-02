@@ -796,14 +796,18 @@ fi
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("same-origin checksum only", result.stdout)
         self.assertTrue((self.root / "prefix" / "bin" / "kettle").is_file())
-        for relative in (
-            Path("LICENSE"), Path("NOTICE"),
-            Path("docs/licenses/tokyonight.nvim/LICENSE"),
-            Path("docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE"),
+        for source, installed in (
+            (Path("LICENSE"), Path("LICENSE")),
+            (Path("NOTICE"), Path("NOTICE")),
+            (Path("docs/licenses/tokyonight.nvim/LICENSE"), Path("docs/licenses/tokyonight.nvim/LICENSE")),
+            (
+                Path("docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE"),
+                Path("docs/licenses/merman/merman-render/assets/zenuml/LICENSE"),
+            ),
         ):
             self.assertEqual(
-                (self.root / "prefix/share/doc/kettle" / relative).read_bytes(),
-                (ROOT / relative).read_bytes(),
+                (self.root / "prefix/share/doc/kettle" / installed).read_bytes(),
+                (ROOT / source).read_bytes(),
             )
         calls = self.curl_log.read_text(encoding="ascii")
         common = (

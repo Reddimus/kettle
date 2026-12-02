@@ -298,10 +298,13 @@ impl Slide {
     }
 
     /// The slide's window presented a frame at `at`: start the clock there
-    /// unless it already runs. A frame from before this show does not count.
+    /// unless it already runs. A frame from before this show does not count,
+    /// and a frame after the fallback wait clamps to the fallback start so an
+    /// already-running slide never jumps backwards.
     pub fn first_frame(&mut self, at: Instant) {
         if self.start.is_none() && at >= self.created {
-            self.start = Some(at);
+            let fallback = self.created + SLIDE_FIRST_FRAME_WAIT;
+            self.start = Some(at.min(fallback));
         }
     }
 
@@ -910,6 +913,38 @@ mod tests {
         assert_eq!(
             slide.position(now + SLIDE_FIRST_FRAME_WAIT + SLIDE),
             ((10, 20), true)
+        );
+    }
+
+    #[test]
+    fn a_late_first_frame_does_not_rewind_a_fallback_slide() {
+        let now = Instant::now();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 480,
+        };
+        let screen = Screen::whole(Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        });
+        let mut slide = Slide::for_new_window(7, rect, screen, Position::Top, now);
+        let late = now + SLIDE_FIRST_FRAME_WAIT + Duration::from_millis(60);
+        let (before, done_before) = slide.position(late);
+        assert!(!done_before);
+        assert!(before.1 > -480 && before.1 < 0);
+        slide.first_frame(late);
+        let (after, _) = slide.position(late + Duration::from_millis(1));
+        assert!(
+            after.1 >= before.1,
+            "late first frame must not rewind slide: before={before:?} after={after:?}"
+        );
+        assert_eq!(
+            slide.position(now + SLIDE_FIRST_FRAME_WAIT + SLIDE),
+            ((0, 0), true)
         );
     }
 }

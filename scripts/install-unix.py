@@ -1153,6 +1153,20 @@ def _update_lock(root_fd: int) -> Iterator[int]:
             os.close(handle)
 
 
+MERMAN_VERSION_SUFFIX = re.compile(r"-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
+
+
+def _merman_license_relative(relative: str) -> str:
+    """Strip the trailing semver from a top-level crate directory under
+    docs/licenses/merman so future Merman bumps overwrite in-place instead of
+    growing install-files.json past MAX_ENTRIES."""
+    parts = relative.replace(os.sep, "/").split("/", 1)
+    if len(parts) == 1:
+        return parts[0]
+    crate_dir = MERMAN_VERSION_SUFFIX.sub("", parts[0]) or parts[0]
+    return f"{crate_dir}/{parts[1]}"
+
+
 def _merman_license_files(root: str) -> Iterator[Tuple[str, str, str]]:
     """Enumerate the notice tree without traversing symbolic links."""
     _absolute_parts(root, "Merman license directory")
@@ -1162,10 +1176,12 @@ def _merman_license_files(root: str) -> Iterator[Tuple[str, str, str]]:
 
     if not stat.S_ISDIR(os.lstat(root).st_mode):
         _fail(f"Merman license directory is not a directory: {root}")
-    entries = 0
+    dir_count = 0
+    file_count = 0
     for parent, directories, files in os.walk(root, onerror=walk_error):
-        entries += len(directories) + len(files)
-        if entries > MAX_ENTRIES:
+        dir_count += len(directories)
+        file_count += len(files)
+        if dir_count > MAX_ENTRIES or file_count > MAX_ENTRIES:
             _fail("Merman license tree exceeds its bounded limit")
         directories.sort()
         for name in directories:
@@ -1173,7 +1189,7 @@ def _merman_license_files(root: str) -> Iterator[Tuple[str, str, str]]:
                 _fail(f"Merman license directory is not a directory: {parent}/{name}")
         for name in sorted(files):
             source = os.path.join(parent, name)
-            relative = os.path.relpath(source, root)
+            relative = _merman_license_relative(os.path.relpath(source, root))
             yield f"share/doc/kettle/docs/licenses/merman/{relative}", "0644", source
 
 

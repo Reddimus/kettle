@@ -4,6 +4,7 @@ import json
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -201,6 +202,17 @@ class MediaInstallTests(unittest.TestCase):
             (release / "kettle-media-worker").read_bytes(), worker.read_bytes()
         )
 
+    def _installed_doc_relative(self, source: Path) -> str:
+        rel = source.relative_to(self.package).as_posix()
+        prefix = "docs/licenses/merman/"
+        if rel.startswith(prefix):
+            tail = rel[len(prefix) :]
+            parts = tail.split("/", 1)
+            if len(parts) == 2:
+                crate = re.sub(r"-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$", "", parts[0])
+                rel = f"{prefix}{crate}/{parts[1]}"
+        return f"share/doc/kettle/{rel}"
+
     def test_all_license_bytes_are_recorded_replaced_and_removed(self):
         sources = [self.package / name for name in ("LICENSE", "NOTICE")]
         sources.extend(
@@ -210,17 +222,30 @@ class MediaInstallTests(unittest.TestCase):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for source in sources:
-            installed = self.prefix / "share/doc/kettle" / source.relative_to(self.package)
+            installed = self.prefix / self._installed_doc_relative(source)
             self.assertEqual(installed.read_bytes(), source.read_bytes())
             self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
             source.write_bytes(source.read_bytes() + b"\nUpdated distribution fixture\n")
+        # Simulate a future Merman crate version bump on upgrade; provenance must stay bounded.
+        merman_root = self.package / "docs/licenses/merman"
+        renamed_sources = []
+        for entry in sorted(merman_root.iterdir()):
+            if entry.is_dir() and "-0.9.4" in entry.name:
+                entry.rename(merman_root / entry.name.replace("-0.9.4", "-0.9.5"))
+            elif entry.is_dir() and "-0.12.6" in entry.name:
+                entry.rename(merman_root / entry.name.replace("-0.12.6", "-0.12.7"))
+        renamed_sources = [self.package / name for name in ("LICENSE", "NOTICE")]
+        renamed_sources.extend(
+            path for path in sorted((self.package / "docs/licenses").rglob("*"))
+            if path.is_file()
+        )
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         manifest = json.loads((self.prefix / "share/kettle/install-files.json").read_text())
         self.assertLess(len(manifest["files"]), 128)
         self.assertLess(len(manifest["directories"]), 128)
-        for source in sources:
-            relative = f"share/doc/kettle/{source.relative_to(self.package)}"
+        for source in renamed_sources:
+            relative = self._installed_doc_relative(source)
             expected = source.read_bytes()
             self.assertEqual((self.prefix / relative).read_bytes(), expected)
             record = next(record for record in manifest["files"] if record["path"] == relative)
