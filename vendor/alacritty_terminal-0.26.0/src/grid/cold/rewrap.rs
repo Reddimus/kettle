@@ -3,9 +3,12 @@
 //!
 //! A cold line is its written cells plus a [`State`]. Everything here comes
 //! from one function, [`next`] (where a row that starts at a position ends
-//! at a width): the recount ([`step`], [`rows_nat`]), the rows
-//! ([`materialize`]) and the display-offset attribution. A column change
-//! reads only the shape, never the cells.
+//! at a width): the recount ([`step`], [`rows_nat`]), the open newest line
+//! and its [`Carry`] into the hot rows ([`step_open`]), the rows
+//! ([`materialize`]) and the display-offset change ([`offset_delta`]). A
+//! column change reads only the shape, never the cells, and walks a line's
+//! runs, not its rows: a line can hold millions of rows. Per-row
+//! attribution lists stay in [`super::reference`], whose rows exist anyway.
 
 use std::cmp::{max, min};
 use std::ops::Range;
@@ -87,10 +90,38 @@ pub struct State {
     pub alive: SmallSet,
 }
 
-/// Per original row of a line, oldest first, how a column change moves the
-/// rows below the view: `+n` for rows a narrowing adds while processing it,
-/// `-1` when a widening drops it.
-pub type Attribution = Vec<i32>;
+/// What the grid's reflow loop holds when it reaches the first hot row of
+/// an open line (design section 5.3, open lines). The hot pass starts from
+/// it. It is always shorter than one row at the new width.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Carry {
+    /// Nothing: the first hot row starts a row of its own.
+    None,
+    /// The line's cells at these reflow positions, fewer than the new
+    /// width. A narrowing holds them in `buffered` and puts them in front
+    /// of the first hot row. A widening holds them as the row being filled,
+    /// which wraps, and pulls the first hot row into it.
+    Cells(Range<u64>),
+    /// A widening's lone leading spacer. A pull took all of the last cold
+    /// row except its spacer, which stayed behind as a row of its own. The
+    /// first hot row is pulled into that row, which drops the spacer.
+    Spacer,
+}
+
+impl Carry {
+    /// The cells carried; the spacer counts one.
+    pub fn len(&self) -> u64 {
+        match self {
+            Carry::None => 0,
+            Carry::Cells(r) => r.end.saturating_sub(r.start),
+            Carry::Spacer => 1,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Carry::None
+    }
+}
 
 /// Where the row that starts at `pos` ends at width `w` ([`Shape::next`]).
 #[inline]
@@ -131,27 +162,71 @@ pub fn is_natural(shape: &Shape, st: &State, w: u32) -> bool {
     st.h == 0 && st.l == ALL && st.k == rows_nat(shape, 0, w) && (st.written || st.alive.is_empty())
 }
 
-/// One column change, `w` to `c` (both at least 2), of a regular line: the
-/// grid's `shrink_columns` or `grow_columns` on this line alone, and the
-/// attribution of its rows.
-pub fn step(shape: &Shape, st: &State, w: u32, c: u32) -> (State, Attribution) {
-    let next = step_state(shape, st, w, c);
-    let attribution = attribution(shape, st, &next, w, c);
-    (next, attribution)
-}
-
-/// [`step`] without the attribution: no allocation unless spacers survive.
-pub fn step_state(shape: &Shape, st: &State, w: u32, c: u32) -> State {
+/// One column change, `w` to `c` (both at least 2), of a complete regular
+/// line: the grid's `shrink_columns` or `grow_columns` on this line alone.
+/// Allocates nothing unless printed spacers survive.
+pub fn step(shape: &Shape, st: &State, w: u32, c: u32) -> State {
     debug_assert!(w >= 2 && c >= 2, "a column change from {w} to {c}");
     if w == c {
         return st.clone();
     }
+    let (k, l) = closed_rows(shape, st, w, c);
+    let alive = if c < w {
+        SmallSet::new()
+    } else {
+        survivors(shape, st, c, k)
+    };
+    State {
+        h: st.h,
+        k,
+        l: cut(shape, l),
+        written: false,
+        alive,
+    }
+}
+
+/// One column change of the cold part of an open line: its `st.k` rows,
+/// every one of which wraps into a row the hot ring holds. The rows are
+/// stepped up to `e`, the end of the last cold row, and no further.
+/// Returns the state of the rows that stay cold and the [`Carry`] the hot
+/// pass starts from. The carried cells leave the line, so `l` moves to
+/// where they start. A narrowing keeps at least one row; a widening can
+/// carry the whole cold part, which leaves the line no rows (`k == 0`).
+pub fn step_open(shape: &Shape, st: &State, w: u32, c: u32) -> (State, Carry) {
+    debug_assert!(w >= 2 && c >= 2, "a column change from {w} to {c}");
+    if w == c {
+        return (st.clone(), Carry::None);
+    }
+    let open = open_rows(shape, st, w, c);
+    let alive = if c < w {
+        SmallSet::new()
+    } else {
+        // The last cold row ends with a spacer too.
+        survivors(shape, st, c, open.k.saturating_add(1))
+    };
+    let next = State {
+        h: st.h,
+        k: open.k,
+        l: cut(shape, min(st.l, open.end)),
+        written: false,
+        alive,
+    };
+    (next, open.carry)
+}
+
+/// `l` when cutting at `l`: [`ALL`] once nothing stored is past it.
+fn cut(shape: &Shape, l: u64) -> u64 {
+    if l >= shape.d { ALL } else { l }
+}
+
+/// Rows and cut of a complete line after a column change.
+fn closed_rows(shape: &Shape, st: &State, w: u32, c: u32) -> (u64, u64) {
     let (h, k) = (st.h, st.k.max(1));
     let (wl, cl) = (u64::from(w), u64::from(c));
     // The start of the old last row, and where the line's content ends.
     let p = shape.boundary(h, k - 1, w);
     let e = max(p, shape.n);
-    let (k2, l2) = if c < w {
+    if c < w {
         // A narrowing carries the tail of each old row that is shorter than
         // `c` into the next, so the last old row is rebuilt from the first
         // new row start past `p - c`. (With wide characters two starts can
@@ -177,173 +252,162 @@ pub fn step_state(shape: &Shape, st: &State, w: u32, c: u32) -> State {
                 (si + 1, min(st.l, t))
             }
         }
-    };
-    let l2 = if l2 >= shape.d { ALL } else { l2 };
-    let alive = if c < w {
-        SmallSet::new()
-    } else {
-        survivors(shape, st, c, k2)
-    };
-    State {
-        h,
-        k: k2,
-        l: l2,
-        written: false,
-        alive,
+    }
+}
+
+/// An open line's cold part after a column change: the rows that stay
+/// cold, where they end, and the carry.
+struct Open {
+    k: u64,
+    end: u64,
+    carry: Carry,
+}
+
+fn open_rows(shape: &Shape, st: &State, w: u32, c: u32) -> Open {
+    let (h, k) = (st.h, st.k);
+    let cl = u64::from(c);
+    // The cold part ends where its last row does. A trailing leading spacer
+    // makes the shape list the first hot cell as wide, so that row ends
+    // before it as the written one did.
+    let mut old = shape.rows(h, w);
+    old.skip_rows(k);
+    let e = old.start;
+    if c < w {
+        // The loop pushes the new rows that start before `a`, the first new
+        // row start past `e - c`, and holds `[a, e)` in `buffered`.
+        let (ai, a) = shape.first_start_after(h, e.checked_sub(cl), c);
+        let carry = if a < e {
+            Carry::Cells(a..e)
+        } else {
+            Carry::None
+        };
+        return Open {
+            k: ai,
+            end: a,
+            carry,
+        };
+    }
+    // The new rows that end at or before `e` stay cold; the one still being
+    // filled at `e` is the carry.
+    let mut new = shape.rows(h, c);
+    new.seek(e);
+    if new.start > e {
+        return Open {
+            k: new.index - 1,
+            end: new.prev,
+            carry: Carry::Cells(new.prev..e),
+        };
+    }
+    // A new row ends at `e`.
+    let last_lead = k > 0 && e - old.prev == u64::from(w) - 1;
+    if new.index > 0 && e - new.prev < cl && !last_lead {
+        // It ends with a spacer before a wide character at `e` (a cell the
+        // shape holds past the cold rows), which the loop adds only when it
+        // pulls the first hot row in. Until then the row is being filled.
+        return Open {
+            k: new.index - 1,
+            end: new.prev,
+            carry: Carry::Cells(new.prev..e),
+        };
+    }
+    // If it holds `c` cells and the last old row ended with a spacer, the
+    // pull took all of that row but the spacer. (With `c - 1` cells it took
+    // the spacer too, and the row is full.)
+    let spacer = last_lead && new.index > 0 && e - new.prev == cl;
+    Open {
+        k: new.index,
+        end: e,
+        carry: if spacer { Carry::Spacer } else { Carry::None },
     }
 }
 
 /// The written leading spacers a widening to `c` keeps: those where a new
-/// row (not the last) ends with a spacer before the same wide character.
-fn survivors(shape: &Shape, st: &State, c: u32, k2: u64) -> SmallSet {
-    let mut rows = shape.rows(st.h, c);
+/// row among the first `rows` ends with a spacer before the same wide
+/// character. The last row of a complete line ends no other way, so it is
+/// not among them; an open line's last cold row is. The work follows the
+/// line's runs and the spacers kept, never the spacers that die
+/// ([`Shape::kept_leads`]); after a widening only the kept ones are left
+/// to check.
+pub(crate) fn survivors(shape: &Shape, st: &State, c: u32, rows: u64) -> SmallSet {
     let mut keep = SmallSet::new();
-    let mut check = |x: u64| {
+    if st.written {
+        shape.kept_leads(st.h, c, rows, |x| {
+            if keep.0.last() != Some(&x) {
+                keep.0.push(x);
+            }
+        });
+        return keep;
+    }
+    let mut walk = shape.rows(st.h, c);
+    for x in st.alive.iter() {
         if x <= st.h {
-            return;
+            continue;
         }
-        rows.seek(x);
-        if rows.start == x && rows.index < k2 && x - rows.prev == u64::from(c) - 1 {
+        walk.seek(x);
+        if walk.start == x && walk.index < rows && x - walk.prev == u64::from(c) - 1 {
             keep.0.push(x);
         }
-    };
-    if st.written {
-        shape.lead_xs_after(st.h).for_each(&mut check);
-    } else {
-        st.alive.iter().for_each(&mut check);
     }
     keep
 }
 
-/// Per old row, how the step from `st` to `next` moves the rows below the
-/// view. Streams over the line's rows: `O(k + k')` row walks.
-fn attribution(shape: &Shape, st: &State, next: &State, w: u32, c: u32) -> Attribution {
-    let k = st.k.max(1);
-    let mut out = vec![0; usize::try_from(k).unwrap_or(usize::MAX)];
-    if w == c {
-        return out;
-    }
-    if c < w {
-        narrow_attribution(shape, st, next.k, w, c, |j, a| out[j as usize] = a);
-    } else {
-        grow_attribution(shape, st, w, c, |j| out[j as usize] = -1);
-    }
-    out
-}
-
-/// The sum of the attribution of the line's last `rows` old rows: the
-/// change to the display offset when those rows are below the view. For a
-/// narrowing, a few row walks; for a widening, one pass over the rows.
-pub fn attribution_below(shape: &Shape, st: &State, w: u32, c: u32, rows: u64) -> i64 {
-    let k = st.k.max(1);
-    let b = min(rows, k);
-    if b == 0 || w == c {
+/// The display-offset change a column change makes for the line's last
+/// `below` old rows, those under the view's bottom edge. The grid counts
+/// it per old row: a narrowing adds the rows it pushes while processing the
+/// row, less the row's own, and a widening takes one off for each row it
+/// pulls empty. `open`: the line is the cold part of an open line, stepped
+/// by [`step_open`].
+///
+/// The sum takes a few walks over the line's runs, not its rows: it is the
+/// rows the loop has pushed when it is done with the line, less those it
+/// had pushed when it reached the first row below the view, less `below`.
+pub fn offset_delta(shape: &Shape, st: &State, w: u32, c: u32, open: bool, below: u64) -> i64 {
+    let k = if open { st.k } else { st.k.max(1) };
+    let below = min(below, k);
+    if below == 0 || w == c {
         return 0;
     }
-    if c < w {
-        let k2 = step_state(shape, st, w, c).k;
-        let j0 = k - b;
-        let idx = if j0 == 0 {
-            0
+    let (h, cl) = (st.h, u64::from(c));
+    let done = if open {
+        let open = open_rows(shape, st, w, c);
+        // A widening's carry is a row the loop has pushed; a narrowing's
+        // is still buffered.
+        open.k + u64::from(c > w && !open.carry.is_empty())
+    } else {
+        closed_rows(shape, st, w, c).0
+    };
+    let j = k - below;
+    let at = if j == 0 {
+        0
+    } else {
+        let mut old = shape.rows(h, w);
+        old.skip_rows(j);
+        let b = old.start;
+        if c < w {
+            // Old row `j` starts from the tail the row before it left in
+            // `buffered`: the first new row start past `b - c`.
+            shape.first_start_after(h, b.checked_sub(cl), c).0
         } else {
-            let b_j = shape.boundary(st.h, j0, w);
-            shape
-                .first_start_after(st.h, b_j.checked_sub(u64::from(c)), c)
-                .0
-        };
-        return (k2 - min(idx, k2)) as i64 - b as i64;
-    }
-    let mut dropped = 0i64;
-    grow_attribution(shape, st, w, c, |j| {
-        if j >= k - b {
-            dropped += 1;
+            // The new rows that cover `[h, b)`, and the spacer a pull left
+            // behind as a row when it took all of row `j - 1` but that.
+            let mut new = shape.rows(h, c);
+            new.seek(b);
+            let spacer = new.start == b
+                && new.index > 0
+                && b - new.prev == cl
+                && b - old.prev == u64::from(w) - 1;
+            new.index + u64::from(spacer)
         }
-    });
-    -dropped
+    };
+    signed(done) - signed(min(at, done)) - signed(below)
 }
 
-/// A narrowing pushes each new row while processing the old row from whose
-/// carried tail the new row starts: old row `j` owns the new rows from the
-/// first new start past `b_j - c` (its own start for the first row) up to
-/// the next old row's. `f(j, owned - 1)` for each old row.
-fn narrow_attribution(
-    shape: &Shape,
-    st: &State,
-    k2: u64,
-    w: u32,
-    c: u32,
-    mut f: impl FnMut(u64, i32),
-) {
-    let k = st.k.max(1);
-    let mut old = shape.rows(st.h, w);
-    let mut new = shape.rows(st.h, c);
-    let mut owner = 0u64;
-    for j in 1..k {
-        old.skip_rows(1);
-        let idx = match old.start.checked_sub(u64::from(c)) {
-            Some(x) if x >= st.h => {
-                new.seek(x.saturating_add(1));
-                new.index
-            }
-            _ => 0,
-        };
-        f(j - 1, (min(idx, k2) - min(owner, k2)) as i32 - 1);
-        owner = idx;
-    }
-    f(k - 1, (k2 - min(owner, k2)) as i32 - 1);
+fn signed(x: u64) -> i64 {
+    i64::try_from(x).unwrap_or(i64::MAX)
 }
 
-/// Which old rows a widening drops: the grid's pull loop run on row lengths
-/// alone. A row ending with a leading spacer holds one more cell than its
-/// content; when a pull stops just before that spacer, the one-cell
-/// remainder survives as a row and the next old row is the one dropped.
-/// `f(j)` for each dropped row.
-fn grow_attribution(shape: &Shape, st: &State, w: u32, c: u32, mut f: impl FnMut(u64)) {
-    let (wl, cl) = (u64::from(w), u64::from(c));
-    let k = st.k.max(1);
-    let mut old = shape.rows(st.h, w);
-    let p = shape.boundary(st.h, k - 1, w);
-    let e = max(p, shape.n);
-    // The row being filled: its length, whether it ends with a spacer, and
-    // whether it wraps.
-    let mut cur: Option<(u64, bool, bool)> = None;
-    for j in 0..k {
-        let last = j + 1 == k;
-        let start = old.start;
-        let content = if last {
-            wl
-        } else {
-            old.skip_rows(1);
-            old.start - start
-        };
-        let lead = !last && content + 1 == wl;
-        let row_len = content + u64::from(lead);
-        cur = match cur {
-            Some((len, ends_lead, true)) if len < cl => {
-                let len = len - u64::from(ends_lead);
-                let room = cl - len;
-                let mut pull = min(row_len, room);
-                let mut new_lead = false;
-                if pull <= content && shape.is_wide(start + pull - 1) {
-                    pull -= 1;
-                    new_lead = true;
-                }
-                let filled = len + pull + u64::from(new_lead);
-                let rest = row_len - pull;
-                if rest == 0 || (last && e <= start + pull) {
-                    f(j);
-                    let pulled_lead = lead && pull == row_len;
-                    Some((filled, pulled_lead || new_lead, !last))
-                } else {
-                    Some((rest, lead, !last))
-                }
-            }
-            _ => Some((row_len, lead, !last)),
-        };
-    }
-}
-
-/// Evict the first `rows` rows of a line (the oldest line, in part).
+/// Evict the first `rows` rows of a line (the oldest line, in part). At
+/// least one row stays.
 pub fn trim_front(shape: &Shape, st: &State, w: u32, rows: u64) -> State {
     let r = min(rows, st.k.saturating_sub(1));
     let h = shape.boundary(st.h, r, w);
@@ -365,108 +429,175 @@ fn lead_spacer() -> Cell {
     cell
 }
 
-/// The rows of a regular line at width `w` in state `st`, appended to
-/// `out`: exactly `st.k` rows of `w` cells. `written` holds the line's
-/// written cells (leading spacers included, trailing defaults of its last
-/// row and implied wraps not); `strip` is removed from every cell (partial
-/// wraps cleared since the line was written).
+/// The line's cells at written positions, from written cells that start at
+/// written position `base`: a cell outside them reads as default, and
+/// `strip` is removed from each.
+struct Cells<'a> {
+    written: &'a [Cell],
+    base: u64,
+    strip: Flags,
+}
+
+impl Cells<'_> {
+    fn at(&self, wpos: u64) -> Cell {
+        let found = wpos
+            .checked_sub(self.base)
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| self.written.get(i));
+        match found {
+            Some(cell) => {
+                let mut cell = cell.clone();
+                cell.flags.remove(self.strip);
+                cell
+            }
+            None => Cell::default(),
+        }
+    }
+
+    /// The cells at reflow positions `range`, default from `cut` on.
+    fn reflow(&self, shape: &Shape, range: Range<u64>, cut: u64, out: &mut Vec<Cell>) {
+        let mut wpos = shape.written_pos(range.start);
+        let mut lead = shape.next_lead_x_after(range.start);
+        for x in range {
+            if Some(x) == lead {
+                wpos = shape.written_pos(x);
+                lead = shape.next_lead_x_after(x);
+            }
+            out.push(if x < cut {
+                self.at(wpos)
+            } else {
+                Cell::default()
+            });
+            wpos = wpos.saturating_add(1);
+        }
+    }
+}
+
+/// Rows `first..first + count` of a regular line at width `w` in state
+/// `st`, one at a time: the line has exactly `st.k` rows of `w` cells.
+/// `open`: the line is an open line's cold part, so its last row wraps
+/// too. `written` holds the line's written cells (leading spacers
+/// included; the last row's trailing defaults and the implied wraps not);
+/// `strip` is removed from every cell (partial wraps cleared since the line
+/// was written).
+#[allow(clippy::too_many_arguments)]
 pub fn materialize(
     shape: &Shape,
     written: &[Cell],
     st: &State,
     w: u32,
+    open: bool,
     strip: Flags,
-    out: &mut Vec<Row<Cell>>,
+    first: u64,
+    count: u32,
+    out: &mut impl FnMut(Row<Cell>),
 ) {
-    materialize_rows(shape, written, 0, st, w, strip, 0..st.k, out);
+    materialize_from(shape, written, 0, st, w, open, strip, first, count, out);
 }
 
-/// [`materialize`] for rows `rows` of the line only. `written` holds the
-/// written cells from written position `base` on; a cell outside it reads
-/// as default, so it must cover the rows asked for.
+/// [`materialize`] from part of the written cells: `written` holds them
+/// from written position `base` on, and a cell outside it reads as
+/// default, so it must cover the rows asked for.
 #[allow(clippy::too_many_arguments)]
-pub fn materialize_rows(
+pub fn materialize_from(
     shape: &Shape,
     written: &[Cell],
     base: u64,
     st: &State,
     w: u32,
+    open: bool,
     strip: Flags,
-    rows: Range<u64>,
-    out: &mut Vec<Row<Cell>>,
+    first: u64,
+    count: u32,
+    out: &mut impl FnMut(Row<Cell>),
 ) {
     let k = st.k;
-    let (r0, r1) = (min(rows.start, k), min(rows.end, k));
+    let (r0, r1) = (
+        min(first, k),
+        min(first.saturating_add(u64::from(count)), k),
+    );
     if r0 >= r1 || w == 0 {
         return;
     }
+    let cells = Cells {
+        written,
+        base,
+        strip,
+    };
     let width = w as usize;
     let wl = u64::from(w);
-    let cell_at = |wpos: u64| -> Cell {
-        let found = wpos
-            .checked_sub(base)
-            .and_then(|i| usize::try_from(i).ok())
-            .and_then(|i| written.get(i));
-        match found {
-            Some(cell) => {
-                let mut cell = cell.clone();
-                cell.flags.remove(strip);
-                cell
-            }
-            None => Cell::default(),
-        }
-    };
+    let wraps = |r: u64| open || r + 1 < k;
     if st.written && w == shape.w0 {
         let ws = shape.written_pos(st.h);
         for r in r0..r1 {
             let start = ws.saturating_add(r.saturating_mul(wl));
-            let mut cells: Vec<Cell> = (0..wl).map(|i| cell_at(start.saturating_add(i))).collect();
-            if r + 1 < k {
-                cells[width - 1].flags.insert(Flags::WRAPLINE);
+            let mut row: Vec<Cell> = (0..wl).map(|i| cells.at(start.saturating_add(i))).collect();
+            if wraps(r) {
+                row[width - 1].flags.insert(Flags::WRAPLINE);
             }
-            out.push(Row::from_vec(cells, width));
+            out(Row::from_vec(row, width));
         }
         return;
     }
     let cut = min(st.l, shape.d);
     let mut pos = shape.boundary(st.h, r0, w);
     for r in r0..r1 {
-        let last = r + 1 == k;
-        let end = if last {
-            pos.saturating_add(wl)
-        } else {
+        let end = if wraps(r) {
             shape.next(pos, w)
+        } else {
+            pos.saturating_add(wl)
         };
-        let mut cells = Vec::with_capacity(width);
-        let mut wpos = shape.written_pos(pos);
-        let mut lead = shape.next_lead_x_after(pos);
-        for x in pos..end {
-            if Some(x) == lead {
-                wpos = shape.written_pos(x);
-                lead = shape.next_lead_x_after(x);
-            }
-            cells.push(if x < cut {
-                cell_at(wpos)
-            } else {
-                Cell::default()
-            });
-            wpos = wpos.saturating_add(1);
-        }
-        if !last && cells.len() < width {
+        let mut row = Vec::with_capacity(width);
+        cells.reflow(shape, pos..end, cut, &mut row);
+        if wraps(r) && row.len() < width {
             // A written spacer that a widening kept keeps its attributes.
             let kept = if st.written {
                 None
             } else {
                 st.alive.contains(end).then_some(end)
             };
-            let kept = kept.and_then(|x| shape.lead_at(x)).map(cell_at);
-            cells.push(kept.unwrap_or_else(lead_spacer));
+            let kept = kept.and_then(|x| shape.lead_at(x)).map(|x| cells.at(x));
+            row.push(kept.unwrap_or_else(lead_spacer));
         }
-        cells.resize_with(width, Cell::default);
-        if !last {
-            cells[width - 1].flags.insert(Flags::WRAPLINE);
+        row.resize_with(width, Cell::default);
+        if wraps(r) {
+            row[width - 1].flags.insert(Flags::WRAPLINE);
         }
-        out.push(Row::from_vec(cells, width));
+        out(Row::from_vec(row, width));
         pos = end;
     }
+}
+
+/// The cells `carry` hands the hot pass, from the line's written cells
+/// (from written position `base` on). `widening`: whether the step widened;
+/// `strip` is removed from every cell. A widening's carry is a row being
+/// filled, so its last cell wraps. The carried cells all lie before the
+/// line's cut: a cut is never before its last row's start, and a carry
+/// ends where the cold rows do.
+pub fn carry_cells(
+    shape: &Shape,
+    written: &[Cell],
+    base: u64,
+    carry: &Carry,
+    widening: bool,
+    strip: Flags,
+) -> Vec<Cell> {
+    let mut out = match carry {
+        Carry::None => return Vec::new(),
+        Carry::Cells(range) => {
+            let cells = Cells {
+                written,
+                base,
+                strip,
+            };
+            let mut out = Vec::with_capacity(carry.len().try_into().unwrap_or(0));
+            cells.reflow(shape, range.clone(), shape.d, &mut out);
+            out
+        }
+        Carry::Spacer => vec![lead_spacer()],
+    };
+    if widening && let Some(last) = out.last_mut() {
+        last.flags.insert(Flags::WRAPLINE);
+    }
+    out
 }

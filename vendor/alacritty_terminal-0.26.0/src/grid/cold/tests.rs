@@ -1,13 +1,15 @@
 //! Tests for the cold-line codec, shapes and rewrap: round trips, layout
 //! and regularity against scans, the rewrap against the grid's reflow loop
-//! and against `Grid::resize` itself, the review's shapes, what the M0
-//! model found, and lines past `u32::MAX` cells.
+//! and against `Grid::resize` itself, line shapes that need care, defects
+//! the design's differential model found, and lines past `u32::MAX` cells.
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::grid::{Dimensions, Grid, Row};
-use crate::index::{Column, Line};
+use std::cmp::{max, min};
+
+use crate::grid::{Dimensions, Grid, GridCell, Row};
+use crate::index::{Boundary, Column, Line, Point};
 use crate::term::cell::{Cell, CellExtra, Flags, Hyperlink};
 use crate::vte::ansi::{Color, NamedColor, Rgb};
 
@@ -17,11 +19,11 @@ use super::codec::{
 };
 use super::fuzzing::{
     self, Entropy, Mix, Pen, Rng, check_codec, check_rewrap, decode_all, encode, is_regular,
-    link_pool, print_text, printed_line,
+    link_pool, print_text, printed_line, rows_of,
 };
-use super::reference::reflow_ref;
+use super::reference::{reflow_ref, reflow_ref_open};
 use super::rewrap::{self, ALL, State};
-use super::shape::Shape;
+use super::shape::{LeadRun, Shape, WideRun};
 
 /// Seeds for the property tests; `COLD_SEEDS` raises it.
 fn seeds(default: u64) -> u64 {
@@ -390,7 +392,11 @@ fn the_decoder_refuses_counts_past_its_bounds_before_allocating() {
     let long = codec::Block::from_parts(
         8,
         1,
-        [text.clone(), layout.clone(), (table.len() as u32, table, false)],
+        [
+            text.clone(),
+            layout.clone(),
+            (table.len() as u32, table, false),
+        ],
         Vec::new(),
     );
     assert!(codec::decode_block(&long).is_none());
@@ -410,7 +416,10 @@ fn the_decoder_refuses_counts_past_its_bounds_before_allocating() {
 /// after `end_record`) and `cut` see the block as it is.
 #[test]
 fn a_closed_record_counts_once_in_the_open_block() {
-    let red = Pen { fg: Color::Named(NamedColor::Red), ..Pen::default() };
+    let red = Pen {
+        fg: Color::Named(NamedColor::Red),
+        ..Pen::default()
+    };
     let pens = [Pen::default(), red];
     let mut b = BlockBuilder::new(8);
     let mut closed = 0;
@@ -675,46 +684,45 @@ fn materialized_rows_are_exactly_k_and_ranges_slice_them() {
         for _ in 0..4 {
             let c = 2 + e.below(100) as u32;
             if c != w {
-                st = rewrap::step_state(&shape, &st, w, c);
+                st = rewrap::step(&shape, &st, w, c);
                 w = c;
             }
-            let mut all = Vec::new();
-            rewrap::materialize(&shape, &line.written, &st, w, Flags::empty(), &mut all);
+            let all = rows_of(&shape, &line.written, &st, w, false);
             assert_eq!(all.len() as u64, st.k);
             let a = e.below(st.k + 1);
             let b = a + e.below(st.k + 2 - a);
+            // A slice, from written cells that start at the slice's first
+            // row (`materialize_from`), one row at a time.
+            let base = if st.written {
+                shape.written_pos(st.h) + a * u64::from(w)
+            } else {
+                shape.written_pos(shape.boundary(st.h, a, w))
+            };
             let mut part = Vec::new();
-            rewrap::materialize_rows(
+            rewrap::materialize_from(
                 &shape,
-                &line.written,
-                0,
+                &line.written[(base as usize).min(line.written.len())..],
+                base,
                 &st,
                 w,
+                false,
                 Flags::empty(),
-                a..b,
-                &mut part,
+                a,
+                (b - a) as u32,
+                &mut |r| part.push(r),
             );
             assert_eq!(part[..], all[a as usize..b.min(st.k) as usize]);
             // Evicting rows from the front leaves the rest as they were.
             let r = e.below(st.k);
             let trimmed = rewrap::trim_front(&shape, &st, w, r);
-            let mut rest = Vec::new();
-            rewrap::materialize(
-                &shape,
-                &line.written,
-                &trimmed,
-                w,
-                Flags::empty(),
-                &mut rest,
-            );
+            let rest = rows_of(&shape, &line.written, &trimmed, w, false);
             assert_eq!(rest[..], all[r as usize..], "trim {r} of {} at {w}", st.k);
             // And a trimmed line goes on rewrapping as the grid would.
             let c = 2 + e.below(100) as u32;
             if c != w {
-                let next = rewrap::step_state(&shape, &trimmed, w, c);
+                let next = rewrap::step(&shape, &trimmed, w, c);
                 let (want, _) = reflow_ref(rest, w as usize, c as usize);
-                let mut got = Vec::new();
-                rewrap::materialize(&shape, &line.written, &next, c, Flags::empty(), &mut got);
+                let got = rows_of(&shape, &line.written, &next, c, false);
                 assert_eq!(got, want, "trimmed {r}, {w} -> {c}");
             }
         }
@@ -746,7 +754,7 @@ fn natural_lines_stay_natural_and_store_nothing() {
                 continue;
             }
             let leads_alive = c > w && (st.written || !st.alive.is_empty());
-            st = rewrap::step_state(&shape, &st, w, c);
+            st = rewrap::step(&shape, &st, w, c);
             if !leads_alive {
                 assert!(rewrap::is_natural(&shape, &st, c), "{st:?} at {c}");
                 assert_eq!(st, rewrap::natural(&shape, 0, c, false));
@@ -758,7 +766,7 @@ fn natural_lines_stay_natural_and_store_nothing() {
     assert!(natural > 40);
 }
 
-// --------------------------------------------------- the review's shapes
+// ----------------------------------------------- shapes that need care
 
 /// `lines` copies of a line, checked through the codec and the rewrap
 /// against the grid holding all of them, at each width in turn.
@@ -773,7 +781,7 @@ fn check_shapes(lines: &[Vec<Row<Cell>>], w0: usize, widths: &[usize]) -> Vec<St
     let check = |grid: &Grid<Cell>, states: &[State], w: usize| {
         let mut want = Vec::new();
         for ((shape, st), d) in shapes.iter().zip(states).zip(&decoded) {
-            rewrap::materialize(shape, &d.written, st, w as u32, Flags::empty(), &mut want);
+            want.extend(rows_of(shape, &d.written, st, w as u32, false));
         }
         let got = history(grid);
         assert_eq!(got.len(), want.len(), "history rows at {w}");
@@ -790,14 +798,14 @@ fn check_shapes(lines: &[Vec<Row<Cell>>], w0: usize, widths: &[usize]) -> Vec<St
         let mut left = offset as u64 - 1;
         for (shape, st) in shapes.iter().zip(&states).rev() {
             let b = left.min(st.k);
-            expected += rewrap::attribution_below(shape, st, w as u32, c as u32, b);
+            expected += rewrap::offset_delta(shape, st, w as u32, c as u32, false, b);
             left -= b;
         }
         grid.resize(true, 1, c);
         states = shapes
             .iter()
             .zip(&states)
-            .map(|(s, st)| rewrap::step_state(s, st, w as u32, c as u32))
+            .map(|(s, st)| rewrap::step(s, st, w as u32, c as u32))
             .collect();
         w = c;
         check(&grid, &states, w);
@@ -927,8 +935,7 @@ fn a_printed_leading_spacer_survives_a_widening() {
                 let rows = print_text(w0, &pen, &text);
                 let line = &decode_all(&encode(&rows, w0, &Caps::PRODUCT))[0];
                 let shape = line.shape(w0 as u32);
-                let st =
-                    rewrap::step_state(&shape, &rewrap::written_state(&shape), w0 as u32, c as u32);
+                let st = rewrap::step(&shape, &rewrap::written_state(&shape), w0 as u32, c as u32);
                 if st.alive.is_empty() {
                     continue;
                 }
@@ -966,9 +973,15 @@ fn the_attribution_follows_the_pull_loop() {
     );
     let line = &decode_all(&encode(&rows, 4, &Caps::PRODUCT))[0];
     let shape = line.shape(4);
-    let (next, attribution) = rewrap::step(&shape, &rewrap::written_state(&shape), 4, 7);
+    let st = rewrap::written_state(&shape);
+    let next = rewrap::step(&shape, &st, 4, 7);
     assert_eq!(next.k, 2);
+    let (_, attribution) = reflow_ref(rows.clone(), 4, 7);
     assert_eq!(attribution, vec![0, 0, -1]);
+    // The row dropped is the last, not the second, which the pull stopped
+    // before its spacer.
+    assert_eq!(rewrap::offset_delta(&shape, &st, 4, 7, false, 1), -1);
+    assert_eq!(rewrap::offset_delta(&shape, &st, 4, 7, false, 2), -1);
     check_rewrap(line, &rows, 4, &[7]);
     check_against_grid(&rows, 4, 7);
 }
@@ -995,12 +1008,1517 @@ fn stray_wrap_flags_make_a_line_irregular_and_the_reference_merges_it() {
     }
 }
 
-// -------------------------------------------------- 64-bit line positions
+// ------------------------------------------------------------ open lines
+
+/// A column count from 2 to 200, small ones often.
+fn width(e: &mut Rng) -> usize {
+    if e.chance(1, 2) {
+        2 + e.below(12) as usize
+    } else {
+        2 + e.below(199) as usize
+    }
+}
+
+/// A printed regular line of at least two rows at `w`, and where to cut
+/// it: the rows before the cut are an open line's cold part. Half the time
+/// the cut follows a row that ends with a leading spacer, when one does.
+fn open_line(e: &mut Rng, w: usize, links: &[Hyperlink]) -> Option<(Vec<Row<Cell>>, usize)> {
+    for _ in 0..8 {
+        let rows = if e.chance(1, 3) {
+            // Wide characters after a prefix, so rows end with spacers.
+            let text = format!(
+                "{}{}",
+                "a".repeat(e.below(w as u64) as usize),
+                "\u{754c}".repeat(1 + e.below(3 * w as u64) as usize)
+            );
+            print_text(w, &Pen::random(e, links), &text)
+        } else {
+            printed_line(e, w, links)
+        };
+        if rows.len() < 2 {
+            continue;
+        }
+        let ends_lead = |r: &Row<Cell>| {
+            r[Column(w - 1)]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        };
+        let leads: Vec<usize> = (1..rows.len())
+            .filter(|&k| ends_lead(&rows[k - 1]))
+            .collect();
+        let k = if !leads.is_empty() && e.chance(1, 2) {
+            *e.pick(&leads)
+        } else {
+            1 + e.below(rows.len() as u64 - 1) as usize
+        };
+        if is_regular(&rows[..k], w, false) {
+            return Some((rows, k));
+        }
+    }
+    None
+}
+
+#[test]
+fn open_lines_step_as_the_reference_loop() {
+    let links = link_pool();
+    let mut seen = fuzzing::OpenSeen::default();
+    let (mut lines, mut lead_ends) = (0, 0);
+    for seed in 0..seeds(800) {
+        let mut e = Rng::new(seed);
+        let w0 = width(&mut e);
+        let Some((rows, k)) = open_line(&mut e, w0, &links) else {
+            continue;
+        };
+        let cold = &rows[..k];
+        let (enc, decoded) = check_codec(cold, w0, &tiny_caps(&mut e));
+        assert!(!enc.lines[0].complete && !enc.lines[0].irregular);
+        let shape = decoded[0].shape(w0 as u32);
+        let lead = cold[k - 1][Column(w0 - 1)]
+            .flags
+            .contains(Flags::LEADING_WIDE_CHAR_SPACER);
+        assert_eq!(
+            shape.lead_end(),
+            lead,
+            "the shape knows the cold part ends with a spacer"
+        );
+        if lead {
+            assert!(shape.is_wide(shape.d), "the first hot cell is wide");
+            lead_ends += 1;
+        }
+        let widths: Vec<usize> = (0..1 + e.below(4)).map(|_| width(&mut e)).collect();
+        let s = fuzzing::check_open(&decoded[0], cold, w0, &widths);
+        seen.steps += s.steps;
+        seen.cells += s.cells;
+        seen.spacers += s.spacers;
+        seen.none += s.none;
+        seen.emptied += s.emptied;
+        lines += 1;
+    }
+    eprintln!("{lines} open lines, {lead_ends} ending with a spacer: {seen:?}");
+    assert!(
+        lines > 500 && lead_ends > 150 && seen.cells > 400 && seen.none > 60 && seen.emptied > 200,
+        "{lines} open lines, {lead_ends} ending with a spacer: {seen:?}"
+    );
+}
+
+/// The lone spacer: every widening of an open line whose last cold row ends
+/// with a spacer, over a sweep of widths and prefixes. Where a pull takes
+/// all of that row but its spacer, the carry is the spacer alone.
+#[test]
+fn a_pull_that_leaves_the_spacer_carries_it_alone() {
+    let pen = Pen {
+        bg: Color::Indexed(5),
+        ..Pen::default()
+    };
+    let (mut spacers, mut kept, mut grid_spacers) = (0, 0, 0);
+    for w0 in 2..14 {
+        for prefix in 0..w0 {
+            let text = format!("{}{}", "a".repeat(prefix), "\u{754c}".repeat(3 * w0));
+            let rows = print_text(w0, &pen, &text);
+            for k in 1..rows.len() {
+                if !rows[k - 1][Column(w0 - 1)]
+                    .flags
+                    .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let line = &decode_all(&encode(&rows[..k], w0, &Caps::PRODUCT))[0];
+                let shape = line.shape(w0 as u32);
+                let mut st = rewrap::written_state(&shape);
+                st.k = shape.k0;
+                for c in w0 + 1..3 * w0 + 2 {
+                    let (next, carry) = rewrap::step_open(&shape, &st, w0 as u32, c as u32);
+                    if carry == rewrap::Carry::Spacer {
+                        spacers += 1;
+                    }
+                    if next.alive.contains(shape.d) {
+                        // The pull took the spacer too: the row ends with
+                        // it, attributes and all.
+                        kept += 1;
+                    }
+                    fuzzing::check_open(line, &rows[..k], w0, &[c]);
+                    let cold = Cold::Lines {
+                        closed: 0,
+                        open: k,
+                        whole: rows.len(),
+                        promoted: c % 2 == 1,
+                    };
+                    let scene = Scene::of(rows.clone(), 1 + c % 3);
+                    grid_spacers += check_resizes(&scene, cold, &[c]).spacers;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{spacers} lone spacers ({grid_spacers} against the grid), {kept} spacers kept at the cold end"
+    );
+    assert!(
+        spacers > 100 && grid_spacers > 100 && kept > 100,
+        "{spacers} lone spacers ({grid_spacers} against the grid), {kept} kept"
+    );
+}
+
+/// The two open-line cases of design section 5.3, by hand.
+#[test]
+fn open_line_cases_by_hand() {
+    // Four columns: "abcd", "efg" and a spacer, then the hot row "界hi".
+    let pen = Pen {
+        bg: Color::Indexed(2),
+        ..Pen::default()
+    };
+    let rows = print_text(4, &pen, "abcdefg\u{754c}hi");
+    assert_eq!(rows.len(), 3);
+    let line = &decode_all(&encode(&rows[..2], 4, &Caps::PRODUCT))[0];
+    let shape = line.shape(4);
+    assert!(shape.lead_end() && shape.is_wide(7) && shape.d == 7);
+    let mut st = rewrap::written_state(&shape);
+    st.k = shape.k0;
+    assert_eq!(st.k, 2);
+    // Narrowing to 3: "abc", "def" stay cold, and "g" is buffered for the
+    // hot row. Without the wide cell at 7 the old rows would end at 8, and
+    // a blank would be carried before the wide character.
+    let (next, carry) = rewrap::step_open(&shape, &st, 4, 3);
+    assert_eq!((next.k, next.l), (2, 6));
+    assert_eq!(carry, rewrap::Carry::Cells(6..7));
+    // Widening to 7: the pull takes "efg" but not the spacer, which stays
+    // behind as a row that the hot row is pulled into.
+    let (next, carry) = rewrap::step_open(&shape, &st, 4, 7);
+    assert_eq!(next.k, 1);
+    assert_eq!(carry, rewrap::Carry::Spacer);
+    // Widening to 8: the pull takes the spacer too, with its colour.
+    let (next, carry) = rewrap::step_open(&shape, &st, 4, 8);
+    assert_eq!((next.k, carry), (1, rewrap::Carry::None));
+    let cold = rows_of(&shape, &line.written, &next, 8, true);
+    assert_eq!(cold[0][Column(7)].bg, Color::Indexed(2));
+    for c in [2, 3, 5, 6, 7, 8, 9] {
+        fuzzing::check_open(line, &rows[..2], 4, &[c]);
+        let cold = Cold::Lines {
+            closed: 0,
+            open: 2,
+            whole: 3,
+            promoted: c % 2 == 0,
+        };
+        check_resizes(&Scene::of(rows.clone(), 1), cold, &[c, 4]);
+    }
+}
+
+/// The grid's column reflow over the rows a hot ring holds, ported from
+/// `grid/resize.rs` (`grow_columns` and `shrink_columns`, with reflow) and
+/// started where the cold pass stopped: the hot pass of design section
+/// 5.5. It takes the cold pass's carry, and counts the cold rows above it
+/// (`rows_above`) where the grid's loop counts rows to fill the screen and
+/// to find room above the cursor. The grid truncates history to its limit
+/// at the end; these tests stay under it.
+struct Hot {
+    /// Oldest first; the last `lines` are the screen.
+    rows: Vec<Row<Cell>>,
+    lines: usize,
+    columns: usize,
+    cursor: Point,
+    input_needs_wrap: bool,
+    display_offset: usize,
+    rows_above: usize,
+    /// The loop's rows fell short of the screen before counting those above.
+    short: bool,
+}
+
+impl Dimensions for Hot {
+    fn total_lines(&self) -> usize {
+        self.rows.len() + self.rows_above
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+fn leading_spacer() -> Cell {
+    let mut cell = Cell::default();
+    cell.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
+    cell
+}
+
+impl Hot {
+    fn reflow(&mut self, columns: usize, carry: Vec<Cell>) {
+        match columns.cmp(&self.columns) {
+            std::cmp::Ordering::Greater => self.grow_columns(columns, carry),
+            std::cmp::Ordering::Less => self.shrink_columns(columns, carry),
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+
+    fn grow_columns(&mut self, columns: usize, carry: Vec<Cell>) {
+        let should_reflow = |row: &Row<Cell>| -> bool {
+            let len = Column(row.len());
+            len.0 > 0 && len < columns && row[len - 1].flags.contains(Flags::WRAPLINE)
+        };
+        self.columns = columns;
+        let mut reversed: Vec<Row<Cell>> = Vec::with_capacity(self.rows.len() + 1);
+        let mut cursor_line_delta = 0;
+        if self.input_needs_wrap {
+            self.input_needs_wrap = false;
+            self.cursor.column += 1;
+        }
+        // The cold rows left this row being filled.
+        if !carry.is_empty() {
+            let len = carry.len();
+            reversed.push(Row::from_vec(carry, len));
+        }
+        let rows = std::mem::take(&mut self.rows);
+        let n = rows.len();
+        for (j, mut row) in rows.into_iter().enumerate() {
+            let i = n - 1 - j;
+            let last_row = match reversed.last_mut() {
+                Some(last_row) if should_reflow(last_row) => last_row,
+                _ => {
+                    reversed.push(row);
+                    continue;
+                }
+            };
+            if let Some(cell) = last_row.last_mut() {
+                cell.flags.remove(Flags::WRAPLINE);
+            }
+            let mut last_len = last_row.len();
+            if last_len >= 1
+                && last_row[Column(last_len - 1)]
+                    .flags
+                    .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                last_row.shrink(last_len - 1);
+                last_len -= 1;
+            }
+            let mut num_wrapped = columns - last_len;
+            let len = min(row.len(), num_wrapped);
+            let mut cells = if row[Column(len - 1)].flags.contains(Flags::WIDE_CHAR) {
+                num_wrapped -= 1;
+                let mut cells = row.front_split_off(len - 1);
+                cells.push(leading_spacer());
+                cells
+            } else {
+                row.front_split_off(len)
+            };
+            last_row.append(&mut cells);
+            let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+            if i == cursor_buffer_line {
+                let mut target = self.cursor.sub(&*self, Boundary::Cursor, num_wrapped);
+                if target.column.0 == 0 && row.is_clear() {
+                    self.input_needs_wrap = true;
+                    target = target.sub(&*self, Boundary::Cursor, 1);
+                }
+                self.cursor.column = target.column;
+                let line_delta = self.cursor.line - target.line;
+                if line_delta != 0 && row.is_clear() {
+                    continue;
+                }
+                cursor_line_delta += line_delta.0 as usize;
+            } else if row.is_clear() {
+                if i < self.display_offset {
+                    self.display_offset = self.display_offset.saturating_sub(1);
+                }
+                if i < cursor_buffer_line {
+                    self.cursor.line += 1;
+                }
+                continue;
+            }
+            if let Some(cell) = last_row.last_mut() {
+                cell.flags.insert(Flags::WRAPLINE);
+            }
+            reversed.push(row);
+        }
+        // The cold rows above count toward filling the screen.
+        self.short |= reversed.len() < self.lines;
+        let filled = reversed.len() + self.rows_above;
+        if filled < self.lines {
+            let delta = (self.lines - filled) as i32;
+            self.cursor.line = max(self.cursor.line - delta, Line(0));
+            reversed.resize_with(reversed.len() + delta as usize, || Row::new(columns));
+        }
+        if cursor_line_delta != 0 {
+            let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+            // And toward the room above the cursor.
+            let available = min(
+                cursor_buffer_line,
+                reversed.len() + self.rows_above - self.lines,
+            );
+            let overflow = cursor_line_delta.saturating_sub(available);
+            reversed.truncate(reversed.len() + overflow - cursor_line_delta);
+            self.cursor.line = max(self.cursor.line - overflow, Line(0));
+        }
+        for row in &mut reversed {
+            if row.len() < columns {
+                row.grow(columns);
+            }
+        }
+        self.rows = reversed;
+        self.display_offset = min(self.display_offset, self.history_size());
+    }
+
+    fn shrink_columns(&mut self, columns: usize, carry: Vec<Cell>) {
+        self.columns = columns;
+        if self.input_needs_wrap {
+            self.input_needs_wrap = false;
+            self.cursor.column += 1;
+        }
+        let mut new_raw = Vec::with_capacity(self.rows.len());
+        // The cold rows left these cells buffered.
+        let mut buffered: Option<Vec<Cell>> = (!carry.is_empty()).then_some(carry);
+        let rows = std::mem::take(&mut self.rows);
+        let n = rows.len();
+        let cursor_line_before = self.cursor.line;
+        let mut cursor_pushed_up = 0;
+        let mut added_on_screen = 0;
+        for (j, mut row) in rows.into_iter().enumerate() {
+            let i = n - 1 - j;
+            if let Some(buffered) = buffered.take() {
+                let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+                if i == cursor_buffer_line {
+                    self.cursor.column += buffered.len();
+                }
+                row.append_front(buffered);
+            }
+            loop {
+                if columns == 1 && row[Column(0)].flags.contains(Flags::WIDE_CHAR) {
+                    row[Column(0)].clear_wide_char();
+                    if row.len() > 1 && row[Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                        let mut head = row.front_split_off(1);
+                        let spacer = row.front_split_off(1);
+                        if spacer[0].flags.contains(Flags::WRAPLINE) {
+                            head[0].flags.insert(Flags::WRAPLINE);
+                        }
+                        row.append_front(head);
+                        let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+                        if i == cursor_buffer_line && self.cursor.column > 0 {
+                            self.cursor.column -= 1;
+                        }
+                    }
+                }
+                let mut wrapped = match row.shrink(columns) {
+                    Some(wrapped) => wrapped,
+                    None => {
+                        let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+                        if i == cursor_buffer_line && self.cursor.column > columns {
+                            Vec::new()
+                        } else {
+                            new_raw.push(row);
+                            break;
+                        }
+                    }
+                };
+                if row.len() >= columns && row[Column(columns - 1)].flags.contains(Flags::WIDE_CHAR)
+                {
+                    let wide_char =
+                        std::mem::replace(&mut row[Column(columns - 1)], leading_spacer());
+                    wrapped.insert(0, wide_char);
+                }
+                let len = wrapped.len();
+                if len > 0
+                    && wrapped[len - 1]
+                        .flags
+                        .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    if len == 1 {
+                        row[Column(columns - 1)].flags.insert(Flags::WRAPLINE);
+                        new_raw.push(row);
+                        break;
+                    } else {
+                        wrapped[len - 2].flags.insert(Flags::WRAPLINE);
+                        wrapped.truncate(len - 1);
+                    }
+                }
+                new_raw.push(row);
+                if let Some(cell) = new_raw.last_mut().and_then(|r| r.last_mut()) {
+                    cell.flags.insert(Flags::WRAPLINE);
+                }
+                if wrapped
+                    .last()
+                    .map(|c| c.flags.contains(Flags::WRAPLINE) && i >= 1)
+                    .unwrap_or(false)
+                    && wrapped.len() < columns
+                {
+                    if let Some(cell) = wrapped.last_mut() {
+                        cell.flags.remove(Flags::WRAPLINE);
+                    }
+                    buffered = Some(wrapped);
+                    break;
+                } else {
+                    let cursor_buffer_line = self.lines - self.cursor.line.0 as usize - 1;
+                    if (i == cursor_buffer_line && self.cursor.column < columns)
+                        || i < cursor_buffer_line
+                    {
+                        self.cursor.line = max(self.cursor.line - 1, Line(0));
+                        cursor_pushed_up += 1;
+                    }
+                    if i == cursor_buffer_line && self.cursor.column >= columns {
+                        self.cursor.column -= columns;
+                    }
+                    if i < self.lines {
+                        added_on_screen += 1;
+                    }
+                    let occ = wrapped.len();
+                    if occ < columns {
+                        wrapped.resize_with(columns, Cell::default);
+                    }
+                    row = Row::from_vec(wrapped, occ);
+                    if i < self.display_offset {
+                        self.display_offset += 1;
+                    }
+                }
+            }
+        }
+        let mut reversed: Vec<Row<Cell>> = new_raw.into_iter().rev().collect();
+        let cursor_line = cursor_line_before.0 as isize - cursor_pushed_up;
+        let below = (self.lines as isize - 1 - cursor_line).max(0) as usize;
+        let blank = reversed
+            .iter()
+            .take(below)
+            .take_while(|row| row.is_clear())
+            .count();
+        let room = min(added_on_screen, blank);
+        if room > 0 {
+            reversed.drain(..room);
+            self.cursor.line = Line((cursor_line + room as isize).max(0) as i32);
+            self.display_offset = self.display_offset.saturating_sub(room);
+        }
+        reversed.reverse();
+        self.rows = reversed;
+        self.display_offset = min(self.display_offset, self.history_size());
+        let on_screen = self.rows.len() - self.lines + self.cursor.line.0 as usize;
+        if self.cursor.column == columns
+            && !self.rows[on_screen][Column(columns - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        {
+            self.input_needs_wrap = true;
+            self.cursor.column -= 1;
+        } else {
+            self.cursor = self.cursor.grid_clamp(&*self, Boundary::Cursor);
+        }
+    }
+}
+
+/// A grid's content before a resize: rows, oldest first, the last `lines`
+/// of which are the screen, and the cursor and view.
+#[derive(Clone)]
+struct Scene {
+    rows: Vec<Row<Cell>>,
+    lines: usize,
+    w: usize,
+    cursor: Point,
+    input_needs_wrap: bool,
+    offset: usize,
+}
+
+impl Scene {
+    /// `rows` with a blank screen of `lines` below them and the cursor at
+    /// its top.
+    fn of(mut rows: Vec<Row<Cell>>, lines: usize) -> Self {
+        let w = rows[0].len();
+        rows.extend((0..lines).map(|_| Row::new(w)));
+        Self {
+            rows,
+            lines,
+            w,
+            cursor: Point::new(Line(0), Column(0)),
+            input_needs_wrap: false,
+            offset: 0,
+        }
+    }
+
+    fn grid(&self) -> Grid<Cell> {
+        let lines = self.lines;
+        let mut grid = Grid::<Cell>::new(lines, self.w, self.rows.len() * 64 + 1024);
+        let (history, screen) = self.rows.split_at(self.rows.len() - lines);
+        for row in history {
+            grid[Line(0)] = row.clone();
+            grid.scroll_up(&(Line(0)..Line(lines as i32)), 1);
+        }
+        for (i, row) in screen.iter().enumerate() {
+            grid[Line(i as i32)] = row.clone();
+        }
+        assert_eq!(grid.history_size(), history.len());
+        grid.cursor.point = self.cursor;
+        grid.cursor.input_needs_wrap = self.input_needs_wrap;
+        grid.display_offset = self.offset;
+        grid
+    }
+}
+
+/// What a resize left: every row (oldest first), the cursor and the view.
+#[derive(Debug, PartialEq)]
+struct After {
+    rows: Vec<Row<Cell>>,
+    cursor: Point,
+    input_needs_wrap: bool,
+    offset: usize,
+}
+
+fn grid_after(scene: &Scene, c: usize) -> After {
+    let mut grid = scene.grid();
+    grid.resize(true, scene.lines, c);
+    let rows = (grid.topmost_line().0..=grid.bottommost_line().0)
+        .map(|l| grid[Line(l)].clone())
+        .collect();
+    After {
+        rows,
+        cursor: grid.cursor.point,
+        input_needs_wrap: grid.cursor.input_needs_wrap,
+        offset: grid.display_offset,
+    }
+}
+
+/// The scene's oldest rows that are cold.
+#[derive(Clone, Copy, Debug)]
+enum Cold {
+    /// Regular lines in the first `closed` rows, then an open line whose
+    /// first `open` rows are cold. With `promoted`, the open line's records
+    /// hold all of its `whole` rows, as after a promotion moved the rest
+    /// into the hot ring: its shape knows cells past the cold rows.
+    Lines {
+        closed: usize,
+        open: usize,
+        whole: usize,
+        promoted: bool,
+    },
+    /// A run of any rows whose last line goes on in the hot rows: the
+    /// reference loop rewraps it ([`reflow_ref_open`]), and it stays rows.
+    Run(usize),
+}
+
+impl Cold {
+    fn rows(&self) -> usize {
+        match *self {
+            Cold::Lines { closed, open, .. } => closed + open,
+            Cold::Run(n) => n,
+        }
+    }
+}
+
+/// What [`check_resizes`] saw.
+#[derive(Clone, Copy, Debug, Default)]
+struct SplitSeen {
+    resizes: u64,
+    carries: u64,
+    spacers: u64,
+    /// The cold rows' offset change was not zero.
+    offset_moved: u64,
+    /// The hot rows fell short of the screen, so `rows_above` mattered.
+    short: u64,
+    /// The open line's shape held cells past its cold rows.
+    past_cold: u64,
+    /// Cold rows promoted under the screen between resizes.
+    promoted: u64,
+}
+
+impl SplitSeen {
+    fn add(&mut self, o: SplitSeen) {
+        self.resizes += o.resizes;
+        self.carries += o.carries;
+        self.spacers += o.spacers;
+        self.offset_moved += o.offset_moved;
+        self.short += o.short;
+        self.past_cold += o.past_cold;
+        self.promoted += o.promoted;
+    }
+}
+
+/// A cold line as the store keeps it: its shape, written cells and state.
+struct Kept {
+    shape: Shape,
+    written: Vec<Cell>,
+    st: State,
+    open: bool,
+}
+
+/// Resize `scene` through `widths` twice: with `Grid::resize`, and split
+/// as the store will split it, the cold pass over `cold` (`step`,
+/// `step_open` and `offset_delta` per line, or `reflow_ref_open`) followed
+/// by the hot pass ([`Hot`]) from its carry. After every resize the rows,
+/// the cursor and the view must agree.
+fn check_resizes(scene: &Scene, cold: Cold, widths: &[usize]) -> SplitSeen {
+    let mut seen = SplitSeen::default();
+    let ncold = cold.rows();
+    let margin = scene.rows.len() % 3;
+    let mut w = scene.w;
+    let mut lines: Vec<Kept> = Vec::new();
+    let mut raw: Option<Vec<Row<Cell>>> = None;
+    match cold {
+        Cold::Lines {
+            closed,
+            open,
+            whole,
+            promoted,
+        } => {
+            let (enc, decoded) = check_codec(&scene.rows[..closed], w, &Caps::PRODUCT);
+            for (l, d) in enc.lines.iter().zip(decoded) {
+                assert!(l.complete && !l.irregular);
+                let shape = d.shape(w as u32);
+                let st = rewrap::written_state(&shape);
+                lines.push(Kept {
+                    shape,
+                    written: d.written,
+                    st,
+                    open: false,
+                });
+            }
+            let take = if promoted { whole } else { open };
+            let (enc, mut decoded) =
+                check_codec(&scene.rows[closed..closed + take], w, &Caps::PRODUCT);
+            assert_eq!(enc.lines.len(), 1);
+            let d = decoded.remove(0);
+            let shape = d.shape(w as u32);
+            let mut st = rewrap::written_state(&shape);
+            st.k = open as u64;
+            if promoted {
+                let e = shape.boundary(0, st.k, w as u32);
+                st.l = if e >= shape.d { ALL } else { e };
+            }
+            lines.push(Kept {
+                shape,
+                written: d.written,
+                st,
+                open: true,
+            });
+        }
+        Cold::Run(n) => raw = Some(scene.rows[..n].to_vec()),
+    }
+    let mut grid = scene.grid();
+    let mut hot = Hot {
+        rows: scene.rows[ncold..].to_vec(),
+        lines: scene.lines,
+        columns: w,
+        cursor: scene.cursor,
+        input_needs_wrap: scene.input_needs_wrap,
+        display_offset: scene.offset,
+        rows_above: ncold,
+        short: false,
+    };
+    for &c in widths {
+        if c == w || c < 2 {
+            continue;
+        }
+        seen.resizes += 1;
+        grid.resize(true, scene.lines, c);
+        let want = After {
+            rows: (grid.topmost_line().0..=grid.bottommost_line().0)
+                .map(|l| grid[Line(l)].clone())
+                .collect(),
+            cursor: grid.cursor.point,
+            input_needs_wrap: grid.cursor.input_needs_wrap,
+            offset: grid.display_offset,
+        };
+        // The cold pass. Rows from `first_below` on are under the view.
+        let total = hot.rows_above + hot.rows.len();
+        let first_below = total.saturating_sub(hot.display_offset) as u64;
+        let mut got = Vec::new();
+        let mut delta = 0i64;
+        let mut carry = Vec::new();
+        if let Some(rows) = raw.take() {
+            let n = rows.len() as u64;
+            let (rows, attribution, run_carry) = reflow_ref_open(rows, w, c);
+            delta = fuzzing::attribution_below(&attribution, n.saturating_sub(first_below));
+            got.extend(rows.iter().cloned());
+            raw = Some(rows);
+            carry = run_carry;
+        } else {
+            let mut t = 0u64;
+            for kept in &mut lines {
+                let (shape, st) = (&kept.shape, &kept.st);
+                let below = (t + st.k).saturating_sub(max(t, first_below));
+                t += st.k;
+                delta += rewrap::offset_delta(shape, st, w as u32, c as u32, kept.open, below);
+                let next = if kept.open {
+                    seen.past_cold += u64::from(shape.boundary(st.h, st.k, w as u32) < shape.d);
+                    let (next, open) = rewrap::step_open(shape, st, w as u32, c as u32);
+                    seen.spacers += u64::from(open == rewrap::Carry::Spacer);
+                    carry =
+                        rewrap::carry_cells(shape, &kept.written, 0, &open, c > w, Flags::empty());
+                    next
+                } else {
+                    rewrap::step(shape, st, w as u32, c as u32)
+                };
+                got.extend(rows_of(shape, &kept.written, &next, c as u32, kept.open));
+                kept.st = next;
+            }
+            // A widening can carry all of the open line's cold rows.
+            lines.retain(|kept| kept.st.k > 0);
+        }
+        seen.carries += u64::from(!carry.is_empty());
+        seen.offset_moved += u64::from(delta != 0);
+        // The hot pass.
+        hot.rows_above = got.len();
+        hot.display_offset = usize::try_from(hot.display_offset as i64 + delta).unwrap();
+        hot.short = false;
+        hot.reflow(c, carry);
+        seen.short += u64::from(hot.short);
+        got.extend(hot.rows.iter().cloned());
+        let split = After {
+            rows: got,
+            cursor: hot.cursor,
+            input_needs_wrap: hot.input_needs_wrap,
+            offset: hot.display_offset,
+        };
+        if split != want {
+            assert_eq!(
+                split.rows.len(),
+                want.rows.len(),
+                "rows after {w} -> {c}, {cold:?}"
+            );
+            for (r, (a, b)) in split.rows.iter().zip(&want.rows).enumerate() {
+                assert!(
+                    a == b,
+                    "row {r} after {w} -> {c}, {cold:?}: split {a:?} grid {b:?}"
+                );
+            }
+            assert_eq!(
+                (split.cursor, split.input_needs_wrap, split.offset),
+                (want.cursor, want.input_needs_wrap, want.offset),
+                "cursor and view after {w} -> {c}, {cold:?}"
+            );
+        }
+        w = c;
+        // Promote for the screen (design 5.5, step 4.5): a widening can
+        // merge hot rows until cold ones are under the screen.
+        let need = (scene.lines + margin).saturating_sub(hot.rows.len());
+        let promoted = promote(&mut lines, &mut raw, w, need);
+        seen.promoted += promoted.len() as u64;
+        hot.rows_above -= promoted.len();
+        hot.rows.splice(0..0, promoted);
+    }
+    seen
+}
+
+/// Move the newest `rows` cold rows (at width `w`) out of the cold part,
+/// oldest first, as the store's promotion does: whole lines while they
+/// fit, then the last rows of the next one, which is cut and becomes open.
+fn promote(
+    lines: &mut Vec<Kept>,
+    raw: &mut Option<Vec<Row<Cell>>>,
+    w: usize,
+    mut rows: usize,
+) -> Vec<Row<Cell>> {
+    if let Some(run) = raw.as_mut() {
+        let at = run.len().saturating_sub(rows);
+        return run.split_off(at);
+    }
+    let mut out = Vec::new();
+    while rows > 0 {
+        let Some(kept) = lines.last_mut() else {
+            break;
+        };
+        let st = &kept.st;
+        let r = (rows as u64).min(st.k);
+        let mut moved = Vec::new();
+        rewrap::materialize(
+            &kept.shape,
+            &kept.written,
+            st,
+            w as u32,
+            kept.open,
+            Flags::empty(),
+            st.k - r,
+            r as u32,
+            &mut |row| moved.push(row),
+        );
+        moved.append(&mut out);
+        out = moved;
+        rows -= r as usize;
+        if r == st.k {
+            lines.pop();
+        } else {
+            // The line keeps its first rows, every one of which now wraps
+            // into a hot row; the cells past them belong to those rows.
+            let e = kept.shape.boundary(st.h, st.k - r, w as u32);
+            kept.st.k -= r;
+            kept.st.l = if e >= kept.shape.d {
+                ALL
+            } else {
+                e.min(kept.st.l)
+            };
+            kept.open = true;
+        }
+    }
+    out
+}
+
+/// A scene whose cold part ends inside an open line: regular lines (the
+/// open one cut by [`open_line`]) or, with `run`, a run of any rows that
+/// ends in it. Below the cold part are the open line's other rows, maybe
+/// more lines and blank rows, then the screen.
+fn open_scene(e: &mut Rng, links: &[Hyperlink], run: bool) -> Option<(Scene, Cold)> {
+    let w = width(e);
+    let lines = 1 + e.below(6) as usize;
+    let (open, k) = open_line(e, w, links)?;
+    let mut rows = Vec::new();
+    for _ in 0..e.below(3) {
+        let line = if run && e.chance(1, 2) {
+            fuzzing::rows(e, w, 1, Mix::Any, links)
+        } else {
+            printed_line(e, w, links)
+        };
+        if run || is_regular(&line, w, true) {
+            rows.extend(line);
+        }
+    }
+    let closed = rows.len();
+    let promoted = !run && e.chance(1, 2) && is_regular(&open, w, true);
+    let mut hot = open[k..].to_vec();
+    // Sometimes the first hot cell is no longer wide (an edit after the
+    // wrap): the grid's loop never reads it for the cold rows.
+    if !promoted && e.chance(1, 4) && hot[0][Column(0)].flags.contains(Flags::WIDE_CHAR) {
+        hot[0][Column(0)] = Cell {
+            c: 'x',
+            ..Cell::default()
+        };
+        hot[0][Column(1)] = Cell::default();
+    }
+    rows.extend_from_slice(&open[..k]);
+    let ncold = rows.len();
+    rows.extend(hot);
+    for _ in 0..e.below(3) {
+        rows.extend(printed_line(e, w, links));
+    }
+    let blank = e.below(4) as usize + lines.saturating_sub(rows.len() - ncold);
+    rows.extend((0..blank).map(|_| Row::new(w)));
+    // The bottom row never wraps: nothing is below it.
+    let last = rows.len() - 1;
+    rows[last][Column(w - 1)].flags.remove(Flags::WRAPLINE);
+    let history = rows.len() - lines;
+    let offset = match e.below(3) {
+        0 => 0,
+        // The view's bottom edge in the cold rows.
+        1 => (rows.len() - ncold + e.below(ncold as u64 + 1) as usize).min(history),
+        _ => e.below(history as u64 + 1) as usize,
+    };
+    let line = Line(e.below(lines as u64) as i32);
+    let (cursor, input_needs_wrap) = if e.chance(1, 4) {
+        (Point::new(line, Column(w - 1)), true)
+    } else {
+        (Point::new(line, Column(e.below(w as u64) as usize)), false)
+    };
+    let scene = Scene {
+        rows,
+        lines,
+        w,
+        cursor,
+        input_needs_wrap,
+        offset,
+    };
+    let cold = if run {
+        Cold::Run(ncold)
+    } else {
+        Cold::Lines {
+            closed,
+            open: k,
+            whole: open.len(),
+            promoted,
+        }
+    };
+    Some((scene, cold))
+}
+
+/// The port of the grid's column reflow, with nothing cold, is the grid's.
+#[test]
+fn the_hot_pass_port_is_the_grids_column_reflow() {
+    let links = link_pool();
+    let mut resizes = 0;
+    for seed in 0..seeds(400) {
+        let mut e = Rng::new(seed);
+        let Some((scene, _)) = open_scene(&mut e, &links, seed % 2 == 0) else {
+            continue;
+        };
+        let c = width(&mut e);
+        if c == scene.w {
+            continue;
+        }
+        let want = grid_after(&scene, c);
+        let mut hot = Hot {
+            rows: scene.rows.clone(),
+            lines: scene.lines,
+            columns: scene.w,
+            cursor: scene.cursor,
+            input_needs_wrap: scene.input_needs_wrap,
+            display_offset: scene.offset,
+            rows_above: 0,
+            short: false,
+        };
+        hot.reflow(c, Vec::new());
+        let got = After {
+            rows: hot.rows,
+            cursor: hot.cursor,
+            input_needs_wrap: hot.input_needs_wrap,
+            offset: hot.display_offset,
+        };
+        assert!(got == want, "seed {seed}, {} -> {c}", scene.w);
+        resizes += 1;
+    }
+    assert!(resizes > 300, "{resizes} resizes");
+}
+
+/// `step_open` and its carry, `reflow_ref_open`, and `offset_delta` for
+/// every cold line, against `Grid::resize` of a grid that holds the open
+/// line's cold rows and its hot rows, over sequences of one to four
+/// resizes: the cold pass, then the hot pass from the carry, give the
+/// grid's rows, cursor and view each time.
+#[test]
+fn open_lines_resize_as_the_grid() {
+    let links = link_pool();
+    let mut seen = SplitSeen::default();
+    let (mut runs, mut promoted) = (0, 0);
+    for seed in 0..seeds(1200) {
+        let mut e = Rng::new(seed);
+        let run = e.chance(1, 4);
+        let Some((scene, cold)) = open_scene(&mut e, &links, run) else {
+            continue;
+        };
+        let widths: Vec<usize> = (0..1 + e.below(4)).map(|_| width(&mut e)).collect();
+        let s = check_resizes(&scene, cold, &widths);
+        seen.add(s);
+        match cold {
+            Cold::Run(_) => runs += s.resizes,
+            Cold::Lines { promoted: true, .. } => promoted += s.resizes,
+            _ => {}
+        }
+    }
+    eprintln!("{seen:?}, {runs} through the reference loop, {promoted} promoted");
+    assert!(
+        seen.resizes > 1500
+            && seen.carries > 800
+            && seen.offset_moved > 120
+            && seen.short > 70
+            && seen.past_cold > 450
+            && seen.promoted > 140
+            && runs > 300
+            && promoted > 500,
+        "{seen:?}, {runs} through the reference loop, {promoted} promoted"
+    );
+}
+
+// ------------------------------------------- the spacers a widening keeps
+
+/// `Shape::kept_leads` walks runs; it finds what the spacer-by-spacer walk
+/// finds, on shapes of any units (spacers side by side, spacers before
+/// narrow cells), from any start, at any width and row limit.
+#[test]
+fn kept_leads_match_the_spacer_walk_on_any_shape() {
+    let (mut sets, mut kept) = (0u64, 0u64);
+    for seed in 0..seeds(3000) {
+        let mut e = Rng::new(seed);
+        let mut shape = Shape::new(2 + e.below(40) as u32);
+        for _ in 0..e.below(40) {
+            let kind = *e.pick(&[K_NARROW, K_WIDE, K_WIDE, K_LEAD, K_LEAD, K_WIDE_LONE]);
+            shape.push_units(kind, 1 + e.below(if kind == K_WIDE { 40 } else { 6 }));
+        }
+        shape.n = shape.d;
+        let h = if e.chance(1, 2) {
+            0
+        } else {
+            e.below(shape.d + 1)
+        };
+        let st = State {
+            h,
+            ..rewrap::written_state(&shape)
+        };
+        for _ in 0..4 {
+            let c = 2 + e.below(30) as u32;
+            let rows = e.below(shape.rows_to(h, shape.d + 4, c) + 3);
+            let mut got = Vec::new();
+            shape.kept_leads(h, c, rows, |x| got.push(x));
+            got.dedup();
+            let want = fuzzing::survivors_by_spacer(&shape, &st, c, rows);
+            assert_eq!(
+                got.iter().copied().collect::<rewrap::SmallSet>(),
+                want,
+                "{c} columns, {rows} rows from {h}: {shape:?}"
+            );
+            assert!(got.windows(2).all(|p| p[0] < p[1]), "in order");
+            assert_eq!(rewrap::survivors(&shape, &st, c, rows), want);
+            sets += 1;
+            kept += want.len() as u64;
+        }
+    }
+    eprintln!("{sets} sets, {kept} spacers kept");
+    assert!(
+        sets > 6_000 && kept > 700,
+        "{sets} sets, {kept} spacers kept"
+    );
+}
+
+/// `rows` rows of wide characters printed at 3 columns: each row is a wide
+/// character, its spacer and a leading spacer, so every row but the last
+/// of a complete line ends with one. Built from runs.
+fn wide_prefix(rows: u64, open: bool) -> Shape {
+    let leads = if open { rows } else { rows - 1 };
+    Shape::from_runs(
+        3,
+        rows,
+        2 * rows,
+        2 * rows,
+        2 * rows + leads,
+        vec![WideRun {
+            start: 0,
+            // An open part's last spacer lists the first hot cell.
+            count: rows + u64::from(open),
+            stride: 2,
+        }],
+        vec![LeadRun {
+            written: 2,
+            x: 2,
+            step: 3,
+            count: leads,
+            before: 0,
+        }],
+        open,
+    )
+}
+
+/// An open prefix of ten million rows of wide characters at 3 columns,
+/// widened to an even width, keeps none of its spacers, and finding that
+/// costs a few steps, not one per spacer. An odd width keeps every
+/// `(c - 1) / 2`th spacer, at a cost of one step per spacer kept.
+#[test]
+fn a_widening_keeps_spacers_by_runs() {
+    use super::shape::counter;
+    // The runs are what printing gives.
+    for open in [false, true] {
+        let rows = print_text(3, &Pen::default(), &"\u{754c}".repeat(1000));
+        let rows = if open { &rows[..999] } else { &rows[..] };
+        let printed = decode_all(&encode(rows, 3, &Caps::PRODUCT))[0].shape(3);
+        assert_eq!(printed, wide_prefix(rows.len() as u64, open));
+    }
+    const ROWS: u64 = 10_000_000;
+    for open in [false, true] {
+        let shape = wide_prefix(ROWS, open);
+        let mut st = rewrap::written_state(&shape);
+        st.k = ROWS;
+        for c in [4u32, 6, 8, 200] {
+            counter::take();
+            let next = if open {
+                rewrap::step_open(&shape, &st, 3, c).0
+            } else {
+                rewrap::step(&shape, &st, 3, c)
+            };
+            let steps = counter::take();
+            assert!(next.alive.is_empty(), "nothing kept at {c}");
+            eprintln!("open {open}, 3 -> {c}: {steps} steps");
+            assert!(
+                steps < 100,
+                "{steps} steps for {ROWS} rows at {c}, open {open}"
+            );
+        }
+    }
+    // Every (c - 1) / 2th spacer kept at odd widths: work follows them.
+    const KEPT_ROWS: u64 = 1_000_000;
+    for open in [false, true] {
+        let shape = wide_prefix(KEPT_ROWS, open);
+        let mut st = rewrap::written_state(&shape);
+        st.k = KEPT_ROWS;
+        for c in [5u32, 7, 9] {
+            counter::take();
+            let next = if open {
+                rewrap::step_open(&shape, &st, 3, c).0
+            } else {
+                rewrap::step(&shape, &st, 3, c)
+            };
+            let steps = counter::take();
+            let c1 = u64::from(c) - 1;
+            // Rows of `c - 1` cells end at multiples of `c - 1`; spacers
+            // stand before every even position up to the last one.
+            let last_lead = if open {
+                2 * KEPT_ROWS
+            } else {
+                2 * KEPT_ROWS - 2
+            };
+            let limit = if open { next.k } else { next.k - 1 };
+            let kept = (last_lead / c1).min(limit);
+            let got: Vec<u64> = next.alive.iter().collect();
+            assert_eq!(got.len() as u64, kept, "kept at {c}, open {open}");
+            assert!(
+                got.iter()
+                    .enumerate()
+                    .all(|(i, &x)| x == (i as u64 + 1) * c1)
+            );
+            eprintln!("open {open}, 3 -> {c}: {steps} steps, {kept} kept");
+            assert!(steps < kept + 100, "{steps} steps for {kept} kept at {c}");
+        }
+    }
+    // The spacer-by-spacer walk takes a step or more per spacer.
+    let n = if cfg!(debug_assertions) {
+        100_000
+    } else {
+        ROWS
+    };
+    let shape = wide_prefix(n, true);
+    let mut st = rewrap::written_state(&shape);
+    st.k = n;
+    counter::take();
+    let old = fuzzing::survivors_by_spacer(&shape, &st, 4, n + 1);
+    let steps = counter::take();
+    assert!(old.is_empty());
+    eprintln!("spacer by spacer, {n} rows, 3 -> 4: {steps} steps");
+    assert!(steps >= n);
+}
+
+// ------------------------------------------------------ the offset change
+
+/// The display-offset attribution per old row, walking the rows one at a
+/// time as the grid's loop does (the first, per-row rule, kept as an oracle
+/// for [`rewrap::offset_delta`]). `open`: every row wraps, and the loop
+/// stops at the end of the last one.
+fn walk_attribution(shape: &Shape, st: &State, w: u32, c: u32, open: bool) -> Vec<i32> {
+    let k = if open { st.k } else { st.k.max(1) };
+    let mut out = vec![0; k as usize];
+    if k == 0 || w == c {
+        return out;
+    }
+    let (wl, cl) = (u64::from(w), u64::from(c));
+    let mut old = shape.rows(st.h, w);
+    if c < w {
+        // Old row `j` owns the new rows from the first new start past
+        // `b_j - c` up to the next old row's.
+        let k2 = if open {
+            rewrap::step_open(shape, st, w, c).0.k
+        } else {
+            rewrap::step(shape, st, w, c).k
+        };
+        let mut new = shape.rows(st.h, c);
+        let mut owner = 0u64;
+        for j in 1..k {
+            old.skip_rows(1);
+            let idx = match old.start.checked_sub(cl) {
+                Some(x) if x >= st.h => {
+                    new.seek(x + 1);
+                    new.index
+                }
+                _ => 0,
+            };
+            out[j as usize - 1] = (min(idx, k2) - min(owner, k2)) as i32 - 1;
+            owner = idx;
+        }
+        out[k as usize - 1] = (k2 - min(owner, k2)) as i32 - 1;
+        return out;
+    }
+    // The pull loop on row lengths: the row being filled (its length,
+    // whether it ends with a spacer, whether it wraps).
+    let p = shape.boundary(st.h, k - 1, w);
+    let e = max(p, shape.n);
+    let mut cur: Option<(u64, bool, bool)> = None;
+    for j in 0..k {
+        let last = j + 1 == k && !open;
+        let start = old.start;
+        let content = if last {
+            wl
+        } else {
+            old.skip_rows(1);
+            old.start - start
+        };
+        let lead = !last && content + 1 == wl;
+        let row_len = content + u64::from(lead);
+        cur = match cur {
+            Some((len, ends_lead, true)) if len < cl => {
+                let len = len - u64::from(ends_lead);
+                let room = cl - len;
+                let mut pull = min(row_len, room);
+                let mut new_lead = false;
+                if pull <= content && shape.is_wide(start + pull - 1) {
+                    pull -= 1;
+                    new_lead = true;
+                }
+                let filled = len + pull + u64::from(new_lead);
+                let rest = row_len - pull;
+                if rest == 0 || (last && e <= start + pull) {
+                    out[j as usize] = -1;
+                    let pulled_lead = lead && pull == row_len;
+                    Some((filled, pulled_lead || new_lead, !last))
+                } else {
+                    Some((rest, lead, !last))
+                }
+            }
+            _ => Some((row_len, lead, !last)),
+        };
+    }
+    out
+}
+
+/// `offset_delta` takes a few walks over runs; it sums what the per-row
+/// walk gives, for every count of rows below the view, on lines from
+/// printing (closed and open, written, stepped and trimmed).
+#[test]
+fn offset_delta_sums_the_per_row_walk() {
+    let links = link_pool();
+    let (mut checked, mut moved) = (0u64, 0u64);
+    for seed in 0..seeds(600) {
+        let mut e = Rng::new(seed);
+        let w0 = width(&mut e);
+        let open = e.chance(1, 2);
+        let (rows, complete) = if open {
+            let Some((rows, k)) = open_line(&mut e, w0, &links) else {
+                continue;
+            };
+            (rows[..k].to_vec(), false)
+        } else {
+            let rows = printed_line(&mut e, w0, &links);
+            if !is_regular(&rows, w0, true) {
+                continue;
+            }
+            (rows, true)
+        };
+        let line = &decode_all(&encode(&rows, w0, &Caps::PRODUCT))[0];
+        let shape = line.shape(w0 as u32);
+        let mut st = rewrap::written_state(&shape);
+        if !complete {
+            st.k = shape.k0;
+        }
+        let mut w = w0 as u32;
+        for _ in 0..4 {
+            let c = width(&mut e) as u32;
+            if c == w {
+                continue;
+            }
+            if !open && e.chance(1, 4) {
+                st = rewrap::trim_front(&shape, &st, w, e.below(st.k));
+            }
+            let walk = walk_attribution(&shape, &st, w, c, open);
+            for below in 0..=st.k + 1 {
+                let want = fuzzing::attribution_below(&walk, below);
+                let got = rewrap::offset_delta(&shape, &st, w, c, open, below);
+                assert_eq!(got, want, "{below} below, {w} -> {c}, open {open}: {st:?}");
+                checked += 1;
+                moved += u64::from(want != 0);
+            }
+            st = if open {
+                rewrap::step_open(&shape, &st, w, c).0
+            } else {
+                rewrap::step(&shape, &st, w, c)
+            };
+            w = c;
+            if st.k == 0 {
+                break;
+            }
+        }
+    }
+    eprintln!("{checked} sums, {moved} not zero");
+    assert!(
+        checked > 9_000 && moved > 7_000,
+        "{checked} sums, {moved} not zero"
+    );
+}
+
+// -------------------------------------------- lines of ten million rows
+
+/// Counts this thread's allocations while a closure runs, so a test can
+/// check that a walk over a line allocates nothing per row.
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    pub struct Counting;
+
+    thread_local! {
+        static COUNT: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    fn count() {
+        let _ = COUNT.try_with(|c| {
+            if let Some(n) = c.get() {
+                c.set(Some(n + 1));
+            }
+        });
+    }
+
+    // SAFETY: every call goes straight to `System`; counting touches only a
+    // thread-local `Cell` that needs no allocation.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count();
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    /// `f`'s result and the allocations it made on this thread.
+    pub fn allocations<R>(f: impl FnOnce() -> R) -> (R, u64) {
+        COUNT.with(|c| c.set(Some(0)));
+        let r = f();
+        let n = COUNT.with(|c| c.replace(None)).unwrap_or(0);
+        (r, n)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: counting::Counting = counting::Counting;
+
+/// `f`'s result, which must not allocate.
+fn no_alloc<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    let (r, n) = counting::allocations(f);
+    assert_eq!(n, 0, "{what} allocated {n} times");
+    r
+}
+
+/// One line of 5 x 10^9 cells written at 500 columns: 10,000,000 rows, as
+/// many as `scrollback = infinite` keeps, with 1,000 wide characters past
+/// `u32::MAX`. Built from runs; every count is checked against arithmetic.
+#[test]
+fn a_line_of_ten_million_rows_steps_by_runs() {
+    const CELLS: u64 = 5_000_000_000;
+    const PRE: u64 = 4_400_000_000;
+    const PAIRS: u64 = 1_000;
+    const POST: u64 = CELLS - PRE - 2 * PAIRS;
+    const ROWS: u64 = 10_000_000;
+    let (shape, open_shape) = (
+        huge(PRE, PAIRS, POST, 500, true),
+        huge(PRE, PAIRS, POST, 500, false),
+    );
+    assert!(PRE > u64::from(u32::MAX));
+    assert_eq!((shape.d, shape.n, shape.k0), (CELLS, CELLS, ROWS));
+    assert_eq!((open_shape.d, open_shape.k0), (CELLS, ROWS));
+    let st = rewrap::written_state(&shape);
+    let a = |w: u64| Arith {
+        pre: PRE,
+        pairs: PAIRS,
+        w,
+    };
+
+    // `next` past `u32::MAX`, at the run's edges.
+    let mut short = 0;
+    for (pos, w) in [
+        (PRE - 7, 7),
+        (PRE - 6, 7),
+        (PRE - 5, 7),
+        (PRE + 1, 2),
+        (PRE + 1, 3),
+        (PRE + 2 * PAIRS - 2, 3),
+        (CELLS - 500, 500),
+    ] {
+        let end = pos + w;
+        let want = if a(w).is_wide(end - 1) { end - 1 } else { end };
+        short += u64::from(want < end);
+        assert_eq!(
+            rewrap::next(&shape, pos, w as u32),
+            want,
+            "next({pos}, {w})"
+        );
+    }
+    assert!(short >= 2);
+
+    // 500 -> 2: each row of 500 narrow cells becomes 250 rows, a wide one 1.
+    let at2 = no_alloc("step 500 -> 2", || rewrap::step(&shape, &st, 500, 2));
+    let k2 = PRE / 2 + PAIRS + POST / 2;
+    assert_eq!(k2, 2_500_000_000);
+    assert_eq!(at2.k, k2);
+    assert!(at2.k > i32::MAX as u64, "row counts pass i32::MAX");
+    assert_eq!(no_alloc("rows_nat", || rewrap::rows_nat(&shape, 0, 2)), k2);
+    assert!(rewrap::is_natural(&shape, &at2, 2));
+    // The view's bottom edge `b` rows up, in the narrow rows after the run:
+    // each old row below it adds 249 rows.
+    for b in [1, 2, 1_000, 1_000_000, POST / 500] {
+        let got = no_alloc("offset_delta", || {
+            rewrap::offset_delta(&shape, &st, 500, 2, false, b)
+        });
+        assert_eq!(got, 249 * b as i64, "{b} rows below");
+    }
+    assert_eq!(
+        rewrap::offset_delta(&shape, &st, 500, 2, false, ROWS),
+        k2 as i64 - ROWS as i64
+    );
+
+    // 2 -> 7, with rows of 7 everywhere but over the run.
+    let at7 = no_alloc("step 2 -> 7", || rewrap::step(&shape, &at2, 2, 7));
+    assert_eq!(at7.k, a(7).rows_to(CELLS));
+    assert_eq!(at7, rewrap::natural(&shape, 0, 7, false));
+    // Old rows of 2 cells below the view: the new rows covering them, and
+    // one dropped for each that a pull emptied.
+    for b in [1u64, 3, 7, 1_000_001] {
+        let j = k2 - b;
+        let start = shape.boundary(0, j, 2);
+        assert_eq!(start, CELLS - 2 * b);
+        let pushed = a(7).rows_to(start);
+        let want = at7.k as i64 - pushed as i64 - b as i64;
+        let got = no_alloc("offset_delta", || {
+            rewrap::offset_delta(&shape, &at2, 2, 7, false, b)
+        });
+        assert_eq!(got, want, "{b} rows below at 2 -> 7");
+    }
+
+    // The line cap keeps the last 10,000,000 rows at 2 columns.
+    let capped = no_alloc("trim_front", || {
+        rewrap::trim_front(&shape, &at2, 2, k2 - ROWS)
+    });
+    assert_eq!((capped.h, capped.k), (CELLS - 2 * ROWS, ROWS));
+    let capped7 = no_alloc("step 2 -> 7", || rewrap::step(&shape, &capped, 2, 7));
+    assert_eq!(capped7.k, (2 * ROWS).div_ceil(7));
+    let b = ROWS / 2;
+    assert_eq!(
+        rewrap::offset_delta(&shape, &capped, 2, 7, false, b),
+        capped7.k as i64 - (2 * (ROWS - b)).div_ceil(7) as i64 - b as i64
+    );
+
+    // The same line open: every row wraps into the hot ring.
+    let mut open = rewrap::written_state(&open_shape);
+    open.k = open_shape.k0;
+    // 500 -> 1024 keeps the rows that end by the cold end and carries the
+    // rest, 5 x 10^9 mod 1024 cells.
+    let (wide, carry) = no_alloc("step_open 500 -> 1024", || {
+        rewrap::step_open(&open_shape, &open, 500, 1024)
+    });
+    let kept = CELLS / 1024;
+    assert_eq!((wide.k, wide.l), (kept, kept * 1024));
+    assert_eq!(carry, rewrap::Carry::Cells(kept * 1024..CELLS));
+    assert_eq!(carry.len(), CELLS % 1024);
+    for b in [1u64, 2, 1_000, ROWS] {
+        let pushed = (500 * (ROWS - b)).div_ceil(1024);
+        let want = (kept + 1) as i64 - pushed as i64 - b as i64;
+        let got = no_alloc("offset_delta", || {
+            rewrap::offset_delta(&open_shape, &open, 500, 1024, true, b)
+        });
+        assert_eq!(got, want, "{b} rows below, open, 500 -> 1024");
+    }
+    // 500 -> 7 buffers what is left past the last new row start before the
+    // end, less than 7 cells.
+    let (narrow, carry) = no_alloc("step_open 500 -> 7", || {
+        rewrap::step_open(&open_shape, &open, 500, 7)
+    });
+    let (rows7, first_at_end) = *a(7).starts_until(CELLS).last().unwrap();
+    assert_eq!(rows7, a(7).rows_to(CELLS));
+    let last_start = first_at_end - 7;
+    let (keep, from) = if last_start + 7 == CELLS {
+        (rows7, CELLS)
+    } else {
+        (rows7 - 1, last_start)
+    };
+    assert_eq!(narrow.k, keep);
+    assert_eq!(
+        carry,
+        if from == CELLS {
+            rewrap::Carry::None
+        } else {
+            rewrap::Carry::Cells(from..CELLS)
+        }
+    );
+    assert!(carry.len() < 7);
+}
 
 /// A line far past `u32::MAX` cells, built from runs: `pre` narrow cells,
 /// `pairs` wide characters with their spacers, `post` narrow cells, in
-/// records of at most `u32::MAX` cells, written at `w0`.
-fn huge_line(pre: u64, pairs: u64, post: u64, w0: u32) -> Shape {
+/// records of whole rows at `w0`. `complete`: the last record ends the
+/// line; otherwise the line is open and all its rows wrap.
+fn huge(pre: u64, pairs: u64, post: u64, w0: u32, complete: bool) -> Shape {
     let mut shape = Shape::new(w0);
     let mut push = |kind: u8, mut units: u64, cont: bool| {
         let per = if kind == K_WIDE { 2 } else { 1 };
@@ -1018,13 +2536,204 @@ fn huge_line(pre: u64, pairs: u64, post: u64, w0: u32) -> Shape {
             shape.push_record(&rec, &[(kind << 5 | 1, take as u32)]);
         }
     };
-    // Records split where the caps would, at row boundaries; the last one
-    // ends the line.
     push(K_NARROW, pre, true);
     push(K_WIDE, pairs, true);
-    push(K_NARROW, post, false);
+    push(K_NARROW, post, !complete);
     shape
 }
+
+// -------------------------------------------------------- corpus shapes
+
+/// Lines shaped like each corpus of design section 7.2 (written at 120
+/// columns, as there): what matters to a row count is where the wide
+/// characters are and where the content ends. `readline_dch`'s lines are
+/// irregular, so they never reach the recount, and it is left out.
+fn corpus_line(kind: &str, e: &mut Rng, links: &[Hyperlink]) -> Vec<Row<Cell>> {
+    const W: usize = 120;
+    let ascii = |e: &mut Rng, n: usize| -> String {
+        (0..n)
+            .map(|_| char::from(b' ' + e.below(95) as u8))
+            .collect()
+    };
+    let words = |e: &mut Rng, n: usize| -> String {
+        let mut s = String::new();
+        while s.len() < n {
+            s.push_str(e.pick(&[
+                "request ",
+                "handler ",
+                "cache ",
+                "miss ",
+                "retry ",
+                "id=0x3f2a ",
+            ]));
+        }
+        s.truncate(n);
+        s
+    };
+    let wide = ['\u{4e16}', '\u{754c}', '\u{3042}', '\u{ac00}'];
+    let emoji = ['\u{1f600}', '\u{1f44d}', '\u{1f680}', '\u{1f308}'];
+    let pen = Pen::random(e, links);
+    let plain = Pen::default();
+    match kind {
+        "c31" => print_text(
+            W,
+            &plain,
+            &format!("{:09} {}", e.below(1 << 30), words(e, 90)),
+        ),
+        "log100" | "compiler" | "links_repeat" => {
+            let n = 20 + e.below(81) as usize;
+            print_text(W, &pen, &words(e, n))
+        }
+        "random100" | "hostile_sgr" | "hostile_links" | "truecolor" => {
+            let mut rows = print_text(W, &pen, &ascii(e, 100));
+            if kind == "hostile_sgr" {
+                // A colour on every cell, spaces included.
+                for row in &mut rows {
+                    for col in 0..W {
+                        row[Column(col)].bg = Color::Indexed(e.below(256) as u8);
+                    }
+                }
+            }
+            rows
+        }
+        "source" => {
+            let n = e.below(121) as usize;
+            print_text(W, &plain, &ascii(e, n))
+        }
+        "ls_color" | "links_ls" => {
+            let mut names = Vec::new();
+            for _ in 0..5 + e.below(4) {
+                let n = 4 + e.below(12) as usize;
+                names.push(words(e, n));
+            }
+            print_text(W, &pen, &names.join("  "))
+        }
+        "cjk" => print_text(
+            W,
+            &plain,
+            &(0..40).map(|_| *e.pick(&wide)).collect::<String>(),
+        ),
+        "emoji" => print_text(
+            W,
+            &plain,
+            &(0..40).map(|_| *e.pick(&emoji)).collect::<String>(),
+        ),
+        "emojiseq" => {
+            let mut s = String::new();
+            for _ in 0..40 {
+                s.push(*e.pick(&emoji));
+                s.push(*e.pick(&['\u{200d}', '\u{fe0f}', '\u{1f3fb}']));
+            }
+            print_text(W, &plain, &s)
+        }
+        "combining" => print_text(W, &plain, &"e\u{301}".repeat(80)),
+        "padded" => {
+            let n = 60 + e.below(40) as usize;
+            print_text(W, &plain, &format!("{:<110}", words(e, n)))
+        }
+        "bshape" => {
+            // Wrapped once, the continuation row then erased.
+            let n = W + 1 + e.below(W as u64) as usize;
+            let mut rows = print_text(W, &plain, &ascii(e, n));
+            rows[1].reset(&Cell::default());
+            rows
+        }
+        "deccara_wide" => {
+            let mut rows = print_text(
+                W,
+                &plain,
+                &format!("{:0>9} {}", e.below(1000), "\u{754c}".repeat(55)),
+            );
+            rows[0][Column(10)].flags.insert(Flags::BOLD);
+            rows
+        }
+        "cjk_wrap" => {
+            let n = e.below(7) as usize;
+            let mut s = ascii(e, n);
+            for _ in 0..150 + e.below(150) {
+                s.push(*e.pick(&wide));
+            }
+            print_text(W, &pen, &s)
+        }
+        _ => unreachable!("{kind}"),
+    }
+}
+
+const CORPORA: &[&str] = &[
+    "c31",
+    "log100",
+    "random100",
+    "source",
+    "ls_color",
+    "compiler",
+    "truecolor",
+    "cjk",
+    "emoji",
+    "emojiseq",
+    "combining",
+    "links_ls",
+    "links_repeat",
+    "hostile_sgr",
+    "hostile_links",
+    "padded",
+    "bshape",
+    "deccara_wide",
+    "cjk_wrap",
+];
+
+/// Rows covering `[h, x)` at `w`, one row at a time, from a sorted list of
+/// wide positions instead of runs.
+fn rows_by_positions(wide: &[u64], h: u64, x: u64, w: u64) -> u64 {
+    let (mut pos, mut rows) = (h, 0);
+    while pos < x {
+        let end = pos + w;
+        pos = if wide.binary_search(&(end - 1)).is_ok() {
+            end - 1
+        } else {
+            end
+        };
+        rows += 1;
+    }
+    rows
+}
+
+/// `rows_nat` from runs against a row-at-a-time walk over position lists,
+/// on lines of each corpus kind at widths 2, 3, 7, 77, 119, 121 and 200,
+/// from the line's start and from a trimmed front.
+#[test]
+fn rows_nat_from_runs_matches_position_lists_on_every_corpus() {
+    const W: usize = 120;
+    let links = link_pool();
+    let mut lines = 0;
+    for (i, kind) in CORPORA.iter().enumerate() {
+        let mut e = Rng::new(i as u64);
+        let mut rows = Vec::new();
+        for _ in 0..seeds(40) {
+            rows.extend(corpus_line(kind, &mut e, &links));
+        }
+        let (enc, decoded) = check_codec(&rows, W, &Caps::PRODUCT);
+        for (l, d) in enc.lines.iter().zip(&decoded) {
+            assert!(!l.irregular, "{kind}: an irregular line");
+            let shape = d.shape(W as u32);
+            let scanned = fuzzing::scan(&rows[l.rows.clone()], W, true);
+            for w in [2u32, 3, 7, 77, 119, 121, 200] {
+                for h in [0, shape.n / 3] {
+                    let want =
+                        rows_by_positions(&scanned.wide, h, scanned.n.max(h), u64::from(w)).max(1);
+                    assert_eq!(
+                        rewrap::rows_nat(&shape, h, w),
+                        want,
+                        "{kind} at {w} from {h}"
+                    );
+                }
+            }
+            lines += 1;
+        }
+    }
+    assert!(lines >= CORPORA.len() * 30, "{lines} lines");
+}
+
+// -------------------------------------------------- 64-bit line positions
 
 /// Row starts of the huge line at width `w`, by arithmetic away from the
 /// wide run and one row at a time near it: `(rows that cover [0, x), the
@@ -1081,7 +2790,7 @@ impl Arith {
 #[test]
 fn line_positions_and_row_counts_cross_u32_max() {
     let (pre, pairs, post, w0) = (5_000_000_123u64, 1_000, 4_321_000_007u64, 500u32);
-    let shape = huge_line(pre, pairs, post, w0);
+    let shape = huge(pre, pairs, post, w0, true);
     let n = pre + 2 * pairs + post;
     assert_eq!(shape.d, n);
     assert!(shape.d > 2 * u64::from(u32::MAX));
@@ -1118,7 +2827,7 @@ fn line_positions_and_row_counts_cross_u32_max() {
     // A column change each way, from the written state.
     let st = rewrap::written_state(&shape);
     for c in [2u32, 3, 499, 501, 1000] {
-        let next = rewrap::step_state(&shape, &st, w0, c);
+        let next = rewrap::step(&shape, &st, w0, c);
         let a = Arith {
             pre,
             pairs,
@@ -1129,7 +2838,7 @@ fn line_positions_and_row_counts_cross_u32_max() {
         assert!(rewrap::is_natural(&shape, &next, c));
         // Everything below the view moves by the change in rows.
         assert_eq!(
-            rewrap::attribution_below(&shape, &st, w0, c, st.k),
+            rewrap::offset_delta(&shape, &st, w0, c, false, st.k),
             next.k as i64 - st.k as i64
         );
     }
@@ -1139,7 +2848,7 @@ fn line_positions_and_row_counts_cross_u32_max() {
     assert_eq!(trimmed.h, r * u64::from(w0));
     assert!(trimmed.h > u64::from(u32::MAX));
     assert_eq!(trimmed.k, st.k - r);
-    let next = rewrap::step_state(&shape, &trimmed, w0, 3);
+    let next = rewrap::step(&shape, &trimmed, w0, 3);
     assert_eq!(
         next.k,
         Arith {

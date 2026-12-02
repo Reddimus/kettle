@@ -447,11 +447,20 @@ date. Recheck that before upgrading a crate or dropping a patch.
   builder seals blocks below those bounds whatever caps it is given.
   `shape.rs` reads a line's shape from its layout records alone, with wide
   characters and leading spacers as runs and 64-bit line positions, and
-  walks its row starts at any width by arithmetic per run. `rewrap.rs`
+  walks its row starts at any width by arithmetic per run. A cold part
+  that ends with a leading spacer lists the wide cell after it. `rewrap.rs`
   rewraps a regular line lazily as the grid's reflow would (`next`, `step`,
-  `trim_front`, `materialize` and the display-offset attribution), and
-  `reference.rs` ports the grid's reflow loop for history rows, for the
-  irregular lines that rule cannot take. `Hyperlink::allocation`
+  `trim_front`, and `materialize`, one row at a time). A widening finds the
+  printed leading spacers it keeps from the line's runs too, so its work
+  follows the spacers kept, not those that go. It steps the open
+  newest line's cold rows and returns what the grid's loop carries into
+  the first hot row (`step_open`, `Carry`): buffered cells, the row being
+  filled, or a lone leading spacer. It sums the display-offset change of
+  the rows below the view from a few walks over runs (`offset_delta`), with
+  no per-row list. `reference.rs` ports the grid's reflow loop for history
+  rows, for the irregular lines that rule cannot take, and returns the
+  loop's carry for a run that reaches the open line (`reflow_ref_open`).
+  `Hyperlink::allocation`
   (crate-private) tells links apart by allocation. The `fuzzing` feature
   exports `grid::cold::fuzzing::{codec, decode}` for the `cold_codec` and
   `cold_decode` fuzz targets. `grid/cold/tests.rs` checks round trips,
@@ -459,8 +468,14 @@ date. Recheck that before upgrading a crate or dropping a patch.
   rewrap against the reference loop and the reference loop against
   `Grid::resize` (rows and view offset) on random regular lines and width
   sequences of 2 to 200 columns, the review's shapes, the cases the
-  differential model found, and a line past `u32::MAX` cells; the ignored
-  `cold_encode_speed` times the encoder. New dependency: `lz4_flex` 0.14
+  differential model found, and a line past `u32::MAX` cells. Open lines
+  are checked against the reference loop. They are also checked against
+  `Grid::resize` (rows, cursor and view) over resize sequences, through a
+  port of the grid's column reflow that starts from the carry and counts
+  the cold rows above it. `offset_delta` is checked against the per-row
+  walk, `rows_nat` against position lists on lines shaped like each size
+  corpus, and a line of 10,000,000 rows past `u32::MAX` cells is stepped
+  without allocating. The ignored `cold_encode_speed` times the encoder. New dependency: `lz4_flex` 0.14
   (MIT), with default features off and only its safe encoder and decoder.
   Upstream has no counterpart.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
