@@ -1555,6 +1555,51 @@ fn decode_cells(
         if runs.iter().map(|r| u64::from(r.1)).sum::<u64>() != u64::from(m.units) {
             return None;
         }
+        // Fast path for records of plain ASCII narrow cells: avoids per-cell
+        // UTF-8 decoding, kind dispatch, and `Cell::clone` when attributes carry
+        // no extra storage.
+        if m.trivial && m.units > 0 {
+            let rest = chars.as_str();
+            let n = m.units as usize;
+            if rest.len() >= n && rest.as_bytes()[..n].is_ascii() {
+                let bytes = &rest.as_bytes()[..n];
+                let mut pos = 0usize;
+                for &(attr, count) in &runs {
+                    if count == 0 {
+                        continue;
+                    }
+                    let proto = protos.get(attr as usize)?;
+                    let chunk = &bytes[pos..pos + count as usize];
+                    pos += count as usize;
+                    if proto.extra.is_none() {
+                        let (fg, bg, flags) = (proto.fg, proto.bg, proto.flags);
+                        cells.extend(chunk.iter().map(|&b| Cell {
+                            c: b as char,
+                            fg,
+                            bg,
+                            flags,
+                            extra: None,
+                        }));
+                    } else {
+                        for &b in chunk {
+                            let mut cell = proto.clone();
+                            cell.c = b as char;
+                            cells.push(cell);
+                        }
+                    }
+                }
+                let after = &rest[n..];
+                if m.cont {
+                    chars = after.chars();
+                } else {
+                    if after.as_bytes().first() != Some(&b'\n') {
+                        return None;
+                    }
+                    chars = after[1..].chars();
+                }
+                continue;
+            }
+        }
         let mut run = 0;
         let mut run_left = runs.first().map_or(0, |r| r.1);
         for &(tag, count) in layout.map.get(m.map.clone())? {

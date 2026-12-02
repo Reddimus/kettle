@@ -3034,6 +3034,118 @@ fn line_positions_and_row_counts_cross_u32_max() {
     assert_eq!(rewrap::rows_nat(&shape, past.h, w0), st.k - into);
 }
 
+/// Trivial records (plain ASCII single-run, multi-run SGR, linked ASCII with
+/// extra storage, narrow multi-byte UTF-8, empty lines, and continuation
+/// segments) round-trip exactly, and crafted trivial ASCII frames with missing
+/// newlines, truncated text, or out-of-range attribute ids fail closed.
+#[test]
+fn trivial_ascii_decode_round_trips_and_fails_closed() {
+    let width = 16;
+    let link = Hyperlink::new(Some("a"), "https://example.test/a".into());
+    let mut rows = Vec::new();
+
+    // 1. Plain single-run ASCII.
+    rows.extend(print_text(width, &Pen::default(), "hello world"));
+
+    // 2. Multi-run SGR ASCII (two attributes on one line).
+    let mut sgr_row = Row::new(width);
+    for (i, ch) in "red_and_blue".chars().enumerate() {
+        let mut c = cell(ch);
+        c.fg = if i < 4 {
+            Color::Named(NamedColor::Red)
+        } else {
+            Color::Named(NamedColor::Blue)
+        };
+        sgr_row[Column(i)] = c;
+    }
+    rows.push(sgr_row);
+
+    // 3. Trivial ASCII with extra storage (hyperlink).
+    let mut linked_row = Row::new(width);
+    for (i, ch) in "click".chars().enumerate() {
+        let mut c = cell(ch);
+        c.set_hyperlink(Some(link.clone()));
+        linked_row[Column(i)] = c;
+    }
+    rows.push(linked_row);
+
+    // 4. Narrow multi-byte UTF-8 (trivial record, non-ASCII text).
+    rows.extend(print_text(
+        width,
+        &Pen::default(),
+        "caf\u{e9} \u{3a9} \u{416}",
+    ));
+
+    // 5. Empty line (`units == 0`).
+    rows.push(Row::new(width));
+
+    // 6. Wrapped ASCII line split across continuation segments (`cont = true`).
+    rows.extend(print_text(width, &Pen::default(), &"a".repeat(width * 3)));
+
+    let caps = Caps {
+        seg_cells: width,
+        ..Caps::PRODUCT
+    };
+    let (enc, _) = check_codec(&rows, width, &caps);
+    assert!(!enc.blocks.is_empty());
+
+    // Crafted malformed trivial ASCII blocks must fail closed.
+    let mut b = BlockBuilder::new(width);
+    b.begin_line();
+    b.begin_record();
+    b.push_cells(&rows[0][..], rows[0].occ, false);
+    b.end_record(false, 0);
+    let good = b.seal();
+    let [(tl, td, tlz), (ll, ld, llz), (al, ad, alz)] = good.parts();
+    assert!(codec::decode_block(&good).is_some());
+
+    // Replace trailing `\n` with `'x'` in an uncompressed text frame.
+    let mut raw_text = Vec::new();
+    assert!(codec::text_frame(&good, &mut raw_text).is_some());
+    assert_eq!(raw_text.last(), Some(&b'\n'));
+    let mut bad_nl = raw_text.clone();
+    *bad_nl.last_mut().unwrap() = b'x';
+    let bad = codec::Block::from_parts(
+        width as u32,
+        good.records() as u32,
+        [
+            (bad_nl.len() as u32, bad_nl, false),
+            (ll, ld.to_vec(), llz),
+            (al, ad.to_vec(), alz),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&bad).is_none());
+
+    // Truncate text before the record's units finish.
+    let short_text = raw_text[..raw_text.len() - 2].to_vec();
+    let bad = codec::Block::from_parts(
+        width as u32,
+        good.records() as u32,
+        [
+            (short_text.len() as u32, short_text, false),
+            (ll, ld.to_vec(), llz),
+            (al, ad.to_vec(), alz),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&bad).is_none());
+
+    // Out-of-range attribute index in a single-run trivial ASCII record.
+    let bad_attrs = vec![0u8, 0u8]; // 0 protos, record uses attr id 0.
+    let bad = codec::Block::from_parts(
+        width as u32,
+        good.records() as u32,
+        [
+            (tl, td.to_vec(), tlz),
+            (ll, ld.to_vec(), llz),
+            (bad_attrs.len() as u32, bad_attrs, false),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&bad).is_none());
+}
+
 // ------------------------------------------------------------------ speed
 
 /// The encoder on the print path: a 100-character ASCII line at most 300 ns

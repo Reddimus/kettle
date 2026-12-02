@@ -484,7 +484,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `peek_layout`), and says which links the last row holds (`row_linked`,
   `link_index`); a sealed block's link table can move out beside it
   (`take_links`, `decode_block_with`), so its entries can go while the
-  block stays immutable. A block also seals when its layout frame reaches
+  block stays immutable. Trivial narrow ASCII records decode along an ASCII
+  fast path in `decode_cells` with the same validation and fail-closed
+  semantics as the general path. A block also seals when its layout frame reaches
   128 KiB (`Caps::block_layout`): stray spacers store no text, so a hostile
   row of them grows only the cell map; the decoder refuses a layout frame
   past the builder's ceiling before unpacking it. Upstream has no
