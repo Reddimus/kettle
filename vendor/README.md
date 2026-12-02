@@ -440,8 +440,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   (sections 5.2, 5.3 and 5.10) specifies it. `codec.rs` writes and reads
   format 2: blocks of records whose text, layout and attribute frames are
   LZ4-compressed when that saves space, counting each closed record once in
-  the open block, capping the per-block attribute table (`MAX_ATTRS`), and
-  carrying a link table that holds the cells' own `Hyperlink` allocations, so
+  the open block, capping decoded attribute-table entries at `MAX_BLOCK_CELLS`
+  (and the builder's attribute-and-link frame at `Caps::block_attr.min(HARD_ATTR)`),
+  and carrying a link table that holds the cells' own `Hyperlink` allocations, so
   decoding shares them and the OSC 8 budget charges each once. Every cell
   round-trips exactly (up to the 30 combining marks a cell can hold). The decoder treats blocks as untrusted:
   it checks every varint, length, kind, table index and UTF-8 boundary,

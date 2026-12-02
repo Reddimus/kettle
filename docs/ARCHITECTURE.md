@@ -3730,11 +3730,16 @@ zero-duration completion probe, reports an unfinished trace as failed, and
 detaches the worker; it never waits in a join.
 
 The input worker is a separate per-pane boundary from the output pump/parser
-pair. Ordinary user input messages are capped at 4 MiB, while terminal pastes
-use `paste-max-bytes` (64 MiB default, up to 256 MiB) plus the bracketed-paste
-envelope; a pane's paste queue sizes to `max(paste-max-bytes, 64 MiB)` and
-reserves a separate 16 MiB allowance for interactive keys so a full-size paste
-cannot starve typing.
+pair. Ordinary user input messages are capped at 4 MiB + 64 B
+(`MAX_USER_INPUT_MESSAGE_BYTES`), with a `MAX_QUEUED_USER_INPUT_BYTES`
+aggregate budget (4 MiB + 64 KiB + 64 B) that keeps interactive headroom;
+terminal pastes may be up to `paste-max-bytes` (64 MiB default, up to 256 MiB)
+plus the bracketed-paste envelope, with paste bytes beyond one ordinary message
+charged against `MAX_QUEUED_PASTE_EXCESS_BYTES` (up to 256 MiB + envelope
+total). Separately, the app-wide queue buffering pastes behind an in-flight
+clipboard image encode sizes to `max(paste-max-bytes, 64 MiB)` and reserves a
+separate 16 MiB allowance for interactive keys so a full-size paste cannot
+starve typing.
 Protocol replies have a separate 2 MiB message/aggregate budget and a 64-reply
 depth. A reply that exceeds the aggregate byte budget or queue depth is dropped
 and logged once per run of drops, so a program that stops reading cannot turn
