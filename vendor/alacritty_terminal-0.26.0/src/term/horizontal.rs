@@ -6,7 +6,10 @@ impl<T> Term<T> {
             return;
         }
         for grid in [&mut self.grid, &mut self.inactive_grid] {
-            for line in grid.topmost_line().0..grid.screen_lines() as i32 {
+            // Cold rows drop the flag as they are read back; only the ring's
+            // rows are rewritten.
+            grid.clear_cold_partial_wraps();
+            for line in grid.ring_top_line().0..grid.screen_lines() as i32 {
                 // Touch only rows with the flag: mutable access stores the
                 // full width of a compact history row.
                 let row = &grid[Line(line)];

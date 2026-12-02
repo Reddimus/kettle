@@ -49,6 +49,9 @@ impl<T: GridCell> Grid<T> {
     /// [`Dimensions::bottommost_line`].
     #[inline]
     pub fn row_end(&self, line: Line) -> RowEnd {
+        if self.raw.is_cold_line(line) && self.raw.is_cold() {
+            return self.raw.cold_row_end(line);
+        }
         RowEnd::of(&self.raw[line], self.last_column())
     }
 
@@ -61,6 +64,9 @@ impl<T: GridCell> Grid<T> {
     /// [`Dimensions::bottommost_line`].
     #[inline]
     pub fn row_occupied(&self, line: Line) -> Column {
+        if self.raw.is_cold_line(line) && self.raw.is_cold() {
+            return self.raw.cold_row_occupied(line);
+        }
         self.raw[line].occupied()
     }
 
@@ -70,6 +76,9 @@ impl<T: GridCell> Grid<T> {
     /// [`Dimensions::bottommost_line`].
     #[inline]
     pub fn row_is_clear(&self, line: Line) -> bool {
+        if self.raw.is_cold_line(line) && self.raw.is_cold() {
+            return self.raw.cold_row_is_clear(line);
+        }
         self.raw[line].is_clear()
     }
 
@@ -81,7 +90,6 @@ impl<T: GridCell> Grid<T> {
         RowEnds {
             grid: self,
             lines: self.clamp_lines(lines),
-            last: self.last_column(),
         }
     }
 
@@ -91,6 +99,9 @@ impl<T: GridCell> Grid<T> {
     /// [`Dimensions::bottommost_line`].
     #[inline]
     pub fn with_row<R>(&self, line: Line, f: impl FnOnce(&Row<T>) -> R) -> R {
+        if self.raw.is_cold_line(line) && self.raw.is_cold() {
+            return self.raw.with_cold_row(line, f);
+        }
         f(&self.raw[line])
     }
 
@@ -102,7 +113,13 @@ impl<T: GridCell> Grid<T> {
         lines: impl RangeBounds<Line>,
         mut f: impl FnMut(Line, &Row<T>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        for line in self.clamp_lines(lines).map(Line) {
+        let lines = self.clamp_lines(lines);
+        let ring = max(lines.start, self.raw.ring_top());
+        if lines.start < ring {
+            self.raw
+                .visit_cold(lines.start..min(ring, lines.end), false, &mut f)?;
+        }
+        for line in (ring..lines.end).map(Line) {
             f(line, &self.raw[line])?;
         }
         ControlFlow::Continue(())
@@ -115,8 +132,14 @@ impl<T: GridCell> Grid<T> {
         lines: impl RangeBounds<Line>,
         mut f: impl FnMut(Line, &Row<T>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        for line in self.clamp_lines(lines).rev().map(Line) {
+        let lines = self.clamp_lines(lines);
+        let ring = max(lines.start, self.raw.ring_top());
+        for line in (ring..lines.end).rev().map(Line) {
             f(line, &self.raw[line])?;
+        }
+        if lines.start < ring {
+            self.raw
+                .visit_cold(lines.start..min(ring, lines.end), true, &mut f)?;
         }
         ControlFlow::Continue(())
     }
@@ -200,7 +223,6 @@ impl<T: GridCell> Grid<T> {
 pub struct RowEnds<'a, T> {
     grid: &'a Grid<T>,
     lines: Range<i32>,
-    last: Column,
 }
 
 impl<T: GridCell> Iterator for RowEnds<'_, T> {
@@ -209,7 +231,7 @@ impl<T: GridCell> Iterator for RowEnds<'_, T> {
     #[inline]
     fn next(&mut self) -> Option<(Line, RowEnd)> {
         let line = Line(self.lines.next()?);
-        Some((line, RowEnd::of(&self.grid.raw[line], self.last)))
+        Some((line, self.grid.row_end(line)))
     }
 
     #[inline]
@@ -222,7 +244,7 @@ impl<T: GridCell> DoubleEndedIterator for RowEnds<'_, T> {
     #[inline]
     fn next_back(&mut self) -> Option<(Line, RowEnd)> {
         let line = Line(self.lines.next_back()?);
-        Some((line, RowEnd::of(&self.grid.raw[line], self.last)))
+        Some((line, self.grid.row_end(line)))
     }
 }
 

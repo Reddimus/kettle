@@ -1,7 +1,10 @@
-//! Scrollback rows are stored without their blank ends. These tests drive a
-//! pane's output pipeline and check that what a pane reads from history,
-//! and the line count the byte budget allows, are what full-width rows give,
-//! and that reading history does not store its rows at full width again.
+//! Scrollback rows are stored without their blank ends: the newest as
+//! compact rows in the grid's ring, older ones encoded in its cold store.
+//! These tests drive a pane's output pipeline and check that what a pane
+//! reads from history, and the line count the byte budget allows, are what
+//! full-width rows give, and that reading history does not store its rows
+//! at full width again. They reach history rows through the grid's row calls,
+//! which read cold rows without keeping them.
 
 use super::fuzzing::SyncGraphicsHarness;
 use super::*;
@@ -27,22 +30,36 @@ fn seq(from: usize, to: usize) -> Vec<u8> {
         .collect()
 }
 
-/// History rows that store fewer cells than they have.
+/// History rows that store fewer cells than they have: the ring's compact
+/// rows, and every cold row, which the store keeps encoded.
 fn compact_rows(grid: &Grid<Cell>) -> usize {
-    (grid.topmost_line().0..0)
-        .filter(|&line| {
-            let row = &grid[Line(line)];
-            row.capacity() < row.len()
-        })
-        .count()
+    let cold = grid.cold_store().map_or(0, |store| store.rows() as usize);
+    let hot = (grid.ring_top_line().0..0)
+        .filter(|&line| grid.with_row(Line(line), |row| row.capacity() < row.len()))
+        .count();
+    cold + hot
+}
+
+/// Cells' worth of memory history holds: the ring's rows as allocated, and
+/// the cold store's bytes.
+fn history_cells(grid: &Grid<Cell>) -> usize {
+    let cold = grid.cold_store().map_or(0, |store| {
+        store.stored_bytes().div_ceil(std::mem::size_of::<Cell>())
+    });
+    let hot: usize = (grid.ring_top_line().0..0)
+        .map(|line| grid.with_row(Line(line), |row| row.capacity()))
+        .sum();
+    cold + hot
 }
 
 fn row_text(grid: &Grid<Cell>, line: i32) -> String {
-    (0..grid.columns())
-        .map(|col| grid[Point::new(Line(line), Column(col))].c)
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    grid.with_row(Line(line), |row| {
+        (0..grid.columns())
+            .map(|col| row[Column(col)].c)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    })
 }
 
 /// Search, selection copy, session snapshots, links, rendering a scrolled
@@ -60,9 +77,7 @@ fn pane_reads_keep_history_compact() {
     assert_eq!(grid.history_size(), 10_000);
     let compact = compact_rows(grid);
     assert_eq!(compact, 10_000 - 1, "every row but the red one is compact");
-    let allocated: usize = (grid.topmost_line().0..0)
-        .map(|line| grid[Line(line)].capacity())
-        .sum();
+    let allocated = history_cells(grid);
     assert!(
         allocated < 10_000 * 20,
         "history allocates {allocated} cells"
@@ -153,9 +168,7 @@ fn scrollback_bytes_keeps_its_line_count() {
     let grid = term.grid();
     assert_eq!(grid.history_size(), 176);
     assert_eq!(compact_rows(grid), 176);
-    let history_bytes: usize = (grid.topmost_line().0..0)
-        .map(|line| grid[Line(line)].capacity() * std::mem::size_of::<Cell>())
-        .sum();
+    let history_bytes = history_cells(grid) * std::mem::size_of::<Cell>();
     assert!(
         history_bytes * 20 < budget,
         "history holds {history_bytes} bytes of cells"

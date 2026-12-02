@@ -363,8 +363,10 @@ date. Recheck that before upgrading a crate or dropping a patch.
   the `occ` invariant are closed: `Row::grow` after a coloured reset and
   `Row::append` onto a row with unoccupied cells. `grid/compact_tests.rs`
   compares compacting and full-width terminals under random output,
-  controls and resizes. Upstream `master` at `791efff6` (2026-11-18) still
-  stores full rows.
+  controls and resizes. A grid with a cold store (below) compacts the rows
+  of its hot ring the same way, and the store encodes them from that form.
+  Upstream
+  `master` at `791efff6` (2026-11-18) still stores full rows.
 - Local changes: a growing history reserves rows geometrically
   (`Storage::initialize_history`). Upstream's `Storage::initialize` reserves
   1,000 rows at a time and rotates the whole ring before each reservation,
@@ -433,7 +435,7 @@ date. Recheck that before upgrading a crate or dropping a patch.
 
   Upstream has no such calls. Not checked against upstream `master`.
 - Local changes: a compact store for cold scrollback lines
-  (`grid/cold/`), not yet wired into the grid; Kettle's
+  (`grid/cold/`), which the grid keeps its old history in (next entry); Kettle's
   [compact scrollback design](../docs/design/scrollback-compaction.md)
   (sections 5.2, 5.3 and 5.10) specifies it. `codec.rs` writes and reads
   format 2: blocks of records whose text, layout and attribute frames are
@@ -477,7 +479,84 @@ date. Recheck that before upgrading a crate or dropping a patch.
   corpus, and a line of 10,000,000 rows past `u32::MAX` cells is stepped
   without allocating. The ignored `cold_encode_speed` times the encoder. New dependency: `lz4_flex` 0.14
   (MIT), with default features off and only its safe encoder and decoder.
-  Upstream has no counterpart.
+  For the store below, the builder also reads back its open block, the
+  open record included as a segment that goes on (`peek_all`,
+  `peek_layout`), and says which links the last row holds (`row_linked`,
+  `link_index`); a sealed block's link table can move out beside it
+  (`take_links`, `decode_block_with`), so its entries can go while the
+  block stays immutable. Trivial narrow ASCII records decode along an ASCII
+  fast path in `decode_cells` with the same validation and fail-closed
+  semantics as the general path. A block also seals when its layout frame reaches
+  128 KiB (`Caps::block_layout`): stray spacers store no text, so a hostile
+  row of them grows only the cell map; the decoder refuses a layout frame
+  past the builder's ceiling before unpacking it. Upstream has no
+  counterpart.
+- Local changes: a grid of `Cell`s keeps its history past a fixed hot ring in
+  that store (`grid/cold/store.rs`), behind `Storage`, as the design's
+  sections 5.1, 5.4 to 5.8 and 5.13 specify. The ring holds the screen and at
+  most `max(4 × lines, 256)` of the newest history rows, compacted as history
+  rows were before, so no history costs more than it did; each row that
+  scrolls past them is encoded into the store's open block on the parser
+  thread from the cells it stores (a non-wrapping row's missing cells are
+  default, so it encodes as the whole row would). Lines keep their numbers,
+  and every row, `history_size`, `history_origin` and `display_offset` stay
+  what the grid without the store gives. The line cap evicts from the oldest
+  end, cutting into the oldest line by rows. Before a taller screen pulls
+  rows, exactly the newest `pull + H - hot` cold rows move back into the ring:
+  whole records while they fit, then the last rows of the next, which cuts
+  that line; it goes on in the ring, the links only its moved rows used are
+  given back, and when it grows again its last live record (at most one
+  segment) is encoded again before the new rows. For a column change the
+  newest cold records also move back until the newest cold line ends regular
+  before the ring and the ring's complete lines fill the screen plus `H` at
+  the new width; the column change then decodes each cold line, rewraps it
+  with the grid's own loop and encodes it again, moving the view by the rows
+  below it. (A later change replaces this with a lazy rewrap that moves only a
+  carry.) Clearing partial wraps reads cold rows back without
+  `PARTIAL_WRAPLINE` (a per-block epoch) instead of rewriting them.
+  `Index<Line>` serves the cold rows near the view from a window of copies
+  that every `&mut` path moving the view or its rows refreshes, 16 rows past
+  each side; any other cold row is built into an append-only arena that the
+  next change clears, at most the screen and 32 rows (a read past that gets a
+  blank row and fails a debug assertion; `grid::unbounded_cold_reads`, in test
+  and fuzzing builds, lifts the bound for test oracles that index every row),
+  and `Grid::cold_fallback_reads` counts those. The store itself is made with
+  the first row that goes cold, 1,016 bytes before its buffers grow, and
+  dropped when history is cleared; its statistics exist only in test and
+  fuzzing builds. The calls in `grid/rows.rs` read cold rows from layout
+  records, or decode one block at a time into a single reused scratch row
+  (emptied between visits so it retains no extras or links), never into
+  the arena; a row's written end and whether it is clear come from layout
+  records too. Decoded blocks (at most 2 MiB of retained heap, including
+  `Layout::map` and unique `Arc<CellExtra>` / combining-mark buffers) and
+  parsed layouts (1 MiB) are cached behind `RefCell`, a fixed amount of read
+  memory per pane: full-block bulk visits keep nothing, partial-block visits
+  (such as line-by-line scans) reuse the 2 MiB LRU cache, and visits covered
+  by the view window skip block decoding, so reading history never makes a
+  line cost more than its row did; `Grid` is no longer `Sync`, and is only
+  used under the terminal's lock. `Storage::eq` compares cold rows via `visit`
+  rather than `Index` so equality never fills the indexing arena. A block
+  keeps its links beside it with the live records that use each (rechecking
+  surviving cells when both ends of a record have been trimmed), and drops a
+  link once none does, so the OSC 8 budget charges what live cells hold. One
+  accounting detail changes (section 5.13): history rows that leave give their
+  link charges back at once, where the ring kept them until it reused the
+  rows. `Clone` shares sealed blocks. With `serde`, a grid writes its cold
+  rows rebuilt at the current width after the ring's, the ring's form, and
+  reads back without a store. `GridCell` gains hidden items, `COLD` and three
+  conversions that are identities for `Cell`; other cell types, grids created
+  or resized past 65,535 columns (promoting all cold rows back into the ring),
+  and test or fuzzing builds that switch the store off
+  (`grid::with_cold_config`) keep all history in the ring.
+  `grid/cold_store_tests.rs` runs grids with the store (hot rings of 1 to 8
+  rows, caps from one cell up) against grids without it on random output,
+  resizes, view scrolls, line caps, clears, links and screens, comparing every
+  row, count, reader and link charge after every step, and tests each part of
+  the store, including history memory line by line against the grid without
+  the store (counted by the test binary's allocator) and read memory for a 300
+  x 100 view of rows with 30 combining marks a cell; `term/reader_tests.rs`
+  also runs its readers over a two-row hot ring; `grid/compact_tests.rs` runs
+  without the store. Upstream has no counterpart.
 - Local changes: line and screen erases (`EL 0/1/2`, `ED 0/1/2`, `DECSEL`,
   `DECSED`), `ECH`, `ICH`, `DCH`, `LF`, and `IND` clear `input_needs_wrap`
   after operating at the stored cursor, matching xterm (`ClearRight`,

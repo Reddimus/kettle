@@ -303,6 +303,8 @@ fn limits(rng: &mut Rng) -> MaterializationLimits {
 
 #[test]
 fn search_readers_match_legacy() {
+    // The direct-row oracle indexes every history row, cold ones included.
+    alacritty_terminal::grid::unbounded_cold_reads(true);
     // Haystacks the comparisons cut short, of each kind, so a generator that
     // stops reaching them fails.
     let (mut work_limited, mut capacity_cut, mut long_chunks) = (0, 0, 0);

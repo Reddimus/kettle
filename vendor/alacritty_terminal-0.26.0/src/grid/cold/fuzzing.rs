@@ -1076,6 +1076,7 @@ fn caps(e: &mut impl Entropy) -> Caps {
     Caps {
         block_text: 1 + e.below(4096) as usize,
         block_attr: 1 + e.below(8192) as usize,
+        block_layout: 1 + e.below(2048) as usize,
         block_records: 1 + e.below(64) as usize,
         seg_cells: 1 + e.below(1024) as usize,
         seg_text: 1 + e.below(1024) as usize,

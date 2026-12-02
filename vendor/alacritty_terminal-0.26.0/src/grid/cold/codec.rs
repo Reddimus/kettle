@@ -28,7 +28,7 @@
 //! [`MAX_FRAME_BYTES`]), per-record metadata for at most
 //! [`MAX_BLOCK_RECORDS`] records and at most [`MAX_BLOCK_CELLS`] cells.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -58,6 +58,9 @@ pub const MAX_BLOCK_RECORDS: usize = 1 << 17;
 pub const MAX_BLOCK_CELLS: usize = 1 << 19;
 /// The largest raw (decompressed) frame.
 pub const MAX_FRAME_BYTES: usize = 1 << 24;
+/// The largest raw layout frame: the builder's ceiling plus the one row that
+/// can pass it (at most six bytes of cell map per cell, and a header).
+pub const MAX_LAYOUT_BYTES: usize = HARD_LAYOUT + MAX_WIDTH * 6 + 64;
 
 // Ceilings `BlockBuilder::full` applies whatever the caps say, so that every
 // block it seals decodes: a block can pass one only by the row that reached
@@ -67,6 +70,7 @@ const HARD_RECORDS: usize = 1 << 16;
 const HARD_CELLS: usize = 1 << 18;
 const HARD_TEXT: usize = 1 << 22;
 const HARD_ATTR: usize = 1 << 22;
+const HARD_LAYOUT: usize = 1 << 20;
 
 // Record header bits; a decoder refuses any other.
 const H_TRIVIAL: u8 = 1;
@@ -104,13 +108,17 @@ const VISIBLE_BLANK: Flags = Flags::INVERSE
 /// When a block seals and a segment is cut. A block is full once its text
 /// reaches `block_text` bytes, its attribute frame plus link table (each
 /// link counted as id + URI + `HYPERLINK_OVERHEAD_BYTES`) reaches
-/// `block_attr` bytes, or it holds `block_records` records. A segment is
+/// `block_attr` bytes, its layout frame reaches `block_layout` bytes, or it
+/// holds `block_records` records. The layout cap is for hostile rows: stray
+/// spacers store no text, so a row of them grows the cell map alone. A
+/// segment is
 /// cut at the row that takes it to `seg_cells` cells or `seg_text` bytes of
 /// text. Fixed ceilings apply above these (see [`BlockBuilder::full`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
     pub block_text: usize,
     pub block_attr: usize,
+    pub block_layout: usize,
     pub block_records: usize,
     pub seg_cells: usize,
     pub seg_text: usize,
@@ -121,6 +129,7 @@ impl Caps {
     pub const PRODUCT: Caps = Caps {
         block_text: 64 * 1024,
         block_attr: 256 * 1024,
+        block_layout: 128 * 1024,
         block_records: 4096,
         seg_cells: 65_536,
         seg_text: 256 * 1024,
@@ -432,6 +441,22 @@ pub struct LineCarry {
     prev_lead: bool,
 }
 
+impl LineCarry {
+    /// The state of a line whose rows so far were `irregular`, and whose
+    /// last row ended with a leading spacer (`prev_lead`).
+    pub fn new(irregular: bool, prev_lead: bool) -> Self {
+        Self {
+            irregular,
+            prev_lead,
+        }
+    }
+
+    /// Whether the line so far is irregular.
+    pub fn irregular(&self) -> bool {
+        self.irregular
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LastAttr {
     fg: Color,
@@ -449,6 +474,7 @@ struct LastAttr {
 /// (`cont = false`) or when [`BlockBuilder::cut`] says the segment is long
 /// enough (`cont = true`, then a new record goes on with the line). It seals
 /// the block once [`BlockBuilder::full`] says so, between records.
+#[derive(Clone)]
 pub struct BlockBuilder {
     width: usize,
     text: Vec<u8>,
@@ -480,6 +506,8 @@ pub struct BlockBuilder {
     // The line.
     irregular: bool,
     prev_lead: bool,
+    /// The last row pushed holds a cell with a link.
+    row_linked: bool,
 }
 
 impl BlockBuilder {
@@ -516,6 +544,7 @@ impl BlockBuilder {
             last_attr: None,
             irregular: false,
             prev_lead: false,
+            row_linked: false,
         }
     }
 
@@ -542,6 +571,17 @@ impl BlockBuilder {
         self.attr_table_bytes + self.runs.len() + self.link_bytes + self.rec_runs.len() * 4
     }
 
+    /// Bytes the layout frame holds so far, the open record's at most (a
+    /// header, a count and six bytes per cell-map entry) included.
+    pub fn layout_len(&self) -> usize {
+        let open = if self.rec_open {
+            12 + self.rec_map.len() * 6
+        } else {
+            0
+        };
+        self.layout.len() + open
+    }
+
     /// Cells so far, the open record's included.
     pub fn cells(&self) -> usize {
         self.cells.saturating_add(self.rec_cells as usize)
@@ -551,6 +591,7 @@ impl BlockBuilder {
     pub fn full(&self, caps: &Caps) -> bool {
         self.text.len() >= caps.block_text.min(HARD_TEXT)
             || self.attr_len() >= caps.block_attr.min(HARD_ATTR)
+            || self.layout_len() >= caps.block_layout.min(HARD_LAYOUT)
             || self.records() >= caps.block_records.min(HARD_RECORDS)
             || self.cells() >= HARD_CELLS
     }
@@ -580,6 +621,22 @@ impl BlockBuilder {
     /// The link table indices the last closed record uses, each once.
     pub fn record_links(&self) -> &[u32] {
         &self.rec_links
+    }
+
+    /// The link table so far.
+    pub fn links(&self) -> &[Hyperlink] {
+        &self.links
+    }
+
+    /// The table index of the link whose allocation is `allocation`
+    /// ([`Hyperlink::allocation`]), if a cell pushed so far holds it.
+    pub fn link_index(&self, allocation: usize) -> Option<u32> {
+        self.link_ix.get(&allocation).copied()
+    }
+
+    /// Whether the last row pushed holds a cell with a link.
+    pub fn row_linked(&self) -> bool {
+        self.row_linked
     }
 
     /// Start a line: clears the regularity state.
@@ -617,6 +674,7 @@ impl BlockBuilder {
     }
 
     fn intern_link(&mut self, link: &Hyperlink) -> u32 {
+        self.row_linked = true;
         let key = link.allocation();
         let index = match self.link_ix.get(&key) {
             Some(&index) => index,
@@ -738,8 +796,13 @@ impl BlockBuilder {
     /// reset (`Row::occ`): cells past it all equal the last one. `wraps`:
     /// the row is not its line's last, so its last cell's `WRAPLINE` is
     /// layout and implied (the cell must carry it).
+    ///
+    /// A line's last row may also come as fewer cells, the ones a compact
+    /// history row stores: every cell past them is `Cell::default()`, so it
+    /// encodes exactly as the whole row would. A row that wraps never
+    /// stores fewer, since its last cell carries `WRAPLINE`.
     pub fn push_cells(&mut self, cells: &[Cell], occ: usize, wraps: bool) {
-        if cells.len() != self.width {
+        if cells.len() > self.width || (wraps && cells.len() != self.width) {
             debug_assert_eq!(cells.len(), self.width, "a row of another width");
             let mut row = cells[..cells.len().min(self.width)].to_vec();
             row.resize_with(self.width, Cell::default);
@@ -754,9 +817,14 @@ impl BlockBuilder {
             self.begin_record();
         }
         let width = self.width;
-        let end = stored_end(cells, occ, wraps);
+        let end = stored_end(cells, occ.min(cells.len()), wraps);
+        self.row_linked = false;
         self.text.reserve(end + 1);
-        if self.prev_lead && !cells[0].flags.contains(Flags::WIDE_CHAR) {
+        if self.prev_lead
+            && !cells
+                .first()
+                .is_some_and(|cell| cell.flags.contains(Flags::WIDE_CHAR))
+        {
             self.irregular = true;
         }
         let mut i = 0;
@@ -938,48 +1006,11 @@ impl BlockBuilder {
         // Interior rows are stored in full, so only the last row can be
         // blank past the stored cells.
         debug_assert!(extra_rows <= 1, "{extra_rows} extra rows");
-        let extra_rows = if cont { 0 } else { extra_rows.min(1) };
-        let tail_empty = self.rec_reflow - self.rec_nonempty;
-        let one_run = self.rec_runs.len() <= 1;
-        let mut header = 0;
-        if self.rec_trivial {
-            header |= H_TRIVIAL;
-        }
-        if one_run {
-            header |= H_ONE_RUN;
-        }
-        if cont {
-            header |= H_CONT;
-        }
-        if tail_empty != 0 || extra_rows != 0 {
-            header |= H_TAIL;
-        }
-        self.layout.push(header);
-        if self.rec_trivial {
-            put_varint(&mut self.layout, self.rec_units);
-        } else {
-            put_varint(&mut self.layout, self.rec_map.len() as u64);
-            for &(tag, n) in &self.rec_map {
-                self.layout.push(tag);
-                put_varint(&mut self.layout, u64::from(n));
-            }
-        }
-        if header & H_TAIL != 0 {
-            put_varint(&mut self.layout, tail_empty);
-            put_varint(&mut self.layout, u64::from(extra_rows));
-        }
-        if one_run {
-            put_varint(
-                &mut self.runs,
-                u64::from(self.rec_runs.first().map_or(0, |r| r.0)),
-            );
-        } else {
-            put_varint(&mut self.runs, self.rec_runs.len() as u64);
-            for &(a, n) in &self.rec_runs {
-                put_varint(&mut self.runs, u64::from(a));
-                put_varint(&mut self.runs, u64::from(n));
-            }
-        }
+        let mut layout = std::mem::take(&mut self.layout);
+        let mut runs = std::mem::take(&mut self.runs);
+        self.write_record(&mut layout, &mut runs, cont, extra_rows);
+        self.layout = layout;
+        self.runs = runs;
         if !cont {
             self.text.push(b'\n');
         }
@@ -999,16 +1030,64 @@ impl BlockBuilder {
         info
     }
 
+    /// Append the open record's layout entry and attribute runs.
+    fn write_record(&self, layout: &mut Vec<u8>, runs: &mut Vec<u8>, cont: bool, extra_rows: u32) {
+        let extra_rows = if cont { 0 } else { extra_rows.min(1) };
+        let tail_empty = self.rec_reflow - self.rec_nonempty;
+        let one_run = self.rec_runs.len() <= 1;
+        let mut header = 0;
+        if self.rec_trivial {
+            header |= H_TRIVIAL;
+        }
+        if one_run {
+            header |= H_ONE_RUN;
+        }
+        if cont {
+            header |= H_CONT;
+        }
+        if tail_empty != 0 || extra_rows != 0 {
+            header |= H_TAIL;
+        }
+        layout.push(header);
+        if self.rec_trivial {
+            put_varint(layout, self.rec_units);
+        } else {
+            put_varint(layout, self.rec_map.len() as u64);
+            for &(tag, n) in &self.rec_map {
+                layout.push(tag);
+                put_varint(layout, u64::from(n));
+            }
+        }
+        if header & H_TAIL != 0 {
+            put_varint(layout, tail_empty);
+            put_varint(layout, u64::from(extra_rows));
+        }
+        if one_run {
+            put_varint(runs, u64::from(self.rec_runs.first().map_or(0, |r| r.0)));
+        } else {
+            put_varint(runs, self.rec_runs.len() as u64);
+            for &(a, n) in &self.rec_runs {
+                put_varint(runs, u64::from(a));
+                put_varint(runs, u64::from(n));
+            }
+        }
+    }
+
     /// The attribute frame: the table, then every record's runs.
     fn attr_frame(&self) -> Vec<u8> {
-        let mut attr = Vec::with_capacity(self.attr_table_bytes + self.runs.len() + 4);
+        self.attr_frame_with(&self.runs)
+    }
+
+    /// The attribute frame with `runs` as every record's runs.
+    fn attr_frame_with(&self, runs: &[u8]) -> Vec<u8> {
+        let mut attr = Vec::with_capacity(self.attr_table_bytes + runs.len() + 4);
         put_varint(&mut attr, self.attrs.len() as u64);
         for a in &self.attrs {
             for v in [a.fg, a.bg, a.flags, a.ul, a.link] {
                 put_varint(&mut attr, u64::from(v));
             }
         }
-        attr.extend_from_slice(&self.runs);
+        attr.extend_from_slice(runs);
         attr
     }
 
@@ -1045,6 +1124,43 @@ impl BlockBuilder {
             layout: Frame::pack(&self.layout, false),
             attrs: Frame::pack(&self.attr_frame(), false),
             links: self.links.clone().into_boxed_slice(),
+        }
+    }
+
+    /// The layout of every row pushed so far, as [`BlockBuilder::peek_all`]
+    /// would give it, without copying the text and attributes.
+    pub fn peek_layout(&self) -> Option<Layout> {
+        let mut records = self.records;
+        if !self.rec_open {
+            return parse_layout_bytes(&self.layout, records, self.width);
+        }
+        let mut layout = self.layout.clone();
+        let mut runs = Vec::new();
+        self.write_record(&mut layout, &mut runs, true, 0);
+        records += 1;
+        parse_layout_bytes(&layout, records, self.width)
+    }
+
+    /// Every row pushed so far as an uncompressed block: the closed records
+    /// and, if a record is open, that record closed as a segment that goes
+    /// on. Its rows are whole rows, so it is a valid record. The block holds
+    /// no links: decode it with [`decode_block_with`] and the table
+    /// [`BlockBuilder::links`].
+    pub fn peek_all(&self) -> Block {
+        let mut layout = self.layout.clone();
+        let mut runs = self.runs.clone();
+        let mut records = self.records;
+        if self.rec_open {
+            self.write_record(&mut layout, &mut runs, true, 0);
+            records += 1;
+        }
+        Block {
+            width: self.width as u32,
+            records: records as u32,
+            text: Frame::pack(&self.text, false),
+            layout: Frame::pack(&layout, false),
+            attrs: Frame::pack(&self.attr_frame_with(&runs), false),
+            links: Box::default(),
         }
     }
 }
@@ -1133,6 +1249,13 @@ impl Block {
     /// The cells' links, by table index.
     pub fn links(&self) -> &[Hyperlink] {
         &self.links
+    }
+
+    /// Take the link table out of the block, to keep it beside the block
+    /// where entries can be dropped once no live record uses them. Decode
+    /// the block with [`decode_block_with`] afterwards.
+    pub fn take_links(&mut self) -> Vec<Hyperlink> {
+        std::mem::take(&mut self.links).into_vec()
     }
 
     /// Bytes the frames hold, as stored.
@@ -1256,7 +1379,10 @@ pub fn tag_scalars(tag: u8) -> u8 {
 
 /// Parse a block's layout frame (decompressed into `scratch`). Fails closed.
 pub fn parse_layout(block: &Block, scratch: &mut Vec<u8>) -> Option<Layout> {
-    if block.width == 0 || block.width as usize > MAX_WIDTH {
+    if block.width == 0
+        || block.width as usize > MAX_WIDTH
+        || block.layout.raw_len as usize > MAX_LAYOUT_BYTES
+    {
         return None;
     }
     block.layout.unpack_into(scratch)?;
@@ -1357,6 +1483,38 @@ impl Decoded {
             None => &[],
         }
     }
+
+    /// Retained heap bytes held by this decoded block (`Arc<Decoded>` header,
+    /// cell and layout buffers, and unique `Arc<CellExtra>` allocations with
+    /// their combining-mark buffers, counting shared extras once).
+    pub fn retained_bytes(&self) -> usize {
+        let mut bytes = 2 * std::mem::size_of::<usize>()
+            + std::mem::size_of::<Self>()
+            + self.cells.capacity() * std::mem::size_of::<Cell>()
+            + self.layout.recs.capacity() * std::mem::size_of::<RecMeta>()
+            + self.layout.map.capacity() * std::mem::size_of::<(u8, u32)>();
+        let mut last_shared: usize = 0;
+        let mut seen: Option<HashSet<usize>> = None;
+        for cell in &self.cells {
+            let Some(extra) = cell.extra.as_ref() else {
+                continue;
+            };
+            if Arc::strong_count(extra) == 1 {
+                bytes += extra.arc_heap_bytes();
+                continue;
+            }
+            let ptr = Arc::as_ptr(extra) as usize;
+            if ptr == last_shared {
+                continue;
+            }
+            last_shared = ptr;
+            let set = seen.get_or_insert_with(HashSet::new);
+            if set.insert(ptr) {
+                bytes += extra.arc_heap_bytes();
+            }
+        }
+        bytes
+    }
 }
 
 /// Decompress the text frame into `out`. Fails closed.
@@ -1367,6 +1525,22 @@ pub fn text_frame(block: &Block, out: &mut Vec<u8>) -> Option<()> {
 /// Decode every record of `block`. Fails closed on anything it did not
 /// write, and never panics.
 pub fn decode_block(block: &Block) -> Option<Decoded> {
+    decode_cells(block, &|i| block.links.get(i).cloned().map(Some))
+}
+
+/// [`decode_block`] with the link table kept outside the block
+/// ([`Block::take_links`]). A `None` entry is a link no live record uses
+/// any more: cells of dead records that held it decode without a link.
+pub fn decode_block_with(block: &Block, links: &[Option<Hyperlink>]) -> Option<Decoded> {
+    decode_cells(block, &|i| links.get(i).cloned())
+}
+
+/// Decode `block`, looking its links up with `link` (`None`: no such index;
+/// `Some(None)`: a dropped link).
+fn decode_cells(
+    block: &Block,
+    link: &dyn Fn(usize) -> Option<Option<Hyperlink>>,
+) -> Option<Decoded> {
     let mut scratch = Vec::new();
     let layout = parse_layout(block, &mut scratch)?;
     let mut text = scratch;
@@ -1390,7 +1564,7 @@ pub fn decode_block(block: &Block) -> Option<Decoded> {
             ul: ar.u32()?,
             link: ar.u32()?,
         };
-        protos.push(proto_cell(&key, &block.links)?);
+        protos.push(proto_cell(&key, link)?);
     }
 
     let total: usize = layout.recs.iter().map(|m| m.cells as usize).sum();
@@ -1412,6 +1586,51 @@ pub fn decode_block(block: &Block) -> Option<Decoded> {
         }
         if runs.iter().map(|r| u64::from(r.1)).sum::<u64>() != u64::from(m.units) {
             return None;
+        }
+        // Fast path for records of plain ASCII narrow cells: avoids per-cell
+        // UTF-8 decoding, kind dispatch, and `Cell::clone` when attributes carry
+        // no extra storage.
+        if m.trivial && m.units > 0 {
+            let rest = chars.as_str();
+            let n = m.units as usize;
+            if rest.len() >= n && rest.as_bytes()[..n].is_ascii() {
+                let bytes = &rest.as_bytes()[..n];
+                let mut pos = 0usize;
+                for &(attr, count) in &runs {
+                    if count == 0 {
+                        continue;
+                    }
+                    let proto = protos.get(attr as usize)?;
+                    let chunk = &bytes[pos..pos + count as usize];
+                    pos += count as usize;
+                    if proto.extra.is_none() {
+                        let (fg, bg, flags) = (proto.fg, proto.bg, proto.flags);
+                        cells.extend(chunk.iter().map(|&b| Cell {
+                            c: b as char,
+                            fg,
+                            bg,
+                            flags,
+                            extra: None,
+                        }));
+                    } else {
+                        for &b in chunk {
+                            let mut cell = proto.clone();
+                            cell.c = b as char;
+                            cells.push(cell);
+                        }
+                    }
+                }
+                let after = &rest[n..];
+                if m.cont {
+                    chars = after.chars();
+                } else {
+                    if after.as_bytes().first() != Some(&b'\n') {
+                        return None;
+                    }
+                    chars = after[1..].chars();
+                }
+                continue;
+            }
         }
         let mut run = 0;
         let mut run_left = runs.first().map_or(0, |r| r.1);
@@ -1455,7 +1674,7 @@ pub fn decode_block(block: &Block) -> Option<Decoded> {
     Some(Decoded { layout, cells })
 }
 
-fn proto_cell(k: &AttrKey, links: &[Hyperlink]) -> Option<Cell> {
+fn proto_cell(k: &AttrKey, link: &dyn Fn(usize) -> Option<Option<Hyperlink>>) -> Option<Cell> {
     let mut cell = Cell {
         c: ' ',
         fg: color_from_key(k.fg)?,
@@ -1467,7 +1686,7 @@ fn proto_cell(k: &AttrKey, links: &[Hyperlink]) -> Option<Cell> {
         cell.set_underline_color(Some(color_from_key(k.ul - 1)?));
     }
     if k.link != 0 {
-        cell.set_hyperlink(Some(links.get(k.link as usize - 1)?.clone()));
+        cell.set_hyperlink(link(k.link as usize - 1)?);
     }
     if k.flags & EXTRA_EMPTY != 0 {
         if cell.extra.is_some() {

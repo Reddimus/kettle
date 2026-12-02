@@ -1247,6 +1247,18 @@ impl<T> Term<T> {
         RenderableContent::new(self)
     }
 
+    /// Both grids, the active one first, and the cells outside them that
+    /// can hold a link: for tests that account for every link charge.
+    #[cfg(test)]
+    pub(crate) fn link_holders(&self) -> ([&Grid<Cell>; 2], Vec<&Cell>) {
+        let mut cells = vec![&self.grapheme_template];
+        for grid in [&self.grid, &self.inactive_grid] {
+            cells.push(&grid.cursor.template);
+            cells.push(&grid.saved_cursor.template);
+        }
+        ([&self.grid, &self.inactive_grid], cells)
+    }
+
     /// Primary screen, including history, even while an alternate screen is active.
     pub fn primary_grid(&self) -> &Grid<Cell> {
         if self.mode.contains(TermMode::ALT_SCREEN) {

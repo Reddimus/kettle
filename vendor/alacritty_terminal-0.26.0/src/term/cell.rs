@@ -7,7 +7,7 @@ use bitflags::bitflags;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::grid::{self, GridCell};
+use crate::grid::{self, GridCell, Row};
 use crate::index::Column;
 use crate::vte::ansi::{Color, Hyperlink as VteHyperlink, NamedColor};
 
@@ -297,6 +297,17 @@ pub struct CellExtra {
     hyperlink: Option<Hyperlink>,
 }
 
+impl CellExtra {
+    /// Retained heap bytes held by an `Arc<CellExtra>` (control counts,
+    /// struct, and any combining-mark buffer; hyperlink payloads are owned
+    /// and budgeted separately).
+    pub(crate) fn arc_heap_bytes(&self) -> usize {
+        2 * std::mem::size_of::<usize>()
+            + std::mem::size_of::<Self>()
+            + self.zerowidth.capacity() * std::mem::size_of::<char>()
+    }
+}
+
 /// Content and attributes of a single cell in the terminal grid.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -423,9 +434,36 @@ impl Cell {
     pub fn hyperlink(&self) -> Option<Hyperlink> {
         self.extra.as_ref()?.hyperlink.clone()
     }
+
+    /// [`Hyperlink::allocation`] of this cell's link, without cloning it.
+    #[inline]
+    pub(crate) fn link_allocation(&self) -> Option<usize> {
+        self.extra
+            .as_ref()?
+            .hyperlink
+            .as_ref()
+            .map(Hyperlink::allocation)
+    }
 }
 
 impl GridCell for Cell {
+    const COLD: bool = true;
+
+    #[inline]
+    fn cold_row_ref(row: &Row<Cell>) -> Option<&Row<Self>> {
+        Some(row)
+    }
+
+    #[inline]
+    fn from_cold_row(row: Row<Cell>) -> Option<Row<Self>> {
+        Some(row)
+    }
+
+    #[inline]
+    fn cold_cells(cells: &[Self]) -> Option<&[Cell]> {
+        Some(cells)
+    }
+
     /// Moves the run with one copy and refills it from one default cell,
     /// rather than taking each cell and building each default.
     fn take_cells(cells: &mut [Self], into: &mut Vec<Self>) {

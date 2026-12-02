@@ -44,6 +44,7 @@ fn tiny_caps(e: &mut Rng) -> Caps {
     Caps {
         block_text: 1 + e.below(512) as usize,
         block_attr: 1 + e.below(1024) as usize,
+        block_layout: 1 + e.below(2048) as usize,
         block_records: 1 + e.below(16) as usize,
         seg_cells: 1 + e.below(300) as usize,
         seg_text: 1 + e.below(300) as usize,
@@ -324,6 +325,221 @@ fn an_open_block_can_be_read_before_it_seals() {
     assert_eq!(peek.record(0).len(), 11);
 }
 
+/// `peek_all` also reads the open record, as a segment that goes on, and
+/// `peek_layout` gives the same layout; both match what the sealed block
+/// says once the record closes the same way.
+#[test]
+fn the_open_record_reads_back_with_peek_all() {
+    let width = 8;
+    let rows = print_text(width, &Pen::default(), "a line that wraps over three rows");
+    let mut b = BlockBuilder::new(width);
+    b.begin_line();
+    b.begin_record();
+    for row in &rows[..2] {
+        b.push_cells(&row[..], row.occ, true);
+    }
+    let peek = b.peek_all();
+    let links: Vec<Option<Hyperlink>> = b.links().iter().cloned().map(Some).collect();
+    let decoded = codec::decode_block_with(&peek, &links).unwrap();
+    assert_eq!(decoded.layout, b.peek_layout().unwrap());
+    assert_eq!(decoded.layout.recs.len(), 1);
+    assert!(decoded.layout.recs[0].cont);
+    let written: Vec<Cell> = rows[..2].iter().flat_map(|r| r[..].to_vec()).collect();
+    let mut expected = written.clone();
+    expected[width - 1].flags.remove(Flags::WRAPLINE);
+    expected[2 * width - 1].flags.remove(Flags::WRAPLINE);
+    assert_eq!(decoded.record(0), &expected[..]);
+
+    b.end_record(true, 0);
+    let mut sealed = b.seal();
+    let links: Vec<Option<Hyperlink>> = sealed.take_links().into_iter().map(Some).collect();
+    let sealed = codec::decode_block_with(&sealed, &links).unwrap();
+    assert_eq!(sealed.layout, decoded.layout);
+    assert_eq!(sealed.cells, decoded.cells);
+}
+
+/// A link table kept beside its block: a dropped entry decodes the cells
+/// that held it without a link, and the others keep their allocations.
+#[test]
+fn a_link_table_kept_beside_the_block_drops_entries() {
+    let width = 6;
+    let pool = link_pool();
+    let mut rows = Vec::new();
+    // Two links of separate allocations.
+    for (i, link) in [&pool[0], &pool[3]].into_iter().enumerate() {
+        let mut linked = Cell::default();
+        linked.set_hyperlink(Some(link.clone()));
+        let pen = Pen {
+            extra: linked.extra,
+            ..Pen::default()
+        };
+        rows.extend(print_text(width, &pen, if i == 0 { "one" } else { "two" }));
+    }
+    let mut b = BlockBuilder::new(width);
+    for row in &rows {
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&row[..], row.occ, false);
+        assert!(b.row_linked());
+        let alloc = row[Column(0)].hyperlink().unwrap().allocation();
+        assert!(b.link_index(alloc).is_some());
+        b.end_record(false, 0);
+        assert_eq!(b.record_links(), &[b.link_index(alloc).unwrap()]);
+    }
+    let carry = b.line_carry();
+    assert_eq!(codec::LineCarry::new(carry.irregular(), false), carry);
+    let mut block = b.seal();
+    let mut links: Vec<Option<Hyperlink>> = block.take_links().into_iter().map(Some).collect();
+    assert!(block.links().is_empty());
+    links[0] = None;
+    let decoded = codec::decode_block_with(&block, &links).unwrap();
+    assert!(decoded.record(0)[0].hyperlink().is_none());
+    assert_eq!(decoded.record(0)[0].c, 'o');
+    let kept = decoded.record(1)[0].hyperlink().unwrap();
+    assert_eq!(kept.allocation(), links[1].as_ref().unwrap().allocation());
+}
+
+/// A line's last row given as the cells a compact history row stores
+/// encodes exactly as the whole row: every cell past them is default.
+/// Rows are compacted, partly rewritten, and compacted again, with wide
+/// characters and leading spacers at the compacted edge.
+#[test]
+fn a_compact_last_row_encodes_as_the_whole_row() {
+    let mut e = Rng::new(0xc0);
+    let pool = link_pool();
+    let mut compacted = 0;
+    let seeds = seeds(400);
+    for _ in 0..seeds {
+        let width = 2 + e.below(30) as usize;
+        let lines = 1 + e.below(6) as usize;
+        let mut rows = fuzzing::rows(&mut e, width, lines, Mix::Any, &pool);
+        // Rows that end in a wide character and its spacer, or a leading
+        // spacer, right before their blank end.
+        if width >= 4 {
+            let mut edge = print_text(width, &Pen::default(), "a\u{754c}");
+            rows.append(&mut edge);
+            let mut lead: Row<Cell> = Row::new(width);
+            lead[Column(1)]
+                .flags
+                .insert(Flags::LEADING_WIDE_CHAR_SPACER);
+            rows.push(lead);
+        }
+        let (mut full, mut compact) = (BlockBuilder::new(width), BlockBuilder::new(width));
+        let mut open = false;
+        let mut rec_rows = 0u32;
+        for row in &mut rows {
+            let wraps = row[Column(width - 1)].flags.contains(Flags::WRAPLINE);
+            let mut stored = row.clone();
+            stored.compact();
+            if e.chance(1, 2) {
+                // Rewrite a cell (not a wrapping row's last) in both, and
+                // compact the stored copy again.
+                let last = if wraps { width - 1 } else { width };
+                let column = Column(e.below(last as u64) as usize);
+                let cell = if e.chance(1, 2) {
+                    Cell::default()
+                } else {
+                    cell('r')
+                };
+                row[column] = cell.clone();
+                stored[column] = cell;
+                stored.compact();
+            }
+            assert!(
+                !wraps || !stored.is_compact(),
+                "a row that wraps is never compact"
+            );
+            compacted += usize::from(stored.is_compact());
+            rec_rows += 1;
+            for (b, cells, occ) in [
+                (&mut full, &row[..], row.occ),
+                (&mut compact, stored.stored(), stored.occ),
+            ] {
+                if !open {
+                    b.begin_line();
+                    b.begin_record();
+                }
+                b.push_cells(cells, occ, wraps);
+                if !wraps {
+                    let rows = (b.rec_cells() as u32).div_ceil(width as u32).max(1);
+                    b.end_record(false, rec_rows.saturating_sub(rows));
+                }
+            }
+            if !wraps {
+                rec_rows = 0;
+            }
+            open = wraps;
+        }
+        if open {
+            full.end_record(true, 0);
+            compact.end_record(true, 0);
+        }
+        assert_eq!(full.peek_layout(), compact.peek_layout());
+        let decode = |b: &BlockBuilder| {
+            let links: Vec<Option<Hyperlink>> = b.links().iter().cloned().map(Some).collect();
+            codec::decode_block_with(&b.peek_all(), &links).expect("decodes")
+        };
+        let (a, b) = (decode(&full), decode(&compact));
+        assert_eq!(a.cells, b.cells);
+        assert_eq!(full.text_len(), compact.text_len());
+        assert_eq!(full.irregular(), compact.irregular());
+    }
+    assert!(compacted as u64 >= seeds, "only {compacted} compact rows");
+}
+
+/// Stray spacers store no text, so a row of them grows only the cell map:
+/// the layout cap seals such a block long before the text cap, every block
+/// decodes, and a layout frame past the decoder's bound is refused before
+/// it is unpacked.
+#[test]
+fn the_layout_cap_seals_blocks_of_stray_spacers() {
+    let width = 200;
+    let mut row: Row<Cell> = Row::new(width);
+    for i in 0..width {
+        if i % 2 == 0 {
+            row[Column(i)].flags.insert(Flags::WIDE_CHAR_SPACER);
+        } else {
+            row[Column(i)] = cell('x');
+        }
+    }
+    let caps = Caps::PRODUCT;
+    let mut b = BlockBuilder::new(width);
+    let mut sealed = 0;
+    for _ in 0..1000 {
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&row[..], width, false);
+        b.end_record(false, 0);
+        if b.full(&caps) {
+            assert!(b.layout_len() >= caps.block_layout);
+            assert!(
+                b.text_len() < caps.block_text,
+                "{} bytes of text",
+                b.text_len()
+            );
+            let full = std::mem::replace(&mut b, BlockBuilder::new(width));
+            let block = full.seal();
+            assert!(codec::decode_block(&block).is_some());
+            sealed += 1;
+        }
+    }
+    assert!(sealed >= 2, "{sealed} blocks sealed");
+
+    let big = codec::MAX_LAYOUT_BYTES as u32 + 1;
+    let block = codec::Block::from_parts(
+        8,
+        1,
+        [
+            (0, Vec::new(), false),
+            (big, vec![0; 16], true),
+            (0, Vec::new(), false),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::parse_layout(&block, &mut Vec::new()).is_none());
+    assert!(codec::decode_block(&block).is_none());
+}
+
 // ------------------------------------------------------------- decoding
 
 #[test]
@@ -557,7 +773,9 @@ fn run_walks_agree_with_walking_one_row_at_a_time() {
 /// `rows` in the history of a grid with one screen line, which holds a
 /// marker, the cursor on it.
 fn grid_holding(rows: &[Row<Cell>], width: usize) -> Grid<Cell> {
-    let mut grid = Grid::<Cell>::new(1, width, rows.len() * 64 + 1024);
+    // The grid as it was before the cold store: the reference.
+    let new = || Grid::<Cell>::new(1, width, rows.len() * 64 + 1024);
+    let mut grid = crate::grid::with_cold_config(None, new);
     for row in rows {
         grid[Line(0)] = row.clone();
         grid.scroll_up(&(Line(0)..Line(1)), 1);
@@ -1530,7 +1748,9 @@ impl Scene {
 
     fn grid(&self) -> Grid<Cell> {
         let lines = self.lines;
-        let mut grid = Grid::<Cell>::new(lines, self.w, self.rows.len() * 64 + 1024);
+        // The grid as it was before the cold store: the reference.
+        let new = || Grid::<Cell>::new(lines, self.w, self.rows.len() * 64 + 1024);
+        let mut grid = crate::grid::with_cold_config(None, new);
         let (history, screen) = self.rows.split_at(self.rows.len() - lines);
         for row in history {
             grid[Line(0)] = row.clone();
@@ -2311,58 +2531,7 @@ fn offset_delta_sums_the_per_row_walk() {
 
 /// Counts this thread's allocations while a closure runs, so a test can
 /// check that a walk over a line allocates nothing per row.
-mod counting {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    pub struct Counting;
-
-    thread_local! {
-        static COUNT: Cell<Option<u64>> = const { Cell::new(None) };
-    }
-
-    fn count() {
-        let _ = COUNT.try_with(|c| {
-            if let Some(n) = c.get() {
-                c.set(Some(n + 1));
-            }
-        });
-    }
-
-    // SAFETY: every call goes straight to `System`; counting touches only a
-    // thread-local `Cell` that needs no allocation.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            count();
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            count();
-            unsafe { System.alloc_zeroed(layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            count();
-            unsafe { System.realloc(ptr, layout, new_size) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
-
-    /// `f`'s result and the allocations it made on this thread.
-    pub fn allocations<R>(f: impl FnOnce() -> R) -> (R, u64) {
-        COUNT.with(|c| c.set(Some(0)));
-        let r = f();
-        let n = COUNT.with(|c| c.replace(None)).unwrap_or(0);
-        (r, n)
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: counting::Counting = counting::Counting;
+use super::alloc_count as counting;
 
 /// `f`'s result, which must not allocate.
 fn no_alloc<R>(what: &str, f: impl FnOnce() -> R) -> R {
@@ -2863,6 +3032,118 @@ fn line_positions_and_row_counts_cross_u32_max() {
     let past = rewrap::trim_front(&shape, &st, w0, into);
     assert_eq!(past.h, shape.boundary(0, into, w0));
     assert_eq!(rewrap::rows_nat(&shape, past.h, w0), st.k - into);
+}
+
+/// Trivial records (plain ASCII single-run, multi-run SGR, linked ASCII with
+/// extra storage, narrow multi-byte UTF-8, empty lines, and continuation
+/// segments) round-trip exactly, and crafted trivial ASCII frames with missing
+/// newlines, truncated text, or out-of-range attribute ids fail closed.
+#[test]
+fn trivial_ascii_decode_round_trips_and_fails_closed() {
+    let width = 16;
+    let link = Hyperlink::new(Some("a"), "https://example.test/a".into());
+    let mut rows = Vec::new();
+
+    // 1. Plain single-run ASCII.
+    rows.extend(print_text(width, &Pen::default(), "hello world"));
+
+    // 2. Multi-run SGR ASCII (two attributes on one line).
+    let mut sgr_row = Row::new(width);
+    for (i, ch) in "red_and_blue".chars().enumerate() {
+        let mut c = cell(ch);
+        c.fg = if i < 4 {
+            Color::Named(NamedColor::Red)
+        } else {
+            Color::Named(NamedColor::Blue)
+        };
+        sgr_row[Column(i)] = c;
+    }
+    rows.push(sgr_row);
+
+    // 3. Trivial ASCII with extra storage (hyperlink).
+    let mut linked_row = Row::new(width);
+    for (i, ch) in "click".chars().enumerate() {
+        let mut c = cell(ch);
+        c.set_hyperlink(Some(link.clone()));
+        linked_row[Column(i)] = c;
+    }
+    rows.push(linked_row);
+
+    // 4. Narrow multi-byte UTF-8 (trivial record, non-ASCII text).
+    rows.extend(print_text(
+        width,
+        &Pen::default(),
+        "caf\u{e9} \u{3a9} \u{416}",
+    ));
+
+    // 5. Empty line (`units == 0`).
+    rows.push(Row::new(width));
+
+    // 6. Wrapped ASCII line split across continuation segments (`cont = true`).
+    rows.extend(print_text(width, &Pen::default(), &"a".repeat(width * 3)));
+
+    let caps = Caps {
+        seg_cells: width,
+        ..Caps::PRODUCT
+    };
+    let (enc, _) = check_codec(&rows, width, &caps);
+    assert!(!enc.blocks.is_empty());
+
+    // Crafted malformed trivial ASCII blocks must fail closed.
+    let mut b = BlockBuilder::new(width);
+    b.begin_line();
+    b.begin_record();
+    b.push_cells(&rows[0][..], rows[0].occ, false);
+    b.end_record(false, 0);
+    let good = b.seal();
+    let [(tl, td, tlz), (ll, ld, llz), (al, ad, alz)] = good.parts();
+    assert!(codec::decode_block(&good).is_some());
+
+    // Replace trailing `\n` with `'x'` in an uncompressed text frame.
+    let mut raw_text = Vec::new();
+    assert!(codec::text_frame(&good, &mut raw_text).is_some());
+    assert_eq!(raw_text.last(), Some(&b'\n'));
+    let mut bad_nl = raw_text.clone();
+    *bad_nl.last_mut().unwrap() = b'x';
+    let bad = codec::Block::from_parts(
+        width as u32,
+        good.records() as u32,
+        [
+            (bad_nl.len() as u32, bad_nl, false),
+            (ll, ld.to_vec(), llz),
+            (al, ad.to_vec(), alz),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&bad).is_none());
+
+    // Truncate text before the record's units finish.
+    let short_text = raw_text[..raw_text.len() - 2].to_vec();
+    let bad = codec::Block::from_parts(
+        width as u32,
+        good.records() as u32,
+        [
+            (short_text.len() as u32, short_text, false),
+            (ll, ld.to_vec(), llz),
+            (al, ad.to_vec(), alz),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&bad).is_none());
+
+    // Out-of-range attribute index in a single-run trivial ASCII record.
+    let bad_attrs = vec![0u8, 0u8]; // 0 protos, record uses attr id 0.
+    let bad = codec::Block::from_parts(
+        width as u32,
+        good.records() as u32,
+        [
+            (tl, td.to_vec(), tlz),
+            (ll, ld.to_vec(), llz),
+            (bad_attrs.len() as u32, bad_attrs, false),
+        ],
+        Vec::new(),
+    );
+    assert!(codec::decode_block(&bad).is_none());
 }
 
 // ------------------------------------------------------------------ speed
