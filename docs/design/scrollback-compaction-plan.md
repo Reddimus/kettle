@@ -314,8 +314,12 @@ counts do not add up.
 - For regular lines, `step` and `materialize` agree with `reflow_ref` on the
   same rows, and `reflow_ref` agrees with `Grid::resize` on a grid holding
   only that line (checked in tests).
-- The decoder never panics and never allocates more than the frame's
-  declared raw size plus the record count times a constant.
+- The decoder never panics and bounds every allocation before reserving:
+  each decompressed frame by `MAX_FRAME_BYTES` (16 MiB), records by
+  `MAX_BLOCK_RECORDS` (`2^17`), and both the attribute prototype table and
+  rebuilt `Cell` vector by `MAX_BLOCK_CELLS` (`2^19` cells, 24 B per cell
+  inline plus combining-mark storage bounded by the raw text frame, with
+  links cloned by `Arc`).
 
 **Tests** (`tests.rs`, property tests with a seeded generator; no new
 dependency):

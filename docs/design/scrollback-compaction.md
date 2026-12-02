@@ -861,10 +861,19 @@ The design:
   - *Decoded-block cache*: at most 2 MiB, LRU, with nothing pinned. A
     block that would not fit even after evicting everything else is used
     from scratch and never cached.
-  - *Decode scratch*: one decoded block, at most about 0.5 MiB: the three
-    frame caps (64 KiB, 256 KiB and 128 KiB) plus the one row that can
-    exceed them. On top of the block, one row for `visit_rows` and up to
-    128 KiB of row starts for a newest-first walk.
+  - *Decode scratch*: one decoded block, holding both the temporary
+    decompressed frames (the three caps — 64 KiB, 256 KiB and 128 KiB —
+    plus the one row that can exceed them, about 0.5 MiB) and the rebuilt
+    `Cell` array (`24 B` per cell plus any combining-mark `CellExtra` heap
+    storage, with links cloned by `Arc`). For a nearly full 64 KiB ASCII
+    block (about 65,536 cells plus one finishing row), the rebuilt cells
+    take about 1.5 MiB (`+ 24 × cols` B), so decode scratch peaks near
+    2.2 MiB (including raw frames, one row for `visit_rows`, and up to
+    128 KiB of row starts for a newest-first walk) and settles near
+    1.5 MiB once the raw frames drop. On hostile blocks of run-length-encoded
+    stray spacers, the builder's hard cell ceiling (`2^18` cells plus one
+    row) bounds the rebuilt array to about 6.3 MiB (`+ 24 × cols` B); any
+    block larger than the 2 MiB cache is dropped immediately after the read.
   - *Fallback arena*: at most `lines + 32` rows; tests require it to stay
     empty.
 
@@ -872,8 +881,11 @@ The design:
   where every cell is an ASCII base with 30 two-byte marks. That is
   2.4 MB of text in the window. The window's 132 rows take 0.96 MB inline
   and 7.6 MB of mark storage. The screen's own 100 rows take the same per
-  row for the same content. The cache stays at 2 MiB or less, and scratch
-  stays under 0.7 MiB. For plain text, the window takes 0.96 MB.
+  row for the same content. Each cold block seals at 64 KiB of text (about
+  1,075 cells plus the finishing 300-cell row, about 0.3 MiB rebuilt), so
+  the cache stays at 2 MiB or less and scratch peaks around 1 MiB. For
+  plain ASCII text, the window takes 0.96 MB and decode scratch peaks near
+  2.2 MiB (about 1.5 MiB of rebuilt cells plus raw frames and row starts).
 - **History never costs more than today, at any size.** Up to `H` rows,
   history is today's compact rows, byte for byte. Past `H`, each row that
   leaves the ring is replaced by its share of a cold line, which costs less
@@ -888,8 +900,10 @@ The design:
   estimate, and cold lines cost less. History therefore stays inside the
   estimate. Read memory comes on top, as a fixed amount per pane: `lines + 32`
   rows at the estimate's per-row charge, plus their cells' heap storage, which
-  the estimate leaves out on screen too, plus at most about 2.7 MiB of cache
-  and scratch. M4 (counting resident bytes, later) will count it.
+  the estimate leaves out on screen too, plus at most 2 MiB of decoded-block
+  cache and one block's transient decode scratch (about 2.2 MiB peak for
+  plain ASCII, bounded by the builder's cell ceiling on hostile spacer
+  blocks). M4 (counting resident bytes, later) will count it.
 - **Limit.** The line cap (`scrollback`, and the `scrollback-bytes` estimate
   that `effective_scrollback_lines` turns into a line count) is unchanged for
   6.0. Resident memory per line falls from about 2.5 KB to the figures of
