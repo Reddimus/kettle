@@ -1502,12 +1502,26 @@ fn corpus_row(name: &str, width: usize, index: usize) -> Vec<Cell> {
             cells
         }
         "deccara_wide" => {
+            // 10 ASCII prefix cells + 55 wide CJK pairs with DECCARA (BOLD) on
+            // the first wide cell alone (matching design section 7.3).
             let mut cells = Vec::with_capacity(width);
+            let prefix = format!("{:09} ", index % 1_000_000_000);
+            for ch in prefix.chars() {
+                cells.push(Cell {
+                    c: ch,
+                    ..Default::default()
+                });
+            }
             let chars = ['\u{754c}', '\u{6f22}', '\u{8a9e}', '\u{6587}', '\u{5b57}'];
-            for i in 0..(width / 2) {
+            for i in 0..((width.saturating_sub(10)) / 2) {
+                let flags = if i == 0 {
+                    Flags::WIDE_CHAR | Flags::BOLD
+                } else {
+                    Flags::WIDE_CHAR
+                };
                 cells.push(Cell {
                     c: chars[(index + i) % chars.len()],
-                    flags: Flags::WIDE_CHAR | Flags::BOLD,
+                    flags,
                     ..Default::default()
                 });
                 cells.push(Cell {
@@ -1519,21 +1533,36 @@ fn corpus_row(name: &str, width: usize, index: usize) -> Vec<Cell> {
             cells
         }
         "emojiseq" => {
-            // 20 multi-scalar emoji clusters per line (each wide cluster has
-            // its own run in the cell map, matching design section 7.3).
-            let mut cells = Vec::with_capacity(40);
-            for i in 0..20 {
+            // 40 multi-scalar emoji clusters per line with alternating scalar
+            // counts (2, 3, 4, 5 scalars) so every cluster has its own run in
+            // the cell map, matching design section 7.3's worst-case layout.
+            let mut cells = Vec::with_capacity(80);
+            for i in 0..40 {
                 let mut w = Cell {
                     c: '\u{1f468}',
                     flags: Flags::WIDE_CHAR | Flags::GRAPHEME,
                     ..Default::default()
                 };
-                w.push_zerowidth('\u{200d}');
-                w.push_zerowidth(if (index + i) % 2 == 0 {
-                    '\u{1f469}'
-                } else {
-                    '\u{1f4bb}'
-                });
+                match (index + i) % 4 {
+                    0 => {
+                        w.push_zerowidth('\u{1f3fb}');
+                    }
+                    1 => {
+                        w.push_zerowidth('\u{200d}');
+                        w.push_zerowidth('\u{1f4bb}');
+                    }
+                    2 => {
+                        w.push_zerowidth('\u{1f3fd}');
+                        w.push_zerowidth('\u{200d}');
+                        w.push_zerowidth('\u{1f680}');
+                    }
+                    _ => {
+                        w.push_zerowidth('\u{200d}');
+                        w.push_zerowidth('\u{1f469}');
+                        w.push_zerowidth('\u{200d}');
+                        w.push_zerowidth('\u{1f467}');
+                    }
+                }
                 cells.push(w);
                 cells.push(Cell {
                     c: ' ',
