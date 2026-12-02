@@ -231,6 +231,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
+        // Drop discarded bottom rows immediately so hidden ring slots do not
+        // retain their hyperlink charges or cell extras.
+        self.raw.truncate();
         self.lines = target;
     }
 

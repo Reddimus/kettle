@@ -439,10 +439,11 @@ date. Recheck that before upgrading a crate or dropping a patch.
   [compact scrollback design](../docs/design/scrollback-compaction.md)
   (sections 5.2, 5.3 and 5.10) specifies it. `codec.rs` writes and reads
   format 2: blocks of records whose text, layout and attribute frames are
-  LZ4-compressed when that saves space, with a link table that holds the
-  cells' own `Hyperlink` allocations, so decoding shares them and the OSC 8
-  budget charges each once. Every cell round-trips exactly (up to the 30
-  combining marks a cell can hold). The decoder treats blocks as untrusted:
+  LZ4-compressed when that saves space, counting each closed record once in
+  the open block, capping the per-block attribute table (`MAX_ATTRS`), and
+  carrying a link table that holds the cells' own `Hyperlink` allocations, so
+  decoding shares them and the OSC 8 budget charges each once. Every cell
+  round-trips exactly (up to the 30 combining marks a cell can hold). The decoder treats blocks as untrusted:
   it checks every varint, length, kind, table index and UTF-8 boundary,
   fails closed, never panics, and allocates at most the declared frame
   sizes (each at most 16 MiB), per-record metadata and 2^19 cells; the
@@ -469,7 +470,7 @@ date. Recheck that before upgrading a crate or dropping a patch.
   layout fields and regularity flags against scans of the cells, and the
   rewrap against the reference loop and the reference loop against
   `Grid::resize` (rows and view offset) on random regular lines and width
-  sequences of 2 to 200 columns, the review's shapes, the cases the
+  sequences of 2 to 200 columns, edge-case line shapes, the cases the
   differential model found, and a line past `u32::MAX` cells. Open lines
   are checked against the reference loop. They are also checked against
   `Grid::resize` (rows, cursor and view) over resize sequences, through a
@@ -501,11 +502,17 @@ date. Recheck that before upgrading a crate or dropping a patch.
   default, so it encodes as the whole row would). Lines keep their numbers,
   and every row, `history_size`, `history_origin` and `display_offset` stay
   what the grid without the store gives. The line cap evicts from the oldest
-  end, cutting into the oldest line by rows (`Grid::forget_oldest_rows` takes
-  a 64-bit count); head-trimming a multi-block line (`trim_sealed_line_prefix`
-  and `trim_open_line_prefix`) walks only the leading prefix segments needed to
+  end, batching whole-line evictions per block before cutting into the oldest
+  surviving line by rows (`Grid::forget_oldest_rows` takes a 64-bit count);
+  head-trimming a multi-block line (`trim_sealed_line_prefix` and
+  `trim_open_line_prefix`) walks only the leading prefix segments needed to
   reach the cut, and sealing a continuing open line caches its reflow end
   (`open_reflow_pos`) so resuming across sealed blocks stays O(1) per row.
+  Clearing history (`Grid::clear_history`), lowering the history cap into hot
+  rows (`Grid::remove_oldest_rows`), and shrinking viewport height
+  (`Grid::shrink_lines`) truncate hidden ring slots immediately via
+  `Storage::truncate` so removed rows release `HyperlinkBudget` charges and
+  cell extras at once.
   Before a taller screen pulls rows, at most the newest
   `pull + H - hot` cold rows move back into the ring: whole lines while they
   fit, then the last rows of the next, which cuts that line; it goes on in
@@ -542,11 +549,14 @@ date. Recheck that before upgrading a crate or dropping a patch.
   the first row that goes cold, keeping its fixed footprint at most 1 KiB by
   allocating read caches lazily on first read, and dropped when history is
   cleared; its statistics (including per-cause decode counters) and
-  `ColdStore::check_invariants` exist only in test and fuzzing builds. The calls in `grid/rows.rs` read cold rows from
-  layout records, or decode one block at a time into a single reused scratch
-  row (emptied between visits so it retains no extras or links), never into
-  the arena; a row's written end and whether it is clear come from layout
-  records too. Decoded blocks (at most 2 MiB of retained heap, including
+  `ColdStore::check_invariants` exist only in test and fuzzing builds. The calls
+  in `grid/rows.rs` read cold rows from layout records, or decode one block at a
+  time into a single reused scratch row (emptied between visits so it retains no
+  extras or links), never into the arena; a row's written end and whether it is
+  clear come from layout records too, and post-resize reads of natural
+  single-record narrow lines (`is_fast_natural_trivial_rec`) bypass general
+  line-resolution overhead while matching exact cell output. Decoded blocks (at
+  most 2 MiB of retained heap, including
   `Layout::map` and unique `Arc<CellExtra>` / combining-mark buffers) and
   parsed layouts (1 MiB) are cached behind `RefCell`, a fixed amount of read
   memory per pane: full-block bulk visits keep nothing, partial-block visits

@@ -354,7 +354,13 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             .raw
             .cold_mut()
             .map_or(0, |store| store.evict_front(count as u64) as usize);
-        self.raw.shrink_lines(count - cold);
+        let hot = count - cold;
+        if hot > 0 {
+            self.raw.shrink_lines(hot);
+            // Drop removed ring rows immediately so hidden slots do not retain
+            // cleared hyperlink charges or cell extras.
+            self.raw.truncate();
+        }
     }
 
     /// Preserve history through resize, then apply the limit on new output.
@@ -708,6 +714,10 @@ impl<T> Grid<T> {
         let cold = self.raw.cold_rows();
         self.raw.drop_cold_store();
         self.raw.shrink_lines(removed - cold);
+        // Drop hidden ring rows immediately so cleared scrollback releases its
+        // hyperlink charges and cell extras even when the ring is under
+        // `MAX_CACHE_SIZE`.
+        self.raw.truncate();
         // Keep the first active-screen row's document identifier stable:
         // before the purge it was `origin + removed`, afterwards history is
         // empty and `origin` must therefore advance by the same amount.

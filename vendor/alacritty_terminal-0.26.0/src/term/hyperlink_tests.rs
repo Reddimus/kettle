@@ -169,3 +169,73 @@ fn links_are_charged_once_however_many_cells_hold_them() {
         term.grid()[Line(1)][Column(0)].hyperlink()
     );
 }
+
+#[test]
+fn clear_history_and_reset_release_hot_ring_hyperlink_charges_immediately() {
+    let uri_len = 1000;
+    let one = uri_len + "x".len() + HYPERLINK_OVERHEAD_BYTES;
+    let (mut term, mut parser) = terminal(200, 10 * one);
+
+    // Fill the budget inside the hot ring alone (below MAX_CACHE_SIZE).
+    for tag in 0..10 {
+        print_link(&mut term, &mut parser, "x", &address(uri_len, tag));
+    }
+    parser.advance(&mut term, b"plain\r\nplain\r\nplain\r\nplain\r\n");
+    assert_eq!(term.hyperlink_budget().used(), 10 * one);
+    // Budget is saturated; another link is refused.
+    print_link(&mut term, &mut parser, "x", &address(uri_len, 10));
+    assert!(last_link(&term).unwrap().is_refused());
+
+    // CSI 3 J clears history (all links are in history); charges return immediately.
+    parser.advance(&mut term, b"\x1b[3J");
+    assert_eq!(term.hyperlink_budget().used(), 0);
+    let fresh = address(uri_len, 11);
+    print_link(&mut term, &mut parser, "x", &fresh);
+    assert_eq!(last_link(&term).unwrap().uri(), fresh);
+
+    // Refill hot history and screen, then issue RIS (ESC c).
+    for tag in 12..21 {
+        print_link(&mut term, &mut parser, "x", &address(uri_len, tag));
+    }
+    assert_eq!(term.hyperlink_budget().used(), 10 * one);
+    parser.advance(&mut term, b"\x1bc");
+    assert_eq!(term.hyperlink_budget().used(), 0);
+    let after_reset = address(uri_len, 22);
+    print_link(&mut term, &mut parser, "x", &after_reset);
+    assert_eq!(last_link(&term).unwrap().uri(), after_reset);
+}
+
+#[test]
+fn lowering_history_limit_and_shrinking_height_release_hyperlink_charges() {
+    let uri_len = 1000;
+    let one = uri_len + "x".len() + HYPERLINK_OVERHEAD_BYTES;
+    let (mut term, mut parser) = terminal(200, 10 * one);
+
+    // Push 10 linked lines into hot history, leaving only plain rows on screen.
+    for tag in 0..10 {
+        print_link(&mut term, &mut parser, "x", &address(uri_len, tag));
+    }
+    parser.advance(&mut term, b"plain\r\nplain\r\nplain\r\nplain\r\n");
+    assert_eq!(term.hyperlink_budget().used(), 10 * one);
+
+    // Lowering scrolling_history to 0 evicts the hot history and frees its charges.
+    term.set_options(Config {
+        scrolling_history: 0,
+        hyperlink_bytes: 10 * one,
+        ..Config::default()
+    });
+    assert_eq!(term.hyperlink_budget().used(), 0);
+
+    // Place a link on the bottom visible row, move cursor to row 0, and shrink height
+    // so the bottom row is discarded rather than scrolled into history.
+    parser.advance(&mut term, b"\x1b[4;1H");
+    let bottom_uri = address(uri_len, 30);
+    parser.advance(
+        &mut term,
+        format!("\x1b]8;id=x;{bottom_uri}\x1b\\link\x1b]8;;\x1b\\").as_bytes(),
+    );
+    parser.advance(&mut term, b"\x1b[1;1H");
+    assert_eq!(term.hyperlink_budget().used(), one);
+    term.resize(TermSize::new(20, 2));
+    assert_eq!(term.hyperlink_budget().used(), 0);
+}
