@@ -997,8 +997,9 @@ ceiling; a macOS clock fixture covers expiry during the final argument-area
 read. Native capture also remains available from the snapshot after the client
 exits. Linux exercises a running executable replaced on disk with bare `ssh`
 as its invocation, while portable Unix fixtures cover replacement resolution
-and preserved `argv[0]`. The copied Bash fixture blocks in a builtin on an open
-pipe; a Linux/macOS regression checks that it creates no descendants. The UI
+and preserved `argv[0]`. The copied test-binary fixture blocks on an open
+pipe without spawning helpers; a Linux/macOS regression checks that it creates
+no descendants and still matches SSH detection. The UI
 PTY probe checks the captured environment and original invocation in both a
 split and an empty mux, without a window or GPU.
 `remote_reconnect_replays_preserve_environment_and_invocation` repeats the

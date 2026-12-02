@@ -6875,22 +6875,44 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "subprocess fixture for deleted-client tests"]
+    fn deleted_client_fixture_child() {
+        // Block on the piped stdin until the parent drops or kills this child,
+        // without spawning a descendant. Bound the wait if run directly under
+        // `--ignored` with an interactive stdin.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1];
+            loop {
+                match std::io::Read::read(&mut std::io::stdin(), &mut buf) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        let _ = done_rx.recv_timeout(std::time::Duration::from_secs(30));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn spawn_deleted_client_fixture(
         executable: &std::path::Path,
         invocation: &str,
     ) -> std::process::Child {
-        // Not a copy of sleep: uutils coreutils (Ubuntu 25.10 and later) is one
-        // multi-call binary that picks its tool from argv[0], so a copy named
-        // ssh exits at once. A copied shell keeps its own image while it waits.
-        // Found on PATH, since build sandboxes such as Nix have no /bin/bash.
-        let shell = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|dir| dir.join("bash"))
-            .find(|candidate| candidate.is_file())
-            .expect("bash on PATH");
-        std::fs::copy(&shell, executable).unwrap();
+        // Copy this test binary instead of a system utility such as sleep or
+        // bash: uutils coreutils picks its tool from argv[0] so a copy named
+        // ssh exits at once, sandboxes such as Nix have no /bin/bash, and
+        // macOS AMFI terminates copied Apple platform arm64e binaries with
+        // SIGKILL. Unlink any prior file first so macOS allocates a fresh
+        // vnode instead of reusing a cached code signature on overwrite.
+        let current_exe = std::env::current_exe().expect("test binary path");
+        match std::fs::remove_file(executable) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("remove prior client fixture: {error}"),
+        }
+        std::fs::copy(&current_exe, executable).unwrap();
         use std::os::unix::process::CommandExt;
         // A child another test thread forks while the copy is still open for
         // writing holds that descriptor until it execs, and exec then fails
@@ -6899,10 +6921,20 @@ mod tests {
         loop {
             match std::process::Command::new(executable)
                 .arg0(invocation)
-                // Bash's builtin blocks on the pipe retained by Child, without
-                // starting a descendant that could outlive the cleanup guard.
-                .args(["-c", "read -r -t 30; :", "box"])
+                // `box` is the SSH destination operand; the second operand
+                // starts the remote command, so `detect_ssh` ignores the
+                // trailing libtest flags while libtest runs only the exact
+                // ignored fixture without spawning descendants.
+                .args([
+                    "box",
+                    "tests::deleted_client_fixture_child",
+                    "--exact",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
                 .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
             {
                 Ok(child) => return child,
@@ -6946,6 +6978,19 @@ mod tests {
             }
             assert!(stop.0.try_wait().unwrap().is_none(), "fixture exited early");
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if descendants.is_empty() {
+            assert!(tree.refresh_roots_within(&[stop.0.id()], std::time::Duration::from_secs(1)));
+            let context = detect_in_tree(stop.0.id(), &mut tree).expect("fixture detected as ssh");
+            let command = clone_session_command(&context).expect("fixture command cloned");
+            assert_eq!(
+                std::path::Path::new(&command.program)
+                    .canonicalize()
+                    .unwrap(),
+                executable.canonicalize().unwrap()
+            );
+            assert_eq!(command.argv0.as_deref(), Some("ssh"));
+            assert_eq!(command.args, ["box"]);
         }
         drop(stop);
         assert!(
