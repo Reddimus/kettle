@@ -1922,3 +1922,57 @@ fn fixed_store_footprint_stays_within_one_kib() {
         ColdStore::fixed_bytes()
     );
 }
+
+/// Streaming a single open line well past the scrollback line cap head-trims
+/// the oldest sealed prefix block in place without sealing the open block on
+/// every row, keeping sealed blocks full and matching the oracle through
+/// subsequent resizes.
+#[test]
+fn streaming_single_open_line_past_cap_keeps_full_blocks() {
+    let mut t = terms(40, 4, 200, 4, Caps::PRODUCT);
+    // Stream 1,200 wrapped rows (48 KiB, 6x the line cap) on a single open
+    // line with mixed ASCII, wide chars, and periodic hyperlinks.
+    let mut chunk = String::new();
+    for i in 0..1_200usize {
+        chunk.clear();
+        if i % 100 == 0 {
+            chunk.push_str(&format!(
+                "\x1b]8;id=s{i};https://example.test/s{i}\x1b\\{i:04}\u{754c}abcdef\x1b]8;;\x1b\\"
+            ));
+            chunk.push_str(&"x".repeat(28));
+        } else {
+            chunk.push_str(&format!("{i:04}"));
+            chunk.push_str(&"a".repeat(36));
+        }
+        feed(&mut t, &chunk);
+    }
+    compare_grids(t.0.grid(), t.1.grid(), "after streaming open line", true);
+    let store = t.1.grid().cold_store().unwrap();
+    store.check_invariants();
+    // Without in-place prefix trimming, each eviction after row 200 would seal
+    // a 1-row block (> 900 seals). Full blocks stay under a handful of seals.
+    assert!(
+        store.sealed_blocks() <= 4,
+        "expected full blocks, got {} sealed blocks",
+        store.sealed_blocks()
+    );
+    assert!(
+        store.stats().blocks_sealed <= 12,
+        "evictions sealed the open block too often: {:?}",
+        store.stats()
+    );
+    assert_eq!(t.0.hyperlink_budget().used(), t.1.hyperlink_budget().used());
+
+    // Resize both narrower and wider across the head-trimmed open line.
+    for &(cols, lines) in &[(25, 4), (63, 6), (19, 4)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("after resize {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+    }
+}

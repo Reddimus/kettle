@@ -53,7 +53,7 @@ impl SmallSet {
         self.0.is_empty()
     }
 
-    fn retain_after(&mut self, h: u64) {
+    pub(crate) fn retain_after(&mut self, h: u64) {
         self.0.retain(|&x| x > h);
     }
 

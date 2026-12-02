@@ -3157,14 +3157,26 @@ impl ColdStore {
             return 0;
         }
         count!(self, rows_evicted += total);
+        if total == self.rows() {
+            self.clear();
+            return total;
+        }
         while n > 0 {
-            // Find the oldest entry that owns at least one row. If all sealed
-            // blocks only hold prefix segments of a line ending in `open`,
-            // seal `open` first.
+            // Find the oldest entry that owns at least one row. When all
+            // sealed blocks hold prefix segments of a continuing open line in
+            // `open`, head-trim the oldest prefix segment(s) in place without
+            // sealing `open` so streaming a long open line at the line cap
+            // keeps full blocks and stays O(1) per row.
             let owner = self.blocks.iter().position(|e| e.rows > 0);
             let bi = match owner {
                 Some(bi) => bi,
                 None => {
+                    if !self.blocks.is_empty()
+                        && self.open.as_deref().is_some_and(|o| o.open_line.is_some())
+                        && self.trim_open_line_prefix(n)
+                    {
+                        break;
+                    }
                     self.seal();
                     match self.blocks.iter().position(|e| e.rows > 0) {
                         Some(bi) => bi,
@@ -3458,6 +3470,240 @@ impl ColdStore {
         }
         self.trim_window();
         total
+    }
+
+    /// Head-trim `n` rows from the oldest sealed prefix segment(s) of a
+    /// continuing open line whose remaining segments live in `self.open`,
+    /// without sealing `self.open`. Returns `false` if `n` reaches into
+    /// `self.open` itself (so the caller seals and evicts normally).
+    fn trim_open_line_prefix(&mut self, n: u64) -> bool {
+        let Some(open) = self.open.as_deref() else {
+            return false;
+        };
+        let Some(ol) = open.open_line.as_deref() else {
+            return false;
+        };
+        if n == 0 || n >= ol.st.k {
+            return false;
+        }
+        let Some(first_enc) = self.blocks.front().and_then(Entry::as_encoded) else {
+            return false;
+        };
+        let w0 = first_enc.block.width() as u32;
+        let width = self.width as u32;
+        let irregular = open.b.irregular();
+        let raw_written_irregular = irregular && ol.st.written && width == w0;
+        let old_st = ol.st.clone();
+        let old_reflow_pos = ol.reflow_pos;
+
+        // Walk only the leading sealed segment(s) needed so the `n`-th row
+        // boundary lies strictly before `prefix_shape.d` (guaranteeing no
+        // wide character in any later segment can affect the `n` row steps).
+        let mut prefix_shape = Shape::new(w0);
+        let mut prefix_segs: Vec<Seg> = Vec::new();
+        let mut reached: Option<u64> = None;
+
+        'outer: for b in 0..self.blocks.len() {
+            let Some(enc) = self.blocks[b].as_encoded() else {
+                return false;
+            };
+            let live = enc.live.clone();
+            let epoch = enc.epoch;
+            let Some(parsed) = self.parsed_entry_idx(b) else {
+                return false;
+            };
+            for r in live {
+                let Some(meta) = parsed.meta(r) else {
+                    return false;
+                };
+                let entries = parsed.entries(r);
+                let reflow_start = prefix_shape.d;
+                let written_start = prefix_shape.written_len();
+                if let Some(cut) = self.rec_cut(b, r) {
+                    prefix_shape.push_record_cut(
+                        meta,
+                        entries,
+                        cut.reflow,
+                        cut.nonempty,
+                        cut.keep_lead,
+                        true,
+                    );
+                } else {
+                    prefix_shape.push_record(meta, entries);
+                }
+                prefix_segs.push(Seg {
+                    block: b,
+                    rec: r,
+                    epoch,
+                    reflow_start,
+                    reflow_end: prefix_shape.d,
+                    written_start,
+                    written_end: prefix_shape.written_len(),
+                });
+                if raw_written_irregular {
+                    let target = old_st.h.saturating_add(n.saturating_mul(u64::from(width)));
+                    if prefix_shape.written_len() > target {
+                        reached = Some(target);
+                        break 'outer;
+                    }
+                } else {
+                    let end_h = prefix_shape.boundary(old_st.h, n, width);
+                    if end_h < prefix_shape.d {
+                        reached = Some(end_h);
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        let Some(new_h) = reached else {
+            return false;
+        };
+
+        let mut new_st = if raw_written_irregular {
+            State {
+                h: new_h,
+                k: old_st.k - n,
+                l: old_st.l,
+                written: true,
+                alive: SmallSet::new(),
+            }
+        } else {
+            let mut alive = old_st.alive;
+            alive.retain_after(new_h);
+            State {
+                h: new_h,
+                k: old_st.k - n,
+                l: old_st.l,
+                written: old_st.written,
+                alive,
+            }
+        };
+        count!(self, head_trims += 1);
+
+        let trim_reflow = if raw_written_irregular {
+            let mut rpos = 0u64;
+            for seg in &prefix_segs {
+                if new_st.h >= seg.written_end {
+                    rpos = seg.reflow_end;
+                } else if new_st.h > seg.written_start {
+                    if let Some(p) = self.parsed(seg.block) {
+                        rpos = seg.reflow_start
+                            + p.reflow_at_written(seg.rec, new_st.h - seg.written_start);
+                    }
+                    break;
+                } else {
+                    break;
+                }
+            }
+            rpos
+        } else {
+            new_st.h
+        };
+
+        let mut dropped_segs = 0usize;
+        let mut dropped_reflow = 0u64;
+        let mut dropped_written = 0u64;
+        while dropped_segs + 1 < prefix_segs.len() {
+            let seg = prefix_segs[dropped_segs];
+            let dead = if raw_written_irregular {
+                seg.written_end <= new_st.h
+            } else {
+                seg.reflow_end <= new_st.h
+            };
+            if !dead {
+                break;
+            }
+            dropped_reflow = seg.reflow_end;
+            dropped_written = seg.written_end;
+            dropped_segs += 1;
+        }
+
+        let mut blocks_popped = 0usize;
+        for seg in &prefix_segs[..dropped_segs] {
+            let b = seg.block - blocks_popped;
+            let e = &mut self.blocks[b];
+            let eid = e.id;
+            let enc = e.as_encoded_mut().unwrap();
+            debug_assert_eq!(enc.live.start, seg.rec);
+            let d = enc.release(seg.rec, true);
+            count!(self, links_dropped += u64::from(d));
+            enc.live.start += 1;
+            enc.cuts.retain(|&(r, _)| r >= enc.live.start);
+            enc.states.retain(|&(r, _)| r >= enc.live.start);
+            while enc.irregular.front().is_some_and(|&r| r < enc.live.start) {
+                enc.irregular.pop_front();
+            }
+            enc.version += 1;
+            let empty = enc.live.is_empty();
+            if empty {
+                self.blocks.pop_front();
+                blocks_popped += 1;
+                self.forget(eid);
+            } else {
+                self.purge_layout(eid);
+                if d {
+                    self.purge_decoded(eid);
+                }
+            }
+        }
+
+        if dropped_segs > 0 {
+            if raw_written_irregular {
+                new_st.h -= dropped_written;
+            } else {
+                new_st.h -= dropped_reflow;
+                if new_st.l != ALL {
+                    new_st.l = new_st.l.saturating_sub(dropped_reflow);
+                }
+                new_st.alive.shift_down(dropped_reflow);
+            }
+        }
+        let new_reflow_pos = old_reflow_pos.saturating_sub(dropped_reflow);
+
+        // Prune links only in the surviving prefix segment(s) actually touched
+        // by advancing `h` (segments starting at or past `shifted_h` are untouched).
+        let shifted_h = trim_reflow - dropped_reflow;
+        let shifted_l = if raw_written_irregular { ALL } else { new_st.l };
+        let allow_lead_end = self.open_ends_lead;
+        for seg in &prefix_segs[dropped_segs..] {
+            let b = seg.block - blocks_popped;
+            let eid = self.blocks[b].id;
+            let enc = self.blocks[b].as_encoded_mut().unwrap();
+            if enc.uses.is_empty() {
+                continue;
+            }
+            let d = enc.prune_links(
+                seg.rec,
+                seg.reflow_start - dropped_reflow,
+                shifted_h,
+                shifted_l,
+                new_st.written,
+                &new_st.alive,
+                new_reflow_pos,
+                allow_lead_end,
+            );
+            if d {
+                count!(self, links_dropped += 1);
+                self.purge_decoded(eid);
+            }
+        }
+
+        let new_base = self.base + n;
+        for prefix in &mut self.blocks {
+            prefix.start = new_base;
+        }
+        let open = self.open.as_deref_mut().unwrap();
+        let open_id = open.id;
+        open.start = new_base;
+        open.rows -= n;
+        open.version += 1;
+        let ol = open.open_line.as_deref_mut().unwrap();
+        ol.st = new_st;
+        ol.reflow_pos = new_reflow_pos;
+        self.purge_layout(open_id);
+        self.base = new_base;
+        true
     }
 
     fn trim_window(&mut self) {
