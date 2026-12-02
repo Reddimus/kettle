@@ -1734,7 +1734,12 @@ fn double_trimmed_record_releases_removed_hyperlink_budget() {
     );
     let charge = budget.used();
     let mut store = ColdStore::new(8, Caps::PRODUCT);
-    for (idx, with_link, wrap) in [(0, true, true), (1, true, true), (2, false, true), (3, true, false)] {
+    for (idx, with_link, wrap) in [
+        (0, true, true),
+        (1, true, true),
+        (2, false, true),
+        (3, true, false),
+    ] {
         let mut row: Row<Cell> = Row::new(8);
         row[Column(0)].c = (b'0' + idx) as char;
         if with_link {
@@ -1781,7 +1786,8 @@ fn decoded_retained_bytes_counts_shared_extras_once() {
     let decoded_shared = decode_block(&b_shared.seal()).unwrap();
     let shared_bytes = decoded_shared.retained_bytes();
     let base_bytes = decoded_shared.cells.capacity() * std::mem::size_of::<Cell>()
-        + decoded_shared.layout.recs.capacity() * std::mem::size_of::<super::cold::codec::RecMeta>()
+        + decoded_shared.layout.recs.capacity()
+            * std::mem::size_of::<super::cold::codec::RecMeta>()
         + decoded_shared.layout.map.capacity() * std::mem::size_of::<(u8, u32)>();
     // One shared Arc<CellExtra> adds ~100 bytes, nowhere near 500 copies.
     assert!(
@@ -1806,7 +1812,8 @@ fn decoded_retained_bytes_counts_shared_extras_once() {
     }
     let decoded_marks = decode_block(&b_marks.seal()).unwrap();
     let marks_bytes = decoded_marks.retained_bytes();
-    let per_cell_min = 30 * std::mem::size_of::<char>() + std::mem::size_of::<crate::term::cell::CellExtra>();
+    let per_cell_min =
+        30 * std::mem::size_of::<char>() + std::mem::size_of::<crate::term::cell::CellExtra>();
     assert!(
         marks_bytes >= base_bytes + width * rows * per_cell_min,
         "combining-mark extras undercounted: retained={marks_bytes}, base={base_bytes}"
@@ -2176,10 +2183,7 @@ fn head_trim_split_open_line_keeps_trailing_leading_spacer_hyperlink() {
             .contains(Flags::LEADING_WIDE_CHAR_SPACER)
     );
     assert_eq!(
-        survived[Column(4)]
-            .hyperlink()
-            .as_ref()
-            .map(|h| h.uri()),
+        survived[Column(4)].hyperlink().as_ref().map(|h| h.uri()),
         Some("https://example.test/lead-spacer")
     );
     drop(survived);
@@ -2447,4 +2451,51 @@ fn widened_wide_line_metadata_queries_do_not_clone_alive_and_stored_bytes_counts
         store.stored_bytes() + 2_000 <= bytes_after_widen,
         "stored_bytes did not drop after narrowing cleared State::alive"
     );
+}
+
+/// Streaming an endless open line past the history cap when every row seals a
+/// new block (`block_text = 1`) must head-trim prefix segments and resume the
+/// open line in O(1) without walking all sealed prefix blocks per row, and
+/// must stay cell-for-cell identical to the ring oracle (links included).
+#[test]
+fn streaming_open_line_with_single_row_blocks_stays_exact_and_linear() {
+    let caps = Caps {
+        block_text: 1,
+        block_attr: 256,
+        block_layout: 24,
+        block_records: 4,
+        seg_cells: 32,
+        seg_text: 16,
+    };
+    let mut t = terms(4, 3, 200, 2, caps);
+    // Repeat a character 4,000 times (~1,000 rows at width 4) with a link prefix
+    // so both prefix-block eviction and link pruning exercise the O(1) paths.
+    feed(
+        &mut t,
+        "\x1b]8;id=s;https://example.com/s\x1b\\ab\x1b]8;;\x1b\\r\x1b[4000b",
+    );
+    let store = t.1.primary_grid().cold_store().expect("cold store");
+    store.check_invariants();
+    assert!(
+        store.sealed_blocks() >= 190,
+        "expected ~198 single-row sealed prefix blocks, got {}",
+        store.sealed_blocks()
+    );
+    same(&t, "streaming single-row blocks at cap");
+
+    // Continue, close the line, and resize to verify state continuity.
+    feed(&mut t, "tail\r\nnext\r\n");
+    t.1.primary_grid()
+        .cold_store()
+        .expect("cold store")
+        .check_invariants();
+    same(&t, "closed after single-row block stream");
+
+    t.0.resize(TermSize::new(9, 5));
+    t.1.resize(TermSize::new(9, 5));
+    t.1.primary_grid()
+        .cold_store()
+        .expect("cold store")
+        .check_invariants();
+    same(&t, "resized after single-row block stream");
 }

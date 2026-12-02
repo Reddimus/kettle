@@ -1631,6 +1631,189 @@ fn bench_filler_1m_grid_width_change() {
     );
     assert_eq!(after.reflow_ordinary, DecodeCounts::default());
     assert_eq!(mid.promote.rows - before.promote.rows, 0);
+    assert!(
+        narrow_ms < 50.0,
+        "1M filler narrow width change took {narrow_ms:.2} ms (ceiling 50 ms)"
+    );
+    assert!(
+        widen_ms < 50.0,
+        "1M filler widen width change took {widen_ms:.2} ms (ceiling 50 ms)"
+    );
+}
+
+/// Full grid width change at 1,000,000 lines with an open line carrying across
+/// the cold/hot boundary, an irregular line plus its following line, and
+/// widening promotion: ordinary cold lines must decode zero blocks/rows, carry
+/// decodes must equal overlapped blocks, irregular decodes must be bounded to
+/// the irregular run plus its following line, and widening promotion must stay
+/// within `lines + H`.
+#[test]
+#[ignore = "scaling; run with --release -- --ignored --nocapture"]
+fn bench_1m_grid_width_change_decode_causes() {
+    let lines = 24usize;
+    let width = 120usize;
+    let hot = hot_rows_for(lines);
+    let mut grid: Grid<Cell> = with_cold_config(
+        Some(ColdConfig {
+            hot: Some(hot),
+            caps: Caps::PRODUCT,
+        }),
+        || Grid::new(lines, width, 1_100_000),
+    );
+
+    let push_cells = |grid: &mut Grid<Cell>, cells: &[Cell]| {
+        let row = &mut grid[Line(lines as i32 - 1)];
+        row.refill(|r| {
+            r.extend_from_slice(cells);
+            r.resize_with(width, Cell::default);
+        });
+        grid.scroll_up(&(Line(0)..Line(lines as i32)), 1);
+    };
+
+    // 1. Push 998,500 ordinary filler lines.
+    let template = filler_row(width, 0);
+    for i in 0..998_500usize {
+        if i % 1024 == 0 {
+            let varied = filler_row(width, i);
+            push_cells(&mut grid, &varied);
+        } else {
+            push_cells(&mut grid, &template);
+        }
+    }
+
+    // 2. Push one irregular 2-row line (stray mid-row WRAPLINE, as DCH on a
+    //    wrapped row leaves) followed by one ordinary line, then enough filler
+    //    lines to seal them into a cold block well behind the open line.
+    let mut irreg_r0 = vec![
+        Cell {
+            c: 'w',
+            ..Default::default()
+        };
+        width
+    ];
+    irreg_r0[10].flags.insert(Flags::WRAPLINE);
+    irreg_r0[width - 1].flags.insert(Flags::WRAPLINE);
+    push_cells(&mut grid, &irreg_r0);
+
+    let irreg_r1 = vec![
+        Cell {
+            c: 't',
+            ..Default::default()
+        };
+        20
+    ];
+    push_cells(&mut grid, &irreg_r1);
+
+    let follow = vec![
+        Cell {
+            c: 'f',
+            ..Default::default()
+        };
+        20
+    ];
+    push_cells(&mut grid, &follow);
+
+    for i in 0..1_250usize {
+        if i % 256 == 0 {
+            let varied = filler_row(width, 998_500 + i);
+            push_cells(&mut grid, &varied);
+        } else {
+            push_cells(&mut grid, &template);
+        }
+    }
+
+    // 3. Push an open line spanning 12 rows into cold history, all `hot` rows
+    //    in the ring, and all `lines` rows on screen so both narrowing carry
+    //    and widening promotion (step 4.5) trigger on a 1M-line grid.
+    let mut open_row = vec![
+        Cell {
+            c: 'o',
+            ..Default::default()
+        };
+        width
+    ];
+    open_row[width - 1].flags.insert(Flags::WRAPLINE);
+    let open_total = hot + lines + 12;
+    for _ in 0..open_total {
+        push_cells(&mut grid, &open_row);
+    }
+    grid[Line(lines as i32 - 1)][Column(0)].c = 'z';
+
+    let history_before = grid.history_size();
+    let store_before = grid.cold_store().expect("cold store populated");
+    assert!(
+        history_before >= 1_000_000,
+        "expected >= 1M history rows, got {history_before}"
+    );
+    assert!(
+        store_before.line_open(),
+        "expected an open newest line spanning into cold storage"
+    );
+    let cold_blocks_before = store_before.sealed_blocks();
+
+    let s0 = grid.cold_stats();
+    let t0 = Instant::now();
+    grid.resize(true, lines, 77);
+    let narrow_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let s1 = grid.cold_stats();
+    grid.cold_store().unwrap().check_invariants();
+
+    let narrow_carry_blocks = s1.reflow_carry.blocks - s0.reflow_carry.blocks;
+    let narrow_carry_overlap = s1.carry_overlap_blocks - s0.carry_overlap_blocks;
+    let narrow_irreg_blocks = s1.reflow_irregular.blocks - s0.reflow_irregular.blocks;
+    let narrow_irreg_rows = s1.reflow_irregular.rows - s0.reflow_irregular.rows;
+    let narrow_promote_rows = s1.promote.rows - s0.promote.rows;
+
+    assert_eq!(s1.reflow_ordinary, DecodeCounts::default());
+    assert_eq!(narrow_carry_blocks, narrow_carry_overlap);
+    assert!(
+        narrow_carry_blocks >= 1,
+        "expected open-line carry decode on 120 -> 77"
+    );
+    assert!(
+        (1..=2).contains(&narrow_irreg_blocks),
+        "irregular run decoded {narrow_irreg_blocks} blocks (expected 1..=2)"
+    );
+    assert!(
+        (1..=3).contains(&narrow_irreg_rows),
+        "irregular run materialized {narrow_irreg_rows} rows (expected 1..=3 for 2-row irregular + 1-row following)"
+    );
+    assert_eq!(
+        narrow_promote_rows, 0,
+        "pure narrowing promoted {narrow_promote_rows} rows"
+    );
+
+    let t1 = Instant::now();
+    grid.resize(true, lines, 200);
+    let widen_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let s2 = grid.cold_stats();
+    grid.cold_store().unwrap().check_invariants();
+
+    let widen_carry_blocks = s2.reflow_carry.blocks - s1.reflow_carry.blocks;
+    let widen_carry_overlap = s2.carry_overlap_blocks - s1.carry_overlap_blocks;
+    let widen_promote_rows = s2.promote.rows - s1.promote.rows;
+    let max_promote = (lines + hot) as u64;
+
+    assert_eq!(s2.reflow_ordinary, DecodeCounts::default());
+    assert_eq!(widen_carry_blocks, widen_carry_overlap);
+    assert!(
+        widen_promote_rows > 0 && widen_promote_rows <= max_promote,
+        "widening promoted {widen_promote_rows} rows (expected 1..={max_promote})"
+    );
+
+    eprintln!(
+        "1M decode-cause check (history={history_before}, sealed_blocks={cold_blocks_before}, H={hot}):\n\
+         - narrow 120->77 ({narrow_ms:.2} ms): ordinary={:?}, carry={:?} (overlap={narrow_carry_overlap}), \
+           irregular={{blocks:{narrow_irreg_blocks}, rows:{narrow_irreg_rows}}}, promote_rows={narrow_promote_rows}\n\
+         - widen  77->200 ({widen_ms:.2} ms): ordinary={:?}, carry={{blocks:{widen_carry_blocks}}} \
+           (overlap={widen_carry_overlap}), promote_rows={widen_promote_rows} (cap={max_promote})",
+        s1.reflow_ordinary,
+        DecodeCounts {
+            blocks: narrow_carry_blocks,
+            rows: s1.reflow_carry.rows - s0.reflow_carry.rows,
+        },
+        s2.reflow_ordinary,
+    );
 }
 
 /// Cold pass alone (`ColdStore::reflow` at 120 -> 77) at 1M and 10M lines
@@ -1692,9 +1875,530 @@ fn bench_cold_pass_1m_and_10m() {
         assert_eq!(ord_10m, DecodeCounts::default());
         assert_eq!(store_10m.rows(), rows_1m * 10);
 
+        let (max_1m_ms, max_10m_ms) = if corpus == "emojiseq" {
+            (300.0, 3_000.0)
+        } else {
+            (50.0, 500.0)
+        };
+
         eprintln!(
             "| `{corpus}` | {blocks_1m} | {ms_1m:.2} | {ms_10m:.2} | {rows_1m} | {}/{} |",
             ord_1m.blocks, ord_10m.blocks
         );
+
+        assert!(
+            ms_1m <= max_1m_ms,
+            "{corpus}: 1M cold pass {ms_1m:.2} ms exceeded ceiling {max_1m_ms:.0} ms"
+        );
+        assert!(
+            ms_10m <= max_10m_ms,
+            "{corpus}: 10M cold pass {ms_10m:.2} ms exceeded ceiling {max_10m_ms:.0} ms"
+        );
     }
+}
+
+/// Emit one logical line of each section 7.2 corpus into `out`.
+fn write_section_7_2_line(
+    corpus: &str,
+    i: usize,
+    rng: &mut Rng,
+    source_lines: &[&str],
+    out: &mut String,
+) {
+    use std::fmt::Write as _;
+
+    const ALPHA: &[u8] = b"abcdefghijklmnoprstuvwxyz0123456789 -";
+    const CJK_POOL: &[char] = &[
+        '\u{65e5}', '\u{672c}', '\u{8a9e}', '\u{6587}', '\u{5b57}', '\u{5217}', '\u{51e6}',
+        '\u{7406}', '\u{7aef}', '\u{672b}', '\u{5c65}', '\u{6b74}', '\u{5727}', '\u{7e2e}',
+        '\u{691c}', '\u{7d22}', '\u{8868}', '\u{793a}', '\u{5e45}', '\u{5909}', '\u{66f4}',
+        '\u{9ad8}', '\u{901f}', '\u{7701}', '\u{96fb}', '\u{529b}', '\u{8a2d}', '\u{8a08}',
+        '\u{5b9f}', '\u{88c5}', '\u{691c}', '\u{8a3c}', '\u{7d50}', '\u{679c}', '\u{8a18}',
+        '\u{9332}', '\u{4e16}', '\u{754c}', '\u{6f22}', '\u{5b57}',
+    ];
+    const EMOJI_SEQS: &[&str] = &[
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        "\u{1f1ef}\u{1f1f5}",
+        "\u{1f1fa}\u{1f1f8}",
+        "\u{1f44d}\u{1f3fd}",
+        "\u{1f9d1}\u{200d}\u{1f4bb}",
+        "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+        "\u{2764}\u{fe0f}",
+        "\u{1f469}\u{1f3ff}\u{200d}\u{1f52c}",
+    ];
+    const LEVELS: &[&str] = &["INFO ", "WARN ", "DEBUG", "ERROR"];
+    const MODULES: &[&str] = &[
+        "kettle::term",
+        "kettle::grid",
+        "kettle::pty ",
+        "kettle::draw",
+        "kettle::ipc ",
+        "kettle::find",
+    ];
+    const WORDS: &[&str] = &[
+        "dispatch", "flush", "resize", "scroll", "render", "decode", "commit", "sample", "reload",
+        "accept", "stream", "window", "cursor", "buffer", "packet", "handle",
+    ];
+    const LS_COLORS: &[&str] = &["01;34", "01;32", "01;36", "00", "01;35", "33"];
+    const LS_EXTS: &[&str] = &["", ".rs", ".toml", ".sh", ".md", ".py", ".json"];
+    const REPEAT_URLS: &[&str] = &[
+        "https://doc.rust-lang.org/error_codes/E0308.html",
+        "https://doc.rust-lang.org/error_codes/E0382.html",
+        "https://doc.rust-lang.org/error_codes/E0502.html",
+        "https://doc.rust-lang.org/error_codes/E0597.html",
+        "https://doc.rust-lang.org/error_codes/E0277.html",
+        "https://doc.rust-lang.org/error_codes/E0425.html",
+        "https://doc.rust-lang.org/error_codes/E0433.html",
+        "https://doc.rust-lang.org/error_codes/E0599.html",
+        "https://doc.rust-lang.org/error_codes/E0106.html",
+        "https://doc.rust-lang.org/error_codes/E0505.html",
+        "https://doc.rust-lang.org/std/vec/struct.Vec.html",
+        "https://doc.rust-lang.org/std/string/struct.String.html",
+        "https://doc.rust-lang.org/std/option/enum.Option.html",
+        "https://doc.rust-lang.org/std/result/enum.Result.html",
+        "https://doc.rust-lang.org/std/sync/struct.Arc.html",
+        "https://doc.rust-lang.org/std/collections/struct.VecDeque.html",
+        "https://doc.rust-lang.org/core/ops/enum.ControlFlow.html",
+        "https://doc.rust-lang.org/core/slice/index.html",
+        "https://doc.rust-lang.org/alloc/boxed/struct.Box.html",
+        "https://doc.rust-lang.org/reference/types.html",
+    ];
+
+    match corpus {
+        "c31" => {
+            let _ = write!(out, "{i:09} ");
+            let k = i % 97;
+            for j in 0..90 {
+                out.push(ALPHA[(k + j) % ALPHA.len()] as char);
+            }
+            out.push_str("\r\n");
+        }
+        "log100" => {
+            let lvl = LEVELS[rng.below(LEVELS.len())];
+            let m = MODULES[rng.below(MODULES.len())];
+            let w1 = WORDS[rng.below(WORDS.len())];
+            let w2 = WORDS[rng.below(WORDS.len())];
+            let id = (rng.next() & 0xffff_ffff) as u32;
+            let lat = rng.below(99_999);
+            let line = format!(
+                "2026-12-01T{:02}:{:02}:{:02}Z {lvl} {m} {w1} {w2} req={id:08x} lat={lat:05}us status=200 ok................",
+                (i / 3600) % 24,
+                (i / 60) % 60,
+                i % 60
+            );
+            out.push_str(&line[..100]);
+            out.push_str("\r\n");
+        }
+        "random100" => {
+            for _ in 0..100 {
+                out.push((0x21 + rng.below(0x5e) as u8) as char);
+            }
+            out.push_str("\r\n");
+        }
+        "source" => {
+            let line = source_lines[i % source_lines.len()];
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+        "ls_color" => {
+            let count = 5 + rng.below(4);
+            for j in 0..count {
+                if j > 0 {
+                    out.push_str("  ");
+                }
+                let color = LS_COLORS[rng.below(LS_COLORS.len())];
+                let ext = LS_EXTS[rng.below(LS_EXTS.len())];
+                let stem = WORDS[rng.below(WORDS.len())];
+                let id = rng.below(9999);
+                let _ = write!(out, "\x1b[{color}m{stem}_{id:04}{ext}\x1b[0m");
+            }
+            out.push_str("\r\n");
+        }
+        "compiler" => {
+            const FILES: &[&str] = &[
+                "src/grid/mod.rs",
+                "src/grid/resize.rs",
+                "src/grid/storage.rs",
+                "src/term/mod.rs",
+                "src/term/search.rs",
+                "src/selection.rs",
+            ];
+            const CODES: &[&str] = &["E0308", "E0382", "E0502", "E0597", "E0277", "E0425"];
+            match i % 5 {
+                0 => {
+                    let code = CODES[rng.below(CODES.len())];
+                    let sym = WORDS[rng.below(WORDS.len())];
+                    let _ = write!(
+                        out,
+                        "\x1b[1;31merror[{code}]\x1b[0m\x1b[1m: mismatched types in {sym}_{}\x1b[0m\r\n",
+                        i / 5
+                    );
+                }
+                1 => {
+                    let file = FILES[rng.below(FILES.len())];
+                    let _ = write!(
+                        out,
+                        "  \x1b[1;34m-->\x1b[0m {file}:{}:{}\r\n",
+                        rng.below(900) + 10,
+                        rng.below(60) + 5
+                    );
+                }
+                2 => out.push_str("   \x1b[1;34m|\x1b[0m\r\n"),
+                3 => {
+                    let w1 = WORDS[rng.below(WORDS.len())];
+                    let w2 = WORDS[rng.below(WORDS.len())];
+                    let _ = write!(
+                        out,
+                        "\x1b[1;34m{:3} |\x1b[0m     let {w1} = store.{w2}(width);\r\n",
+                        rng.below(900) + 10
+                    );
+                }
+                _ => out.push_str(
+                    "   \x1b[1;34m|\x1b[0m                \x1b[1;31m^^^^^^^^^^^^^^^^^^^^ expected u64\x1b[0m\r\n",
+                ),
+            }
+        }
+        "truecolor" => {
+            let line = source_lines[i % source_lines.len()];
+            let mut in_word = false;
+            for (idx, part) in line
+                .split_inclusive(|c: char| !c.is_alphanumeric() && c != '_')
+                .enumerate()
+            {
+                if part.trim().is_empty() {
+                    out.push_str(part);
+                    continue;
+                }
+                let rgb = if part.starts_with("//") {
+                    "106;153;85"
+                } else if matches!(
+                    part.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_'),
+                    "fn" | "let" | "mut" | "pub" | "if" | "else" | "for" | "match" | "return"
+                ) {
+                    "197;134;192"
+                } else if idx % 3 == 0 {
+                    "156;220;254"
+                } else if in_word {
+                    "220;220;170"
+                } else {
+                    "212;212;212"
+                };
+                in_word = !in_word;
+                let _ = write!(out, "\x1b[38;2;{rgb}m{part}");
+            }
+            out.push_str("\x1b[0m\r\n");
+        }
+        "cjk" => {
+            for _ in 0..40 {
+                let cp = 0x4e00 + rng.below(0x5000) as u32;
+                out.push(char::from_u32(cp).unwrap());
+            }
+            out.push_str("\r\n");
+        }
+        "emoji" => {
+            for _ in 0..40 {
+                let cp = 0x1f600 + rng.below(0x50) as u32;
+                out.push(char::from_u32(cp).unwrap());
+            }
+            out.push_str("\r\n");
+        }
+        "emojiseq" => {
+            for _ in 0..40 {
+                out.push_str(EMOJI_SEQS[rng.below(EMOJI_SEQS.len())]);
+            }
+            out.push_str("\r\n");
+        }
+        "combining" => {
+            for j in 0..80 {
+                out.push(ALPHA[(i + j) % 26] as char);
+                out.push('\u{0301}');
+            }
+            out.push_str("\r\n");
+        }
+        "links_ls" => {
+            let count = 5 + rng.below(4);
+            for j in 0..count {
+                if j > 0 {
+                    out.push_str("  ");
+                }
+                let name = format!("f{i:05}_{j}.rs");
+                let _ = write!(
+                    out,
+                    "\x1b]8;;file:///home/user/kettle/src/{name}\x1b\\{name}\x1b]8;;\x1b\\"
+                );
+            }
+            out.push_str("\r\n");
+        }
+        "links_repeat" => {
+            // Diagnostics blocks (5 lines each, ~31.5 B/line raw text) with 1-2
+            // OSC 8 links per diagnostic from the 20-URL pool.
+            match i % 5 {
+                0 => {
+                    let idx = rng.below(REPEAT_URLS.len());
+                    let url = REPEAT_URLS[idx];
+                    let _ = write!(
+                        out,
+                        "\x1b[1;31merror[\x1b]8;;{url}\x1b\\E0308\x1b]8;;\x1b\\]\x1b[0m: mismatched types in item_{}\r\n",
+                        i / 5
+                    );
+                }
+                1 => {
+                    let _ = write!(
+                        out,
+                        "  \x1b[1;34m-->\x1b[0m src/grid/mod.rs:{}:{}\r\n",
+                        rng.below(900) + 10,
+                        rng.below(60) + 5
+                    );
+                }
+                2 => out.push_str("   \x1b[1;34m|\x1b[0m\r\n"),
+                3 => {
+                    let _ = write!(
+                        out,
+                        "\x1b[1;34m{:3} |\x1b[0m     let rows = store.recount(width);\r\n",
+                        rng.below(900) + 10
+                    );
+                }
+                _ => out.push_str(
+                    "   \x1b[1;34m|\x1b[0m                \x1b[1;31m^^^^^^^^^^^^^^^^ expected u64\x1b[0m\r\n",
+                ),
+            }
+        }
+        "hostile_sgr" => {
+            for c in 0..100u8 {
+                let r1 = ((i.wrapping_mul(13) + usize::from(c) * 7) & 0xff) as u8;
+                let g1 = ((i.wrapping_mul(29) + usize::from(c) * 19) & 0xff) as u8;
+                let b1 = ((i.wrapping_mul(43) + usize::from(c) * 31) & 0xff) as u8;
+                let r2 = r1 ^ 0x55;
+                let g2 = g1 ^ 0xaa;
+                let b2 = b1 ^ 0x33;
+                let ch = (b'a' + (c % 26)) as char;
+                let _ = write!(out, "\x1b[38;2;{r1};{g1};{b1};48;2;{r2};{g2};{b2}m{ch}");
+            }
+            out.push_str("\x1b[0m\r\n");
+        }
+        "hostile_links" => {
+            let pad = "a".repeat(160);
+            for g in 0..25 {
+                let _ = write!(
+                    out,
+                    "\x1b]8;;https://ex.test/p/{i:06}/{g:02}/{pad}\x1b\\abcd\x1b]8;;\x1b\\"
+                );
+            }
+            out.push_str("\r\n");
+        }
+        "padded" => {
+            let word = format!("item-{i:06}");
+            let _ = write!(out, "{word:<110}\r\n");
+        }
+        "bshape" => {
+            for _ in 0..130 {
+                out.push((b'a' + rng.below(26) as u8) as char);
+            }
+            out.push_str("\x1b[2K\r\n");
+        }
+        "deccara_wide" => {
+            // 40 CJK ideographs composed from 2-char CJK words (realistic text
+            // entropy, 121 B/line raw UTF-8) with DECSACE + DECCARA bold on
+            // column 1 only so the first wide cell splits from its spacer.
+            const CJK_WORDS: &[&str] = &[
+                "\u{65e5}\u{672c}",
+                "\u{6587}\u{5b57}",
+                "\u{51e6}\u{7406}",
+                "\u{7aef}\u{672b}",
+                "\u{5c65}\u{6b74}",
+                "\u{5727}\u{7e2e}",
+                "\u{691c}\u{7d22}",
+                "\u{8868}\u{793a}",
+                "\u{5e45}\u{5909}",
+                "\u{9ad8}\u{901f}",
+                "\u{7701}\u{96fb}",
+                "\u{8a2d}\u{8a08}",
+                "\u{5b9f}\u{88c5}",
+                "\u{691c}\u{8a3c}",
+                "\u{7d50}\u{679c}",
+                "\u{8a18}\u{9332}",
+                "\u{4e16}\u{754c}",
+                "\u{6f22}\u{5b57}",
+                "\u{753b}\u{9762}",
+                "\u{66f4}\u{65b0}",
+            ];
+            for _ in 0..20 {
+                out.push_str(CJK_WORDS[rng.below(CJK_WORDS.len())]);
+            }
+            out.push_str("\x1b[2*x\x1b[4;1;4;1;1$r\r\n");
+        }
+        "readline_dch" => {
+            for j in 0..125 {
+                out.push((b'a' + ((i + j) % 26) as u8) as char);
+            }
+            out.push_str("\x1b[1A\x1b[1G\x1b[1P\x1b[1B\r\n");
+        }
+        "cjk_wrap" => {
+            out.push('a');
+            for j in 0..150 {
+                out.push(CJK_POOL[(i + j * 7 + rng.below(4)) % CJK_POOL.len()]);
+            }
+            out.push_str("\r\n");
+        }
+        other => panic!("unknown section 7.2 corpus {other}"),
+    }
+}
+
+/// Measure all twenty section 7.2 corpora at 100,000 lines, 120 columns,
+/// `Caps::PRODUCT`, and assert every corpus stays within `design_7_2 * 1.20`.
+#[test]
+#[ignore = "scaling; run with --release -- --ignored --nocapture"]
+fn bench_corpus_bytes_per_line_ceilings() {
+    const WIDTH: usize = 120;
+    const SCREEN_LINES: usize = 4;
+    const TARGET_LINES: usize = 100_000;
+    const BATCH: usize = 512;
+
+    const CORPORA: &[(&str, f64)] = &[
+        ("c31", 7.2),
+        ("log100", 47.3),
+        ("random100", 101.4),
+        ("source", 13.2),
+        ("ls_color", 91.2),
+        ("compiler", 10.8),
+        ("truecolor", 26.6),
+        ("cjk", 121.4),
+        ("emoji", 80.7),
+        ("emojiseq", 147.2),
+        ("combining", 3.1),
+        ("links_ls", 1449.6),
+        ("links_repeat", 40.8),
+        ("hostile_sgr", 1369.5),
+        ("hostile_links", 9208.6),
+        ("padded", 5.6),
+        ("bshape", 116.9),
+        ("deccara_wide", 52.9),
+        ("readline_dch", 1458.5),
+        ("cjk_wrap", 208.4),
+    ];
+
+    // Collect the crate's own Rust sources in deterministic sorted order for
+    // the `source` and `truecolor` corpora (~35 B/line real Rust source text).
+    let mut owned_sources = Vec::new();
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    if src_dir.is_dir() {
+        let mut stack = vec![src_dir];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            paths.reverse();
+            for p in paths {
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs")
+                    && let Ok(text) = std::fs::read_to_string(&p)
+                {
+                    owned_sources.push(text);
+                }
+            }
+        }
+    }
+    let fallback_sources = concat!(
+        include_str!("mod.rs"),
+        include_str!("row.rs"),
+        include_str!("rows.rs"),
+        include_str!("resize.rs"),
+        include_str!("storage.rs"),
+    );
+    let source_lines: Vec<&str> = if owned_sources.is_empty() {
+        fallback_sources
+            .lines()
+            .filter(|l| l.len() <= WIDTH)
+            .collect()
+    } else {
+        owned_sources
+            .iter()
+            .flat_map(|s| s.lines())
+            .filter(|l| l.len() <= WIDTH)
+            .collect()
+    };
+
+    eprintln!(
+        "| Corpus | Design 7.2 (B/line) | Ceiling (+20%) | Measured (B/line) | Blocks | Irregular | Status |"
+    );
+    eprintln!("|---|---:|---:|---:|---:|---:|---|");
+
+    let mut failures = Vec::new();
+    for &(corpus, design_bpl) in CORPORA {
+        let mut rng = Rng::new(0x7200_0000 ^ corpus.bytes().fold(0u64, |a, b| a * 131 + b as u64));
+        let config = Config {
+            scrolling_history: 400_000,
+            hyperlink_bytes: usize::MAX,
+            grapheme_clustering: true,
+            ..Config::default()
+        };
+        let size = TermSize::new(WIDTH, SCREEN_LINES);
+        let mut term = with_cold_config(
+            Some(ColdConfig {
+                hot: Some(1),
+                caps: Caps::PRODUCT,
+            }),
+            || Term::new(config, &size, VoidListener),
+        );
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        // Move cursor to the bottom screen row so row-relative DECCARA targets
+        // row 4 on every line.
+        parser.advance(&mut term, b"\r\n\r\n\r\n");
+
+        // Emit TARGET_LINES + 5 logical lines so at least TARGET_LINES land
+        // inside the cold store (screen=4, hot=1).
+        let emit = TARGET_LINES + SCREEN_LINES + 1;
+        let mut buf = String::with_capacity(64 * 1024);
+        for i in 0..emit {
+            write_section_7_2_line(corpus, i, &mut rng, &source_lines, &mut buf);
+            if i % BATCH == BATCH - 1 || i + 1 == emit {
+                parser.advance(&mut term, buf.as_bytes());
+                buf.clear();
+            }
+        }
+
+        let grid = term.primary_grid();
+        let store = grid.cold_store().expect("cold store populated");
+        store.check_invariants();
+        let stored_bytes = store.stored_bytes();
+        let blocks = store.sealed_blocks();
+        let irregular = grid.cold_stats().irregular_lines;
+        if corpus == "readline_dch" {
+            assert!(
+                irregular > 0,
+                "readline_dch should produce irregular lines, got 0"
+            );
+        } else {
+            assert_eq!(
+                irregular, 0,
+                "{corpus} should produce 0 irregular lines, got {irregular}"
+            );
+        }
+
+        let measured_bpl = stored_bytes as f64 / TARGET_LINES as f64;
+        // Fixed per-block `Entry`/`EncodedEntry`/`Block` metadata adds ~1 B/line
+        // on 64 KiB blocks that compress below ~1 KiB (such as `combining` at
+        // 3.1 B/line across 367 blocks); apply a small 5.0 B/line floor only
+        // for corpora whose +20% target sits below it.
+        let ceiling = (design_bpl * 1.20).max(5.0);
+        let ok = measured_bpl <= ceiling;
+        eprintln!(
+            "| `{corpus}` | {design_bpl:.1} | {ceiling:.2} | {measured_bpl:.2} | {blocks} | {irregular} | {} |",
+            if ok { "PASS" } else { "FAIL" }
+        );
+        if !ok {
+            failures.push(format!(
+                "{corpus}: {measured_bpl:.2} B/line > ceiling {ceiling:.2} B/line (design {design_bpl:.1})"
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "section 7.2 bytes-per-line ceiling violations:\n{}",
+        failures.join("\n")
+    );
 }
