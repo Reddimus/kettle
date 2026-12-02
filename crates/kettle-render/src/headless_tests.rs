@@ -1284,6 +1284,68 @@ fn moved_and_repeated_rows_reuse_shaped_lines() {
 }
 
 parity_scene! {
+/// A clipped row holding an unsupported grapheme cluster that scrolls into
+/// view without a height change is laid out, validated, and replaced with
+/// U+FFFD rather than moved unvalidated or skipped by `shape_until_scroll`.
+fn clipped_grapheme_row_scrolled_into_view_is_validated() {
+    let _serialized = gpu_test_guard();
+    // 44 px tall with 12 px vertical padding leaves a 20 px text buffer,
+    // fitting row 0 while clipping row 3 of a 5-row grid.
+    let Some((mut renderer, cfg)) = renderer(320, 44) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let overlay = focused(true);
+    let unsupported = "\u{1f469}\u{200d}\u{1f408}";
+    let text = |rows: &[&str]| format!("\x1b[?2027h\x1b[?25l{}", rows.join("\r\n"));
+
+    let snap1 = snapshot_of(
+        20,
+        5,
+        text(&["one", "two", "three", unsupported, "five"]).as_bytes(),
+    );
+    let _ = capture(&mut renderer, &cfg, &[pane(&snap1, 320, 44)], &overlay);
+    assert!(
+        !renderer.pane_buffers[0]
+            .layout_runs()
+            .any(|run| run.line_i == 3),
+        "row 3 must start clipped outside the buffer height"
+    );
+
+    let snap2 = snapshot_of(
+        20,
+        5,
+        text(&[unsupported, unsupported, "five", "six", "seven"]).as_bytes(),
+    );
+    let frame = capture(&mut renderer, &cfg, &[pane(&snap2, 320, 44)], &overlay);
+    assert!(
+        renderer.pane_buffers[0]
+            .layout_runs()
+            .any(|run| run.line_i == 0),
+        "scrolled-in row 0 must be laid out"
+    );
+    assert_eq!(
+        renderer.pane_buffers[0].lines[0].text().trim_end(),
+        "\u{fffd}",
+        "scrolled-in clipped grapheme row must be validated"
+    );
+    assert_eq!(
+        renderer.pane_buffers[0].lines[1].text().trim_end(),
+        "\u{fffd}",
+        "copied duplicate row must inherit the validated replacement"
+    );
+    let Some((mut fresh, _)) = super::headless_tests::renderer(320, 44) else {
+        return;
+    };
+    let expected = capture(&mut fresh, &cfg, &[pane(&snap2, 320, 44)], &overlay);
+    assert!(
+        frame == expected,
+        "scrolled-in clipped grapheme frame must match fresh rendering"
+    );
+}
+}
+
+parity_scene! {
 /// A blank cell draws no ink, so a row is shaped only up to its last inked
 /// cell. Recolouring the blanks after it (a prompt's padding, keyblock's
 /// reverse-video block on blank rows) changes no row key, so no row is

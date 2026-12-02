@@ -1652,7 +1652,7 @@ impl Renderer {
         // steady-state frames don't relayout; a zoom / pane-resize relayouts
         // internally while PRESERVING each line's shaping cache.
         let buffer_height = (rh - cfg.padding_y * 2.0).max(1.0);
-        let height_changed = buf.size().1 != Some(buffer_height);
+        let height_changed = buf.size().1 != Some(buffer_height) || buf.metrics() != pm;
         buf.set_metrics(pm);
         buf.set_size(
             Some((rw - cfg.padding_x * 2.0).max(1.0)),
@@ -1769,7 +1769,12 @@ impl Renderer {
         {
             let mut last_frame: HashMap<u64, usize> = HashMap::with_capacity(keys.len());
             for (row, &key) in keys.iter().enumerate().take(buf.lines.len()) {
-                last_frame.entry(key).or_insert(row);
+                // Only reuse rows that already have a layout: moving an
+                // unlaid-out `Cached::Empty` line saves no shaping work and
+                // does not trigger `Buffer::resolve_dirty()`.
+                if buf.lines[row].layout_opt().is_some() {
+                    last_frame.entry(key).or_insert(row);
+                }
             }
             let mut this_frame: HashMap<u64, usize> = HashMap::with_capacity(rows);
             for (row, &key) in row_keys.iter().enumerate() {
@@ -1801,15 +1806,42 @@ impl Renderer {
         let mut copied_rows = Vec::new();
         let mut grapheme_rows_to_validate = Vec::new();
         let mut reshaped_rows = Vec::new();
+        // Record which buffer lines actually yielded a visible LayoutRun last
+        // frame: cosmic-text's `shape_until_scroll` can populate `layout_opt`
+        // for a clipped boundary row that `layout_runs()` skips, so
+        // `replace_unsupported_graphemes` only validated rows present here.
+        let prev_visible_rows: Vec<bool> = if !height_changed
+            && cell_positions
+                .iter()
+                .any(|p| p.as_deref().is_some_and(|v| !v.is_empty()))
+        {
+            let mut visible = vec![false; buf.lines.len()];
+            for run in buf.layout_runs() {
+                if let Some(slot) = visible.get_mut(run.line_i) {
+                    *slot = true;
+                }
+            }
+            visible
+        } else {
+            Vec::new()
+        };
         for (row, &key) in row_keys.iter().enumerate() {
             let runs = row_runs(row);
             let shaped = ShapedRow::of(runs);
             let positions = row_positions(row);
             let prev = keys.get(row).copied();
-            // A moved or copied line was validated where it was shaped.
-            if grapheme_row_needs_validation(
+            // A kept or moved line was already validated only if it yielded a
+            // visible LayoutRun last frame; a copied line clones `first` after
+            // `first` is validated.
+            let source_visible = match plan[row] {
+                RowPlan::Kept => prev_visible_rows.get(row).copied().unwrap_or(false),
+                RowPlan::Move(from) => prev_visible_rows.get(from).copied().unwrap_or(false),
+                RowPlan::Shape | RowPlan::Copy(_) => false,
+            };
+            if planned_grapheme_row_needs_validation(
+                plan[row],
                 !positions.is_empty(),
-                plan[row] != RowPlan::Shape,
+                source_visible,
                 height_changed,
             ) {
                 grapheme_rows_to_validate.push(row);
@@ -1931,6 +1963,16 @@ impl Renderer {
         // `scroll.vertical` is already non-zero or `scroll.line > 0`, and
         // nothing here sets either.)
         buf.shape_until_scroll(&mut self.font_system, false);
+        if rows > old_lines {
+            for row in old_lines..rows {
+                if (row as f32) * pm.line_height > buffer_height {
+                    break;
+                }
+                if buf.lines[row].layout_opt().is_none() {
+                    buf.line_layout(&mut self.font_system, row);
+                }
+            }
+        }
         let replaced = replace_unsupported_graphemes(
             buf,
             &mut self.font_system,
@@ -1951,11 +1993,11 @@ impl Renderer {
         // layout yet; it is placed once a relayout gives it one.
         let shifts = &mut self.pane_mark_shifts[idx];
         shifts.resize_with(rows, Default::default);
-        for &row in &reshaped_rows {
-            shifts[row] = None;
-        }
         for &(row, from) in &moved_rows {
             shifts[row] = last_shifts.get(from).cloned().flatten();
+        }
+        for &row in &reshaped_rows {
+            shifts[row] = None;
         }
         for &(row, _) in &copied_rows {
             shifts[row] = None;
@@ -2531,7 +2573,7 @@ pub(crate) struct CellGlyphSpan {
 
 /// What a pane row needs this frame (`build_pane_cells`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowPlan {
+pub(crate) enum RowPlan {
     /// Its line already holds this content.
     Kept,
     /// The line this row number held last frame.
@@ -2572,6 +2614,22 @@ pub(crate) fn grapheme_row_needs_validation(
     height_changed: bool,
 ) -> bool {
     has_graphemes && (!cached || height_changed)
+}
+
+pub(crate) fn planned_grapheme_row_needs_validation(
+    plan: RowPlan,
+    has_graphemes: bool,
+    source_visible: bool,
+    height_changed: bool,
+) -> bool {
+    match plan {
+        // `first < row` is validated and re-shaped before copied rows clone it.
+        RowPlan::Copy(_) => false,
+        RowPlan::Shape => grapheme_row_needs_validation(has_graphemes, false, height_changed),
+        RowPlan::Kept | RowPlan::Move(_) => {
+            grapheme_row_needs_validation(has_graphemes, source_visible, height_changed)
+        }
+    }
 }
 
 pub(crate) fn replace_unsupported_graphemes(

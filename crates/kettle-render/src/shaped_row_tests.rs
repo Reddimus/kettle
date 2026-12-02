@@ -478,6 +478,91 @@ fn clipped_cached_grapheme_row_is_validated_when_it_becomes_visible() {
 }
 
 #[test]
+fn clipped_grapheme_row_moved_into_view_without_height_change_is_validated() {
+    use super::geometry::GridGlyphCell;
+    use super::terminal::{
+        RowPlan, planned_grapheme_row_needs_validation, replace_unsupported_graphemes,
+    };
+    use super::*;
+    let mut fonts = FontSystem::new();
+    load_bundled_font(&mut fonts, kettle_config::font::REGULAR);
+    let mut swash = SwashCache::new();
+    let mut buffer = TextBuffer::new(&mut fonts, Metrics::new(14.0, 16.0));
+    // Height fits row 0 while row 2 is past the clip boundary (unlaid-out).
+    buffer.set_size(Some(200.0), Some(16.0));
+    buffer.set_wrap(Wrap::None);
+    let sequence = "\u{1f469}\u{200d}\u{1f408}";
+    buffer.set_text(
+        &format!("A\nB\n{sequence}"),
+        &Attrs::new().family(Family::Name(kettle_config::font::FAMILY)),
+        Shaping::Advanced,
+        None,
+    );
+    let cell = GridGlyphCell {
+        column: 0,
+        width: 2,
+        clustered: true,
+        text_presentation: false,
+        single_image: true,
+        joins: Default::default(),
+    };
+    let base = Attrs::new().family(Family::Name(kettle_config::font::FAMILY));
+    let mut attrs = AttrsList::new(&base);
+    attrs.add_span(0..sequence.len(), &base.metadata(cell.metadata()));
+    buffer.lines[2].set_text(sequence, LineEnding::None, attrs.clone());
+    buffer.shape_until_scroll(&mut fonts, false);
+    assert!(buffer.layout_runs().any(|run| run.line_i == 0));
+    assert!(!buffer.layout_runs().any(|run| run.line_i == 2));
+    // An unlaid-out row is excluded from `RowPlan::Move` reuse; instead row 0
+    // takes `RowPlan::Shape`, which triggers layout and grapheme validation.
+    assert!(buffer.lines[2].layout_opt().is_none());
+    assert!(!replace_unsupported_graphemes(
+        &mut buffer,
+        &mut fonts,
+        &mut swash,
+        &[2],
+    ));
+
+    // Even if a boundary-clipped row had a layout without yielding a visible
+    // `LayoutRun`, moving it into view with height_changed = false validates it.
+    let source_visible = buffer.layout_runs().any(|run| run.line_i == 2);
+    assert!(!source_visible);
+    assert!(planned_grapheme_row_needs_validation(
+        RowPlan::Move(2),
+        true,
+        source_visible,
+        false,
+    ));
+    // A visible source row stays cached when height is unchanged.
+    assert!(!planned_grapheme_row_needs_validation(
+        RowPlan::Move(0),
+        true,
+        true,
+        false,
+    ));
+    // Copied rows inherit their validated source line and never validate stale content.
+    assert!(!planned_grapheme_row_needs_validation(
+        RowPlan::Copy(0),
+        true,
+        false,
+        true,
+    ));
+
+    // Re-shaping row 0 with the scrolled content lays it out and validates it
+    // without any buffer height change.
+    buffer.lines[0].set_text(sequence, LineEnding::Lf, attrs);
+    buffer.shape_until_scroll(&mut fonts, false);
+    assert!(buffer.layout_runs().any(|run| run.line_i == 0));
+    assert!(replace_unsupported_graphemes(
+        &mut buffer,
+        &mut fonts,
+        &mut swash,
+        &[0],
+    ));
+    assert_eq!(buffer.lines[0].text(), "\u{fffd}");
+}
+
+#[test]
 fn arabic_join_sides_are_part_of_the_shaped_row_cache_key() {
     use super::geometry::GridGlyphCell;
     use super::terminal::CellGlyphSpan;
