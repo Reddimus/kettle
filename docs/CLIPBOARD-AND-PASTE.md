@@ -44,8 +44,9 @@ stops at 2,083 and Ghostty at about 2,048. A longer address is dropped, not
 shortened, since a shortened address would open somewhere else: its text
 shows without the dotted underline, does not open, and is not detected as a
 URL of its own. Link addresses also share an allowance as large as
-`scrollback-bytes`; once a pane's links hold that much, new ones are dropped
-the same way until older ones leave the scrollback.
+`scrollback-bytes` (unbounded when `scrollback-bytes = 0`, though the 4,096-byte
+per-address cap still applies); once a pane's links hold that much, new ones are
+dropped the same way until older ones leave the scrollback.
 
 When links or paths are visible on screen, press `Ctrl+Shift+H` (or choose
 **Quick-select hints** from the palette or menu) to overlay short key labels:
@@ -104,8 +105,10 @@ more harm than none.
   as the program reads them, so the window stays responsive. Keys you type
   meanwhile wait behind the paste; they never land inside it.
 - **Memory:** until the program has read the paste, Kettle holds about one
-  copy of it (briefly a few while encoding it), so the limit bounds the memory
-  any clipboard owner can make Kettle use.
+  copy of it (briefly a few while encoding it). On Wayland the selection read
+  stops at the limit; on macOS and Windows the platform clipboard API can still
+  allocate the full source payload briefly before Kettle refuses an oversize
+  paste.
 - **Behind a pasted image:** pastes made while a clipboard image is still
   being encoded wait for it, up to `paste-max-bytes` or 64 MiB in all,
   whichever is larger. Keys typed meanwhile wait in 16 MiB of their own, so a

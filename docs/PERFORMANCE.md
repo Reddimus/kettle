@@ -17,8 +17,10 @@ decoding cell arrays (see
 
 Measured on 2026-12-02 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
 50.1, RTX 2080) with isolated release builds of `04ae39bb5` (before, compact
-history rows only) and of this change (after), each run in a fresh private
-headless GNOME Shell session at 1600x1000 maximized (51 rows of 187 columns).
+history rows only) and `55deaf462` (after, cold scrollback storage and lazy
+reflow), each run in a fresh private headless GNOME Shell session at 1600x1000
+maximized (51 rows of 187 columns) with `scrollback = 2000000` and
+`scrollback-bytes = 0`.
 Each run started below 1-minute load 2.0 and 0.7 busy cores; every measured
 phase saw under 0.32 cores of foreign CPU (three runs over the 0.5-core gate
 were rejected and re-run). The two builds ran interleaved in seeded shuffled
@@ -57,8 +59,8 @@ earlier round on the same host):
   and widening back drops from 2,630.1 ms to 115.2 ms (22.8x faster).
 - **Search.** Post-resize search scans cold history sequentially through the
   block decoder (3,247.1 ms vs 2,105.2 ms on uncompressed rows at 1M lines).
-  Off-lock search over cold text frames is tracked as follow-up work in
-  [scrollback-compaction-plan.md](design/scrollback-compaction-plan.md).
+  Off-lock search over cold text frames is tracked as later follow-up work in
+  [scrollback-compaction.md](design/scrollback-compaction.md).
 
 ### In-process scaling, corpus compression, and cold-pass ceilings
 
@@ -108,8 +110,9 @@ Run on the same host in release mode (`-- --ignored --nocapture`, see
 ## v6.0.0 — large pastes and full-screen redraw (Linux)
 
 Measured on 2026-12-01 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
-50.1) with release builds of `c1f769789` (before) and of this change
-(after), each run in a fresh private headless GNOME Shell session at
+50.1) with release builds of `c1f769789` (before) and `ac3e88e2b` (after,
+`paste-max-bytes` and redraw/shaping improvements), each run in a fresh private
+headless GNOME Shell session at
 1600x1000 with the window maximized (51 rows of 187 columns). Each run
 started at a 1-minute load under 2 with under 0.7 busy cores, and every
 measured phase saw under 0.5 cores of other CPU. The two builds ran
@@ -194,7 +197,7 @@ line lengths from 80 B to 1 MB and new-tab latency were unchanged within their
 run-to-run variation. Memory at 1, 10 and 50 tabs rose by 1–2 MiB (34.6, 44.3
 and 70.6 MiB before; 36.6, 44.8 and 72.4 MiB after).
 
-## v6.0.0 — final candidate checks (2026-11-29)
+## v6.0.0 — 2026-11-29 candidate checks
 
 Measured on release build `68fa3888129a` (`kettle 6.0.0`, post-`#978`–`#983`).
 

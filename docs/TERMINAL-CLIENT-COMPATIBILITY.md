@@ -625,6 +625,9 @@ Claude Code session through both answers.
   the keyboard, not only the window: a pane that enabled them hears `CSI O`
   when focus moves to another pane or tab (or the window loses OS focus) and
   `CSI I` when it comes back, once per change. Zooming changes nothing.
+- Pending-wrap handling matches xterm for erases (`EL 0`, `ED 0`), character
+  edits (`ECH`, `ICH`, `DCH`), `VPA`, and linefeeds (`LF`), clearing the pending
+  wrap rather than corrupting the last column or wrapping an extra line.
 - Keep Kettle's outer `TERM=xterm-256color`. Inside tmux, keep tmux's
   `default-terminal` at `tmux-256color`; do not globally force either value over
   the other. `COLORTERM=truecolor`, `TERM_PROGRAM=kettle`, and

@@ -1,7 +1,7 @@
 .\" kettle.1 - manual page for kettle terminal emulator
 .\" Format: man-pages macros. Render preview: `man -l packaging/linux/kettle.1`
 .\" Render to text: `groff -man -Tutf8 packaging/linux/kettle.1 | less`
-.TH KETTLE 1 "2026-11-30" "kettle" "User Commands"
+.TH KETTLE 1 "2026-12-02" "kettle" "User Commands"
 .
 .SH NAME
 kettle \- fast terminal emulator for Linux and macOS
@@ -851,7 +851,8 @@ decides when closing a pane, tab or window asks first.
 (the default) asks only while a program other than an idle shell runs in a
 pane being closed; idle shells close at once.
 .B busy\-or\-multiple
-also asks when two or more panes would close;
+also asks when two or more panes would close (except when every pane is a
+wholly idle shell-integrated pane);
 .BR multiple\-terminals ,
 .B always
 and
@@ -1091,6 +1092,10 @@ scroll one page up / down through scrollback
 .TQ
 .B Shift+End
 extend the selection to the top / bottom of scrollback
+.PP
+.B scroll\-multiplier
+scales Kettle's own scrollback and alternate-scroll wheel movement while
+leaving mouse-reporting programs at one wheel report per notch.
 .SS Right-click
 A right click anywhere in a pane opens a context menu with:
 Copy / Paste / Split Auto, Right, Left, Down and Up / Zoom / Close Pane /
@@ -1145,6 +1150,10 @@ immediately. Search input is Kettle-owned UI chrome and is never forwarded to
 the active PTY.
 .
 .SS Pasting
+.B paste\-max\-bytes
+sets the largest text paste Kettle accepts (64 MiB by default, 1 KiB to
+256 MiB); a larger clipboard payload is refused with a notice and never cut
+short.
 With
 .B paste\-protection = auto
 Kettle confirms line breaks and controls before an unbracketed paste.

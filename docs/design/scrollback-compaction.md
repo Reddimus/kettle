@@ -22,6 +22,12 @@ grid, and closed four additional review gaps:
   5.8);
 - the resize check is a measured ceiling (sections 7.3 and 9).
 
+Note: The sections below are preserved as the original design specification
+and pre-implementation baseline for 6.0.0; see
+[ARCHITECTURE.md](../ARCHITECTURE.md#scrollback-row-storage) and
+[PERFORMANCE.md](../PERFORMANCE.md) for the implemented architecture and
+measured results.
+
 This document proposes how Kettle should store, reflow and search scrollback
 history so that memory, resize and search scale with what the user looks at,
 not with how much history a pane holds. It covers a source survey of six other

@@ -6,7 +6,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ## [Unreleased]
 
-## [6.0.0] — 2026-11-30
+## [6.0.0] — 2026-12-02
 
 ### Added
 
@@ -504,9 +504,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   panes or tabs close. A pane whose PTY cannot report its job counts as
   running unless shell integration shows its shell idle at a prompt. The new
   opt-in `busy-or-multiple` (**Running or
-  multiple**) also asks when two or more panes would close, and from the
+  multiple**) also asks when two or more panes would close (skipping wholly idle
+  shell-integrated panes), and from the
   titlebar asks only for a one-pane window. `multiple-terminals`, `always` and
-  `never` keep their meaning. The dialog's **Don't ask again** checkbox writes
+  `never` keep their meaning. The dialog's **Don't ask again** checkbox is a
+  keyboard focus stop (reachable via Tab/Shift+Tab or arrow keys and toggled
+  with Space/Enter) and writes
   `ask-before-closing = never` when you confirm. Settings, the Preferences menu
   and the command palette offer every mode, and the menu's `always` row now
   reads "Confirm close: always".
@@ -1172,7 +1175,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   and is then dropped, never applied later. A program that never hands over
   its text still keeps the clipboard from Kettle, and every clipboard action
   gives up, until that program answers or exits. Clipboard text larger than
-  the largest paste, 4 MiB, is no longer put into the find bar, a text field
+  4 MiB is no longer put into the find bar, a text field
   or a paste preview: the find bar says the query is too long, and a text
   field pastes nothing and says why, as it now also does when the clipboard
   timed out. This bounds the wait, not the memory a read takes: on macOS and
@@ -1234,9 +1237,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - OSC 8 link addresses no longer grow memory past the scrollback budget.
   Kettle keeps an address of up to 4,096 bytes, the most it opens, and drops
   a longer one rather than shortening it, so its text does not open. Link
-  addresses also share an allowance as large as `scrollback-bytes`. Before,
-  10,000 lines carrying 64 KiB addresses held about 636 MiB at the default
-  history.
+  addresses also share an allowance as large as `scrollback-bytes` (unbounded
+  when `scrollback-bytes = 0`, while the 4,096-byte per-address cap still
+  applies), and clearing history, resetting the terminal, lowering
+  `scrollback`, or shrinking pane height releases removed hot-ring link charges
+  immediately. Before, 10,000 lines carrying 64 KiB addresses held about
+  636 MiB at the default history.
 
 - A double-click selection no longer walks the whole scrollback on every
   frame. Kettle resolves the selected word or bracket block once and keeps it
@@ -1245,16 +1251,31 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   is more than 262,144 cells away is now selected alone, as an unmatched one
   is.
 
-- Find reaches old scrollback sooner. Each frame now scans history for up to
-  8 ms instead of one bounded step, so finding the oldest of 1,000,000 lines
-  takes about 200 frames instead of about 3,900, and the window keeps drawing
-  between them. The match count finishes in about 650 frames instead of
-  5,300.
+- Find reaches old scrollback sooner. Each event-loop turn now scans history for
+  about 8 ms (roughly 6 ms for match navigation and the remainder for background
+  counting; an in-progress slice can run past its deadline) instead of one
+  bounded step per frame, so finding the oldest of 1,000,000 lines takes about
+  200 frames instead of about 3,900 while the window keeps drawing between them.
+  The match count finishes in about 650 frames instead of 5,300.
 
-- Entering or leaving fullscreen, or maximizing or restoring a window, no
-  longer shows the `cols×rows` size chip, which stayed up for about 0.75 s after
-  the window had settled. Resizing a window by hand still shows it, and so
-  does the macOS zoom button.
+- Under `resize-overlay = after-first` (the default), entering or leaving
+  fullscreen, or maximizing or restoring a window, no longer shows the
+  `cols×rows` size chip, which stayed up for about 0.75 s after the window had
+  settled. Resizing a window by hand still shows it, and so does the macOS zoom
+  button.
+
+- Erases (`EL 0`, `ED 0`), character edits (`ECH`, `ICH`, `DCH`), `VPA`, and
+  linefeeds from a pending-wrap state now clear the pending wrap cleanly so
+  subsequent output matches xterm instead of corrupting the last cell or
+  wrapping an extra line.
+
+- Vi motions `Last`, `FirstOccupied`, and `Middle` now clamp cleanly to grid
+  bounds at wrapped bottom rows and one-line viewports scrolled to the top of
+  history.
+
+- The PTY input worker now polls for writability (`POLLOUT`) instead of sleeping
+  a fixed 1 ms when the PTY buffer fills, and stops retrying immediately after
+  hangup.
 
 - Leaving macOS fullscreen no longer shows the size chip when Kettle puts
   back the window's earlier size after AppKit restored a different one.

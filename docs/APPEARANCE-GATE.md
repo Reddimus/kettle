@@ -18,7 +18,7 @@ before the release-cut pull request merges. Unit and image tests can prove the
 material policy; they cannot prove what AppKit actually draws. This file records
 each run, including what did not run and why.
 
-## 6.0.0 final candidate check - 2026-11-29
+## 6.0.0 candidate check - 2026-11-29
 
 macOS 27.3 (`26C5047e`, Apple M5 Max) and Ubuntu 26.04 Linux (`7.0.0-44-generic`,
 CPU/`wl_shm` headless Weston). Verified the release binaries built from
@@ -139,7 +139,7 @@ beside a running 5.8.0 process; subsequent clicks focused the newer window.
 Fresh composited appearance captures, Reduce Transparency, Dock and
 app-switcher pixels, VoiceOver speech and Japanese IME acceptance remain
 unrun. The current process and capture connector report no Screen Recording,
-Accessibility or event-synthesis access; the Computer Use Dock endpoint times
+Accessibility or event-synthesis access; the desktop Dock automation endpoint times
 out. Earlier 5.8.0 observations retain their original scope. No permission,
 screen-saver, owner-window or installed-application change was made for these
 checks. Physical Intel and mixed-DPI acceptance also remain unrun.

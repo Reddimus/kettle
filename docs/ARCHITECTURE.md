@@ -671,9 +671,12 @@ text; an expired store is refused before it changes a selection. Blocking Waylan
 with the same two-second absolute deadline used for arboard reads. Each request
 owns its reply channel, so a timed-out result cannot answer a later request.
 The Wayland read caps bytes while it reads the selection pipe and checks the
-deadline before every read; invalid UTF-8 is replaced after the cap. Local paste keeps its 4 MiB cap and OSC 52 its 1 MiB cap (with the
-existing extra-byte acquisition allowance); policy, ordered journal, marker
-scrubbing, bracketed paste and paste protection stay in their existing layers.
+deadline before every read; invalid UTF-8 is replaced after the cap. Terminal
+paste uses `paste-max-bytes` (64 MiB default, 1 KiB to 256 MiB), UI text fields
+and paste previews keep a 4 MiB acquisition cap, and OSC 52 keeps its 1 MiB cap
+(each with the extra-byte acquisition allowance); policy, ordered journal,
+marker scrubbing, bracketed paste and paste protection stay in their existing
+layers.
 
 A paste takes one thing from the clipboard, in one order on every platform: a
 file list, then text, then an image (`clipboard::PasteContent`). Text wins
@@ -711,7 +714,7 @@ list that also names a local file pastes nothing.
 
 | Read | Size cap | Then |
 |---|---|---|
-| text | 4 MiB, plus the extra byte that reports an oversize paste | paste protection |
+| text | `paste-max-bytes` (64 MiB default, up to 256 MiB) for terminal paste, or 4 MiB for UI text fields and paste previews, plus the extra byte that reports an oversize paste | paste protection |
 | file list | 1 MiB, 32 local files, 16 KiB a URI | shell quoting; a name that cannot be typed exactly pastes nothing |
 | PNG | 64 MiB, on Wayland and X11 | decode limits below |
 
@@ -2238,8 +2241,8 @@ Backpressured, Oversize, Failed}`. GUI callers provide throttled visible
 feedback for transient/size failures, read-only remains visible in pane chrome,
 and a failed worker is sticky and closes the pane. Control RPCs preserve the
 distinction as `read_only`, `busy`, `bad_params`, and `internal` errors. A
-local paste over 4 MiB is rejected before wrapping or fan-out; it is never
-silently shortened.
+local terminal paste over `paste-max-bytes` (64 MiB default, up to 256 MiB) is
+rejected before wrapping or fan-out; it is never silently shortened.
 
 Terminal events reach the App through one bounded queue per pane, 1,024 deep,
 which holds only replies to the program's queries. State events (bell, title,
@@ -3053,9 +3056,10 @@ holding at most `lines + 32` rows (cleared on the next mutation, counted by
 `Grid::cold_fallback_reads`, and debug-asserted against overflow; deep readers
 never hit it).
 
-`scrollback-bytes` still derives the history line cap at the screen's full
-width, keeping the line count unchanged while making the budget an upper bound
-on stored history memory.
+`scrollback-bytes` still derives the history line cap from the screen's
+full-width inline-row estimate, keeping the retained line count unchanged while
+cold compression stores ordinary lines in far less memory (see
+[CONFIG.md](CONFIG.md) for the separate per-cell and OSC 8 bounds).
 
 OSC 8 links live outside cells as shared allocations (`Hyperlink`), capped at
 4,096 bytes for the URI and 256 bytes for the `id` (`MAX_HYPERLINK_URI_BYTES`,
@@ -3726,8 +3730,11 @@ zero-duration completion probe, reports an unfinished trace as failed, and
 detaches the worker; it never waits in a join.
 
 The input worker is a separate per-pane boundary from the output pump/parser
-pair. User messages are capped at 4 MiB plus the bracketed-paste envelope, with
-a slightly larger aggregate reservation for interactive input already queued.
+pair. Ordinary user input messages are capped at 4 MiB, while terminal pastes
+use `paste-max-bytes` (64 MiB default, up to 256 MiB) plus the bracketed-paste
+envelope; a pane's paste queue sizes to `max(paste-max-bytes, 64 MiB)` and
+reserves a separate 16 MiB allowance for interactive keys so a full-size paste
+cannot starve typing.
 Protocol replies have a separate 2 MiB message/aggregate budget and a 64-reply
 depth. A reply that exceeds the aggregate byte budget or queue depth is dropped
 and logged once per run of drops, so a program that stops reading cannot turn

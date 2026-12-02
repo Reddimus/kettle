@@ -1,8 +1,14 @@
 # Compact scrollback storage: implementation plan
 
-Status: plan for [scrollback-compaction.md](scrollback-compaction.md)
-(revision 2), 2026-12-01, updated the same day for the review of revision 2.
-That update changed four parts:
+Status: historical implementation plan for
+[scrollback-compaction.md](scrollback-compaction.md) (revision 2, 2026-12-01).
+Milestones M0 through M8a are complete for 6.0.0; the deferred follow-up items
+(resident-byte `scrollback-bytes` accounting, off-lock cold-text search,
+whole-line copy fast path, compressed link strings, and re-encoding rewrapped
+irregular lines) remain future work. The milestone specifications below are
+retained for historical reference.
+
+Updated 2026-12-01 for the review of revision 2:
 
 - row-suffix promotion and the open-line carry (M3, M5, M6);
 - 64-bit line numbers and the layout cap (M3);
@@ -147,7 +153,7 @@ converted function indexes a row other than through the primitives, except
 
 ## M2: Kettle deep readers
 
-**Status.** In review as #993, on M1's `rows.rs` calls.
+**Status.** Landed in #993, on M1's `rows.rs` calls.
 
 **Goal.** Move every `kettle-core` and `kettle-ui` reader that can reach
 deep history onto `row_end`/`row_ends`/`visit_rows`. No behaviour changes.

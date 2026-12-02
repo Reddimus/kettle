@@ -153,10 +153,12 @@ While searching, keyboard focus stays in the query box (`Ctrl+Z`/`Cmd+Z` undoes
 edits and `Ctrl+Shift+C` copies selected query text first), while you can still
 scroll, select text, or click another split to move search there.
 
-When you scroll up into history, Kettle retains **64 MB** and **10,000 lines**
-per pane by default (`scrollback-bytes` and `scrollback`), marks the top once
-trimmed with **Start of kept history**, and shows a **↓ N lines** button at the
-bottom right (`Ctrl+End` by default) to snap back to live output.
+When you scroll up into history, Kettle retains up to **10,000 lines** per pane
+within a **64 MB** inline-grid budget estimate by default (`scrollback` and
+`scrollback-bytes`), compressing older rows in cold storage so ordinary lines
+use far less resident memory. It marks the top once trimmed with **Start of
+kept history**, and shows a **↓ N lines** button at the bottom right
+(`Ctrl+End` by default) to snap back to live output.
 
 ## 6. Troubleshooting
 

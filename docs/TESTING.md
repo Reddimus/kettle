@@ -2198,7 +2198,10 @@ exactly 80x25 cells. They are local runs, not CI gates: both need a desktop
 (on Linux, wrap the recipe in `xvfb-run -a`), and
 `scripts/check-conformance.py` fetches them into `target/conformance` at pinned
 versions rather than vendoring them: esctest2 (GPL-2.0) by commit and
-ucs-detect from PyPI into a private virtual environment.
+ucs-detect from PyPI into a private virtual environment. In addition,
+`crates/kettle-core/src/term/conformance.rs` runs in-process regression tests
+during `cargo test -p kettle-core` (including xterm pending-wrap behavior for
+`EL 0`, `ED 0`, `ECH`, `ICH`, `DCH`, `VPA`, and `LF`).
 
 **esctest2** (`just conformance-esctest`) checks escape sequences against
 xterm. It reads screen cells with DECRQCRA, which Kettle does not answer: a

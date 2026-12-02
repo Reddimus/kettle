@@ -95,9 +95,13 @@ command. See [Getting started](docs/GETTING-STARTED.md) for more.
 - **Graphics and recording:** Render kitty, iTerm2, and Sixel graphics, drag and
   drop media, or record terminal sessions cleanly.
   [Recording](docs/RECORDING.md)
-- **Safe clipboard and links:** Automatic paste confirmation flags hidden
-  control characters, and quick-select hints (`Ctrl+Shift+H`) open or copy
-  on-screen URLs and paths. [Clipboard and paste](docs/CLIPBOARD-AND-PASTE.md)
+- **Safe clipboard, links, and large scrollback:** Automatic paste confirmation
+  flags hidden control characters, configurable `paste-max-bytes` handles large
+  pastes cleanly, LZ4-compressed cold scrollback with lazy reflow keeps
+  million-line histories compact and fast to resize, and quick-select hints
+  (`Ctrl+Shift+H`) open or copy on-screen URLs and paths.
+  [Clipboard and paste](docs/CLIPBOARD-AND-PASTE.md) ·
+  [Performance](docs/PERFORMANCE.md)
 
 ## Agent previews
 
