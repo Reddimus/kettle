@@ -56,6 +56,20 @@ impl SmallSet {
     fn retain_after(&mut self, h: u64) {
         self.0.retain(|&x| x > h);
     }
+
+    pub(crate) fn retain_le(&mut self, end: u64) {
+        self.0.retain(|&x| x <= end);
+    }
+
+    pub(crate) fn retain_lt(&mut self, end: u64) {
+        self.0.retain(|&x| x < end);
+    }
+
+    pub(crate) fn shift_down(&mut self, delta: u64) {
+        for x in &mut self.0 {
+            *x = x.saturating_sub(delta);
+        }
+    }
 }
 
 impl FromIterator<u64> for SmallSet {
@@ -566,6 +580,73 @@ pub fn materialize_from(
         out(Row::from_vec(row, width));
         pos = end;
     }
+}
+
+/// Rebuild one row (`row_idx`, `< st.k`) of a regular line directly into `out`,
+/// reusing `out`'s buffer instead of allocating a new [`Row`]. `written` holds
+/// the line's written cells from written position `base` on.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn materialize_row_into(
+    shape: &Shape,
+    written: &[Cell],
+    base: u64,
+    st: &State,
+    w: u32,
+    open: bool,
+    strip: Flags,
+    row_idx: u64,
+    out: &mut Row<Cell>,
+) {
+    if row_idx >= st.k || w == 0 {
+        out.refill(|row| row.resize_with(w as usize, Cell::default));
+        return;
+    }
+    let cells = Cells {
+        written,
+        base,
+        strip,
+    };
+    let width = w as usize;
+    let wl = u64::from(w);
+    let wraps = open || row_idx + 1 < st.k;
+    if st.written && w == shape.w0 {
+        let ws = shape.written_pos(st.h);
+        let start = ws.saturating_add(row_idx.saturating_mul(wl));
+        out.refill(|row| {
+            row.reserve(width);
+            for i in 0..wl {
+                row.push(cells.at(start.saturating_add(i)));
+            }
+            if wraps {
+                row[width - 1].flags.insert(Flags::WRAPLINE);
+            }
+        });
+        return;
+    }
+    let cut = min(st.l, shape.d);
+    let pos = shape.boundary(st.h, row_idx, w);
+    let end = if wraps {
+        shape.next(pos, w)
+    } else {
+        pos.saturating_add(wl)
+    };
+    out.refill(|row| {
+        row.reserve(width);
+        cells.reflow(shape, pos..end, cut, row);
+        if wraps && row.len() < width {
+            let kept = if st.written {
+                None
+            } else {
+                st.alive.contains(end).then_some(end)
+            };
+            let kept = kept.and_then(|x| shape.lead_at(x)).map(|x| cells.at(x));
+            row.push(kept.unwrap_or_else(lead_spacer));
+        }
+        row.resize_with(width, Cell::default);
+        if wraps {
+            row[width - 1].flags.insert(Flags::WRAPLINE);
+        }
+    });
 }
 
 /// The cells `carry` hands the hot pass, from the line's written cells

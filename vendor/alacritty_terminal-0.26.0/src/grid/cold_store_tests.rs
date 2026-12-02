@@ -1812,3 +1812,113 @@ fn decoded_retained_bytes_counts_shared_extras_once() {
         "combining-mark extras undercounted: retained={marks_bytes}, base={base_bytes}"
     );
 }
+
+/// Regrowing a cut multi-record line must continue the existing logical line
+/// across its earlier segments instead of starting a new line at the cut.
+#[test]
+fn regrowing_a_multi_record_cut_line_continues_the_existing_line() {
+    let mut t = terms(10, 4, 200, 2, TINY);
+    // Write a single long open line spanning several blocks under `TINY` caps,
+    // including wide characters and hyperlinks across segment boundaries.
+    for i in 0..16 {
+        feed(
+            &mut t,
+            &format!("\x1b]8;id=r{i};https://example.test/r{i}\x1b\\ab\u{754c}cd\x1b]8;;\x1b\\"),
+        );
+    }
+    assert!(
+        t.1.grid().cold_store().unwrap().sealed_blocks() >= 3,
+        "line should span multiple sealed blocks"
+    );
+
+    // Cut the open line by pulling 1 row into a taller screen, then append
+    // more output to the same line so the cut record regrows into the open
+    // block while earlier segments remain sealed.
+    t.0.resize(TermSize::new(10, 5));
+    t.1.resize(TermSize::new(10, 5));
+    compare_grids(t.0.grid(), t.1.grid(), "after cut", true);
+
+    for i in 0..8 {
+        feed(&mut t, &format!("z{i}\u{754c}q"));
+    }
+    feed(&mut t, "\r\nnext\r\n");
+    compare_grids(t.0.grid(), t.1.grid(), "after regrow", true);
+    t.1.grid().cold_store().unwrap().check_invariants();
+
+    // Narrow and widen across the seam: if regrow had broken the line into a
+    // new line at the cut, column reflow would not join cells across the seam.
+    for &(cols, lines) in &[(7, 5), (15, 5), (6, 5), (12, 5)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("after resize {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+    }
+}
+
+/// Serde serialization after lazy column reflow produces the exact same JSON
+/// as a grid without a cold store, across regular, padded, irregular and cut
+/// open lines, without decoding ordinary cold lines during reflow.
+#[cfg(feature = "serde")]
+#[test]
+fn a_lazily_reflowed_cold_grid_serializes_as_the_grid_without_a_store() {
+    let mut t = terms(12, 4, 200, 2, TINY);
+    // Padded line, wide line, irregular DCH line, erased continuation row, and
+    // an open line spanning multiple blocks.
+    feed(&mut t, &"padded   ".repeat(3));
+    feed(&mut t, "\r\n");
+    feed(&mut t, &"\u{754c}x".repeat(12));
+    feed(&mut t, "\r\n");
+    feed(&mut t, &"wrap".repeat(7));
+    feed(&mut t, "\x1b[1A\x1b[2P\x1b[1B\r\n");
+    feed(&mut t, &"erased".repeat(4));
+    feed(&mut t, "\x1b[2K\r\n");
+    for i in 0..10 {
+        feed(&mut t, &format!("line{i:02}----\r\n"));
+    }
+    feed(&mut t, &"open\u{754c}".repeat(12));
+
+    for &(cols, lines) in &[(7, 4), (17, 4), (9, 5), (14, 4)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("resize {cols}x{lines}"),
+            true,
+        );
+    }
+    let stats = t.1.grid().cold_stats();
+    assert!(stats.reflows >= 4, "{stats:?}");
+    assert_eq!(
+        stats.reflow_ordinary,
+        super::cold::store::DecodeCounts::default(),
+        "ordinary cold lines must not decode during reflow"
+    );
+
+    let model_json = serde_json::to_string(t.1.grid()).expect("serialize model");
+    let restored: Grid<Cell> = serde_json::from_str(&model_json).expect("deserialize");
+    assert!(restored.cold_store().is_none());
+    let mut oracle = t.0.grid().clone();
+    oracle.truncate();
+    assert_eq!(oracle.history_size(), restored.history_size());
+    assert_eq!(oracle.screen_lines(), restored.screen_lines());
+    assert_eq!(oracle.columns(), restored.columns());
+    for line in (oracle.topmost_line().0..oracle.screen_lines() as i32).map(Line) {
+        assert_same_row(&oracle[line], &restored[line], &format!("serde {line:?}"));
+    }
+}
+
+/// The cold store's fixed per-pane footprint stays within 1 KiB.
+#[test]
+fn fixed_store_footprint_stays_within_one_kib() {
+    assert!(
+        ColdStore::fixed_bytes() <= 1024,
+        "ColdStore::fixed_bytes() = {} > 1024",
+        ColdStore::fixed_bytes()
+    );
+}

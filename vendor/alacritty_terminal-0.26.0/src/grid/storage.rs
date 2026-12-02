@@ -476,6 +476,12 @@ impl<T> Storage<T> {
         self.cold().map_or(0, |store| store.rows() as usize)
     }
 
+    /// History rows in the cold store, as `u64`.
+    #[inline]
+    pub(crate) fn cold_rows_u64(&self) -> u64 {
+        self.cold().map_or(0, ColdStore::rows)
+    }
+
     /// Whether this storage keeps a cold store.
     #[inline]
     pub(crate) fn is_cold(&self) -> bool {
@@ -508,7 +514,10 @@ impl<T> Storage<T> {
     /// Promote every cold row back into the ring and keep all history in the
     /// ring from now on (for widths past the codec's [`MAX_WIDTH`]).
     pub(crate) fn disable_cold(&mut self) {
-        while self.promote_record() {}
+        let rows = self.cold_rows();
+        if rows > 0 {
+            self.promote_rows(rows);
+        }
         self.cold = None;
     }
 
@@ -795,21 +804,6 @@ impl<T> Storage<T> {
         }
     }
 
-    /// Promote the newest cold record into the ring; false when the store
-    /// is empty.
-    pub(crate) fn promote_record(&mut self) -> bool {
-        let Some(store) = self.cold_mut() else {
-            return false;
-        };
-        match store.pop_back_record() {
-            Some(rows) => {
-                self.push_top(rows);
-                true
-            }
-            None => false,
-        }
-    }
-
     /// Swap implementation for Row<T>.
     ///
     /// Exploits the known size of Row<T> to produce a slightly more efficient
@@ -1001,7 +995,10 @@ impl<T> Storage<T> {
     #[inline(never)]
     fn promote_to(&mut self, line: Line) {
         debug_assert!(false, "a write to cold row {line:?}");
-        while self.is_cold_line(line) && self.promote_record() {}
+        let need = (self.ring_top() as i64 - line.0 as i64).max(0) as usize;
+        if need > 0 {
+            self.promote_rows(need);
+        }
     }
 }
 
