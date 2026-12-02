@@ -1,13 +1,19 @@
 # Compact scrollback storage
 
-Status: design proposal, revision 2, 2026-12-01. No product code changes yet.
-Revision 1 (2026-11-30) went to an independent review, which kept the
-architecture and asked for four changes before implementation: exact row
-counts, a path from cold history back to the screen, a measured print path,
-and one hard bound on attribute and link data. This revision makes them,
-checks the result with a differential model against the vendored grid, and
-replaces the plan. A review of revision 2 found four more gaps, and this
-revision now closes them as well:
+Status: implemented for 6.0.0 (2026-12-02) — three-tier compact scrollback
+storage, lazy column-change reflow, differential and scaling tests, 1-hour
+fuzzing (`cold_codec`, `cold_decode`, `term`), and C31 benchmark validation are
+complete; remaining follow-ups (resident-byte `scrollback-bytes` accounting,
+off-lock cold-text search, whole-line copy fast path, compressed link strings,
+and re-encoding rewrapped irregular lines) are deferred as later work (see
+[scrollback-compaction-plan.md](scrollback-compaction-plan.md)).
+
+Design history: revision 1 (2026-11-30) went to an independent review, which
+kept the architecture and asked for four changes before implementation: exact
+row counts, a path from cold history back to the screen, a measured print path,
+and one hard bound on attribute and link data. Revision 2 (2026-12-01) made
+those changes, checked the result with a differential model against the vendored
+grid, and closed four additional review gaps:
 
 - promotion is bounded by rows, and long or open lines are never moved
   whole (section 5.5);

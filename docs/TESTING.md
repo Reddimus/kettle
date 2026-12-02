@@ -1162,6 +1162,57 @@ terminals of `reader_tests.rs`, and `readers_do_not_index_rows` (with
 `kettle-ui`'s `ctl_and_hint_labels_do_not_index_rows`) fails if production code
 indexes a row again. Time both versions with `cargo test --release -p
 kettle-core reader_timings -- --ignored --nocapture --test-threads=1`.
+
+Cold scrollback storage and lazy column-change reflow (`alacritty_terminal`'s
+`grid/cold_store_tests.rs` and `grid/cold_tests.rs`) run in `just
+vendor-parser-check`:
+
+- **Differential test (`differential_lazy_reflow_matches_oracle`).** Drives two
+  full `Term` instances on identical randomized and scripted sequences (one with
+  the uncompacted ring oracle, one with `ColdStore`, hot rings of 1 to 8 rows,
+  and block/segment caps from one cell up) and compares every row cell for cell,
+  `history_size`, `history_origin`, `display_offset`, cursor, saved cursor, OSC
+  8 link charge, promotion bounds, and decode-cause counters after every step.
+  The default CI budget runs 48 seeds x 200 steps; raise it for long sweeps with
+  `COLD_MODEL_SEEDS=5000 COLD_MODEL_STEPS=200 cargo test --locked --release
+  --manifest-path vendor/Cargo.toml -p alacritty_terminal --lib
+  grid::cold_tests::differential_lazy_reflow_matches_oracle -- --exact
+  --nocapture`.
+- **Small-history memory (`history_never_costs_more_than_without_the_store`).**
+  Measures heap bytes line by line from 1 to `H + 200` lines of `seq` and
+  100-character output at 190 columns with and without `ColdStore`, asserting
+  the store stays within its 1 KiB fixed overhead.
+- **Performance-lane scaling and ceiling tests (ignored by default).** Run in a
+  release build with `-- --ignored --nocapture --test-threads=1`:
+  - `cargo test --locked --release -p kettle-core --lib
+    term::compact_history_tests::scrollback_scaling_10k_100k_1m -- --exact
+    --ignored --nocapture`: measures print time, history memory
+    (`ColdStore::stored_bytes` + hot ring), and `crate::search::search` at
+    10,000, 100,000, and 1,000,000 lines, asserting growth exponents under
+    `1.1`.
+  - `cargo test --locked --release --manifest-path vendor/Cargo.toml -p
+    alacritty_terminal --lib
+    grid::cold_tests::bench_corpus_bytes_per_line_ceilings -- --exact --ignored
+    --nocapture`: checks all 20 corpora from
+    [scrollback-compaction.md](design/scrollback-compaction.md) section 7.2 at
+    100,000 lines and 120 columns under `Caps::PRODUCT` against `+20%`
+    bytes-per-line ceilings (with a 5.0 B/line floor for `combining`'s fixed
+    per-block metadata).
+  - `cargo test --locked --release --manifest-path vendor/Cargo.toml -p
+    alacritty_terminal --lib grid::cold_tests::bench_cold_pass_1m_and_10m --
+    --exact --ignored --nocapture`: times `ColdStore::reflow` (120 to 77
+    columns) at 1M lines and ten distinct physical copies (10M lines) across
+    all six section 7.3 corpora, asserting `<= 50 / 500 ms` for text (`c31`,
+    `log100`, `source`, `cjk`, `deccara_wide`), `<= 300 / 3,000 ms` for
+    `emojiseq`, and `0/0` ordinary decodes.
+  - `cargo test --locked --release --manifest-path vendor/Cargo.toml -p
+    alacritty_terminal --lib grid::cold_tests::bench_filler_1m_grid_width_change
+    -- --exact --ignored --nocapture` and
+    `grid::cold_tests::bench_1m_grid_width_change_decode_causes`: verify
+    full-grid 1M-line width changes stay under 50 ms, decode zero ordinary cold
+    lines, bound carry decodes to overlapped blocks, bound irregular decodes to
+    the irregular run plus its following line, and bound widening promotion to
+    `lines + H`.
 The PTY gate uses `serde_support` for compatibility with serialized builders.
 The clipboard gate runs display-free Linux URI-list tests, then the X11 INCR
 paste test under `xvfb-run` when xvfb-run and xclip are installed. Other hosts
@@ -1543,7 +1594,7 @@ The times below are minutes per target, not total workflow duration.
 
 | Target | Seed crate | Contract | Nightly / Sunday |
 | --- | --- | --- | --- |
-| `term` | `kettle-core` | PTY parsing, resize, history, selection, search, and replies stay bounded | 20 / 60 |
+| `term` | `kettle-core` | PTY parsing, resize, cold history (tiny hot ring and tiny/product caps with `ColdStore::check_invariants`), selection, search, and replies stay bounded | 20 / 60 |
 | `vt` | `kettle-vt` | Whole and chunked extraction agree; images and accounting stay bounded | 20 / 60 |
 | `images` | `kettle-vt` | Image decoders, completion metadata, and inline markers obey their limits | 10 / 10 |
 | `wire` | `kettle-media` | Directional decode budgets, round-trip bytes, and stream decoding agree | 20 / 20 |

@@ -2044,8 +2044,9 @@ mod recount_tests {
     fn recount_layout_fast_clears_states_on_truncated_layout_error() {
         let width = 8;
         let mut b = BlockBuilder::new(width);
-        // First record: padded line (`has_tail = true`) that narrows into a
-        // non-natural state (`l < shape.d`), pushing into `new_states`.
+        // First record: erased continuation row (`has_tail = true`) that
+        // narrows into a non-natural state (`k != rows_nat`, 3 != 1), pushing
+        // into `new_states`.
         let mut r0: Row<Cell> = Row::new(width);
         r0[Column(0)].c = 'a';
         r0[Column(1)].c = 'b';

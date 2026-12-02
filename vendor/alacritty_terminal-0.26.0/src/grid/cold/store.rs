@@ -788,6 +788,9 @@ struct Open {
     rec_open: bool,
     /// Rows of the open record.
     rec_rows: u32,
+    /// Total reflow cells of the current logical line inside this open block
+    /// when `open_line` is `None`.
+    line_reflow: u64,
     /// Links the open record uses, in record-local reflow positions.
     rec_spans: Vec<(u32, u32, u32)>,
     rec_leads: Vec<(u32, u32)>,
@@ -1066,6 +1069,9 @@ pub struct ColdStore {
     open_ends_lead: bool,
     /// The newest line's regularity state, to resume it in a new block.
     carry: LineCarry,
+    /// Cached reflow end of a sealed continuing open line so `open_block`
+    /// resumes multi-block open lines in O(1) without walking prefix blocks.
+    open_reflow_pos: Option<u64>,
     /// Partial-wrap epoch: blocks written in an earlier one read without
     /// `PARTIAL_WRAPLINE`.
     epoch: u64,
@@ -1110,6 +1116,7 @@ impl Clone for ColdStore {
             line_open: self.line_open,
             open_ends_lead: self.open_ends_lead,
             carry: self.carry,
+            open_reflow_pos: self.open_reflow_pos,
             epoch: self.epoch,
             next_id: self.next_id,
             window: self.window.clone(),
@@ -1348,6 +1355,7 @@ impl ColdStore {
             line_open: false,
             open_ends_lead: false,
             carry: LineCarry::default(),
+            open_reflow_pos: None,
             epoch: 0,
             next_id: 0,
             window: Window::default(),
@@ -1543,13 +1551,35 @@ impl ColdStore {
             let mut start = self.end;
             let mut open_line: Option<Box<OpenLineCarry>> = None;
 
+            let cached_reflow = self.open_reflow_pos.take();
             if self.line_open {
                 b.resume_line(self.carry);
                 if let Some(bi) = self.blocks.len().checked_sub(1)
                     && let Some(enc) = self.blocks[bi].as_encoded()
                 {
                     let end_rec = enc.live.end - 1;
-                    if let Some(r) = self.resolve_line(bi, end_rec) {
+                    let fast = cached_reflow.and_then(|prev_e| {
+                        let st = if let Some(st) = enc.state_of(end_rec) {
+                            let mut st = st.clone();
+                            st.l = ALL;
+                            st
+                        } else if bi == 0 {
+                            let prev_k = self.parsed_entry_idx(bi)?.rows(end_rec);
+                            State {
+                                h: 0,
+                                k: prev_k,
+                                l: ALL,
+                                written: enc.written
+                                    && self.width as u32 == enc.block.width() as u32,
+                                alive: SmallSet::new(),
+                            }
+                        } else {
+                            return None;
+                        };
+                        Some((st.k, prev_e, st))
+                    });
+                    let resolved = fast.or_else(|| {
+                        let r = self.resolve_line(bi, end_rec)?;
                         let prev_k = r.st.k;
                         let prev_e = if r.st.written && self.width as u32 == r.shape.w0 {
                             r.shape.d
@@ -1558,7 +1588,9 @@ impl ColdStore {
                         };
                         let mut st = r.st.into_owned();
                         st.l = ALL;
-
+                        Some((prev_k, prev_e, st))
+                    });
+                    if let Some((prev_k, prev_e, st)) = resolved {
                         // Move row ownership of the continuing open line to `open`.
                         let e = &mut self.blocks[bi];
                         let eid = e.id;
@@ -1585,6 +1617,7 @@ impl ColdStore {
                 b,
                 rec_open: false,
                 rec_rows: 0,
+                line_reflow: 0,
                 rec_spans: Vec::new(),
                 rec_leads: Vec::new(),
                 rows: initial_rows,
@@ -1603,9 +1636,9 @@ impl ColdStore {
     }
 
     /// Verify structural invariants (block row prefix sums and parsed layout
-    /// agreement) for tests.
-    #[cfg(test)]
-    pub(crate) fn check_invariants(&self) {
+    /// agreement) for tests and fuzzing.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub fn check_invariants(&self) {
         let mut cur = self.base;
         for (bi, e) in self.blocks.iter().enumerate() {
             assert_eq!(e.start, cur, "block {bi} start {} != cursor {cur}", e.start);
@@ -1636,6 +1669,31 @@ impl ColdStore {
         if let Some(o) = self.open.as_deref() {
             assert_eq!(o.start, cur, "open start {} != {cur}", o.start);
             cur += o.rows;
+            assert!(
+                self.open_reflow_pos.is_none(),
+                "open_reflow_pos must be None while open block exists"
+            );
+        } else if let Some(cached) = self.open_reflow_pos {
+            assert!(
+                self.line_open,
+                "open_reflow_pos set without continuing open line"
+            );
+            if let Some(bi) = self.blocks.len().checked_sub(1)
+                && let Some(enc) = self.blocks[bi].as_encoded()
+            {
+                let end_rec = enc.live.end - 1;
+                if let Some(r) = self.resolve_line(bi, end_rec) {
+                    let expected = if r.st.written && self.width as u32 == r.shape.w0 {
+                        r.shape.d
+                    } else {
+                        r.shape.boundary(r.st.h, r.st.k, self.width as u32)
+                    };
+                    assert_eq!(
+                        cached, expected,
+                        "open_reflow_pos {cached} != expected {expected}"
+                    );
+                }
+            }
         }
         assert_eq!(cur, self.end, "sum {cur} != end {}", self.end);
     }
@@ -1646,6 +1704,7 @@ impl ColdStore {
     #[cfg(test)]
     pub(crate) fn repeat_sealed_distinct(&mut self, copies: usize) {
         self.seal();
+        self.open_reflow_pos = None;
         self.window.clear();
         self.arena.clear();
         self.clear_caches();
@@ -1711,6 +1770,7 @@ impl ColdStore {
             self.end += 1;
             self.line_open = wraps;
             self.open_ends_lead = ends_lead;
+            self.open_reflow_pos = None;
             if wraps {
                 raw.last_irregular = is_last_line_irregular(&raw.rows, true);
             } else {
@@ -1813,6 +1873,7 @@ impl ColdStore {
         if !open.rec_open {
             if !line_open {
                 open.b.begin_line();
+                open.line_reflow = 0;
             }
             open.b.begin_record();
             open.rec_open = true;
@@ -1823,6 +1884,7 @@ impl ColdStore {
         let reflow_before = open.b.rec_reflow();
         open.b.push_cells(cells, occ, wraps);
         let reflow_after = open.b.rec_reflow();
+        let row_reflow = reflow_after - reflow_before;
         if open.b.row_linked() {
             let end = codec::stored_end(cells, occ.min(cells.len()), wraps);
             let mut rpos = reflow_before as u32;
@@ -1853,11 +1915,12 @@ impl ColdStore {
         }
         if let Some(ol) = open.open_line.as_deref_mut() {
             ol.st.k += 1;
-            let row_reflow = reflow_after - reflow_before;
             ol.reflow_pos += row_reflow;
             if !ol.st.written && ends_lead {
                 ol.st.alive.insert(ol.reflow_pos);
             }
+        } else {
+            open.line_reflow += row_reflow;
         }
         open.rec_rows += 1;
         open.rows += 1;
@@ -1913,6 +1976,7 @@ impl ColdStore {
         self.line_open = false;
         self.open_ends_lead = false;
         self.carry = LineCarry::default();
+        self.open_reflow_pos = None;
         count!(self, irregular_lines += 1);
     }
 
@@ -1984,8 +2048,13 @@ impl ColdStore {
                 open.irregular.push(records - 1);
             }
             if let Some(ol) = open.open_line.take() {
+                self.open_reflow_pos = Some(ol.reflow_pos);
                 open.set_state(records - 1, ol.st);
+            } else {
+                self.open_reflow_pos = Some(open.line_reflow);
             }
+        } else {
+            self.open_reflow_pos = None;
         }
         count!(self, blocks_sealed += 1);
         let mut block = open.b.seal();
@@ -3224,6 +3293,7 @@ impl ColdStore {
         self.line_open = false;
         self.open_ends_lead = false;
         self.carry = LineCarry::default();
+        self.open_reflow_pos = None;
         self.window.clear();
         self.arena.clear();
         self.clear_caches();
@@ -3356,6 +3426,9 @@ impl ColdStore {
                     n -= evicted_rows;
                     self.blocks.pop_front();
                     self.forget(eid);
+                    if self.blocks.is_empty() {
+                        self.open_reflow_pos = None;
+                    }
                 } else {
                     let mut dropped = false;
                     for r in enc.live.start..=last_evicted {
@@ -3382,7 +3455,14 @@ impl ColdStore {
                 continue;
             }
 
-            // Head-trim `n < line_rows` rows from the oldest line.
+            // Head-trim `n < line_rows` rows from the oldest line. When the
+            // oldest line spans multiple sealed blocks (`bi > 0`), trim its
+            // leading prefix block(s) without walking every remaining segment
+            // so streaming an endless line at the cap stays O(1) per row.
+            if bi > 0 && self.trim_sealed_line_prefix(bi, end_rec, line_rows, n) {
+                break;
+            }
+            self.open_reflow_pos = None;
             let Some(line) = self.resolve_line(bi, end_rec) else {
                 self.base = self.end;
                 break;
@@ -3554,9 +3634,244 @@ impl ColdStore {
             self.line_open = false;
             self.open_ends_lead = false;
             self.carry = LineCarry::default();
+            self.open_reflow_pos = None;
         }
         self.trim_window();
         total
+    }
+
+    /// Head-trim `n < line_rows` rows from the leading sealed prefix segment(s)
+    /// of a multi-block line owned by `(bi, end_rec)` (`bi > 0`) without
+    /// walking segments past the trim point. Returns `false` if `n` reaches
+    /// into block `bi` itself (or the owning state is implicit), letting the
+    /// caller fall back to `resolve_line`.
+    fn trim_sealed_line_prefix(&mut self, bi: usize, end_rec: u32, line_rows: u64, n: u64) -> bool {
+        if bi == 0 || n == 0 || n >= line_rows {
+            return false;
+        }
+        let Some(enc_bi) = self.blocks[bi].as_encoded() else {
+            return false;
+        };
+        let Some(old_st) = enc_bi.state_of(end_rec).cloned() else {
+            return false;
+        };
+        let Some(first_enc) = self.blocks.front().and_then(Entry::as_encoded) else {
+            return false;
+        };
+        let w0 = first_enc.block.width() as u32;
+        let width = self.width as u32;
+        let split_open = enc_bi.cut_of(end_rec).is_some_and(|c| c.split_after);
+        let irregular = enc_bi.is_irregular(end_rec);
+        let raw_written_irregular = irregular && !split_open && old_st.written && width == w0;
+
+        let mut prefix_shape = Shape::new(w0);
+        let mut prefix_segs: Vec<Seg> = Vec::new();
+        let mut reached: Option<u64> = None;
+
+        'outer: for b in 0..bi {
+            let Some(enc) = self.blocks[b].as_encoded() else {
+                return false;
+            };
+            let live = enc.live.clone();
+            let epoch = enc.epoch;
+            let Some(parsed) = self.parsed_entry_idx(b) else {
+                return false;
+            };
+            for r in live {
+                let Some(meta) = parsed.meta(r) else {
+                    return false;
+                };
+                let entries = parsed.entries(r);
+                let reflow_start = prefix_shape.d;
+                let written_start = prefix_shape.written_len();
+                if let Some(cut) = self.rec_cut(b, r) {
+                    prefix_shape.push_record_cut(
+                        meta,
+                        entries,
+                        cut.reflow,
+                        cut.nonempty,
+                        cut.keep_lead,
+                        true,
+                    );
+                } else {
+                    prefix_shape.push_record(meta, entries);
+                }
+                prefix_segs.push(Seg {
+                    block: b,
+                    rec: r,
+                    epoch,
+                    reflow_start,
+                    reflow_end: prefix_shape.d,
+                    written_start,
+                    written_end: prefix_shape.written_len(),
+                });
+                if raw_written_irregular {
+                    let target = old_st.h.saturating_add(n.saturating_mul(u64::from(width)));
+                    if prefix_shape.written_len() > target {
+                        reached = Some(target);
+                        break 'outer;
+                    }
+                } else {
+                    let end_h = prefix_shape.boundary(old_st.h, n, width);
+                    if end_h < prefix_shape.d {
+                        reached = Some(end_h);
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        let Some(new_h) = reached else {
+            return false;
+        };
+
+        let mut new_st = if raw_written_irregular {
+            State {
+                h: new_h,
+                k: old_st.k - n,
+                l: old_st.l,
+                written: true,
+                alive: SmallSet::new(),
+            }
+        } else {
+            let mut alive = old_st.alive;
+            alive.retain_after(new_h);
+            State {
+                h: new_h,
+                k: old_st.k - n,
+                l: old_st.l,
+                written: old_st.written,
+                alive,
+            }
+        };
+        count!(self, head_trims += 1);
+
+        let trim_reflow = if raw_written_irregular {
+            let mut rpos = 0u64;
+            for seg in &prefix_segs {
+                if new_st.h >= seg.written_end {
+                    rpos = seg.reflow_end;
+                } else if new_st.h > seg.written_start {
+                    if let Some(p) = self.parsed(seg.block) {
+                        rpos = seg.reflow_start
+                            + p.reflow_at_written(seg.rec, new_st.h - seg.written_start);
+                    }
+                    break;
+                } else {
+                    break;
+                }
+            }
+            rpos
+        } else {
+            new_st.h
+        };
+
+        let mut dropped_segs = 0usize;
+        let mut dropped_reflow = 0u64;
+        let mut dropped_written = 0u64;
+        while dropped_segs + 1 < prefix_segs.len() {
+            let seg = prefix_segs[dropped_segs];
+            let dead = if raw_written_irregular {
+                seg.written_end <= new_st.h
+            } else {
+                seg.reflow_end <= new_st.h
+            };
+            if !dead {
+                break;
+            }
+            dropped_reflow = seg.reflow_end;
+            dropped_written = seg.written_end;
+            dropped_segs += 1;
+        }
+
+        let mut blocks_popped = 0usize;
+        for seg in &prefix_segs[..dropped_segs] {
+            let b = seg.block - blocks_popped;
+            let e = &mut self.blocks[b];
+            let eid = e.id;
+            let enc = e.as_encoded_mut().unwrap();
+            debug_assert_eq!(enc.live.start, seg.rec);
+            let d = enc.release(seg.rec, true);
+            count!(self, links_dropped += u64::from(d));
+            enc.live.start += 1;
+            enc.cuts.retain(|&(r, _)| r >= enc.live.start);
+            enc.states.retain(|&(r, _)| r >= enc.live.start);
+            while enc.irregular.front().is_some_and(|&r| r < enc.live.start) {
+                enc.irregular.pop_front();
+            }
+            enc.version += 1;
+            if enc.live.is_empty() {
+                self.blocks.pop_front();
+                blocks_popped += 1;
+                self.forget(eid);
+            } else {
+                self.purge_layout(eid);
+                if d {
+                    self.purge_decoded(eid);
+                }
+            }
+        }
+
+        if dropped_segs > 0 {
+            if raw_written_irregular {
+                new_st.h -= dropped_written;
+            } else {
+                new_st.h -= dropped_reflow;
+                if new_st.l != ALL {
+                    new_st.l = new_st.l.saturating_sub(dropped_reflow);
+                }
+                new_st.alive.shift_down(dropped_reflow);
+            }
+        }
+
+        let shifted_h = trim_reflow - dropped_reflow;
+        let shifted_l = if raw_written_irregular { ALL } else { new_st.l };
+        for seg in &prefix_segs[dropped_segs..] {
+            let b = seg.block - blocks_popped;
+            let eid = self.blocks[b].id;
+            let enc = self.blocks[b].as_encoded_mut().unwrap();
+            if enc.uses.is_empty() {
+                continue;
+            }
+            let d = enc.prune_links(
+                seg.rec,
+                seg.reflow_start - dropped_reflow,
+                shifted_h,
+                shifted_l,
+                new_st.written,
+                &new_st.alive,
+                u64::MAX,
+                false,
+            );
+            if d {
+                count!(self, links_dropped += 1);
+                self.purge_decoded(eid);
+            }
+        }
+
+        let new_bi = bi - blocks_popped;
+        let new_base = self.base + n;
+        for prefix in self.blocks.range_mut(..new_bi) {
+            prefix.start = new_base;
+        }
+        let blocks_len = self.blocks.len();
+        let owner = &mut self.blocks[new_bi];
+        let owner_id = owner.id;
+        owner.start = new_base;
+        owner.rows -= n;
+        let enc = owner.as_encoded_mut().unwrap();
+        let is_open_tail = self.line_open
+            && self.open.is_none()
+            && new_bi + 1 == blocks_len
+            && end_rec + 1 == enc.live.end;
+        enc.set_state(end_rec, new_st);
+        enc.version += 1;
+        self.purge_layout(owner_id);
+        self.base = new_base;
+        if is_open_tail && let Some(pos) = &mut self.open_reflow_pos {
+            *pos = pos.saturating_sub(dropped_reflow);
+        }
+        true
     }
 
     /// Head-trim `n` rows from the oldest sealed prefix segment(s) of a
@@ -3818,6 +4133,7 @@ impl ColdStore {
             return Vec::new();
         }
         self.seal();
+        self.open_reflow_pos = None;
         let mut chunks: Vec<Vec<Row<Cell>>> = Vec::new();
 
         while want > 0 {
@@ -4262,6 +4578,7 @@ impl ColdStore {
     /// earlier records of the line intact and continuing the line across them.
     fn regrow_written(&mut self) {
         debug_assert!(self.open.is_none(), "a cut line with an open block");
+        self.open_reflow_pos = None;
         let Some(bi) = self.blocks.len().checked_sub(1) else {
             return;
         };
@@ -4409,6 +4726,7 @@ impl ColdStore {
             return Reflowed::default();
         }
         self.seal();
+        self.open_reflow_pos = None;
         self.window.clear();
         self.window.want = 0..0;
         self.arena.clear();
@@ -4516,7 +4834,10 @@ impl ColdStore {
                     .unwrap();
                 let id = *next_id;
                 *next_id += 1;
-                (id, Box::new(src.slice(act.live, act.states, act.cuts, false)))
+                (
+                    id,
+                    Box::new(src.slice(act.live, act.states, act.cuts, false)),
+                )
             };
             let start = *new_row_cursor;
             *new_row_cursor += act.rows;
@@ -5381,7 +5702,8 @@ impl ColdStore {
                     }
                 }
 
-                let spans_blocks = line_segs.first().unwrap().block != line_segs.last().unwrap().block;
+                let spans_blocks =
+                    line_segs.first().unwrap().block != line_segs.last().unwrap().block;
                 let store_state =
                     if spans_blocks || !rewrap::is_natural(&shape_scratch, &next_st, to_u32) {
                         Some(next_st.clone())

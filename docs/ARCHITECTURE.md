@@ -2981,67 +2981,93 @@ invalidation and the post-presentation retry under that interleaving.
 
 ### Scrollback row storage
 
-The grid is the vendored `alacritty_terminal` ring buffer of rows. A row on
-screen stores a cell for every column. When a scroll moves a row into history,
-the row stops storing the run of `Cell::default()` cells that ends it and
-keeps one of them to stand for the run, so a five-digit line of `seq` output
-in a 190-column pane stores six cells instead of 190. Only cells equal to the
-default are dropped: a blank with a background, an attribute, a hyperlink or
-combining marks is content and stays. The row's full-width buffer goes to the
-row the scroll clears at the bottom. That row's small allocation joins up to 32
-spares on the grid, and each new history row is stored in the newest spare
-close to its size, so scrolling through a full history moves cells but seldom
-allocates or frees, and full-width buffers never fragment the heap. A spare
-drops its old cells as it joins the spares, so what a row that left the
-history held, such as its links, is freed then. A cell type
-moves the run of stored cells and refills it with defaults
-(`GridCell::take_cells`), and empties a spare (`GridCell::clear_cells`). The
-provided versions handle one cell at a time; `Cell` copies the run and one
-default cell instead, and skips the drops of a spare none of whose cells owns
-extra storage, with its unsafe code next to the `Cell` invariants it relies
-on. [Performance](PERFORMANCE.md) has the memory and throughput measurements.
+The vendored `alacritty_terminal` grid keeps history in three tiers behind
+`Storage` (see [compact scrollback design](design/scrollback-compaction.md) and
+[Performance](PERFORMANCE.md)):
 
-Reads see every column: `grid[point]`, `&Row` iteration and `Row::len` treat a
-compact row as full width. Kettle's crates read rows only these ways, outside
-two tests of rows on screen; the renderer snapshot, search, links, selection
-copy and session snapshots are tested on compact history. Any mutable access
-stores the full width first. `Grid::resize` gives
-rows it brings on screen their full width, reflows compact rows without
-expanding the ones it does not rewrite, and compacts history again afterward.
-Rows on screen are never compact, so code that slices a row (`row[..]`) is
-limited to rows on screen; debug builds assert it.
+1. **Screen.** Visible rows store a full-width `Row<Cell>` for every column and
+   are never compact, so code that slices a row (`row[..]`) is restricted to
+   the screen (debug builds assert it).
+2. **Bounded compact hot ring.** The newest `H = max(4 * lines, 256)` history
+   rows stay in the grid's ring buffer as compact `Row<Cell>`s. When a scroll
+   moves a row into history, it drops the trailing run of `Cell::default()`
+   cells while keeping one default cell to stand for the run (a blank with a
+   background, attribute, hyperlink, or combining marks stays). The full-width
+   buffer returns to the cleared bottom screen row, while retired compact
+   buffers join up to 32 spare allocations reused via `GridCell::take_cells`,
+   `GridCell::clear_cells`, and `Row::recycle`. The hot ring absorbs `Line(-1)`
+   writes and recent reflows so histories up to `H` rows cost no more than
+   compact rows alone.
+3. **Cold store (`grid/cold/`).** Rows scrolling past `H` leave the hot ring in
+   order on the parser thread and are encoded as logical lines into immutable
+   **format-2 blocks**. Each block holds three LZ4-compressed frames (stored raw
+   when compression does not shrink them): a UTF-8 **text frame** with `\n`
+   after a line's last record, a run-length cell-map **layout frame** with
+   optional trailing-empty and extra-row tail fields, and an interned
+   **attribute frame**, plus a per-block **link table** sharing the cells' own
+   `Hyperlink` allocations. A block seals at 64 KiB of text, 256 KiB of
+   attributes and links, 128 KiB of layout, or 4,096 records; long lines split
+   into segments at 65,536 cells or 256 KiB of text. The decoder validates every
+   varint, length, table index, and UTF-8 boundary and fails closed with no
+   `unsafe` code. Whole-line positions, counts, and block prefix sums are 64-bit
+   so signed `Line` coordinates, `history_size`, `history_origin`, and
+   `display_offset` remain exact across eviction and resize. Eviction drops
+   whole blocks or head-trims the oldest line by rows, and promotion moves only
+   a bounded suffix of rows (`pull + H - hot` before a taller screen pull,
+   `lines + H - hot` after widening), never whole long or open lines.
 
-Code that walks history reads it through grid calls that do not depend on how
-rows are stored, rather than holding `&Row` from `grid[line]`.
-`Grid::with_row`, `Grid::visit_rows` and `Grid::visit_rows_rev` lend rows to a
-closure for the length of the call; `Grid::visit_cells_after` and
-`Grid::visit_cells_before` visit the cells on either side of a point; and
-`Grid::row_end`, `Grid::row_ends`, `Grid::row_occupied` and
-`Grid::row_is_clear` describe how a row ends without its cells. The engine's
-copy, regex, bracket, semantic and line searches and vi motions use them, and
-so do Kettle's: find-bar search, row and logical-line text, screen-reader
-output, quick-select hints and Smart Selection, links, session save and the
-restore boundary across a reflow, the control API's scrape and byte counts,
-and command marks. Only per-frame viewport reads still index rows: the
-renderer's snapshot (`display_iter` and the inline-card band around the
-viewport) and placeholder scanning. History kept in another form has to
-answer these calls, and to serve those viewport rows directly.
+**Lazy column-change reflow.** On a width change between widths of at least two
+columns, the open block seals and the cold pass recounts every regular cold line
+from its layout frame alone (`grid/cold/rewrap.rs` and the direct layout-byte
+fast path), decoding zero cells and building zero rows for ordinary lines. Lines
+whose state differs from the natural layout (head-trimmed oldest line, cut
+trailing blanks, erased continuation rows, or surviving printed leading spacers)
+store a small entry in a per-block side table that drops once a later resize
+makes the line natural again. If the newest cold line is open into the hot ring,
+`step_open` decodes only the blocks overlapped by its sub-row carry (or lone
+leading spacer) to seed the hot pass, passing `rows_above` so screen-fill
+padding and cursor math match the full history. Irregular lines (such as stray
+`WRAPLINE` from `DCH`/`ICH` on wrapped rows) and the line immediately following
+each irregular run fall back to the grid's own reflow loop (`reference.rs`).
+One-column and non-reflowing resizes promote cold history into the ring first.
+Clearing partial wraps bumps a per-block epoch instead of scanning cold history.
 
-`scrollback-bytes` still counts each history line at the screen's full width.
-That keeps the line limit for a given budget where it was, and makes the
-budget an upper bound on the cells history stores.
+**Reads and fixed read memory.** Per-frame viewport readers (`display_iter`, the
+inline-card band around the viewport, and placeholder scanning) still index
+`grid[line]` directly: every `&mut` path that moves the view or the content
+under it fills a **view window** holding owned `Row<Cell>` copies for the
+viewport plus 16 rows on each side, pinning no blocks. Code that walks history
+reads through `Grid::with_row`, `visit_rows`, `visit_rows_rev`,
+`visit_cells_after`, `visit_cells_before`, `row_end`, `row_ends`,
+`row_occupied`, and `row_is_clear`: the engine's copy, searches, and vi motions,
+as well as Kettle's find-bar search, row and logical-line text, screen-reader
+output, quick-select hints, Smart Selection, links, session save and reflow
+boundaries, control-API scrapes, and command marks. Metadata calls answer from
+layout records, and `visit_rows` decodes one block at a time into a single
+reused scratch row. Read caches are allocated lazily on the first cold read
+(keeping the store's fixed footprint at or under 1 KiB per pane): a hard
+**2 MiB LRU decoded-block cache** (blocks larger than 2 MiB are used from
+scratch and not cached) and a 1 MiB parsed-layout cache. Direct `Index<Line>`
+access to a cold row outside the view window falls back to a **bounded arena**
+holding at most `lines + 32` rows (cleared on the next mutation, counted by
+`Grid::cold_fallback_reads`, and debug-asserted against overflow; deep readers
+never hit it).
 
-OSC 8 links are stored outside the cells, one shared allocation per link, so
-the line estimate does not see them. The engine keeps an address of at most
-4,096 bytes and an `id` of at most 256 (`MAX_HYPERLINK_URI_BYTES`,
-`MAX_HYPERLINK_ID_BYTES`). A longer address is refused rather than truncated,
-since a truncated address opens somewhere else: the cells keep a shared,
-empty `Hyperlink::refused` link, so their text is not detected as a link of
-its own either. Each pane's `HyperlinkBudget` charges a kept link its address,
-id and 128 bytes of overhead, and gives the charge back when the last cell
-holding the link is dropped. Kettle sets its limit to `scrollback-bytes`
-(none when that is `0`); a link that would pass it is refused the same way
-until older links leave the history.
+`scrollback-bytes` still derives the history line cap at the screen's full
+width, keeping the line count unchanged while making the budget an upper bound
+on stored history memory.
+
+OSC 8 links live outside cells as shared allocations (`Hyperlink`), capped at
+4,096 bytes for the URI and 256 bytes for the `id` (`MAX_HYPERLINK_URI_BYTES`,
+`MAX_HYPERLINK_ID_BYTES`). A URI over `MAX_HYPERLINK_URI_BYTES` or an
+over-budget link is refused with a shared empty `Hyperlink::refused` sentinel
+rather than truncated, while an `id` over `MAX_HYPERLINK_ID_BYTES` is dropped
+and replaced with a generated id. Each pane's `HyperlinkBudget` charges each
+kept link its URI, `id`, and 128 bytes of overhead up to `scrollback-bytes`
+(unbounded when `0`). Cold blocks track live records per link and prune dead
+links across eviction, promotion, narrowing, and trimming without decoding,
+returning charges as soon as the last live cell holding a link leaves history
+(including immediately on clear or reset).
 
 ### Output paint pacing
 

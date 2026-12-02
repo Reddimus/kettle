@@ -502,7 +502,11 @@ date. Recheck that before upgrading a crate or dropping a patch.
   and every row, `history_size`, `history_origin` and `display_offset` stay
   what the grid without the store gives. The line cap evicts from the oldest
   end, cutting into the oldest line by rows (`Grid::forget_oldest_rows` takes
-  a 64-bit count). Before a taller screen pulls rows, at most the newest
+  a 64-bit count); head-trimming a multi-block line (`trim_sealed_line_prefix`
+  and `trim_open_line_prefix`) walks only the leading prefix segments needed to
+  reach the cut, and sealing a continuing open line caches its reflow end
+  (`open_reflow_pos`) so resuming across sealed blocks stays O(1) per row.
+  Before a taller screen pulls rows, at most the newest
   `pull + H - hot` cold rows move back into the ring: whole lines while they
   fit, then the last rows of the next, which cuts that line; it goes on in
   the ring, the links only its moved rows used are given back, and when it
@@ -537,8 +541,8 @@ date. Recheck that before upgrading a crate or dropping a patch.
   and `Grid::cold_fallback_reads` counts those. The store itself is made with
   the first row that goes cold, keeping its fixed footprint at most 1 KiB by
   allocating read caches lazily on first read, and dropped when history is
-  cleared; its statistics (including per-cause decode counters) exist only in
-  test and fuzzing builds. The calls in `grid/rows.rs` read cold rows from
+  cleared; its statistics (including per-cause decode counters) and
+  `ColdStore::check_invariants` exist only in test and fuzzing builds. The calls in `grid/rows.rs` read cold rows from
   layout records, or decode one block at a time into a single reused scratch
   row (emptied between visits so it retains no extras or links), never into
   the arena; a row's written end and whether it is clear come from layout
@@ -574,8 +578,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `grid/cold_tests.rs` runs full-terminal differential tests and scripted
   regressions covering lazy column-change reflow, multi-block carries,
   spacer-only carries, irregular runs, `rows_above` screen fill, row-suffix
-  promotion bounds, decode-cause counters, and ignored 1M/10M cold-pass
-  timings; `term/reader_tests.rs` also runs its readers over a two-row hot
+  promotion bounds, decode-cause counters, and ignored performance-lane tests
+  for all 20 section 7.2 corpus bytes-per-line ceilings, 1M/10M section 7.3
+  cold-pass timings, and 1M-line full-grid decode-cause counters; `term/reader_tests.rs` also runs its readers over a two-row hot
   ring; `grid/compact_tests.rs` runs without the store. Upstream has no
   counterpart.
 - Local changes: line and screen erases (`EL 0/1/2`, `ED 0/1/2`, `DECSEL`,

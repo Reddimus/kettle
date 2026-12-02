@@ -20,7 +20,7 @@ workspace = true
 # cross-platform active-cast locks.
 asciicast = ["dep:serde_json", "dep:fs4"]
 # The entry points the fuzz targets (fuzz/) call. Never in a shipped build.
-fuzzing = []
+fuzzing = ["alacritty_terminal/fuzzing"]
 # Deterministic persistence stalls for downstream regression tests only.
 test-recording = ["asciicast"]
 

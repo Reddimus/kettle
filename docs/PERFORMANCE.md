@@ -6,6 +6,105 @@ comparisons; Kettle 4.0+ maintains macOS and Linux comparators in-tree, while
 Windows results remain archival from the
 [v3.3.0 source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
 
+## v6.0.0 — cold scrollback storage and lazy reflow (Linux)
+
+History older than the bounded hot ring (`max(4 * lines, 256)` rows, 256 rows
+for the 51-row benchmark pane) moves into LZ4-compressed immutable blocks, and
+column changes recount regular cold lines from block layout metadata without
+decoding cell arrays (see
+[Scrollback row storage](ARCHITECTURE.md#scrollback-row-storage) and
+[scrollback-compaction.md](design/scrollback-compaction.md)).
+
+Measured on 2026-12-02 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
+50.1, RTX 2080) with isolated release builds of `04ae39bb5` (before, compact
+history rows only) and of this change (after), each run in a fresh private
+headless GNOME Shell session at 1600x1000 maximized (51 rows of 187 columns).
+Each run started below 1-minute load 2.0 and 0.7 busy cores; every measured
+phase saw under 0.32 cores of foreign CPU (three runs over the 0.5-core gate
+were rejected and re-run). The two builds ran interleaved in seeded shuffled
+order, six accepted runs per workload (36 runs total). Medians (min..max):
+
+### End-to-end scrollback workload (10k, 100k, and 1M lines)
+
+| Workload | Build | Print (s) | Memory (MiB, delta, B/line) | Memory after (MiB) | Shrink reflow (ms) | Grow reflow (ms) | Search from key (ms) |
+|---|---|---:|---|---:|---:|---:|---:|
+| 10,000 lines | before | 0.0188 (0.0174..0.0201) | 63.4 (+28.1, 2945.4 B/l) | 66.1 | 29.6 (29.0..30.2) | 61.2 (59.4..64.2) | **42.4** (41.8..43.4) |
+| 10,000 lines | after | **0.0128** (0.0116..0.0186) | **43.4** (+7.9, 827.3 B/l) | **46.1** | **18.5** (17.5..19.2) | **38.5** (36.7..39.5) | 63.2 (63.1..63.7) |
+| 100,000 lines | before | 0.1477 (0.1410..0.1657) | 276.7 (+241.2, 2529.4 B/l) | 413.5 | 142.4 (140.6..145.6) | 306.6 (298.0..319.1) | **223.4** (220.1..234.1) |
+| 100,000 lines | after | **0.0755** (0.0734..0.0956) | **43.8** (+8.3, 86.6 B/l) | **46.8** | **19.1** (18.3..19.2) | **44.2** (43.6..46.6) | 329.4 (324.7..342.3) |
+| 1,000,000 lines | before | 1.4701 (1.4136..1.5661) | 2402.5 (+2366.9, 2481.9 B/l) | 4088.8 | 1226.9 (1213.9..1253.1) | 2630.1 (2614.2..2685.6) | **2105.2** (2094.2..2180.6) |
+| 1,000,000 lines | after | **0.6918** (0.6767..0.7156) | **50.6** (+15.0, 15.8 B/l) | **57.6** | **24.6** (23.9..25.2) | **115.2** (113.0..117.3) | 3247.1 (3210.4..3344.0) |
+
+All 6/6 runs in both arms found the top marker in post-resize search. Against
+the same harness's five-terminal panel at 1,000,000 lines (medians from an
+earlier round on the same host):
+
+| Terminal | Print (s) | Memory (MiB, delta, B/line) | Shrink reflow (ms) | Grow reflow (ms) | Search found |
+|---|---:|---|---:|---:|---|
+| **Kettle (after)** | **0.6918** | **50.6 (+15.0, 15.8 B/l)** | **24.6** | 115.2 | **6/6 (3247.1 ms)** |
+| Ghostty | 0.7627 | 215.8 (+45.8, 48.1 B/l) | 591.8 | 398.7 | 0/5 |
+| Ptyxis | 1.1706 | 174.5 (+18.7, 19.6 B/l) | 82.2 | **73.3** | 0/4 |
+| Terminator | 1.2269 | 64.1 (+20.4, 21.4 B/l) | 162.6 | 115.7 | 0/4 |
+| GNOME Terminal | 1.2302 | 42.4 (+20.4, 21.4 B/l) | 162.4 | 116.2 | 0/4 |
+| Konsole | 3.1673 | 1686.3 (+1598.9, 1676.6 B/l) | 227.2 | 217.4 | 0/4 |
+
+- **Memory and throughput.** At 1M lines, process memory growth drops from
+  +2,366.9 MiB (2,481.9 B/line) to +15.0 MiB (15.8 B/line), and post-resize
+  resident memory drops from 4,088.8 MiB to 57.6 MiB. Printing is 2.13x faster
+  because evicted rows compress into blocks instead of churning hundreds of
+  megabytes of row buffers.
+- **Resize.** Narrowing 1M lines drops from 1,226.9 ms to 24.6 ms (50x faster),
+  and widening back drops from 2,630.1 ms to 115.2 ms (22.8x faster).
+- **Search.** Post-resize search scans cold history sequentially through the
+  block decoder (3,247.1 ms vs 2,105.2 ms on uncompressed rows at 1M lines).
+  Off-lock search over cold text frames is tracked as follow-up work in
+  [scrollback-compaction-plan.md](design/scrollback-compaction-plan.md).
+
+### In-process scaling, corpus compression, and cold-pass ceilings
+
+Run on the same host in release mode (`-- --ignored --nocapture`, see
+[Testing](TESTING.md)):
+
+- **10k / 100k / 1M scaling (`scrollback_scaling_10k_100k_1m`).** Print:
+  5.70 ms / 55.57 ms / 555.40 ms (exponents 0.994 and 1.000); total history
+  memory (cold + 630,784 B hot ring): 704,574 B / 1,419,009 B / 8,134,115 B
+  (7.50 B/line cold at 1M; exponents 0.531 and 0.758); search: 16.97 ms /
+  168.20 ms / 1,713.28 ms (exponents 1.002 and 1.008). Every exponent stays
+  below the 1.1 ceiling.
+- **Small history (`history_never_costs_more_than_without_the_store`).** Across
+  1 to `H + 200` lines of `seq` and 100-character lines at 190 columns, excess
+  above an unstored grid is 0 bytes (920 B fixed store footprint, allocated
+  lazily on first cold row).
+- **20-corpus compression (`bench_corpus_bytes_per_line_ceilings`, 100k lines,
+  120 columns).** All 20 corpora from
+  [scrollback-compaction.md](design/scrollback-compaction.md) section 7.2 pass
+  their `+20%` ceilings (with a 5.0 B/line floor for `combining` at 4.14 B/line
+  due to fixed per-block metadata across 367 blocks): e.g. `c31` 7.53,
+  `source` 14.95, `compiler` 9.36, `log100` 33.20, `truecolor` 22.95,
+  `ls_color` 69.14, `cjk` 121.75, `emojiseq` 148.56, `links_repeat` 46.45,
+  `readline_dch` 10.48 B/line.
+- **1M and 10M cold-pass recount (`bench_cold_pass_1m_and_10m`, 120 to 77
+  columns, 10 distinct physical copies for 10M, 0/0 ordinary decodes):**
+
+| Corpus | Blocks (1M) | 1M cold pass (ms) | 10M cold pass (ms) | Ceiling (1M / 10M) |
+|---|---:|---:|---:|---|
+| `c31` | 1541 | 5.19 | 54.64 | <= 50 / 500 ms |
+| `log100` | 1504 | 5.21 | 54.19 | <= 50 / 500 ms |
+| `source` | 452 | 4.43 | 44.11 | <= 50 / 500 ms |
+| `cjk` | 2755 | 9.98 | 100.65 | <= 50 / 500 ms |
+| `deccara_wide` | 2681 | 20.41 | 206.00 | <= 50 / 500 ms |
+| `emojiseq` | 7937 | 119.19 | 1196.99 | <= 300 / 3000 ms |
+
+- **Full-grid 1M width change.** `bench_filler_1m_grid_width_change`:
+  120 to 77 in 17.96 ms, 77 to 120 in 7.42 ms, 0 ordinary cold decodes.
+  `bench_1m_grid_width_change_decode_causes`: 17.40 ms narrow / 12.10 ms widen
+  with 0 ordinary decodes, carry decodes equal to overlapped blocks (`1 == 1`),
+  irregular decodes limited to the irregular run plus its following line
+  (`1 block, 3 rows`), and widening promotion bounded to 170 rows (`<= 280`).
+- **What this does not say.** The end-to-end table measures one ASCII workload
+  on Linux under headless GNOME Shell; macOS and Windows UI timings and
+  resident-byte `scrollback-bytes` accounting were not measured here.
+
 ## v6.0.0 — large pastes and full-screen redraw (Linux)
 
 Measured on 2026-12-01 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
