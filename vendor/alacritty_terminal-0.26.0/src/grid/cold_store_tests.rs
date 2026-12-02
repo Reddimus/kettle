@@ -1812,3 +1812,639 @@ fn decoded_retained_bytes_counts_shared_extras_once() {
         "combining-mark extras undercounted: retained={marks_bytes}, base={base_bytes}"
     );
 }
+
+/// Regrowing a cut multi-record line must continue the existing logical line
+/// across its earlier segments instead of starting a new line at the cut.
+#[test]
+fn regrowing_a_multi_record_cut_line_continues_the_existing_line() {
+    let mut t = terms(10, 4, 200, 2, TINY);
+    // Write a single long open line spanning several blocks under `TINY` caps,
+    // including wide characters and hyperlinks across segment boundaries.
+    for i in 0..16 {
+        feed(
+            &mut t,
+            &format!("\x1b]8;id=r{i};https://example.test/r{i}\x1b\\ab\u{754c}cd\x1b]8;;\x1b\\"),
+        );
+    }
+    assert!(
+        t.1.grid().cold_store().unwrap().sealed_blocks() >= 3,
+        "line should span multiple sealed blocks"
+    );
+
+    // Cut the open line by pulling 1 row into a taller screen, then append
+    // more output to the same line so the cut record regrows into the open
+    // block while earlier segments remain sealed.
+    t.0.resize(TermSize::new(10, 5));
+    t.1.resize(TermSize::new(10, 5));
+    compare_grids(t.0.grid(), t.1.grid(), "after cut", true);
+
+    for i in 0..8 {
+        feed(&mut t, &format!("z{i}\u{754c}q"));
+    }
+    feed(&mut t, "\r\nnext\r\n");
+    compare_grids(t.0.grid(), t.1.grid(), "after regrow", true);
+    t.1.grid().cold_store().unwrap().check_invariants();
+
+    // Narrow and widen across the seam: if regrow had broken the line into a
+    // new line at the cut, column reflow would not join cells across the seam.
+    for &(cols, lines) in &[(7, 5), (15, 5), (6, 5), (12, 5)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("after resize {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+    }
+}
+
+/// Serde serialization after lazy column reflow produces the exact same JSON
+/// as a grid without a cold store, across regular, padded, irregular and cut
+/// open lines, without decoding ordinary cold lines during reflow.
+#[cfg(feature = "serde")]
+#[test]
+fn a_lazily_reflowed_cold_grid_serializes_as_the_grid_without_a_store() {
+    let mut t = terms(12, 4, 200, 2, TINY);
+    // Padded line, wide line, irregular DCH line, erased continuation row, and
+    // an open line spanning multiple blocks.
+    feed(&mut t, &"padded   ".repeat(3));
+    feed(&mut t, "\r\n");
+    feed(&mut t, &"\u{754c}x".repeat(12));
+    feed(&mut t, "\r\n");
+    feed(&mut t, &"wrap".repeat(7));
+    feed(&mut t, "\x1b[1A\x1b[2P\x1b[1B\r\n");
+    feed(&mut t, &"erased".repeat(4));
+    feed(&mut t, "\x1b[2K\r\n");
+    for i in 0..10 {
+        feed(&mut t, &format!("line{i:02}----\r\n"));
+    }
+    feed(&mut t, &"open\u{754c}".repeat(12));
+
+    for &(cols, lines) in &[(7, 4), (17, 4), (9, 5), (14, 4)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("resize {cols}x{lines}"),
+            true,
+        );
+    }
+    let stats = t.1.grid().cold_stats();
+    assert!(stats.reflows >= 4, "{stats:?}");
+    assert_eq!(
+        stats.reflow_ordinary,
+        super::cold::store::DecodeCounts::default(),
+        "ordinary cold lines must not decode during reflow"
+    );
+
+    let model_json = serde_json::to_string(t.1.grid()).expect("serialize model");
+    let restored: Grid<Cell> = serde_json::from_str(&model_json).expect("deserialize");
+    assert!(restored.cold_store().is_none());
+    let mut oracle = t.0.grid().clone();
+    oracle.truncate();
+    assert_eq!(oracle.history_size(), restored.history_size());
+    assert_eq!(oracle.screen_lines(), restored.screen_lines());
+    assert_eq!(oracle.columns(), restored.columns());
+    for line in (oracle.topmost_line().0..oracle.screen_lines() as i32).map(Line) {
+        assert_same_row(&oracle[line], &restored[line], &format!("serde {line:?}"));
+    }
+}
+
+/// The cold store's fixed per-pane footprint stays within 1 KiB.
+#[test]
+fn fixed_store_footprint_stays_within_one_kib() {
+    assert!(
+        ColdStore::fixed_bytes() <= 1024,
+        "ColdStore::fixed_bytes() = {} > 1024",
+        ColdStore::fixed_bytes()
+    );
+}
+
+/// Streaming a single open line well past the scrollback line cap head-trims
+/// the oldest sealed prefix block in place without sealing the open block on
+/// every row, keeping sealed blocks full and matching the oracle through
+/// subsequent resizes.
+#[test]
+fn streaming_single_open_line_past_cap_keeps_full_blocks() {
+    let mut t = terms(40, 4, 200, 4, Caps::PRODUCT);
+    // Stream 1,200 wrapped rows (48 KiB, 6x the line cap) on a single open
+    // line with mixed ASCII, wide chars, and periodic hyperlinks.
+    let mut chunk = String::new();
+    for i in 0..1_200usize {
+        chunk.clear();
+        if i % 100 == 0 {
+            chunk.push_str(&format!(
+                "\x1b]8;id=s{i};https://example.test/s{i}\x1b\\{i:04}\u{754c}abcdef\x1b]8;;\x1b\\"
+            ));
+            chunk.push_str(&"x".repeat(28));
+        } else {
+            chunk.push_str(&format!("{i:04}"));
+            chunk.push_str(&"a".repeat(36));
+        }
+        feed(&mut t, &chunk);
+    }
+    compare_grids(t.0.grid(), t.1.grid(), "after streaming open line", true);
+    let store = t.1.grid().cold_store().unwrap();
+    store.check_invariants();
+    // Without in-place prefix trimming, each eviction after row 200 would seal
+    // a 1-row block (> 900 seals). Full blocks stay under a handful of seals.
+    assert!(
+        store.sealed_blocks() <= 4,
+        "expected full blocks, got {} sealed blocks",
+        store.sealed_blocks()
+    );
+    assert!(
+        store.stats().blocks_sealed <= 12,
+        "evictions sealed the open block too often: {:?}",
+        store.stats()
+    );
+    assert_eq!(t.0.hyperlink_budget().used(), t.1.hyperlink_budget().used());
+
+    // Resize both narrower and wider across the head-trimmed open line.
+    for &(cols, lines) in &[(25, 4), (63, 6), (19, 4)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("after resize {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+    }
+}
+
+/// A head-trimmed, tail-cut regular open line at its written width splits
+/// cleanly instead of regrowing into an irregular open line when an irregular
+/// row arrives, preserving `State::h` reflow coordinates across reads,
+/// evictions, and subsequent column reflows.
+#[test]
+fn head_trimmed_cut_regular_open_line_splits_on_irregular_row() {
+    use super::cold::reference::reflow_ref;
+    use crate::term::cell::Flags;
+
+    let width = 5;
+    let caps = Caps {
+        block_text: 4096,
+        block_attr: 4096,
+        block_layout: 4096,
+        block_records: 2,
+        seg_cells: 10,
+        seg_text: 64,
+    };
+    let mut store = ColdStore::new(width, caps);
+    let mut oracle: Vec<Row<Cell>> = Vec::new();
+
+    // Row 0: 4 narrow cells + printed leading spacer before a wide char on row 1.
+    let mut r0: Row<Cell> = Row::new(width);
+    for (col, ch) in ['a', 'b', 'c', 'd'].into_iter().enumerate() {
+        r0[Column(col)].c = ch;
+    }
+    r0[Column(4)]
+        .flags
+        .insert(Flags::LEADING_WIDE_CHAR_SPACER | Flags::WRAPLINE);
+
+    // Row 1: wide char + spacer + 3 narrow cells, wrapping into block 1.
+    let mut r1: Row<Cell> = Row::new(width);
+    r1[Column(0)].c = '\u{754c}';
+    r1[Column(0)].flags.insert(Flags::WIDE_CHAR);
+    r1[Column(1)].c = ' ';
+    r1[Column(1)].flags.insert(Flags::WIDE_CHAR_SPACER);
+    r1[Column(2)].c = 'e';
+    r1[Column(3)].c = 'f';
+    r1[Column(4)].c = 'g';
+    r1[Column(4)].flags.insert(Flags::WRAPLINE);
+
+    // Row 2 & Row 3: two more regular wrapping rows in block 1.
+    let mut r2: Row<Cell> = Row::new(width);
+    for (col, ch) in ['h', 'i', 'j', 'k', 'l'].into_iter().enumerate() {
+        r2[Column(col)].c = ch;
+    }
+    r2[Column(4)].flags.insert(Flags::WRAPLINE);
+
+    let mut r3: Row<Cell> = Row::new(width);
+    for (col, ch) in ['m', 'n', 'o', 'p', 'q'].into_iter().enumerate() {
+        r3[Column(col)].c = ch;
+    }
+    r3[Column(4)].flags.insert(Flags::WRAPLINE);
+
+    for r in [&r0, &r1] {
+        store.push_row(&r[..], width);
+        oracle.push(r.clone());
+    }
+    store.seal();
+    for r in [&r2, &r3] {
+        store.push_row(&r[..], width);
+        oracle.push(r.clone());
+    }
+    store.seal();
+    assert_eq!(store.sealed_blocks(), 2);
+
+    // Head-trim row 0 (`st.h = 4` in reflow coordinates, 5 written cells).
+    assert_eq!(store.evict_front(1), 1);
+    oracle.remove(0);
+
+    // Tail-cut row 3 (`has_cut = true`, `open = None`).
+    let popped = store.pop_back_rows(1);
+    assert_eq!(popped.len(), 1);
+    assert_same_row(&oracle.pop().unwrap(), &popped[0], "popped tail");
+
+    // Push an irregular row (interior `WRAPLINE` at col 1, closed line).
+    let mut irreg: Row<Cell> = Row::new(width);
+    irreg[Column(0)].c = 'X';
+    irreg[Column(1)].c = 'Y';
+    irreg[Column(1)].flags.insert(Flags::WRAPLINE);
+    irreg[Column(2)].c = 'Z';
+    store.push_row(&irreg[..], 3);
+    oracle.push(irreg);
+
+    store.check_invariants();
+    assert_eq!(store.rows(), oracle.len() as u64);
+    for (i, expected) in oracle.iter().enumerate() {
+        let id = store.base() + i as u64;
+        assert_same_row(expected, &store.row(id), &format!("row {i} after split"));
+    }
+
+    // Reflow both narrower and wider and check against the reference loop.
+    let (oracle_narrow, _) = reflow_ref(oracle.clone(), width, 3);
+    let mut store_narrow = store.clone();
+    store_narrow.reflow(3, store_narrow.base());
+    store_narrow.check_invariants();
+    assert_eq!(store_narrow.rows(), oracle_narrow.len() as u64);
+    for (i, expected) in oracle_narrow.iter().enumerate() {
+        assert_same_row(
+            expected,
+            &store_narrow.row(store_narrow.base() + i as u64),
+            &format!("narrow row {i}"),
+        );
+    }
+
+    let (oracle_wide, _) = reflow_ref(oracle, width, 8);
+    let mut store_wide = store.clone();
+    store_wide.reflow(8, store_wide.base());
+    store_wide.check_invariants();
+    assert_eq!(store_wide.rows(), oracle_wide.len() as u64);
+    for (i, expected) in oracle_wide.iter().enumerate() {
+        assert_same_row(
+            expected,
+            &store_wide.row(store_wide.base() + i as u64),
+            &format!("wide row {i}"),
+        );
+    }
+}
+
+/// Head-trimming an interior `split_open` line whose surviving last row ends
+/// with a linked `LEADING_WIDE_CHAR_SPACER` keeps both the hyperlink and its
+/// OSC 8 budget charge even when the store's newest line does not end with a
+/// leading spacer.
+#[test]
+fn head_trim_split_open_line_keeps_trailing_leading_spacer_hyperlink() {
+    use crate::term::cell::{Flags, HyperlinkBudget};
+
+    let width = 5;
+    let budget = HyperlinkBudget::new(4096);
+    let link = budget.admit(
+        Some("lead".to_string()),
+        "https://example.test/lead-spacer".to_string(),
+    );
+    assert!(!link.is_refused());
+    let charge = budget.used();
+    assert!(charge > 0);
+
+    let mut store = ColdStore::new(width, Caps::PRODUCT);
+
+    let make_plain_wrap = |start: u8| {
+        let mut row: Row<Cell> = Row::new(width);
+        for col in 0..width {
+            row[Column(col)].c = (start + col as u8) as char;
+        }
+        row[Column(width - 1)].flags.insert(Flags::WRAPLINE);
+        row
+    };
+    let r0 = make_plain_wrap(b'0');
+    let r1 = make_plain_wrap(b'a');
+
+    // Row 2 ends with a `LEADING_WIDE_CHAR_SPACER` carrying the sole reference
+    // to `link`.
+    let mut r2: Row<Cell> = Row::new(width);
+    for (col, ch) in ['p', 'q', 'r', 's'].into_iter().enumerate() {
+        r2[Column(col)].c = ch;
+    }
+    r2[Column(4)]
+        .flags
+        .insert(Flags::LEADING_WIDE_CHAR_SPACER | Flags::WRAPLINE);
+    r2[Column(4)].set_hyperlink(Some(link.clone()));
+
+    store.push_row(&r0[..], width);
+    store.push_row(&r1[..], width);
+    store.push_row(&r2[..], width);
+    store.seal();
+    drop(r2);
+    drop(link);
+    assert_eq!(budget.used(), charge);
+
+    // Head-trim row 0 (`st.h = width`, `open_ends_lead = true`).
+    assert_eq!(store.evict_front(1), 1);
+    assert_eq!(budget.used(), charge);
+
+    // Push a non-wrapping narrow row whose col 0 is not `WIDE_CHAR`, splitting
+    // the head-trimmed prefix (`split_open = true`, `keep_lead = true`, and
+    // clearing `store.open_ends_lead` to `false`).
+    let mut r3: Row<Cell> = Row::new(width);
+    r3[Column(0)].c = 'x';
+    r3[Column(1)].c = 'y';
+    store.push_row(&r3[..], 2);
+    store.check_invariants();
+    assert_eq!(budget.used(), charge);
+
+    // Head-trim row 1 from the interior `split_open` line: row 2 stays live, so
+    // its trailing leading-spacer link and budget charge must stay intact.
+    assert_eq!(store.evict_front(1), 1);
+    store.check_invariants();
+    assert_eq!(
+        budget.used(),
+        charge,
+        "trailing leading-spacer link was pruned from a live split_open line"
+    );
+    let survived = store.row(store.base());
+    assert!(
+        survived[Column(4)]
+            .flags
+            .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+    );
+    assert_eq!(
+        survived[Column(4)]
+            .hyperlink()
+            .as_ref()
+            .map(|h| h.uri()),
+        Some("https://example.test/lead-spacer")
+    );
+    drop(survived);
+
+    // Evicting row 2 releases the link charge cleanly.
+    assert_eq!(store.evict_front(1), 1);
+    assert_eq!(budget.used(), 0);
+}
+
+/// Post-resize natural trivial records take the direct fast path across
+/// `visit_rows`, `row_end`, and `row_occupied` without per-row allocations or
+/// block decoding for metadata queries, while matching the oracle across
+/// single-row, multi-row, empty, and tail-empty lines.
+#[test]
+fn post_resize_trivial_reads_use_fast_path_and_match_oracle() {
+    use super::cold::alloc_count;
+
+    let mut t = terms(80, 6, 10_000, 8, Caps::PRODUCT);
+    let mut text = String::new();
+    for i in 0..240usize {
+        if i % 25 == 0 {
+            text.push_str("\r\n");
+        } else if i % 17 == 0 {
+            // Wrapped multi-row ASCII line.
+            text.push_str(&format!("wrap-{i:04}-"));
+            text.push_str(&"x".repeat(120));
+            text.push_str("\r\n");
+        } else if i % 19 == 0 {
+            // Line with erased trailing cells (`tail_empty > 0`).
+            text.push_str(&format!("pad-{i:04}-"));
+            text.push_str(&"y".repeat(90));
+            text.push_str("\x1b[2K\r\n");
+        } else {
+            text.push_str(&format!(
+                "line {i:04}: ordinary ascii log payload for post-resize reads\r\n"
+            ));
+        }
+    }
+    feed(&mut t, &text);
+
+    for &(cols, lines) in &[(40, 6), (80, 6), (120, 6), (35, 6), (80, 6)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("post-resize trivial {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+    }
+
+    // After returning to 80 cols (`enc.written == false`), warm layout cache
+    // on the oldest sealed block, then verify `row_end` and `row_occupied`
+    // decode zero blocks and perform zero heap allocations across the block.
+    let copy = t.1.grid().clone();
+    let store = copy.cold_store().unwrap();
+    let base = store.base();
+    let probe_count = store.rows().min(160);
+    assert!(probe_count >= 100);
+    let _ = store.row_end(base);
+    let dec_before = store.stats().blocks_decoded;
+    let (_, allocs) = alloc_count::allocations(|| {
+        for off in 0..probe_count {
+            let id = base + off;
+            let _ = store.row_end(id);
+            let _ = store.row_occupied(id);
+        }
+    });
+    assert_eq!(
+        store.stats().blocks_decoded,
+        dec_before,
+        "trivial post-resize metadata queries must not decode blocks"
+    );
+    // Only the rare `tail_empty` records with stored states fall back to
+    // `resolve_line`; ordinary natural trivial records allocate nothing.
+    assert!(
+        allocs < probe_count,
+        "post-resize trivial metadata queries fell off the fast path ({allocs} allocs for {probe_count} rows)"
+    );
+}
+
+/// Resizing a single continuing non-trivial line spanning many sealed blocks
+/// matches the oracle, prunes dead links in place, and keeps peak transient
+/// heap usage bounded by O(1) layouts rather than O(blocks) layouts.
+#[test]
+fn reflow_of_multi_block_continuing_line_is_exact_and_bounds_transient_memory() {
+    use super::cold::alloc_count;
+
+    // Small block caps so a single non-trivial continuing line spans >= 15 blocks.
+    let caps = Caps {
+        block_text: 256,
+        block_attr: 256,
+        block_layout: 1024,
+        block_records: 2,
+        seg_cells: 36,
+        seg_text: 64,
+    };
+    let mut t = terms(12, 4, 5_000, 4, caps);
+    for i in 0..360usize {
+        if i % 15 == 0 {
+            feed(
+                &mut t,
+                &format!("\x1b]8;id=m{i};https://example.test/m{i}\x1b\\a\u{754c}b\x1b]8;;\x1b\\"),
+            );
+        } else {
+            feed(&mut t, "x\u{754c}y");
+        }
+    }
+    let blocks = t.1.grid().cold_store().unwrap().sealed_blocks();
+    assert!(
+        blocks >= 15,
+        "expected continuing line across >= 15 sealed blocks, got {blocks}"
+    );
+
+    // Narrow and widen while the line is still open (carry cuts interior blocks),
+    // then close the line and resize again.
+    for &(cols, lines) in &[(7, 4), (19, 4), (5, 4)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("open multi-block resize {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+        assert_eq!(
+            t.0.hyperlink_budget().used(),
+            t.1.hyperlink_budget().used(),
+            "hyperlink budget drift after open resize {cols}x{lines}"
+        );
+    }
+
+    feed(&mut t, "tail\r\n");
+    for &(cols, lines) in &[(13, 4), (6, 4), (17, 4)] {
+        t.0.resize(TermSize::new(cols, lines));
+        t.1.resize(TermSize::new(cols, lines));
+        compare_grids(
+            t.0.grid(),
+            t.1.grid(),
+            &format!("closed multi-block resize {cols}x{lines}"),
+            true,
+        );
+        t.1.grid().cold_store().unwrap().check_invariants();
+    }
+    assert_eq!(
+        t.1.grid().cold_stats().reflow_ordinary,
+        super::cold::store::DecodeCounts::default()
+    );
+
+    // Memory check: build a single continuing non-trivial line spanning >= 30
+    // layout-capped blocks using alternating 1-scalar and 2-scalar narrow cells
+    // (large `Layout::map` per block, zero `Shape` runs) and confirm peak live
+    // heap delta during `reflow` stays O(1) in block count rather than O(blocks).
+    let big_caps = Caps {
+        block_text: 64 * 1024,
+        block_attr: 64 * 1024,
+        block_layout: 16 * 1024,
+        block_records: 8,
+        seg_cells: 16 * 1024,
+        seg_text: 32 * 1024,
+    };
+    let mut store = ColdStore::new(10, big_caps);
+    let mut alt_row: Row<Cell> = Row::new(10);
+    for c in 0..10 {
+        alt_row[Column(c)].c = 'e';
+        if c % 2 == 1 {
+            alt_row[Column(c)].push_zerowidth('\u{301}');
+        }
+    }
+    alt_row[Column(9)].flags.insert(Flags::WRAPLINE);
+    for _ in 0..30_000 {
+        store.push_row(&alt_row[..], 10);
+    }
+    let mut end_row: Row<Cell> = Row::new(10);
+    end_row[Column(0)].c = '.';
+    store.push_row(&end_row[..], 1);
+    store.seal();
+    let sealed = store.sealed_blocks();
+    assert!(sealed >= 30, "expected >= 30 sealed blocks, got {sealed}");
+
+    let (_, peak_delta) = alloc_count::peak_live_delta(|| {
+        store.reflow(7, store.base());
+    });
+    store.check_invariants();
+    // Each 16 KiB layout frame expands to ~64 KiB of `Layout::map` entries
+    // (~2 MiB+ if all `sealed` layouts stayed live at once). With incremental
+    // shape assembly, only one block's `Layout` is ever live at a time.
+    assert!(
+        peak_delta < 512 * 1024,
+        "reflow retained O(blocks) layouts: peak_delta={peak_delta}, blocks={sealed}"
+    );
+}
+
+/// Walking metadata queries (`row_end`, `row_occupied`) across a widened wide
+/// line with a large `State::alive` borrows the stored state without cloning
+/// `alive`, and `ColdStore::stored_bytes` accounts for `alive`'s heap storage.
+#[test]
+fn widened_wide_line_metadata_queries_do_not_clone_alive_and_stored_bytes_counts_alive() {
+    use super::cold::alloc_count;
+
+    let mut store = ColdStore::new(3, Caps::PRODUCT);
+    // Build one continuous wide line of 600 rows at width 3: each row holds
+    // one wide char (cols 0..1) and a `LEADING_WIDE_CHAR_SPACER` at col 2.
+    let mut row: Row<Cell> = Row::new(3);
+    row[Column(0)].c = '\u{754c}';
+    row[Column(0)].flags.insert(Flags::WIDE_CHAR);
+    row[Column(1)].c = ' ';
+    row[Column(1)].flags.insert(Flags::WIDE_CHAR_SPACER);
+    row[Column(2)]
+        .flags
+        .insert(Flags::LEADING_WIDE_CHAR_SPACER | Flags::WRAPLINE);
+    for _ in 0..600 {
+        store.push_row(&row[..], 3);
+    }
+    let mut last: Row<Cell> = Row::new(3);
+    last[Column(0)].c = '\u{754c}';
+    last[Column(0)].flags.insert(Flags::WIDE_CHAR);
+    last[Column(1)].c = ' ';
+    last[Column(1)].flags.insert(Flags::WIDE_CHAR_SPACER);
+    store.push_row(&last[..], 2);
+    store.seal();
+
+    let bytes_before_widen = store.stored_bytes();
+    // Widen 3 -> 5: every second written leading spacer (~300 positions,
+    // >= 2,400 bytes) stays alive in `State::alive`.
+    store.reflow(5, store.base());
+    store.check_invariants();
+    let bytes_after_widen = store.stored_bytes();
+    assert!(
+        bytes_after_widen >= bytes_before_widen + 2_000,
+        "stored_bytes did not account for State::alive: before={bytes_before_widen}, after={bytes_after_widen}"
+    );
+
+    let rows = store.rows();
+    assert!(rows >= 250);
+    // Warm the layout cache before measuring per-row allocations.
+    let base = store.base();
+    let _ = store.row_end(base);
+    let (_, bytes_alloc) = alloc_count::allocated_bytes(|| {
+        for off in 0..rows {
+            let id = base + off;
+            let end = store.row_end(id);
+            let occ = store.row_occupied(id);
+            if off + 1 < rows {
+                assert!(end.wraps);
+                assert_eq!(occ, Column(5));
+            } else {
+                assert!(!end.wraps);
+            }
+        }
+    });
+    // Cloning a >= 2,400-byte `State::alive` on every `row_end` and
+    // `row_occupied` call across >= 250 rows would allocate > 1.2 MiB.
+    assert!(
+        bytes_alloc < 256 * 1024,
+        "metadata walk cloned State::alive per row ({bytes_alloc} bytes across {rows} rows)"
+    );
+
+    // Narrowing drops all surviving leading spacers and shrinks `stored_bytes`.
+    store.reflow(3, store.base());
+    store.check_invariants();
+    assert!(
+        store.stored_bytes() + 2_000 <= bytes_after_widen,
+        "stored_bytes did not drop after narrowing cleared State::alive"
+    );
+}

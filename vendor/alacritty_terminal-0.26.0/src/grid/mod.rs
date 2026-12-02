@@ -16,6 +16,8 @@ pub mod cold;
 #[cfg(test)]
 mod cold_store_tests;
 #[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
 mod compact_tests;
 pub mod resize;
 mod row;
@@ -130,6 +132,14 @@ pub trait GridCell: Sized {
     #[doc(hidden)]
     #[inline]
     fn cold_cells(cells: &[Self]) -> Option<&[Cell]> {
+        let _ = cells;
+        None
+    }
+
+    /// `cells` as this cell type, if it is [`Cell`].
+    #[doc(hidden)]
+    #[inline]
+    fn from_cold_cells(cells: Vec<Cell>) -> Option<Vec<Self>> {
         let _ = cells;
         None
     }
@@ -318,8 +328,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// occupies the same `Line`; a discard that skips it makes those anchors
     /// quietly wrong instead of visibly stale.
     #[inline]
-    fn forget_oldest_rows(&mut self, count: usize) {
-        self.history_origin = self.history_origin.saturating_add(count as u64);
+    fn forget_oldest_rows(&mut self, count: u64) {
+        self.history_origin = self.history_origin.saturating_add(count);
     }
 
     /// Update the size of the scrollback history.

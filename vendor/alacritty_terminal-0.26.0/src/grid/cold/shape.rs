@@ -182,6 +182,107 @@ impl Shape {
         self.k0 = self.k0.saturating_add(rows);
     }
 
+    /// Append the line's next record, truncated to `reflow_limit` reflow cells
+    /// (`<= rec.reflow()`). `nonempty` is the exact reflow end of the last
+    /// non-empty cell within `0..reflow_limit`. When `keep_lead` is true, a
+    /// `K_LEAD` unit sitting right at `reflow_limit` is kept too so its
+    /// written position stays addressable via [`Shape::lead_at`]. `cont` says
+    /// whether the line continues past this record (or stays open).
+    pub(crate) fn push_record_cut(
+        &mut self,
+        rec: &RecMeta,
+        entries: &[(u8, u32)],
+        reflow_limit: u32,
+        nonempty: u32,
+        keep_lead: bool,
+        cont: bool,
+    ) {
+        let start = self.d;
+        let w0 = u64::from(self.w0.max(1));
+        let before = self.written;
+        let target = u64::from(reflow_limit);
+        if rec.trivial {
+            let take = target.min(u64::from(rec.cells));
+            self.push_units(super::codec::K_NARROW, take);
+        } else {
+            let mut taken = 0u64;
+            for &(tag, count) in entries {
+                let kind = tag_kind(tag);
+                if kind == K_LEAD {
+                    if taken < target || (taken == target && keep_lead) {
+                        self.push_units(K_LEAD, u64::from(count));
+                    }
+                    if taken >= target {
+                        break;
+                    }
+                    continue;
+                }
+                if taken >= target {
+                    break;
+                }
+                let rem = target - taken;
+                let per = if kind == K_WIDE { 2 } else { 1 };
+                let fit = rem / per;
+                let take = u64::from(count).min(fit);
+                if take > 0 {
+                    self.push_units(kind, take);
+                    taken += take * per;
+                }
+                if taken >= target {
+                    // A K_LEAD sitting immediately at `target` may follow in
+                    // the next entry; keep looping only if `keep_lead`.
+                    if !keep_lead {
+                        break;
+                    }
+                }
+            }
+        }
+        if self.lead_end && !cont {
+            self.take_lead_end();
+        }
+        let ne = u64::from(nonempty).min(target);
+        if ne > 0 {
+            self.n = start + ne;
+        }
+        let cells = self.written - before;
+        let rows = if cont {
+            cells / w0
+        } else {
+            cells.div_ceil(w0).max(1)
+        };
+        self.k0 = self.k0.saturating_add(rows);
+    }
+
+    /// Record that an open line's last cold row ends with a leading spacer, so
+    /// reflow position `self.d` (the first hot cell) is a wide character even
+    /// when no record storing it remains cold.
+    pub(crate) fn mark_wide_end(&mut self) {
+        if !self.is_wide(self.d) {
+            self.push_wide(self.d, 1, 0);
+            self.lead_end = true;
+        }
+    }
+
+    /// Clear any trailing implied wide cell at `self.d` when an open line's
+    /// last cold row no longer ends with a leading spacer at the active width.
+    pub(crate) fn clear_lead_end(&mut self) {
+        if self.lead_end {
+            self.take_lead_end();
+        }
+    }
+
+    /// Finish a single complete record built directly through [`Shape::push_units`]
+    /// (without [`Shape::push_record`]), dropping any trailing implied wide cell
+    /// and setting `n` and `k0`.
+    pub(crate) fn finish_single_record(&mut self, tail_empty: u64, extra_rows: u64) {
+        if self.lead_end {
+            self.take_lead_end();
+        }
+        self.n = self.d.saturating_sub(tail_empty);
+        let w0 = u64::from(self.w0.max(1));
+        self.k0 = self.written.div_ceil(w0).max(1).saturating_add(extra_rows);
+    }
+
     /// Append `count` units of `kind` (a cell-map entry). Positions
     /// saturate; a line cannot hold `u64::MAX` cells.
     pub fn push_units(&mut self, kind: u8, count: u64) {

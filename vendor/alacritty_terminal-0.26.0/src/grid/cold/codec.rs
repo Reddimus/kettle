@@ -607,6 +607,11 @@ impl BlockBuilder {
         self.rec_cells as usize
     }
 
+    /// Reflow cells in the open record (excluding leading spacers).
+    pub(crate) fn rec_reflow(&self) -> u64 {
+        self.rec_reflow
+    }
+
     /// Bytes of text in the open record.
     pub fn rec_text(&self) -> usize {
         self.text.len() - self.rec_text_start
@@ -1389,6 +1394,338 @@ pub fn parse_layout(block: &Block, scratch: &mut Vec<u8>) -> Option<Layout> {
     parse_layout_bytes(scratch, block.records as usize, block.width as usize)
 }
 
+/// Recount the rows of every live record in `block` directly from its
+/// decompressed layout bytes without building a [`Layout`] or per-line
+/// [`super::shape::Shape`] for ordinary natural lines.
+///
+/// The caller must guarantee that `block` holds no irregular lines, no stored
+/// states, no cut records, no link uses to prune, no open newest line, and
+/// does not straddle the view's bottom edge. Returns `Err(())` when any live
+/// record continues (`cont = true`) or the layout is malformed, leaving
+/// `new_states` cleared so the caller can take the general path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recount_layout_fast(
+    block: &Block,
+    live: Range<u32>,
+    from: u32,
+    to: u32,
+    block_written: bool,
+    scratch: &mut Vec<u8>,
+    shape_scratch: &mut super::shape::Shape,
+    new_states: &mut Vec<(u32, super::rewrap::State)>,
+) -> Result<u64, ()> {
+    new_states.clear();
+    let res = recount_layout_fast_inner(
+        block,
+        live,
+        from,
+        to,
+        block_written,
+        scratch,
+        shape_scratch,
+        new_states,
+    );
+    if res.is_err() {
+        new_states.clear();
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recount_layout_fast_inner(
+    block: &Block,
+    live: Range<u32>,
+    from: u32,
+    to: u32,
+    block_written: bool,
+    scratch: &mut Vec<u8>,
+    shape_scratch: &mut super::shape::Shape,
+    new_states: &mut Vec<(u32, super::rewrap::State)>,
+) -> Result<u64, ()> {
+    if from < 2
+        || to < 2
+        || block.width == 0
+        || block.width as usize > MAX_WIDTH
+        || block.layout.raw_len as usize > MAX_LAYOUT_BYTES
+    {
+        return Err(());
+    }
+    block.layout.unpack_into(scratch).ok_or(())?;
+    let records = block.records as usize;
+    if records > MAX_BLOCK_RECORDS
+        || records > scratch.len() / 2
+        || live.end as usize > records
+        || live.start > live.end
+    {
+        return Err(());
+    }
+    let mut r = Reader::new(scratch);
+    let mut total_cells = 0usize;
+    let c = u64::from(to.max(1));
+    let per_row = c / 2;
+    let c_even = c % 2 == 0;
+    let widening = to > from;
+    let mut total_rows = 0u64;
+
+    for rec_idx in 0..records {
+        let header = r.byte().ok_or(())?;
+        if header & !H_ALL != 0 {
+            return Err(());
+        }
+        let trivial = header & H_TRIVIAL != 0;
+        let cont = header & H_CONT != 0;
+        let has_tail = header & H_TAIL != 0;
+        let room = (MAX_BLOCK_CELLS - total_cells) as u64;
+        let is_live = rec_idx >= live.start as usize && rec_idx < live.end as usize;
+
+        if is_live && cont {
+            return Err(());
+        }
+
+        if !is_live {
+            let mut cells = 0u64;
+            let mut leads = 0u64;
+            if trivial {
+                let units = r.at_most(room).ok_or(())?;
+                cells = units;
+            } else {
+                let entries = r.varint().ok_or(())?;
+                if entries > (r.remaining() / 2) as u64 {
+                    return Err(());
+                }
+                for _ in 0..entries {
+                    let tag = r.byte().ok_or(())?;
+                    if tag & 0x80 != 0 {
+                        return Err(());
+                    }
+                    let count = r.at_most(room).ok_or(())?;
+                    if count == 0 {
+                        return Err(());
+                    }
+                    let kind = tag_kind(tag);
+                    let w = if kind == K_WIDE { 2 } else { 1 };
+                    cells += count * w;
+                    if cells > room {
+                        return Err(());
+                    }
+                    if kind == K_LEAD {
+                        leads += count;
+                    }
+                }
+            }
+            if has_tail {
+                let reflow = cells - leads;
+                let _ = r.at_most(reflow).ok_or(())?;
+                let extra = r.at_most(1).ok_or(())?;
+                if cont && extra != 0 {
+                    return Err(());
+                }
+            }
+            if cont && cells as usize % block.width as usize != 0 {
+                return Err(());
+            }
+            total_cells += cells as usize;
+            continue;
+        }
+
+        if has_tail {
+            shape_scratch.clear(block.width);
+            let mut cells = 0u64;
+            let mut leads = 0u64;
+            if trivial {
+                let units = r.at_most(room).ok_or(())?;
+                cells = units;
+                shape_scratch.push_units(K_NARROW, units);
+            } else {
+                let entries = r.varint().ok_or(())?;
+                if entries > (r.remaining() / 2) as u64 {
+                    return Err(());
+                }
+                for _ in 0..entries {
+                    let tag = r.byte().ok_or(())?;
+                    if tag & 0x80 != 0 {
+                        return Err(());
+                    }
+                    let count = r.at_most(room).ok_or(())?;
+                    if count == 0 {
+                        return Err(());
+                    }
+                    let kind = tag_kind(tag);
+                    let w = if kind == K_WIDE { 2 } else { 1 };
+                    cells += count * w;
+                    if cells > room {
+                        return Err(());
+                    }
+                    if kind == K_LEAD {
+                        leads += count;
+                    }
+                    shape_scratch.push_units(kind, count);
+                }
+            }
+            let reflow = cells - leads;
+            let tail_empty = r.at_most(reflow).ok_or(())?;
+            let extra_rows = r.at_most(1).ok_or(())?;
+            total_cells += cells as usize;
+            shape_scratch.finish_single_record(tail_empty, extra_rows);
+            let st = if block_written {
+                super::rewrap::written_state(shape_scratch)
+            } else {
+                super::rewrap::natural(shape_scratch, 0, from, false)
+            };
+            let next = super::rewrap::step(shape_scratch, &st, from, to);
+            total_rows = total_rows.saturating_add(next.k);
+            if !super::rewrap::is_natural(shape_scratch, &next, to) {
+                new_states.push((rec_idx as u32, next));
+            }
+        } else if trivial {
+            let units = r.at_most(room).ok_or(())?;
+            total_cells += units as usize;
+            total_rows = total_rows.saturating_add(units.div_ceil(c).max(1));
+        } else {
+            let entries = r.varint().ok_or(())?;
+            if entries > (r.remaining() / 2) as u64 {
+                return Err(());
+            }
+            let map_pos = r.pos;
+            let mut cells = 0u64;
+            let mut rows = 0u64;
+            let mut col = 0u64;
+            let mut saw_lead = false;
+            for _ in 0..entries {
+                let tag = r.byte().ok_or(())?;
+                if tag & 0x80 != 0 {
+                    return Err(());
+                }
+                let count = r.at_most(room).ok_or(())?;
+                if count == 0 {
+                    return Err(());
+                }
+                let kind = tag_kind(tag);
+                match kind {
+                    K_NARROW => {
+                        cells += count;
+                        if cells > room {
+                            return Err(());
+                        }
+                        let tot = col + count;
+                        if tot < c {
+                            col = tot;
+                        } else if tot == c {
+                            rows += 1;
+                            col = 0;
+                        } else {
+                            rows += tot / c;
+                            col = tot % c;
+                        }
+                    }
+                    K_WIDE => {
+                        cells += count * 2;
+                        if cells > room {
+                            return Err(());
+                        }
+                        if count == 1 {
+                            if col + 2 <= c {
+                                col += 2;
+                                if col == c {
+                                    rows += 1;
+                                    col = 0;
+                                }
+                            } else {
+                                rows += 1;
+                                if c == 2 {
+                                    rows += 1;
+                                    col = 0;
+                                } else {
+                                    col = 2;
+                                }
+                            }
+                        } else {
+                            let fit = (c - col) / 2;
+                            if count <= fit {
+                                col += count * 2;
+                                if col == c {
+                                    rows += 1;
+                                    col = 0;
+                                }
+                            } else {
+                                rows += 1;
+                                let rem = count - fit;
+                                if c_even {
+                                    rows += rem / per_row;
+                                    col = (rem % per_row) * 2;
+                                } else {
+                                    let full = (rem - 1) / per_row;
+                                    rows += full;
+                                    col = (rem - full * per_row) * 2;
+                                }
+                            }
+                        }
+                    }
+                    K_WIDE_LONE => {
+                        cells += count;
+                        if cells > room {
+                            return Err(());
+                        }
+                        if count == 1 {
+                            if col + 1 < c {
+                                col += 1;
+                            } else {
+                                rows += 1;
+                                col = 1;
+                            }
+                        } else {
+                            let take = count.min(c - 1 - col);
+                            col += take;
+                            let rem = count - take;
+                            if rem > 0 {
+                                rows += 1;
+                                let full = (rem - 1) / (c - 1);
+                                rows += full;
+                                col = rem - full * (c - 1);
+                            }
+                        }
+                    }
+                    K_LEAD => {
+                        cells += count;
+                        if cells > room {
+                            return Err(());
+                        }
+                        saw_lead = true;
+                    }
+                    _ => unreachable!("2-bit unit kind"),
+                }
+            }
+            total_cells += cells as usize;
+            if widening && block_written && saw_lead {
+                shape_scratch.clear(block.width);
+                let mut rr = Reader {
+                    buf: scratch,
+                    pos: map_pos,
+                };
+                for _ in 0..entries {
+                    let tag = rr.byte().ok_or(())?;
+                    let count = rr.varint().ok_or(())?;
+                    shape_scratch.push_units(tag_kind(tag), count);
+                }
+                shape_scratch.finish_single_record(0, 0);
+                let st = super::rewrap::written_state(shape_scratch);
+                let next = super::rewrap::step(shape_scratch, &st, from, to);
+                total_rows = total_rows.saturating_add(next.k);
+                if !super::rewrap::is_natural(shape_scratch, &next, to) {
+                    new_states.push((rec_idx as u32, next));
+                }
+            } else {
+                let k = (rows + u64::from(col > 0)).max(1);
+                total_rows = total_rows.saturating_add(k);
+            }
+        }
+    }
+    if !r.done() {
+        return Err(());
+    }
+    Ok(total_rows)
+}
+
 fn parse_layout_bytes(raw: &[u8], records: usize, width: usize) -> Option<Layout> {
     // A record takes at least two bytes.
     if records > MAX_BLOCK_RECORDS || records > raw.len() / 2 {
@@ -1695,4 +2032,64 @@ fn proto_cell(k: &AttrKey, link: &dyn Fn(usize) -> Option<Option<Hyperlink>>) ->
         cell.extra = Some(Arc::new(CellExtra::default()));
     }
     Some(cell)
+}
+
+#[cfg(test)]
+mod recount_tests {
+    use super::*;
+    use crate::grid::Row;
+    use crate::index::Column;
+
+    #[test]
+    fn recount_layout_fast_clears_states_on_truncated_layout_error() {
+        let width = 8;
+        let mut b = BlockBuilder::new(width);
+        // First record: padded line (`has_tail = true`) that narrows into a
+        // non-natural state (`l < shape.d`), pushing into `new_states`.
+        let mut r0: Row<Cell> = Row::new(width);
+        r0[Column(0)].c = 'a';
+        r0[Column(1)].c = 'b';
+        r0[Column(width - 1)].flags.insert(Flags::WRAPLINE);
+        let r1: Row<Cell> = Row::new(width);
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&r0[..], width, true);
+        b.push_cells(&r1[..], 0, false);
+        b.end_record(false, 1);
+
+        // Second record: ordinary line whose bytes will be truncated below.
+        let mut r2: Row<Cell> = Row::new(width);
+        r2[Column(0)].c = 'z';
+        b.begin_line();
+        b.begin_record();
+        b.push_cells(&r2[..], 1, false);
+        b.end_record(false, 0);
+
+        let mut block = b.seal();
+        let mut raw = Vec::new();
+        assert!(block.layout.unpack_into(&mut raw).is_some());
+        // Truncate inside the second record so `recount_layout_fast` hits an
+        // early `?` exit after pushing record 0's state into `new_states`.
+        raw.pop();
+        block.layout = Frame::pack(&raw, false);
+
+        let mut scratch = Vec::new();
+        let mut shape = super::super::shape::Shape::new(width as u32);
+        let mut states = Vec::new();
+        let res = recount_layout_fast(
+            &block,
+            0..2,
+            width as u32,
+            4,
+            true,
+            &mut scratch,
+            &mut shape,
+            &mut states,
+        );
+        assert!(res.is_err());
+        assert!(
+            states.is_empty(),
+            "recount_layout_fast left partial states on error: {states:?}"
+        );
+    }
 }

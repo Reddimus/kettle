@@ -464,6 +464,11 @@ impl GridCell for Cell {
         Some(cells)
     }
 
+    #[inline]
+    fn from_cold_cells(cells: Vec<Cell>) -> Option<Vec<Self>> {
+        Some(cells)
+    }
+
     /// Moves the run with one copy and refills it from one default cell,
     /// rather than taking each cell and building each default.
     fn take_cells(cells: &mut [Self], into: &mut Vec<Self>) {
