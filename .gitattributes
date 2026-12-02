@@ -38,11 +38,6 @@ crates/kettle-ui/testdata/session-restore/*.content -text
 
 # Preserve upstream license and notice bytes, including their final newlines.
 docs/licenses/merman/*/LICENSE* -text
+docs/licenses/merman/*/LICENSES/** -text
 docs/licenses/merman/*/THIRD_PARTY_NOTICES.md -text
 docs/licenses/merman/*/THIRD_PARTY_LICENSES/** -text
-
-# hayro-syntax is the crates.io 0.8.0 release plus one upstream commit
-# (vendor/README.md), kept byte for byte so `diff -r` against the release shows
-# only that commit: upstream files end without newlines and carry trailing
-# spaces.
-vendor/hayro-syntax-0.8.0/** -text

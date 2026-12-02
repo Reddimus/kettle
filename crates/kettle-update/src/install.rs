@@ -10332,8 +10332,8 @@ mod tests {
                 0o755,
             ),
             (
-                "docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
-                include_bytes!("../../../docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE")
+                "docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
+                include_bytes!("../../../docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE")
                     .as_slice(),
                 0o644,
             ),
@@ -10721,7 +10721,7 @@ mod tests {
                 "share/doc/kettle/docs/changelog/CHANGELOG-3.x.md",
                 "share/doc/kettle/docs/changelog/CHANGELOG-4.x.md",
                 "share/doc/kettle/docs/licenses/merman/README.md",
-                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
+                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
             ])
             .collect::<Vec<_>>();
         let publications = transaction
@@ -10825,8 +10825,8 @@ mod tests {
                 "share/doc/kettle/docs/licenses/merman/README.md",
             ),
             (
-                "docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
-                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE",
+                "docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
+                "share/doc/kettle/docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
             ),
             (
                 "docs/changelog/CHANGELOG-0.x.md",

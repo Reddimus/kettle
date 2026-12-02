@@ -246,7 +246,7 @@ two steps, as no system removes a name only while it holds a given file, so
 a file moved onto one of the command's unpredictable private names between
 them is not protected. On Windows no worker exists, so this path runs only
 in tests.
-Mermaid goes through merman 0.9.3, pinned exactly with its layout and
+Mermaid goes through merman 0.9.4, pinned exactly with its layout and
 painting family, under a resource-constrained policy and a two-second
 `OperationControl` deadline that starts before its fonts load. Kettle
 measures every label itself (`svg::text_host`, with `text_metrics`,

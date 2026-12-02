@@ -1100,6 +1100,16 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   menu was placed around (the pointer, or for a menu opened from the
   keyboard the text cursor's line) instead of the panel's corner, which
   `rect` already gives.
+- Upgraded dependencies across product, fuzz and vendor lockfiles:
+  `pin-project-lite` to `0.2.19` (replacing yanked `0.2.18`/`0.2.17`),
+  `sysinfo` to `0.40.5` (handling fallible snapshot creation without panicking
+  in `kettle-remote`), `read-fonts` to `0.47.0` (supporting GPOS mark-anchor
+  format 1 and format 2 subtables in `kettle-render`), the `merman` family to
+  `0.9.4` with `roughr-merman` `0.12.6`, `hayro`/`hayro-interpret`/
+  `hayro-syntax` to `0.9.0` (retiring the vendored `hayro-syntax-0.8.0` copy
+  now that upstream includes `LaurenzV/hayro#1510`), `resvg`/`usvg` to
+  `0.50.0` (with `harfrust` `0.15.0`), `notify` to `9.0.0`, and compatible
+  patch updates across Cargo, fuzz and vendor graphs.
 
 ### Security
 

@@ -743,11 +743,14 @@ fn outline_bounds(key: CacheKey, fonts: &mut FontSystem, swash: &mut SwashCache)
     bounds.filter(|ink| ink.right > ink.left && ink.top > ink.bottom)
 }
 
-type Anchors =
-    [read_fonts::types::BigEndian<read_fonts::types::Nullable<read_fonts::types::Offset16>>];
-
 /// Whether `anchors`, one per mark class, has one for `class`.
-fn has_anchor(anchors: &Anchors, class: u16) -> bool {
+fn has_anchor<O>(
+    anchors: &[read_fonts::types::BigEndian<read_fonts::types::Nullable<O>>],
+    class: u16,
+) -> bool
+where
+    O: read_fonts::types::Scalar + PartialEq<u32>,
+{
     anchors
         .get(usize::from(class))
         .is_some_and(|anchor| !anchor.get().is_null())
@@ -770,6 +773,10 @@ fn applied_lookups<'a>(
         .map(|(_, lookup)| lookup))
 }
 
+fn coverage_index(index: u32) -> Result<usize, read_fonts::ReadError> {
+    usize::try_from(index).map_err(|_| read_fonts::ReadError::OutOfBounds)
+}
+
 /// Whether an applied mark-to-base or mark-to-ligature lookup anchors `mark`
 /// to `base`.
 fn anchored_to_base(
@@ -778,44 +785,86 @@ fn anchored_to_base(
     base: GlyphId16,
     mark: GlyphId16,
 ) -> Result<bool, read_fonts::ReadError> {
+    use read_fonts::tables::gpos::{MarkBasePos, MarkLigPos};
+
     for lookup in applied_lookups(gpos, active)? {
         match lookup?.subtables()? {
             PositionSubtables::MarkToBase(subtables) => {
                 for subtable in subtables.iter() {
-                    let subtable = subtable?;
-                    let (Some(mark_index), Some(base_index)) = (
-                        subtable.mark_coverage()?.get(mark),
-                        subtable.base_coverage()?.get(base),
-                    ) else {
-                        continue;
-                    };
-                    let class = mark_class_of(&subtable.mark_array()?, mark_index)?;
-                    let record = subtable
-                        .base_array()?
-                        .base_records()
-                        .get(usize::from(base_index))?;
-                    if has_anchor(record.base_anchor_offsets(), class) {
-                        return Ok(true);
+                    match subtable? {
+                        MarkBasePos::Format1(subtable) => {
+                            let (Some(mark_index), Some(base_index)) = (
+                                subtable.mark_coverage()?.get(mark),
+                                subtable.base_coverage()?.get(base),
+                            ) else {
+                                continue;
+                            };
+                            let class = mark_class_of(&subtable.mark_array()?, mark_index)?;
+                            let record = subtable
+                                .base_array()?
+                                .base_records()
+                                .get(coverage_index(base_index)?)?;
+                            if has_anchor(record.base_anchor_offsets(), class) {
+                                return Ok(true);
+                            }
+                        }
+                        MarkBasePos::Format2(subtable) => {
+                            let (Some(mark_index), Some(base_index)) = (
+                                subtable.mark_coverage()?.get(mark),
+                                subtable.base_coverage()?.get(base),
+                            ) else {
+                                continue;
+                            };
+                            let class = mark_class_of_2(&subtable.mark_array()?, mark_index)?;
+                            let record = subtable
+                                .base_array()?
+                                .base_records()
+                                .get(coverage_index(base_index)?)?;
+                            if has_anchor(record.base_anchor_offsets(), class) {
+                                return Ok(true);
+                            }
+                        }
                     }
                 }
             }
             PositionSubtables::MarkToLig(subtables) => {
                 for subtable in subtables.iter() {
-                    let subtable = subtable?;
-                    let (Some(mark_index), Some(ligature_index)) = (
-                        subtable.mark_coverage()?.get(mark),
-                        subtable.ligature_coverage()?.get(base),
-                    ) else {
-                        continue;
-                    };
-                    let class = mark_class_of(&subtable.mark_array()?, mark_index)?;
-                    let attach = subtable
-                        .ligature_array()?
-                        .ligature_attaches()
-                        .get(usize::from(ligature_index))?;
-                    for component in attach.component_records().iter() {
-                        if has_anchor(component?.ligature_anchor_offsets(), class) {
-                            return Ok(true);
+                    match subtable? {
+                        MarkLigPos::Format1(subtable) => {
+                            let (Some(mark_index), Some(ligature_index)) = (
+                                subtable.mark_coverage()?.get(mark),
+                                subtable.ligature_coverage()?.get(base),
+                            ) else {
+                                continue;
+                            };
+                            let class = mark_class_of(&subtable.mark_array()?, mark_index)?;
+                            let attach = subtable
+                                .ligature_array()?
+                                .ligature_attaches()
+                                .get(coverage_index(ligature_index)?)?;
+                            for component in attach.component_records().iter() {
+                                if has_anchor(component?.ligature_anchor_offsets(), class) {
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                        MarkLigPos::Format2(subtable) => {
+                            let (Some(mark_index), Some(ligature_index)) = (
+                                subtable.mark_coverage()?.get(mark),
+                                subtable.ligature_coverage()?.get(base),
+                            ) else {
+                                continue;
+                            };
+                            let class = mark_class_of_2(&subtable.mark_array()?, mark_index)?;
+                            let attach = subtable
+                                .ligature_array()?
+                                .ligature_attaches()
+                                .get(coverage_index(ligature_index)?)?;
+                            for component in attach.component_records().iter() {
+                                if has_anchor(component?.ligature_anchor_offsets(), class) {
+                                    return Ok(true);
+                                }
+                            }
                         }
                     }
                 }
@@ -834,25 +883,46 @@ fn anchored_to_mark(
     previous: GlyphId16,
     mark: GlyphId16,
 ) -> Result<bool, read_fonts::ReadError> {
+    use read_fonts::tables::gpos::MarkMarkPos;
+
     for lookup in applied_lookups(gpos, active)? {
         let PositionSubtables::MarkToMark(subtables) = lookup?.subtables()? else {
             continue;
         };
         for subtable in subtables.iter() {
-            let subtable = subtable?;
-            let (Some(mark_index), Some(previous_index)) = (
-                subtable.mark1_coverage()?.get(mark),
-                subtable.mark2_coverage()?.get(previous),
-            ) else {
-                continue;
-            };
-            let class = mark_class_of(&subtable.mark1_array()?, mark_index)?;
-            let record = subtable
-                .mark2_array()?
-                .mark2_records()
-                .get(usize::from(previous_index))?;
-            if has_anchor(record.mark2_anchor_offsets(), class) {
-                return Ok(true);
+            match subtable? {
+                MarkMarkPos::Format1(subtable) => {
+                    let (Some(mark_index), Some(previous_index)) = (
+                        subtable.mark1_coverage()?.get(mark),
+                        subtable.mark2_coverage()?.get(previous),
+                    ) else {
+                        continue;
+                    };
+                    let class = mark_class_of(&subtable.mark1_array()?, mark_index)?;
+                    let record = subtable
+                        .mark2_array()?
+                        .mark2_records()
+                        .get(coverage_index(previous_index)?)?;
+                    if has_anchor(record.mark2_anchor_offsets(), class) {
+                        return Ok(true);
+                    }
+                }
+                MarkMarkPos::Format2(subtable) => {
+                    let (Some(mark_index), Some(previous_index)) = (
+                        subtable.mark1_coverage()?.get(mark),
+                        subtable.mark2_coverage()?.get(previous),
+                    ) else {
+                        continue;
+                    };
+                    let class = mark_class_of_2(&subtable.mark1_array()?, mark_index)?;
+                    let record = subtable
+                        .mark2_array()?
+                        .mark2_records()
+                        .get(coverage_index(previous_index)?)?;
+                    if has_anchor(record.mark2_anchor_offsets(), class) {
+                        return Ok(true);
+                    }
+                }
             }
         }
     }
@@ -861,12 +931,23 @@ fn anchored_to_mark(
 
 fn mark_class_of(
     array: &read_fonts::tables::gpos::MarkArray<'_>,
-    index: u16,
+    index: u32,
 ) -> Result<u16, read_fonts::ReadError> {
     array
         .mark_records()
-        .get(usize::from(index))
+        .get(coverage_index(index)?)
         .map(read_fonts::tables::gpos::MarkRecord::mark_class)
+        .ok_or(read_fonts::ReadError::OutOfBounds)
+}
+
+fn mark_class_of_2(
+    array: &read_fonts::tables::gpos::MarkArray2<'_>,
+    index: u32,
+) -> Result<u16, read_fonts::ReadError> {
+    array
+        .mark_records()
+        .get(coverage_index(index)?)
+        .map(read_fonts::tables::gpos::MarkRecord2::mark_class)
         .ok_or(read_fonts::ReadError::OutOfBounds)
 }
 

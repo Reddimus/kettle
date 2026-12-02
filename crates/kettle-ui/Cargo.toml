@@ -66,7 +66,7 @@ log.workspace = true
 # The `--lua-script PATH` flag runs a startup script with a `kettle`
 # namespace for introspection, text input, and event hooks.
 mlua.workspace = true
-notify = "8.2.0"
+notify = "9.0.0"
 # 5.4.0 hardens launcher argument handling against option and shell injection.
 open = "5.4.0"
 pollster = "1.0.1"

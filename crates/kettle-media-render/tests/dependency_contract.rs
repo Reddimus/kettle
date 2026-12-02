@@ -1,23 +1,22 @@
 use std::path::Path;
 
 const FAMILY: &[(&str, &str)] = &[
-    ("merman", "0.9.3"),
-    ("merman-core", "0.9.3"),
-    ("merman-render", "0.9.3"),
-    ("dugong", "0.9.3"),
-    ("dugong-graphlib", "0.9.3"),
-    ("manatee", "0.9.3"),
+    ("merman", "0.9.4"),
+    ("merman-core", "0.9.4"),
+    ("merman-render", "0.9.4"),
+    ("dugong", "0.9.4"),
+    ("dugong-graphlib", "0.9.4"),
+    ("manatee", "0.9.4"),
     // Not merman's own, but merman-render's Markdown parser, which the
     // gallery extraction shares rather than locking a second copy.
     ("pulldown-cmark", "0.13.6"),
-    ("roughr-merman", "0.12.4"),
-    // The PDF renderer, its interpreter and its parser, which is the patched
-    // local copy: one version of each.
-    ("hayro", "0.8.0"),
-    ("hayro-interpret", "0.8.0"),
-    ("resvg", "0.49.0"),
-    ("usvg", "0.49.0"),
-    ("hayro-syntax", "0.8.0"),
+    ("roughr-merman", "0.12.6"),
+    // The PDF renderer, its interpreter and its parser: one version of each.
+    ("hayro", "0.9.0"),
+    ("hayro-interpret", "0.9.0"),
+    ("resvg", "0.50.0"),
+    ("usvg", "0.50.0"),
+    ("hayro-syntax", "0.9.0"),
 ];
 
 fn contract(manifest: &toml::Value, lock: &toml::Value) -> Result<(), String> {

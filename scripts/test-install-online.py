@@ -799,7 +799,7 @@ fi
         for relative in (
             Path("LICENSE"), Path("NOTICE"),
             Path("docs/licenses/tokyonight.nvim/LICENSE"),
-            Path("docs/licenses/merman/merman-render-0.9.3/assets/zenuml/LICENSE"),
+            Path("docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE"),
         ):
             self.assertEqual(
                 (self.root / "prefix/share/doc/kettle" / relative).read_bytes(),

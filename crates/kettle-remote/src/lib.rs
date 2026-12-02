@@ -448,6 +448,34 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     }
 }
 
+struct EmptyProcessTree;
+
+static EMPTY_PROCESS_TREE: EmptyProcessTree = EmptyProcessTree;
+
+impl ProcessTree for EmptyProcessTree {
+    fn refresh(&mut self) {}
+
+    fn parent_of(&self, _pid: u32) -> Option<u32> {
+        None
+    }
+
+    fn argv_of(&self, _pid: u32) -> Option<Vec<String>> {
+        None
+    }
+
+    fn all_pids(&self) -> Vec<u32> {
+        Vec::new()
+    }
+}
+
+fn detect_remote_with_init(
+    child_pid: u32,
+    init: impl FnOnce() -> Option<sysinfo::System>,
+) -> Option<RemoteContext> {
+    let mut sys = init()?;
+    detect_remote_with(child_pid, &mut sys)
+}
+
 /// Detect the remote-session context for the pane rooted at `child_pid`.
 ///
 /// Walks the process tree breadth-first from `child_pid` (the process
@@ -464,8 +492,7 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
 /// prefer [`detect_remote_with`] or [`RemoteScanner`], which reuse their
 /// process snapshot across calls.
 pub fn detect_remote(child_pid: u32) -> Option<RemoteContext> {
-    let mut sys = sysinfo::System::new();
-    detect_remote_with(child_pid, &mut sys)
+    detect_remote_with_init(child_pid, || sysinfo::System::new().ok())
 }
 
 /// Same as [`detect_remote`] but reuses a caller-owned
@@ -488,7 +515,7 @@ pub fn detect_remote_with(child_pid: u32, sys: &mut sysinfo::System) -> Option<R
 /// `detect_remote` / `detect_remote_with` are kept for one-shot callers and
 /// existing tests.
 pub struct RemoteScanner {
-    sys: sysinfo::System,
+    sys: Option<sysinfo::System>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     rooted: RootedProcessTree,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -507,7 +534,10 @@ impl Default for RemoteScanner {
 impl RemoteScanner {
     pub fn new() -> Self {
         Self {
-            sys: sysinfo::System::new(),
+            // Initialized lazily on the first full-snapshot refresh so rooted
+            // Linux/macOS walks avoid OS-wide setup and snapshot init failure
+            // degrades cleanly instead of panicking.
+            sys: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             rooted: RootedProcessTree::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -518,16 +548,28 @@ impl RemoteScanner {
         }
     }
 
-    /// Refresh the cross-platform full process snapshot and rebuild the
-    /// parent→children index. Preserved for one-shot callers that do not know
-    /// their roots; Kettle's app loop uses [`Self::refresh_roots`] instead.
-    pub fn refresh(&mut self) {
-        self.sys.refresh();
-        self.index = build_children_index(&self.sys);
+    fn refresh_sysinfo_with(&mut self, init: impl FnOnce() -> Option<sysinfo::System>) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.use_rooted = false;
         }
+        if self.sys.is_none() {
+            self.sys = init();
+        }
+        let Some(sys) = self.sys.as_mut() else {
+            self.index.clear();
+            return false;
+        };
+        sys.refresh();
+        self.index = build_children_index(sys);
+        true
+    }
+
+    /// Refresh the cross-platform full process snapshot and rebuild the
+    /// parent→children index. Preserved for one-shot callers that do not know
+    /// their roots; Kettle's app loop uses [`Self::refresh_roots`] instead.
+    pub fn refresh(&mut self) {
+        let _ = self.refresh_sysinfo_with(|| sysinfo::System::new().ok());
     }
 
     /// Refresh the process snapshot for the pane roots that will be queried.
@@ -555,8 +597,7 @@ impl RemoteScanner {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (roots, budget);
-            self.refresh();
-            true
+            self.refresh_sysinfo_with(|| sysinfo::System::new().ok())
         }
     }
 
@@ -600,10 +641,15 @@ impl RemoteScanner {
         let tree: &dyn ProcessTree = if self.use_rooted {
             &self.rooted
         } else {
-            &self.sys
+            self.sys
+                .as_ref()
+                .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let tree: &dyn ProcessTree = &self.sys;
+        let tree: &dyn ProcessTree = self
+            .sys
+            .as_ref()
+            .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys);
 
         detect_root_in_index_with_scratch(
             child_pid,
@@ -645,10 +691,15 @@ impl RemoteScanner {
         let tree: &dyn ProcessTree = if self.use_rooted {
             &self.rooted
         } else {
-            &self.sys
+            self.sys
+                .as_ref()
+                .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let tree: &dyn ProcessTree = &self.sys;
+        let tree: &dyn ProcessTree = self
+            .sys
+            .as_ref()
+            .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys);
         find_foreground_composer_in_index_with_scratch(
             child_pid,
             tree,
@@ -668,17 +719,12 @@ impl RemoteScanner {
 
     fn tree(&self) -> &dyn ProcessTree {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            if self.use_rooted {
-                &self.rooted
-            } else {
-                &self.sys
-            }
+        if self.use_rooted {
+            return &self.rooted;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            &self.sys
-        }
+        self.sys
+            .as_ref()
+            .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys)
     }
 }
 
@@ -1203,7 +1249,7 @@ pub(crate) fn spawn_detached_shell(script: &str, extra_args: usize) -> u32 {
 /// Linux sysinfo trims each argument, so the script is compared trimmed.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn wait_for_detached_exec(pid: u32, script: &str) {
-    let mut processes = sysinfo::System::new();
+    let mut processes = sysinfo::System::new().expect("sysinfo System");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         ProcessTree::refresh(&mut processes);
@@ -1228,7 +1274,7 @@ pub(crate) fn wait_for_detached_exec(pid: u32, script: &str) {
 /// than `pkill` and `/bin/kill`, which the Nix build sandbox does not have.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn kill_detached_shell(pid: u32) {
-    let mut processes = sysinfo::System::new();
+    let mut processes = sysinfo::System::new().expect("sysinfo System");
     ProcessTree::refresh(&mut processes);
     let children = processes
         .all_pids()
@@ -6759,7 +6805,7 @@ mod tests {
                 ("HOME", Some("/profiles/prod"))
             ]
         );
-        let sys = sysinfo::System::new();
+        let sys = sysinfo::System::new().expect("sysinfo System");
         let environment = sys
             .connection_environment_of(pid, names)
             .expect("full-snapshot adapter environment");
@@ -7189,7 +7235,7 @@ mod tests {
                 expected
             );
         }
-        let mut sys = sysinfo::System::new();
+        let mut sys = sysinfo::System::new().expect("sysinfo System");
         ProcessTree::refresh(&mut sys);
         let executable = sys.executable_of(pid).expect("sysinfo executable path");
         assert_eq!(
@@ -8276,5 +8322,39 @@ mod tests {
         ] {
             assert!(clone_session_command(&context).is_none(), "{context:?}");
         }
+    }
+
+    #[test]
+    fn detect_remote_returns_none_when_sysinfo_init_fails() {
+        assert_eq!(detect_remote_with_init(std::process::id(), || None), None);
+    }
+
+    #[test]
+    fn remote_scanner_handles_sysinfo_init_failure_and_recovers() {
+        let pid = std::process::id();
+        let mut scanner = RemoteScanner::new();
+        // Before any refresh, queries degrade cleanly without panicking.
+        assert_eq!(scanner.detect_root(pid), None);
+        assert_eq!(scanner.foreground_shell(pid), None);
+        assert_eq!(scanner.process(pid), None);
+        assert_eq!(scanner.foreground_composer(pid), None);
+        assert_eq!(scanner.shell_cwd(pid), None);
+
+        // Seed stale index state, then simulate a failed sysinfo snapshot init.
+        scanner.index.insert(0, vec![pid]);
+        assert!(!scanner.refresh_sysinfo_with(|| None));
+        assert!(
+            scanner.index.is_empty(),
+            "failed sysinfo init must clear stale index entries"
+        );
+        assert_eq!(scanner.detect_root(pid), None);
+        assert_eq!(scanner.foreground_shell(pid), None);
+        assert_eq!(scanner.process(pid), None);
+        assert_eq!(scanner.foreground_composer(pid), None);
+        assert_eq!(scanner.shell_cwd(pid), None);
+
+        // A later refresh recovers once sysinfo snapshot creation succeeds.
+        assert!(scanner.refresh_sysinfo_with(|| sysinfo::System::new().ok()));
+        assert!(scanner.process(pid).is_some());
     }
 }

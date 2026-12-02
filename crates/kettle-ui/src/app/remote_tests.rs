@@ -367,7 +367,7 @@ fn remote_reconnect_environment_fixture() -> (
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let sys = kettle_remote::SysinfoSystem::new();
+    let sys = kettle_remote::SysinfoSystem::new().expect("sysinfo System");
     let names = [
         "DOCKER_HOST",
         "DOCKER_CONTEXT",

@@ -34,7 +34,7 @@ exclude = [
 [workspace.package]
 version = "6.0.0"
 edition = "2024"
-# MSRV. `sysinfo` 0.39 (kettle-remote's process walk) requires Rust 1.95,
+# MSRV. `sysinfo` 0.40 (kettle-remote's process walk) requires Rust 1.95,
 # and so does the Mermaid renderer. Declaring the floor gives
 # `cargo install` users cargo's clean "package requires rustc 1.95" message
 # instead of a confusing transitive-dep failure. The `msrv` CI job builds +
@@ -48,7 +48,7 @@ repository = "https://github.com/Reddimus/kettle"
 homepage = "https://github.com/Reddimus/kettle"
 readme = "README.md"
 authors = ["kettle contributors"]
-description = "A fast, cross-platform GPU terminal workspace with tabs, splits, and automation"
+description = "A fast, cross-platform terminal workspace with tabs, splits, and automation"
 keywords = ["terminal", "terminal-emulator", "tui", "gpu", "wgpu"]
 categories = ["command-line-utilities"]
 
@@ -172,13 +172,6 @@ alacritty_terminal = { path = "vendor/alacritty_terminal-0.26.0" }
 # 1e0074c8, which no release carries yet. The local copy also backports the
 # fontdb 0.24 update; `vendor/README.md` records both patches.
 cosmic-text = { path = "vendor/cosmic-text-0.19.0" }
-# hayro-syntax 0.8.0 resolves an object stored in an object stream stored in
-# another, and so on, by recursing once per level with no bound: a small
-# crafted PDF overflows the stack (an abort no guard catches), or exhausts
-# memory or time first. Upstream LaurenzV/hayro#1510 refuses an object stream
-# that is not a top-level object; no release carries it yet, so the local copy
-# backports that commit alone. `vendor/README.md` records the scope.
-hayro-syntax = { path = "vendor/hayro-syntax-0.8.0" }
 # portable-pty's ConPTY writer uses a synchronous anonymous-pipe handle.
 # Kettle's bounded priority workers require partial/nonblocking progress so a
 # full child-input buffer cannot monopolize the worker ahead of protocol

@@ -5,7 +5,7 @@ LaurenzV/hayro#1509: a chain of object streams, each stored inside the next,
 which hayro-syntax 0.8.0 resolves by recursing once per level until the stack
 overflows. It is copied unchanged from `hayro-tests/pdfs/load/` at commit
 a1569b33046900e08aa42b801e5f3655030069fb (LaurenzV/hayro#1510, Apache-2.0 OR
-MIT), the fix the vendored hayro-syntax backports.
+MIT), shipped upstream in hayro-syntax 0.9.0.
 
 | File | Bytes | SHA-256 |
 | --- | --- | --- |

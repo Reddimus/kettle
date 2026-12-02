@@ -1,7 +1,7 @@
 //! Layer admission: the pixels resvg will allocate while rendering a tree,
 //! counted on the tree before any pixmap exists.
 //!
-//! The walk follows resvg 0.49.0's own traversal (`render.rs`, `clip.rs`,
+//! The walk follows resvg 0.50.0's own traversal (`render.rs`, `clip.rs`,
 //! `mask.rs`, `path.rs`, `filter/mod.rs`) and charges the following surfaces,
 //! each time they are used:
 //!
@@ -324,7 +324,10 @@ fn isolate<'a>(
     };
     let transform = finite(inverse.pre_concat(transform))?;
     // Where resvg finds no layer, it draws nothing and allocates nothing.
-    let Some(bbox) = group.layer_bounding_box().transform(transform) else {
+    let Some(bbox) = group
+        .layer_bounding_box()
+        .and_then(|bbox| bbox.transform(transform))
+    else {
         return Ok(());
     };
     // The same float-to-integer conversions resvg makes, saturating included.
