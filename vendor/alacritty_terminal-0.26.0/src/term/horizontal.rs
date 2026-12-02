@@ -72,9 +72,9 @@ impl<T: EventListener> Term<T> {
         for line in self.scroll_region.start.0..self.scroll_region.end.0 {
             self.grid.cursor.point = Point::new(Line(line), column);
             if insert {
-                self.insert_blank(count);
+                self.insert_blank_cells(count);
             } else {
-                self.delete_chars(count);
+                self.delete_char_cells(count);
             }
         }
         self.grid.cursor.point = original;

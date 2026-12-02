@@ -478,6 +478,19 @@ date. Recheck that before upgrading a crate or dropping a patch.
   without allocating. The ignored `cold_encode_speed` times the encoder. New dependency: `lz4_flex` 0.14
   (MIT), with default features off and only its safe encoder and decoder.
   Upstream has no counterpart.
+- Local changes: line and screen erases (`EL 0/1/2`, `ED 0/1/2`, `DECSEL`,
+  `DECSED`), `ECH`, `ICH`, `DCH`, `LF`, and `IND` clear `input_needs_wrap`
+  after operating at the stored cursor, matching xterm (`ClearRight`,
+  `ClearInLine2`, `ClearScreen`, `InsertChar`, `DeleteChar`, `xtermIndex`).
+  `ED 3` leaves `input_needs_wrap` set because it clears scrollback only;
+  all-protected spans under `EL 1/2`, `ED 1/2`, `DECSEL 1/2`, and
+  `DECSED 1/2` leave it set as in xterm's `ClearInLine2`; `ICH` clears it
+  even outside left/right margins while `DCH` ignores calls outside margins;
+  and `DECIC`/`DECDC` (`scroll_columns`) shift cells through
+  `insert_blank_cells` and `delete_char_cells` without clearing pending wrap.
+  Upstream leaves `input_needs_wrap` set across all of these, so a character
+  printed afterwards wraps onto the next row instead of printing in place.
+  Not checked against upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since

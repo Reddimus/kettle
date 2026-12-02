@@ -2036,7 +2036,12 @@ impl<T> Term<T> {
             ansi::LineClearMode::All => (Column(0), Column(self.columns())),
         };
 
-        self.erase_protected_cells(point.line, left, right, selective);
+        let erased = self.erase_protected_cells(point.line, left, right, selective);
+        // xterm's ClearRight resets pending wrap unconditionally; ClearLeft and
+        // ClearLine reset it in ClearInLine2 once an unprotected cell is erased.
+        if erased || matches!(mode, ansi::LineClearMode::Right) {
+            self.grid.cursor.input_needs_wrap = false;
+        }
 
         let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
         self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
@@ -2055,10 +2060,14 @@ impl<T> Term<T> {
             ansi::ClearMode::All => (Line(0), bottom, Column(0), columns),
             ansi::ClearMode::Saved => return,
         };
+        let mut erased = false;
         for line in first.0..=last.0 {
             let start = if line == first.0 { left } else { Column(0) };
             let end = if line == last.0 { right } else { columns };
-            self.erase_protected_cells(Line(line), start, end, selective);
+            erased |= self.erase_protected_cells(Line(line), start, end, selective);
+        }
+        if erased || matches!(mode, ansi::ClearMode::Below) {
+            self.grid.cursor.input_needs_wrap = false;
         }
         self.selection = self
             .selection
@@ -2076,12 +2085,12 @@ impl<T> Term<T> {
         mut start: Column,
         mut end: Column,
         selective: bool,
-    ) {
+    ) -> bool {
         let respect = self.protection_mode == ProtectionMode::Iso
             || (selective && self.protection_mode == ProtectionMode::Dec);
         let drawn = end < self.columns();
         if start >= end {
-            return;
+            return false;
         }
         let columns = self.columns();
         if start > 0
@@ -2101,11 +2110,12 @@ impl<T> Term<T> {
                     cell.flags.insert(Flags::DRAWN);
                 }
             }
-            return;
+            return true;
         }
         let bg = self.grid.cursor.template.bg;
         let row = &mut self.grid[line];
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
+        let mut erased = false;
         for col in start.0..end.0 {
             let flags = row[Column(col)].flags;
             let protected = flags.contains(Flags::PROTECTED)
@@ -2118,8 +2128,88 @@ impl<T> Term<T> {
             if !protected {
                 row[Column(col)] = bg.into();
                 row[Column(col)].flags.set(Flags::DRAWN, drawn);
+                erased = true;
             }
         }
+        erased
+    }
+
+    pub(super) fn insert_blank_cells(&mut self, count: usize) {
+        if !self.cursor_in_horizontal_region() {
+            return;
+        }
+        let columns = self.horizontal_region().end.0;
+        let cursor = &self.grid.cursor;
+        let bg = cursor.template.bg;
+
+        // Ensure inserting within terminal bounds
+        let count = cmp::min(count, columns - cursor.point.column.0);
+
+        let source = cursor.point.column;
+        let destination = cursor.point.column.0 + count;
+        let num_cells = columns - destination;
+
+        let line = cursor.point.line;
+        if count == 0 {
+            return;
+        }
+        self.clear_wide_boundary(line, source);
+        self.clear_wide_boundary(line, Column(columns - count));
+        self.clear_wide_boundary(line, Column(columns));
+        self.damage
+            .damage_line(line.0 as usize, 0, self.columns() - 1);
+
+        let row = &mut self.grid[line][..];
+
+        for offset in (0..num_cells).rev() {
+            row.swap(destination + offset, source.0 + offset);
+        }
+
+        // Cells were just moved out toward the end of the line;
+        // fill in between source and dest with blanks.
+        for cell in &mut row[source.0..destination] {
+            *cell = bg.into();
+        }
+        self.repair_wide_cells(line);
+    }
+
+    pub(super) fn delete_char_cells(&mut self, count: usize) {
+        if !self.cursor_in_horizontal_region() {
+            return;
+        }
+        let columns = self.horizontal_region().end.0;
+        let cursor = &self.grid.cursor;
+        let bg = cursor.template.bg;
+
+        // Delete at most the cells from the cursor to the end of the line, so
+        // the cleared tail never reaches back before the cursor.
+        let start = cursor.point.column.0;
+        let count = cmp::min(count, columns - start);
+        let end = start + count;
+        let num_cells = columns - end;
+
+        let line = cursor.point.line;
+        if count == 0 {
+            return;
+        }
+        self.clear_wide_boundary(line, Column(start));
+        self.clear_wide_boundary(line, Column(end));
+        self.clear_wide_boundary(line, Column(columns));
+        self.damage
+            .damage_line(line.0 as usize, 0, self.columns() - 1);
+        let row = &mut self.grid[line][..];
+
+        for offset in 0..num_cells {
+            row.swap(start + offset, end + offset);
+        }
+
+        // Clear last `count` cells in the row. If deleting 1 char, need to delete
+        // 1 cell.
+        let end = columns - count;
+        for cell in &mut row[end..columns] {
+            *cell = bg.into();
+        }
+        self.repair_wide_cells(line);
     }
 
     fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
@@ -2907,42 +2997,9 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn insert_blank(&mut self, count: usize) {
         self.stop_grapheme();
-        if !self.cursor_in_horizontal_region() {
-            return;
-        }
-        let columns = self.horizontal_region().end.0;
-        let cursor = &self.grid.cursor;
-        let bg = cursor.template.bg;
-
-        // Ensure inserting within terminal bounds
-        let count = cmp::min(count, columns - cursor.point.column.0);
-
-        let source = cursor.point.column;
-        let destination = cursor.point.column.0 + count;
-        let num_cells = columns - destination;
-
-        let line = cursor.point.line;
-        if count == 0 {
-            return;
-        }
-        self.clear_wide_boundary(line, source);
-        self.clear_wide_boundary(line, Column(columns - count));
-        self.clear_wide_boundary(line, Column(columns));
-        self.damage
-            .damage_line(line.0 as usize, 0, self.columns() - 1);
-
-        let row = &mut self.grid[line][..];
-
-        for offset in (0..num_cells).rev() {
-            row.swap(destination + offset, source.0 + offset);
-        }
-
-        // Cells were just moved out toward the end of the line;
-        // fill in between source and dest with blanks.
-        for cell in &mut row[source.0..destination] {
-            *cell = bg.into();
-        }
-        self.repair_wide_cells(line);
+        // xterm's InsertChar clears pending wrap even outside left/right margins.
+        self.grid.cursor.input_needs_wrap = false;
+        self.insert_blank_cells(count);
     }
 
     fn insert_columns(&mut self, count: usize) {
@@ -3416,6 +3473,8 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.line += 1;
             self.damage_cursor();
         }
+        // xterm's xtermIndex clears pending wrap via CursorDown on every path.
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     /// Set current position as a tabstop.
@@ -3520,6 +3579,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         let line = cursor.point.line;
         self.erase_protected_cells(line, start, end, false);
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
@@ -3528,39 +3588,8 @@ impl<T: EventListener> Handler for Term<T> {
         if !self.cursor_in_horizontal_region() {
             return;
         }
-        let columns = self.horizontal_region().end.0;
-        let cursor = &self.grid.cursor;
-        let bg = cursor.template.bg;
-
-        // Delete at most the cells from the cursor to the end of the line, so
-        // the cleared tail never reaches back before the cursor.
-        let start = cursor.point.column.0;
-        let count = cmp::min(count, columns - start);
-        let end = start + count;
-        let num_cells = columns - end;
-
-        let line = cursor.point.line;
-        if count == 0 {
-            return;
-        }
-        self.clear_wide_boundary(line, Column(start));
-        self.clear_wide_boundary(line, Column(end));
-        self.clear_wide_boundary(line, Column(columns));
-        self.damage
-            .damage_line(line.0 as usize, 0, self.columns() - 1);
-        let row = &mut self.grid[line][..];
-
-        for offset in 0..num_cells {
-            row.swap(start + offset, end + offset);
-        }
-
-        // Clear last `count` cells in the row. If deleting 1 char, need to delete
-        // 1 cell.
-        let end = columns - count;
-        for cell in &mut row[end..columns] {
-            *cell = bg.into();
-        }
-        self.repair_wide_cells(line);
+        self.grid.cursor.input_needs_wrap = false;
+        self.delete_char_cells(count);
     }
 
     #[inline]
@@ -3835,6 +3864,7 @@ impl<T: EventListener> Handler for Term<T> {
                 // Clear up to the current column in the current line.
                 let end = cmp::min(cursor.column + 1, Column(self.columns()));
                 self.erase_protected_cells(cursor.line, Column(0), end, false);
+                self.grid.cursor.input_needs_wrap = false;
 
                 let range = Line(0)..=cursor.line;
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
@@ -3843,6 +3873,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.drop_restore_clear_guard("erase below");
                 let cursor = self.grid.cursor.point;
                 self.erase_cells(cursor.line, cursor.column, Column(self.columns()));
+                self.grid.cursor.input_needs_wrap = false;
 
                 if (cursor.line.0 as usize) < screen_lines - 1 {
                     self.grid.reset_region((cursor.line + 1)..);
@@ -3867,6 +3898,7 @@ impl<T: EventListener> Handler for Term<T> {
                     self.vi_mode_cursor.point.line =
                         (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
                 }
+                self.grid.cursor.input_needs_wrap = false;
 
                 self.selection = None;
             }
@@ -6167,7 +6199,70 @@ mod tests {
                     }
                 );
                 assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(3)));
+                assert!(!term.grid.cursor.input_needs_wrap);
             }
+        }
+    }
+
+    #[test]
+    fn pending_wrap_clearing_for_erases_edits_and_linefeed_matches_xterm() {
+        let cleared: &[&[u8]] = &[
+            b"abc\x1b[K",
+            b"abc\x1b[1K",
+            b"abc\x1b[2K",
+            b"abc\x1b[J",
+            b"abc\x1b[1J",
+            b"abc\x1b[2J",
+            b"abc\x1b[1X",
+            b"abc\x1b[1@",
+            b"abc\x1b[1P",
+            b"abc\x1b[?0K",
+            b"abc\x1b[?1K",
+            b"abc\x1b[?2K",
+            b"abc\x1b[?0J",
+            b"abc\x1b[?1J",
+            b"abc\x1b[?2J",
+            b"abc\n",
+            b"\x1b[3;1Habc\n",
+            b"abc\x1bD",
+            b"ab\x1b[1\"qc\x1b[?0K",
+            b"ab\x1b[1\"qc\x1b[?1K",
+            b"\x1bVabc\x1bW\x1b[K",
+            b"\x1bVabc\x1bW\x1b[1X",
+            b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1@",
+            b"\x1b[?69h\x1b[1;2s\x1b[3;3Hc\n",
+        ];
+        for &seq in cleared {
+            let size = TermSize::new(3, 3);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, seq);
+            assert!(
+                !term.grid.cursor.input_needs_wrap,
+                "expected pending wrap cleared for {}",
+                seq.escape_ascii()
+            );
+        }
+
+        let kept: &[&[u8]] = &[
+            b"abc\x1b[3J",
+            b"\x1b[1\"qabc\x1b[?1K",
+            b"\x1b[1\"qabc\x1b[?2K",
+            b"\x1bVabc\x1bW\x1b[1K",
+            b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1P",
+            b"\x1b[?69habc\x1b[1'}",
+            b"\x1b[?69habc\x1b[1'~",
+        ];
+        for &seq in kept {
+            let size = TermSize::new(3, 3);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, seq);
+            assert!(
+                term.grid.cursor.input_needs_wrap,
+                "expected pending wrap kept for {}",
+                seq.escape_ascii()
+            );
         }
     }
 
