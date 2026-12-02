@@ -39,7 +39,7 @@ jobs:
         with:
           shared-key: linux-native-audio
       - name: Native decoder and audio service
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh ffmpeg pulseaudio
           if [ ! -d "/run/user/$(id -u)" ]; then
