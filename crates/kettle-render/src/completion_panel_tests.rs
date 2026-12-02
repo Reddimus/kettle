@@ -75,6 +75,7 @@ fn receipt(expanded: bool) -> MediaPasteReceiptOverlay {
         remote: false,
         expanded,
         prefer_top: true,
+        dismiss_hovered: false,
     }
 }
 
@@ -1317,6 +1318,7 @@ fn persistent_config_and_exit_notices_displace_or_hide_paste_receipts() {
         opacity: 1.0,
         focused: None,
         hovered: None,
+        pressed: None,
     }];
     let hidden = super::notification_geometry_with_notices(
         None,

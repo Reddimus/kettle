@@ -178,7 +178,6 @@ settings_description_field_builtin_box_drawing = "accepted"
 settings_category_text_rendering = "accepted"
 menu_category_close_confirmation = "accepted"
 confirm_paste_heading = "accepted"
-confirm_paste_body = "accepted"
 confirm_paste_one_line = "accepted"
 menu_select_all = "accepted"
 menu_category_split = "accepted"
@@ -447,7 +446,6 @@ media_lane_notice_rendering_page = "accepted"
 media_lane_notice_rendering_document_page = "draft"
 media_lane_notice_render_failed = "accepted"
 media_lane_notice_changed = "accepted"
-media_lane_a11y_play_preview = "accepted"
 media_lane_a11y_stop_preview = "accepted"
 media_lane_notice_preview_loading = "accepted"
 media_lane_notice_preview_playing = "accepted"
@@ -506,11 +504,9 @@ confirm_title_replace_ssh_host = "accepted"
 confirm_body_replace_ssh_host = "accepted"
 confirm_close_scope = "accepted"
 confirm_button_cancel = "accepted"
-confirm_button_close = "accepted"
 confirm_button_reassign = "accepted"
 confirm_button_remove = "accepted"
 confirm_button_replace = "accepted"
-confirm_close_pane = "accepted"
 confirm_close_tab = "accepted"
 confirm_close_window = "accepted"
 confirm_rebind = "accepted"
@@ -688,12 +684,6 @@ notify_body_session_log_io = "accepted"
 notify_body_session_log_overloaded = "accepted"
 notify_body_session_log_start_failed = "accepted"
 notify_body_session_log_stop_failed = "accepted"
-notify_body_update_available = "draft"
-notify_body_update_failed = "draft"
-notify_body_update_installed = "draft"
-notify_body_update_installed_first = "draft"
-notify_body_update_staged = "accepted"
-notify_body_update_staged_first = "accepted"
 notify_title_command_finished = "accepted"
 notify_title_config_ignored = "accepted"
 notify_title_config_not_opened = "accepted"
@@ -722,11 +712,7 @@ notify_title_setting_not_durable = "draft"
 notify_body_setting_not_durable = "draft"
 notify_title_split_failed = "accepted"
 notify_title_theme_not_saved = "accepted"
-notify_title_update_available = "accepted"
-notify_title_update_failed = "accepted"
-notify_title_update_installed = "accepted"
 notify_title_update_recovery = "accepted"
-notify_title_update_staged = "accepted"
 palette_about = "draft"
 palette_clear_history = "accepted"
 palette_close_pane = "accepted"
@@ -764,7 +750,6 @@ palette_new_window = "accepted"
 palette_next_profile = "accepted"
 palette_next_tab = "accepted"
 palette_next_theme = "accepted"
-palette_open_layout_picker = "accepted"
 palette_open_settings = "accepted"
 palette_open_ssh = "accepted"
 palette_open_theme_picker = "accepted"
@@ -1083,10 +1068,6 @@ settings_value_visual_flash_and_attention = "accepted"
 settings_value_when_focused = "accepted"
 settings_value_white = "accepted"
 tab_fallback_label = "accepted"
-update_a11y_available = "accepted"
-update_chip_available = "draft"
-update_chip_restart = "draft"
-update_chip_failed = "draft"
 update_fact_available = "accepted"
 update_fact_installed = "accepted"
 update_fact_failed = "accepted"
@@ -1094,15 +1075,10 @@ update_fact_installing = "draft"
 update_fact_off = "accepted"
 update_fact_up_to_date = "accepted"
 update_restart_new_launches = "accepted"
-update_restart_quit_macos = "draft"
-update_menu_whats_new = "draft"
 update_menu_dismiss = "accepted"
 about_update_install_cli = "accepted"
 palette_open_update = "accepted"
 palette_dismiss_update = "accepted"
-update_a11y_restart = "draft"
-update_a11y_failed = "draft"
-menu_a11y_update = "draft"
 window_title_gpu_lost = "accepted"
 window_title_software_fallback = "draft"
 a11y_header_find = "draft"
@@ -1337,7 +1313,6 @@ keys = [
     "picker_theme_a11y_lowest_slot",
     "picker_theme_a11y_low_contrast",
     "confirm_paste_heading",
-    "confirm_paste_body",
     "confirm_paste_one_line",
     "search_a11y_regex",
     "scrollback_a11y",
@@ -1391,7 +1366,6 @@ keys = [
     "confirm_body_replace_ssh_host",
     "confirm_close_scope",
     "confirm_button_cancel",
-    "confirm_button_close",
     "confirm_button_reassign",
     "confirm_button_remove",
     "confirm_button_replace",
@@ -1399,7 +1373,6 @@ keys = [
     "ssh_status_removed",
     "ssh_status_not_saved",
     "ssh_status_not_removed",
-    "confirm_close_pane",
     "confirm_close_tab",
     "confirm_close_window",
     "confirm_rebind",
@@ -1418,7 +1391,6 @@ keys = [
     "media_lane_a11y_next_page",
     "media_lane_a11y_page",
     "media_lane_a11y_pause_video",
-    "media_lane_a11y_play_preview",
     "media_lane_a11y_play_video",
     "media_lane_a11y_previous",
     "media_lane_a11y_previous_diagram",
@@ -1462,10 +1434,6 @@ keys = [
     "settings_a11y_title",
     "settings_a11y_reset",
     "settings_a11y_change",
-    "update_a11y_available",
-    "menu_a11y_update",
-    "update_a11y_failed",
-    "update_a11y_restart",
     "mouse_override_hint",
     "mouse_override_menu_hint",
     "font_size_chip",

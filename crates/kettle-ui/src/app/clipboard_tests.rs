@@ -302,6 +302,7 @@ fn osc52_policy_notices_are_once_per_direction_per_pane_and_accessible() {
                 opacity: 1.0,
                 focused: None,
                 hovered: None,
+                pressed: None,
             };
             let nodes = super::persistent_notice_nodes(Some(7), &toast);
             let node = &nodes

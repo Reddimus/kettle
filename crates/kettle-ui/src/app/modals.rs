@@ -131,11 +131,6 @@ pub(super) fn place_picker_header(
 impl App {
     /// Shared native/control press dispatch. Returning true owns the entire click.
     pub(super) fn dismiss_modal_outside(&mut self, ws: &mut WindowState, button: u8) -> bool {
-        // The title bar's Settings gear is outside the Settings panel, but a
-        // press there arms the gear rather than closing Settings.
-        if self.press_settings_gear_over_settings(ws, button) {
-            return true;
-        }
         let Some((kind, inside)) = self.modal_press_target(ws) else {
             return false;
         };
@@ -292,10 +287,7 @@ impl App {
             );
             String::new()
         } else if ws.layout_picker_input.is_some() {
-            format!(
-                "  \u{25a4} {} ",
-                self.ui_text.text(kettle_i18n::Text::PickerLayoutPrompt)
-            )
+            kettle_render::layout_picker_prefix(&self.ui_text)
         } else if ws.ssh_input.is_some() {
             "  ssh \u{276f} ".to_string()
         } else {
@@ -1113,6 +1105,9 @@ impl App {
         ws: &WindowState,
         set: &kettle_render::SettingsOverlay,
     ) -> Option<kettle_render::SettingsHover> {
+        if ws.settings_scrollbar_drag.is_some() {
+            return Some(kettle_render::SettingsHover::Scrollbar);
+        }
         let pointer = ws.native_pointer.filter(|_| settings_hover_shows(ws))?;
         self.settings_layout_for(ws, set)
             .hover_at(set, (pointer.x as f32, pointer.y as f32))
@@ -1139,6 +1134,37 @@ impl App {
     /// makes a hit OUTSIDE the panel close settings and makes inert hits consume
     /// the event; a wheel outside/inert is left for the modal swallow so a stray
     /// scroll can't dismiss the panel. Returns `true` if the event was consumed.
+    pub(super) fn drag_settings_scrollbar(&mut self, ws: &mut WindowState) -> bool {
+        let Some(grab_offset) = ws.settings_scrollbar_drag else {
+            return false;
+        };
+        if ws.settings_nav.is_none() {
+            ws.settings_scrollbar_drag = None;
+            return false;
+        }
+        let Some(set) = self.settings_overlay_projection(ws) else {
+            return true;
+        };
+        let layout = self.settings_layout_for(ws, &set);
+        if let Some(sb) = kettle_render::settings_scrollbar_geometry(&layout, set.rows.len()) {
+            let next = kettle_render::settings_scrollbar_offset_for_y(
+                &sb,
+                ws.cursor.y as f32,
+                grab_offset,
+            );
+            if let Some(nav) = ws.settings_nav.as_mut()
+                && nav.scroll_offset != Some(next)
+            {
+                nav.scroll_offset = Some(next);
+                ws.accessibility_pending = true;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
+            }
+        }
+        true
+    }
+
     pub(super) fn settings_mouse(
         &mut self,
         ws: &mut WindowState,
@@ -1170,6 +1196,30 @@ impl App {
         };
         let (mx, my) = (ws.cursor.x as f32, ws.cursor.y as f32);
         let layout = self.settings_layout_for(ws, &set);
+        if is_click
+            && dir > 0
+            && let Some(sb) = kettle_render::settings_scrollbar_geometry(&layout, set.rows.len())
+            && rect_contains(sb.hit_track, mx, my)
+        {
+            let on_thumb = my >= sb.thumb.1 && my <= sb.thumb.1 + sb.thumb.3;
+            let grab_offset = if on_thumb {
+                my - sb.thumb.1
+            } else {
+                sb.thumb.3 * 0.5
+            };
+            ws.settings_scrollbar_drag = Some(grab_offset);
+            if !on_thumb {
+                let next = kettle_render::settings_scrollbar_offset_for_y(&sb, my, grab_offset);
+                if let Some(nav) = ws.settings_nav.as_mut() {
+                    nav.scroll_offset = Some(next);
+                    ws.accessibility_pending = true;
+                }
+            }
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+            return true;
+        }
         if !is_click && rect_contains(layout.content_rect, mx, my) && layout.max_first > 0 {
             if let Some(nav) = ws.settings_nav.as_mut() {
                 let cur = nav.scroll_offset.unwrap_or(layout.first_row);
@@ -3971,11 +4021,14 @@ pub(super) fn confirm_key_outcome(
             if context.vim_menu_nav
                 && mods.control_key()
                 && !mods.alt_key()
-                && !mods.super_key() =>
+                && !mods.super_key()
+                && !mods.shift_key() =>
         {
             return match letter.to_ascii_lowercase().as_str() {
                 "d" => ConfirmKeyOutcome::Scroll(ConfirmScroll::HalfPages(1)),
                 "u" => ConfirmKeyOutcome::Scroll(ConfirmScroll::HalfPages(-1)),
+                "f" => ConfirmKeyOutcome::Scroll(ConfirmScroll::Pages(1)),
+                "b" => ConfirmKeyOutcome::Scroll(ConfirmScroll::Pages(-1)),
                 _ => ConfirmKeyOutcome::Ignore,
             };
         }
@@ -4205,6 +4258,7 @@ pub(super) fn confirm_dialog_overlay(
             .dont_ask_again
             .map(|_| tr.text(kettle_i18n::Text::ConfirmDontAskAgain).to_string()),
         dont_ask_again_hovered: false,
+        link_hovered: false,
     }
 }
 

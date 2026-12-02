@@ -210,6 +210,72 @@ pub(super) fn context_menu_snapshot_reuse_safe(ws: &WindowState) -> bool {
         && matches!(&ws.detach_drag, crate::detach::DragState::Idle)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct MediaOverlayInteraction {
+    pub(super) viewer_rect: Option<Rect>,
+    pub(super) pointer: Option<(f32, f32)>,
+    pub(super) scrubbing: bool,
+}
+
+pub(super) fn split_divider_highlight_rect(
+    seam: &crate::mux::SplitSeam,
+    bw: f32,
+    scale: f32,
+    dragging: bool,
+) -> Rect {
+    let thickness = ((if dragging { 3.0 } else { 2.0 }) * scale).max(bw).round();
+    let half = (thickness * 0.5).floor();
+    match seam.dir {
+        crate::mux::Dir::Horizontal => (seam.pos - half, seam.rect.1, thickness, seam.rect.3),
+        crate::mux::Dir::Vertical => (seam.rect.0, seam.pos - half, seam.rect.2, thickness),
+    }
+}
+
+pub(super) fn terminal_pane_status(
+    pane: Rect,
+    cell: (f32, f32),
+    selection_hint: Option<kettle_render::PaneStatus>,
+    hovered_link: Option<&kettle_core::Link>,
+    gesture: &str,
+    hovered_bounds: impl FnOnce(usize) -> Vec<Rect>,
+) -> Option<kettle_render::PaneStatus> {
+    if let Some(mut status) = selection_hint {
+        if hovered_link.is_some() {
+            status.append_selection_link_gesture(cell.0, gesture);
+        }
+        return Some(status);
+    }
+    let link = hovered_link?;
+    kettle_render::link_status_layout(
+        pane,
+        cell,
+        &link_status_target(&link.uri),
+        gesture,
+        &hovered_bounds(link.group),
+    )
+}
+
+pub(super) fn media_overlay_interaction(
+    ws: &WindowState,
+    media_lanes: &[kettle_render::MediaLanePanel],
+) -> MediaOverlayInteraction {
+    let viewer_rect = ws.preview_overlay.and_then(|open| {
+        media_lanes
+            .iter()
+            .find(|lane| lane.pane == open.pane)
+            .map(|lane| lane.rect)
+    });
+    let pointer = (!non_search_modal(ws))
+        .then_some(ws.native_pointer)
+        .flatten()
+        .map(|p| (p.x as f32, p.y as f32));
+    MediaOverlayInteraction {
+        viewer_rect,
+        pointer,
+        scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub),
+    }
+}
+
 pub(super) fn sync_scrollbar_ease_with(
     ws: &mut WindowState,
     scrollbar: kettle_config::ScrollbarMode,
@@ -406,43 +472,38 @@ impl App {
                 tr,
             ) {
                 pane_statuses.push(status);
-            } else if let Some(status) =
-                self.selection_hint_status(ws, pane, status_cell, std::time::Instant::now())
-            {
-                pane_statuses.push(status);
-            } else if let Some(link) = self.hovered_link_at_cursor(ws) {
-                let (cw, ch) = ws
-                    .renderer
-                    .as_ref()
-                    .map_or((8.0, 16.0), |r| (r.cell_w, r.cell_h));
-                let padding = (self.cfg.padding_x, self.cfg.padding_y);
-                let origin = kettle_render::pane_grid_origin(pane, padding);
-                let hovered: Vec<_> = ws
-                    .links
-                    .iter()
-                    .filter(|l| l.group == link.group)
-                    .map(|l| {
-                        (
-                            origin.0 + l.start_col as f32 * cw,
-                            origin.1 + l.row as f32 * ch,
-                            (l.end_col + 1 - l.start_col) as f32 * cw,
-                            ch,
-                        )
-                    })
-                    .collect();
-                if let Some(status) = kettle_render::link_status_layout(
+            } else {
+                pane_statuses.extend(terminal_pane_status(
                     pane,
                     status_cell,
-                    &link_status_target(&link.uri),
+                    self.selection_hint_status(ws, pane, status_cell, std::time::Instant::now()),
+                    self.hovered_link_at_cursor(ws),
                     link_open_gesture(
                         &self.ui_text,
                         self.cfg.link_single_click,
                         cfg!(target_os = "macos"),
                     ),
-                    &hovered,
-                ) {
-                    pane_statuses.push(status);
-                }
+                    |group| {
+                        let (cw, ch) = ws
+                            .renderer
+                            .as_ref()
+                            .map_or((8.0, 16.0), |r| (r.cell_w, r.cell_h));
+                        let padding = (self.cfg.padding_x, self.cfg.padding_y);
+                        let origin = kettle_render::pane_grid_origin(pane, padding);
+                        ws.links
+                            .iter()
+                            .filter(|l| l.group == group)
+                            .map(|l| {
+                                (
+                                    origin.0 + l.start_col as f32 * cw,
+                                    origin.1 + l.row as f32 * ch,
+                                    (l.end_col + 1 - l.start_col) as f32 * cw,
+                                    ch,
+                                )
+                            })
+                            .collect()
+                    },
+                ));
             }
         }
         let terminal_surface = terminal_surface_available(ws);
@@ -455,12 +516,7 @@ impl App {
         // Lanes stay drawn under every modal, which paints over them; their
         // room in the pane stays carved either way.
         let media_lanes = self.preview_lane_projections(ws);
-        let media_viewer_rect = ws.preview_overlay.and_then(|open| {
-            media_lanes
-                .iter()
-                .find(|lane| lane.pane == open.pane)
-                .map(|lane| lane.rect)
-        });
+        let media_interaction = media_overlay_interaction(ws, &media_lanes);
         let ime_preedit = preedit.filter(|_| terminal_surface).and_then(|text| {
             let (row, col) = self.terminal_cursor_cell(ws)?;
             Some(ImePreedit {
@@ -538,6 +594,7 @@ impl App {
                 });
                 overlay.hover_idx = hover.filter(|&index| index < overlay.buttons.len());
                 overlay.dont_ask_again_hovered = hover.is_some() && hover == layout.checkbox_stop();
+                overlay.link_hovered = hover.is_some() && hover == layout.link_stop();
                 if overlay.pressed_idx.is_none() {
                     overlay.pressed_idx = confirm_release_target(dialog.armed_press, &layout, x, y);
                 }
@@ -560,6 +617,9 @@ impl App {
             .filter(|drag| drag.live)
             .and_then(|drag| drag.target)
             .map(|(_, rect, dir, before)| crate::mux::pane_drop_preview(rect, dir, before));
+        let active_split_divider = self.active_split_divider_rect(ws);
+        let picker_scrollbar_active =
+            ws.picker_scrollbar_hover || ws.picker_scrollbar_drag.is_some();
         let card_hover = ws.card_hover;
         let micro_now = std::time::Instant::now();
         let motion_allowed = self.motion_allowed();
@@ -614,12 +674,9 @@ impl App {
                 completion,
                 media_paste_receipt,
                 media_lanes,
-                media_viewer_rect,
-                media_pointer: (!self.non_search_modal_open(ws))
-                    .then_some(ws.native_pointer)
-                    .flatten()
-                    .map(|p| (p.x as f32, p.y as f32)),
-                media_scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub),
+                media_viewer_rect: media_interaction.viewer_rect,
+                media_pointer: media_interaction.pointer,
+                media_scrubbing: media_interaction.scrubbing,
                 card_hover,
                 window_focused,
                 window_opaque,
@@ -647,6 +704,8 @@ impl App {
                 prompt_jump_highlights,
                 scrollbar_ease,
                 pane_drop_hint,
+                active_split_divider,
+                picker_scrollbar_active,
             };
         }
         let mut highlights = Vec::new();
@@ -786,9 +845,9 @@ impl App {
             completion: None,
             media_paste_receipt: None,
             media_lanes,
-            media_viewer_rect: None,
-            media_pointer: None,
-            media_scrubbing: false,
+            media_viewer_rect: media_interaction.viewer_rect,
+            media_pointer: media_interaction.pointer,
+            media_scrubbing: media_interaction.scrubbing,
             card_hover,
             window_focused,
             window_opaque,
@@ -816,7 +875,33 @@ impl App {
             prompt_jump_highlights,
             scrollbar_ease,
             pane_drop_hint,
+            active_split_divider,
+            picker_scrollbar_active,
         }
+    }
+
+    fn active_split_divider_rect(&self, ws: &WindowState) -> Option<(Rect, bool)> {
+        if self.pointer_modal_open(ws) || ws.context_menu.is_some() {
+            return None;
+        }
+        let (path, dragging) = if let Some(drag) = ws.dragging_split.as_ref() {
+            (drag.path.as_slice(), true)
+        } else {
+            let path = ws.hovered_split_seam.as_deref()?;
+            (path, false)
+        };
+        let area = self.area(ws);
+        let seams = ws.mux.split_seams(ws.mux.active, area);
+        let seam = seams.iter().find(|seam| seam.path.as_slice() == path)?;
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let bw = self.cfg.handle_size as f32;
+        Some((
+            split_divider_highlight_rect(seam, bw, scale, dragging),
+            dragging,
+        ))
     }
 
     pub(super) fn sync_scrollbar_ease(&self, ws: &mut WindowState, now: std::time::Instant) {
@@ -1017,17 +1102,23 @@ impl App {
                                 ws.selection_dragged,
                             )
                         };
-                        if lines != 0
-                            && let Some(p) = ws.mux.panes.get(&pane_id)
-                            && let Ok(mut t) = p.term.term.lock()
-                        {
-                            t.scroll_display(Scroll::Delta(lines));
-                        }
                         if lines != 0 {
-                            // Re-anchor the selection's end at the (now-moved)
-                            // cursor row so the highlight grows in step with the
-                            // scroll, not stuck on the original click-time row.
-                            self.update_selection(ws, area);
+                            if take_autoscroll_step(
+                                std::time::Instant::now(),
+                                &mut ws.last_autoscroll_tick,
+                            ) {
+                                if let Some(p) = ws.mux.panes.get(&pane_id)
+                                    && let Ok(mut t) = p.term.term.lock()
+                                {
+                                    t.scroll_display(Scroll::Delta(lines));
+                                }
+                                // Re-anchor the selection's end at the (now-moved)
+                                // cursor row so the highlight grows in step with the
+                                // scroll, not stuck on the original click-time row.
+                                self.update_selection(ws, area);
+                            }
+                        } else {
+                            ws.last_autoscroll_tick = None;
                         }
                     } else {
                         // The owner may still exist in an inactive tab. Preserve
@@ -1059,6 +1150,7 @@ impl App {
         let area = self.area(ws);
         let mut tabbar = self.tab_bar(ws);
         self.attach_lane_tooltip(ws, &mut tabbar);
+        self.attach_search_tooltip(ws, &mut tabbar);
         // Build status bar BEFORE the &mut renderer borrow
         // since `build_status_bar` reads ws.mux / self.cfg
         // immutably.

@@ -1457,6 +1457,9 @@ pub(crate) struct WindowState {
     /// horizontal exit. `CursorLeft` has no coordinate, so this latches the
     /// direction inferred from the last in-client position.
     pub(crate) selection_autoscroll_edge: i8,
+    /// When selection autoscroll last scrolled a step, used to pace both
+    /// redraw requests and viewport steps to ~30 fps on high-refresh displays.
+    pub(crate) last_autoscroll_tick: Option<std::time::Instant>,
     /// Whether the pointer crossed the drag threshold after the current
     /// selection press. The inner auto-scroll zone is a drag affordance; a
     /// held click and sub-threshold jitter at the edge must remain inert.
@@ -1716,10 +1719,6 @@ pub(crate) struct WindowState {
     pub(crate) hovered_new_tab_menu: bool,
     pub(crate) hovered_linux_new_tab_split_menu: bool,
     pub(crate) pressed_linux_new_tab_split_menu: bool,
-    /// The pointer is over, or pressed, the macOS title bar's Settings gear.
-    /// A press opens Settings on a release over the gear.
-    pub(crate) hovered_settings: bool,
-    pub(crate) pressed_settings: bool,
     /// The pointer is over, or pressed, the GNOME header's Find button. A
     /// press arms it; a release back on it opens or closes Find.
     pub(crate) hovered_search: bool,
@@ -1727,6 +1726,19 @@ pub(crate) struct WindowState {
     /// The tab strip's overflow arrow under the pointer: `Some(true)` for
     /// forward, `Some(false)` for back.
     pub(crate) hovered_scroll_arrow: Option<bool>,
+    /// Primary press held on a tab strip overflow arrow: `Some(true)` for
+    /// forward, `Some(false)` for back.
+    pub(crate) pressed_scroll_arrow: Option<bool>,
+    /// Split divider seam path currently hovered by the native pointer.
+    pub(crate) hovered_split_seam: Option<Vec<bool>>,
+    /// True while the native pointer hovers the media paste receipt dismiss bar.
+    pub(crate) media_paste_receipt_dismiss_hovered: bool,
+    /// Grab offset from thumb top while dragging the Settings scrollbar.
+    pub(crate) settings_scrollbar_drag: Option<f32>,
+    /// Grab offset from thumb top while dragging the open picker's scrollbar.
+    pub(crate) picker_scrollbar_drag: Option<f32>,
+    /// True while the native pointer hovers the open picker's scrollbar track.
+    pub(crate) picker_scrollbar_hover: bool,
     /// When the tooltip of the control under the pointer shows.
     pub(crate) tooltip: crate::tooltip::TooltipClock,
     /// The pointer is over the tab bar's update chip.
@@ -1996,23 +2008,22 @@ impl WindowState {
     pub(crate) fn cancel_button_presses(&mut self) {
         self.pressed_window_control = None;
         self.pressed_new_tab = false;
-        self.pressed_settings = false;
         self.pressed_search = false;
         self.pressed_tab_close = None;
+        self.pressed_scroll_arrow = None;
+        self.settings_scrollbar_drag = None;
+        self.picker_scrollbar_drag = None;
         self.toast_press = None;
     }
 
     /// On focus loss, drop every title-bar button press and the window
-    /// controls' hover: their releases may never come here. The Settings
-    /// gear loses its hover too, so a release elsewhere never opens
-    /// Settings and the gear never stays lit.
+    /// controls' hover: their releases may never come here.
     pub(crate) fn release_titlebar_buttons(&mut self) {
         self.cancel_button_presses();
         self.hovered_window_control = None;
         self.pressed_new_tab_menu = false;
         self.pressed_linux_new_tab_split_menu = false;
         self.hovered_linux_new_tab_split_menu = false;
-        self.hovered_settings = false;
         self.hovered_search = false;
     }
 
@@ -2041,6 +2052,9 @@ impl WindowState {
         self.hovered_new_tab_menu = false;
         self.hovered_linux_new_tab_split_menu = false;
         self.hovered_scroll_arrow = None;
+        self.hovered_split_seam = None;
+        self.media_paste_receipt_dismiss_hovered = false;
+        self.picker_scrollbar_hover = false;
     }
 
     /// Scroll the title-bar strip to the active tab at its next layout,
@@ -2258,6 +2272,7 @@ impl WindowState {
             selection_hint_plain: false,
             selecting_pane: None,
             selection_autoscroll_edge: 0,
+            last_autoscroll_tick: None,
             selection_dragged: false,
             selection_drag_origin: None,
             selection_button: None,
@@ -2333,11 +2348,15 @@ impl WindowState {
             hovered_new_tab_menu: false,
             hovered_linux_new_tab_split_menu: false,
             pressed_linux_new_tab_split_menu: false,
-            hovered_settings: false,
-            pressed_settings: false,
             hovered_search: false,
             pressed_search: false,
             hovered_scroll_arrow: None,
+            pressed_scroll_arrow: None,
+            hovered_split_seam: None,
+            media_paste_receipt_dismiss_hovered: false,
+            settings_scrollbar_drag: None,
+            picker_scrollbar_drag: None,
+            picker_scrollbar_hover: false,
             tooltip: crate::tooltip::TooltipClock::default(),
             context_menu_a11y_label: None,
             context_menu_output_row: None,

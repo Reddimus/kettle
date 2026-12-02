@@ -48,7 +48,7 @@ fn trailing_controls(lane: Rect, linux: bool, g: &HorizontalTabGeometry) -> f32 
     let controls = if linux {
         [g.search_rect, g.arrow_rect]
     } else {
-        [g.settings_rect, g.plus_rect]
+        [g.plus_rect, (0.0, 0.0, 0.0, 0.0)]
     };
     controls
         .into_iter()
@@ -83,7 +83,6 @@ fn painted_bar(lane: Rect, header: (bool, bool), g: &HorizontalTabGeometry) -> T
     bar.new_tab = g.plus_rect;
     bar.linux_new_tab_split_menu = g.split_menu_rect;
     bar.new_tab_menu = g.arrow_rect;
-    bar.settings = g.settings_rect;
     bar.search = g.search_rect;
     let x0 = lane.0 + g.lead;
     for (idx, x) in g.layout.xs.iter().enumerate() {
@@ -492,7 +491,6 @@ fn a_narrowing_macos_title_bar_narrows_drag_lanes_before_the_tab_minimum() {
             let lane = mac_lane(width, scale, false);
             let g = horizontal_tab_geometry(lane, scale, (false, true), (1, 0), &cfg);
             let case = format!("{width}pt @{scale}x");
-            assert_eq!(g.settings_rect, (0.0, 0.0, 0.0, 0.0), "{case}");
             if g.strip < 2.0 {
                 continue;
             }

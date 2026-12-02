@@ -246,7 +246,7 @@ const SLOT_MARK_COLS: usize = 2;
 const SLOT_GAP_COLS: usize = 3;
 /// The mode label is cut to fit beside the contrast button, to no fewer
 /// columns than this. "Contraste: Desactivado" beside "Seguir el sistema"
-/// is wider than the narrowest picker (360 px at 1x, and every picker at 2x).
+/// is wider than the narrowest picker (360 logical points).
 pub(crate) const FOLLOW_MIN_COLS: usize = 12;
 
 fn line_pitch(cell_h: f32) -> f32 {

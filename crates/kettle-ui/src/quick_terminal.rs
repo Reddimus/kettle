@@ -236,25 +236,52 @@ impl Model {
     }
 }
 
+/// The longest a slide waits for a new window's first frame before it runs
+/// anyway, so a window that cannot present yet never holds the slide back.
+pub(crate) const SLIDE_FIRST_FRAME_WAIT: Duration = Duration::from_millis(300);
+
 pub(crate) struct Slide {
     pub window: u64,
-    start: Instant,
+    created: Instant,
+    /// When the slide's clock started: at creation for a window that already
+    /// draws, else at the new window's first presented frame.
+    start: Option<Instant>,
     from: (i32, i32),
     to: (i32, i32),
-    /// The slide starts above the screen's top edge. macOS keeps a floating
-    /// window's top below the menu bar and would hold it at its final frame
-    /// for the whole slide, so the window rides above the menu bar until it
-    /// settles ([`SlideWindow::set_lifted`]).
+    /// The slide starts above the visible top edge (e.g. above macOS's menu
+    /// bar). macOS keeps a floating window's top below the menu bar and would
+    /// hold it clamped for the whole slide, so the window rides above the
+    /// menu bar until it settles ([`SlideWindow::set_lifted`]).
     lifted: bool,
 }
 impl Slide {
-    /// Slide in from `edge` of `screen` (the whole screen) to `target`.
-    pub fn new(window: u64, target: Rect, screen: Rect, edge: Position, now: Instant) -> Self {
+    /// Slide in immediately from `edge` of `screen` to `target`: the window
+    /// already has frames to show.
+    pub fn new(window: u64, target: Rect, screen: Screen, edge: Position, now: Instant) -> Self {
+        let mut slide = Self::for_new_window(window, target, screen, edge, now);
+        slide.start = Some(now);
+        slide
+    }
+
+    /// A slide for a window created for this show. Its clock starts at the
+    /// window's first presented frame ([`Slide::first_frame`]), at the latest
+    /// [`SLIDE_FIRST_FRAME_WAIT`] after creation, so the motion is not spent
+    /// while the window builds its surface and paints nothing.
+    pub fn for_new_window(
+        window: u64,
+        target: Rect,
+        screen: Screen,
+        edge: Position,
+        now: Instant,
+    ) -> Self {
         let (x, y) = (target.x, target.y);
         let from = match edge {
             // Wholly above the screen, past the menu bar the window settles
             // below, so the first frame shows none of it.
-            Position::Top => (x, y.min(screen.y).saturating_sub_unsigned(target.height)),
+            Position::Top => (
+                x,
+                y.min(screen.frame.y).saturating_sub_unsigned(target.height),
+            ),
             Position::Bottom => (x, y.saturating_add_unsigned(target.height)),
             Position::Left => (x.saturating_sub_unsigned(target.width), y),
             Position::Right => (x.saturating_add_unsigned(target.width), y),
@@ -262,15 +289,32 @@ impl Slide {
         };
         Self {
             window,
-            start: now,
+            created: now,
+            start: None,
             from,
             to: (x, y),
-            lifted: from.1 < screen.y,
+            lifted: from.1 < screen.top,
         }
     }
+
+    /// The slide's window presented a frame at `at`: start the clock there
+    /// unless it already runs. A frame from before this show does not count.
+    pub fn first_frame(&mut self, at: Instant) {
+        if self.start.is_none() && at >= self.created {
+            self.start = Some(at);
+        }
+    }
+
+    pub fn waiting_for_first_frame(&self) -> bool {
+        self.start.is_none()
+    }
+
     pub fn position(&self, now: Instant) -> ((i32, i32), bool) {
-        let t = (now.saturating_duration_since(self.start).as_secs_f64() / SLIDE.as_secs_f64())
-            .min(1.0);
+        let start = self.start.unwrap_or(self.created + SLIDE_FIRST_FRAME_WAIT);
+        if now < start {
+            return (self.from, false);
+        }
+        let t = (now.saturating_duration_since(start).as_secs_f64() / SLIDE.as_secs_f64()).min(1.0);
         let ease = 1.0 - (1.0 - t).powi(3);
         let lerp = |a, b| (f64::from(a) + (f64::from(b) - f64::from(a)) * ease).round() as i32;
         (
@@ -591,7 +635,7 @@ mod tests {
             width: 1000,
             height: 400,
         };
-        let slide = Slide::new(1, rect, rect, Position::Top, now);
+        let slide = Slide::new(1, rect, Screen::whole(rect), Position::Top, now);
         assert_eq!(slide.position(now), ((-100, -380), false));
         assert_eq!(
             slide.position(now + Duration::from_millis(150)),
@@ -636,7 +680,7 @@ mod tests {
                     (x, y + 30, 1920),
                     "the window settles where macOS lets it, below the menu bar"
                 );
-                let slide = Slide::new(1, top, frame, Position::Top, now);
+                let slide = Slide::new(1, top, screen, Position::Top, now);
                 assert!(slide.lifted, "{percent}%: a top slide crosses the menu bar");
                 assert_eq!(slide.from, (x, y - top.height as i32));
                 assert!(
@@ -671,7 +715,7 @@ mod tests {
                 let mut expected = geometry(frame, edge, 40);
                 expected.y = expected.y.max(y + 30);
                 assert_eq!(target, expected, "{edge:?} keeps its frame");
-                let slide = Slide::new(1, target, frame, edge, now);
+                let slide = Slide::new(1, target, screen, edge, now);
                 assert!(!slide.lifted, "{edge:?} never crosses the menu bar");
                 assert_eq!(slide.position(now + SLIDE), ((target.x, target.y), true));
             }
@@ -686,7 +730,7 @@ mod tests {
         });
         let top = session_geometry(whole, Position::Top, 40, false);
         assert_eq!((top.y, top.height), (0, 432));
-        let slide = Slide::new(1, top, whole.frame, Position::Top, now);
+        let slide = Slide::new(1, top, whole, Position::Top, now);
         assert_eq!(slide.from, (0, -432));
         assert!(slide.lifted);
         // A full-height window clamps like AppKit clamps it, at every edge.
@@ -694,6 +738,12 @@ mod tests {
         for edge in [Position::Left, Position::Right, Position::Center] {
             assert_eq!(session_geometry(screen, edge, 100, false).y, 30, "{edge:?}");
         }
+        // A tall centered quick terminal starts 24pt above its clamped target
+        // (inside the menu bar), so it must lift above the menu bar too.
+        let tall_center = session_geometry(screen, Position::Center, 100, false);
+        let center_slide = Slide::new(1, tall_center, screen, Position::Center, now);
+        assert_eq!(center_slide.from.1, 6);
+        assert!(center_slide.lifted);
     }
 
     #[derive(Default)]
@@ -728,7 +778,7 @@ mod tests {
         for (edge, lifted) in [(Position::Top, true), (Position::Bottom, false)] {
             let target = session_geometry(screen, edge, 40, false);
             let window = SlidingWindow::default();
-            let mut slide = Some(Slide::new(3, target, screen.frame, edge, start));
+            let mut slide = Some(Slide::new(3, target, screen, edge, start));
             begin_slide(&window, slide.as_ref().unwrap(), target);
             let from = slide.as_ref().unwrap().from;
             let mut expected = Vec::new();
@@ -783,12 +833,83 @@ mod tests {
         }
         // The window can close mid-slide: the slide still runs out and stops.
         let target = session_geometry(screen, Position::Top, 40, false);
-        let mut slide = Some(Slide::new(3, target, screen.frame, Position::Top, start));
+        let mut slide = Some(Slide::new(3, target, screen, Position::Top, start));
         assert!(step_slide::<SlidingWindow>(&mut slide, None, start).is_some());
         assert_eq!(
             step_slide::<SlidingWindow>(&mut slide, None, start + SLIDE),
             None
         );
         assert!(slide.is_none());
+    }
+
+    #[test]
+    fn a_new_windows_slide_starts_at_its_first_frame() {
+        let now = Instant::now();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 480,
+        };
+        let screen = Screen::whole(Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        });
+        let mut slide = Slide::for_new_window(7, rect, screen, Position::Top, now);
+        let first = now + Duration::from_millis(140);
+        assert!(slide.waiting_for_first_frame());
+        assert_eq!(slide.position(first), ((0, -480), false));
+        slide.first_frame(first);
+        assert!(!slide.waiting_for_first_frame());
+        let (mid, done) = slide.position(first + SLIDE / 2);
+        assert!(!done);
+        assert!(
+            mid.1 > -480 && mid.1 < 0,
+            "halfway is between the edge and the target: {mid:?}"
+        );
+        assert_eq!(slide.position(first + SLIDE), ((0, 0), true));
+        // A later frame does not restart a running slide.
+        slide.first_frame(first + Duration::from_millis(50));
+        assert_eq!(slide.position(first + SLIDE), ((0, 0), true));
+    }
+
+    #[test]
+    fn a_frame_from_before_the_show_does_not_start_the_slide() {
+        let now = Instant::now();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 400,
+        };
+        let mut slide = Slide::for_new_window(7, rect, Screen::whole(rect), Position::Bottom, now);
+        slide.first_frame(now - Duration::from_millis(5));
+        assert!(slide.waiting_for_first_frame());
+        assert_eq!(
+            slide.position(now + Duration::from_millis(100)),
+            ((0, 400), false)
+        );
+    }
+
+    #[test]
+    fn a_slide_without_a_first_frame_runs_after_the_wait_and_ends() {
+        let now = Instant::now();
+        let rect = Rect {
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        };
+        let slide = Slide::for_new_window(7, rect, Screen::whole(rect), Position::Left, now);
+        assert_eq!(
+            slide.position(now + SLIDE_FIRST_FRAME_WAIT),
+            ((-290, 20), false)
+        );
+        assert_eq!(
+            slide.position(now + SLIDE_FIRST_FRAME_WAIT + SLIDE),
+            ((10, 20), true)
+        );
     }
 }

@@ -94,13 +94,24 @@ impl App {
                 }
                 self.sync_macos_titlebar(ws);
                 // AppKit can briefly restore its stale standard frame. Wait
-                // for the window-local restore before reflowing terminal grids.
+                // for the window-local restore before reflowing terminal grids,
+                // while still keeping the presentation surface sized to the
+                // live view so Metal does not stretch the old fullscreen frame.
                 if ws
                     .native_fullscreen
                     .as_ref()
                     .is_some_and(|native| native.pending())
                 {
                     ws.dpi_resize_surface_suspended = true;
+                    #[cfg(target_os = "macos")]
+                    let surface_size = ws
+                        .window
+                        .as_ref()
+                        .and_then(|window| titlebar::macos_view_size(window))
+                        .unwrap_or(size);
+                    #[cfg(not(target_os = "macos"))]
+                    let surface_size = size;
+                    self.resize_surface_only(ws, surface_size.width, surface_size.height);
                     return;
                 }
                 // AppKit changes the native size synchronously, but winit
@@ -345,6 +356,10 @@ impl App {
                     return;
                 }
                 if ws.dragging_modal_editor && self.modal_text_pointer(ws, false) {
+                    return;
+                }
+                if self.drag_settings_scrollbar(ws) || self.drag_picker_scrollbar(ws) {
+                    self.sync_cursor_icon(ws);
                     return;
                 }
                 self.update_search_hover(ws);
@@ -749,6 +764,7 @@ impl App {
                 ) == SearchPointerRoute::Bar
                 {
                     if bcode == 0 {
+                        ws.tooltip.press(std::time::Instant::now());
                         self.search_mouse_press(ws);
                         if let Some(window) = &ws.window {
                             window.request_redraw();
@@ -823,10 +839,7 @@ impl App {
                     return;
                 }
                 if tab_bar_pointer_region_contains(&bar, px, py) && (bcode == 0 || bcode == 1) {
-                    if press_settings_gear(ws, &bar, (px, py), bcode) {
-                        // The Settings gear opens on release, like a native
-                        // button; a middle press does nothing.
-                    } else if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {
+                    if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {
                         // `+` and GNOME's Find act on release over themselves,
                         // like native buttons, so dragging off cancels.
                     } else if bcode == 0
@@ -1086,20 +1099,19 @@ impl App {
                     }
                 }
                 if button == MouseButton::Left
-                    && let Some(released) = release_strip_button(ws, |ws| self.tab_bar(ws))
+                    && (ws.pressed_scroll_arrow.take().is_some()
+                        || ws.settings_scrollbar_drag.take().is_some()
+                        || ws.picker_scrollbar_drag.take().is_some())
                 {
-                    self.act_on_strip_release(ws, released);
-                    return;
-                }
-                if button == MouseButton::Left
-                    && let Some(action) = release_settings_gear(ws, |ws| self.tab_bar(ws))
-                {
-                    if let Some(action) = action {
-                        self.handle_action(ws, action, event_loop);
-                    }
+                    self.sync_cursor_icon(ws);
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }
+                }
+                if button == MouseButton::Left
+                    && let Some(released) = release_strip_button(ws, |ws| self.tab_bar(ws))
+                {
+                    self.act_on_strip_release(ws, released);
                     return;
                 }
                 if button == MouseButton::Left

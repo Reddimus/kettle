@@ -183,6 +183,7 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
             opacity: 1.0,
             focused: None,
             hovered: None,
+            pressed: None,
         })
         .collect();
     MediaPasteReceiptPlacement {
@@ -202,6 +203,7 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
             remote: false,
             expanded,
             prefer_top: true,
+            dismiss_hovered: false,
         },
         completion: None,
         cell: (8.0, 16.0),

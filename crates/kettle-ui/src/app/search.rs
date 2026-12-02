@@ -1305,9 +1305,12 @@ impl App {
                 if self.cfg.vim_menu_nav
                     && mods.control_key()
                     && !mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
+                    && !mods.super_key()
+                    && !mods.shift_key()
+                    && matches!(s.to_ascii_lowercase().as_str(), "j" | "k" | "n" | "p") =>
             {
-                self.search_step_match(ws, matches!(s.as_str(), "k" | "p"));
+                let back = matches!(s.to_ascii_lowercase().as_str(), "k" | "p");
+                self.search_step_match(ws, back);
             }
             // Cmd/Ctrl+G steps like Enter, as in browsers and macOS text views.
             Key::Character(s) if shortcut_only && letter(s, "g") => {
@@ -2581,7 +2584,12 @@ pub(super) fn search_bar_claims(
         Key::Named(NamedKey::Space) => !editor_focused && no_chord,
         Key::Character(s) => {
             let lower = s.to_ascii_lowercase();
-            let vim = vim_menu_nav && ctrl && !alt && matches!(s.as_str(), "j" | "k" | "n" | "p");
+            let vim = vim_menu_nav
+                && ctrl
+                && !alt
+                && !sup
+                && !shift
+                && matches!(lower.as_str(), "j" | "k" | "n" | "p");
             let shortcut = shortcut_only
                 && match lower.as_str() {
                     "g" | "z" | "c" | "v" => true,

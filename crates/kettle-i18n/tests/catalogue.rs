@@ -122,14 +122,6 @@ fn integer_plural_boundaries() {
 #[test]
 fn notifications_keep_config_lines_paths_and_line_breaks() {
     for tr in [Translator::new(Language::En), Translator::new(Language::Es)] {
-        assert!(
-            tr.notify_body_update_staged_first("v5.0.0")
-                .contains("`update-policy = off`")
-        );
-        assert!(
-            tr.notify_body_update_installed_first("v5.0.0")
-                .starts_with("v5.0.0 ")
-        );
         let ignored = tr.notify_body_config_ignored("/tmp/k {x}.config", "denied");
         assert!(ignored.contains("/tmp/k {x}.config") && ignored.ends_with("\ndenied"));
         let lines = tr.notify_body_config_values_ignored("a = 1\nb = 2");

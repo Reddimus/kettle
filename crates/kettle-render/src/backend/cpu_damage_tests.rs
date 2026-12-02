@@ -1033,6 +1033,7 @@ impl World {
                 opacity: 1.0,
                 focused: None,
                 hovered: None,
+                pressed: None,
             });
         }
         if self.search {

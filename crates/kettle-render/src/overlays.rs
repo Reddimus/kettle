@@ -516,17 +516,33 @@ pub struct TitleEditOverlay {
     pub rect: Rect4,
 }
 
-/// The title editor's text before its input: the pencil and the label. The
+/// Prefix icons verified present in both bundled JetBrains Mono and Fira Sans.
+pub const TITLE_EDIT_ICON: char = '\u{25b8}';
+pub const THEME_PICKER_ICON: char = '\u{25cf}';
+pub const LAYOUT_PICKER_ICON: char = '\u{25ca}';
+
+/// The title editor's text before its input: the indicator and the label. The
 /// line is this prefix, the input with its caret, then the hint. The UI places
 /// the input-method window after it, so both measure the same text.
 pub fn title_edit_prefix(label: &str) -> String {
-    format!("  ✎ {label} ")
+    format!("  {TITLE_EDIT_ICON} {label} ")
 }
 
 /// The theme picker input bar's text before the query, which the UI measures
 /// to place an input method's candidate window at the painted caret.
 pub fn theme_picker_prefix(tr: &Translator) -> String {
-    format!("  ◐ {} ", tr.text(Text::PickerThemePrompt))
+    format!(
+        "  {THEME_PICKER_ICON} {} ",
+        tr.text(Text::PickerThemePrompt)
+    )
+}
+
+/// The layout picker input bar's text before the query.
+pub fn layout_picker_prefix(tr: &Translator) -> String {
+    format!(
+        "  {LAYOUT_PICKER_ICON} {} ",
+        tr.text(Text::PickerLayoutPrompt)
+    )
 }
 
 /// Active input-method composition projected over the focused terminal cursor.
@@ -576,6 +592,8 @@ pub struct MediaPasteReceiptOverlay {
     /// Keep the card away from the live prompt: top when the cursor is in the
     /// lower half of the grid, bottom when it is in the upper half.
     pub prefer_top: bool,
+    /// True while the pointer hovers the card's dismiss footer.
+    pub dismiss_hovered: bool,
 }
 
 /// Overlay state projected by the UI, covering search, links, hints, pickers,
@@ -702,6 +720,11 @@ pub struct Overlay {
     /// [`TabBar::insert_marker`], so the renderer never has to know how splits
     /// are laid out.
     pub pane_drop_hint: Option<Rect4>,
+    /// Highlighted split divider seam (`(rect, dragging)`) when hovered or
+    /// actively dragged by the pointer.
+    pub active_split_divider: Option<(Rect4, bool)>,
+    /// True while the pointer hovers or drags the open picker's scrollbar.
+    pub picker_scrollbar_active: bool,
 }
 
 /// Arrival wash projected over the destination prompt row after jumping to a
@@ -773,6 +796,9 @@ pub struct UpdateToastOverlay {
     /// `focused`: 1 the details action (Show, Open config), 2 the close
     /// action (×, Dismiss), and 0 a body that acts on a click.
     pub hovered: Option<usize>,
+    /// The part currently held down by a primary press, numbered like
+    /// `hovered`.
+    pub pressed: Option<usize>,
 }
 
 impl UpdateToastOverlay {
@@ -1039,6 +1065,8 @@ pub struct ConfirmDialogOverlay {
     pub dont_ask_again: Option<bool>,
     pub dont_ask_again_label: Option<String>,
     pub dont_ask_again_hovered: bool,
+    /// True while the pointer hovers the paste policy's "Settings" link.
+    pub link_hovered: bool,
 }
 
 /// Paint-side button shape. Destructive buttons use a warning accent;
@@ -1640,9 +1668,8 @@ pub struct TabBar {
     pub pressed_new_tab_menu: bool,
     /// The launcher menu owns the popup, including while a submenu is open.
     pub new_tab_menu_open: bool,
-    /// Live shortcuts in spoken form for accessibility descriptions.
+    /// Live shortcut in spoken form for accessibility descriptions.
     pub new_tab_shortcut: Option<String>,
-    pub settings_shortcut: Option<String>,
     /// Localized action and live shortcut for the currently hovered control.
     pub tooltip: Option<String>,
     /// Trailing shortcut suffix (for example `"  ⌘1"`) kept visible after an
@@ -1689,12 +1716,6 @@ pub struct TabBar {
     /// The pointer is over the shell-dropdown hit target beside
     /// `+`. Kept separate so each half has an unambiguous hover response.
     pub hovered_new_tab_menu: bool,
-    /// The Settings button that leads the `+ ▾` pair in a macOS title bar,
-    /// drawn as a gear. Zero-area `(0,0,0,0)` everywhere else, and in a lane
-    /// too narrow to keep a tab beside it; the renderer then draws nothing.
-    pub settings: Rect4,
-    pub hovered_settings: bool,
-    pub pressed_settings: bool,
     /// The GNOME header's Find button, left of its main menu: GNOME's
     /// `edit-find` magnifier, which opens Find and closes it again.
     /// Zero-area `(0,0,0,0)` on every other strip and in a header too narrow
@@ -1718,7 +1739,9 @@ pub struct TabBar {
     /// show it only on the active or hovered segment; side tabs always show
     /// it. Computed in the UI's cursor-sync path.
     pub hovered_close_idx: Option<usize>,
-    /// Horizontal segment under the pointer.
+    /// Index of the segment whose `✕` close button is held down by a primary press.
+    pub pressed_close_idx: Option<usize>,
+    /// Segment under the pointer.
     pub hovered_tab_idx: Option<usize>,
     /// Ghost-drag indicator: `Some(cursor_x)` while a
     /// left-button drag is in progress in the tab bar. The renderer
@@ -1766,6 +1789,9 @@ pub struct TabBar {
     /// rects the press uses.
     pub hovered_scroll_left: bool,
     pub hovered_scroll_right: bool,
+    /// Primary press held on `scroll_left` or `scroll_right`.
+    pub pressed_scroll_left: bool,
+    pub pressed_scroll_right: bool,
     /// Compact shortcut badges overlaid on visible horizontal tabs while a
     /// go-to-tab modifier is held.
     pub peek_badges: Vec<TabPeekBadge>,
@@ -1801,7 +1827,6 @@ impl TabBar {
             pressed_new_tab_menu: false,
             new_tab_menu_open: false,
             new_tab_shortcut: None,
-            settings_shortcut: None,
             tooltip: None,
             tooltip_suffix: None,
             tooltip_anchor: None,
@@ -1818,15 +1843,13 @@ impl TabBar {
             new_tab_menu: (0.0, 0.0, 0.0, 0.0),
             hovered_new_tab: false,
             hovered_new_tab_menu: false,
-            settings: (0.0, 0.0, 0.0, 0.0),
-            hovered_settings: false,
-            pressed_settings: false,
             search: (0.0, 0.0, 0.0, 0.0),
             hovered_search: false,
             pressed_search: false,
             search_open: false,
             broadcast: false,
             hovered_close_idx: None,
+            pressed_close_idx: None,
             hovered_tab_idx: None,
             drag_cursor_x: None,
             drag_cursor_y: None,
@@ -1837,6 +1860,8 @@ impl TabBar {
             scroll_right: (0.0, 0.0, 0.0, 0.0),
             hovered_scroll_left: false,
             hovered_scroll_right: false,
+            pressed_scroll_left: false,
+            pressed_scroll_right: false,
             peek_badges: Vec::new(),
             new_tab_icon_mask: None,
             new_tab_menu_icon_mask: None,
@@ -2174,18 +2199,22 @@ pub(crate) fn menu_level_surfaces(
     out
 }
 
-/// The scrollbar thumb of a picker whose rows do not all fit: a pill in the
-/// gap between the selection's right inset and the panel border, so it
-/// never covers the selection, a label, a hint or a swatch strip. Its length
-/// is the visible share of the rows, at least one row, and its place follows
-/// the scroll offset.
-/// The track stops a corner radius short of the panel's rounded bottom.
-/// Decorative: pointer input does not hit it.
-pub(crate) fn picker_scroll_thumb(
+/// Geometry for a picker's interactive vertical scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickerScrollbarGeometry {
+    pub track: Rect4,
+    /// Wider hit target spanning the right gutter so the scrollbar is easy to grab.
+    pub hit_track: Rect4,
+    pub thumb: Rect4,
+    pub max_offset: usize,
+}
+
+/// Interactive scrollbar geometry for an overflowing picker.
+pub fn picker_scrollbar_geometry(
     menu: &ContextMenu,
     cell: (f32, f32),
     scale: f32,
-) -> Option<Rect4> {
+) -> Option<PickerScrollbarGeometry> {
     if menu.picker_header_height <= 0.0 {
         return None;
     }
@@ -2212,7 +2241,47 @@ pub(crate) fn picker_scroll_thumb(
         .min(track);
     let max_offset = total - visible;
     let offset = menu.scroll_offset.min(max_offset) as f32 / max_offset as f32;
-    Some((x, top + (track - height) * offset, width, height))
+    let thumb = (x, top + (track - height) * offset, width, height);
+    let hit_w = (12.0 * scale).max(inset_x).min(panel.panel_w * 0.25);
+    let hit_track = (panel.ax + panel.panel_w - hit_w, top, hit_w, track);
+    Some(PickerScrollbarGeometry {
+        track: (x, top, width, track),
+        hit_track,
+        thumb,
+        max_offset,
+    })
+}
+
+/// Map a pointer Y coordinate and grab offset from the thumb's top edge to a
+/// clamped picker scroll offset.
+pub fn picker_scrollbar_offset_for_y(
+    sb: &PickerScrollbarGeometry,
+    y: f32,
+    grab_offset: f32,
+) -> usize {
+    if sb.max_offset == 0 {
+        return 0;
+    }
+    let travel = (sb.track.3 - sb.thumb.3).max(0.0);
+    if travel <= 0.0 {
+        return 0;
+    }
+    let frac = ((y - grab_offset - sb.track.1) / travel).clamp(0.0, 1.0);
+    (frac * sb.max_offset as f32).round() as usize
+}
+
+/// The scrollbar thumb of a picker whose rows do not all fit: a pill in the
+/// gap between the selection's right inset and the panel border, so it
+/// never covers the selection, a label, a hint or a swatch strip. Its length
+/// is the visible share of the rows, at least one row, and its place follows
+/// the scroll offset.
+/// The track stops a corner radius short of the panel's rounded bottom.
+pub(crate) fn picker_scroll_thumb(
+    menu: &ContextMenu,
+    cell: (f32, f32),
+    scale: f32,
+) -> Option<Rect4> {
+    picker_scrollbar_geometry(menu, cell, scale).map(|sb| sb.thumb)
 }
 
 /// The thumb's colour: the theme's foreground dimmed as muted text is, held

@@ -253,7 +253,11 @@ fn the_title_editor_caret_follows_the_painted_prefix() {
             (TitleEditScope::SaveLayout, Text::EditLayoutName),
             (TitleEditScope::SaveSshHost, Text::EditSshHostName),
         ] {
-            let painted = format!("  ✎ {} 界x", tr.text(text));
+            let painted = format!(
+                "{}{}",
+                kettle_render::title_edit_prefix(tr.text(text)),
+                "界x"
+            );
             assert_eq!(
                 title_edit_caret_cols(scope, "界x", "", &tr),
                 painted.width()

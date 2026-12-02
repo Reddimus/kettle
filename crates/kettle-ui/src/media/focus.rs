@@ -27,7 +27,9 @@ pub(crate) fn viewer_key(key: &Key, mods: ModifiersState) -> Option<ViewerKey> {
         Key::Named(NamedKey::Enter | NamedKey::Space) if !mods.shift_key() => {
             Some(ViewerKey::Activate)
         }
-        Key::Character(text) if text == "p" && !mods.shift_key() => Some(ViewerKey::Pin),
+        Key::Character(text) if text.eq_ignore_ascii_case("p") && !mods.shift_key() => {
+            Some(ViewerKey::Pin)
+        }
         _ => None,
     }
 }
@@ -46,6 +48,12 @@ pub(crate) enum PreviewKey {
     /// Another of a gallery's pages: the one before or after the one shown,
     /// as Page Up and Page Down, or its first or last, as Home and End.
     Page(PageStep),
+    /// Previous (`-1`) or next (`1`) item on the pane's media shelf.
+    Shelf(i32),
+    /// Jump to top (`false`) or bottom (`true`) of source text.
+    SourceEdge(bool),
+    /// Scroll source text by half a page (`1` down, `-1` up).
+    SourceHalfPage(i32),
     Copy,
     /// Play or pause a video, or stop its silent preview, as Space.
     Play,
@@ -72,6 +80,7 @@ impl PreviewKey {
                 | Self::Fullscreen
                 | Self::Menu
                 | Self::Page(PageStep::First | PageStep::Last)
+                | Self::SourceEdge(_)
         )
     }
 }
@@ -107,7 +116,7 @@ pub(crate) fn preview_key(key: &Key, mods: ModifiersState) -> PreviewKey {
             NamedKey::End => PreviewKey::Page(PageStep::Last),
             _ => PreviewKey::Swallow,
         },
-        Key::Character(text) => match (text.as_str(), shift) {
+        Key::Character(text) => match (text.to_ascii_lowercase().as_str(), shift) {
             ("+", _) | ("=", false) => PreviewKey::ZoomIn,
             ("-", false) => PreviewKey::ZoomOut,
             ("0", false) => PreviewKey::Fit,
@@ -116,6 +125,8 @@ pub(crate) fn preview_key(key: &Key, mods: ModifiersState) -> PreviewKey {
             ("k", false) => PreviewKey::Play,
             ("t", false) => PreviewKey::Theater,
             ("f", false) => PreviewKey::Fullscreen,
+            ("[", false) => PreviewKey::Shelf(-1),
+            ("]", false) => PreviewKey::Shelf(1),
             _ => PreviewKey::Swallow,
         },
         _ => PreviewKey::Swallow,
@@ -123,13 +134,25 @@ pub(crate) fn preview_key(key: &Key, mods: ModifiersState) -> PreviewKey {
 }
 
 /// What a `vim-menu-nav` letter does while a lane holds the keyboard, ahead
-/// of [`preview_key`]: `q` gives the keyboard back as Esc does, and `g` and
-/// `G` show a gallery's first and last page as Home and End do. `None` for
-/// any other key, and for a chord: `k` already plays and pauses a video, so
-/// the lane takes no other vim letter.
+/// of [`preview_key`]: `q` gives the keyboard back as Esc does, `y` copies,
+/// `H`/`L` step the shelf, and `g`/`G` show a gallery's first and last page as
+/// Home and End do. `None` for any other key, and for a chord: `k` already
+/// plays and pauses a video, so rendered lanes keep it there.
 pub(crate) fn vim_preview_key(key: &Key, mods: ModifiersState) -> Option<PreviewKey> {
     if crate::list_keys::vim_quit(key, mods, true) {
         return Some(PreviewKey::Exit);
+    }
+    if !mods.control_key()
+        && !mods.alt_key()
+        && !mods.super_key()
+        && let Key::Character(text) = key
+    {
+        match (text.to_ascii_lowercase().as_str(), mods.shift_key()) {
+            ("y", false) => return Some(PreviewKey::Copy),
+            ("h", true) => return Some(PreviewKey::Shelf(-1)),
+            ("l", true) => return Some(PreviewKey::Shelf(1)),
+            _ => {}
+        }
     }
     match crate::list_keys::list_move(key, mods, true)? {
         crate::list_keys::ListMove::First if matches!(key, Key::Character(_)) => {
@@ -138,6 +161,27 @@ pub(crate) fn vim_preview_key(key: &Key, mods: ModifiersState) -> Option<Preview
         crate::list_keys::ListMove::Last if matches!(key, Key::Character(_)) => {
             Some(PreviewKey::Page(PageStep::Last))
         }
+        _ => None,
+    }
+}
+
+/// Additional `vim-menu-nav` scrolling motions active only while the lane is
+/// showing source text (so `k` continues to play/pause videos in rendered mode).
+pub(crate) fn vim_source_preview_key(key: &Key, mods: ModifiersState) -> Option<PreviewKey> {
+    if mods.alt_key() || mods.super_key() {
+        return None;
+    }
+    let Key::Character(text) = key else {
+        return None;
+    };
+    let lower = text.to_ascii_lowercase();
+    match (lower.as_str(), mods.control_key(), mods.shift_key()) {
+        ("j", false, false) => Some(PreviewKey::Move(0, 1)),
+        ("k", false, false) => Some(PreviewKey::Move(0, -1)),
+        ("g", false, false) => Some(PreviewKey::SourceEdge(false)),
+        ("g", false, true) => Some(PreviewKey::SourceEdge(true)),
+        ("d", true, false) => Some(PreviewKey::SourceHalfPage(1)),
+        ("u", true, false) => Some(PreviewKey::SourceHalfPage(-1)),
         _ => None,
     }
 }
@@ -362,5 +406,89 @@ mod tests {
         }
         assert!(PreviewKey::Exit.once() && PreviewKey::Copy.once() && PreviewKey::Fit.once());
         assert!(!PreviewKey::Move(1, 0).once() && !PreviewKey::ZoomIn.once());
+    }
+
+    #[test]
+    fn vim_yank_shelf_stepping_caps_lock_and_source_scroll_keep_video_k_intact() {
+        let none = ModifiersState::empty();
+        let shift = ModifiersState::SHIFT;
+        let ctrl = ModifiersState::CONTROL;
+
+        // Caps Lock uppercase without Shift still maps viewer and preview keys.
+        assert_eq!(viewer_key(&character("P"), none), Some(ViewerKey::Pin));
+        assert_eq!(viewer_key(&character("P"), shift), None);
+        assert_eq!(preview_key(&character("K"), none), PreviewKey::Play);
+        assert_eq!(preview_key(&character("C"), none), PreviewKey::Copy);
+        assert_eq!(preview_key(&character("T"), none), PreviewKey::Theater);
+        assert_eq!(preview_key(&character("F"), none), PreviewKey::Fullscreen);
+        assert_eq!(preview_key(&character("["), none), PreviewKey::Shelf(-1));
+        assert_eq!(preview_key(&character("]"), none), PreviewKey::Shelf(1));
+        assert_eq!(preview_key(&character("["), shift), PreviewKey::Swallow);
+
+        // Vim y copies and H/L step the shelf.
+        assert_eq!(
+            vim_preview_key(&character("y"), none),
+            Some(PreviewKey::Copy)
+        );
+        assert_eq!(
+            vim_preview_key(&character("Y"), none),
+            Some(PreviewKey::Copy)
+        );
+        assert_eq!(vim_preview_key(&character("Y"), shift), None);
+        assert_eq!(
+            vim_preview_key(&character("H"), shift),
+            Some(PreviewKey::Shelf(-1))
+        );
+        assert_eq!(
+            vim_preview_key(&character("L"), shift),
+            Some(PreviewKey::Shelf(1))
+        );
+        assert_eq!(vim_preview_key(&character("H"), none), None);
+        assert_eq!(vim_preview_key(&character("L"), none), None);
+
+        // Source text mode vim scrolling supports j/k/g/G/Ctrl+d/Ctrl+u without
+        // affecting video play/pause `k` in non-source mode.
+        assert_eq!(vim_preview_key(&character("k"), none), None);
+        assert_eq!(preview_key(&character("k"), none), PreviewKey::Play);
+        assert_eq!(
+            vim_source_preview_key(&character("j"), none),
+            Some(PreviewKey::Move(0, 1))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("k"), none),
+            Some(PreviewKey::Move(0, -1))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("J"), none),
+            Some(PreviewKey::Move(0, 1))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("g"), none),
+            Some(PreviewKey::SourceEdge(false))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("G"), shift),
+            Some(PreviewKey::SourceEdge(true))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("d"), ctrl),
+            Some(PreviewKey::SourceHalfPage(1))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("u"), ctrl),
+            Some(PreviewKey::SourceHalfPage(-1))
+        );
+        assert_eq!(
+            vim_source_preview_key(&character("D"), ctrl),
+            Some(PreviewKey::SourceHalfPage(1))
+        );
+        assert_eq!(vim_source_preview_key(&character("d"), ctrl | shift), None);
+        assert_eq!(
+            vim_source_preview_key(&character("d"), ctrl | ModifiersState::SUPER),
+            None
+        );
+        assert!(PreviewKey::SourceEdge(true).once());
+        assert!(!PreviewKey::SourceHalfPage(1).once());
+        assert!(!PreviewKey::Shelf(1).once());
     }
 }

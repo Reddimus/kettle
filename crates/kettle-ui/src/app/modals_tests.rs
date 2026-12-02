@@ -2448,6 +2448,53 @@ fn confirm_dialog_takes_vim_movement_letters() {
     assert_eq!(row(0, "G", M::SHIFT), O::Scroll(S::End));
     assert_eq!(row(0, "d", M::CONTROL), O::Scroll(S::HalfPages(1)));
     assert_eq!(row(0, "u", M::CONTROL), O::Scroll(S::HalfPages(-1)));
+    assert_eq!(row(0, "f", M::CONTROL), O::Scroll(S::Pages(1)));
+    assert_eq!(row(0, "b", M::CONTROL), O::Scroll(S::Pages(-1)));
+    assert_eq!(row(0, "F", M::CONTROL), O::Scroll(S::Pages(1)), "Caps Lock");
+    assert_eq!(row(0, "f", M::CONTROL | M::SHIFT), O::Ignore);
+    // A long paste preview scrolls to top/bottom with g/G as well.
+    let mut paste_dialog = dialog(0);
+    paste_dialog.paste = Some(Box::new(super::PasteQuestion {
+        detail: kettle_render::ConfirmDialogDetail {
+            preview: (0..200).map(|i| format!("line {i}\n")).collect(),
+            preview_tokens: Vec::new(),
+            summary: vec!["200 lines".into()],
+            findings: Vec::new(),
+            more: String::new(),
+            policy: "Paste protection".into(),
+            link: "Settings".into(),
+            link_access_key: None,
+            description: "Paste 200 lines?".into(),
+        },
+        access_keys: vec![None, None],
+        recommended: 0,
+    }));
+    assert_eq!(
+        confirm_key_outcome(
+            &paste_dialog,
+            &Key::Character("G".into()),
+            M::SHIFT,
+            ConfirmKeyContext {
+                vim_menu_nav: true,
+                stacked: false,
+                macos: false,
+            },
+        ),
+        O::Scroll(S::End)
+    );
+    assert_eq!(
+        confirm_key_outcome(
+            &paste_dialog,
+            &Key::Character("g".into()),
+            M::empty(),
+            ConfirmKeyContext {
+                vim_menu_nav: true,
+                stacked: false,
+                macos: false,
+            },
+        ),
+        O::Scroll(S::Start)
+    );
     // A stack of buttons: `j` and `k` move focus as Down and Up do.
     assert_eq!(outcome(0, "j", M::empty(), true, true), O::Focus(1));
     assert_eq!(outcome(1, "k", M::empty(), true, true), O::Focus(0));

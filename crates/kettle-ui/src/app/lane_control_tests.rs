@@ -710,7 +710,7 @@ fn the_silent_preview_is_wired() {
     );
     assert!(tick.contains("preview.replay(now, crate::media::PreviewStart::Hover)"));
     assert!(body("hovered_lane_picture").contains(
-        "if window_is_render_hidden(ws) || self.pointer_modal_open(ws) || ws.context_menu.is_some()"
+        "if window_is_render_hidden(ws) || self.non_search_modal_open(ws) || ws.context_menu.is_some()"
     ));
     assert!(body("prune_previews").contains("self.end_lane_preview(ws, pane);"));
     assert!(body("hovered_lane_picture").contains("let pointer = ws.native_pointer?;"));
@@ -2645,4 +2645,121 @@ fn a_lane_buttons_tooltip_is_named_only_on_the_button() {
         "let button = lane_button_tooltip_region(button, (pointer.x as f32, pointer.y as f32))?;"
     ));
     assert!(source.contains("anchor: Some(button), rect: button, })"));
+}
+
+#[test]
+fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open() {
+    use super::{MediaOverlayInteraction, media_overlay_interaction};
+    use crate::mux::Mux;
+    use crate::window_state::{LaneDrag, WindowState};
+    use winit::dpi::PhysicalPosition;
+
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.search.open = true;
+    ws.preview_overlay = Some(crate::media::Overlay {
+        pane: 7,
+        origin: None,
+        control: None,
+        theater: false,
+        fullscreen: false,
+    });
+    ws.native_pointer = Some(PhysicalPosition::new(240.0, 180.0));
+    ws.lane_drag = Some(LaneDrag {
+        pane: 7,
+        from: (200.0, 180.0),
+        last: (240.0, 180.0),
+        panning: false,
+        scrub: true,
+    });
+    let panel = kettle_render::MediaLanePanel {
+        pin_label: Some("Pin".into()),
+        focused_control: None,
+        pane: 7,
+        rect: (100.0, 80.0, 500.0, 400.0),
+        collapsed: false,
+        title: "clip.mp4".into(),
+        detail: "Video".into(),
+        sender: Default::default(),
+        hint: String::new(),
+        position: (1, 1),
+        page: None,
+        document: false,
+        image: None,
+        status: String::new(),
+        canvas: kettle_render::MediaCanvas::Theme,
+        open_outside: false,
+        mode: kettle_render::MediaLaneMode::Rendered,
+        source: None,
+        copy: false,
+        reload: false,
+        notice: None,
+        view: kettle_render::MediaViewport::default(),
+        tile: None,
+        edge: None,
+        play: None,
+        play_feedback: None,
+        sound: None,
+        frame: None,
+        scrubber: None,
+    };
+    assert_eq!(
+        media_overlay_interaction(&ws, std::slice::from_ref(&panel)),
+        MediaOverlayInteraction {
+            viewer_rect: Some((100.0, 80.0, 500.0, 400.0)),
+            pointer: Some((240.0, 180.0)),
+            scrubbing: true,
+        }
+    );
+
+    // Non-search modals still hide media hover pointers.
+    ws.palette_input = Some((Default::default(), 0));
+    assert_eq!(media_overlay_interaction(&ws, &[panel]).pointer, None);
+
+    // Both overlay() branches read the shared media_interaction helper.
+    let overlay_src = super::production_source()
+        .split("fn overlay(")
+        .nth(1)
+        .unwrap()
+        .split("\n    fn active_split_divider_rect(")
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        overlay_src
+            .matches("media_viewer_rect: media_interaction.viewer_rect,")
+            .count(),
+        2
+    );
+    assert_eq!(
+        overlay_src
+            .matches("media_pointer: media_interaction.pointer,")
+            .count(),
+        2
+    );
+    assert_eq!(
+        overlay_src
+            .matches("media_scrubbing: media_interaction.scrubbing,")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn hovered_lane_picture_allows_centered_viewer_and_blocks_other_modals() {
+    use crate::mux::Mux;
+    use crate::window_state::WindowState;
+
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.preview_overlay = Some(crate::media::Overlay {
+        pane: 7,
+        origin: None,
+        control: None,
+        theater: false,
+        fullscreen: false,
+    });
+    // Centered preview overlay counts as pointer_modal_open, not non_search_modal_open.
+    assert!(super::modal_owns_pointer(&ws));
+    assert!(!super::non_search_modal(&ws));
+    ws.palette_input = Some((Default::default(), 0));
+    assert!(super::non_search_modal(&ws));
 }

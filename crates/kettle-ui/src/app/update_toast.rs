@@ -120,6 +120,7 @@ impl App {
             return None;
         }
         let geometry = self.update_toast_geometry(ws)?;
+        let hovered = self.toast_control_hover(ws, &geometry, false);
         Some(kettle_render::UpdateToastOverlay {
             geometry,
             message: self.update_toast_message(&toast.claim.notice),
@@ -134,6 +135,7 @@ impl App {
                 _ => None,
             },
             hovered: self.toast_control_hover(ws, &geometry, false),
+            pressed: self.toast_control_pressed(ws, &geometry, hovered),
             opacity: toast.opacity(self.motion_allowed()),
         })
     }

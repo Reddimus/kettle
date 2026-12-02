@@ -68,16 +68,28 @@ impl App {
     }
 
     pub(super) fn update_media_paste_receipt_hover(&self, ws: &mut WindowState) -> bool {
-        let hovered = self.media_paste_receipt_hovered(ws);
+        let geometry = self.media_paste_receipt_geometry(ws);
+        let hovered = geometry.is_some_and(|geometry| {
+            rect_contains(geometry.rect, ws.cursor.x as f32, ws.cursor.y as f32)
+        });
+        let dismiss_hovered = geometry.is_some_and(|geometry| {
+            ws.native_pointer.is_some_and(|pointer| {
+                rect_contains(geometry.dismiss_rect, pointer.x as f32, pointer.y as f32)
+            })
+        });
+        let dismiss_changed = dismiss_hovered != ws.media_paste_receipt_dismiss_hovered;
+        ws.media_paste_receipt_dismiss_hovered = dismiss_hovered;
         let changed = ws
             .media_paste_receipt
             .as_mut()
             .is_some_and(|receipt| receipt.set_hover(hovered, std::time::Instant::now()));
         if changed {
             ws.accessibility_pending = true;
-            if let Some(window) = &ws.window {
-                window.request_redraw();
-            }
+        }
+        if (changed || dismiss_changed)
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
         }
         hovered
     }
@@ -1522,6 +1534,7 @@ impl App {
             remote: receipt.remote,
             expanded: receipt.expanded(now),
             prefer_top: receipt.prefer_top,
+            dismiss_hovered: ws.media_paste_receipt_dismiss_hovered,
         })
     }
 

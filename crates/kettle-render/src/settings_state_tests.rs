@@ -488,4 +488,38 @@ fn choice_chevrons_and_overflow_scrollbar_thumb_work_cleanly() {
     let bottom_thumb =
         settings_scrollbar_thumb(&bottom_layout, set.rows.len()).expect("thumb at bottom");
     assert!(bottom_thumb.1 > top_thumb.1);
+
+    let sb = super::settings::settings_scrollbar_geometry(&top_layout, set.rows.len())
+        .expect("interactive scrollbar geometry");
+    assert_eq!(
+        top_layout.hover_at(&set, center(sb.thumb)),
+        Some(SettingsHover::Scrollbar)
+    );
+    let center_grab = sb.thumb.3 * 0.5;
+    assert_eq!(
+        super::settings::settings_scrollbar_offset_for_y(&sb, sb.track.1, center_grab),
+        0
+    );
+    assert_eq!(
+        super::settings::settings_scrollbar_offset_for_y(&sb, sb.track.1 + sb.track.3, center_grab,),
+        sb.max_first
+    );
+    assert_eq!(
+        super::settings::settings_scrollbar_offset_for_y(
+            &sb,
+            sb.track.1 + sb.track.3 - sb.thumb.3 + 5.0,
+            5.0,
+        ),
+        sb.max_first
+    );
+    for name in kettle_config::Theme::list() {
+        let theme = kettle_config::Theme::by_name(name);
+        let mut colors = super::chrome::Colors::default();
+        let thumb = super::overlays::picker_scroll_thumb_color(&theme, &mut colors);
+        let ratio = super::color::contrast_ratio(thumb, theme.background);
+        assert!(
+            ratio + 0.01 >= super::chrome::ICON_CONTRAST,
+            "{name}: settings scrollbar thumb {ratio:.2}:1 < 3:1"
+        );
+    }
 }

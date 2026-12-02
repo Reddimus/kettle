@@ -300,14 +300,14 @@ impl App {
         if !self.quick_terminal.model.visible {
             self.capture_quick_focus();
         }
-        let seq = match self.quick_terminal.model.window {
-            Some(seq) if self.windows.contains_key(&seq) => seq,
+        let (seq, fresh) = match self.quick_terminal.model.window {
+            Some(seq) if self.windows.contains_key(&seq) => (seq, false),
             _ => {
                 let Ok(seq) = self.open_window(el, WindowOpen::Quick, None, None) else {
                     return false;
                 };
                 self.quick_terminal.model.window = Some(seq);
-                seq
+                (seq, true)
             }
         };
         let can_return = self.quick_terminal.previous.available()
@@ -318,12 +318,19 @@ impl App {
                 let rect = screen.map(|screen| self.quick_geometry(screen));
                 let animate =
                     quick::can_slide(self.quick_terminal.wayland, || self.quick_slide_allowed());
+                // A window created for this show paints its first frame a few
+                // frames later; its slide waits for that frame.
+                let start_slide = if fresh {
+                    quick::Slide::for_new_window
+                } else {
+                    quick::Slide::new
+                };
                 self.quick_terminal.slide =
                     screen.zip(rect).filter(|_| animate).map(|(screen, rect)| {
-                        quick::Slide::new(
+                        start_slide(
                             seq,
                             rect,
-                            screen.frame,
+                            screen,
                             self.cfg.quick_terminal_position,
                             std::time::Instant::now(),
                         )
@@ -479,6 +486,12 @@ impl App {
             if self.quick_terminal.activation_until.is_some() {
                 next = Some(next.map_or(now + quick::FRAME, |n| n.min(now + quick::FRAME)));
             }
+        }
+        if let Some(slide) = self.quick_terminal.slide.as_mut()
+            && slide.waiting_for_first_frame()
+            && let Some(painted) = self.windows.get(&slide.window).and_then(|ws| ws.last_paint)
+        {
+            slide.first_frame(painted);
         }
         let window = self
             .quick_terminal

@@ -613,4 +613,32 @@ mod tests {
         geometry.exited();
         assert_eq!(geometry.finish(1, false), Restore::Resume(Some(wanted)));
     }
+
+    #[test]
+    fn pending_exit_resizes_surface_without_reflowing_ptys() {
+        let events = include_str!("app/window_events.rs");
+        let pending_branch = events
+            .split_once(".is_some_and(|native| native.pending())")
+            .unwrap()
+            .1
+            .split_once("return;")
+            .unwrap()
+            .0;
+        assert!(pending_branch.contains("ws.dpi_resize_surface_suspended = true;"));
+        assert!(pending_branch.contains("self.resize_surface_only("));
+        assert!(!pending_branch.contains("resize_all("));
+        assert!(!pending_branch.contains("commit_window_resize("));
+
+        let layout = include_str!("app/layout.rs");
+        let surface_only = layout
+            .split_once("pub(super) fn resize_surface_only(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn apply_window_resize(")
+            .unwrap()
+            .0;
+        assert!(surface_only.contains("r.resize(width, height);"));
+        assert!(surface_only.contains("window.request_redraw();"));
+        assert!(!surface_only.contains("resize_all("));
+    }
 }

@@ -804,11 +804,12 @@ pub(super) fn modal_repeat_is_inert(
         )
     };
     let letter = |key: &Key, letters: &[&str]| matches!(key, Key::Character(c) if letters.iter().any(|l| c.eq_ignore_ascii_case(l)));
-    // With vim-menu-nav, `j`/`k` and Ctrl+D/U move as the arrows do.
+    // With vim-menu-nav, `j`/`k` and Ctrl+D/U/F/B move as the arrows and page
+    // keys do.
     let vim_move = |vim_nav: bool, key: &Key| {
         vim_nav
             && if ctrl {
-                letter(key, &["d", "u"])
+                letter(key, &["d", "u", "f", "b"])
             } else {
                 letter(key, &["j", "k"])
             }
@@ -816,11 +817,15 @@ pub(super) fn modal_repeat_is_inert(
     match modal {
         // Rows are also picked by mnemonic letters and vim `l`; only the
         // highlight moves repeat: arrows, and with vim-menu-nav `j`/`k` and
-        // Ctrl+D/U half pages. Without it, `j` and `k` are mnemonics.
+        // Ctrl+D/U/F/B pages. Without it, `j` and `k` are mnemonics.
         ModalRepeat::ContextMenu { vim_nav } => !(moves(key) || vim_move(vim_nav, key)),
-        // A dialog's letters and Enter/Space answer it; focus moves and
-        // scrolls repeat.
-        ModalRepeat::ConfirmDialog { vim_nav } => !(moves(key) || vim_move(vim_nav, key)),
+        // A dialog's letters and Enter/Space answer it; focus moves (`h`/`l`
+        // too under vim-menu-nav) and scrolls repeat.
+        ModalRepeat::ConfirmDialog { vim_nav } => {
+            !(moves(key)
+                || vim_move(vim_nav, key)
+                || (vim_nav && !ctrl && letter(key, &["h", "l"])))
+        }
         // The query is typed text; only Enter runs the selection.
         ModalRepeat::Palette => matches!(key, Key::Named(NamedKey::Enter)),
         // Like the palette, but a held Tab must not flip between the sides

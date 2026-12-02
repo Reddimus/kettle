@@ -1070,7 +1070,7 @@ fn gnome_header_find_agrees_everywhere() {
     for body in [native.0, fn_body(&source, "ctl_mouse_press")] {
         let flat: String = body.split_whitespace().collect();
         assert!(
-            flat.contains("elseifbcode==0&&press_strip_button(ws,&bar,(px,py)){"),
+            flat.contains("ifbcode==0&&press_strip_button(ws,&bar,(px,py)){"),
             "a press on Find arms it"
         );
         assert!(
@@ -1145,7 +1145,7 @@ fn gnome_header_find_tooltip_follows_the_start_search_binding() {
     );
     // The window asks with the live bindings, for a hovered, unpressed Find.
     let source: String = super::production_source().split_whitespace().collect();
-    assert!(source.contains("}elseifws.hovered_search{Some(NewTabHoverTarget::Search)"));
+    assert!(source.contains("ifws.hovered_search{Some(NewTabHoverTarget::Search)"));
     assert!(source.contains("||ws.pressed_search||ws.pressed_window_control.is_some()"));
 }
 

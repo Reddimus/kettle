@@ -66,7 +66,7 @@ pub fn text_field_labels(field: &TextFieldOverlay, cw: f32) -> (String, String) 
 }
 
 /// Columns a field keeps clear after its hint: the two its prefix keeps
-/// before its text (`"  ✎ "`), and a picker header after its own hint. Title
+/// before its text (`"  ▸ "`), and a picker header after its own hint. Title
 /// edit spans the window, so without them the hint touches the window's edge.
 const HINT_TRAILING_GAP: usize = 2;
 
@@ -564,7 +564,7 @@ mod tests {
     }
 
     /// Title edit spans the window (`title_edit_rect_for`), so its hint must
-    /// end two columns short of the field's right edge, as its `"  ✎ "`
+    /// end two columns short of the field's right edge, as its `"  ▸ "`
     /// prefix starts two columns in, instead of touching the window's edge.
     #[test]
     fn a_field_hint_keeps_the_two_column_inset_its_prefix_keeps() {

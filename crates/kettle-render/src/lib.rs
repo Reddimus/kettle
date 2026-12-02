@@ -147,15 +147,17 @@ use labels::{fit_tab_path, fit_tab_title};
 use overlays::input_bar_colors;
 pub use overlays::{
     ConfirmDialogButton, ConfirmDialogDetail, ConfirmDialogFinding, ConfirmDialogOverlay,
-    ContextMenu, ContextMenuRow, HintLabel, ImePreedit, MediaPasteReceiptGeometry,
-    MediaPasteReceiptHit, MediaPasteReceiptKind, MediaPasteReceiptOverlay, MenuStatus, MenuToggle,
-    NotificationGeometry, Overlay, PromptJumpHighlightOverlay, StatusBar, TabActivity, TabBar,
-    TabPeekBadge, TabSeg, TitleEditOverlay, UpdateToastGeometry, UpdateToastHit,
-    UpdateToastOverlay, WindowControl, WindowControlButton, context_menu_row_rects,
-    format_media_size, hint_label_rect, media_paste_receipt_geometry, menu, menu_option_row,
-    menu_row_chars, menu_row_description_left, menu_row_option, notification_geometry,
-    notification_geometry_with_notices, persistent_notice_geometry,
-    persistent_notice_geometry_at_bottom, tab_drag, theme_picker_prefix, title_edit_prefix,
+    ContextMenu, ContextMenuRow, HintLabel, ImePreedit, LAYOUT_PICKER_ICON,
+    MediaPasteReceiptGeometry, MediaPasteReceiptHit, MediaPasteReceiptKind,
+    MediaPasteReceiptOverlay, MenuStatus, MenuToggle, NotificationGeometry, Overlay,
+    PickerScrollbarGeometry, PromptJumpHighlightOverlay, StatusBar, THEME_PICKER_ICON,
+    TITLE_EDIT_ICON, TabActivity, TabBar, TabPeekBadge, TabSeg, TitleEditOverlay,
+    UpdateToastGeometry, UpdateToastHit, UpdateToastOverlay, WindowControl, WindowControlButton,
+    context_menu_row_rects, format_media_size, hint_label_rect, layout_picker_prefix,
+    media_paste_receipt_geometry, menu, menu_option_row, menu_row_chars, menu_row_description_left,
+    menu_row_option, notification_geometry, notification_geometry_with_notices,
+    persistent_notice_geometry, persistent_notice_geometry_at_bottom, picker_scrollbar_geometry,
+    picker_scrollbar_offset_for_y, tab_drag, theme_picker_prefix, title_edit_prefix,
     toast_text_rows, update_toast_columns, update_toast_geometry,
 };
 use overlays::{
@@ -202,8 +204,10 @@ use settings::settings_text_items;
 pub use settings::{
     SettingsControl, SettingsHintLine, SettingsHit, SettingsHover, SettingsLayout, SettingsOverlay,
     SettingsPanelGeometry, SettingsResetChip, SettingsRow, SettingsRowGeometry,
-    settings_control_height, settings_hit_test, settings_hit_test_with_text_width, settings_layout,
-    settings_panel_geometry, settings_scrollbar_thumb, settings_switch_size, settings_value_rect,
+    SettingsScrollbarGeometry, settings_control_height, settings_hit_test,
+    settings_hit_test_with_text_width, settings_layout, settings_panel_geometry,
+    settings_scrollbar_geometry, settings_scrollbar_offset_for_y, settings_scrollbar_thumb,
+    settings_switch_size, settings_value_rect,
 };
 pub use terminal::{HighlightRect, LinkRect, PaintedCard, PaneBroadcast, PaneView};
 use terminal::{
@@ -721,9 +725,6 @@ pub struct Renderer {
     tab_tooltip_suffix: Option<String>,
     /// The line cap, wrap width and text size the tooltip was shaped for.
     tab_tooltip_fit: (usize, u32, u32),
-    /// The Settings gear's coverage at its last side length, so a frame
-    /// reuses it instead of rasterizing the gear again.
-    settings_gear_mask: tab_strip::GearMask,
     /// The GNOME header's icons and window-button discs, by icon and side.
     header_icon_masks: header_icons::IconMasks,
     /// Whether the bundled title face is in `font_system`; `None` until the
@@ -1567,6 +1568,10 @@ impl Renderer {
                             tab_accent,
                             1.0,
                         ));
+                    } else if tabbar.hovered_tab_idx == Some(s.idx) {
+                        let hover_bg =
+                            chrome::strip_hover(chrome_strip_bg, theme.foreground, false);
+                        quads.push(rect(x, seg_y, w, seg_h, hover_bg, 1.0));
                     }
                     // Thin separator on the right (horizontal) or
                     // bottom (vertical) of each segment. For vertical,
@@ -1629,7 +1634,10 @@ impl Renderer {
                     let inner_w = (ccw - pad * 2.0).max(0.0);
                     let inner_h = (cch - pad * 2.0).max(0.0);
                     let hovered = tabbar.hovered_close_idx == Some(s.idx);
-                    let (chip_color, chip_alpha) = if hovered {
+                    let pressed = tabbar.pressed_close_idx == Some(s.idx);
+                    let (chip_color, chip_alpha) = if pressed {
+                        (theme.palette[1], 1.0)
+                    } else if hovered {
                         // Hover: bright destructive-action red.
                         (theme.palette[1], 0.85)
                     } else if s.active {
@@ -1681,11 +1689,17 @@ impl Renderer {
                 self.ui_accent(cfg, theme)
             };
             if cfg.tab_bar_pos.is_vertical() {
-                if tabbar.hovered_new_tab_menu && mw > 0.0 {
-                    quads.push(rect(mx, ny, mw, nh, accent, 0.14));
+                if (tabbar.hovered_new_tab_menu || tabbar.pressed_new_tab_menu) && mw > 0.0 {
+                    let alpha = if tabbar.pressed_new_tab_menu {
+                        0.28
+                    } else {
+                        0.14
+                    };
+                    quads.push(rect(mx, ny, mw, nh, accent, alpha));
                 }
-                if tabbar.hovered_new_tab {
-                    quads.push(rect(nx, ny, nw, nh, accent, 0.14));
+                if tabbar.hovered_new_tab || tabbar.pressed_new_tab {
+                    let alpha = if tabbar.pressed_new_tab { 0.28 } else { 0.14 };
+                    quads.push(rect(nx, ny, nw, nh, accent, alpha));
                 }
                 if mw > 0.0 {
                     quads.push(rect(nx, ny + 6.0, 1.0, (nh - 12.0).max(0.0), accent, 0.45));
@@ -1715,12 +1729,6 @@ impl Renderer {
                         tabbar.new_tab,
                         tabbar.hovered_new_tab,
                         tabbar.pressed_new_tab,
-                        false,
-                    ),
-                    (
-                        tabbar.settings,
-                        tabbar.hovered_settings,
-                        tabbar.pressed_settings,
                         false,
                     ),
                     (
@@ -1755,33 +1763,6 @@ impl Renderer {
                             None,
                         );
                     }
-                }
-                // The Settings gear is drawn, not shaped, in the `▾`'s ink:
-                // the accent while hovered, and never under 3:1 in an
-                // unfocused window.
-                if tabbar.settings.2 > 0.0 {
-                    let (ink, background) = if tabbar.hovered_settings {
-                        (
-                            accent,
-                            chrome::strip_hover(
-                                chrome_strip_bg,
-                                theme.foreground,
-                                tabbar.pressed_settings,
-                            ),
-                        )
-                    } else {
-                        (theme.foreground, chrome_strip_bg)
-                    };
-                    let ink = self
-                        .chrome_colors
-                        .tab_text(ink, background, overlay.window_focused);
-                    tab_strip::push_settings_gear(
-                        &mut quads,
-                        tabbar.settings,
-                        ink,
-                        self.scale,
-                        &mut self.settings_gear_mask,
-                    );
                 }
                 // The GNOME header's `+`, Find and `≡` are GNOME's 16 px
                 // symbolic icons, drawn rather than shaped, in the ink the
@@ -2655,6 +2636,15 @@ impl Renderer {
                 .apply_upload_results(posters.drawn_item_indices());
         } else {
             self.card_scene.apply_upload_results(std::iter::empty());
+        }
+
+        if let Some(((dx, dy, dw, dh), dragging)) = overlay.active_split_divider
+            && dw > 0.0
+            && dh > 0.0
+        {
+            let accent = self.ui_accent(cfg, theme);
+            let alpha = if dragging { 0.95 } else { 0.65 };
+            over.push(rect(dx, dy, dw, dh, accent, alpha));
         }
 
         // Terminator parity: the drop hint for a pane being dragged elsewhere
@@ -4516,13 +4506,13 @@ impl Renderer {
             menu_q.push(rect(x + width - 1.0, y, 1.0, height, palette.border, 1.0));
 
             let dismiss = geometry.dismiss_rect;
+            let dismiss_bg = if receipt.dismiss_hovered {
+                chrome::strip_hover(palette.divider, theme.foreground, false)
+            } else {
+                palette.divider
+            };
             menu_q.push(rect(
-                dismiss.0,
-                dismiss.1,
-                dismiss.2,
-                dismiss.3,
-                palette.divider,
-                1.0,
+                dismiss.0, dismiss.1, dismiss.2, dismiss.3, dismiss_bg, 1.0,
             ));
             menu_q.push(rect(
                 dismiss.0,
@@ -4834,6 +4824,7 @@ impl Renderer {
                     &geometry,
                     lane.collapsed || !geometry.full,
                     lane.mode,
+                    lane.position,
                     lane.page,
                     lane.play,
                     lane.sound,
@@ -5283,7 +5274,8 @@ impl Renderer {
                 }
                 let (cx, cy, ccw, cch) = s.close;
                 let hovered = tabbar.hovered_close_idx == Some(s.idx);
-                if hovered && !cfg.tab_bar_pos.is_vertical() {
+                let pressed = tabbar.pressed_close_idx == Some(s.idx);
+                if (hovered || pressed) && !cfg.tab_bar_pos.is_vertical() {
                     tab_strip::rounded_fill(
                         &mut quads,
                         tab_strip::close_hover_rect(
@@ -5294,7 +5286,12 @@ impl Renderer {
                         6.0 * self.scale,
                         (true, true),
                         (
-                            color::over(tab_background, theme.foreground, 0.06, false),
+                            color::over(
+                                tab_background,
+                                theme.foreground,
+                                if pressed { 0.14 } else { 0.06 },
+                                false,
+                            ),
                             1.0,
                         ),
                         None,
@@ -5669,7 +5666,7 @@ impl Renderer {
             let accent = self.ui_accent(cfg, theme);
             let surfaces_start = menu_surfaces.len() as u32;
             if level >= surfaced_from {
-                menu_surfaces.extend(overlays::menu_level_surfaces(
+                let mut surfaces = overlays::menu_level_surfaces(
                     menu,
                     theme,
                     accent,
@@ -5677,7 +5674,20 @@ impl Renderer {
                     self.scale,
                     &mut self.chrome_colors,
                     linear,
-                ));
+                );
+                if overlay.picker_scrollbar_active
+                    && overlays::picker_scroll_thumb(menu, (cw, ch), self.scale).is_some()
+                    && let Some(thumb) = surfaces.last_mut()
+                {
+                    let c = self.chrome_colors.icon(theme.foreground, theme.background);
+                    thumb.fill = [
+                        f32::from(c.r) / 255.0,
+                        f32::from(c.g) / 255.0,
+                        f32::from(c.b) / 255.0,
+                        1.0,
+                    ];
+                }
+                menu_surfaces.extend(surfaces);
             }
             let quads_start = menu_q.len() as u32;
             menu_q.extend(menu_chrome_quads(
@@ -6023,11 +6033,16 @@ impl Renderer {
                 );
             }
             if let Some(thumb) = settings::settings_scrollbar_thumb(&layout, set.rows.len()) {
+                let thumb_color = if set.hover == Some(SettingsHover::Scrollbar) {
+                    self.chrome_colors.icon(theme.foreground, theme.background)
+                } else {
+                    overlays::picker_scroll_thumb_color(theme, &mut self.chrome_colors)
+                };
                 shape(
                     thumb,
-                    palette.description,
-                    0.45,
-                    palette.description,
+                    thumb_color,
+                    1.0,
+                    thumb_color,
                     0.0,
                     thumb.2 * 0.5 / self.scale,
                 );
@@ -6255,6 +6270,26 @@ impl Renderer {
                     );
                 }
                 let link = detail.link_rect;
+                if dialog.link_hovered && link.2 > 0.0 && link.3 > 0.0 {
+                    shape(
+                        focus_ring(link, 2.0 * layout.unit),
+                        focus,
+                        0.14,
+                        black,
+                        0.0,
+                        4.0 * layout.unit,
+                        0.0,
+                    );
+                    let underline_h = layout.unit.max(1.0);
+                    menu_q.push(rect(
+                        link.0,
+                        link.1 + link.3 - underline_h,
+                        link.2,
+                        underline_h,
+                        focus,
+                        0.9,
+                    ));
+                }
                 if layout.link_stop() == Some(dialog.focus_idx) && link.2 > 0.0 && link.3 > 0.0 {
                     shape(
                         focus_ring(link, 3.0 * layout.unit),

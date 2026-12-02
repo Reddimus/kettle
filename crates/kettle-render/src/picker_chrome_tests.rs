@@ -375,3 +375,36 @@ fn a_prelit_row_paints_a_fainter_inset_than_the_selection() {
         );
     }
 }
+
+#[test]
+fn picker_scrollbar_geometry_and_drag_offset_map_full_range() {
+    use super::overlays::{picker_scrollbar_geometry, picker_scrollbar_offset_for_y};
+
+    let menu = picker(30, 0);
+    let geom = picker_scrollbar_geometry(&menu, CELL, 1.0).expect("overflowing picker has bar");
+    assert_eq!(geom.max_offset, 22);
+    assert!(geom.thumb.3 >= 16.0);
+    assert!(geom.hit_track.2 >= 12.0);
+    let center_grab = geom.thumb.3 * 0.5;
+    assert_eq!(
+        picker_scrollbar_offset_for_y(&geom, geom.track.1, center_grab),
+        0
+    );
+    assert_eq!(
+        picker_scrollbar_offset_for_y(&geom, geom.track.1 + geom.track.3, center_grab),
+        geom.max_offset
+    );
+    let mid = picker_scrollbar_offset_for_y(&geom, geom.track.1 + geom.track.3 * 0.5, center_grab);
+    assert!(mid > 0 && mid < geom.max_offset, "mid={mid}");
+    assert_eq!(
+        picker_scrollbar_offset_for_y(&geom, geom.thumb.1 + 4.0, 4.0),
+        0
+    );
+    assert_eq!(
+        picker_scrollbar_offset_for_y(&geom, geom.track.1 + geom.track.3 - geom.thumb.3 + 4.0, 4.0),
+        geom.max_offset
+    );
+
+    let short = picker(4, 0);
+    assert!(picker_scrollbar_geometry(&short, CELL, 1.0).is_none());
+}

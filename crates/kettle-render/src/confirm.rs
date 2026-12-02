@@ -478,6 +478,7 @@ impl ConfirmDialogLayout {
             .map(|index| {
                 (
                     policy_h
+                        + checkbox_h
                         + if stacked {
                             index as f32 * (button_h + gap)
                         } else {
@@ -489,6 +490,9 @@ impl ConfirmDialogLayout {
             .collect();
         if link_lines > 0 {
             stops.push((link_top, link_h));
+        }
+        if dialog.dont_ask_again.is_some() {
+            stops.push((policy_h, checkbox_h));
         }
         if whole_scroll {
             for &(offset, stop_h) in &stops {
@@ -2526,5 +2530,56 @@ mod contrast_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn whole_scroll_includes_dont_ask_again_checkbox_and_buttons() {
+        let dialog = ConfirmDialogOverlay {
+            heading: "Close this tab?".into(),
+            body: "Several programs are running in this tab.\n".repeat(6),
+            buttons: vec![
+                super::super::ConfirmDialogButton {
+                    label: "Cancel".into(),
+                    ..Default::default()
+                },
+                super::super::ConfirmDialogButton {
+                    label: "Close tab".into(),
+                    destructive: true,
+                    ..Default::default()
+                },
+            ],
+            dont_ask_again: Some(false),
+            dont_ask_again_label: Some("Don't ask again".into()),
+            ..Default::default()
+        };
+        let layout = ConfirmDialogLayout::new((480.0, 120.0), (8.0, 16.0), 1.0, &dialog);
+        let checkbox = layout.checkbox.expect("checkbox rect");
+        assert!(
+            layout.whole_scroll,
+            "short viewport enables whole-dialog scroll"
+        );
+        assert!(
+            layout.max_scroll > 0,
+            "short viewport requires whole-dialog scroll"
+        );
+        let scrolled = ConfirmDialogLayout::new(
+            (480.0, 120.0),
+            (8.0, 16.0),
+            1.0,
+            &ConfirmDialogOverlay {
+                scroll: layout.max_scroll,
+                ..dialog.clone()
+            },
+        );
+        let scrolled_cb = scrolled.checkbox.expect("scrolled checkbox");
+        assert!(scrolled_cb.1 < checkbox.1);
+        let scrolled_btn = scrolled.buttons[0];
+        assert!(
+            scrolled_btn.1 + scrolled_btn.3 <= scrolled.rect.1 + scrolled.rect.3 + 0.5,
+            "scrolling to max_scroll must reveal the bottom buttons"
+        );
+        let stop = scrolled.checkbox_stop().expect("checkbox focus stop");
+        assert!(scrolled.stop_full(stop).is_some());
+        assert!(scrolled.scroll_to_button(stop) <= scrolled.max_scroll);
     }
 }

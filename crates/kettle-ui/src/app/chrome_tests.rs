@@ -726,7 +726,7 @@ fn tab_add_event_recomputes_chrome_hover_after_layout_changes() {
 fn tab_bar_controls_reconcile_focus_owners() {
     let src = production_source();
     let controls = src
-        .split("} else if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {")
+        .split("if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {")
         .nth(1)
         .unwrap()
         .split("} else if let Some(seg) =")
@@ -1094,10 +1094,10 @@ fn macos_titlebar_lane(width: f32, scale: f32) -> kettle_render::Rect4 {
     (78.0 * scale, 0.0, (width - 78.0) * scale, 32.0 * scale)
 }
 
-/// The macOS titlebar omits the redundant Settings gear, joins `+` and `▾`,
-/// and centers its tab cluster with balanced drag space around the window.
+/// The macOS titlebar joins `+` and `▾` and centers its tab cluster with
+/// balanced drag space around the window.
 #[test]
-fn macos_titlebar_omits_settings_gear_and_centers_tabs() {
+fn macos_titlebar_joins_controls_and_centers_tabs() {
     use super::chrome::{HorizontalTabGeometry, horizontal_tab_geometry};
     let cfg = kettle_config::Config::default();
     for scale in [1.0, 2.0] {
@@ -1108,7 +1108,6 @@ fn macos_titlebar_omits_settings_gear_and_centers_tabs() {
                 let HorizontalTabGeometry {
                     arrow_rect,
                     plus_rect,
-                    settings_rect,
                     lead,
                     layout,
                     ..
@@ -1117,7 +1116,6 @@ fn macos_titlebar_omits_settings_gear_and_centers_tabs() {
                 assert_eq!((arrow_rect, plus_rect), (menu, plus));
                 assert_eq!(plus.0 + plus.2, menu.0);
                 let case = format!("{width}px @{scale}x, {tabs} tabs");
-                assert_eq!(settings_rect, (0.0, 0.0, 0.0, 0.0), "{case}: unexpected gear");
                 let tab_start = lane.0 + lead;
                 for (i, x) in layout.xs.iter().enumerate() {
                     let Some(x) = x else { continue };
@@ -1137,211 +1135,15 @@ fn macos_titlebar_omits_settings_gear_and_centers_tabs() {
                     assert!((seam - window_w * 0.5).abs() < 0.01, "{case}: seam {seam}");
                 }
             }
-            for header in [(false, false), (true, true), (true, false)] {
-                let geometry = horizontal_tab_geometry(lane, scale, header, (2, 0), &cfg);
-                assert_eq!(geometry.settings_rect, (0.0, 0.0, 0.0, 0.0), "{header:?}");
-            }
         }
     }
 }
 
-/// Regardless of strip width or overflow, the macOS titlebar never emits a
-/// Settings gear and keeps `+ ▾` intact.
+/// Leaving the window or losing focus drops strip button hover and press.
 #[test]
-fn macos_titlebar_never_emits_settings_gear_at_any_width() {
-    use super::chrome::horizontal_tab_geometry;
-    let cfg = kettle_config::Config::default();
-    for scale in [1.0, 2.0] {
-        let probe = macos_titlebar_lane(1280.0, scale);
-        for tabs in [1_usize, 2, 20] {
-            for width in [260.0_f32, 400.0, 640.0, 1280.0] {
-                let lane = (probe.0, 0.0, width * scale, probe.3);
-                let geometry = horizontal_tab_geometry(lane, scale, (false, true), (tabs, 0), &cfg);
-                assert_eq!(geometry.settings_rect, (0.0, 0.0, 0.0, 0.0));
-                let (menu, plus_now, _) = super::chrome::titlebar_new_tab_controls(lane, scale);
-                assert_eq!(geometry.arrow_rect, menu);
-                assert_eq!(geometry.plus_rect, plus_now);
-                assert!(plus_now.2 > 0.0 && menu.2 > 0.0);
-            }
-        }
-    }
-}
-
-/// Press, hover and release all use the gear's own rect: a press there is
-/// not empty title bar (no window drag, no double-click zoom), the pointer
-/// hovers it at every corner, and a release opens Settings only when it
-/// lands back on the gear.
-#[test]
-fn macos_titlebar_settings_gear_hit_tests_share_its_rect() {
-    use super::*;
-    use super::chrome::{horizontal_tab_geometry, settings_button_at, settings_release_action};
-    use super::titlebar::empty_titlebar_space;
-    let cfg = kettle_config::Config::default();
-    for scale in [1.0, 2.0] {
-        let lane = macos_titlebar_lane(1280.0, scale);
-        let geometry = horizontal_tab_geometry(lane, scale, (false, true), (1, 0), &cfg);
-        let mut bar = kettle_render::TabBar::hidden();
-        bar.height = lane.3;
-        bar.band = lane;
-        bar.in_titlebar = true;
-        bar.new_tab = geometry.plus_rect;
-        bar.new_tab_menu = geometry.arrow_rect;
-        assert_eq!(geometry.settings_rect, (0.0, 0.0, 0.0, 0.0));
-        bar.settings = (
-            geometry.plus_rect.0 - 40.0 * scale,
-            0.0,
-            32.0 * scale,
-            32.0 * scale,
-        );
-        let gear = bar.settings;
-        let (cx, cy) = (gear.0 + gear.2 * 0.5, gear.1 + gear.3 * 0.5);
-        assert!(!empty_titlebar_space(&bar, cx, cy), "a press on the gear drags");
-        // The gap before `▾` still drags the window.
-        assert!(empty_titlebar_space(&bar, gear.0 + gear.2 + 4.0 * scale, cy));
-        for dx in [0.01, gear.2 - 0.01] {
-            for dy in [0.01, gear.3 - 0.01] {
-                assert_eq!(
-                    new_tab_hover_target(&bar, gear.0 + dx, gear.1 + dy),
-                    Some(NewTabHoverTarget::Settings)
-                );
-            }
-        }
-        assert!(tab_bar_pointer_region_contains(&bar, cx, cy));
-        assert_eq!(
-            settings_release_action(true, &bar, cx, cy),
-            Some(Action::OpenSettings)
-        );
-        // Released off the gear, or never pressed on it: nothing.
-        let off = (gear.0 - 2.0 * scale, cy);
-        assert_eq!(settings_release_action(true, &bar, off.0, off.1), None);
-        assert_eq!(
-            settings_release_action(true, &bar, cx, gear.1 + gear.3 + scale),
-            None
-        );
-        assert_eq!(settings_release_action(false, &bar, cx, cy), None);
-        // Without a gear the same point is empty title bar again.
-        bar.settings = (0.0, 0.0, 0.0, 0.0);
-        assert!(!settings_button_at(&bar, cx, cy));
-        assert_eq!(settings_release_action(true, &bar, cx, cy), None);
-        assert!(empty_titlebar_space(&bar, cx, cy));
-    }
-}
-
-/// Screen readers find the gear as a "Settings" button, in both languages,
-/// at the rect that takes its clicks; ctl reports the same rect.
-#[test]
-fn macos_titlebar_settings_gear_is_a_named_button_for_accesskit_and_ctl() {
-    use super::*;
-    use super::chrome::horizontal_tab_geometry;
-    let cfg = kettle_config::Config::default();
-    let lane = macos_titlebar_lane(1280.0, 2.0);
-    let geometry = horizontal_tab_geometry(lane, 2.0, (false, true), (1, 0), &cfg);
-    let mut bar = kettle_render::TabBar::hidden();
-    bar.height = lane.3;
-    bar.band = lane;
-    bar.new_tab = geometry.plus_rect;
-    bar.new_tab_menu = geometry.arrow_rect;
-    bar.settings = (geometry.plus_rect.0 - 80.0, 0.0, 64.0, 64.0);
-    let gear = bar.settings;
-    let bounds = accesskit::Rect::new(
-        gear.0 as f64,
-        gear.1 as f64,
-        (gear.0 + gear.2) as f64,
-        (gear.1 + gear.3) as f64,
-    );
-    for (language, label) in [
-        (kettle_i18n::Language::En, "Settings"),
-        (kettle_i18n::Language::Es, "Configuración"),
-    ] {
-        let tr = kettle_i18n::Translator::new(language);
-        let nodes = tab_accessibility_projection(&bar, &[], false, &tr);
-        let buttons: Vec<_> = nodes
-            .iter()
-            .filter(|(_, node)| node.label() == Some(label))
-            .collect();
-        assert_eq!(buttons.len(), 1, "{label}");
-        let node = &buttons[0].1;
-        assert_eq!(node.role(), accesskit::Role::Button);
-        assert_eq!(node.bounds(), Some(bounds));
-        assert!(node.supports_action(accesskit::Action::Click));
-        let toolbar = nodes
-            .iter()
-            .find(|(_, node)| node.role() == accesskit::Role::Toolbar)
-            .unwrap();
-        assert!(toolbar.1.children().contains(&buttons[0].0));
-    }
-    let json = super::ctl::tab_bar_geometry_json(&bar, Vec::new());
-    assert_eq!(
-        json["settings"],
-        serde_json::json!({"x":gear.0,"y":gear.1,"width":gear.2,"height":gear.3})
-    );
-    // No gear, no node.
-    bar.settings = (0.0, 0.0, 0.0, 0.0);
-    let tr = kettle_i18n::Translator::default();
-    let nodes = tab_accessibility_projection(&bar, &[], false, &tr);
-    assert!(!nodes.iter().any(|(_, node)| node.label() == Some("Settings")));
-}
-
-/// The gear's tooltip names Settings with whatever key opens it: a rebind
-/// shows the new key, and an unbound action shows no key at all.
-#[test]
-fn macos_titlebar_settings_tooltip_follows_the_open_settings_binding() {
-    use super::chrome::{NewTabHoverTarget, chrome_button_shortcut, new_tab_tooltip};
-    let defaults = kettle_config::keybinds::defaults();
-    let default_key = chrome_button_shortcut(&defaults, NewTabHoverTarget::Settings);
-    assert_eq!(
-        default_key,
-        kettle_config::keybinds::ui_hint_label(&defaults, &Action::OpenSettings)
-    );
-    assert!(default_key.is_some(), "Settings has a default shortcut");
-    assert_ne!(
-        default_key,
-        chrome_button_shortcut(&defaults, NewTabHoverTarget::Plus),
-        "the gear must not show the New Tab key"
-    );
-    let parsed =
-        kettle_config::Config::parse_text("keybind = ctrl+shift+f3=open_settings\n").keybinds;
-    let (trigger, action) = parsed
-        .iter()
-        .find(|(trigger, action)| {
-            **action == Action::OpenSettings && trigger.label().contains("F3")
-        })
-        .unwrap();
-    let mut custom = defaults.clone();
-    custom.retain(|_, bound| *bound != Action::OpenSettings);
-    custom.insert(*trigger, action.clone());
-    let key = chrome_button_shortcut(&custom, NewTabHoverTarget::Settings).unwrap();
-    assert!(key.contains("F3"), "{key}");
-    for (language, label) in [
-        (kettle_i18n::Language::En, "Settings"),
-        (kettle_i18n::Language::Es, "Configuración"),
-    ] {
-        let tr = kettle_i18n::Translator::new(language);
-        assert_eq!(
-            new_tab_tooltip(Some(NewTabHoverTarget::Settings), &tr, Some(&key)),
-            Some(format!("{label}  {key}"))
-        );
-        assert_eq!(
-            new_tab_tooltip(Some(NewTabHoverTarget::Settings), &tr, None),
-            Some(label.into())
-        );
-    }
-    custom.retain(|_, bound| *bound != Action::OpenSettings);
-    assert_eq!(
-        chrome_button_shortcut(&custom, NewTabHoverTarget::Settings),
-        None
-    );
-}
-
-/// Leaving the window or losing focus drops the gear's hover and press, so
-/// it never stays lit and a later release elsewhere never opens Settings.
-/// The rest of the strip's buttons let go the same way.
-#[test]
-fn leaving_the_window_or_losing_focus_forgets_the_settings_gear() {
+fn leaving_the_window_or_losing_focus_forgets_strip_buttons() {
     let lit = || {
         let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-        ws.hovered_settings = true;
-        ws.pressed_settings = true;
         ws.hovered_new_tab = true;
         ws.pressed_new_tab = true;
         ws.hovered_new_tab_menu = true;
@@ -1354,22 +1156,19 @@ fn leaving_the_window_or_losing_focus_forgets_the_settings_gear() {
     };
     let mut focus_lost = lit();
     focus_lost.release_titlebar_buttons();
-    assert!(!focus_lost.hovered_settings && !focus_lost.pressed_settings);
     assert!(!focus_lost.pressed_new_tab && !focus_lost.pressed_new_tab_menu);
     assert!(!focus_lost.hovered_search && !focus_lost.pressed_search);
     let mut left = lit();
     left.leave_tab_bar();
-    assert!(!left.hovered_settings && !left.pressed_settings);
     assert!(!left.hovered_search && !left.pressed_search);
     assert!(!left.hovered_new_tab && !left.pressed_new_tab);
     assert!(!left.hovered_new_tab_menu && !left.pressed_new_tab_menu);
     assert_eq!((left.hovered_close_idx, left.hovered_tab_idx), (None, None));
 }
 
-/// A screen reader's click on the gear runs OpenSettings, the action
-/// Cmd+, runs; New tab keeps its own action and a tab is not a button.
+/// A screen reader's click on New Tab runs NewTab and a tab is not a button.
 #[test]
-fn a_screen_reader_click_on_the_settings_gear_opens_settings() {
+fn a_screen_reader_click_on_new_tab_opens_a_tab() {
     use super::chrome::horizontal_tab_geometry;
     use super::*;
     let cfg = kettle_config::Config::default();
@@ -1380,7 +1179,6 @@ fn a_screen_reader_click_on_the_settings_gear_opens_settings() {
     bar.band = lane;
     bar.new_tab = geometry.plus_rect;
     bar.new_tab_menu = geometry.arrow_rect;
-    bar.settings = (geometry.plus_rect.0 - 80.0, 0.0, 64.0, 64.0);
     let tr = kettle_i18n::Translator::default();
     let nodes = tab_accessibility_projection(&bar, &[7], false, &tr);
     let action_of = |label: &str| {
@@ -1390,7 +1188,6 @@ fn a_screen_reader_click_on_the_settings_gear_opens_settings() {
             .unwrap_or_else(|| panic!("no {label} node"));
         tab_button_action(*id)
     };
-    assert_eq!(action_of("Settings"), Some(Action::OpenSettings));
     assert_eq!(action_of("New Tab"), Some(Action::NewTab));
     assert_eq!(tab_button_action(accessibility_tab_id(7, false)), None);
 }
@@ -1410,7 +1207,6 @@ fn a_tab_torn_off_a_macos_title_bar_is_held_in_the_centered_lone_tab() {
             let band = macos_titlebar_lane(width, scale);
             let case = format!("{width}pt @{scale}x");
             let g = horizontal_tab_geometry(band, scale, (false, true), (1, 0), &cfg);
-            assert_eq!(g.settings_rect, (0.0, 0.0, 0.0, 0.0), "{case}");
             let in_tab = f64::from(32.0 * scale);
             let grab = titlebar_tear_off_grab_x(&cfg, band, (false, true), scale, &buttons, in_tab);
             let x = (grab - in_tab) as f32;
@@ -1430,26 +1226,6 @@ fn a_tab_torn_off_a_macos_title_bar_is_held_in_the_centered_lone_tab() {
     }
 }
 
-/// With Settings open, a primary press on the gear goes to the gear, not
-/// to Settings' close-on-outside-press, so its release does what Cmd+,
-/// does. Settings keeps the press while it edits text or captures a key,
-/// and anywhere off the gear.
-#[test]
-fn the_settings_gear_takes_a_press_ahead_of_open_settings() {
-    use super::chrome::settings_gear_takes_press_over_settings as takes;
-    let open = crate::settings::SettingsNav::default();
-    assert!(takes(Some(&open), false, true, true));
-    assert!(!takes(Some(&open), false, true, false), "off the gear");
-    assert!(!takes(Some(&open), false, false, true), "a middle press");
-    assert!(!takes(Some(&open), true, true, true), "editing a field");
-    let capturing = crate::settings::SettingsNav {
-        capturing: true,
-        ..Default::default()
-    };
-    assert!(!takes(Some(&capturing), false, true, true), "capturing a key");
-    assert!(!takes(None, false, true, true), "Settings closed");
-}
-
 /// The strip of a macOS title bar `width` pt wide at `scale` with one tab:
 /// its joined `+ ▾` controls, as press, release and hover read them.
 fn macos_titlebar_strip(width: f32, scale: f32) -> kettle_render::TabBar {
@@ -1463,18 +1239,6 @@ fn macos_titlebar_strip(width: f32, scale: f32) -> kettle_render::TabBar {
     bar.in_titlebar = true;
     bar.new_tab = geometry.plus_rect;
     bar.new_tab_menu = geometry.arrow_rect;
-    bar.settings = geometry.settings_rect;
-    bar
-}
-
-fn macos_titlebar_strip_with_gear(width: f32, scale: f32) -> kettle_render::TabBar {
-    let mut bar = macos_titlebar_strip(width, scale);
-    bar.settings = (
-        bar.new_tab.0 - 40.0 * scale,
-        bar.band.1,
-        32.0 * scale,
-        32.0 * scale,
-    );
     bar
 }
 
@@ -1486,117 +1250,14 @@ fn point_at(ws: &mut crate::window_state::WindowState, (x, y): (f32, f32)) {
     ws.cursor = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
 }
 
-/// A primary press on the gear arms it and a release back on it opens
-/// Settings; this is the path native and ctl presses and releases share.
-/// A middle press is the gear's but arms nothing, a press elsewhere is not
-/// the gear's, a release off the gear opens nothing, and a release with no
-/// press goes on to the rest of the window.
-#[test]
-fn a_press_then_release_on_the_settings_gear_opens_settings() {
-    use super::chrome::{press_settings_gear, release_settings_gear};
-    for scale in [1.0, 2.0] {
-        let strip = || macos_titlebar_strip_with_gear(1280.0, scale);
-        let bar = strip();
-        let gear = centre_of(bar.settings);
-        let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-        assert_eq!(release_settings_gear(&mut ws, |_| strip()), None);
-        assert!(press_settings_gear(&mut ws, &bar, gear, 1), "a middle press");
-        assert!(!ws.pressed_settings, "a middle press arms the gear");
-        assert!(!press_settings_gear(&mut ws, &bar, centre_of(bar.new_tab_menu), 0));
-        assert!(!ws.pressed_settings);
-        // Press, release on the gear: Settings, and the gesture is over.
-        ws.held_buttons.pressed(0, None, (0, 0));
-        assert!(press_settings_gear(&mut ws, &bar, gear, 0));
-        assert!(ws.pressed_settings);
-        point_at(&mut ws, gear);
-        assert_eq!(
-            release_settings_gear(&mut ws, |_| strip()),
-            Some(Some(Action::OpenSettings))
-        );
-        assert!(!ws.pressed_settings);
-        assert_eq!(ws.held_buttons.dragging(), None, "the gear's press still held");
-        assert_eq!(release_settings_gear(&mut ws, |_| strip()), None);
-        // Press, drag off, release: the release is the gear's, but it opens
-        // nothing.
-        assert!(press_settings_gear(&mut ws, &bar, gear, 0));
-        point_at(&mut ws, (bar.settings.0 - 2.0 * scale, gear.1));
-        assert_eq!(release_settings_gear(&mut ws, |_| strip()), Some(None));
-        assert!(!ws.pressed_settings);
-    }
-}
-
-/// With Settings open, a primary press on the gear arms it instead of
-/// closing Settings, so its release reopens Settings as Cmd+, does.
-#[test]
-fn with_settings_open_a_press_on_the_gear_arms_it() {
-    use super::chrome::{arm_settings_gear_over_settings, release_settings_gear};
-    let strip = || macos_titlebar_strip_with_gear(1280.0, 2.0);
-    let bar = strip();
-    let gear = centre_of(bar.settings);
-    let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-    point_at(&mut ws, gear);
-    assert!(!arm_settings_gear_over_settings(&mut ws, &bar, 0), "Settings closed");
-    ws.settings_nav = Some(crate::settings::SettingsNav::default());
-    assert!(!arm_settings_gear_over_settings(&mut ws, &bar, 1), "a middle press");
-    assert!(!ws.pressed_settings);
-    point_at(&mut ws, centre_of(bar.new_tab));
-    assert!(!arm_settings_gear_over_settings(&mut ws, &bar, 0), "off the gear");
-    assert!(!ws.pressed_settings);
-    point_at(&mut ws, gear);
-    assert!(arm_settings_gear_over_settings(&mut ws, &bar, 0));
-    assert!(ws.pressed_settings);
-    assert_eq!(
-        release_settings_gear(&mut ws, |_| strip()),
-        Some(Some(Action::OpenSettings))
-    );
-}
-
-/// The gear's hover is part of the strip's hover: moving onto or off the
-/// gear alone changes it, which redraws the strip, and the gear is a
-/// pointer target like `▾` and `+`.
-#[test]
-fn moving_onto_or_off_the_settings_gear_changes_the_tab_bar_hover() {
-    use super::chrome::{NewTabHoverTarget, hover_tab_bar};
-    let bar = macos_titlebar_strip_with_gear(1280.0, 1.0);
-    let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-    let gear = centre_of(bar.settings);
-    point_at(&mut ws, gear);
-    assert_eq!(
-        hover_tab_bar(&mut ws, &bar),
-        (Some(NewTabHoverTarget::Settings), true)
-    );
-    assert!(ws.hovered_settings && !ws.hovered_new_tab_menu && !ws.hovered_new_tab);
-    assert_eq!(
-        hover_tab_bar(&mut ws, &bar),
-        (Some(NewTabHoverTarget::Settings), false),
-        "no move, no redraw"
-    );
-    // Off the gear into the gap before `▾`: only the gear's hover changes.
-    point_at(&mut ws, (bar.settings.0 + bar.settings.2 + 2.0, gear.1));
-    assert_eq!(hover_tab_bar(&mut ws, &bar), (None, true));
-    assert!(!ws.hovered_settings);
-    point_at(&mut ws, centre_of(bar.new_tab_menu));
-    assert_eq!(
-        hover_tab_bar(&mut ws, &bar),
-        (Some(NewTabHoverTarget::Menu), true)
-    );
-    point_at(&mut ws, gear);
-    assert_eq!(
-        hover_tab_bar(&mut ws, &bar),
-        (Some(NewTabHoverTarget::Settings), true)
-    );
-    assert!(ws.hovered_settings && !ws.hovered_new_tab_menu);
-}
 /// A modal that owns the pointer takes every press on the strip under it,
 /// so the strip shows no hover there: no tab fill, no `✕` chip, no button
 /// hover, and with them no hand cursor or tooltip. Opening one clears the
-/// hover already shown although the pointer has not moved. Over open
-/// Settings the gear still takes a press, so it keeps its hover, until
-/// Settings edits text or a dialog opens over it.
+/// hover already shown although the pointer has not moved.
 #[test]
 fn the_strip_under_a_modal_shows_no_hover() {
-    use super::chrome::{NewTabHoverTarget, hover_tab_bar};
-    let mut bar = macos_titlebar_strip_with_gear(1280.0, 1.0);
+    use super::chrome::hover_tab_bar;
+    let mut bar = macos_titlebar_strip(1280.0, 1.0);
     let h = bar.height;
     bar.segments.push(kettle_render::TabSeg {
         idx: 0,
@@ -1611,14 +1272,13 @@ fn the_strip_under_a_modal_shows_no_hover() {
     });
     bar.hovered_tab_idx = Some(0);
     let close = centre_of(bar.segments[0].close);
-    let gear = centre_of(bar.settings);
     let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
     point_at(&mut ws, close);
     assert_eq!(hover_tab_bar(&mut ws, &bar), (None, true));
     assert_eq!((ws.hovered_tab_idx, ws.hovered_close_idx), (Some(0), Some(0)));
 
     let strip_hover = |ws: &crate::window_state::WindowState| {
-        super::chrome::tab_bar_hover(ws) != (None, None, false, false, false, false, false, None)
+        super::chrome::tab_bar_hover(ws) != (None, None, false, false, false, false, None)
     };
     fn dialog() -> super::ConfirmDialogState {
         super::ConfirmDialogState {
@@ -1659,31 +1319,6 @@ fn the_strip_under_a_modal_shows_no_hover() {
             assert!(!strip_hover(&ws), "{name}");
         }
     }
-
-    // The gear over open Settings takes a press, so it keeps its hover.
-    let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-    ws.settings_nav = Some(crate::settings::SettingsNav::default());
-    point_at(&mut ws, gear);
-    assert_eq!(
-        hover_tab_bar(&mut ws, &bar),
-        (Some(NewTabHoverTarget::Settings), true)
-    );
-    // While Settings edits text, or a dialog sits over it, Settings keeps
-    // the press.
-    ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
-        key: "background-image",
-        buf: crate::text_editor::TextEditor::default(),
-    });
-    assert_eq!(hover_tab_bar(&mut ws, &bar), (None, true));
-    assert!(!ws.hovered_settings);
-    ws.settings_text_edit = None;
-    ws.confirm_dialog = Some(dialog());
-    assert_eq!(hover_tab_bar(&mut ws, &bar), (None, false));
-    ws.confirm_dialog = None;
-    assert_eq!(
-        hover_tab_bar(&mut ws, &bar),
-        (Some(NewTabHoverTarget::Settings), true)
-    );
 }
 
 /// The rest of the chrome follows the same rule: the tab prelight and the
@@ -1702,7 +1337,7 @@ fn chrome_under_a_modal_reads_no_pointer() {
         ".find(|s| chrome_pointer(ws).is_some_and(|(x, y)| rect_contains(s.rect, x, y)))",
         "ws.window.as_ref().is_some_and(|w| w.is_maximized()), chrome_pointer(ws), ws.pressed_window_control,",
         "let modal = self.pointer_modal_open(ws); let control_hover = window_control_at(&bar, cursor_x, cursor_y).filter(|_| !modal);",
-        ".chain(self.update_toast_projection(ws)) .filter(|_| !modal) .find_map(|toast| {",
+        ".chain(self.update_toast_projection(ws).map(|toast| (toast, false))) .filter(|_| !modal) .find_map(|(toast, body_acts)| {",
         "fn pointer_modal_open(&self, ws: &WindowState) -> bool { modal_owns_pointer(ws) }",
     ] {
         assert!(src.contains(needle), "{needle}");
@@ -1719,7 +1354,6 @@ fn compact_header_controls_join_plus_then_menu() {
         let menu = geometry.arrow_rect;
         assert_eq!(plus.0 + plus.2, menu.0);
         assert_eq!(menu.2, 28.0 * scale);
-        assert_eq!(geometry.settings_rect, (0.0, 0.0, 0.0, 0.0));
     }
 }
 
@@ -1727,16 +1361,14 @@ fn compact_header_controls_join_plus_then_menu() {
 fn compact_header_accessible_names_follow_tooltips_and_screen_order() {
     use super::*;
     let mut bar = macos_titlebar_strip(1280.0, 1.0);
-    // Verify accessible ordering when settings, new_tab, and menu are populated.
     bar.new_tab = (1212.0, 0.0, 32.0, 32.0);
     bar.new_tab_menu = (1244.0, 0.0, 28.0, 32.0);
-    bar.settings = (1172.0, 0.0, 32.0, 32.0);
     for language in [kettle_i18n::Language::En, kettle_i18n::Language::Es] {
         let tr = kettle_i18n::Translator::new(language);
         let nodes = tab_accessibility_projection(&bar, &[], false, &tr);
         let list = nodes.iter().find(|(_, n)| n.role() == accesskit::Role::Toolbar).unwrap();
         let labels: Vec<_> = list.1.children().iter().filter_map(|id| nodes.iter().find(|(node, _)| node == id)).map(|(_, n)| n.label().unwrap()).collect();
-        assert_eq!(labels, [tr.text(kettle_i18n::Text::SettingsA11yTitle), tr.text(kettle_i18n::Text::MenuNewTab), tr.text(kettle_i18n::Text::TabNewOptions)]);
+        assert_eq!(labels, [tr.text(kettle_i18n::Text::MenuNewTab), tr.text(kettle_i18n::Text::TabNewOptions)]);
     }
 }
 
@@ -1775,7 +1407,6 @@ fn compact_header_divider_is_menu_control_and_gaps_remain_draggable() {
     assert_eq!(new_tab_hover_target(&bar, x, 16.0), Some(NewTabHoverTarget::Menu));
     assert!(titlebar_control_at(&bar, x, 16.0));
     assert!(!empty_titlebar_space(&bar, x, 16.0));
-    assert_eq!(bar.settings, (0.0, 0.0, 0.0, 0.0));
     assert!(empty_titlebar_space(&bar, bar.band.0 + 4.0, 16.0));
     assert!(empty_titlebar_space(&bar, bar.new_tab.0 - 12.0, 16.0));
 }
@@ -1810,19 +1441,15 @@ fn compact_header_preserves_plain_geometry_and_splits_gnome_tabs_evenly() {
 #[test]
 fn compact_header_ax_popup_shortcuts_and_all_layout_orders() {
     use super::*;
-    let mut bar = macos_titlebar_strip_with_gear(1280.0, 1.0);
+    let mut bar = macos_titlebar_strip(1280.0, 1.0);
     let tr = kettle_i18n::Translator::default();
     let bindings = kettle_config::keybinds::defaults();
     // Default hints are the same live values used by tooltips.
-    for target in [NewTabHoverTarget::Plus, NewTabHoverTarget::Settings] {
-        assert!(chrome::chrome_button_shortcut(&bindings, target).is_some());
-    }
+    assert!(chrome::chrome_button_shortcut(&bindings, NewTabHoverTarget::Plus).is_some());
     bar.new_tab_shortcut = Some("Cmd+Y".into());
-    bar.settings_shortcut = Some("Cmd+U".into());
     let nodes = tab_accessibility_projection(&bar, &[], false, &tr);
     let node = |id| &nodes.iter().find(|(n, _)| *n == id).unwrap().1;
     assert_eq!(node(ACCESSIBILITY_TAB_NEW_ID).description(), Some("Cmd+Y"));
-    assert_eq!(node(ACCESSIBILITY_TAB_SETTINGS_ID).description(), Some("Cmd+U"));
     bar.new_tab_menu_open = true;
     let open_nodes = tab_accessibility_projection(&bar, &[], false, &tr);
     let menu = &open_nodes.iter().find(|(id, _)| *id == ACCESSIBILITY_TAB_MENU_ID).unwrap().1;
@@ -1833,7 +1460,6 @@ fn compact_header_ax_popup_shortcuts_and_all_layout_orders() {
         assert_eq!(menu.toggled(), Some(accesskit::Toggled::True));
     }
     bar.new_tab_shortcut = None;
-    bar.settings_shortcut = None;
     bar.new_tab_menu_open = false;
     let nodes = tab_accessibility_projection(&bar, &[], false, &tr);
     assert_eq!(nodes.iter().find(|(id, _)| *id == ACCESSIBILITY_TAB_NEW_ID).unwrap().1.description(), None);
@@ -1841,7 +1467,6 @@ fn compact_header_ax_popup_shortcuts_and_all_layout_orders() {
     for linux in [false, true] {
         bar.in_titlebar = linux;
         bar.linux_header = linux;
-        bar.settings = (0.0, 0.0, 0.0, 0.0);
         bar.new_tab = if linux { (7.0, 0.0, 34.0, 34.0) } else { (1240.0, 0.0, 32.0, 32.0) };
         bar.new_tab_menu = (1200.0, 0.0, 32.0, 32.0);
         bar.search = if linux { (1160.0, 0.0, 34.0, 34.0) } else { (0.0, 0.0, 0.0, 0.0) };
@@ -1856,20 +1481,19 @@ fn compact_header_ax_popup_shortcuts_and_all_layout_orders() {
 #[test]
 fn compact_header_shortcut_descriptions_follow_rebinds_and_unbinds() {
     use super::chrome::{chrome_button_description, NewTabHoverTarget};
-    let parsed = kettle_config::Config::parse_text("keybind = ctrl+shift+f2=new_tab\nkeybind = ctrl+shift+f3=open_settings\n").keybinds;
+    let parsed = kettle_config::Config::parse_text("keybind = ctrl+shift+f2=new_tab\n").keybinds;
     for language in [kettle_i18n::Language::En, kettle_i18n::Language::Es] {
         let tr = kettle_i18n::Translator::new(language);
-        for (action, target, key) in [(Action::NewTab, NewTabHoverTarget::Plus, "F2"), (Action::OpenSettings, NewTabHoverTarget::Settings, "F3")] {
-            let (trigger, _) = parsed.iter().find(|(trigger, bound)| **bound == action && trigger.label().contains(key)).unwrap();
-            let mut bindings = kettle_config::keybinds::defaults();
-            bindings.retain(|_, bound| *bound != action);
-            bindings.insert(*trigger, action.clone());
-            let description = chrome_button_description(&bindings, target, &tr).unwrap();
-            assert!(description.contains(key));
-            assert_eq!(description, trigger.spoken_label(cfg!(target_os = "macos"), &tr));
-            bindings.retain(|_, bound| *bound != action);
-            assert_eq!(chrome_button_description(&bindings, target, &tr), None);
-        }
+        let (action, target, key) = (Action::NewTab, NewTabHoverTarget::Plus, "F2");
+        let (trigger, _) = parsed.iter().find(|(trigger, bound)| **bound == action && trigger.label().contains(key)).unwrap();
+        let mut bindings = kettle_config::keybinds::defaults();
+        bindings.retain(|_, bound| *bound != action);
+        bindings.insert(*trigger, action.clone());
+        let description = chrome_button_description(&bindings, target, &tr).unwrap();
+        assert!(description.contains(key));
+        assert_eq!(description, trigger.spoken_label(cfg!(target_os = "macos"), &tr));
+        bindings.retain(|_, bound| *bound != action);
+        assert_eq!(chrome_button_description(&bindings, target, &tr), None);
     }
 }
 
@@ -1887,7 +1511,6 @@ fn compact_header_sweep_keeps_controls_tabs_and_fullscreen_drag_space_disjoint()
                         let g = chrome::horizontal_tab_geometry(lane, scale, (false, true), (count, active), &cfg);
                         assert!(g.layout.xs[active].is_some());
                         assert_eq!(g.plus_rect.0 + g.plus_rect.2, g.arrow_rect.0);
-                        assert_eq!(g.settings_rect, (0.0, 0.0, 0.0, 0.0));
                         let controls = g.plus_rect.0;
                         let mut end = lane.0 + g.lead;
                         for (i, x) in g.layout.xs.iter().enumerate() {
@@ -2446,7 +2069,7 @@ fn plus_and_find_act_on_release_not_press() {
     let ctl_press = between("fn ctl_mouse_press(", "fn ctl_mouse_release(");
     for (name, press) in [("native", &native_press), ("ctl", &ctl_press)] {
         assert!(
-            press.contains("} else if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {"),
+            press.contains("if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {"),
             "{name}: the press arms `+` and Find"
         );
         for acts in ["self.toggle_header_find(ws)", "new_tab_geometry("] {
@@ -2536,12 +2159,9 @@ fn a_tab_drag_at_the_end_rests_on_nothing() {
 /// pointer ends the press the same way.
 #[test]
 fn a_modal_taking_the_pointer_cancels_a_held_strip_button() {
-    use super::chrome::{
-        NewTabHoverTarget, press_settings_gear, press_strip_button, release_settings_gear,
-        release_strip_button,
-    };
+    use super::chrome::{NewTabHoverTarget, press_strip_button, release_strip_button};
     let strip = || {
-        let mut bar = macos_titlebar_strip_with_gear(1280.0, 1.0);
+        let mut bar = macos_titlebar_strip(1280.0, 1.0);
         bar.search = (200.0, bar.band.1, 28.0, bar.height);
         bar
     };
@@ -2577,13 +2197,9 @@ fn a_modal_taking_the_pointer_cancels_a_held_strip_button() {
         );
     }
     let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
-    let gear = centre_of(bar.settings);
-    assert!(press_settings_gear(&mut ws, &bar, gear, 0));
     ws.pressed_window_control = Some(kettle_render::WindowControl::Close);
     ws.install_preview_overlay(viewer);
     ws.preview_overlay = None;
-    point_at(&mut ws, gear);
-    assert_eq!(release_settings_gear(&mut ws, |_| strip()), None, "the gear");
     assert_eq!(ws.pressed_window_control, None, "a window control");
 
     let src = super::production_source()
@@ -3164,4 +2780,56 @@ fn native_and_ctl_tab_closes_act_on_release_through_one_helper() {
         .expect("the tab closes");
     assert!(asked < closed);
     assert!(helper.contains("hold_tabs_after_pointer_close(ws,bar,before);"));
+}
+
+#[test]
+fn find_bar_buttons_report_localized_tooltips_and_editor_omits_one() {
+    use kettle_i18n::{Language, Translator};
+    use kettle_render::SearchControl;
+    use winit::dpi::PhysicalPosition;
+
+    let bindings = kettle_config::keybinds::defaults();
+    for lang in [Language::En, Language::Es] {
+        let tr = Translator::new(lang);
+        let mut ws = WindowState::new(0, Mux::new());
+        ws.window_focused = true;
+        ws.search.open = true;
+        let geom = kettle_render::search_bar_geometry(960.0, 640.0, 8.0, 16.0, &tr);
+
+        for control in [
+            SearchControl::Previous,
+            SearchControl::Next,
+            SearchControl::Wrap,
+            SearchControl::Case,
+            SearchControl::Regex,
+            SearchControl::Invert,
+            SearchControl::Close,
+        ] {
+            let rect = geom.control_rect(control);
+            ws.native_pointer = Some(PhysicalPosition::new(
+                f64::from(rect.0 + rect.2 * 0.5),
+                f64::from(rect.1 + rect.3 * 0.5),
+            ));
+            let tip = super::chrome::search_control_tooltip_for(&ws, &geom, false, &bindings, &tr)
+                .unwrap_or_else(|| panic!("tooltip for {control:?} in {lang:?}"));
+            assert_eq!(
+                tip.target,
+                crate::tooltip::TooltipTarget::SearchControl(control)
+            );
+            assert!(
+                tip.text.starts_with(control.accessible_label(&tr)),
+                "{control:?} ({lang:?}): {:?}",
+                tip.text
+            );
+        }
+
+        let editor = geom.control_rect(SearchControl::Editor);
+        ws.native_pointer = Some(PhysicalPosition::new(
+            f64::from(editor.0 + editor.2 * 0.5),
+            f64::from(editor.1 + editor.3 * 0.5),
+        ));
+        assert!(
+            super::chrome::search_control_tooltip_for(&ws, &geom, false, &bindings, &tr).is_none()
+        );
+    }
 }

@@ -1237,7 +1237,7 @@ impl LaneText {
                 control(font_system, "×"),
                 control(font_system, "≡"),
                 control(font_system, "▣"),
-                control(font_system, "◐"),
+                control(font_system, "●"),
                 control(font_system, "⧉"),
                 control(font_system, "↻"),
                 control(font_system, "−"),
@@ -1395,14 +1395,15 @@ impl LaneText {
 
     /// The text areas to paint, in `label`, `description` and `emphasis`
     /// colors. Control glyphs are centered in their cells by `glyph_width`;
-    /// a gallery's page control with no page that way, at `page`'s first or
-    /// last, and the sound button while muted, are in the description color.
+    /// disabled shelf and page controls at the first or last item, and the
+    /// sound button while muted, are in the description color.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn areas<'a>(
         &'a self,
         geometry: &MediaLaneGeometry,
         collapsed: bool,
         mode: MediaLaneMode,
+        position: (usize, usize),
         page: Option<(usize, usize)>,
         play: Option<MediaLanePlay>,
         sound: Option<MediaLaneSound>,
@@ -1499,11 +1500,14 @@ impl LaneText {
             geometry.theater,
             geometry.fullscreen,
         ];
+        let (shelf_first, shelf_last) = (position.0 <= 1, position.0 >= position.1);
         let (first, last) =
             page.map_or((true, true), |(shown, count)| (shown <= 1, shown >= count));
         for (at, (buffer, rect)) in self.controls.iter().zip(buttons).enumerate() {
             if let Some(rect) = rect {
-                let idle = (at == 14 && first)
+                let idle = (at == 0 && shelf_first)
+                    || (at == 1 && shelf_last)
+                    || (at == 14 && first)
                     || (at == 15 && last)
                     || (at == 19 && sound == Some(MediaLaneSound::Muted));
                 let mut glyph = area(buffer, rect, if idle { description } else { emphasis });
@@ -1997,6 +2001,7 @@ mod tests {
             &geometry,
             true,
             MediaLaneMode::Rendered,
+            lane.position,
             None,
             None,
             None,
@@ -2457,6 +2462,7 @@ mod tests {
             &geometry,
             false,
             MediaLaneMode::Rendered,
+            lane.position,
             None,
             None,
             None,
@@ -2545,6 +2551,7 @@ mod tests {
                 &geometry,
                 false,
                 MediaLaneMode::Rendered,
+                lane.position,
                 None,
                 Some(play),
                 None,
@@ -2581,6 +2588,7 @@ mod tests {
                 &geometry,
                 false,
                 MediaLaneMode::Rendered,
+                lane.position,
                 None,
                 lane.play,
                 Some(sound),
@@ -3373,5 +3381,81 @@ mod tests {
                 assert!(apart, "{hit:?} overlaps {other_hit:?}");
             }
         }
+    }
+
+    #[test]
+    fn shelf_navigation_buttons_dim_at_start_and_end_of_shelf() {
+        let mut fonts = FontSystem::new();
+        let metrics = Metrics::new(14.0, 18.0);
+        let mut text = LaneText::new(&mut fonts, metrics);
+        let active = GColor::rgb(240, 240, 240);
+        let muted = GColor::rgb(120, 120, 120);
+        let emphasis = GColor::rgb(100, 180, 255);
+
+        let lane_first = viewer((1, 3), Some((64, 48)));
+        let geom_first = media_lane_geometry(&lane_first, CELL, CELL).unwrap();
+        text.shape(
+            &mut fonts,
+            metrics,
+            "monospace",
+            &lane_first,
+            &geom_first,
+            8.0,
+        );
+        let areas_first = text.areas(
+            &geom_first,
+            false,
+            MediaLaneMode::Rendered,
+            lane_first.position,
+            None,
+            None,
+            None,
+            (active, muted, emphasis),
+            8.0,
+            18.0,
+        );
+        let prev_first = areas_first
+            .iter()
+            .find(|a| std::ptr::eq(a.buffer, &text.controls[0]))
+            .expect("prev button");
+        let next_first = areas_first
+            .iter()
+            .find(|a| std::ptr::eq(a.buffer, &text.controls[1]))
+            .expect("next button");
+        assert_eq!(prev_first.default_color, muted, "prev dimmed at 1/3");
+        assert_eq!(next_first.default_color, emphasis, "next active at 1/3");
+
+        let lane_last = viewer((3, 3), Some((64, 48)));
+        let geom_last = media_lane_geometry(&lane_last, CELL, CELL).unwrap();
+        text.shape(
+            &mut fonts,
+            metrics,
+            "monospace",
+            &lane_last,
+            &geom_last,
+            8.0,
+        );
+        let areas_last = text.areas(
+            &geom_last,
+            false,
+            MediaLaneMode::Rendered,
+            lane_last.position,
+            None,
+            None,
+            None,
+            (active, muted, emphasis),
+            8.0,
+            18.0,
+        );
+        let prev_last = areas_last
+            .iter()
+            .find(|a| std::ptr::eq(a.buffer, &text.controls[0]))
+            .expect("prev button");
+        let next_last = areas_last
+            .iter()
+            .find(|a| std::ptr::eq(a.buffer, &text.controls[1]))
+            .expect("next button");
+        assert_eq!(prev_last.default_color, emphasis, "prev active at 3/3");
+        assert_eq!(next_last.default_color, muted, "next dimmed at 3/3");
     }
 }

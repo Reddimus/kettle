@@ -366,6 +366,7 @@ impl App {
                 .text(kettle_i18n::Text::NotificationToastShow)
                 .to_string(),
         };
+        let hovered = self.toast_control_hover(ws, &geometry, true);
         Some(NotificationToastView {
             overlay: kettle_render::UpdateToastOverlay {
                 geometry,
@@ -387,6 +388,7 @@ impl App {
                 // A click on the body does what Show does, or dismisses a
                 // toast with nowhere to go: it lights too.
                 hovered: self.toast_control_hover(ws, &geometry, true),
+                pressed: self.toast_control_pressed(ws, &geometry, hovered),
             },
             source: toast.source,
             show,

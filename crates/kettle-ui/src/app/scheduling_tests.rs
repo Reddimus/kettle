@@ -1294,3 +1294,68 @@ fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
     assert!(ws.last_scrollbar_targets.is_empty());
     ws.mux.kill_children();
 }
+
+#[test]
+fn selection_autoscroll_is_paced_to_33ms_steps() {
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let mut last_tick = None;
+
+    // First active turn requests a redraw immediately.
+    assert_eq!(
+        super::autoscroll_tick(true, t0, &mut last_tick),
+        (true, Some(super::AUTOSCROLL_INTERVAL))
+    );
+    assert!(super::take_autoscroll_step(t0, &mut last_tick));
+    assert_eq!(last_tick, Some(t0));
+
+    // High-refresh turns inside 33ms neither request redraws nor scroll again.
+    let t_fast = t0 + Duration::from_millis(8);
+    assert_eq!(
+        super::autoscroll_tick(true, t_fast, &mut last_tick),
+        (false, Some(Duration::from_millis(25)))
+    );
+    assert!(!super::take_autoscroll_step(t_fast, &mut last_tick));
+    assert_eq!(last_tick, Some(t0));
+
+    // At 33ms the next step becomes due and advances the stamp.
+    let t_next = t0 + super::AUTOSCROLL_INTERVAL;
+    assert_eq!(
+        super::autoscroll_tick(true, t_next, &mut last_tick),
+        (true, Some(super::AUTOSCROLL_INTERVAL))
+    );
+    assert!(super::take_autoscroll_step(t_next, &mut last_tick));
+    assert_eq!(last_tick, Some(t_next));
+
+    // Ending autoscroll clears the stamp so the next edge drag starts at once.
+    assert_eq!(
+        super::autoscroll_tick(false, t_next + Duration::from_millis(5), &mut last_tick),
+        (false, None)
+    );
+    assert_eq!(last_tick, None);
+}
+
+#[test]
+fn cursor_layer_handoff_defers_for_toasts_media_and_osc52_timers() {
+    let src = production_source();
+    let other_animation = src
+        .split_once("other_animation:")
+        .expect("other_animation field")
+        .1
+        .split_once("ime_preedit:")
+        .expect("ime_preedit field")
+        .0;
+    for wait in [
+        "update_toast_wait.is_some()",
+        "notification_toast_wait.is_some()",
+        "lane_preview_wait.is_some()",
+        "lane_playback_wait.is_some()",
+        "osc52_notice_wait.is_some()",
+    ] {
+        assert!(
+            other_animation.contains(wait),
+            "other_animation must include {wait}"
+        );
+    }
+}

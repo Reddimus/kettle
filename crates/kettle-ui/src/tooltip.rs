@@ -26,8 +26,6 @@ pub(crate) enum TooltipTarget {
     NewTabSplitMenu,
     /// New Tab Options, or the GNOME header's main menu.
     NewTabMenu,
-    /// The title bar's Settings gear.
-    Settings,
     /// The GNOME header's Find button.
     Search,
     /// A Linux header bar's window button.
@@ -40,6 +38,8 @@ pub(crate) enum TooltipTarget {
     TabTitle(usize),
     /// A media viewer or preview lane's button, by pane.
     Media(u64, kettle_render::MediaLaneHit),
+    /// A Find bar button.
+    SearchControl(kettle_render::SearchControl),
 }
 
 /// Where a control is, in physical pixels: x, y, width, height.

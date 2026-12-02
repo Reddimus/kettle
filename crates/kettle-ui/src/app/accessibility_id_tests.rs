@@ -127,7 +127,6 @@ fn accessibility_ids_do_not_collide() {
         ("tab new", ACCESSIBILITY_TAB_NEW_ID),
         ("tab split menu", ACCESSIBILITY_TAB_SPLIT_MENU_ID),
         ("tab menu", ACCESSIBILITY_TAB_MENU_ID),
-        ("tab settings", ACCESSIBILITY_TAB_SETTINGS_ID),
     ] {
         add(what.into(), id);
     }

@@ -671,6 +671,33 @@ impl App {
         self.lanes_moved(ws);
     }
 
+    /// Reconfigure only the presentation surface without reflowing PTY grids.
+    /// Used while macOS native fullscreen exit holds terminal reflow so Metal
+    /// draws at the live view size instead of stretching the last fullscreen
+    /// frame across the transition.
+    pub(super) fn resize_surface_only(&mut self, ws: &mut WindowState, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        if self.window_gpu_lost(ws) || ws.frame_recovery.renderer_rebuild_pending() {
+            return;
+        }
+        if ws
+            .renderer
+            .as_ref()
+            .is_none_or(|r| r.surface_size() == (width, height))
+        {
+            return;
+        }
+        Self::hide_cursor_layer(ws);
+        if let Some(r) = ws.renderer.as_mut() {
+            r.resize(width, height);
+        }
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
+
     pub(super) fn apply_window_resize(&mut self, ws: &mut WindowState, width: u32, height: u32) {
         // Never reconfigure a dead surface. A Resized event after a GPU device
         // loss would otherwise drive a surface configure on the lost device. The

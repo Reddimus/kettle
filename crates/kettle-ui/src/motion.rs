@@ -50,10 +50,17 @@ impl Preference {
         }
     }
 
-    /// The portal's `reduced-motion`, or where the portal has none, GNOME's
-    /// `enable-animations`, which older GNOME portals do not translate.
+    /// The portal's `reduced-motion`, falling through to GNOME's
+    /// `enable-animations` both when the portal key is unavailable and when
+    /// the portal reports `0` ("no preference").
     pub(crate) fn resolve(portal: Reading<u32>, gnome: impl FnOnce() -> Reading<bool>) -> Self {
         match portal {
+            Reading::Value(1) => Self::Reduced,
+            Reading::Value(0) => match gnome() {
+                Reading::Value(false) => Self::Reduced,
+                Reading::Value(true) | Reading::Unavailable => Self::Normal,
+                Reading::Pending => Self::Pending,
+            },
             Reading::Value(value) => Self::from_portal(value),
             Reading::Pending => Self::Pending,
             Reading::Unavailable => match gnome() {
@@ -150,8 +157,10 @@ impl SystemMotion {
     /// that does not wait for GNOME's answer.
     pub(crate) fn prepare(&self) {
         #[cfg(target_os = "linux")]
-        if self.watch.reading() == Reading::Unavailable
-            && self.animations().reading() == Reading::Unavailable
+        if matches!(
+            self.watch.reading(),
+            Reading::Unavailable | Reading::Value(0)
+        ) && self.animations().reading() == Reading::Unavailable
         {
             self.local();
         }
@@ -295,8 +304,9 @@ mod tests {
         }));
     }
 
-    /// The portal's `reduced-motion` decides when it answers; where it has
-    /// none, GNOME's `enable-animations` does, and GNOME is not asked first.
+    /// The portal's `reduced-motion = 1` decides immediately; when it is
+    /// unavailable or `0` ("no preference"), GNOME's `enable-animations` is
+    /// consulted so disabling GNOME animations still reduces motion.
     #[test]
     fn gnome_animations_stand_in_for_a_portal_without_reduced_motion() {
         let unasked = || -> Reading<bool> { panic!("GNOME was asked") };
@@ -305,13 +315,21 @@ mod tests {
             Preference::Reduced
         );
         assert_eq!(
-            Preference::resolve(Reading::Value(0), unasked),
-            Preference::Normal
-        );
-        assert_eq!(
             Preference::resolve(Reading::Pending, unasked),
             Preference::Pending
         );
+        for (gnome, expected) in [
+            (Reading::Value(false), Preference::Reduced),
+            (Reading::Value(true), Preference::Normal),
+            (Reading::Pending, Preference::Pending),
+            (Reading::Unavailable, Preference::Normal),
+        ] {
+            assert_eq!(
+                Preference::resolve(Reading::Value(0), || gnome),
+                expected,
+                "portal=0 gnome={gnome:?}"
+            );
+        }
         for (gnome, expected) in [
             (Reading::Value(false), Preference::Reduced),
             (Reading::Value(true), Preference::Normal),

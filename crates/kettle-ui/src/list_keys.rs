@@ -43,6 +43,8 @@ pub(crate) fn list_move(key: &Key, mods: ModifiersState, vim: bool) -> Option<Li
                 ("g", false) => ListMove::First,
                 ("d", true) => ListMove::HalfDown,
                 ("u", true) => ListMove::HalfUp,
+                ("f", true) => ListMove::PageDown,
+                ("b", true) => ListMove::PageUp,
                 _ => return None,
             }
         }
@@ -61,8 +63,14 @@ pub(crate) fn text_list_move(key: &Key, mods: ModifiersState, vim: bool) -> Opti
         Key::Named(NamedKey::ArrowUp) => Some(ListMove::Previous),
         Key::Named(NamedKey::PageDown) => Some(ListMove::PageDown),
         Key::Named(NamedKey::PageUp) => Some(ListMove::PageUp),
-        Key::Character(text) if vim && mods.control_key() && !mods.alt_key() => {
-            match text.as_str() {
+        Key::Character(text)
+            if vim
+                && mods.control_key()
+                && !mods.alt_key()
+                && !mods.super_key()
+                && !mods.shift_key() =>
+        {
+            match text.to_ascii_lowercase().as_str() {
                 "j" | "n" => Some(ListMove::Next),
                 "k" | "p" => Some(ListMove::Previous),
                 _ => None,
@@ -252,8 +260,25 @@ mod tests {
             ("p", ListMove::Previous),
         ] {
             assert_eq!(text_list_move(&ch(letter), CTRL, true), Some(to));
+            assert_eq!(
+                text_list_move(&ch(&letter.to_ascii_uppercase()), CTRL, true),
+                Some(to),
+                "Caps Lock {letter}"
+            );
             assert_eq!(text_list_move(&ch(letter), CTRL, false), None);
             assert_eq!(text_list_move(&ch(letter), CTRL | ALT, true), None);
+            assert_eq!(text_list_move(&ch(letter), CTRL | SUPER, true), None);
+            assert_eq!(text_list_move(&ch(letter), CTRL | SHIFT, true), None);
+        }
+        // Full-page vim paging in non-text lists.
+        for (letter, to) in [("f", ListMove::PageDown), ("b", ListMove::PageUp)] {
+            assert_eq!(list_move(&ch(letter), CTRL, true), Some(to));
+            assert_eq!(
+                list_move(&ch(&letter.to_ascii_uppercase()), CTRL, true),
+                Some(to)
+            );
+            assert_eq!(list_move(&ch(letter), CTRL, false), None);
+            assert_eq!(list_move(&ch(letter), CTRL | SUPER, true), None);
         }
         // Ctrl+D and Ctrl+U are not a text field's to take.
         assert_eq!(text_list_move(&ch("d"), CTRL, true), None);

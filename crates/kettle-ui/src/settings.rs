@@ -637,7 +637,13 @@ impl SettingsNav {
         };
         let find = matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("f"))
             && shortcut
-            && !mods.alt_key();
+            && !mods.alt_key()
+            && !mods.shift_key()
+            && if macos {
+                !mods.control_key()
+            } else {
+                !mods.super_key()
+            };
         let slash = cfg.vim_menu_nav
             && !self.search_focused
             && !mods.intersects(
@@ -668,6 +674,14 @@ impl SettingsNav {
             return SearchRoute::Handled;
         }
         if self.search_focused {
+            if matches!(key, Key::Named(NamedKey::Tab)) && mods.shift_key() {
+                self.query = Default::default();
+                self.paused_query = None;
+                self.scroll_offset = None;
+                self.reconcile(cats, cfg, tr);
+                self.search_focused = false;
+                return SearchRoute::Pass;
+            }
             // Ctrl+J or Ctrl+N (`vim-menu-nav`) go down into the results as
             // the Down arrow does; the field keeps every letter.
             let down = crate::list_keys::text_list_move(key, mods, cfg.vim_menu_nav)
@@ -1440,6 +1454,24 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                             1,
                             "h",
                         ),
+                        choice(
+                            T::SettingsFieldAskBeforeClosing,
+                            "ask-before-closing",
+                            &[
+                                "busy",
+                                "busy-or-multiple",
+                                "multiple-terminals",
+                                "always",
+                                "never",
+                            ],
+                            &[
+                                Label::Text(T::SettingsValueWhenRunning),
+                                Label::Text(T::SettingsValueRunningOrMultiple),
+                                Label::Text(T::SettingsValueMultipleTerminals),
+                                Label::Text(T::SettingsValueAlways),
+                                Label::Text(T::SettingsValueNever),
+                            ],
+                        ),
                     ],
                 ),
                 (
@@ -1530,24 +1562,6 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                                 Label::Text(T::SettingsValueCopyOnly),
                                 Label::Text(T::SettingsValueReadOnly),
                                 Label::Text(T::SettingsValueCopyAndRead),
-                            ],
-                        ),
-                        choice(
-                            T::SettingsFieldAskBeforeClosing,
-                            "ask-before-closing",
-                            &[
-                                "busy",
-                                "busy-or-multiple",
-                                "multiple-terminals",
-                                "always",
-                                "never",
-                            ],
-                            &[
-                                Label::Text(T::SettingsValueWhenRunning),
-                                Label::Text(T::SettingsValueRunningOrMultiple),
-                                Label::Text(T::SettingsValueMultipleTerminals),
-                                Label::Text(T::SettingsValueAlways),
-                                Label::Text(T::SettingsValueNever),
                             ],
                         ),
                     ],
@@ -4931,13 +4945,14 @@ mod hierarchy_tests {
             ),
             (
                 Text::SettingsCategoryBehavior,
-                vec![0, 5, 8, 12],
+                vec![0, 6, 9, 13],
                 vec![
                     "language",
                     "bell",
                     "completion-overlay",
                     "update-policy",
                     "update-check-interval-hours",
+                    "ask-before-closing",
                     "focus",
                     "mouse-hide-while-typing",
                     "vim-menu-nav",
@@ -4949,7 +4964,6 @@ mod hierarchy_tests {
                     "copy-trim-whitespace",
                     "paste-protection",
                     "osc52",
-                    "ask-before-closing",
                 ],
             ),
             (
@@ -5324,5 +5338,26 @@ mod keybind_action_key_tests {
         let reloaded = Config::parse_text(&std::fs::read_to_string(&path).unwrap());
         assert!(holds_default(&reloaded, field));
         assert_eq!(reset_state(&reloaded, field), Some(false));
+    }
+
+    #[test]
+    fn ask_before_closing_lives_in_behavior_general_group() {
+        let cats = categories(&[]);
+        let behavior = cats
+            .iter()
+            .find(|cat| cat.name == Text::SettingsCategoryBehavior)
+            .expect("behavior category");
+        let idx = behavior
+            .fields
+            .iter()
+            .position(|field| field.key == "ask-before-closing")
+            .expect("ask-before-closing field in behavior");
+        let group = behavior
+            .groups
+            .iter()
+            .rev()
+            .find(|&&(_, start)| start <= idx)
+            .map(|&(name, _)| name);
+        assert_eq!(group, Some(Text::SettingsGroupGeneral));
     }
 }

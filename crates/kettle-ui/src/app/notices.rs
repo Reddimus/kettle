@@ -171,6 +171,21 @@ impl App {
         toast_button_at(geometry, (pointer.x as f32, pointer.y as f32), body_acts)
     }
 
+    pub(super) fn toast_control_pressed(
+        &self,
+        ws: &WindowState,
+        geometry: &kettle_render::UpdateToastGeometry,
+        hovered: Option<usize>,
+    ) -> Option<usize> {
+        let armed = ws.toast_press.as_ref()?;
+        let part = match armed.hit {
+            UpdateToastHit::Body => 0,
+            UpdateToastHit::Details => 1,
+            UpdateToastHit::Close => 2,
+        };
+        (armed.geometry.rect == geometry.rect && hovered == Some(part)).then_some(part)
+    }
+
     /// Repaint as the pointer moves onto or off a toast's or notice's
     /// button, so it lights and goes out with it.
     pub(super) fn sync_toast_control_hover(&self, ws: &mut WindowState) {
@@ -288,6 +303,7 @@ impl App {
                 details.width(),
                 close.width(),
             ) {
+                let hovered = self.toast_control_hover(ws, &geometry, false);
                 notices.push((
                     Some(id),
                     kettle_render::UpdateToastOverlay {
@@ -298,6 +314,7 @@ impl App {
                         opacity: 1.0,
                         focused: None,
                         hovered: self.toast_control_hover(ws, &geometry, false),
+                        pressed: self.toast_control_pressed(ws, &geometry, hovered),
                     },
                 ));
             }
@@ -328,6 +345,7 @@ impl App {
                     let b = geometry.rect;
                     a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1
                 });
+                let hovered = self.toast_control_hover(ws, &geometry, false);
                 notices.push((
                     None,
                     kettle_render::UpdateToastOverlay {
@@ -338,6 +356,7 @@ impl App {
                         opacity: 1.0,
                         focused: None,
                         hovered: self.toast_control_hover(ws, &geometry, false),
+                        pressed: self.toast_control_pressed(ws, &geometry, hovered),
                     },
                 ));
             }
@@ -448,6 +467,11 @@ impl App {
     pub(super) fn press_toast(&mut self, ws: &mut WindowState, x: f32, y: f32, button: u8) -> bool {
         if let Some(target) = self.toast_pointer_hit(ws, (x, y)) {
             press_toast_target(ws, button, target);
+            if ws.toast_press.is_some()
+                && let Some(window) = &ws.window
+            {
+                window.request_redraw();
+            }
             return true;
         }
         let mut focus_changed = false;
@@ -470,9 +494,15 @@ impl App {
     }
 
     pub(super) fn track_toast_press(&self, ws: &mut WindowState) {
+        let was_armed = ws.toast_press.is_some();
         track_toast_target(ws, |ws| {
             self.toast_pointer_hit(ws, (ws.cursor.x as f32, ws.cursor.y as f32))
         });
+        if was_armed != ws.toast_press.is_some()
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
     }
 
     pub(super) fn release_toast(&mut self, ws: &mut WindowState, button: u8) -> bool {
@@ -500,6 +530,8 @@ impl App {
                     }
                 }
             }
+        } else if let Some(window) = &ws.window {
+            window.request_redraw();
         }
         true
     }

@@ -337,8 +337,8 @@ pub(super) struct PickerList {
     /// The theme picker's footer; `None` for every other picker.
     pub(super) footer: Option<kettle_render::ThemePickerFooter>,
     /// What the card's width limits and margin are multiplied by: the
-    /// window's scale factor for the command palette, so it is 360 to 720
-    /// points wide on a HiDPI display as at 1x, and 1 for every other picker.
+    /// window's scale factor, so pickers stay 360 to 720 logical points wide
+    /// on HiDPI displays just as at 1x.
     pub(super) card_scale: f32,
 }
 
@@ -752,7 +752,7 @@ pub(super) fn theme_picker_appearance_prefix(key: &str, tr: &kettle_i18n::Transl
         "dark-theme" => Text::PickerThemeForDarkAppearance,
         _ => return kettle_render::theme_picker_prefix(tr),
     };
-    format!("  ◐ {} ", tr.text(label))
+    format!("  {} {} ", kettle_render::THEME_PICKER_ICON, tr.text(label))
 }
 
 type ThemeSwatches = [kettle_config::Rgb; kettle_render::menu::SWATCH_COUNT];
@@ -1221,13 +1221,10 @@ pub(super) fn ssh_picker_list_for(
     tr: &kettle_i18n::Translator,
 ) -> Option<PickerList> {
     let (query, selected) = ws.ssh_input.as_ref()?;
-    Some(ssh_picker_list(
-        query,
-        *selected,
-        &cfg.ssh_hosts,
-        &ws.ssh_imported,
-        tr,
-    ))
+    Some(PickerList {
+        card_scale: palette_card_scale(ws),
+        ..ssh_picker_list(query, *selected, &cfg.ssh_hosts, &ws.ssh_imported, tr)
+    })
 }
 
 /// The SSH launcher's hint lane: the status line after a save or removal,
@@ -1364,6 +1361,7 @@ pub(super) fn theme_picker_card_geometry(
     cell: (f32, f32),
     top_chrome: f32,
     row_count: usize,
+    scale: f32,
     status_height: f32,
     fits: impl Fn(f32) -> (bool, bool),
 ) -> Option<PickerGeometry> {
@@ -1372,7 +1370,7 @@ pub(super) fn theme_picker_card_geometry(
         cell,
         top_chrome,
         row_count,
-        1.0,
+        scale,
         status_height,
         Some(&fits),
     )
@@ -1579,6 +1577,7 @@ pub(super) fn picker_context_menu_at(
             cell,
             top_chrome,
             list.rows.len(),
+            list.card_scale,
             status_height,
             |width| footer.fits(width, cell.0),
         )?
@@ -1743,17 +1742,19 @@ pub(super) fn open_picker_list(
     tr: &kettle_i18n::Translator,
     notice: Option<&crate::update_notice::Notice>,
 ) -> Option<PickerList> {
+    let scale = palette_card_scale(ws);
     if ws.palette_input.is_some() {
         palette_picker_list(ws, cfg, tr, notice)
     } else if let Some(state) = &ws.theme_picker_input {
-        Some(theme_picker_list_with_footer(state, cfg, theme_key, tr))
+        Some(PickerList {
+            card_scale: scale,
+            ..theme_picker_list_with_footer(state, cfg, theme_key, tr)
+        })
     } else if let Some((query, selected)) = &ws.layout_picker_input {
-        Some(layout_picker_list(
-            query,
-            *selected,
-            &ws.layout_picker_entries,
-            tr,
-        ))
+        Some(PickerList {
+            card_scale: scale,
+            ..layout_picker_list(query, *selected, &ws.layout_picker_entries, tr)
+        })
     } else {
         ssh_picker_list_for(ws, cfg, tr)
     }
@@ -2002,6 +2003,49 @@ fn preview_theme_after_rest(ws: &mut WindowState) {
     }
 }
 
+fn apply_picker_scrollbar_offset(
+    ws: &mut WindowState,
+    cfg: &Config,
+    menu: &ContextMenu,
+    cell_h: f32,
+    offset: usize,
+) {
+    let row_h = kettle_render::menu::row_height(cell_h);
+    let (_, content_h) = kettle_render::menu::picker_scroll_content(menu.panel_h_clamped);
+    let visible = ((content_h / row_h).floor() as usize)
+        .max(1)
+        .min(menu.rows.len());
+    let max_offset = menu.rows.len().saturating_sub(visible);
+    let offset = offset.min(max_offset);
+    ws.picker_view.scroll = Some(offset);
+    let limit = picker_pointer_select_limit(ws, cfg);
+    let selectable = |index: &usize| {
+        *index < limit
+            && menu
+                .rows
+                .get(*index)
+                .is_some_and(|row| row.enabled && !row.separator)
+    };
+    let end = offset + visible;
+    let selected = if (offset..end).contains(&menu.highlight) {
+        menu.highlight
+    } else if menu.highlight < offset {
+        (offset..menu.rows.len())
+            .find(selectable)
+            .unwrap_or(menu.highlight)
+    } else {
+        (0..end).rev().find(selectable).unwrap_or(menu.highlight)
+    };
+    ws.picker_view.pointer_seen = Some(ws.cursor);
+    ws.picker_view.prelight = None;
+    if set_picker_selection(ws, menu, selected) {
+        preview_theme_after_rest(ws);
+    }
+    if let Some(window) = &ws.window {
+        window.request_redraw();
+    }
+}
+
 pub(super) fn apply_picker_pointer(
     ws: &mut WindowState,
     cfg: &Config,
@@ -2209,6 +2253,31 @@ impl App {
         )
     }
 
+    pub(super) fn drag_picker_scrollbar(&mut self, ws: &mut WindowState) -> bool {
+        let Some(grab_offset) = ws.picker_scrollbar_drag else {
+            return false;
+        };
+        if ws.context_menu.is_some() {
+            ws.picker_scrollbar_drag = None;
+            return false;
+        }
+        let cell = self.menu_cell(ws);
+        let Some(menu) = self.picker_menu(ws) else {
+            ws.picker_scrollbar_drag = None;
+            return false;
+        };
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        if let Some(sb) = kettle_render::picker_scrollbar_geometry(&menu, cell, scale) {
+            let offset =
+                kettle_render::picker_scrollbar_offset_for_y(&sb, ws.cursor.y as f32, grab_offset);
+            apply_picker_scrollbar_offset(ws, &self.cfg, &menu, cell.1, offset);
+        }
+        true
+    }
+
     pub(super) fn picker_pointer(
         &mut self,
         ws: &mut WindowState,
@@ -2222,6 +2291,31 @@ impl App {
         let Some(menu) = self.picker_menu(ws) else {
             return false;
         };
+        if matches!(event, PickerPointer::Press) {
+            let scale = ws
+                .window
+                .as_ref()
+                .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+            let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
+            if let Some(sb) = kettle_render::picker_scrollbar_geometry(&menu, cell, scale)
+                && rect_contains(sb.hit_track, px, py)
+            {
+                let on_thumb = py >= sb.thumb.1 && py <= sb.thumb.1 + sb.thumb.3;
+                let grab_offset = if on_thumb {
+                    py - sb.thumb.1
+                } else {
+                    sb.thumb.3 * 0.5
+                };
+                ws.picker_scrollbar_drag = Some(grab_offset);
+                if !on_thumb {
+                    let offset = kettle_render::picker_scrollbar_offset_for_y(&sb, py, grab_offset);
+                    apply_picker_scrollbar_offset(ws, &self.cfg, &menu, cell.1, offset);
+                } else if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
+                return true;
+            }
+        }
         // The theme picker's footer takes its own presses: its contrast
         // button steps the setting, and the rest of it is part of the card.
         if matches!(event, PickerPointer::Hover) {

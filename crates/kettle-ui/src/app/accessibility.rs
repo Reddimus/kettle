@@ -4692,20 +4692,10 @@ pub(super) const ACCESSIBILITY_TAB_SPLIT_MENU_ID: NodeId = NodeId((1 << 51) | 5)
 pub(super) const ACCESSIBILITY_TAB_LIST_ID: NodeId = NodeId(1 << 54);
 pub(super) const ACCESSIBILITY_TAB_NEW_ID: NodeId = NodeId((1 << 54) | 1);
 pub(super) const ACCESSIBILITY_TAB_MENU_ID: NodeId = NodeId((1 << 54) | 2);
-/// Tab ids start at 4 (`accessibility_tab_id`), so 3 is free.
-pub(super) const ACCESSIBILITY_TAB_SETTINGS_ID: NodeId = NodeId((1 << 54) | 3);
 
-/// The action a screen reader's click on one of the strip's own buttons
-/// runs: New tab opens a tab, and the macOS title bar's gear opens Settings
-/// as Cmd+, does.
+/// The action a screen reader's click on one of the strip's own buttons runs.
 pub(super) fn tab_button_action(node: NodeId) -> Option<Action> {
-    if node == ACCESSIBILITY_TAB_NEW_ID {
-        Some(Action::NewTab)
-    } else if node == ACCESSIBILITY_TAB_SETTINGS_ID {
-        Some(Action::OpenSettings)
-    } else {
-        None
-    }
+    (node == ACCESSIBILITY_TAB_NEW_ID).then_some(Action::NewTab)
 }
 
 pub(super) fn accessibility_tab_id(anchor: u64, close: bool) -> NodeId {
@@ -4722,10 +4712,10 @@ fn accessibility_rect(rect: Rect) -> accesskit::Rect {
 }
 
 /// The tab strip's nodes: a tab list that holds only its tabs, and beside
-/// it a toolbar with the strip's own buttons (New tab, the new-tab menu, the
-/// macOS Settings gear, the GNOME header's Find, main menu and window
-/// buttons). Either is left out when it would be empty; `tab_strip_roots`
-/// names those that are there, for the window's node.
+/// it a toolbar with the strip's own buttons (New tab, the new-tab menu,
+/// the GNOME header's Find, main menu and window buttons). Either is left out
+/// when it would be empty; `tab_strip_roots` names those that are there, for
+/// the window's node.
 pub(super) fn tab_accessibility_projection(
     bar: &TabBar,
     anchors: &[u64],
@@ -4788,11 +4778,6 @@ pub(super) fn tab_accessibility_projection(
                 kettle_i18n::Text::TabNewOptions
             }),
         ),
-        (
-            ACCESSIBILITY_TAB_SETTINGS_ID,
-            bar.settings,
-            tr.text(kettle_i18n::Text::SettingsA11yTitle),
-        ),
     ] {
         // An open menu leaves only its opener, expanded, so a screen reader
         // can click it again to close the menu: the menu button for its own
@@ -4822,11 +4807,9 @@ pub(super) fn tab_accessibility_projection(
                 if cfg!(target_os = "macos") {
                     button.set_toggled(accesskit::Toggled::from(bar.new_tab_menu_open));
                 }
-            } else if let Some(shortcut) = if id == ACCESSIBILITY_TAB_NEW_ID {
-                bar.new_tab_shortcut.as_ref()
-            } else {
-                bar.settings_shortcut.as_ref()
-            } {
+            } else if id == ACCESSIBILITY_TAB_NEW_ID
+                && let Some(shortcut) = bar.new_tab_shortcut.as_ref()
+            {
                 button.set_description(shortcut.clone());
             }
             button.add_action(AccessibilityAction::Click);

@@ -1564,6 +1564,7 @@ fn persistent_notice_accessibility_matches_both_control_rectangles() {
         opacity: 1.0,
         focused: None,
         hovered: None,
+        pressed: None,
     };
     let nodes = super::persistent_notice_nodes(Some(10), &toast);
     assert_eq!(nodes.len(), 3);
@@ -1613,6 +1614,7 @@ fn config_notice_exposes_open_config_and_dismiss_with_the_shared_hit_rects() {
             opacity: 1.0,
             focused: None,
             hovered: None,
+            pressed: None,
         };
         let nodes = super::persistent_notice_nodes(None, &toast);
         for (part, rect, label, hit) in [
@@ -3396,12 +3398,10 @@ fn the_tab_list_holds_only_tabs_beside_a_toolbar_of_the_strips_buttons() {
                 activity: kettle_render::TabActivity::Normal,
             });
         }
-        bar.settings = (1172.0, 0.0, 32.0, 32.0);
         bar.new_tab = (1212.0, 0.0, 32.0, 32.0);
         bar.new_tab_menu = (1244.0, 0.0, 28.0, 32.0);
         if header {
             bar.linux_header = true;
-            bar.settings = (0.0, 0.0, 0.0, 0.0);
             bar.new_tab = (7.0, 0.0, 34.0, 34.0);
             bar.search = (1100.0, 0.0, 34.0, 34.0);
             bar.window_controls.push(kettle_render::WindowControlButton {
@@ -3447,7 +3447,6 @@ fn the_tab_list_holds_only_tabs_beside_a_toolbar_of_the_strips_buttons() {
                 ]
             } else {
                 vec![
-                    super::ACCESSIBILITY_TAB_SETTINGS_ID,
                     super::ACCESSIBILITY_TAB_NEW_ID,
                     super::ACCESSIBILITY_TAB_MENU_ID,
                 ]
@@ -3476,7 +3475,6 @@ fn the_tab_list_holds_only_tabs_beside_a_toolbar_of_the_strips_buttons() {
     assert_eq!(super::tab_strip_roots(&nodes), [super::ACCESSIBILITY_TAB_TOOLBAR_ID]);
     // No button: no toolbar.
     let mut bare = strip(false, &tr);
-    bare.settings = (0.0, 0.0, 0.0, 0.0);
     bare.new_tab = (0.0, 0.0, 0.0, 0.0);
     bare.new_tab_menu = (0.0, 0.0, 0.0, 0.0);
     let nodes = super::tab_accessibility_projection(&bare, &[10, 20], false, &tr);

@@ -1729,6 +1729,7 @@ pub(super) fn arm_selection_gesture(ws: &mut WindowState, pane_id: u64, button: 
     ws.selecting = true;
     ws.selecting_pane = Some(pane_id);
     ws.selection_autoscroll_edge = 0;
+    ws.last_autoscroll_tick = None;
     ws.selection_dragged = false;
     ws.selection_drag_origin = Some(ws.cursor);
     ws.selection_button = Some(button);
@@ -1758,6 +1759,7 @@ pub(super) fn clear_selection_gesture(ws: &mut WindowState) {
     ws.selecting = false;
     ws.selecting_pane = None;
     ws.selection_autoscroll_edge = 0;
+    ws.last_autoscroll_tick = None;
     ws.selection_dragged = false;
     ws.selection_drag_origin = None;
     ws.selection_button = None;
@@ -2280,10 +2282,57 @@ impl App {
                 .or_else(|| rect_contains(geometry.rect, x, y).then_some(CursorIcon::Default))
         });
         let media_receipt_hover = media_receipt_action_hovered.then_some(CursorIcon::Pointer);
-        let settings_hover_icon = self
-            .settings_overlay_projection(ws)
-            .and_then(|set| self.settings_hover(ws, &set))
-            .map(|_| CursorIcon::Pointer);
+        let settings_hover_icon = if ws.settings_scrollbar_drag.is_some() {
+            Some(CursorIcon::Grabbing)
+        } else {
+            self.settings_overlay_projection(ws)
+                .and_then(|set| self.settings_hover(ws, &set))
+                .map(|_| CursorIcon::Pointer)
+        };
+        let picker_scrollbar_hover = (ws.context_menu.is_none()
+            && ws.native_pointer.is_some()
+            && (ws.palette_input.is_some()
+                || ws.theme_picker_input.is_some()
+                || ws.layout_picker_input.is_some()
+                || ws.ssh_input.is_some()))
+        .then(|| {
+            let menu = self.picker_menu(ws)?;
+            let scale = ws
+                .window
+                .as_ref()
+                .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+            let sb = kettle_render::picker_scrollbar_geometry(&menu, self.menu_cell(ws), scale)?;
+            Some(rect_contains(sb.hit_track, cursor_x, cursor_y))
+        })
+        .flatten()
+        .unwrap_or(false);
+        if picker_scrollbar_hover != ws.picker_scrollbar_hover {
+            ws.picker_scrollbar_hover = picker_scrollbar_hover;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+        let picker_scrollbar_icon = if ws.picker_scrollbar_drag.is_some() {
+            Some(CursorIcon::Grabbing)
+        } else if picker_scrollbar_hover {
+            Some(CursorIcon::Pointer)
+        } else {
+            None
+        };
+        let hovered_split_seam = if self.any_modal_open(ws) || ws.dragging_split.is_some() {
+            None
+        } else {
+            let area = self.area(ws);
+            let seams = ws.mux.split_seams(ws.mux.active, area);
+            crate::mux::seam_at(&seams, cursor_x, cursor_y, SPLIT_SEAM_TOL)
+                .map(|i| seams[i].path.clone())
+        };
+        if hovered_split_seam != ws.hovered_split_seam {
+            ws.hovered_split_seam = hovered_split_seam;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
         let theme_footer_hover_icon = (ws.theme_picker_input.is_some()
             && ws.context_menu.is_none()
             && ws.native_pointer.is_some())
@@ -2314,20 +2363,24 @@ impl App {
             .persistent_notices(ws)
             .into_iter()
             .rev()
-            .map(|(_, toast)| toast)
+            .map(|(_, toast)| (toast, false))
             .chain(
                 self.notification_toast_projection(ws)
-                    .map(|view| view.overlay),
+                    .map(|view| (view.overlay, true)),
             )
-            .chain(self.update_toast_projection(ws))
+            .chain(self.update_toast_projection(ws).map(|toast| (toast, false)))
             .filter(|_| !modal)
-            .find_map(|toast| {
+            .find_map(|(toast, body_acts)| {
                 let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                toast.geometry.hit_test(x, y).map(|hit| match hit {
-                    kettle_render::UpdateToastHit::Details
-                    | kettle_render::UpdateToastHit::Close => CursorIcon::Pointer,
-                    kettle_render::UpdateToastHit::Body => CursorIcon::Default,
-                })
+                toast
+                    .control_geometry()
+                    .hit_test(x, y)
+                    .map(|hit| match hit {
+                        kettle_render::UpdateToastHit::Details
+                        | kettle_render::UpdateToastHit::Close => CursorIcon::Pointer,
+                        kettle_render::UpdateToastHit::Body if body_acts => CursorIcon::Pointer,
+                        kettle_render::UpdateToastHit::Body => CursorIcon::Default,
+                    })
             });
         let outer_resize = self.linux_resize_at(ws, cursor_x, cursor_y);
         let above_pill = outer_resize
@@ -2342,6 +2395,7 @@ impl App {
             .or(search_hover)
             .or(media_receipt_hover)
             .or(settings_hover_icon)
+            .or(picker_scrollbar_icon)
             .or(theme_footer_hover_icon);
         // The jump button under the pointer, where a press would reach it:
         // it takes the hand and paints its hover fill, repainted only as the

@@ -66,15 +66,14 @@ pub(super) fn empty_titlebar_space(bar: &TabBar, x: f32, y: f32) -> bool {
         && !bar.segments.iter().any(|s| rect_contains(s.rect, x, y))
 }
 
-/// Whether `(x, y)` is on one of the strip's buttons: a window button, the
-/// gear, `▾` or `≡`, `+`, Find, or an overflow arrow.
+/// Whether `(x, y)` is on one of the strip's buttons: a window button,
+/// `▾` or `≡`, `+`, Find, or an overflow arrow.
 pub(super) fn titlebar_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
     window_control_at(bar, x, y).is_some()
         || [
             bar.new_tab,
             bar.linux_new_tab_split_menu,
             bar.new_tab_menu,
-            bar.settings,
             bar.search,
             bar.scroll_left,
             bar.scroll_right,
@@ -84,7 +83,7 @@ pub(super) fn titlebar_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
 }
 
 /// Whether `(x, y)` is on something in the title-bar strip that a press acts
-/// on: the gear, `▾`, `+`, an overflow arrow, a tab's close button, or a tab
+/// on: `▾`, `+`, an overflow arrow, a tab's close button, or a tab
 /// when there are several. A lone tab stands for the window's title, so like
 /// empty strip space and the traffic lights' corner it moves the window.
 pub(super) fn titlebar_control_at(bar: &TabBar, x: f32, y: f32) -> bool {
@@ -356,27 +355,6 @@ impl App {
             },
             |band| band.height,
         )
-    }
-
-    /// Arm the title bar's Settings gear when Settings is open and the
-    /// press is on it; see `settings_gear_takes_press_over_settings`.
-    pub(super) fn press_settings_gear_over_settings(
-        &self,
-        ws: &mut WindowState,
-        bcode: u8,
-    ) -> bool {
-        // Only open Settings can take the press; skip laying out the strip.
-        if ws.settings_nav.is_none() {
-            return false;
-        }
-        let bar = self.tab_bar(ws);
-        if !arm_settings_gear_over_settings(ws, &bar, bcode) {
-            return false;
-        }
-        if let Some(window) = &ws.window {
-            window.request_redraw();
-        }
-        true
     }
 
     /// A primary press on the title bar itself: empty strip space, or the
@@ -687,7 +665,6 @@ mod tests {
         let mut bar = TabBar::hidden();
         bar.height = 28.0;
         bar.band = (78.0, 0.0, 722.0, 28.0);
-        bar.settings = (708.0, 0.0, 28.0, 28.0);
         bar.new_tab_menu = (744.0, 0.0, 28.0, 28.0);
         bar.new_tab = (772.0, 0.0, 28.0, 28.0);
         for idx in 0..tabs {
@@ -724,8 +701,8 @@ mod tests {
     #[test]
     fn titlebar_control_press_dragged_off_and_released_never_moves_the_window() {
         let bar = titlebar_strip(1);
-        // The gear, the new-tab menu arrow, `+`, and the lone tab's close button.
-        for (x, y) in [(720.0, 14.0), (758.0, 14.0), (786.0, 14.0), (420.0, 14.0)] {
+        // The new-tab menu arrow, `+`, and the lone tab's close button.
+        for (x, y) in [(758.0, 14.0), (786.0, 14.0), (420.0, 14.0)] {
             assert!(titlebar_control_at(&bar, x, y), "x={x}");
             let hover = after(&bar, FREE, TitlebarPointer::Move(x, y));
             assert!(!hover.movable, "hovering x={x} holds the window");

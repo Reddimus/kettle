@@ -177,7 +177,7 @@ fn the_footer_fits_the_narrowest_picker_by_shortening_names() {
     );
     for (tr, minimum) in [(&EN, 4.5), (&ES, 4.5), (&EN, 0.0), (&ES, 0.0)] {
         for (cw, ch) in [(8.4, 17.0), (16.8, 34.0)] {
-            for width in [360.0, 500.0, 720.0] {
+            for width in [360.0, 500.0, 720.0, 1440.0] {
                 let mut f = footer(
                     "TokyoNight Night",
                     ThemeFollow::Schedule,
@@ -192,8 +192,8 @@ fn the_footer_fits_the_narrowest_picker_by_shortening_names() {
                     "{} {minimum} {cw} {width}",
                     tr.text(kettle_i18n::Text::PickerThemeContrast)
                 );
-                // The picker's own sizes: 360px at 1x, 720px at 2x.
-                if width == 360.0 && cw < 10.0 || width == 720.0 {
+                // The picker's own sizes: 360-720 px at 1x, 720-1440 px at 2x.
+                if width == 360.0 && cw < 10.0 || width == 720.0 || width == 1440.0 {
                     assert!(card && status, "{what}: {:?}", f.min_columns);
                 }
                 f.show_sample = card;

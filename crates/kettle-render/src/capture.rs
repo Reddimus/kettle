@@ -205,6 +205,8 @@ pub fn render_tab_bar_preview_to_png(
         prompt_jump_highlights: Vec::new(),
         scrollbar_ease: Vec::new(),
         pane_drop_hint: None,
+        active_split_divider: None,
+        picker_scrollbar_active: false,
     };
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).ok();

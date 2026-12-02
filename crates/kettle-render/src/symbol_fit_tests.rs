@@ -530,3 +530,53 @@ fn letters_wide_text_emoji_and_icons_keep_their_images() {
     }
 }
 }
+
+#[test]
+fn ui_prefix_and_icon_glyphs_exist_in_both_bundled_fonts() {
+    use read_fonts::{FontRef, TableProvider};
+
+    let jb = FontRef::from_index(kettle_config::font::REGULAR, 0)
+        .expect("bundled JetBrains Mono font")
+        .cmap()
+        .expect("JetBrains Mono cmap");
+    let fira = FontRef::from_index(
+        include_bytes!("../../../assets/fonts/fira-sans/FiraSans-Regular.ttf"),
+        0,
+    )
+    .expect("bundled Fira Sans font")
+    .cmap()
+    .expect("Fira Sans cmap");
+
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    let samples = [
+        (
+            "title_edit_prefix",
+            crate::title_edit_prefix("Edit tab title:"),
+        ),
+        ("theme_picker_prefix", crate::theme_picker_prefix(&tr)),
+        ("layout_picker_prefix", crate::layout_picker_prefix(&tr)),
+        (
+            "prefix_icons",
+            format!(
+                "{}{}{}",
+                crate::TITLE_EDIT_ICON,
+                crate::THEME_PICKER_ICON,
+                crate::LAYOUT_PICKER_ICON
+            ),
+        ),
+    ];
+    for (name, sample) in samples {
+        for ch in sample.chars() {
+            assert!(
+                jb.map_codepoint(ch).is_some(),
+                "{name}: U+{:04X} ({ch:?}) missing from bundled JetBrains Mono",
+                ch as u32
+            );
+            assert!(
+                fira.map_codepoint(ch).is_some(),
+                "{name}: U+{:04X} ({ch:?}) missing from bundled Fira Sans",
+                ch as u32
+            );
+        }
+    }
+}

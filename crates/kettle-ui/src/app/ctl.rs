@@ -14,8 +14,8 @@ pub(super) fn tab_bar_geometry_json(
         "new_tab": rect_json(bar.new_tab),
         "new_tab_menu": rect_json(bar.new_tab_menu),
         "linux_new_tab_split_menu": rect_json(bar.linux_new_tab_split_menu),
-        // The macOS title bar's Settings gear; zero-sized elsewhere.
-        "settings": rect_json(bar.settings),
+        // Kept as a zero rect for scripts that assert no Settings gear is emitted.
+        "settings": rect_json((0.0, 0.0, 0.0, 0.0)),
         // The GNOME header's Find button, zero-sized elsewhere, and
         // whether it shows toggled on (Find is open).
         "search_button": rect_json(bar.search),
@@ -2354,6 +2354,9 @@ impl App {
         if self.resize_preview_lane(ws) || self.drag_preview_lane(ws) {
             return;
         }
+        if self.drag_settings_scrollbar(ws) || self.drag_picker_scrollbar(ws) {
+            return;
+        }
         // Like the media receipt below, the search lane's hover follows
         // control input so automation can exercise it.
         if ws.dragging_modal_editor && self.modal_text_pointer(ws, false) {
@@ -2514,9 +2517,7 @@ impl App {
             return true;
         }
         if tab_bar_pointer_region_contains(&bar, px, py) && (bcode == 0 || bcode == 1) {
-            if press_settings_gear(ws, &bar, (px, py), bcode) {
-                // Armed on a primary press; opens on release.
-            } else if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {
+            if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {
                 // `+` and Find: armed on a primary press; act on release.
             } else if bcode == 0
                 && bar.new_tab_menu.2 > 0.0
@@ -2614,20 +2615,17 @@ impl App {
             }
         }
         if bcode == 0
+            && (ws.pressed_scroll_arrow.take().is_some()
+                || ws.settings_scrollbar_drag.take().is_some()
+                || ws.picker_scrollbar_drag.take().is_some())
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
+        if bcode == 0
             && let Some(released) = release_strip_button(ws, |ws| self.tab_bar(ws))
         {
             self.act_on_strip_release(ws, released);
-            return true;
-        }
-        if bcode == 0
-            && let Some(action) = release_settings_gear(ws, |ws| self.tab_bar(ws))
-        {
-            if let Some(action) = action {
-                self.handle_action(ws, action, event_loop);
-            }
-            if let Some(window) = &ws.window {
-                window.request_redraw();
-            }
             return true;
         }
         if bcode == 0

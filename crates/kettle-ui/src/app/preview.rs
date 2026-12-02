@@ -781,6 +781,8 @@ impl App {
         // opening or another press, leaves the video where it was.
         let scrubbing = ws.lane_drag.filter(|drag| drag.scrub).map(|drag| drag.pane);
         let mut live = false;
+        let mut feedback_redraw = false;
+        let mut feedback_wait: Option<std::time::Duration> = None;
         for (pane, playback) in &mut ws.lane_playbacks {
             if scrubbing != Some(*pane) {
                 playback.cancel_scrub();
@@ -788,9 +790,20 @@ impl App {
             playback.set_hidden(!visible.contains(pane));
             playback.keep();
             live |= playback.has_session();
+            let (expired, wait) = playback.poll_play_feedback(now);
+            feedback_redraw |= expired;
+            if let Some(wait) = wait {
+                feedback_wait = Some(feedback_wait.map_or(wait, |cur| cur.min(wait)));
+            }
         }
-        let _ = now;
-        live.then_some(LANE_PLAYBACK_KEEP)
+        if feedback_redraw && let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+        let keep_wait = live.then_some(LANE_PLAYBACK_KEEP);
+        match (keep_wait, feedback_wait) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Let `pane`'s preview go, frames and all: a job still making frames is
@@ -1020,8 +1033,12 @@ impl App {
     /// position a control client moved.
     pub(super) fn hovered_lane_picture(&self, ws: &WindowState) -> Option<u64> {
         // Nothing under a dialog or a menu, or in a window not drawn, is in
-        // reach of the pointer.
-        if window_is_render_hidden(ws) || self.pointer_modal_open(ws) || ws.context_menu.is_some() {
+        // reach of the pointer. The centered viewer itself is not a blocker:
+        // hover-to-preview runs inside it as well as in docked lanes.
+        if window_is_render_hidden(ws)
+            || self.non_search_modal_open(ws)
+            || ws.context_menu.is_some()
+        {
             return None;
         }
         let pointer = ws.native_pointer?;
@@ -1875,14 +1892,15 @@ impl App {
         if let Some(resize) = ws.lane_resize {
             return Some(edge_icon(resize.pane));
         }
-        if ws.lane_drag.is_some_and(|drag| drag.panning) {
+        if ws.lane_drag.is_some_and(|drag| drag.panning || drag.scrub) {
             return Some(CursorIcon::Grabbing);
         }
         let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
         let (pane, rect, collapsed) = self.preview_lane_at(ws, x, y)?;
-        let geometry = self
-            .preview_lane_panel(ws, pane, rect, collapsed)
-            .and_then(|lane| self.preview_lane_geometry(ws, &lane));
+        let lane = self.preview_lane_panel(ws, pane, rect, collapsed);
+        let geometry = lane
+            .as_ref()
+            .and_then(|lane| self.preview_lane_geometry(ws, lane));
         Some(
             match geometry
                 .as_ref()
@@ -1897,7 +1915,16 @@ impl App {
                     }
                     _ => CursorIcon::Default,
                 },
-                Some(_) => CursorIcon::Pointer,
+                Some(hit) => {
+                    if lane
+                        .as_ref()
+                        .is_some_and(|lane| lane_control_enabled(lane, hit))
+                    {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    }
+                }
                 None => CursorIcon::Default,
             },
         )
@@ -2084,14 +2111,19 @@ impl App {
             .then(|| crate::media::vim_preview_key(key, mods))
             .flatten()
             .unwrap_or_else(|| crate::media::preview_key(key, mods));
-        if repeat && action.once() {
-            return;
-        }
         let source = preview_item(ws, pane)
             .zip(ws.preview_panels.get(&pane))
             .is_some_and(|(item, panel)| {
                 lane_mode(item, panel) == kettle_render::MediaLaneMode::Source
             });
+        let action = if source && self.cfg.vim_menu_nav {
+            crate::media::vim_source_preview_key(key, mods).unwrap_or(action)
+        } else {
+            action
+        };
+        if repeat && action.once() {
+            return;
+        }
         // A video playing in the lane, paused in place, or stopped where it
         // stood shows its frame, which never pans: left and right step it.
         let playing = preview_item(ws, pane).is_some_and(|item| {
@@ -2155,6 +2187,34 @@ impl App {
             }
             K::Fit => self.fit_preview(ws, pane),
             K::Page(step) => self.page_preview(ws, pane, step),
+            K::Shelf(delta) => self.step_preview(ws, pane, delta as isize),
+            K::SourceEdge(bottom) if source => {
+                if let Some(total) = preview_item(ws, pane).map(|item| item.source.text_rows())
+                    && let Some(panel) = ws.preview_panels.get_mut(&pane)
+                {
+                    panel.scroll = if bottom {
+                        (total.saturating_sub(1), 0)
+                    } else {
+                        (0, 0)
+                    };
+                }
+            }
+            K::SourceHalfPage(dir) if source => {
+                let half_page = self
+                    .preview_panel_of(ws, pane)
+                    .and_then(|lane| self.preview_lane_geometry(ws, &lane))
+                    .map(|geom| {
+                        let line_h = self.menu_cell(ws).1.max(1.0);
+                        ((geom.image_area.3 / line_h).floor() as usize / 2).max(1) as i32
+                    })
+                    .unwrap_or(10);
+                if let Some(total) = preview_item(ws, pane).map(|item| item.source.text_rows())
+                    && let Some(panel) = ws.preview_panels.get_mut(&pane)
+                {
+                    panel.scroll = scrolled_source(panel.scroll, dir * half_page, 0, total);
+                }
+            }
+            K::SourceEdge(_) | K::SourceHalfPage(_) => {}
             K::Copy => self.copy_preview(ws, pane),
             K::Play => self.toggle_lane_play(ws, pane),
             K::Mute => self.toggle_lane_sound(ws, pane),
@@ -2864,7 +2924,7 @@ impl App {
             Some(kettle_render::MediaLanePlay::Play) => Some(kettle_render::MediaLanePlay::Play),
             Some(kettle_render::MediaLanePlay::Pause)
                 if ws.lane_playbacks.get(&pane).is_some_and(|playback| {
-                    playback.touched.elapsed() < std::time::Duration::from_millis(600)
+                    playback.play_feedback_active(std::time::Instant::now())
                 }) =>
             {
                 Some(kettle_render::MediaLanePlay::Play)

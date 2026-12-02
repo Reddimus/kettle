@@ -877,3 +877,97 @@ fn the_search_field_keeps_its_letters_and_ctrl_j_enters_the_results() {
         assert!(nav.search_focused);
     }
 }
+
+#[test]
+fn settings_search_shift_tab_returns_to_category_rail_and_ctrl_f_b_page() {
+    use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
+    let cats = categories(&[]);
+    let cfg = Config::default();
+
+    // Shift+Tab from focused search exits search and passes to category switching.
+    let mut nav = SettingsNav {
+        category: 2,
+        field: 0,
+        query: "tab".into(),
+        ..Default::default()
+    };
+    nav.focus_search();
+    nav.reconcile(&cats, &cfg, &EN);
+    assert!(nav.search_focused);
+    assert_eq!(
+        nav.search_key(
+            &cats,
+            &cfg,
+            &EN,
+            &Key::Named(NamedKey::Tab),
+            Mods::SHIFT,
+            false
+        ),
+        SearchRoute::Pass
+    );
+    assert!(!nav.search_focused);
+    assert!(nav.query.is_empty());
+    assert_eq!(
+        row_command(&Key::Named(NamedKey::Tab), Mods::SHIFT, true),
+        Some(RowCommand::Category(false))
+    );
+
+    // Ctrl+f / Ctrl+b full-page scroll in Settings when vim-menu-nav is on.
+    assert_eq!(
+        row_command(&Key::Character("f".into()), Mods::CONTROL, true),
+        Some(RowCommand::Move(RowMove::PageDown))
+    );
+    assert_eq!(
+        row_command(&Key::Character("b".into()), Mods::CONTROL, true),
+        Some(RowCommand::Move(RowMove::PageUp))
+    );
+    assert_eq!(
+        row_command(&Key::Character("f".into()), Mods::CONTROL, false),
+        None
+    );
+    assert_eq!(
+        row_command(&Key::Character("b".into()), Mods::CONTROL, false),
+        None
+    );
+    // On macOS, Cmd+F focuses search while Ctrl+F pages search results down.
+    let mut results_nav = SettingsNav {
+        query: "o".into(),
+        visible_rows: 11,
+        ..Default::default()
+    };
+    results_nav.reconcile(&cats, &cfg, &EN);
+    let results = results_nav.visible_fields(&cats, &EN);
+    assert_eq!(
+        results_nav.search_key(
+            &cats,
+            &cfg,
+            &EN,
+            &Key::Character("f".into()),
+            Mods::CONTROL,
+            true
+        ),
+        SearchRoute::Handled
+    );
+    assert!(!results_nav.search_focused);
+    let after_down = results
+        .iter()
+        .position(|r| *r == (results_nav.category, results_nav.field))
+        .unwrap();
+    assert_eq!(after_down, 10);
+    assert_eq!(
+        results_nav.search_key(
+            &cats,
+            &cfg,
+            &EN,
+            &Key::Character("b".into()),
+            Mods::CONTROL,
+            false
+        ),
+        SearchRoute::Handled
+    );
+    let after_up = results
+        .iter()
+        .position(|r| *r == (results_nav.category, results_nav.field))
+        .unwrap();
+    assert_eq!(after_up, 0);
+}

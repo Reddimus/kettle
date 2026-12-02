@@ -56,6 +56,8 @@ pub enum SettingsHover {
     Category(usize),
     /// A strip arrow: `true` for the one toward later categories.
     Arrow(bool),
+    /// The content pane's vertical scrollbar track or thumb.
+    Scrollbar,
 }
 
 impl SettingsHover {
@@ -68,7 +70,7 @@ impl SettingsHover {
             | Self::Switch(index)
             | Self::Value(index)
             | Self::Reset(index) => Some(index),
-            Self::Category(_) | Self::Arrow(_) => None,
+            Self::Category(_) | Self::Arrow(_) | Self::Scrollbar => None,
         }
     }
 }
@@ -656,6 +658,11 @@ impl SettingsLayout {
                     .then_some(SettingsHover::Category(index));
             }
         }
+        if settings_scrollbar_geometry(self, set.rows.len())
+            .is_some_and(|sb| contains(sb.hit_track, cursor))
+        {
+            return Some(SettingsHover::Scrollbar);
+        }
         let row = self.rows.iter().find(|row| {
             contains(row.rect, cursor)
                 || row.reset.is_some_and(|reset| contains(reset.rect, cursor))
@@ -731,9 +738,21 @@ impl SettingsLayout {
     }
 }
 
-/// Vertical scrollbar thumb on the right edge of the Settings content pane when
-/// the active category or search results overflow the viewport.
-pub fn settings_scrollbar_thumb(layout: &SettingsLayout, total_rows: usize) -> Option<Rect4> {
+/// Geometry for the Settings content pane's interactive vertical scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsScrollbarGeometry {
+    pub track: Rect4,
+    /// Wider hit target spanning the right edge of the content pane.
+    pub hit_track: Rect4,
+    pub thumb: Rect4,
+    pub max_first: usize,
+}
+
+/// Interactive scrollbar geometry when the active Settings rows overflow.
+pub fn settings_scrollbar_geometry(
+    layout: &SettingsLayout,
+    total_rows: usize,
+) -> Option<SettingsScrollbarGeometry> {
     if layout.max_first == 0 || layout.rows.len() >= total_rows {
         return None;
     }
@@ -753,7 +772,45 @@ pub fn settings_scrollbar_thumb(layout: &SettingsLayout, total_rows: usize) -> O
         .min(track_h);
     let fraction = (layout.first_row.min(layout.max_first) as f32) / (layout.max_first as f32);
     let y = track_top + (track_h - thumb_h) * fraction;
-    Some((x, y, thumb_w, thumb_h))
+    let hit_w = (12.0 * layout.scale)
+        .max(thumb_w + inset_right * 2.0)
+        .min(layout.content_rect.2 * 0.25);
+    let hit_track = (
+        layout.content_rect.0 + layout.content_rect.2 - hit_w,
+        track_top,
+        hit_w,
+        track_h,
+    );
+    Some(SettingsScrollbarGeometry {
+        track: (x, track_top, thumb_w, track_h),
+        hit_track,
+        thumb: (x, y, thumb_w, thumb_h),
+        max_first: layout.max_first,
+    })
+}
+
+/// Map a pointer Y coordinate and grab offset from the thumb's top edge to a
+/// clamped Settings scroll row offset.
+pub fn settings_scrollbar_offset_for_y(
+    sb: &SettingsScrollbarGeometry,
+    y: f32,
+    grab_offset: f32,
+) -> usize {
+    if sb.max_first == 0 {
+        return 0;
+    }
+    let travel = (sb.track.3 - sb.thumb.3).max(0.0);
+    if travel <= 0.0 {
+        return 0;
+    }
+    let frac = ((y - grab_offset - sb.track.1) / travel).clamp(0.0, 1.0);
+    (frac * sb.max_first as f32).round() as usize
+}
+
+/// Vertical scrollbar thumb on the right edge of the Settings content pane when
+/// the active category or search results overflow the viewport.
+pub fn settings_scrollbar_thumb(layout: &SettingsLayout, total_rows: usize) -> Option<Rect4> {
+    settings_scrollbar_geometry(layout, total_rows).map(|sb| sb.thumb)
 }
 
 /// A switch's track `(width, height)` for a control slot `control_h` tall:

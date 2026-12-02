@@ -918,6 +918,8 @@ impl App {
                 })
                 .unwrap_or(false)
         };
+        let (autoscroll_due, autoscroll_wait) =
+            autoscroll_tick(autoscroll_active, now, &mut ws.last_autoscroll_tick);
         // A deferred (coalesced) output paint becomes due
         // `OUTPUT_FRAME_BUDGET` after the last frame. Until then it stays
         // pending and we wake at its deadline so the burst paints exactly once.
@@ -1073,7 +1075,12 @@ impl App {
                 || micro_anim_active
                 || micro_anim_finished
                 || tab_peek_redraw
-                || tab_peek_wait.is_some(),
+                || tab_peek_wait.is_some()
+                || update_toast_wait.is_some()
+                || notification_toast_wait.is_some()
+                || lane_preview_wait.is_some()
+                || lane_playback_wait.is_some()
+                || osc52_notice_wait.is_some(),
             ime_preedit: ws.ime_preedit.is_some(),
             modal_steady: cursor_held_steady(ws),
             work_pending: coalesce_due
@@ -1109,7 +1116,7 @@ impl App {
             || term_anim_finished
             || bg_frame_due
             || bg_retry_due
-            || autoscroll_active
+            || autoscroll_due
             || coalesce_due
             || echo_settle_due
             || media_receipt_redraw
@@ -1131,7 +1138,10 @@ impl App {
         // expiry, or the pending coalesced output paint's deadline.
         let blink_wait =
             crate::cursor_blink::wait_for_edge(blink_active, ws.last_blink, blink_interval, now);
-        let mut wait = animation_wait(autoscroll_active, bg_anim_interval, blink_wait);
+        let mut wait = animation_wait(false, bg_anim_interval, blink_wait);
+        if let Some(next) = autoscroll_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
         if let Some(next) = bell_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
@@ -1370,6 +1380,53 @@ pub(super) fn poll_bell_flash(
         .zip(last_expiry)
         .map(|(tick, expiry)| tick.min(expiry - now));
     (due || erase, wait)
+}
+
+pub(super) const AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+
+/// Pace selection autoscroll redraw requests to ~30 fps. Inactive autoscroll
+/// clears `last_tick` so the next edge drag scrolls immediately.
+pub(super) fn autoscroll_tick(
+    active: bool,
+    now: std::time::Instant,
+    last_tick: &mut Option<std::time::Instant>,
+) -> (bool, Option<std::time::Duration>) {
+    if !active {
+        *last_tick = None;
+        return (false, None);
+    }
+    match *last_tick {
+        None => (true, Some(AUTOSCROLL_INTERVAL)),
+        Some(last) => {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed >= AUTOSCROLL_INTERVAL {
+                (true, Some(AUTOSCROLL_INTERVAL))
+            } else {
+                (
+                    false,
+                    Some(
+                        AUTOSCROLL_INTERVAL
+                            .saturating_sub(elapsed)
+                            .max(std::time::Duration::from_millis(1)),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// Gate each viewport scroll step in `redraw` to `AUTOSCROLL_INTERVAL`,
+/// stamping `last_tick` only when a step fires.
+pub(super) fn take_autoscroll_step(
+    now: std::time::Instant,
+    last_tick: &mut Option<std::time::Instant>,
+) -> bool {
+    let due =
+        last_tick.is_none_or(|last| now.saturating_duration_since(last) >= AUTOSCROLL_INTERVAL);
+    if due {
+        *last_tick = Some(now);
+    }
+    due
 }
 
 pub(super) fn terminal_animation_tick(

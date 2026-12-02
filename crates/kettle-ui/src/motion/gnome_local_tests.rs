@@ -437,7 +437,15 @@ fn a_gnome_switch_only_gnome_itself_reports_holds_motion_back() {
     assert!(!preference.allows());
     let unasked = || -> Reading<bool> { panic!("asked after an answer") };
     assert_eq!(
-        Preference::linux(Reading::Value(0), unasked, unasked),
+        Preference::linux(Reading::Value(1), unasked, unasked),
+        Preference::Reduced
+    );
+    assert_eq!(
+        Preference::linux(Reading::Value(0), unavailable, || watch.reading()),
+        Preference::Reduced
+    );
+    assert_eq!(
+        Preference::linux(Reading::Value(0), unavailable, unavailable),
         Preference::Normal
     );
     assert_eq!(

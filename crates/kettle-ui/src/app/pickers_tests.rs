@@ -1841,13 +1841,13 @@ fn palette_shows_twelve_rows_at_1280x820() {
     assert_eq!(menu.visible_row_rect(12), None);
 }
 
-/// On a 2x display the command palette is 360 to 720 points wide, as at 1x:
+/// On a 2x display every picker (command palette, theme picker, layout
+/// picker, and SSH launcher) is 360 to 720 logical points wide, as at 1x:
 /// a 1280x820-point window (2560x1640 pixels) gets the same 0.56 share of
-/// its width and the same columns as at 1x, where it was held to 720 pixels,
-/// 360 points. The header shares the card. The layout picker, like the theme
-/// and SSH pickers, keeps its pixel limits.
+/// its width and the same columns as at 1x instead of being squeezed to
+/// 720 physical pixels (360 logical points).
 #[test]
-fn palette_card_is_sized_in_points_and_other_pickers_keep_pixels() {
+fn all_pickers_are_sized_in_points_at_2x() {
     let cfg = kettle_config::Config::default();
     let surface = (2560.0, 1640.0);
     let cell = (15.6, 32.5);
@@ -1866,15 +1866,34 @@ fn palette_card_is_sized_in_points_and_other_pickers_keep_pixels() {
     let list = super::open_picker_list(&ws, &cfg, "TokyoNight Night", &EN_TEXT, None).unwrap();
     let menu = picker_context_menu(list, (1280.0, 820.0), (7.8, 16.25), (7.8, 16.25), 32.0).unwrap();
     assert!((menu.panel_w_clamped - 716.8).abs() < 0.01);
-    // Another picker at 2x keeps its 720-pixel limit.
+    // Layout picker, theme picker, and SSH launcher scale in points at 2x too.
     ws.startup_scale = 2.0;
     ws.palette_input = None;
     ws.layout_picker_input = Some((Default::default(), 0));
     ws.layout_picker_entries = vec!["one".into(), "two".into()];
     let list = super::open_picker_list(&ws, &cfg, "TokyoNight Night", &EN_TEXT, None).unwrap();
-    assert_eq!(list.card_scale, 1.0);
+    assert_eq!(list.card_scale, 2.0);
     let menu = picker_context_menu(list, surface, cell, cell, 64.0).unwrap();
-    assert_eq!(menu.panel_w_clamped, 720.0);
+    assert!((menu.panel_w_clamped - 1433.6).abs() < 0.01, "layout {}", menu.panel_w_clamped);
+
+    ws.layout_picker_input = None;
+    ws.theme_picker_input = Some(crate::window_state::ThemePickerState {
+        query: Default::default(),
+        selected: 0,
+        opened_on: "TokyoNight Night".into(),
+        slot: None,
+    });
+    let list = super::open_picker_list(&ws, &cfg, "dark-theme", &EN_TEXT, None).unwrap();
+    assert_eq!(list.card_scale, 2.0);
+    let menu = picker_context_menu(list, surface, cell, cell, 64.0).unwrap();
+    assert!((menu.panel_w_clamped - 1433.6).abs() < 0.01, "theme {}", menu.panel_w_clamped);
+
+    ws.theme_picker_input = None;
+    ws.ssh_input = Some((Default::default(), 0));
+    let list = super::open_picker_list(&ws, &cfg, "dark-theme", &EN_TEXT, None).unwrap();
+    assert_eq!(list.card_scale, 2.0);
+    let menu = picker_context_menu(list, surface, cell, cell, 64.0).unwrap();
+    assert!((menu.panel_w_clamped - 1433.6).abs() < 0.01, "ssh {}", menu.panel_w_clamped);
 }
 
 /// At 2x, the open palette's one layout, the one the frame paints and
@@ -1882,7 +1901,7 @@ fn palette_card_is_sized_in_points_and_other_pickers_keep_pixels() {
 /// and header 1440 pixels (720 points) wide where 1x caps it at 720 pixels,
 /// header and card share their x and width with no gap between them, the
 /// described rows in view show their descriptions whole, and the theme
-/// picker's card keeps its pixel limit.
+/// picker's card matches the same 1440-pixel cap.
 #[test]
 fn the_open_palette_is_sized_in_points_at_2x() {
     let cfg = kettle_config::Config::default();
@@ -1928,7 +1947,11 @@ fn the_open_palette_is_sized_in_points_at_2x() {
         opened_on: "TokyoNight Night".into(),
         slot: None,
     });
-    assert_eq!(menu_at(&ws).panel_w_clamped, 720.0, "the theme picker keeps its pixels");
+    assert_eq!(
+        menu_at(&ws).panel_w_clamped,
+        1440.0,
+        "the theme picker caps at 720 logical points (1440 pixels at 2x)"
+    );
 }
 
 /// One-row wheel steps scroll the whole empty palette, headings and all, one

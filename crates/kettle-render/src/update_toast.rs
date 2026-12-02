@@ -6,9 +6,13 @@ pub(crate) struct Palette {
     /// A button under the pointer, and its label on it.
     hover: Rgb,
     pub hover_text: Rgb,
+    /// A button held down by a primary press.
+    pressed: Rgb,
     /// A body that acts on a click, under the pointer, and its message on it.
     body_hover: Rgb,
     body_hover_text: Rgb,
+    /// An actionable body held down by a primary press.
+    body_pressed: Rgb,
     border: Rgb,
     focus: Rgb,
     pub text: [Rgb; 3],
@@ -23,6 +27,16 @@ fn hover_fill(control: Rgb) -> Rgb {
         Rgb::new(255, 255, 255)
     };
     crate::color::over(control, target, 0.09, false)
+}
+
+/// A pressed toast button's or actionable body's fill: deeper step than hover.
+fn press_fill(control: Rgb) -> Rgb {
+    let target = if crate::color::relative_luminance(control) > 0.4 {
+        Rgb::new(0, 0, 0)
+    } else {
+        Rgb::new(255, 255, 255)
+    };
+    crate::color::over(control, target, 0.18, false)
 }
 
 impl Palette {
@@ -47,14 +61,18 @@ pub(crate) fn palette(
     let text = colors.text(theme.foreground, background);
     let control_text = colors.text(theme.foreground, control);
     let hover = hover_fill(control);
+    let pressed = press_fill(control);
     let body_hover = hover_fill(background);
+    let body_pressed = press_fill(background);
     Palette {
         background,
         control,
         hover,
         hover_text: colors.text(theme.foreground, hover),
+        pressed,
         body_hover,
         body_hover_text: colors.text(theme.foreground, body_hover),
+        body_pressed,
         border: solid_blend(theme.foreground, theme.background, 30),
         focus: colors.icon(accent, control),
         text: [text, control_text, control_text],
@@ -65,7 +83,9 @@ pub(crate) fn surfaces(toast: &UpdateToastOverlay, palette: &Palette) -> Vec<Rou
     let geometry = toast.control_geometry();
     let focused = toast.focused;
     let fill = |part| {
-        if toast.hovered == Some(part) {
+        if toast.pressed == Some(part) {
+            palette.pressed
+        } else if toast.hovered == Some(part) {
             palette.hover
         } else {
             palette.control
@@ -90,7 +110,9 @@ pub(crate) fn surfaces(toast: &UpdateToastOverlay, palette: &Palette) -> Vec<Rou
     let surfaces = [
         shape(
             geometry.rect,
-            if toast.hovered == Some(0) {
+            if toast.pressed == Some(0) {
+                palette.body_pressed
+            } else if toast.hovered == Some(0) {
                 palette.body_hover
             } else {
                 palette.background
@@ -156,6 +178,7 @@ mod tests {
             opacity: 1.0,
             focused: Some(1),
             hovered: None,
+            pressed: None,
         };
         assert_eq!(surfaces(&toast, &palette).len(), 2);
         assert_eq!(toast.control_geometry().details.2, 0.0);
@@ -182,6 +205,7 @@ mod tests {
             opacity: 1.0,
             focused: None,
             hovered: None,
+            pressed: None,
         };
         let rest = surfaces(&toast, &palette);
         for part in [1, 2] {

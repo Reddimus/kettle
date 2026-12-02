@@ -13,6 +13,68 @@ fn link_open_gesture_follows_platform_setting_and_language() {
 }
 
 #[test]
+fn selection_link_hint_shows_the_gesture_then_restores_the_hover_status() {
+    let pane = (0.0, 0.0, 900.0, 400.0);
+    let cell = (8.0, 16.0);
+    let url = "https://example.org/docs/page19";
+    let mut link = link(1, 1, 30, 0);
+    link.uri = url.into();
+    let bounds = (8.0, 16.0, 240.0, 16.0);
+
+    for (language, macos, single, gesture) in [
+        (Language::En, false, false, "Ctrl+click to open"),
+        (Language::Es, true, false, "⌘-clic para abrir"),
+        (Language::Es, false, true, "Hacer clic para abrir"),
+    ] {
+        let tr = Translator::new(language);
+        let selection_text = selection_hint::selection_gesture_text(&tr, macos);
+        let selection = kettle_render::selection_hint_layout(pane, cell, &selection_text);
+        let open = link_open_gesture(&tr, single, macos);
+        let status = |selection| {
+            terminal_pane_status(pane, cell, selection, Some(&link), open, |_| vec![bounds])
+                .unwrap()
+        };
+
+        let selected = status(selection);
+        let hovered = status(None);
+        assert_eq!(hovered.text, format!("{url} | {gesture}"));
+        assert_eq!(hovered.description, hovered.text);
+        assert_eq!(hovered.target.as_deref(), Some(url));
+        assert_eq!(hovered.link_bounds, Some(bounds));
+        assert!(!hovered.selection_hint);
+
+        assert_eq!(selected.text, format!("{selection_text} · {gesture}"));
+        assert_eq!(selected.description, selected.text);
+        assert!(selected.selection_hint);
+        assert!(selected.target.is_none());
+    }
+}
+
+#[test]
+fn selection_link_hint_keeps_the_selection_text_when_the_gesture_does_not_fit() {
+    let cell = (8.0, 16.0);
+    let tr = Translator::new(Language::En);
+    let selection_text = selection_hint::selection_gesture_text(&tr, false);
+    let link = link(1, 1, 30, 0);
+    let open = link_open_gesture(&tr, false, false);
+    let status = |width| {
+        let pane = (0.0, 0.0, width, 400.0);
+        let selection = kettle_render::selection_hint_layout(pane, cell, &selection_text);
+        terminal_pane_status(pane, cell, selection, Some(&link), open, |_| Vec::new()).unwrap()
+    };
+    // The combined line occupies 84 cells, plus the 12 pixels of padding.
+    let exact_width = 84.0 * cell.0 + 12.0;
+    let narrow = status(exact_width - 1.0);
+    assert_eq!(narrow.text, selection_text);
+    assert_eq!(narrow.description, selection_text);
+    assert!(narrow.selection_hint);
+
+    let exact = status(exact_width);
+    assert_eq!(exact.rect, (0.0, 384.0, exact_width, 16.0));
+    assert_eq!(exact.text, format!("{selection_text} · Ctrl+click to open"));
+}
+
+#[test]
 fn hover_is_dismissed_until_pointer_motion_and_bound_to_the_viewport() {
     let mut ws = WindowState::new(1, Mux::new());
     ws.window_focused = true;

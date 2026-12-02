@@ -2591,6 +2591,7 @@ mod tests {
             opacity: 1.0,
             focused: None,
             hovered: None,
+            pressed: None,
         });
         capture(&mut renderer, &cfg, &panes, &overlay);
         assert_eq!(

@@ -10,6 +10,9 @@ use crate::update_notice::{Notice, NoticeKind};
 pub(crate) const LIFETIME: Duration = Duration::from_secs(7);
 /// The fade over a toast's last moments, when motion is allowed.
 const FADE: Duration = Duration::from_millis(150);
+/// Cadence between fade frames (~60 fps) so unrelated event-loop turns do not
+/// request a redraw on every wakeup while a toast fades.
+const FADE_FRAME: Duration = Duration::from_millis(16);
 /// The least time a toast has left after a pause ends: enough to read it
 /// again, then its whole fade.
 const AFTER_PAUSE: Duration = Duration::from_secs(3);
@@ -212,6 +215,11 @@ pub(crate) struct ToastClock {
     last_tick: Instant,
     counting: bool,
     paused: bool,
+    /// When the last fade frame was scheduled, pacing fade redraws to
+    /// `FADE_FRAME`.
+    last_fade_frame: Option<Instant>,
+    /// True on a tick that enters fade or crosses a `FADE_FRAME` boundary.
+    fade_frame_due: bool,
     /// A frame showing the toast reached the screen.
     pub presented: bool,
 }
@@ -223,6 +231,8 @@ impl ToastClock {
             last_tick: now,
             counting: false,
             paused: false,
+            last_fade_frame: None,
+            fade_frame_due: false,
             presented: false,
         }
     }
@@ -239,6 +249,18 @@ impl ToastClock {
         }
         self.paused = paused;
         self.counting = self.presented && visible && !paused;
+        if self.counting && self.remaining() <= FADE {
+            let due = self
+                .last_fade_frame
+                .is_none_or(|last| now.saturating_duration_since(last) >= FADE_FRAME);
+            if due {
+                self.last_fade_frame = Some(now);
+            }
+            self.fade_frame_due = due;
+        } else {
+            self.last_fade_frame = None;
+            self.fade_frame_due = false;
+        }
     }
 
     pub fn remaining(&self) -> Duration {
@@ -259,16 +281,26 @@ impl ToastClock {
     }
 
     /// Whether a toast drawn at opacity `drawn` before the last tick needs
-    /// another frame: its fade is running, or a pause starting or ending
-    /// changed how it is drawn.
+    /// another frame: its fade crossed a `FADE_FRAME` boundary, or a pause
+    /// starting or ending changed how it is drawn.
     pub fn needs_frame(&self, drawn: f32, motion: bool) -> bool {
-        self.fading(motion) || self.opacity(motion) != drawn
+        if self.fading(motion) {
+            self.fade_frame_due
+        } else {
+            self.opacity(motion) != drawn
+        }
     }
 
     pub fn wake_after(&self, motion: bool) -> Option<Duration> {
         self.counting.then(|| {
             if self.fading(motion) {
-                Duration::from_millis(16)
+                let step = self
+                    .last_fade_frame
+                    .map_or(FADE_FRAME, |last| {
+                        FADE_FRAME.saturating_sub(self.last_tick.saturating_duration_since(last))
+                    })
+                    .max(Duration::from_millis(1));
+                step.min(self.remaining().max(Duration::from_millis(1)))
             } else {
                 self.remaining()
                     .saturating_sub(if motion { FADE } else { Duration::ZERO })
@@ -532,5 +564,37 @@ mod tests {
         assert_eq!(toast.wake_after(false), Some(Duration::from_secs(5)));
         toast.tick(now + Duration::from_secs(307), true, false);
         assert_eq!(toast.remaining(), Duration::ZERO);
+    }
+
+    #[test]
+    fn fade_frames_are_paced_to_16ms_intervals() {
+        let now = Instant::now();
+        let mut clock = ToastClock::new(now);
+        clock.presented = true;
+        clock.tick(now, true, false);
+
+        let fade_start = now + LIFETIME - Duration::from_millis(100);
+        let drawn = clock.opacity(true);
+        clock.tick(fade_start, true, false);
+        assert!(clock.needs_frame(drawn, true));
+        assert_eq!(clock.wake_after(true), Some(Duration::from_millis(16)));
+
+        // Intermediate ticks inside the 16ms window do not request redraws
+        // and shrink the remaining wake instead of resetting it.
+        let drawn = clock.opacity(true);
+        clock.tick(fade_start + Duration::from_millis(4), true, false);
+        assert!(!clock.needs_frame(drawn, true));
+        assert_eq!(clock.wake_after(true), Some(Duration::from_millis(12)));
+
+        let drawn = clock.opacity(true);
+        clock.tick(fade_start + Duration::from_millis(15), true, false);
+        assert!(!clock.needs_frame(drawn, true));
+        assert_eq!(clock.wake_after(true), Some(Duration::from_millis(1)));
+
+        // Crossing 16ms schedules the next fade frame.
+        let drawn = clock.opacity(true);
+        clock.tick(fade_start + Duration::from_millis(16), true, false);
+        assert!(clock.needs_frame(drawn, true));
+        assert_eq!(clock.wake_after(true), Some(Duration::from_millis(16)));
     }
 }
