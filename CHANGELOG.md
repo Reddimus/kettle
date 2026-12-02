@@ -1051,16 +1051,16 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - `scrollback-bytes` defaults to 64 MB, so the default 10,000-line history
   fits at common window widths.
 - Scrollback holds far less memory and resizes much faster at large histories.
-  Rows leaving the 256-row hot ring move into LZ4-compressed immutable blocks
-  (storing text, run-length attributes, and per-line layout metadata separately),
-  and column changes recount regular cold lines from layout metadata without
-  decoding cell arrays. In a maximized 1600x1000 pane on Linux, 1,000,000 lines
-  grow Kettle by 15.0 MiB (15.8 B/line, 50.6 MiB total) instead of 2.37 GiB,
-  print 2.1x faster (0.69 s vs 1.47 s), and reflow on shrink in 24.6 ms instead
-  of 1.23 s (115.2 ms vs 2.63 s on widen). Trailing blanks with a background,
-  attribute, or link remain preserved, `scrollback-bytes` keeps the same line
-  cap as before, and search, selection, copy, and hyperlinks stay exact across
-  cold history.
+  Rows leaving the bounded hot ring (`max(4 * lines, 256)` rows) move into
+  LZ4-compressed immutable blocks (storing text, run-length attributes, and
+  per-line layout metadata separately), and column changes recount regular cold
+  lines from layout metadata without decoding cell arrays. In a maximized
+  1600x1000 pane on Linux, 1,000,000 lines grow Kettle by 15.0 MiB (15.8 B/line,
+  50.6 MiB total) instead of 2.31 GiB, print 2.1x faster (0.69 s vs 1.47 s), and
+  reflow on shrink in 24.6 ms instead of 1.23 s (115.2 ms vs 2.63 s on widen).
+  Trailing blanks with a background, attribute, or link remain preserved,
+  `scrollback-bytes` keeps the same line cap as before, and search, selection,
+  copy, and hyperlinks stay exact across cold history.
 - The context menu puts the actions for what you clicked first (Copy, Paste,
   Select All, and Open or Copy Link on a link) and groups pane, tab, title
   and appearance commands into submenus, so it no longer scrolls. Each

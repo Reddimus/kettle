@@ -8,15 +8,16 @@ Windows results remain archival from the
 
 ## v6.0.0 — cold scrollback storage and lazy reflow (Linux)
 
-History older than the 256-row hot ring moves into LZ4-compressed immutable
-blocks, and column changes recount regular cold lines from block layout
-metadata without decoding cell arrays (see
+History older than the bounded hot ring (`max(4 * lines, 256)` rows, 256 rows
+for the 51-row benchmark pane) moves into LZ4-compressed immutable blocks, and
+column changes recount regular cold lines from block layout metadata without
+decoding cell arrays (see
 [Scrollback row storage](ARCHITECTURE.md#scrollback-row-storage) and
 [scrollback-compaction.md](design/scrollback-compaction.md)).
 
 Measured on 2026-12-02 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
 50.1, RTX 2080) with isolated release builds of `04ae39bb5` (before, compact
-history rows only) and this branch (after), each run in a fresh private
+history rows only) and of this change (after), each run in a fresh private
 headless GNOME Shell session at 1600x1000 maximized (51 rows of 187 columns).
 Each run started below 1-minute load 2.0 and 0.7 busy cores; every measured
 phase saw under 0.32 cores of foreign CPU (three runs over the 0.5-core gate

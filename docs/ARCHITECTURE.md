@@ -3059,13 +3059,15 @@ on stored history memory.
 
 OSC 8 links live outside cells as shared allocations (`Hyperlink`), capped at
 4,096 bytes for the URI and 256 bytes for the `id` (`MAX_HYPERLINK_URI_BYTES`,
-`MAX_HYPERLINK_ID_BYTES`). Overlong or over-budget links are refused with a
-shared empty `Hyperlink::refused` sentinel rather than truncated. Each pane's
-`HyperlinkBudget` charges each kept link its URI, `id`, and 128 bytes of
-overhead up to `scrollback-bytes` (unbounded when `0`). Cold blocks track live
-records per link and prune dead links across eviction, promotion, narrowing, and
-trimming without decoding, returning charges as soon as the last live cell
-holding a link leaves history (including immediately on clear or reset).
+`MAX_HYPERLINK_ID_BYTES`). A URI over `MAX_HYPERLINK_URI_BYTES` or an
+over-budget link is refused with a shared empty `Hyperlink::refused` sentinel
+rather than truncated, while an `id` over `MAX_HYPERLINK_ID_BYTES` is dropped
+and replaced with a generated id. Each pane's `HyperlinkBudget` charges each
+kept link its URI, `id`, and 128 bytes of overhead up to `scrollback-bytes`
+(unbounded when `0`). Cold blocks track live records per link and prune dead
+links across eviction, promotion, narrowing, and trimming without decoding,
+returning charges as soon as the last live cell holding a link leaves history
+(including immediately on clear or reset).
 
 ### Output paint pacing
 
