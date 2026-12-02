@@ -150,11 +150,11 @@ impl HyperlinkBudget {
 
     /// The link to store for an OSC 8 `id` and address.
     ///
-    /// An address over [`MAX_HYPERLINK_URI_BYTES`], or one that would take the
-    /// links past the limit, gives [`Hyperlink::refused`]. An id over
-    /// [`MAX_HYPERLINK_ID_BYTES`] is replaced by a generated one.
+    /// An empty address, an address over [`MAX_HYPERLINK_URI_BYTES`], or one
+    /// that would take the links past the limit gives [`Hyperlink::refused`].
+    /// An id over [`MAX_HYPERLINK_ID_BYTES`] is replaced by a generated one.
     pub fn admit(self: &Arc<Self>, id: Option<String>, uri: String) -> Hyperlink {
-        if uri.len() > MAX_HYPERLINK_URI_BYTES {
+        if uri.is_empty() || uri.len() > MAX_HYPERLINK_URI_BYTES {
             return Hyperlink::refused();
         }
         let id = id.filter(|id| id.len() <= MAX_HYPERLINK_ID_BYTES);

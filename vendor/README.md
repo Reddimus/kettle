@@ -595,18 +595,30 @@ date. Recheck that before upgrading a crate or dropping a patch.
   ring; `grid/compact_tests.rs` runs without the store. Upstream has no
   counterpart.
 - Local changes: line and screen erases (`EL 0/1/2`, `ED 0/1/2`, `DECSEL`,
-  `DECSED`), `ECH`, `ICH`, `DCH`, `LF`, and `IND` clear `input_needs_wrap`
-  after operating at the stored cursor, matching xterm (`ClearRight`,
-  `ClearInLine2`, `ClearScreen`, `InsertChar`, `DeleteChar`, `xtermIndex`).
+  `DECSED`), `ECH`, `ICH`, `DCH`, `LF`, `IND`, `RI` (`reverse_index`), and `BS`
+  at column 0 or the left margin (`backspace`) clear `input_needs_wrap` after
+  operating at the stored cursor, matching xterm (`ClearRight`, `ClearInLine2`,
+  `ClearScreen`, `InsertChar`, `DeleteChar`, `xtermIndex`, `RevIndex`).
   `ED 3` leaves `input_needs_wrap` set because it clears scrollback only;
   all-protected spans under `EL 1/2`, `ED 1/2`, `DECSEL 1/2`, and
   `DECSED 1/2` leave it set as in xterm's `ClearInLine2`; `ICH` clears it
   even outside left/right margins while `DCH` ignores calls outside margins;
   and `DECIC`/`DECDC` (`scroll_columns`) shift cells through
   `insert_blank_cells` and `delete_char_cells` without clearing pending wrap.
-  Upstream leaves `input_needs_wrap` set across all of these, so a character
-  printed afterwards wraps onto the next row instead of printing in place.
-  Not checked against upstream `master`.
+  `input_char` clears `input_needs_wrap` before calling `wrapline()`, so
+  printing with `DECAWM` off after `CBT` clears pending wrap while right-edge
+  prints under `DECAWM` off, combining marks, and 1-column wide glyphs retain
+  their wrap state. Upstream leaves `input_needs_wrap` set across all of these,
+  so a character printed afterwards wraps onto the next row instead of printing
+  in place. Not checked against upstream `master`.
+- Local changes: `Term::title` and `Term::title_stack` store `Option<Arc<str>>`
+  so `push_title` is O(1) with zero byte amplification across repeated pushes,
+  and `Term::set_title` enforces `MAX_TITLE_BYTES` (4,096 bytes, truncated on a
+  UTF-8 char boundary) as defense-in-depth. `HyperlinkBudget::admit` also treats
+  an empty address from `vte` as `Hyperlink::refused()` without allocating, and
+  `Term::clipboard_store` rejects OSC 52 base64 payloads over
+  `MAX_OSC52_BASE64_BYTES` (2 MiB) before decoding. Not checked against
+  upstream `master`.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since
@@ -629,6 +641,24 @@ date. Recheck that before upgrading a crate or dropping a patch.
   run them with
   `cargo test --locked --manifest-path vendor/Cargo.toml --target-dir
   target/vendor-check -p alacritty_terminal`.
+
+### Extended OSC colours
+
+The terminal engine adds five special-colour slots after existing dim colours,
+plus six default-off attribute-colour mode bits in `Colors`. VTE maps OSC 4/5
+aliases, OSC 105 resets and OSC 6/106 mode controls without changing dynamic
+colour indices. `vte::ansi::colors` converts finite X colour-space triples with
+a fixed D65/sRGB profile when the `std` feature is enabled. The formulas follow
+[Xlib colour spaces](https://www.x.org/releases/X11R7.6/doc/libX11/specs/libX11/libX11.html)
+and the [sRGB conversion reference](https://www.w3.org/TR/css-color-4/#color-conversion-code).
+The continuous CIE Lab low-light inverse and channel-clipping policy are
+intentional differences from Xlib's historical conversion/profile pipeline.
+
+DEC private mode 5 adds a display mapping to the existing `Colors` mode byte.
+It swaps foreground/background and ANSI black/white pairs on indexed reads and
+writes, leaving cell data intact. RIS clears the mapping; DECSTR and OSC special
+resources otherwise keep their existing lifetime. Named mode parsing and private
+save/restore/query use the same engine state.
 
 Remove the `[patch.crates-io]` entry and this directory after upgrading to an
 upstream release that contains all of these fixes.
@@ -725,8 +755,9 @@ upstream release that contains all of these fixes.
   upstream unit tests and doctests (4 and 3) passed when this copy was made,
   run from a scratch workspace member.
 
-Remove the `[patch.crates-io]` entry and this directory after upgrading to a
-cosmic-text release that contains both commits.
+Remove the `[patch.crates-io]` entry and this directory only after upgrading to
+a cosmic-text release that contains both upstream commits and an equivalent
+replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
 
 ## `hayro-syntax-0.8.0`
 
@@ -803,6 +834,18 @@ cosmic-text release that contains both commits.
   redundantly, which upstream's own `#![deny(clippy::all)]` rejects from Rust
   1.97 onward under `clippy::useless_borrows_in_formatting`. Drop the fix if a
   later upstream release already carries it.
+  In `std` mode `Parser::osc_raw` is capped at `MAX_OSC_RAW_BYTES` (2 MiB):
+  an OSC past the cap releases the buffer immediately and is dropped cleanly in
+  `osc_end` without panicking, and `osc_end` drops any transient allocation
+  past `OSC_RAW_RETAIN_CAPACITY` (4,096 bytes) so large OSCs never permanently
+  pin heap per pane. In `ansi.rs`, `osc_dispatch` caps OSC 0/2 titles to
+  `MAX_TITLE_BYTES` (4,096 bytes on a UTF-8 char boundary) before allocating,
+  rejects OSC 8 URIs past `MAX_HYPERLINK_URI_BYTES` (4,096 bytes) and ignores
+  `id` parameters past `MAX_HYPERLINK_ID_BYTES` (256 bytes) before allocating
+  `String` (signalling an oversized URI as an empty-URI `Some(Hyperlink)` so
+  handlers mark covered cells refused without allocating), and skips formatting
+  in `unhandled()` when debug logging is disabled while capping formatted log
+  output to 256 bytes.
 - Upstream status, checked 2026-09-30: crates.io's newest `vte` is still
   0.15.0, published 2025-02-02. alacritty/vte's `master`, at `abeae765` from
   2026-02-28, has none of the changes above, the OSC log fix included.
@@ -1040,23 +1083,3 @@ them.
 Remove this copy and its root patch entry when a released arboard includes the
 CRLF decoder correction and reads INCR segments of any type, and Kettle bounds
 the paste reads and the PNG decode on its own side.
-
-
-### Extended OSC colours
-
-The terminal engine adds five special-colour slots after existing dim colours,
-plus six default-off attribute-colour mode bits in `Colors`. VTE maps OSC 4/5
-aliases, OSC 105 resets and OSC 6/106 mode controls without changing dynamic
-colour indices. `vte::ansi::colors` converts finite X colour-space triples with
-a fixed D65/sRGB profile when the `std` feature is enabled. The formulas follow
-[Xlib colour spaces](https://www.x.org/releases/X11R7.6/doc/libX11/specs/libX11/libX11.html)
-and the [sRGB conversion reference](https://www.w3.org/TR/css-color-4/#color-conversion-code).
-The continuous CIE Lab low-light inverse and channel-clipping policy are
-intentional differences from Xlib's historical conversion/profile pipeline.
-
-
-DEC private mode 5 adds a display mapping to the existing `Colors` mode byte.
-It swaps foreground/background and ANSI black/white pairs on indexed reads and
-writes, leaving cell data intact. RIS clears the mapping; DECSTR and OSC special
-resources otherwise keep their existing lifetime. Named mode parsing and private
-save/restore/query use the same engine state.

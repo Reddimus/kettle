@@ -44,6 +44,10 @@ pub use params::{Params, ParamsIter};
 const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_PARAMS: usize = 16;
 const MAX_OSC_RAW: usize = 1024;
+#[cfg(feature = "std")]
+pub const MAX_OSC_RAW_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(feature = "std")]
+pub const OSC_RAW_RETAIN_CAPACITY: usize = 4096;
 
 /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
 ///
@@ -62,6 +66,8 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     osc_raw: ArrayVec<u8, OSC_RAW_BUF_SIZE>,
     #[cfg(feature = "std")]
     osc_raw: Vec<u8>,
+    #[cfg(feature = "std")]
+    osc_overflowed: bool,
     osc_params: [(usize, usize); MAX_OSC_PARAMS],
     osc_num_params: usize,
     ignoring: bool,
@@ -91,6 +97,13 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     #[cfg(not(feature = "std"))]
     pub fn new_with_size() -> Parser<OSC_RAW_BUF_SIZE> {
         Default::default()
+    }
+
+    /// Current allocated capacity of the raw OSC buffer.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn osc_raw_capacity(&self) -> usize {
+        self.osc_raw.capacity()
     }
 
     #[inline]
@@ -381,6 +394,10 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x5D => {
                 self.osc_raw.clear();
                 self.osc_num_params = 0;
+                #[cfg(feature = "std")]
+                {
+                    self.osc_overflowed = false;
+                }
                 self.state = State::OscString
             },
             0x5E..=0x5F => self.state = State::SosPmApcString,
@@ -434,6 +451,12 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 #[cfg(not(feature = "std"))]
                 {
                     if self.osc_raw.is_full() {
+                        return;
+                    }
+                }
+                #[cfg(feature = "std")]
+                {
+                    if self.osc_overflowed {
                         return;
                     }
                 }
@@ -557,13 +580,36 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 return;
             }
         }
+        #[cfg(feature = "std")]
+        {
+            if self.osc_overflowed {
+                return;
+            }
+            if self.osc_raw.len() >= MAX_OSC_RAW_BYTES {
+                self.osc_overflowed = true;
+                self.osc_raw = Vec::new();
+                self.osc_num_params = 0;
+                return;
+            }
+        }
         self.osc_raw.push(byte);
     }
 
     fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
-        self.action_osc_put_param();
-        self.osc_dispatch(performer, byte);
+        #[cfg(feature = "std")]
+        let overflowed = core::mem::take(&mut self.osc_overflowed);
+        #[cfg(not(feature = "std"))]
+        let overflowed = false;
+
+        if !overflowed {
+            self.action_osc_put_param();
+            self.osc_dispatch(performer, byte);
+        }
         self.osc_raw.clear();
+        #[cfg(feature = "std")]
+        if self.osc_raw.capacity() > OSC_RAW_RETAIN_CAPACITY {
+            self.osc_raw = Vec::new();
+        }
         self.osc_num_params = 0;
     }
 
@@ -1628,5 +1674,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn osc_raw_caps_overflow_and_shrinks_after_large_payload() {
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        // A large payload within MAX_OSC_RAW_BYTES dispatches normally, then
+        // releases the transient heap buffer back below OSC_RAW_RETAIN_CAPACITY.
+        let medium_len = 64 * 1024;
+        parser.advance(&mut dispatcher, b"\x1b]2;");
+        parser.advance(&mut dispatcher, &vec![b'a'; medium_len]);
+        parser.advance(&mut dispatcher, b"\x07");
+
+        assert_eq!(dispatcher.dispatched.len(), 1);
+        match &dispatcher.dispatched[0] {
+            Sequence::Osc(params, true) => {
+                assert_eq!(params[0], b"2");
+                assert_eq!(params[1].len(), medium_len);
+            },
+            _ => panic!("expected osc sequence"),
+        }
+        assert!(parser.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        // Exceeding MAX_OSC_RAW_BYTES drops the oversized OSC without panicking
+        // and recovers cleanly for subsequent OSCs.
+        dispatcher.dispatched.clear();
+        parser.advance(&mut dispatcher, b"\x1b]999;");
+        let chunk = vec![b'z'; 256 * 1024];
+        for _ in 0..12 {
+            parser.advance(&mut dispatcher, &chunk);
+            assert!(parser.osc_raw_capacity() <= MAX_OSC_RAW_BYTES);
+        }
+        parser.advance(&mut dispatcher, b";tail\x07");
+        assert!(dispatcher.dispatched.is_empty());
+        assert!(parser.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        parser.advance(&mut dispatcher, b"\x1b]2;recovered\x07");
+        assert_eq!(dispatcher.dispatched.len(), 1);
+        assert_eq!(
+            dispatcher.dispatched[0],
+            Sequence::Osc(vec![b"2".to_vec(), b"recovered".to_vec()], true)
+        );
     }
 }

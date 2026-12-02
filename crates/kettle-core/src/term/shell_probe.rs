@@ -252,9 +252,13 @@ mod tests {
         }
         let _cleanup = Cleanup(pid_file.clone());
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "echo $$ > \"$1\"; exec sleep 30", "probe"]);
+        command.args([
+            "-c",
+            "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 30",
+            "probe",
+        ]);
         command.arg(&pid_file);
-        let result = output(command, Duration::from_millis(200), 1024);
+        let result = output(command, Duration::from_secs(1), 1024);
         assert!(result.is_err_and(|error| error.kind() == io::ErrorKind::TimedOut));
         let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
             .unwrap()

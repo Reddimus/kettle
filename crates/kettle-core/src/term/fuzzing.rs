@@ -423,6 +423,11 @@ pub fn term(data: &[u8]) {
         sent += read.len();
         harness.feed(&read);
         check(&harness.term);
+        assert!(
+            harness.processor.osc_raw_capacity() <= alacritty_terminal::vte::MAX_OSC_RAW_BYTES,
+            "osc_raw capacity {} exceeded cap",
+            harness.processor.osc_raw_capacity()
+        );
         let replied: usize = harness
             .replies
             .try_iter()
@@ -523,6 +528,25 @@ fn check(term: &SharedTerm) {
         );
     }
     assert!(hints.is_sorted_by_key(|hint| (hint.row, hint.start)));
+    if let Some(title) = term.title() {
+        assert!(
+            title.len() <= alacritty_terminal::term::MAX_TITLE_BYTES,
+            "title length {} exceeded cap",
+            title.len()
+        );
+    }
+    assert!(
+        term.title_stack_len() <= alacritty_terminal::term::TITLE_STACK_MAX_DEPTH,
+        "title stack depth {} exceeded cap",
+        term.title_stack_len()
+    );
+    assert!(
+        term.title_stack_unique_bytes()
+            <= (alacritty_terminal::term::TITLE_STACK_MAX_DEPTH + 1)
+                * alacritty_terminal::term::MAX_TITLE_BYTES,
+        "title stack unique bytes {} exceeded cap",
+        term.title_stack_unique_bytes()
+    );
 }
 
 #[cfg(test)]
@@ -664,5 +688,121 @@ mod tests {
         }
         assert!(saw_product && saw_tiny);
         assert!(hots[1..=8].iter().all(|&seen| seen));
+    }
+
+    #[test]
+    fn oversized_osc_sequences_and_title_stack_stay_bounded() {
+        use alacritty_terminal::term::{
+            MAX_OSC52_BASE64_BYTES, MAX_TITLE_BYTES, Osc52, TITLE_STACK_MAX_DEPTH,
+        };
+        use alacritty_terminal::vte::OSC_RAW_RETAIN_CAPACITY;
+        use alacritty_terminal::vte::ansi::Handler as _;
+
+        let mut harness = SyncGraphicsHarness::sized(
+            80,
+            24,
+            TermConfig {
+                osc52: Osc52::OnlyCopy,
+                ..TermConfig::default()
+            },
+            false,
+        );
+
+        // 1a. Sub-2-MiB oversized OSC 2 title + 4096 title pushes: title is
+        // truncated cleanly to MAX_TITLE_BYTES and all stack entries share one
+        // Arc allocation instead of amplifying memory 4096x.
+        let mut osc2_medium = Vec::with_capacity(512 * 1024 + 16);
+        osc2_medium.extend_from_slice(b"\x1b]2;");
+        osc2_medium.resize(osc2_medium.len() + 512 * 1024, b'T');
+        osc2_medium.push(0x07);
+        harness.feed(&osc2_medium);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        let push_chunk = b"\x1b[22t".repeat(TITLE_STACK_MAX_DEPTH);
+        harness.feed(&push_chunk);
+        {
+            let term = lock(&harness.term);
+            assert_eq!(term.title().map(str::len), Some(MAX_TITLE_BYTES));
+            assert_eq!(term.title_stack_len(), TITLE_STACK_MAX_DEPTH);
+            assert_eq!(term.title_stack_unique_bytes(), MAX_TITLE_BYTES);
+        }
+
+        // 1b. Multi-MiB OSC 2 (> 2 MiB) + 4096 pushes: dropped cleanly at the
+        // raw OSC cap without panicking or retaining the large buffer.
+        let mut osc2_huge = Vec::with_capacity(3 * 1024 * 1024 + 16);
+        osc2_huge.extend_from_slice(b"\x1b]2;");
+        osc2_huge.resize(osc2_huge.len() + 3 * 1024 * 1024, b'H');
+        osc2_huge.push(0x07);
+        harness.feed(&osc2_huge);
+        harness.feed(&push_chunk);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+        {
+            let term = lock(&harness.term);
+            assert_eq!(term.title().map(str::len), Some(MAX_TITLE_BYTES));
+            assert_eq!(term.title_stack_len(), TITLE_STACK_MAX_DEPTH);
+            assert_eq!(term.title_stack_unique_bytes(), MAX_TITLE_BYTES);
+        }
+
+        // 2. Unhandled multi-MiB OSC and sub-cap unhandled OSC shrink osc_raw.
+        let mut unhandled_medium = Vec::with_capacity(512 * 1024 + 16);
+        unhandled_medium.extend_from_slice(b"\x1b]999;");
+        unhandled_medium.resize(unhandled_medium.len() + 512 * 1024, b'U');
+        unhandled_medium.push(0x07);
+        harness.feed(&unhandled_medium);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        let mut unhandled_huge = Vec::with_capacity(3 * 1024 * 1024 + 16);
+        unhandled_huge.extend_from_slice(b"\x1b]999;");
+        unhandled_huge.resize(unhandled_huge.len() + 3 * 1024 * 1024, b'U');
+        unhandled_huge.push(0x07);
+        harness.feed(&unhandled_huge);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        // 3. Oversized OSC 8 URI: sub-cap (64 KiB) marks cells refused with
+        // zero budget charge; multi-MiB drops cleanly and shrinks osc_raw.
+        let mut osc8_medium = Vec::with_capacity(64 * 1024 + 64);
+        osc8_medium.extend_from_slice(b"\x1b]8;id=long;https://example.test/");
+        osc8_medium.resize(osc8_medium.len() + 64 * 1024, b'a');
+        osc8_medium.extend_from_slice(b"\x1b\\link\x1b]8;;\x1b\\");
+        harness.feed(&osc8_medium);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+        {
+            let term = lock(&harness.term);
+            let link = term.grid()[Line(0)][Column(0)]
+                .hyperlink()
+                .expect("oversized OSC 8 keeps refused marker");
+            assert!(link.is_refused());
+            assert_eq!(link.uri(), "");
+            assert_eq!(term.hyperlink_budget().used(), 0);
+        }
+
+        let mut osc8_huge = Vec::with_capacity(3 * 1024 * 1024 + 64);
+        osc8_huge.extend_from_slice(b"\x1b]8;;https://example.test/");
+        osc8_huge.resize(osc8_huge.len() + 3 * 1024 * 1024, b'a');
+        osc8_huge.extend_from_slice(b"\x1b\\");
+        harness.feed(&osc8_huge);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+        assert_eq!(lock(&harness.term).hyperlink_budget().used(), 0);
+
+        // 4. Oversized OSC 52 payload: multi-MiB through parser and direct
+        // handler call over MAX_OSC52_BASE64_BYTES emit no ClipboardStore event.
+        while harness.replies.try_recv().is_ok() {}
+        let mut osc52_huge = Vec::with_capacity(3 * 1024 * 1024 + 32);
+        osc52_huge.extend_from_slice(b"\x1b]52;c;");
+        osc52_huge.resize(osc52_huge.len() + 3 * 1024 * 1024, b'A');
+        osc52_huge.push(0x07);
+        harness.feed(&osc52_huge);
+        assert!(harness.processor.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+        let direct_oversized = vec![b'A'; MAX_OSC52_BASE64_BYTES + 4];
+        lock(&harness.term).clipboard_store(b'c', &direct_oversized);
+        assert!(
+            harness
+                .replies
+                .try_iter()
+                .all(|event| !matches!(event, TermEvent::ClipboardStore(_, _))),
+            "oversized OSC 52 must not emit ClipboardStore"
+        );
+
+        check(&harness.term);
     }
 }

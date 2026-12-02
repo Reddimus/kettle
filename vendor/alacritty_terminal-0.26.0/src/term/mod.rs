@@ -83,7 +83,25 @@ pub fn emoji_presentation(c: char) -> bool {
 }
 
 /// Max size of the window title stack.
-const TITLE_STACK_MAX_DEPTH: usize = 4096;
+pub const TITLE_STACK_MAX_DEPTH: usize = 4096;
+
+/// Max UTF-8 byte length stored for a window title.
+pub const MAX_TITLE_BYTES: usize = 4096;
+
+/// Max base64 byte length accepted by OSC 52 clipboard writes before decoding.
+pub const MAX_OSC52_BASE64_BYTES: usize = 2 * 1024 * 1024;
+
+/// Truncate a title in place to [`MAX_TITLE_BYTES`] on a UTF-8 char boundary.
+fn truncate_title(title: &mut String) {
+    if title.len() <= MAX_TITLE_BYTES {
+        return;
+    }
+    let mut end = MAX_TITLE_BYTES;
+    while end > 0 && !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    title.truncate(end);
+}
 
 /// Default semantic escape characters.
 pub const SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
@@ -455,11 +473,11 @@ pub struct Term<T> {
     event_proxy: T,
 
     /// Current title of the window.
-    title: Option<String>,
+    title: Option<Arc<str>>,
 
     /// Stack of saved window titles. When a title is popped from this stack, the `title` for the
     /// term is set.
-    title_stack: Vec<Option<String>>,
+    title_stack: Vec<Option<Arc<str>>>,
 
     /// The stack for the keyboard modes.
     keyboard_mode_stack: Vec<KeyboardModes>,
@@ -972,7 +990,7 @@ impl<T> Term<T> {
         }
 
         let title_event = match &self.title {
-            Some(title) => Event::Title(title.clone()),
+            Some(title) => Event::Title(title.to_string()),
             None => Event::ResetTitle,
         };
 
@@ -1902,6 +1920,31 @@ impl<T> Term<T> {
         &self.hyperlink_budget
     }
 
+    /// Current window title, if set.
+    #[inline]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Number of saved entries currently on the title stack.
+    #[inline]
+    pub fn title_stack_len(&self) -> usize {
+        self.title_stack.len()
+    }
+
+    /// Total byte length of distinct title strings retained in the active title
+    /// and title stack (shared `Arc<str>` entries are counted once).
+    pub fn title_stack_unique_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0usize;
+        for entry in self.title.iter().chain(self.title_stack.iter().flatten()) {
+            if seen.insert(Arc::as_ptr(entry) as *const u8 as usize) {
+                total += entry.len();
+            }
+        }
+        total
+    }
+
     #[cfg(test)]
     pub(crate) fn set_semantic_escape_chars(&mut self, semantic_escape_chars: &str) {
         self.grid.mark_changed();
@@ -2481,6 +2524,7 @@ impl<T: EventListener> Term<T> {
 
         // Move cursor to next line.
         if self.grid.cursor.input_needs_wrap {
+            self.grid.cursor.input_needs_wrap = false;
             self.wrapline();
         }
 
@@ -3442,11 +3486,11 @@ impl<T: EventListener> Handler for Term<T> {
 
         let col = self.grid.cursor.point.column;
         let left = self.horizontal_region().start;
+        self.grid.cursor.input_needs_wrap = false;
         if col > Column(0) && col != left {
             let line = self.grid.cursor.point.line.0 as usize;
             let column = self.grid.cursor.point.column.0;
             self.grid.cursor.point.column -= 1;
-            self.grid.cursor.input_needs_wrap = false;
             self.damage.damage_line(line, column - 1, column);
         }
     }
@@ -3817,6 +3861,11 @@ impl<T: EventListener> Handler for Term<T> {
             _ => return,
         };
 
+        if base64.len() > MAX_OSC52_BASE64_BYTES {
+            debug!("Denied oversized osc52 store ({} bytes)", base64.len());
+            return;
+        }
+
         if let Ok(bytes) = Base64.decode(base64) {
             if let Ok(text) = String::from_utf8(bytes) {
                 self.event_proxy
@@ -4078,6 +4127,7 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
             self.damage_cursor();
         }
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
@@ -4611,7 +4661,12 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_title(&mut self, title: Option<String>) {
         trace!("Setting title to '{title:?}'");
 
-        self.title.clone_from(&title);
+        let title = title.map(|mut title| {
+            truncate_title(&mut title);
+            title
+        });
+
+        self.title = title.as_deref().map(Arc::from);
 
         let title_event = match title {
             Some(title) => Event::Title(title),
@@ -4641,7 +4696,12 @@ impl<T: EventListener> Handler for Term<T> {
 
         if let Some(popped) = self.title_stack.pop() {
             trace!("Title '{popped:?}' popped from stack");
-            self.set_title(popped);
+            let title_event = match &popped {
+                Some(title) => Event::Title(title.to_string()),
+                None => Event::ResetTitle,
+            };
+            self.title = popped;
+            self.event_proxy.send_event(title_event);
         }
     }
 
@@ -8012,6 +8072,56 @@ mod tests {
         term.title = Some("Test".into());
         term.set_title(None);
         assert_eq!(term.title, None);
+
+        // Oversized titles are truncated on a UTF-8 boundary and share one Arc
+        // allocation when pushed onto the title stack.
+        let mut long = String::from("a");
+        for _ in 0..MAX_TITLE_BYTES {
+            long.push('é');
+        }
+        term.set_title(Some(long));
+        let kept = term.title.as_ref().expect("title kept").clone();
+        assert_eq!(kept.len(), MAX_TITLE_BYTES - 1);
+        for _ in 0..TITLE_STACK_MAX_DEPTH {
+            term.push_title();
+        }
+        assert_eq!(term.title_stack_len(), TITLE_STACK_MAX_DEPTH);
+        assert_eq!(term.title_stack_unique_bytes(), kept.len());
+        assert!(
+            term.title_stack
+                .iter()
+                .all(|entry| entry.as_ref().is_some_and(|arc| Arc::ptr_eq(arc, &kept)))
+        );
+    }
+
+    #[test]
+    fn osc52_clipboard_store_rejects_oversized_base64() {
+        #[derive(Default)]
+        struct CaptureEvents(std::sync::Mutex<Vec<Event>>);
+        impl EventListener for &CaptureEvents {
+            fn send_event(&self, event: Event) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        let events = CaptureEvents::default();
+        let config = Config {
+            osc52: Osc52::OnlyCopy,
+            ..Config::default()
+        };
+        let mut term = Term::new(config, &TermSize::new(10, 4), &events);
+
+        let oversized = vec![b'A'; MAX_OSC52_BASE64_BYTES + 4];
+        term.clipboard_store(b'c', &oversized);
+        assert!(events.0.lock().unwrap().is_empty());
+
+        term.clipboard_store(b'c', b"aGVsbG8=");
+        let recorded = events.0.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(matches!(
+            &recorded[0],
+            Event::ClipboardStore(ClipboardType::Clipboard, text) if text == "hello"
+        ));
     }
 
     #[test]

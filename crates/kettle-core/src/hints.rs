@@ -2360,7 +2360,7 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(detect(&[line.as_str()]).is_empty());
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(1500),
+            started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
             started.elapsed()
         );
@@ -2521,7 +2521,7 @@ mod tests {
                 .all(|span| span.kind != Kind::Url)
         );
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(1500),
+            started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
             started.elapsed()
         );

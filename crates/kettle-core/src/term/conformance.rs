@@ -3736,3 +3736,142 @@ fn grapheme_saturated_positive_prefix_keeps_base_selection_search_and_resets() {
         assert_eq!(term.grid()[Line(1)][Column(4)].semantic_char(), 'A');
     }
 }
+
+#[test]
+fn linefeed_index_vertical_tab_formfeed_and_reverse_index_clear_pending_wrap() {
+    let cases: &[(&[u8], &str, &str, &str)] = &[
+        // LF, VT, FF, IND moving down from pending wrap.
+        (b"abc\nX", "abc", "  X", ""),
+        (b"abc\x0bX", "abc", "  X", ""),
+        (b"abc\x0cX", "abc", "  X", ""),
+        (b"abc\x1bDX", "abc", "  X", ""),
+        // LF, VT, FF, IND scrolling at the bottom margin from pending wrap.
+        (b"\x1b[3;1Habc\nX", "", "abc", "  X"),
+        (b"\x1b[3;1Habc\x0bX", "", "abc", "  X"),
+        (b"\x1b[3;1Habc\x0cX", "", "abc", "  X"),
+        (b"\x1b[3;1Habc\x1bDX", "", "abc", "  X"),
+        // RI moving up from pending wrap.
+        (b"\x1b[2;1Habc\x1bMX", "  X", "abc", ""),
+        // RI scrolling down at the top margin from pending wrap.
+        (b"abc\x1bMX", "  X", "abc", ""),
+        // RI at the top margin outside left/right margins still clears pending wrap.
+        (b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1bMX", "  X", "", ""),
+    ];
+    for &(input, r0, r1, r2) in cases {
+        let (mut t, mut p) = harness(3, 3);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            (row_text(&t, 0), row_text(&t, 1), row_text(&t, 2)),
+            (r0.to_string(), r1.to_string(), r2.to_string()),
+            "{}",
+            input.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn decawm_off_preserves_right_edge_wrap_and_clears_after_cbt() {
+    // Case A: at the right edge with DECAWM off, printing overwrites the last
+    // cell and preserves pending wrap if DECAWM is turned back on.
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[?7lX");
+    assert_eq!(row_text(&t, 0), "abX");
+    assert!(t.grid().cursor.input_needs_wrap);
+    feed(&mut t, &mut p, b"\x1b[?7hY");
+    assert_eq!(row_text(&t, 0), "abX");
+    assert_eq!(row_text(&t, 1), "Y");
+
+    // Case B: after CBT moves away from the right edge while keeping pending
+    // wrap, printing with DECAWM off clears pending wrap rather than carrying
+    // it forward to column 1.
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[Z\x1b[?7lX");
+    assert_eq!(row_text(&t, 0), "Xbc");
+    assert_eq!(t.grid().cursor.point, Point::new(Line(0), Column(1)));
+    assert!(!t.grid().cursor.input_needs_wrap);
+    feed(&mut t, &mut p, b"\x1b[?7hY");
+    assert_eq!(row_text(&t, 0), "XYc");
+    assert_eq!(row_text(&t, 1), "");
+
+    // Combining marks on a pending-wrap cell still attach before wrapping.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, "abc\u{0301}X".as_bytes());
+    assert_eq!(t.grid()[Line(0)][Column(2)].c, 'c');
+    assert_eq!(
+        t.grid()[Line(0)][Column(2)].zerowidth(),
+        Some(&['\u{0301}'][..])
+    );
+    assert_eq!(row_text(&t, 1), "X");
+
+    // Wide glyphs on a 1-column grid still arm pending wrap.
+    let (mut t, mut p) = harness(1, 2);
+    feed(&mut t, &mut p, "\u{754c}".as_bytes());
+    assert_eq!(t.grid()[Line(0)][Column(0)].c, ' ');
+    assert!(t.grid().cursor.input_needs_wrap);
+    feed(&mut t, &mut p, b"X");
+    assert_eq!(row_text(&t, 1), "X");
+}
+
+#[test]
+fn backspace_clears_pending_wrap_at_col_zero_and_left_margin() {
+    // 1-column grid: col 0 has pending wrap after printing 'a'; BS clears it.
+    let (mut t, mut p) = harness(1, 2);
+    feed(&mut t, &mut p, b"a\x08X");
+    assert_eq!(row_text(&t, 0), "X");
+    assert_eq!(row_text(&t, 1), "");
+
+    // 3-column grid: CBT lands at col 0 keeping pending wrap; BS clears it.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"abc\x1b[Z\x08X");
+    assert_eq!(row_text(&t, 0), "Xbc");
+    assert_eq!(row_text(&t, 1), "");
+
+    // DECSLRM + DECOM: CBT lands at the left margin (col 1) keeping pending
+    // wrap; BS at the left margin clears pending wrap without crossing left.
+    let (mut t, mut p) = harness(4, 2);
+    feed(&mut t, &mut p, b"\x1b[?69h\x1b[2;4s\x1b[?6habc\x1b[Z\x08X");
+    assert_eq!(row_text(&t, 0), " Xbc");
+    assert_eq!(row_text(&t, 1), "");
+}
+
+#[test]
+fn decrc_and_scorc_restore_pending_wrap_state() {
+    // DECSC/DECRC restore pending wrap set.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"abc\x1b7\x1b[1;1H\x1b8X");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "X");
+
+    // SCOSC/SCORC restore pending wrap set.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"abc\x1b[s\x1b[1;1H\x1b[uX");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "X");
+
+    // DECSC/DECRC restore pending wrap cleared when saved before the edge.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"ab\x1b7c\x1b8X");
+    assert_eq!(row_text(&t, 0), "abX");
+    assert_eq!(row_text(&t, 1), "");
+}
+
+#[test]
+fn rep_wraps_from_pending_wrap_under_decawm() {
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[1b");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "c");
+
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[4b");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "ccc");
+    assert_eq!(row_text(&t, 2), "c");
+
+    // With DECAWM off, REP at pending wrap stays at the right edge.
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[?7l\x1b[2b");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "");
+    assert!(t.grid().cursor.input_needs_wrap);
+}

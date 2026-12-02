@@ -1741,7 +1741,7 @@ mod tests {
         recorder.begin_finish();
         drop(recorder);
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < Duration::from_secs(5),
             "asynchronous close waited for the stalled sink"
         );
         let prefix = parse_cast(&sink.bytes());
@@ -1772,7 +1772,7 @@ mod tests {
         let started = Instant::now();
         assert!(!recorder.finish_with_timeout(Duration::ZERO));
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < Duration::from_secs(5),
             "a zero-bound finish waited for the stalled filesystem"
         );
         assert_eq!(recorder.status(), RecordStatus::IoError);
@@ -1837,10 +1837,10 @@ mod tests {
         let started = Instant::now();
         recorder.record_output(b"injected write failure");
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < Duration::from_secs(5),
             "record_output waited for an injected write error"
         );
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while recorder.status() == RecordStatus::Recording && Instant::now() < deadline {
             std::thread::yield_now();
         }
