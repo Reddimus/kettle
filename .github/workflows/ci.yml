@@ -106,7 +106,7 @@ jobs:
           components: clippy, rustfmt
       - name: Linux deps
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
@@ -896,7 +896,7 @@ jobs:
         with:
           toolchain: "1.95"
       - name: Linux deps
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
@@ -929,7 +929,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Linux deps
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
