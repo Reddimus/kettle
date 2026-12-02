@@ -92,6 +92,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         history_pull: usize,
     ) {
         self.raw.set_hot_max_for(lines);
+        if columns > super::cold::codec::MAX_WIDTH {
+            self.raw.disable_cold();
+            return;
+        }
         let hot_max = self.raw.hot_max().unwrap_or(0);
         if self.raw.cold_rows() == 0 {
             return;

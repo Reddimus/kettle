@@ -1197,17 +1197,27 @@ fn read_memory_stays_within_its_bound() {
         "the view read the arena"
     );
     // A bulk read keeps nothing it decodes; single-row reads across every
-    // block keep at most the cache's bound.
+    // block keep both the reported cache charge and actual retained heap
+    // allocations within the cache and layout bounds.
     let cached = store.cached_bytes();
     let _ = grid.visit_rows(.., |_, _| ControlFlow::<()>::Continue(()));
     assert_eq!(store.cached_bytes(), cached, "a bulk read filled the cache");
-    for line in grid.topmost_line().0..0 {
-        grid.with_row(Line(line), |_| ());
+    let copy = grid.clone();
+    let copy_store = copy.cold_store().unwrap();
+    let live_before = counting::live();
+    for line in copy.topmost_line().0..0 {
+        copy.with_row(Line(line), |_| ());
     }
-    let cached = store.cached_bytes();
+    let retained = counting::live() - live_before;
+    let cached = copy_store.cached_bytes();
     assert!(
         cached > 0 && cached <= super::cold::store::CACHE_BYTES,
         "{cached} bytes cached"
+    );
+    let max_retained = (super::cold::store::CACHE_BYTES + (1 << 20) + (256 << 10)) as isize;
+    assert!(
+        retained <= max_retained,
+        "decoded cache retained {retained} heap bytes (limit {max_retained}, reported {cached})"
     );
 }
 
@@ -1567,4 +1577,238 @@ fn visit_scratch_releases_hyperlinks_between_calls() {
     // Push plain rows to evict every linked row.
     feed(&mut t, &"plain\r\n".repeat(20));
     assert_eq!(t.1.hyperlink_budget().used(), 0);
+}
+
+/// Resizing a cold-enabled grid past `MAX_WIDTH` promotes any cold rows and
+/// disables cold storage, both when cold rows exist and before a store is
+/// allocated, so rows keep the full requested width.
+#[test]
+fn resize_above_max_width_disables_cold_storage() {
+    let wide = super::cold::codec::MAX_WIDTH + 1;
+    let config = ColdConfig {
+        hot: Some(2),
+        caps: TINY,
+    };
+
+    // Case 1: cold rows already exist when crossing MAX_WIDTH.
+    let mut oracle: Grid<Cell> = with_cold_config(None, || Grid::new(2, 4, 20));
+    let mut model: Grid<Cell> = with_cold_config(Some(config), || Grid::new(2, 4, 20));
+    for i in 0..8u8 {
+        let ch = (b'a' + i) as char;
+        oracle[Line(0)][Column(0)].c = ch;
+        model[Line(0)][Column(0)].c = ch;
+        oracle.scroll_up(&(Line(0)..Line(2)), 1);
+        model.scroll_up(&(Line(0)..Line(2)), 1);
+    }
+    assert!(model.cold_store().is_some_and(|s| s.rows() > 0));
+    oracle.resize(true, 2, wide);
+    model.resize(true, 2, wide);
+    assert!(model.cold_store().is_none());
+    assert_eq!(model.columns(), wide);
+    assert_eq!(model.history_size(), oracle.history_size());
+    let _ = model.visit_rows(.., |line, row| {
+        assert_eq!(row.len(), wide);
+        assert_eq!(row[Column(0)].c, oracle[line][Column(0)].c);
+        assert_eq!(row[Column(wide - 1)], oracle[line][Column(wide - 1)]);
+        ControlFlow::<()>::Continue(())
+    });
+
+    // Case 2: cold enabled with no store allocated yet when crossing MAX_WIDTH.
+    let mut fresh: Grid<Cell> = with_cold_config(Some(config), || Grid::new(2, 4, 20));
+    assert!(fresh.cold_store().is_none());
+    fresh.resize(true, 2, wide);
+    for i in 0..8u8 {
+        fresh[Line(0)][Column(0)].c = (b'0' + i) as char;
+        fresh.scroll_up(&(Line(0)..Line(2)), 1);
+    }
+    assert!(fresh.cold_store().is_none());
+    assert_eq!(fresh.history_size(), 8);
+    let _ = fresh.visit_rows(.., |_, row| {
+        assert_eq!(row.len(), wide);
+        ControlFlow::<()>::Continue(())
+    });
+}
+
+/// Comparing grids with cold history deeper than the indexing arena cap walks
+/// every cold row without touching the arena or missing differences.
+#[test]
+fn grid_equality_compares_all_cold_history_without_arena() {
+    let config = ColdConfig {
+        hot: Some(2),
+        caps: TINY,
+    };
+    let build = |first_char: char| -> Grid<Cell> {
+        let mut grid: Grid<Cell> = with_cold_config(Some(config), || Grid::new(4, 8, 500));
+        for i in 0..120usize {
+            let ch = if i == 0 {
+                first_char
+            } else {
+                (b'a' + (i % 26) as u8) as char
+            };
+            grid[Line(0)][Column(0)].c = ch;
+            grid.scroll_up(&(Line(0)..Line(4)), 1);
+        }
+        grid
+    };
+
+    let a = build('A');
+    let a_clone = a.clone();
+    let b = build('Z');
+    assert!(a.cold_store().unwrap().rows() > 100);
+    assert_eq!(a, a_clone);
+    assert_ne!(a, b);
+    assert_eq!(a.cold_fallback_reads(), 0);
+    assert_eq!(a_clone.cold_fallback_reads(), 0);
+    assert_eq!(b.cold_fallback_reads(), 0);
+}
+
+/// When the same `Hyperlink` allocation appears in both the head and tail of
+/// one record, trimming both ends in either order rechecks surviving cells and
+/// releases the OSC 8 budget charge once no surviving row holds the link.
+#[test]
+fn double_trimmed_record_releases_removed_hyperlink_budget() {
+    use crate::term::cell::{Flags, HyperlinkBudget};
+
+    for tail_first in [true, false] {
+        let budget = HyperlinkBudget::new(4096);
+        let link = budget.admit(
+            Some("shared".to_string()),
+            "https://example.com/shared".to_string(),
+        );
+        assert!(!link.is_refused());
+        let charge = budget.used();
+        assert!(charge > 0);
+
+        let mut store = ColdStore::new(8, Caps::PRODUCT);
+        let make_row = |ch: char, with_link: bool, wrap: bool| {
+            let mut row: Row<Cell> = Row::new(8);
+            row[Column(0)].c = ch;
+            if with_link {
+                row[Column(0)].set_hyperlink(Some(link.clone()));
+            }
+            if wrap {
+                row[Column(7)].flags.insert(Flags::WRAPLINE);
+            }
+            row
+        };
+        let rows = [
+            make_row('0', true, true),
+            make_row('1', false, true),
+            make_row('2', false, true),
+            make_row('3', true, false),
+        ];
+        for row in &rows {
+            store.push_row(&row[..], 8);
+        }
+        drop(rows);
+        drop(link);
+        assert_eq!(budget.used(), charge);
+
+        if tail_first {
+            let promoted = store.pop_back_rows(1);
+            assert_eq!(promoted.len(), 1);
+            drop(promoted);
+            assert_eq!(budget.used(), charge);
+            assert_eq!(store.evict_front(1), 1);
+        } else {
+            assert_eq!(store.evict_front(1), 1);
+            assert_eq!(budget.used(), charge);
+            let promoted = store.pop_back_rows(1);
+            assert_eq!(promoted.len(), 1);
+            drop(promoted);
+        }
+        assert_eq!(
+            budget.used(),
+            0,
+            "hyperlink charge leaked after trimming both ends (tail_first={tail_first})"
+        );
+        assert_eq!(store.rows(), 2);
+    }
+
+    // Control: when a surviving middle row also holds the link, the charge
+    // stays live until that row is evicted too.
+    let budget = HyperlinkBudget::new(4096);
+    let link = budget.admit(
+        Some("mid".to_string()),
+        "https://example.com/mid".to_string(),
+    );
+    let charge = budget.used();
+    let mut store = ColdStore::new(8, Caps::PRODUCT);
+    for (idx, with_link, wrap) in [(0, true, true), (1, true, true), (2, false, true), (3, true, false)] {
+        let mut row: Row<Cell> = Row::new(8);
+        row[Column(0)].c = (b'0' + idx) as char;
+        if with_link {
+            row[Column(0)].set_hyperlink(Some(link.clone()));
+        }
+        if wrap {
+            row[Column(7)].flags.insert(Flags::WRAPLINE);
+        }
+        store.push_row(&row[..], 8);
+    }
+    drop(link);
+    let promoted = store.pop_back_rows(1);
+    drop(promoted);
+    assert_eq!(store.evict_front(1), 1);
+    assert_eq!(budget.used(), charge);
+    assert!(store.row(store.base())[Column(0)].hyperlink().is_some());
+    assert_eq!(store.evict_front(1), 1);
+    assert_eq!(budget.used(), 0);
+}
+
+/// `Decoded::retained_bytes` counts shared `Arc<CellExtra>` allocations once
+/// and charges unique combining-mark extras and buffers per cell.
+#[test]
+fn decoded_retained_bytes_counts_shared_extras_once() {
+    use super::cold::codec::{BlockBuilder, decode_block};
+    use crate::vte::ansi::{Color, NamedColor};
+
+    let width = 100;
+    let rows = 5;
+
+    // Shared underline color across all 500 cells: one shared Arc<CellExtra>.
+    let mut b_shared = BlockBuilder::new(width);
+    let mut shared_row: Row<Cell> = Row::new(width);
+    for col in 0..width {
+        shared_row[Column(col)].c = 'x';
+        shared_row[Column(col)].set_underline_color(Some(Color::Named(NamedColor::Red)));
+    }
+    for _ in 0..rows {
+        b_shared.begin_line();
+        b_shared.begin_record();
+        b_shared.push_cells(&shared_row[..], width, false);
+        b_shared.end_record(false, 0);
+    }
+    let decoded_shared = decode_block(&b_shared.seal()).unwrap();
+    let shared_bytes = decoded_shared.retained_bytes();
+    let base_bytes = decoded_shared.cells.capacity() * std::mem::size_of::<Cell>()
+        + decoded_shared.layout.recs.capacity() * std::mem::size_of::<super::cold::codec::RecMeta>()
+        + decoded_shared.layout.map.capacity() * std::mem::size_of::<(u8, u32)>();
+    // One shared Arc<CellExtra> adds ~100 bytes, nowhere near 500 copies.
+    assert!(
+        shared_bytes > base_bytes && shared_bytes < base_bytes + 512,
+        "shared extra overcounted: retained={shared_bytes}, base={base_bytes}"
+    );
+
+    // Unique 30-combining-mark buffers on every cell: charged once per cell.
+    let mut b_marks = BlockBuilder::new(width);
+    let mut marks_row: Row<Cell> = Row::new(width);
+    for col in 0..width {
+        marks_row[Column(col)].c = 'a';
+        for _ in 0..30 {
+            marks_row[Column(col)].push_zerowidth('\u{301}');
+        }
+    }
+    for _ in 0..rows {
+        b_marks.begin_line();
+        b_marks.begin_record();
+        b_marks.push_cells(&marks_row[..], width, false);
+        b_marks.end_record(false, 0);
+    }
+    let decoded_marks = decode_block(&b_marks.seal()).unwrap();
+    let marks_bytes = decoded_marks.retained_bytes();
+    let per_cell_min = 30 * std::mem::size_of::<char>() + std::mem::size_of::<crate::term::cell::CellExtra>();
+    assert!(
+        marks_bytes >= base_bytes + width * rows * per_cell_min,
+        "combining-mark extras undercounted: retained={marks_bytes}, base={base_bytes}"
+    );
 }

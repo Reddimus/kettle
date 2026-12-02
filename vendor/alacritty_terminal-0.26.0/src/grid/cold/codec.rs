@@ -28,7 +28,7 @@
 //! [`MAX_FRAME_BYTES`]), per-record metadata for at most
 //! [`MAX_BLOCK_RECORDS`] records and at most [`MAX_BLOCK_CELLS`] cells.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1482,6 +1482,38 @@ impl Decoded {
                 .unwrap_or(&[]),
             None => &[],
         }
+    }
+
+    /// Retained heap bytes held by this decoded block (`Arc<Decoded>` header,
+    /// cell and layout buffers, and unique `Arc<CellExtra>` allocations with
+    /// their combining-mark buffers, counting shared extras once).
+    pub fn retained_bytes(&self) -> usize {
+        let mut bytes = 2 * std::mem::size_of::<usize>()
+            + std::mem::size_of::<Self>()
+            + self.cells.capacity() * std::mem::size_of::<Cell>()
+            + self.layout.recs.capacity() * std::mem::size_of::<RecMeta>()
+            + self.layout.map.capacity() * std::mem::size_of::<(u8, u32)>();
+        let mut last_shared: usize = 0;
+        let mut seen: Option<HashSet<usize>> = None;
+        for cell in &self.cells {
+            let Some(extra) = cell.extra.as_ref() else {
+                continue;
+            };
+            if Arc::strong_count(extra) == 1 {
+                bytes += extra.arc_heap_bytes();
+                continue;
+            }
+            let ptr = Arc::as_ptr(extra) as usize;
+            if ptr == last_shared {
+                continue;
+            }
+            last_shared = ptr;
+            let set = seen.get_or_insert_with(HashSet::new);
+            if set.insert(ptr) {
+                bytes += extra.arc_heap_bytes();
+            }
+        }
+        bytes
     }
 }
 

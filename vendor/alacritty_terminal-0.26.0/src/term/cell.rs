@@ -297,6 +297,17 @@ pub struct CellExtra {
     hyperlink: Option<Hyperlink>,
 }
 
+impl CellExtra {
+    /// Retained heap bytes held by an `Arc<CellExtra>` (control counts,
+    /// struct, and any combining-mark buffer; hyperlink payloads are owned
+    /// and budgeted separately).
+    pub(crate) fn arc_heap_bytes(&self) -> usize {
+        2 * std::mem::size_of::<usize>()
+            + std::mem::size_of::<Self>()
+            + self.zerowidth.capacity() * std::mem::size_of::<char>()
+    }
+}
+
 /// Content and attributes of a single cell in the terminal grid.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

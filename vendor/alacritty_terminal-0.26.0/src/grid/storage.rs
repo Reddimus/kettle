@@ -206,13 +206,16 @@ fn cold_cells<T: GridCell>(cells: &[T]) -> &[Cell] {
 impl<T: PartialEq> PartialEq for Storage<T> {
     fn eq(&self, other: &Self) -> bool {
         if self.cold.is_some() || other.cold.is_some() {
-            // Compare what the rows hold, wherever they are kept.
+            // Compare what the rows hold, wherever they are kept, without
+            // filling the bounded indexing arena.
             if self.len() != other.len() || self.visible_lines != other.visible_lines {
                 return false;
             }
             let top = self.visible_lines as i32 - self.len() as i32;
-            return (top..self.visible_lines as i32)
-                .all(|line| self[Line(line)] == other[Line(line)]);
+            return (top..self.visible_lines as i32).all(|line| {
+                let line = Line(line);
+                self.with_row_ref(line, |a| other.with_row_ref(line, |b| a == b))
+            });
         }
 
         // Both storage buffers need to be truncated and zeroed.
@@ -502,6 +505,13 @@ impl<T> Storage<T> {
         }
     }
 
+    /// Promote every cold row back into the ring and keep all history in the
+    /// ring from now on (for widths past the codec's [`MAX_WIDTH`]).
+    pub(crate) fn disable_cold(&mut self) {
+        while self.promote_record() {}
+        self.cold = None;
+    }
+
     /// What this storage's cold stores have done, dropped ones included.
     pub(crate) fn cold_stats(&self) -> Stats {
         let Some(cold) = self.cold.as_ref() else {
@@ -539,6 +549,29 @@ impl<T> Storage<T> {
     #[inline]
     pub(crate) fn ring_top(&self) -> i32 {
         self.visible_lines as i32 - self.len as i32
+    }
+
+    /// Call `f` with row `line` from the ring or cold store, without touching
+    /// the bounded indexing arena.
+    fn with_row_ref<R>(&self, line: Line, f: impl FnOnce(&Row<T>) -> R) -> R {
+        if self.is_cold_line(line)
+            && let Some(cold) = self.cold.as_ref()
+            && let Some(store) = cold.store.as_deref()
+        {
+            let id = self.cold_id(line);
+            if let Some(row) = store.window_row(id) {
+                return f((cold.view)(row));
+            }
+            let mut f = Some(f);
+            let mut out = None;
+            let _ = store.visit(id..id + 1, false, |_, row| {
+                out = f.take().map(|call| call((cold.view)(row)));
+                ControlFlow::<()>::Break(())
+            });
+            return out.unwrap_or_else(|| f.take().unwrap()((cold.view)(&store.row(id))));
+        }
+        let index = self.compute_index(line);
+        f(&self.inner[index])
     }
 
     /// Call `f` with cold row `line`, rebuilt for the call.

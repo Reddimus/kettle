@@ -527,22 +527,27 @@ date. Recheck that before upgrading a crate or dropping a patch.
   records, or decode one block at a time into a single reused scratch row
   (emptied between visits so it retains no extras or links), never into
   the arena; a row's written end and whether it is clear come from layout
-  records too. Decoded blocks (at most 2 MiB) and parsed layouts (1 MiB) are
-  cached behind `RefCell`, a fixed amount of read memory per pane: full-block
-  bulk visits keep nothing, partial-block visits (such as line-by-line
-  scans) reuse the 2 MiB LRU cache, and visits covered by the view window
-  skip block decoding, so reading history never makes a line cost more than its
-  row did; `Grid` is no longer `Sync`, and is only used under the terminal's
-  lock. A block keeps its links beside it with the live records that use each,
-  and drops a link once none does, so the OSC 8 budget charges what live cells
-  hold. One accounting detail changes (section 5.13): history rows that leave
-  give their link charges back at once, where the ring kept them until it
-  reused the rows. `Clone` shares sealed blocks. With `serde`, a grid writes
-  its cold rows rebuilt at the current width after the ring's, the ring's
-  form, and reads back without a store. `GridCell` gains hidden items, `COLD`
-  and three conversions that are identities for `Cell`; other cell types,
-  grids wider than 65,535 columns, and test or fuzzing builds that switch the
-  store off (`grid::with_cold_config`) keep all history in the ring.
+  records too. Decoded blocks (at most 2 MiB of retained heap, including
+  `Layout::map` and unique `Arc<CellExtra>` / combining-mark buffers) and
+  parsed layouts (1 MiB) are cached behind `RefCell`, a fixed amount of read
+  memory per pane: full-block bulk visits keep nothing, partial-block visits
+  (such as line-by-line scans) reuse the 2 MiB LRU cache, and visits covered
+  by the view window skip block decoding, so reading history never makes a
+  line cost more than its row did; `Grid` is no longer `Sync`, and is only
+  used under the terminal's lock. `Storage::eq` compares cold rows via `visit`
+  rather than `Index` so equality never fills the indexing arena. A block
+  keeps its links beside it with the live records that use each (rechecking
+  surviving cells when both ends of a record have been trimmed), and drops a
+  link once none does, so the OSC 8 budget charges what live cells hold. One
+  accounting detail changes (section 5.13): history rows that leave give their
+  link charges back at once, where the ring kept them until it reused the
+  rows. `Clone` shares sealed blocks. With `serde`, a grid writes its cold
+  rows rebuilt at the current width after the ring's, the ring's form, and
+  reads back without a store. `GridCell` gains hidden items, `COLD` and three
+  conversions that are identities for `Cell`; other cell types, grids created
+  or resized past 65,535 columns (promoting all cold rows back into the ring),
+  and test or fuzzing builds that switch the store off
+  (`grid::with_cold_config`) keep all history in the ring.
   `grid/cold_store_tests.rs` runs grids with the store (hot rings of 1 to 8
   rows, caps from one cell up) against grids without it on random output,
   resizes, view scrolls, line caps, clears, links and screens, comparing every

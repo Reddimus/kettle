@@ -36,7 +36,7 @@
 
 use std::cell::{Cell as StdCell, OnceCell, RefCell, UnsafeCell};
 use std::cmp::{max, min};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::mem;
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
@@ -367,6 +367,77 @@ impl Entry {
             return true;
         }
         false
+    }
+
+    /// Recheck record `rec`'s link uses against the surviving cell slice
+    /// `cells[start_cell..end_cell]` once both ends of the record have been
+    /// trimmed, dropping links that no longer appear and tightening surviving
+    /// first/last positions. Returns how many links left the block entirely.
+    fn trim_both_ends(
+        &mut self,
+        rec: u32,
+        front: bool,
+        cells: &[Cell],
+        start_cell: u64,
+        end_cell: u64,
+    ) -> u64 {
+        let matches = if front {
+            self.uses.front().is_some_and(|u| u.rec == rec)
+        } else {
+            self.uses.back().is_some_and(|u| u.rec == rec)
+        };
+        if !matches {
+            return 0;
+        }
+        let from = usize::try_from(start_cell)
+            .unwrap_or(usize::MAX)
+            .min(cells.len());
+        let to = usize::try_from(end_cell)
+            .unwrap_or(usize::MAX)
+            .min(cells.len());
+        let mut spans: HashMap<usize, (u64, u64)> = HashMap::new();
+        for (i, cell) in cells[from..to].iter().enumerate() {
+            if let Some(link) = cell.hyperlink() {
+                let pos = (from + i) as u64;
+                spans
+                    .entry(link.allocation())
+                    .and_modify(|s| s.1 = pos)
+                    .or_insert((pos, pos));
+            }
+        }
+        let mut gone = Vec::new();
+        let links = &self.links;
+        let u = if front {
+            self.uses.front_mut().unwrap()
+        } else {
+            self.uses.back_mut().unwrap()
+        };
+        u.links.retain_mut(|l| {
+            let span = links
+                .get(l.0 as usize)
+                .and_then(Option::as_ref)
+                .and_then(|h| spans.get(&h.allocation()));
+            if let Some(&(first, last)) = span {
+                l.1 = first;
+                l.2 = last;
+                true
+            } else {
+                gone.push(l.0);
+                false
+            }
+        });
+        if u.links.is_empty() {
+            if front {
+                self.uses.pop_front();
+            } else {
+                self.uses.pop_back();
+            }
+        }
+        let mut dropped = 0u64;
+        for link in gone {
+            dropped += u64::from(self.unuse(link));
+        }
+        dropped
     }
 
     fn is_irregular(&self, rec: u32) -> bool {
@@ -1076,9 +1147,8 @@ impl ColdStore {
         };
         debug_assert!(decoded.is_some(), "a cold block does not decode");
         let decoded = Arc::new(decoded?);
-        let bytes = decoded.cells.len() * mem::size_of::<Cell>()
-            + decoded.layout.recs.len() * mem::size_of::<codec::RecMeta>();
         if keep {
+            let bytes = decoded.retained_bytes();
             let budget = self.decoded_budget();
             let mut cache = self.decoded.borrow_mut();
             if key.version != 0 {
@@ -1569,17 +1639,17 @@ impl ColdStore {
                 continue;
             };
             let newest = self.blocks.len() == 1 && self.open.is_none();
-            let e = self.blocks.front_mut().unwrap();
-            let rec = e.live.start;
-            let cut = if newest && rec + 1 == e.live.end {
+            let rec = self.blocks[0].live.start;
+            let tail_cut = if newest && rec + 1 == self.blocks[0].live.end {
                 self.tail
             } else {
                 0
             };
-            let rec_rows = parsed.rows(rec) - cut;
+            let rec_rows = parsed.rows(rec) - tail_cut;
             let left = rec_rows - self.head;
             if n >= left {
-                self.tail -= cut;
+                let e = self.blocks.front_mut().unwrap();
+                self.tail -= tail_cut;
                 e.live.start += 1;
                 e.start += rec_rows;
                 e.rows -= rec_rows;
@@ -1603,15 +1673,37 @@ impl ColdStore {
                 self.base += n;
                 n = 0;
                 count!(self, head_trims += 1);
-                // Links whose last cell in the record went with the trim.
-                let cut = self.head * width;
+                // Links whose last cell in the record went with the trim; if
+                // the tail was already cut, recheck against surviving cells.
+                let start_cell = self.head * width;
+                let has_uses = self.blocks[0].uses.front().is_some_and(|u| u.rec == rec);
+                let decoded = if tail_cut > 0 && has_uses {
+                    self.decoded_keep(0, false)
+                } else {
+                    None
+                };
+                let e = self.blocks.front_mut().unwrap();
                 let mut dropped = false;
-                if let Some(u) = e.uses.front_mut()
+                if let Some(decoded) = decoded.as_deref() {
+                    let count = e.trim_both_ends(
+                        rec,
+                        true,
+                        decoded.record(rec as usize),
+                        start_cell,
+                        rec_rows * width,
+                    );
+                    count!(self, links_dropped += count);
+                    dropped = count > 0;
+                } else if let Some(u) = e.uses.front_mut()
                     && u.rec == rec
                 {
-                    let gone: Vec<u32> =
-                        u.links.iter().filter(|l| l.2 < cut).map(|l| l.0).collect();
-                    u.links.retain(|l| l.2 >= cut);
+                    let gone: Vec<u32> = u
+                        .links
+                        .iter()
+                        .filter(|l| l.2 < start_cell)
+                        .map(|l| l.0)
+                        .collect();
+                    u.links.retain(|l| l.2 >= start_cell);
                     if u.links.is_empty() {
                         e.uses.pop_front();
                     }
@@ -1807,7 +1899,19 @@ impl ColdStore {
             let e = &mut self.blocks[bi];
             e.rows -= want;
             let mut dropped = false;
-            if let Some(u) = e.uses.back_mut()
+            if skip > 0
+                && let Some(decoded) = decoded.as_deref()
+            {
+                let count = e.trim_both_ends(
+                    rec,
+                    false,
+                    decoded.record(rec as usize),
+                    skip * self.width as u64,
+                    cut,
+                );
+                count!(self, links_dropped += count);
+                dropped = count > 0;
+            } else if let Some(u) = e.uses.back_mut()
                 && u.rec == rec
             {
                 let gone: Vec<u32> = u.links.iter().filter(|l| l.1 >= cut).map(|l| l.0).collect();
