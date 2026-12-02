@@ -3223,7 +3223,26 @@ impl ColdStore {
             let line_rows = parsed.rows(end_rec);
 
             if n >= line_rows {
-                // Evict the entire oldest line across blocks `0..=bi`.
+                // Evict all whole lines in `bi` that fit in `n` in one batch
+                // using the already-parsed layout (at most one layout purge per
+                // block instead of one per evicted record).
+                let mut last_evicted = end_rec;
+                let mut evicted_rows = line_rows;
+                while last_evicted + 1 < enc_live.end {
+                    let Some(next_end) =
+                        (last_evicted + 1..enc_live.end).find(|&r| parsed.rows(r) > 0)
+                    else {
+                        break;
+                    };
+                    let r_rows = parsed.rows(next_end);
+                    if evicted_rows + r_rows > n {
+                        break;
+                    }
+                    last_evicted = next_end;
+                    evicted_rows += r_rows;
+                }
+                // Evict any zero-row prefix blocks `0..bi` belonging to the
+                // oldest evicted line.
                 for _ in 0..bi {
                     if let Some(p) = self.blocks.pop_front() {
                         let links = p
@@ -3236,28 +3255,32 @@ impl ColdStore {
                 let e = self.blocks.front_mut().unwrap();
                 let eid = e.id;
                 let enc = e.as_encoded_mut().unwrap();
-                let mut dropped = false;
-                for r in enc.live.start..=end_rec {
-                    let d = enc.release(r, true);
-                    count!(self, links_dropped += u64::from(d));
-                    dropped |= d;
-                }
-                enc.live.start = end_rec + 1;
-                while enc.irregular.front().is_some_and(|&r| r <= end_rec) {
-                    enc.irregular.pop_front();
-                }
-                enc.states.retain(|&(r, _)| r > end_rec);
-                enc.cuts.retain(|&(r, _)| r > end_rec);
-                enc.version += 1;
-                let empty = enc.live.is_empty();
-                e.start += line_rows;
-                e.rows -= line_rows;
-                self.base += line_rows;
-                n -= line_rows;
-                if empty {
+                let drop_whole = last_evicted + 1 == enc.live.end;
+                if drop_whole {
+                    let links = enc.links.iter().flatten().count() as u64;
+                    count!(self, links_dropped += links);
+                    self.base += evicted_rows;
+                    n -= evicted_rows;
                     self.blocks.pop_front();
                     self.forget(eid);
                 } else {
+                    let mut dropped = false;
+                    for r in enc.live.start..=last_evicted {
+                        let d = enc.release(r, true);
+                        count!(self, links_dropped += u64::from(d));
+                        dropped |= d;
+                    }
+                    enc.live.start = last_evicted + 1;
+                    while enc.irregular.front().is_some_and(|&r| r <= last_evicted) {
+                        enc.irregular.pop_front();
+                    }
+                    enc.states.retain(|&(r, _)| r > last_evicted);
+                    enc.cuts.retain(|&(r, _)| r > last_evicted);
+                    enc.version += 1;
+                    e.start += evicted_rows;
+                    e.rows -= evicted_rows;
+                    self.base += evicted_rows;
+                    n -= evicted_rows;
                     self.purge_layout(eid);
                     if dropped {
                         self.purge_decoded(eid);
