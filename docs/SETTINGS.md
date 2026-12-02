@@ -4,6 +4,8 @@ Kettle includes a built-in **Settings** panel for everyday customization without
 editing config files. Open it with **Cmd+,** on macOS or **Ctrl+,** elsewhere,
 or right-click → **Settings…**.
 
+![Kettle Settings overlay on the Appearance page with search bar, category sidebar, Vim navigation hints, and controls](images/settings-appearance.png)
+
 A search bar and category sidebar sit alongside the options pane (on narrow
 windows under 640 px, categories wrap into a scrollable horizontal strip).
 Changed settings display a **Reset** control (or an anticlockwise arrow on
@@ -134,6 +136,7 @@ wallpapers and animated starfields preview live behind it. See
 | Language | `language` | `Automatic` · `English` · `Español` (applies on restart). |
 | Bell | `bell` | `Off` · `Visual flash` · `Attention` · `Visual flash and attention` (marks tab until answered). |
 | Completion overlay | `completion-overlay` | `Automatic` · `Off` (applies to new shells). |
+| Ask before closing | `ask-before-closing` | `When running` (`busy`, default) · `Running or multiple` · `Multiple terminals` · `Always` · `Never` ([modes](CONFIG.md#extended-keys)). |
 | Updates | `update-policy` | `Off` · `Notify` · `Install automatically` (default `auto`). |
 | Update check interval | `update-check-interval-hours` | `1–720 h` (default `24 h`). |
 
@@ -162,7 +165,6 @@ wallpapers and animated starfields preview live behind it. See
 | Trim trailing spaces on copy | `copy-trim-whitespace` | `On` (default) drops line-end trailing spaces. |
 | Paste protection | `paste-protection` | `Automatic` · `Always` · `Off` ([Clipboard and paste](CLIPBOARD-AND-PASTE.md#paste-protection)). |
 | Clipboard access by programs | `osc52` | `Off` · `Copy only` · `Read only` · `Copy and read` ([OSC 52](CLIPBOARD-AND-PASTE.md#clipboard-access-by-programs-osc-52)). |
-| Ask before closing | `ask-before-closing` | `When running` (`busy`, default) · `Running or multiple` · `Multiple terminals` · `Always` · `Never` ([modes](CONFIG.md#extended-keys)). |
 
 ### Search
 
