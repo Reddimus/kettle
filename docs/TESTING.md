@@ -42,6 +42,11 @@ See [Run it](#run-it), [Focused recipes](#focused-recipes), and
   See [Responsiveness and release packages](#responsiveness-and-release-packages)
   and [Performance](PERFORMANCE.md).
 
+The [UI baseline guide](../tests/ui-states/README.md) records capture provenance
+and how to refresh a baseline. For a flaky test, keep the failed run's logs
+and artifacts, reproduce the failure, and fix its cause. A passing rerun does
+not erase a failure.
+
 The [CI matrix](#core-matrix-ciyml) runs stable workspace checks on Ubuntu,
 macOS, and Windows. Linux adds the Wayland golden-image comparison, desktop
 smokes, and software GPU checks. macOS adds UI-state geometry, native
@@ -3579,9 +3584,9 @@ private 10 ms Escape delay, waits beyond it, and records the actual active map.
 The manual `Linux UI qualification` workflow builds one release binary and
 binds it to the exact source tree and live-UI helper hashes. Three fresh hosted
 runner allocations download that same artifact. Each runs 100 repetitions of
-all six scenarios: search-history, text-presentation,
-split-exit-resize, program-keys, color-scheme and steady-uploads. The last uses
-`--screenshots-only`, matching its existing Xvfb scope.
+all seven scenarios: search-history, text-presentation, split-exit-resize,
+program-keys, color-scheme, steady-uploads, and window-app-id. The steady-uploads
+scenario uses `--screenshots-only` under Xvfb.
 
 Case artifact directories are resolved before invoking a scenario, so recorder
 paths remain valid when a PTY starts in a different working directory. A native

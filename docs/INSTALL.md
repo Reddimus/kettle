@@ -59,11 +59,12 @@ The installer places both `kettle` and `kettle-media-worker` in `~/.local/bin`,
 the launcher in `~/.local/share/applications`, and icons under
 `~/.local/share/icons/hicolor`. It uses an absolute PNG icon path so the user
 launcher does not depend on an icon cache. Add `~/.local/bin` to `PATH`. If the
-launcher does not appear, log out and back in.
+launcher does not appear, log out and back in. Press **Super** and type
+**kettle** to launch.
 
 ### Uninstalling
 
-Hit the **Super key** and type **"kettle"** to launch. To remove everything later:
+To remove the installation:
 
 ```sh
 ~/.local/share/kettle/install.sh --uninstall

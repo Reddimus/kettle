@@ -25,7 +25,7 @@ if [[ "${functions[precmd]}" != *'__fixture_user_precmd'* ||
   print -u2 -- 'kettle clobbered the user precmd or preexec function'
   exit 1
 fi
-if [[ "$PS1" != $'%{\e]133;B\a%}USER> ' ]]; then
+if [[ "$PS1" != $'USER> %{\e]133;B\a%}' ]]; then
   print -u2 -- 're-sourcing kettle duplicated or removed the prompt marker'
   exit 1
 fi

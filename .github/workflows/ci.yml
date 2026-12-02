@@ -116,7 +116,7 @@ jobs:
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
       - name: Install just
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: just
       # Kept as two steps on purpose. Chaining them in one `run:` block reports
@@ -334,7 +334,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps
       - name: Build release binaries (Linux/macOS)
         # Native smokes use the GUI release build; Linux installer fixtures
         # additionally require the independently built media worker.
@@ -541,7 +541,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --release -p kettle
+          cargo build --locked --release -p kettle
           $ver = (& ".\target\release\kettle.exe" --version | Out-String).Trim()
           Write-Host "kettle --version => $ver"
           if ($ver -notmatch 'kettle \d+\.\d+\.\d+') {
@@ -577,14 +577,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           xvfb-run -a python3 scripts/check-command-correlation.py \
-            --kettle ./target/debug/kettle \
+            --kettle ./target/release/kettle --shell bash --shell fish \
             --output target/diagnostics/command-correlation-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Command correlation in native shells (macOS)
         if: runner.os == 'macOS'
         timeout-minutes: 5
         run: |
           python3 scripts/check-command-correlation.py \
-            --kettle ./target/debug/kettle \
+            --kettle ./target/release/kettle --shell bash32 --shell zsh \
             --output target/diagnostics/command-correlation-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload command correlation evidence
         if: runner.os != 'Windows' && always()
@@ -969,4 +969,4 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: aarch64-linux
-      - run: cargo build --workspace --target aarch64-unknown-linux-gnu
+      - run: cargo build --locked --workspace --target aarch64-unknown-linux-gnu

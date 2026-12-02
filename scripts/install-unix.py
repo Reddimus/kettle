@@ -50,10 +50,9 @@ UPDATE_JOURNAL_STATES = frozenset(
 # Every file a genuine self-update writes, in this release or an earlier one:
 # the updater's install map (`LINUX_STATIC_INSTALL_MAP` in
 # crates/kettle-update/src/install.rs), both binaries, its marker and record.
-# Many of these, such as the license notices, this installer never installs, so
-# the first self-update after an install journals them before any record lists
-# them. A Rust test keeps this list a superset of the updater's map; keep an
-# entry here after the updater drops it, since an old journal may name it.
+# An update can journal files older installers did not record. A Rust test
+# keeps this list a superset of the updater's map. Retain entries from older
+# versions because a recovery journal can still name them.
 UPDATER_FILES = frozenset(
     {
         "bin/kettle",
@@ -81,9 +80,10 @@ UPDATER_FILES = frozenset(
     }
 )
 # The updater also writes the changelog archives the release carries, one file
-# per major version, and everything under shell-integration, which since 4.9
-# includes the media worker capsule.
+# per major version, third-party Merman license notices, and everything under
+# shell-integration, which since 4.9 includes the media worker capsule.
 UPDATER_CHANGELOG_DIRECTORY = "share/doc/kettle/docs/changelog"
+UPDATER_MERMAN_LICENSES_DIRECTORY = "share/doc/kettle/docs/licenses/merman"
 UPDATER_SHELL_DIRECTORY = "share/kettle/shell-integration"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -483,6 +483,8 @@ def _updater_writes(path: str) -> bool:
     if path.startswith(UPDATER_CHANGELOG_DIRECTORY + "/"):
         changelog = path[len(UPDATER_CHANGELOG_DIRECTORY) + 1 :]
         return re.fullmatch(r"CHANGELOG-(0|[1-9][0-9]*)\.x\.md", changelog) is not None
+    if path.startswith(UPDATER_MERMAN_LICENSES_DIRECTORY + "/"):
+        return True
     return path.startswith(UPDATER_SHELL_DIRECTORY + "/")
 
 
@@ -1151,6 +1153,30 @@ def _update_lock(root_fd: int) -> Iterator[int]:
             os.close(handle)
 
 
+def _merman_license_files(root: str) -> Iterator[Tuple[str, str, str]]:
+    """Enumerate the notice tree without traversing symbolic links."""
+    _absolute_parts(root, "Merman license directory")
+
+    def walk_error(error: OSError) -> NoReturn:
+        raise error
+
+    if not stat.S_ISDIR(os.lstat(root).st_mode):
+        _fail(f"Merman license directory is not a directory: {root}")
+    entries = 0
+    for parent, directories, files in os.walk(root, onerror=walk_error):
+        entries += len(directories) + len(files)
+        if entries > MAX_ENTRIES:
+            _fail("Merman license tree exceeds its bounded limit")
+        directories.sort()
+        for name in directories:
+            if not stat.S_ISDIR(os.lstat(os.path.join(parent, name)).st_mode):
+                _fail(f"Merman license directory is not a directory: {parent}/{name}")
+        for name in sorted(files):
+            source = os.path.join(parent, name)
+            relative = os.path.relpath(source, root)
+            yield f"share/doc/kettle/docs/licenses/merman/{relative}", "0644", source
+
+
 def _install(arguments: argparse.Namespace) -> None:
     prefix = arguments.prefix
     _absolute_parts(prefix, "install prefix")
@@ -1161,7 +1187,10 @@ def _install(arguments: argparse.Namespace) -> None:
     specs: List[Dict[str, Any]] = []
     seen = set()
     total_size = 0
-    for relative, mode_text, source in arguments.file:
+    files = list(arguments.file)
+    if arguments.merman_licenses:
+        files.extend(_merman_license_files(arguments.merman_licenses))
+    for relative, mode_text, source in files:
         _relative_parts(relative)
         if relative in (MANIFEST_RELATIVE, PENDING_RELATIVE, UNINSTALL_RELATIVE) or relative in seen:
             _fail(f"duplicate or reserved managed path: {relative}")
@@ -1562,6 +1591,7 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("--desktop-binary", required=True)
     install.add_argument("--desktop-icon", required=True)
     install.add_argument("--record-dir", default="")
+    install.add_argument("--merman-licenses")
     install.add_argument("--file", nargs=3, action="append", default=[])
     uninstall = subparsers.add_parser("uninstall")
     uninstall.add_argument("--prefix", required=True)

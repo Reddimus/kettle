@@ -506,6 +506,12 @@ Interactive convenience alias for
 .BR "kettle update" .
 .
 .SH SUBCOMMANDS
+The bare
+.B kettle
+command starts the GUI. The quick-terminal subcommand can also start the GUI.
+Other subcommands run without opening a window. See
+.B docs/AGENT.md
+for the full reference and threat model.
 .TP
 .B kettle quick-terminal
 Toggle the dedicated quick terminal in the running instance, or start Kettle.
@@ -518,19 +524,10 @@ opens shortcut configuration on version-2 backends. GNOME 50 users change it in
 Settings > Apps > Kettle > Global Shortcuts. Delete disables registration.
 Without portal support, or when desktop focus policy prevents summoning, bind
 this command in desktop shortcut settings. Windows uses that command fallback.
-On Wayland, size applies to both dimensions independently of position; 100 percent
-requests maximization. Kettle adds no slide there. On other platforms the
+On Wayland, size applies to both dimensions independently of position.
+A size of 100 percent requests maximization. Kettle adds no slide there. On other platforms the
 reduce-motion setting holds the slide back, by default when the system reduces
 motion.
-.PP
-The bare
-.B kettle
-command (above) is the GUI launcher. These subcommands are the
-non-interactive / agent control surface, apart from quick-terminal, which
-starts the GUI when no instance is running. Other subcommands return before
-any window or GPU work. See
-.B docs/AGENT.md
-for the full reference and threat model.
 .TP
 .B kettle exec \fR[\fIOPTIONS\fR] \fB\-\- \fICMD\fR...
 Run
@@ -917,8 +914,8 @@ auto-split (longest axis)
 focus pane up / down / left / right when a visible split exists in that
 direction; at an outer edge, send the chord to the terminal program
 instead. A zoomed pane hides its siblings, so it passes every Alt+arrow
-through, as does a one-pane tab (Linux; macOS uses
-Ctrl+Cmd+arrow for pane focus)
+through, as does a one-pane tab. On macOS use Cmd+Opt+Arrow or
+Ctrl+Cmd+Arrow for pane focus.
 .TP
 .B Ctrl+Shift+N
 focus next pane (DFS order)
@@ -949,16 +946,18 @@ config entry if you want a hotkey).
 command palette (fuzzy actions)
 .TP
 .B Ctrl+Shift+F
-open the scrollback search bar. Patterns use strict Rust regex
-syntax and are capped at 4096 UTF-8 bytes. The bar provides Previous, Next,
-Wrap, Case (Smart / Match / Ignore), Invert, and Close. Enter / Shift+Enter
-search in the default / opposite direction; F3 / Shift+F3 and Ctrl+G /
-Ctrl+Shift+G always search next / previous. Ctrl+Z / Ctrl+Shift+Z undo and
+open the scrollback search bar. Patterns use Rust regex syntax and are
+capped at 4096 UTF-8 bytes. The bar provides Previous, Next, Wrap, Case
+(Smart / Match / Ignore), Regex, Invert, and Close. Click Regex or press
+Alt+R (Cmd+Alt+R on macOS) to switch between regex and literal matching.
+Enter and Shift+Enter search in the default and opposite directions.
+F3 and Shift+F3 always search next and previous, as do Ctrl+G and
+Ctrl+Shift+G (Cmd+G and Shift+Cmd+G on macOS). Ctrl+Z / Ctrl+Shift+Z undo and
 redo an edit to the query, and Kettle's other shortcuts keep working while the
-bar is open. A pattern that fails to parse is searched as literal text. The
-status
-does not precompute a global match count. Valid patterns that exceed the
-512-KiB NFA ceiling report
+bar is open. A pattern that fails to parse is searched as literal text.
+After a typing pause, the status counts global matches in the background and
+reports the current match number when it can compute an exact total.
+Valid patterns that exceed the 512-KiB NFA ceiling report
 .BR Pattern " " too " " complex ;
 the engine also caps one-pass state and the hybrid cache at 256 KiB each and
 DFA state at 40 KiB, retaining only the implicit whole-match capture. It reports
@@ -1019,11 +1018,17 @@ jump to line start
 .B $
 jump to line end
 .TP
-.B g H
+.B H
 jump to top of viewport
 .TP
-.B G L
+.B L
 jump to bottom of viewport
+.TP
+.B g
+jump to top of scrollback
+.TP
+.B G
+jump to bottom of scrollback
 .TP
 .B M
 jump to middle of viewport
@@ -1143,7 +1148,8 @@ for the full reference.
 Search behavior is configured with
 .BR search\-wrap ,
 .BR search\-case\-sensitive
-(`smart`, `always`, or `never`; displayed as Smart, Match, Ignore), and
+(\fBsmart\fP, \fBalways\fP, or \fBnever\fP,
+displayed as Smart, Match, Ignore), and
 .BR invert\-search .
 The same controls are available under Settings > Search and persist
 immediately. Search input is Kettle-owned UI chrome and is never forwarded to

@@ -76,6 +76,8 @@ spacing down to 120 px window height.
 
 ### Appearance
 
+Set `font-family` in the [config file](CONFIG.md#keys).
+
 #### Colors and text
 
 | Option | Config key | Notes |

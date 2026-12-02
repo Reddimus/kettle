@@ -200,6 +200,8 @@ INSTALL_FILES=(
   --file "bin/kettle-media-worker" "0755" "${WORKER_SRC}"
   --file "share/kettle/install.sh" "0755" "${SCRIPT_DIR}/install.sh"
   --file "share/kettle/install-unix.py" "0755" "${HELPER_SRC}"
+  --file "share/doc/kettle/LICENSE" "0644" "${REPO_ROOT}/LICENSE"
+  --file "share/doc/kettle/NOTICE" "0644" "${REPO_ROOT}/NOTICE"
   --file "share/doc/kettle/docs/licenses/tokyonight.nvim/LICENSE" "0644" "${REPO_ROOT}/docs/licenses/tokyonight.nvim/LICENSE"
   --file "share/doc/kettle/docs/licenses/tokyonight.nvim/README.md" "0644" "${REPO_ROOT}/docs/licenses/tokyonight.nvim/README.md"
   --file "share/icons/hicolor/scalable/apps/kettle.svg" "0644" "${REPO_ROOT}/packaging/linux/kettle.svg"
@@ -235,6 +237,7 @@ python3 "${HELPER_SRC}" install \
   --desktop-binary "${BIN_DIR}/kettle" \
   --desktop-icon "${ICON_BASE}/256x256/apps/kettle.png" \
   --record-dir "${RECORD_DIR}" \
+  --merman-licenses "${REPO_ROOT}/docs/licenses/merman" \
   "${INSTALL_FILES[@]}"
 
 # Refresh only shared caches. They are not Kettle-owned leaves and therefore

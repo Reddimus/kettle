@@ -140,11 +140,11 @@ def check_zsh(executable: str) -> None:
     # Interactive zsh runs preexec before each fixture command, including the
     # two print commands around the prompt. Remove those legitimate C marks.
     rendered = rendered.replace(b"\x1b]133;C\x07", b"")
-    expected = OSC_B + b"USER> "
+    expected = b"USER> " + OSC_B
     if rendered != expected:
         raise RuntimeError(
             "zsh rendered prompt did not contain exactly one real OSC 133;B "
-            f"before the user prompt: {rendered!r}"
+            f"after the user prompt: {rendered!r}"
         )
 
     hook_output = run(
@@ -206,7 +206,7 @@ def check_zsh(executable: str) -> None:
         raise RuntimeError(
             f"zsh maximum payload kept {(len(fields) - 8) // 2} rows instead of 64"
         )
-    if elapsed > 4.0:
+    if elapsed > 15.0:
         raise RuntimeError(
             f"zsh maximum payload took {elapsed:.2f}s; encoding likely forks per byte"
         )

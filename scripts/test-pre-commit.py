@@ -35,6 +35,7 @@ class PreCommitTests(unittest.TestCase):
             "packaging/linux/kettle.1",
             "packaging/macos/Info.plist",
             "packaging/windows/kettle.ico",
+            "scripts/nested/with spaces/check.sh",
         )
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw)
@@ -45,7 +46,7 @@ class PreCommitTests(unittest.TestCase):
                 '  *) printf "%s\\n" "$KETTLE_TEST_PATH" ;;\n'
                 'esac'
             )
-            shellcheck_stub = 'printf "%s\\n" "$*" >> "$KETTLE_SHELLCHECK_LOG"'
+            shellcheck_stub = 'printf "%s\\n" "$@" >> "$KETTLE_SHELLCHECK_LOG"'
             for name, body in (
                 ("git", git_stub),
                 ("cargo", "exit 73"),
@@ -68,7 +69,10 @@ class PreCommitTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 73 if path in paths else 0,
                                      f"incorrect gate classification for {path}: {result.stderr}")
-            self.assertIn(".githooks/pre-commit", shellcheck_log.read_text().splitlines())
+            self.assertEqual(
+                shellcheck_log.read_text().splitlines(),
+                ["scripts/nested/with spaces/check.sh", ".githooks/pre-commit"],
+            )
 
 
 if __name__ == "__main__":

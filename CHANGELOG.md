@@ -293,11 +293,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   their header bars; screen readers still find it as the selected tab, a
   second tab brings the tabs back, and `tab-bar = always` keeps the tab look.
   New Tab (+) leads the header, the main menu (≡) ends it, and a faint
-  hairline separates the header from the terminal. Several tabs split the
-  header, scroll and keep their place after a close as they do in the macOS
-  title bar, with an empty lane left before Find. The Find button (a
-  magnifier) before the menu opens Find and closes it again, shows pressed
-  while Find is open, and its tooltip names your Find shortcut. Drag empty header space or the title to move,
+  hairline separates the header from the terminal. The Find button opens
+  and closes search and shows its shortcut on hover. Drag empty header
+  space or the title to move,
   double-click to maximize, right-click for the window menu, or drag an edge to
   resize. KDE server frames and X11 frames stay native;
   `linux-titlebar-style = native` restores the previous header.
@@ -977,9 +975,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   with its noun when wrapping, lists Paste without controls first after Cancel
   when the text holds controls, and shows a raw Paste in the warning colour.
 
-- Settings switches show a knob (right when on, left when off) with a label
-  chosen for contrast against the accent. Delete or Backspace resets the
-  highlighted setting to its default, and the footer says so.
+- Delete or Backspace resets the highlighted setting to its default. The
+  Settings footer lists this shortcut.
 
 - The focused pane's title is bold as well as highlighted, so focus does not
   rest on colour alone.
@@ -1024,11 +1021,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   clustering in Settings > Text / Rendering for the previous scalar layout
   in new terminals. Applications can still toggle mode 2027; terminal resets
   restore each terminal's configured startup default.
-- On macOS, top tabs share the titlebar by default. They split the title
-  bar evenly from just past the window buttons, a single tab included, and
-  an empty lane is always left before the buttons at the end of the bar.
-  Empty strip space and a single tab, which stands for the window title,
-  drag the window and answer a double-click with the system action. A tab is
+- On macOS, top tabs share the title bar by default. Drag empty strip space
+  or a lone tab to move the window. Double-click to use the system title bar
+  action. A tab is
   at least `tab-min-width` wide, except with `scroll-tabbar = false` and in
   a window too narrow for even one tab; when more tabs are open than
   fit, the bar scrolls with its `‹ ›` buttons, the mouse wheel or a sideways
@@ -1080,9 +1075,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - Settings opens as a centred two-pane window: categories in a sidebar, a
   search field that finds settings by name, description or config key, a
   one-line description under every setting (short enough in English and
-  Spanish to show whole in a 1280x820 window at the default font size), and
-  values drawn as controls (On/Off pills, ‹ choice ›). Narrow windows fall
-  back to a single pane.
+  Spanish to show whole in a 1280x820 window at the default font size).
+  Narrow windows fall back to a single pane.
 - The command palette and the theme, layout and SSH pickers open as one
   centred card near the top of the window, with the query field above its
   results, and command labels highlight the characters that match the query.
@@ -1174,14 +1168,11 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   copy in Kettle, made while a slow read holds the clipboard waits two seconds
   and is then dropped, never applied later. A program that never hands over
   its text still keeps the clipboard from Kettle, and every clipboard action
-  gives up, until that program answers or exits. Clipboard text larger than
-  4 MiB is no longer put into the find bar, a text field
-  or a paste preview: the find bar says the query is too long, and a text
-  field pastes nothing and says why, as it now also does when the clipboard
-  timed out. This bounds the wait, not the memory a read takes: on macOS and
-  Windows the system copies the whole text, image or file list into Kettle
-  before Kettle can refuse it, so the 4 MiB limit bounds what Kettle keeps,
-  not what a read briefly holds.
+  gives up until that program answers or exits. Modal text fields, including
+  the Find query, reject clipboard reads over 4 MiB and show a notice on
+  rejection or timeout. Terminal text pastes use `paste-max-bytes` (64 MiB by
+  default). macOS and Windows may copy the entire clipboard object into Kettle
+  before Kettle can apply the limit.
 
 - A PNG pasted from the Linux clipboard is read up to 64 MiB (the X11 route
   allowed 256 MiB) and decoded with limits set before any pixel memory is
@@ -1688,7 +1679,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   and a release there opened it instead of acting cleanly. Dragging a
   tab in a window with several tabs moved the window too, instead of
   reordering the tab or tearing it off. Empty title-bar space and a lone
-  tab still move the window, and a double-click on empty space still zooms
+  tab still move the window. Double-clicking empty space uses the system
+  title bar action.
 
 - The outlines of Settings' fields, choices and switches, the search
   field, the category arrows and an off switch's knob were about 1.5:1. They
@@ -1697,25 +1689,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   Stand in an sRGB blend, which keeps 3:1). The panel's own outline and
   sidebar divider keep 3:1.
 
-- On a translucent window, text on the active tab was checked against the
-  theme's background rather than what the window shows over the desktop.
-  Over a light desktop the Cmd+N hint fell to about 3.2:1 at macOS's default
-  86%. In a focused window the title, hint and close glyph now keep 4.5:1
-  against the tab as it shows over a black or a white backdrop. On macOS,
-  which shows a translucent window a few levels brighter at both ends, the
-  backdrop is lifted by the amount one capture measured. Where no text colour
-  can reach 4.5:1, the active tab is drawn up to 10% more opaque over a solid
-  background; at 86% that is Blue Dolphin, Grass and Hot Dog Stand, and on
-  macOS also Fairyfloss and Ocean. It is never raised over an image,
-  starfield or transparent background, where it would show as a seam, and
-  past that limit the text is as clear as it can be. Linux's default 99%
-  window is translucent too, so its tab hints move by up to 7 levels.
-
-- In an unfocused window, tab titles and Cmd+N hints were dimmed to 3:1, as
-  low as 2.5:1 on a translucent window. Titles are still dimmed, but keep
-  4.5:1, because they name the tabs. The hints, which are for the keyboard,
-  are no longer drawn until the window is focused again; their space stays,
-  so nothing moves. The +, ▾ and × glyphs keep their 3:1.
+- Tab titles stay legible on translucent backgrounds. Where needed, the
+  active tab over a solid background uses up to 10% more opacity. Unfocused
+  tabs keep readable titles, and their controls keep at least 3:1 contrast.
 
 - The search bar's "No matches" fell to 4.45:1 on a translucent window,
   because the terminal showed through the bar. Over a translucent terminal

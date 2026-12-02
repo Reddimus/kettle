@@ -103,10 +103,9 @@ jobs:
           toolchain: 1.100.1
       - name: Linux deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev \
+          scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb
+            libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb dbus-daemon fonts-dejavu-core
       - run: cargo test --locked --workspace --no-fail-fast
       - name: No shipped binary enables a fuzzing feature
         run: scripts/check-no-fuzzing-feature.sh
@@ -164,8 +163,7 @@ jobs:
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev \
+          scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev
       # The root workspace excludes patched upstream crates. Exercise their
       # package-owned tests on every native release OS so a directly tagged
@@ -219,7 +217,7 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+          scripts/install-ci-linux-deps.sh gcc-aarch64-linux-gnu
           rustup target add aarch64-unknown-linux-gnu
           cargo build --locked --release --target aarch64-unknown-linux-gnu -p kettle
           cargo build --locked --profile media-worker --target aarch64-unknown-linux-gnu -p kettle-media-worker

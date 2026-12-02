@@ -14,9 +14,8 @@
 # adapter that isn't always available locally). `just gauntlet-full`
 # adds every one of those CI-only checks so a green `gauntlet-full` is
 # the closest local match to "every ci.yml step passed" — run it before
-# a release cut or before touching packaging/*, scripts/install*,
-# scripts/*manifest*.{py,ps1}, or the renderer, not just before a
-# routine commit.
+# a release cut or before changing packaging, installer or release scripts,
+# or the renderer.
 #
 # The supported development hosts are Linux and macOS. Platform-neutral Cargo
 # recipes still parse on Windows so the hosted compile/test leg can use them,
@@ -488,9 +487,9 @@ gauntlet: grapheme-tables-check bidi-tables-check conformance-adapter-self-test 
 # shellcheck, ruff, and typos (one-time). CI supplements the current-OS
 # vendor check with Linux + Windows native vendor legs.
 [unix]
-gauntlet-strict: gauntlet vendor-check deny audit shear static-checks tracked-audit fuzz-guard mermaid-check release-script-test
+gauntlet-strict: gauntlet vendor-check deny audit shear static-checks tracked-audit fuzz-guard mermaid-check release-script-test script-fixture-self-test
     @echo ""
-    @echo "STRICT GAUNTLET PASSED — core, patched crates, RustSec product/vendor audits, release preparation, the lru scope, deny (with the ttf-parser ban), shear, static checks, tracked-file audit, fuzzing guards, and mermaid rendering are green."
+    @echo "STRICT GAUNTLET PASSED — core, patched crates, RustSec product/vendor audits, release preparation, script fixtures, lru-scope, dbus-scope, deny (with the ttf-parser ban), shear, static checks, tracked-file audit, fuzzing guards, and mermaid rendering are green."
 
 # The FULL CI-equivalent gate: gauntlet-strict plus every packaging,
 # installer, update-manifest, and GPU-render check ci.yml runs that
@@ -499,10 +498,8 @@ gauntlet-strict: gauntlet vendor-check deny audit shear static-checks tracked-au
 # listed dependency performs a real check, and missing required tooling
 # fails. Needs a release build (several dependencies exercise
 # target/release/kettle); `release` runs once and is shared across every
-# recipe that needs it. Run this before a release cut, or before any change
-# to packaging/*, scripts/install*, scripts/*manifest*.{py,ps1}, or the
-# renderer; `gauntlet`/`gauntlet-strict` alone won't catch a regression
-# there.
+# recipe that needs it. Run this before a release cut or before changing
+# packaging, installer or release scripts, or the renderer.
 [unix]
 gauntlet-full: gauntlet-strict full-native-gates
     @echo ""

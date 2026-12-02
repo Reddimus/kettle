@@ -146,7 +146,7 @@ def scope_errors(
         actual = reached_sources.get(name, set())
         if actual != expected:
             errors.append(
-                f"{name} sources changed: expected {sorted(expected)}, "
+                f"{name} sources changed: expected {sorted(repr(source) for source in expected)}, "
                 f"got {sorted(repr(source) for source in actual)}"
             )
     for name in workspace_packages:

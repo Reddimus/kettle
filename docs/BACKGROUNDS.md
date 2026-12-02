@@ -11,8 +11,8 @@ needs no image file.
 
 ## The included starfield — a fixed built-in example (recommended)
 
-The built-in starfield draws a slow forward-flight effect with a GPU shader,
-without decoded image frames. Its speed, density and glow are fixed; the
+The built-in starfield draws a slow forward-flight effect on the CPU or GPU
+without decoded image frames. Its speed, density and glow are fixed. The
 general background controls below still apply. Enable it with:
 
 ```ini

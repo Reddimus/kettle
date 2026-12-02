@@ -39,9 +39,11 @@ class QualificationReceipts(unittest.TestCase):
             for i in range(3)
         ]
 
-    def test_all_six_need_300_repetitions_across_three_allocations(self):
+    def test_all_seven_need_300_repetitions_across_three_allocations(self):
         result = qualification.summarize(self.receipts())
         self.assertEqual(result["counts"], dict.fromkeys(qualification.SCENARIOS, 300))
+        self.assertEqual(len(result["counts"]), 7)
+        self.assertEqual(result["counts"]["window-app-id"], 300)
         self.assertEqual(result["allocations"], 3)
         with self.assertRaises(ValueError):
             qualification.summarize(self.receipts()[:2])
@@ -791,7 +793,7 @@ class CampaignAdmission(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(receipt["status"], "PASS")
         self.assertEqual(receipt["counts"], dict.fromkeys(qualification.SCENARIOS, 100))
-        self.assertEqual(calls, 600)
+        self.assertEqual(calls, 700)
 
     def test_first_failure_stops_without_retries_or_an_earned_pass(self):
         code, receipt, calls = self.campaign({"passed": False})

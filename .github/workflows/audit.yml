@@ -96,9 +96,8 @@ jobs:
             path: vendor
           - name: fuzz
             path: fuzz
-    # Budget cap. cargo-audit completes in <2 min; 10 min
-    # is 5× headroom for a slow advisory-DB fetch.
-    timeout-minutes: 10
+    # Allow for a slow advisory database fetch and the product scope guards.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,7 +124,8 @@ jobs:
       # 0.12.0 is the sole consumer; its Copy key cannot panic on drop and it
       # never calls that method. The scope guard pins both versions and
       # the complete inverse path. Remove this ignore when glyphon accepts
-      # lru >=0.18.2, then close #207.
+      # lru >=0.18.2, then close #207. RUSTSEC-2026-0370 through
+      # RUSTSEC-2026-0372 are checked separately by the D-Bus scope guard.
       - name: Audit product graph with scoped upstream exceptions
         if: matrix.workspace.name == 'product'
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0

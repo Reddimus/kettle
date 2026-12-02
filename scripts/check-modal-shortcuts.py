@@ -163,7 +163,7 @@ def check(kettle, out):
         )
     print(json.dumps({"results": results, "exit": live.proc.returncode}), flush=True)
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    if not all(results.values()):
+    if not all(value is True for value in results.values()):
         raise SystemExit("modal-shortcuts smoke: regression detected")
 
 

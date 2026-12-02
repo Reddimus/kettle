@@ -1,5 +1,5 @@
 # Auto-labels PRs by which files they touch — used by
-# `.github/workflows/labeler.yml` which calls `actions/labeler@v5`.
+# `.github/workflows/labeler.yml` which calls `actions/labeler@v7`.
 #
 # Each top-level key is a label name; the value is one or more glob
 # matchers. `any-glob-to-any-file` matches if ANY of the changed
@@ -57,6 +57,31 @@ cli:
       - any-glob-to-any-file:
           - "crates/kettle/**"
 
+ctl:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/kettle-ctl/**"
+
+remote:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/kettle-remote/**"
+
+state:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/kettle-state/**"
+
+test-support:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/kettle-test-support/**"
+
+update:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/kettle-update/**"
+
 # --- Cross-cutting ----------------------------------------------------
 
 docs:
@@ -93,6 +118,22 @@ packaging:
           - "packaging/**"
           - "scripts/install.sh"
           - "scripts/install-online.sh"
+          - "scripts/install-unix.py"
+          - "scripts/check-linux-installers.sh"
+          - "scripts/check-package-templates.sh"
+          - "scripts/package-manifest.py"
+          - "scripts/render-package-templates.py"
+          - "scripts/test-install-media.py"
+          - "scripts/test-install-online.py"
+          - "scripts/test-package-manifest.py"
+          - "scripts/test-package-templates.py"
+          - "scripts/release.sh"
+          - "scripts/make-update-manifest.py"
+          - "scripts/tag-release.sh"
+          - "scripts/test-release.py"
+          - "scripts/test-update-manifest.py"
+          - "scripts/test-verify-release-assets.py"
+          - "scripts/verify-release-assets.py"
           - "flake.nix"
 
 tests:
@@ -124,5 +165,4 @@ tooling:
           - ".editorconfig"
           - "Justfile"
           - "scripts/bench.sh"
-          - "rust-toolchain.toml"
           - ".githooks/**"

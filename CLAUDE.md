@@ -12,7 +12,7 @@ Keep the crate boundaries intact:
 |---|---|
 | `kettle-vt` | VT and ANSI escape parsing |
 | `kettle-core` | terminal state: grid, scrollback, selection, search |
-| `kettle-render` | GPU rendering |
+| `kettle-render` | CPU and GPU rendering |
 | `kettle-ui` | window, mux, and modal state |
 | `kettle-config` | config files, keybinds, themes |
 | `kettle-i18n` | Kettle-owned UI text, typed, in English and Spanish |

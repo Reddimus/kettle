@@ -83,6 +83,11 @@ class PackageTemplateTests(unittest.TestCase):
         (source / "docs/changelog").mkdir(parents=True)
         (source / "docs/changelog/1.0.md").write_text("history", encoding="utf-8")
         shutil.copytree(ROOT / "docs/licenses", source / "docs/licenses")
+        snippets = source / "shell-integration"
+        snippets.mkdir()
+        for name in ("kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1",
+                     "kettle-media-worker.bin", "kettle-media-worker.json"):
+            (snippets / name).write_text(name, encoding="utf-8")
         return source
 
     def assert_installed_licenses(self, source: Path, prefix: Path) -> None:
@@ -111,7 +116,7 @@ class PackageTemplateTests(unittest.TestCase):
             self.assert_installed_licenses(source, root / "package/usr")
 
     @unittest.skipUnless(shutil.which("ruby"), "Ruby is required to execute the Homebrew install method")
-    def test_homebrew_preserves_renderer_licenses(self) -> None:
+    def test_homebrew_preserves_licenses_without_copying_the_linux_capsule(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = self.seed_package(root)
@@ -165,6 +170,12 @@ Kettle.new.install
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_installed_licenses(source, root / "prefix")
+            docs = root / "prefix/share/doc/kettle"
+            self.assertEqual(
+                {path.name for path in (docs / "shell-integration").iterdir()},
+                {"kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1"},
+            )
+            self.assertFalse(list(docs.rglob("kettle-media-worker.*")))
 
     def run_renderer(
         self, root: Path, version: str = "9.8.7"
@@ -249,10 +260,6 @@ Kettle.new.install
             self.assertNotIn('\n      share = prefix/"share"\n', formula)
             self.assertIn(
                 '(share_dir/"doc/kettle").install "#{doc_dir}/#{f}"',
-                formula,
-            )
-            self.assertIn(
-                '(share_dir/"doc/kettle").install "#{doc_dir}/shell-integration"',
                 formula,
             )
             self.assertIn(

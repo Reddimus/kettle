@@ -75,7 +75,7 @@ PRs receive automated advisory review from Greptile under the
 | `crates/kettle-ui` | Event loop, windowing, splits/tabs, input, settings, media viewer |
 | `crates/kettle-core` | PTY lifecycle, grid state, search, links, and quick-select hints |
 | `crates/kettle-vt` | Escape/image extractors (kitty, Sixel, iTerm2, OSC 7/133) |
-| `crates/kettle-render` | `wgpu` pipelines, text shaping, chrome layout, and screenshots |
+| `crates/kettle-render` | CPU and GPU backends, text shaping, chrome layout, and screenshots |
 | `crates/kettle-config` | `key=value` parsing, themes, keybinds, palette, and SSH config |
 | `crates/kettle-i18n` | Build-time compiled English/Spanish UI catalogue |
 | `crates/kettle-state` | Atomic persistence, owner-trusted paths, and file locks |

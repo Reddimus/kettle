@@ -329,6 +329,38 @@ class ScriptRegressionTests(unittest.TestCase):
                 modal.check('kettle', Path(raw) / 'out')
         run.assert_not_called()
 
+    def test_modal_shortcuts_cannot_pass_when_the_clipboard_probe_is_skipped(self):
+        modal = load('check-modal-shortcuts')
+        live = Mock()
+        live.proc.returncode = 0
+        menu = {"items": ["sh"]}
+        geometry = iter((
+            {"tab_bar": {"new_tab_menu": {"x": 0, "y": 0, "width": 20, "height": 20}}},
+            {"context_menu": menu},
+            {"context_menu": menu},
+            {},
+        ))
+        live.json_ctl.side_effect = (
+            lambda command, *_: next(geometry) if command == "ui_geometry" else None
+        )
+
+        def capture(_live, path):
+            path.write_bytes(b"selected" if path.name == "vi-ordinary.png" else b"idle")
+
+        with tempfile.TemporaryDirectory() as raw, \
+             patch.object(modal, "RecordedLive", return_value=contextlib.nullcontext(live)), \
+             patch.object(modal, "clipboard_probe", return_value=contextlib.nullcontext(False)), \
+             patch.object(modal, "focus"), patch.object(modal, "key"), \
+             patch.object(modal, "screenshot", side_effect=capture), \
+             patch.object(modal.live_ui, "live_shell_command"), \
+             patch.object(modal.live_ui, "run"), contextlib.redirect_stdout(io.StringIO()):
+            out = Path(raw) / "out"
+            with self.assertRaisesRegex(SystemExit, "regression detected"):
+                modal.check("kettle", out)
+            results = json.loads((out / "results.json").read_text())
+            self.assertEqual(results["hint_command_keeps_mode"], "skipped: clipboard snapshot unavailable")
+            self.assertIs(results["ordinary_menu_still_dispatches"], True)
+
     def test_modal_probe_restores_snapshot_on_failure_and_declines_unsafe_snapshot(self):
         modal = load('check-modal-shortcuts')
         snapshot = {'ok': True, 'count': 42, 'items': [

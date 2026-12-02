@@ -326,12 +326,13 @@ ends inside the logical line, it is an immediate accuracy barrier: Kettle does
 not skip the uninspected cells, returns no continuation beyond them, and reports
 **Results limited** instead of claiming a definitive first, last, wrap, or
 no-match state. One nearby projection retains at most **65,536 match spans**.
-Signed grid coordinates keep negative scrollback rows valid. A separate bounded scan retains at most 65,536 spans for the exact total and
-current ordinal. It advances one engine call and at most 512 matches per turn,
-after the typing pause, and restarts on output, query changes or reflow. It shows
-**Results limited** when a capacity barrier prevents an exact count. Navigation
-and visible highlights have independent scanner progress. Search state belongs to the OS window, while
-the last query is remembered per pane within that window.
+Signed grid coordinates keep negative scrollback rows valid. After a typing
+pause, a separate scan retains up to 65,536 spans for the exact total and
+current match number. The 8 ms turn budget gives navigation three quarters and
+counting one quarter. Counting restarts on output, query changes or reflow
+and shows **Results limited** if a capacity barrier prevents an exact count.
+Navigation and visible highlights keep independent progress. Search state
+belongs to the OS window, which remembers the last query per pane.
 
 `Enter` follows the configured default direction and `Shift+Enter` reverses it;
 `F3` / `Shift+F3` are always Next / Previous, and so are `Cmd+G` / `Shift+Cmd+G`
@@ -721,11 +722,12 @@ Once per run, the first plain primary-button drag that selects text shows
 (**Option-drag** on macOS). The hint stays throughout the drag and for eight
 seconds after release, then leaves. Focus loss, a pane switch, a modal,
 typing or removing the selection dismisses it permanently for that run.
-It takes priority over the link-hover hint; quick-select instructions take
-priority over it. It reserves no terminal cells or pointer input. A screen
-reader receives one polite Status announcement with the full instructions,
-also available in Copy's accessible description. English and Spanish use the
-same physical modifiers regardless of `macos-option-as-alt`.
+The selection hint comes first. A hovered link's open gesture follows on the
+same line if both fit. Quick-select instructions take priority over both. The
+hint reserves no terminal cells or pointer input. A screen reader receives one
+polite Status announcement with the full instructions. Copy's accessible
+description also includes the selection gestures. English and Spanish use
+the same physical modifiers regardless of `macos-option-as-alt`.
 
 The terminal context menu enables **Copy** only when the focused pane has
 selected text. After a plain click clears the selection, reopening the menu

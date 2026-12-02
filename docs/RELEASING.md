@@ -386,6 +386,6 @@ expected to fail.
   release workflow's macOS package job, in the protected `macos-signing`
   environment, signs, notarizes, staples, and Gatekeeper-assesses the app it
   publishes.
-- `scripts/verify-release-assets.py` intentionally accepts only draft-release
-  API responses. It protects the publish transition in `release.yml`; after
-  publication, use the sidecars and signed-manifest procedure above.
+- `scripts/verify-release-assets.py` checks the exact hosted asset set before
+  publication (its default draft mode). Use `--expected-state published` to
+  recheck the public release against the local assets.

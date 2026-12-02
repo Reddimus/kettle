@@ -465,12 +465,12 @@ campaign and startup outlier remain inconclusive. These entries stay open.
   format a paste asks for: `CF_UNICODETEXT`, which `GlobalSize` sizes only
   afterwards, the `PNG` and `CF_DIBV5` images, which `get_vec` copies whole
   and arboard decodes under the `image` crate's defaults, and the `CF_HDROP`
-  file list. A 1 GiB text therefore costs Kettle about 1 GiB on the worker
-  thread before the 4 MiB refusal. This follows from how user32 hands
-  clipboard memory across processes and was not measured; the native test's
-  owner runs in the test process, where no copy is made. The text reader
-  sizes text by its allocation, so a short text in an allocation over 4 MiB
-  is refused.
+  file list. A 1 GiB text can therefore cost about 1 GiB on the worker before
+  rejection. This is an estimate for cross-process user32 copying. The native
+  test keeps the clipboard owner in the same process. The reader checks the
+  allocation size, so a short string in a large allocation can also be refused.
+  The read cap is 4 MiB for modal text fields and `paste-max-bytes` for the
+  terminal (64 MiB by default).
 
   An owner that never answers: the worker thread waits for it inside
   `stringForType:` on macOS, or inside `GetClipboardData` on Windows. The

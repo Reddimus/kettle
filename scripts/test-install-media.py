@@ -30,6 +30,10 @@ class MediaInstallTests(unittest.TestCase):
         )
         shutil.copytree(ROOT / "docs/licenses/tokyonight.nvim",
                         self.package / "docs/licenses/tokyonight.nvim")
+        shutil.copytree(ROOT / "docs/licenses/merman", self.package / "docs/licenses/merman")
+        shutil.copytree(ROOT / "shell-integration", self.package / "shell-integration")
+        for name in ("LICENSE", "NOTICE"):
+            shutil.copy2(ROOT / name, self.package / name)
         self.gui = self.package / "kettle"
         self.gui.write_text("#!/bin/sh\nprintf 'kettle 5.0.0\\n'\n", encoding="ascii")
         self.gui.chmod(0o755)
@@ -92,6 +96,8 @@ class MediaInstallTests(unittest.TestCase):
             shutil.copy2(self.package / name, scripts / name)
         shutil.copytree(self.package / "packaging", source / "packaging")
         shutil.copytree(self.package / "docs", source / "docs")
+        for name in ("LICENSE", "NOTICE"):
+            shutil.copy2(self.package / name, source / name)
         for profile, binary in (
             ("release", "kettle"),
             ("media-worker", "kettle-media-worker"),
@@ -195,28 +201,44 @@ class MediaInstallTests(unittest.TestCase):
             (release / "kettle-media-worker").read_bytes(), worker.read_bytes()
         )
 
-    def test_tokyonight_license_bytes_are_recorded_replaced_and_removed(self):
+    def test_all_license_bytes_are_recorded_replaced_and_removed(self):
+        sources = [self.package / name for name in ("LICENSE", "NOTICE")]
+        sources.extend(
+            path for path in sorted((self.package / "docs/licenses").rglob("*"))
+            if path.is_file()
+        )
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for name in ("LICENSE", "README.md"):
-            source = self.package / "docs/licenses/tokyonight.nvim" / name
-            installed = self.prefix / "share/doc/kettle/docs/licenses/tokyonight.nvim" / name
+        for source in sources:
+            installed = self.prefix / "share/doc/kettle" / source.relative_to(self.package)
             self.assertEqual(installed.read_bytes(), source.read_bytes())
             self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
             source.write_bytes(source.read_bytes() + b"\nUpdated distribution fixture\n")
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         manifest = json.loads((self.prefix / "share/kettle/install-files.json").read_text())
-        for name in ("LICENSE", "README.md"):
-            relative = f"share/doc/kettle/docs/licenses/tokyonight.nvim/{name}"
-            expected = (self.package / "docs/licenses/tokyonight.nvim" / name).read_bytes()
+        self.assertLess(len(manifest["files"]), 128)
+        self.assertLess(len(manifest["directories"]), 128)
+        for source in sources:
+            relative = f"share/doc/kettle/{source.relative_to(self.package)}"
+            expected = source.read_bytes()
             self.assertEqual((self.prefix / relative).read_bytes(), expected)
             record = next(record for record in manifest["files"] if record["path"] == relative)
             self.assertEqual(record["sha256"], hashlib.sha256(expected).hexdigest())
             self.assertEqual(record["size"], len(expected))
         result = self.run_installer("--uninstall")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse((self.prefix / "share/doc/kettle/docs/licenses/tokyonight.nvim").exists())
+        self.assertFalse((self.prefix / "share/doc/kettle").exists())
+
+    def test_merman_license_tree_refuses_a_symlinked_subdirectory(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "LICENSE").write_bytes(b"unrelated")
+        (self.package / "docs/licenses/merman/extra").symlink_to(outside)
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Merman license directory is not a directory", result.stderr)
+        self.assertFalse(self.prefix.exists())
 
     def test_tokyonight_license_sources_and_destinations_refuse_symlinks(self):
         source = self.package / "docs/licenses/tokyonight.nvim/LICENSE"
@@ -267,7 +289,7 @@ class MediaInstallTests(unittest.TestCase):
         recipe = (
             (ROOT / "docs/INSTALL.md")
             .read_text()
-            .split('type **"kettle"** to launch. To remove everything later:', 1)[1]
+            .split("### Uninstalling", 1)[1]
             .split("```sh\n", 1)[1]
             .split("\n```", 1)[0]
         )
@@ -979,8 +1001,8 @@ module._uninstall(arguments)
         self.assertFalse(journal.exists() or backup.exists())
 
     def test_files_only_the_updater_writes_are_adopted_from_a_first_update(self):
-        # install.sh never installs the license notices or the changelog
-        # archives; the first self-update journals them with no record yet.
+        # The first self-update can journal release docs the installer did
+        # not record.
         for state in ("installed", "restored"):
             with self.subTest(state=state):
                 if self.prefix.exists():
@@ -989,11 +1011,11 @@ module._uninstall(arguments)
                 self.assertEqual(installed.returncode, 0, installed.stderr)
                 manifest_path = self.prefix / "share/kettle/install-files.json"
                 recorded = {r["path"] for r in json.loads(manifest_path.read_text())["files"]}
-                self.assertNotIn("share/doc/kettle/LICENSE", recorded)
+                self.assertNotIn("share/doc/kettle/README.md", recorded)
                 journal, backup = self.interrupted_self_update()
                 document = json.loads(journal.read_text())
                 written = {
-                    "share/doc/kettle/LICENSE": b"license from the update",
+                    "share/doc/kettle/README.md": b"readme from the update",
                     "share/doc/kettle/docs/changelog/CHANGELOG-4.x.md": b"4.x",
                 }
                 for relative, data in written.items():

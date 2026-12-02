@@ -10,6 +10,9 @@
 | `Shift+click` (then drag) | Extend from the anchor or start a selection, bypassing app mouse reporting. Combine with `Option`/`Alt` for a block. |
 | `Shift+right-click` | Extend to the pointer when clicking outside the selection; right-clicking inside opens the context menu. |
 
+If an app captures the mouse, Kettle can briefly show an in-pane hint to hold
+`Shift` for terminal selection and the context menu.
+
 By default (`copy-on-select = true`), releasing a drag, or double- or
 triple-clicking, copies text to the clipboard right away (and updates `PRIMARY`
 for middle-click paste on Linux). To copy manually, use `Cmd+C` on macOS,
@@ -32,9 +35,10 @@ explicit copy leaves the clipboard untouched unless `smart-copy = false`.
 ## Links and quick-select hints
 
 `Cmd+click` (macOS) or `Ctrl+click` opens a detected URL or path; set
-`link-single-click = true` to open with a plain click. Hovering a link shows a
-hand cursor, an accent underline, and a destination tooltip displaying the open
-gesture. Detected URLs and paths stay unstyled at rest unless
+`link-single-click = true` to open with a plain click. Hovering a link shows an
+accent underline and a tooltip with the destination and open gesture. The
+cursor becomes a hand when you hold `Cmd` or `Ctrl` for the open gesture, or
+when single-click opening is enabled. Detected URLs and paths stay unstyled at rest unless
 `link-underline = always` adds a subtle line, while explicit OSC 8 hyperlinks
 keep a dotted underline. Selecting across a link hides hover decoration on the
 selected portion.

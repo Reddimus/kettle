@@ -1,7 +1,7 @@
 # Kettle architecture
 
 Kettle splits PTY streams through a dedicated image-protocol extractor ahead of
-the VT engine, maintains a shared terminal grid rendered each frame by `wgpu`,
+the VT engine, draws a shared terminal grid with its CPU or `wgpu` renderer,
 and routes prompts, working directories, images, titles, and clipboard updates
 to the UI over typed channels.
 
@@ -93,7 +93,7 @@ graph TD
     ui --> media
     i18n["kettle-i18n<br/>typed UI text catalogue · English and Spanish<br/>generated at build time · no runtime parsing"]
     ctl["kettle-ctl<br/>agent control-plane: NDJSON protocol · CtlPolicy · local-IPC transport<br/>(Unix socket / Windows named pipe) · discovery + presence registries · blocking client"]
-    render["kettle-render<br/>wgpu · glyphon text · quad &<br/>image/overlay pipelines · --screenshot · offscreen self-test"] --> core
+    render["kettle-render<br/>CPU and wgpu backends · text shaping<br/>image and overlay rendering · --screenshot · offscreen self-test"] --> core
     render --> cfg
     render --> i18n
     core["kettle-core<br/>portable-pty · alacritty_terminal+vte · pump + parser workers<br/>regex/smart-case search · links · image/virtual/anim/relative registries"] --> vt
@@ -2279,8 +2279,8 @@ retain their separate reorder/tear-off/re-dock gestures.
 `app::chrome::titlebar_tab_layout` lays out the macOS title bar strip, while
 `linux_two_row_tab_geometry_in` handles multi-tab GNOME headers. On macOS,
 tabs sit centered horizontally around the window midline inside symmetric end
-reserves (`base_side = left_inset.max(controls_w)`, plus `TITLEBAR_DRAG_LANE_SIDE`
-= 24 pt on each side), with no Settings gear on the title bar. When a window
+reserves of `left_inset.max(controls_w)` plus a 24 pt drag lane
+(`TITLEBAR_DRAG_LANE_SIDE`) on each side. Settings lives in the new-tab menu. When a window
 narrows past what symmetric reserves can fit at `tab-min-width`, the right end
 fixes to `+ ▾` plus the drag lane and the tab lane uses the full available
 middle span; below `tab-min-width`, weighted `scroll-tabbar` overflow keeps

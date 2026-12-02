@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kettle — pre-commit hook (opt-in)
 #
-# Runs the local-only quality gate kettle's CONTRIBUTING.md
+# Runs the local quality gate described in CONTRIBUTING.md.
 # Keep doc-only / CI-only / license-only commits fast by skipping the heavy
 # Rust gate when ONLY unembedded paths change (CHANGELOG.md, docs/*,
 # packaging/*, .github/*, .githooks/*, NOTICE, LICENSE, SECURITY.md,
@@ -37,7 +37,7 @@ set -euo pipefail
 # If any shell scripts or hooks are touched, run shellcheck against them BEFORE
 # the doc-only early exit so hook-only commits are still shellcheck-verified.
 # Exclude deleted paths from direct linters, and use an array so a legal path
-# containing spaces remains one argument.
+# containing spaces remains one argument. In a case pattern, * also matches /.
 shell_changes=()
 while IFS= read -r -d '' path; do
     case "$path" in

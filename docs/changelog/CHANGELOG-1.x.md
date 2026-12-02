@@ -7456,15 +7456,8 @@ contracts that landed in this cycle batch.
   before they try to build.
 
 ### Internal
-- **Image drift guard now covers every `docs/*.md`, not just README.**
-  Cycle 223's `readme_referenced_images_exist` only scanned the
-  root README. [`docs/UX-COMPARISON.md`](https://github.com/Reddimus/kettle/blob/v5.1.0/docs/UX-COMPARISON.md) already embeds two images
-  (`kettle-showcase.png` + `refs/xterm.png`) — same forgotten-
-  commit / rename / broken-image-on-github regression risk. The
-  guard now walks `docs/*.md` and resolves each `![…](path)`
-  against the doc's own directory (README's `docs/images/…` and
-  [UX-COMPARISON](https://github.com/Reddimus/kettle/blob/v5.1.0/docs/UX-COMPARISON.md)'s `images/…` both need to work). Renamed test
-  `readme_referenced_images_exist` → `user_facing_doc_images_exist`.
+- The image test now checks local image links in the README and user guides
+  relative to each document's directory.
 
 ### Added
 - **README now embeds a kettle hero image

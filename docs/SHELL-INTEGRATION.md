@@ -7,8 +7,8 @@ of the terminal grid so they never corrupt output.
 
 | Action | Default shortcut |
 | --- | --- |
-| Jump to previous prompt | `Ctrl+Up` |
-| Jump to next prompt | `Ctrl+Down` |
+| Jump to previous prompt | `Ctrl+Up`, or `Cmd+Up` on macOS |
+| Jump to next prompt | `Ctrl+Down`, or `Cmd+Down` on macOS |
 
 Rebind these with `keybind = ctrl+up=prev_prompt` / `next_prompt`. When prompt
 history exists, **Previous Prompt** and **Next Prompt** also appear in the
@@ -16,10 +16,13 @@ context menu below **Find…**.
 
 ## Automatic integration
 
-With `shell-integration = auto` (default on macOS and Linux), new `bash`,
-`zsh`, and `fish` panes load Kettle's bundled hooks without touching your
-startup files (`off` disables injection; older booleans still work). Hooks
-emit OSC 7 working directories and OSC 133 prompt/command marks.
+On macOS and Linux, Kettle loads bundled hooks for new Bash, Zsh, and Fish
+panes by default (`shell-integration = auto`, also accepted as `true`).
+Set `shell-integration = off` to turn it off. For macOS system Bash 3.2,
+use the [manual Bash snippet](#enabling-it-manually-in-your-shell).
+
+The hooks emit OSC 7 working directories and OSC 133 prompt and command marks.
+Kettle loads them without editing your startup files:
 
 - **Zsh:** Uses a borrowed, owner-checked `ZDOTDIR` that sources your startup
   files (`.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`, including `.zwc` files),
@@ -164,10 +167,11 @@ The default `ask-before-closing = busy` asks the PTY whether a program is
 running, so it needs no integration: idle shells close without asking, and panes
 running `vim`, `ssh`, or another job ask first. When the PTY cannot report a
 pane's foreground job, `busy` falls back to integration: the pane counts as
-running unless its shell is idle at a prompt. The `busy-or-multiple`,
-`multiple-terminals`, and `always` modes count a pane as idle only when
-integration shows its shell at a prompt, so without integration a multi-pane
-close asks under all three. See
+running unless its shell is idle at a prompt. `busy-or-multiple` uses that
+same PTY check, including for a one-pane close. For multi-pane closes, both
+`busy-or-multiple` and `multiple-terminals` also ask if any pane lacks an
+idle prompt mark. `always` asks for any close unless every pane has exited
+or is idle at an integrated prompt. See
 [`ask-before-closing`](CONFIG.md#extended-keys).
 
 ### Command correlation

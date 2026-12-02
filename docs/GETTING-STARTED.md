@@ -158,9 +158,21 @@ within a **64 MB** inline-grid budget estimate by default (`scrollback` and
 `scrollback-bytes`), compressing older rows in cold storage so ordinary lines
 use far less resident memory. It marks the top once trimmed with **Start of
 kept history**, and shows a **↓ N lines** button at the bottom right
-(`Ctrl+End` by default) to snap back to live output.
+(`Ctrl+End` by default) to snap back to live output. See
+[Scrolling settings](SETTINGS.md#scrolling) and [key bindings](CONFIG.md#keys).
 
 ## 6. Troubleshooting
+
+- **Config changes have no effect:** Run `kettle --config-path` to find the
+  active file, then `kettle --check-config` to check its syntax.
+- **Glyphs are missing or drawn as boxes:** Set `font-family` to an installed
+  font that includes those glyphs.
+- **Colors or keys break over SSH:** Check that the remote session has
+  `TERM=xterm-256color` and matching terminfo. Use `ssh-host` to save the
+  destination for the SSH launcher.
+- **Prompt jumps or command marks are missing:** Check
+  [shell integration](SHELL-INTEGRATION.md#automatic-integration). The macOS
+  system Bash 3.2 needs the [manual hook](SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell).
 
 - **Change text size:** Use **Settings → Appearance → Font size**, or press
   `Ctrl++` / `Ctrl+-` (`Cmd++` / `Cmd+-` on macOS).

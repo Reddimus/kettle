@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repeat the six Linux UI scenarios against one fixed artifact."""
+"""Repeat the seven Linux UI scenarios against one fixed artifact."""
 
 import argparse
 import hashlib
@@ -20,6 +20,7 @@ SCENARIOS = (
     "program-keys",
     "color-scheme",
     "steady-uploads",
+    "window-app-id",
 )
 REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "scripts/check-live-ui-smoke.py"
