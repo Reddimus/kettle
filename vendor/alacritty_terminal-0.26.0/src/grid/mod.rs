@@ -12,6 +12,7 @@ use crate::index::{Column, Line, Point};
 use crate::term::cell::{Flags, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
+pub mod cold;
 #[cfg(test)]
 mod compact_tests;
 pub mod resize;

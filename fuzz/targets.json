@@ -11,6 +11,8 @@
     { "name": "ffprobe", "crates": ["kettle-media-native"], "nightly": 600 },
     { "name": "ctl", "crates": ["kettle-ctl"], "nightly": 600 },
     { "name": "update", "crates": ["kettle-update"], "nightly": 600 },
-    { "name": "config", "crates": ["kettle-config"], "nightly": 600 }
+    { "name": "config", "crates": ["kettle-config"], "nightly": 600 },
+    { "name": "cold_codec", "crates": ["kettle-core"], "nightly": 600 },
+    { "name": "cold_decode", "crates": ["kettle-core"], "nightly": 600 }
   ]
 }

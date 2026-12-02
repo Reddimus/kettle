@@ -18,6 +18,9 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+# The cold scrollback codec's entry points live in the vendored engine
+# (patched below), not in a Kettle crate.
+alacritty_terminal = { version = "0.26.0", default-features = false, features = ["fuzzing"] }
 kettle-config = { path = "../crates/kettle-config", features = ["fuzzing"] }
 kettle-core = { path = "../crates/kettle-core", features = ["fuzzing"] }
 kettle-ctl = { path = "../crates/kettle-ctl", features = ["fuzzing"] }
@@ -121,6 +124,20 @@ bench = false
 [[bin]]
 name = "config"
 path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cold_codec"
+path = "fuzz_targets/cold_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cold_decode"
+path = "fuzz_targets/cold_decode.rs"
 test = false
 doc = false
 bench = false
