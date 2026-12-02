@@ -11,7 +11,8 @@
 //! replies to the program in proportion to what it sent.
 
 use super::*;
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::cold::codec::Caps;
+use alacritty_terminal::grid::{ColdConfig, Scroll, with_cold_config};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{MIN_COLUMNS, MIN_SCREEN_LINES};
@@ -330,77 +331,113 @@ const SELECTION_CAP: usize = 64 * 1024;
 /// that matches everywhere.
 const PATTERNS: [&str; 6] = ["e", r"\w+", "^", "$", "(?i)HTTP", "."];
 
+/// Pick a tiny hot ring (`1..=8` rows) and either tiny or product cold-store
+/// caps from the script's size bytes so short fuzz inputs spill into cold
+/// storage and exercise block sealing, carry, promotion and lazy reflow.
+fn fuzz_cold_config(columns: u8, rows: u8) -> ColdConfig {
+    const TEXT: [usize; 4] = [1, 16, 64, 256];
+    const ATTR: [usize; 4] = [1, 24, 96, 256];
+    const LAYOUT: [usize; 4] = [1, 24, 96, 256];
+    const RECS: [usize; 4] = [1, 2, 4, 8];
+    const SEG_CELLS: [usize; 4] = [1, 8, 32, 128];
+    const SEG_TEXT: [usize; 4] = [1, 16, 64, 256];
+
+    let hot = usize::from((columns ^ rows) & 0x07) + 1;
+    let mix = columns.wrapping_mul(17).wrapping_add(rows.wrapping_mul(31));
+    let caps = if mix & 0x03 == 0 {
+        Caps::PRODUCT
+    } else {
+        let a = usize::from(mix >> 2);
+        let b = usize::from(columns.rotate_left(3) ^ rows);
+        Caps {
+            block_text: TEXT[a & 3],
+            block_attr: ATTR[(a >> 2) & 3],
+            block_layout: LAYOUT[(a >> 4) & 3],
+            block_records: RECS[b & 3],
+            seg_cells: SEG_CELLS[(b >> 2) & 3],
+            seg_text: SEG_TEXT[(b >> 4) & 3],
+        }
+    };
+    ColdConfig {
+        hot: Some(hot),
+        caps,
+    }
+}
+
 /// Run `data` as a script against a pane: its first two bytes pick the
-/// starting size, and the rest is PTY bytes, with `0xff` and a call byte
-/// (and that call's two argument bytes) between them.
+/// starting size (and cold-store configuration), and the rest is PTY bytes,
+/// with `0xff` and a call byte (and that call's two argument bytes) between
+/// them.
 pub fn term(data: &[u8]) {
     let [columns, rows, data @ ..] = data else {
         return;
     };
-    let mut harness = SyncGraphicsHarness::sized(
-        usize::from(*columns) % 160 + 1,
-        usize::from(*rows) % 48 + 1,
-        TermConfig {
-            scrolling_history: 200,
-            ..TermConfig::default()
-        },
-        false,
-    );
-    let mut history = 200;
-    let mut sent = 0usize;
-    let mut read = Vec::new();
-    let mut calls = 0;
-    let mut bytes = data.iter().copied();
-    while let Some(byte) = bytes.next() {
-        if byte != CALL {
-            read.push(byte);
-            continue;
-        }
-        let Some(call) = bytes.next() else { break };
-        if call == 0 {
-            read.push(CALL);
-            continue;
+    with_cold_config(Some(fuzz_cold_config(*columns, *rows)), || {
+        let mut harness = SyncGraphicsHarness::sized(
+            usize::from(*columns) % 160 + 1,
+            usize::from(*rows) % 48 + 1,
+            TermConfig {
+                scrolling_history: 200,
+                ..TermConfig::default()
+            },
+            false,
+        );
+        let mut history = 200;
+        let mut sent = 0usize;
+        let mut read = Vec::new();
+        let mut calls = 0;
+        let mut bytes = data.iter().copied();
+        while let Some(byte) = bytes.next() {
+            if byte != CALL {
+                read.push(byte);
+                continue;
+            }
+            let Some(call) = bytes.next() else { break };
+            if call == 0 {
+                read.push(CALL);
+                continue;
+            }
+            sent += read.len();
+            harness.feed(&std::mem::take(&mut read));
+            if calls == MAX_CALLS {
+                continue;
+            }
+            calls += 1;
+            let (a, b) = (bytes.next().unwrap_or(0), bytes.next().unwrap_or(0));
+            match call % 6 {
+                1 => harness.resize(usize::from(a) % 400 + 1, usize::from(b) % 120 + 1, history),
+                2 => {
+                    history = usize::from(a) * 16;
+                    let options = TermConfig {
+                        scrolling_history: history,
+                        ..TermConfig::default()
+                    };
+                    lock(&harness.term).set_options(options);
+                }
+                3 => lock(&harness.term).scroll_display(Scroll::Delta(i32::from(a as i8))),
+                4 => select(&harness.term, a, b),
+                5 => search_within_bounds(&harness.term, PATTERNS[usize::from(a) % PATTERNS.len()]),
+                _ => check(&harness.term),
+            }
         }
         sent += read.len();
-        harness.feed(&std::mem::take(&mut read));
-        if calls == MAX_CALLS {
-            continue;
-        }
-        calls += 1;
-        let (a, b) = (bytes.next().unwrap_or(0), bytes.next().unwrap_or(0));
-        match call % 6 {
-            1 => harness.resize(usize::from(a) % 400 + 1, usize::from(b) % 120 + 1, history),
-            2 => {
-                history = usize::from(a) * 16;
-                let options = TermConfig {
-                    scrolling_history: history,
-                    ..TermConfig::default()
-                };
-                lock(&harness.term).set_options(options);
-            }
-            3 => lock(&harness.term).scroll_display(Scroll::Delta(i32::from(a as i8))),
-            4 => select(&harness.term, a, b),
-            5 => search_within_bounds(&harness.term, PATTERNS[usize::from(a) % PATTERNS.len()]),
-            _ => check(&harness.term),
-        }
-    }
-    sent += read.len();
-    harness.feed(&read);
-    check(&harness.term);
-    let replied: usize = harness
-        .replies
-        .try_iter()
-        .filter_map(|event| match event {
-            TermEvent::PtyWrite(reply) => Some(reply.len()),
-            _ => None,
-        })
-        .sum();
-    // A query of a few bytes may draw a reply of a few dozen; nothing should
-    // answer more than that, however the queries are arranged.
-    assert!(
-        replied <= sent * 64 + 4096,
-        "{replied} reply bytes for {sent} sent"
-    );
+        harness.feed(&read);
+        check(&harness.term);
+        let replied: usize = harness
+            .replies
+            .try_iter()
+            .filter_map(|event| match event {
+                TermEvent::PtyWrite(reply) => Some(reply.len()),
+                _ => None,
+            })
+            .sum();
+        // A query of a few bytes may draw a reply of a few dozen; nothing should
+        // answer more than that, however the queries are arranged.
+        assert!(
+            replied <= sent * 64 + 4096,
+            "{replied} reply bytes for {sent} sent"
+        );
+    });
 }
 
 fn lock(term: &SharedTerm) -> std::sync::MutexGuard<'_, Term<EventProxy>> {
@@ -464,6 +501,12 @@ fn check(term: &SharedTerm) {
         (0..rows as i32).contains(&cursor.line.0) && cursor.column.0 < columns,
         "cursor {cursor:?} in a {columns}x{rows} grid"
     );
+    if let Some(store) = term.grid().cold_store() {
+        store.check_invariants();
+    }
+    if let Some(store) = term.primary_grid().cold_store() {
+        store.check_invariants();
+    }
     for link in crate::links::links(&term) {
         assert!(
             link.row < rows && link.start_col <= link.end_col && link.end_col < columns,
@@ -501,6 +544,10 @@ mod tests {
             b"\x1b_Ga=T,f=32,s=1,v=1;AAAA/w==\x1b\\\x1b[?2026h\x1b_Ga=T,f=32,s=1,v=1;AAAA/w==\x1b\\\x1b[?2026l".to_vec(),
             b"\x1bPq#0;2;100;0;0#0~~~~\x1b\\\x1b[2Ssrc/main.rs:12:4 error\r\n\x1b[2T".to_vec(),
             "\u{2029}\u{202e}rtl\u{202c} line\x1b[?7lno wrap at the edge of the line here\x1b[?7h".into(),
+            // Enough wrapped, wide, and linked lines to spill past a 1..=8 row
+            // hot ring into cold blocks before resize, scroll, selection, and search.
+            "01\r\n02\r\n03\r\n04\r\n05\r\n06\r\n07\r\n08\r\n09\r\n10\r\n11 \u{754c}\u{754c} https://example.com/cold\r\n12 long wrapped line with spaces   \r\n"
+                .into(),
         ]
     }
 
@@ -574,5 +621,48 @@ mod tests {
         lock(&harness.term).grid_mut().cursor.point.column = Column(4);
         let term = harness.term.clone();
         assert!(std::panic::catch_unwind(move || check(&term)).is_err());
+    }
+
+    /// Repeating a character 65,535 times on a 4-column grid under 1-byte cold
+    /// block caps seals a block every row and head-trims at the line cap on
+    /// every scroll; both open-block resume and multi-block prefix eviction
+    /// must stay O(1) per row rather than walking all sealed prefix blocks.
+    #[test]
+    fn repeating_an_open_line_under_tiny_caps_stays_bounded() {
+        let input: [&[u8]; 9] = [
+            b"\x03\x02\x1b[65535C\x1b[../65535B\x1b[65535",
+            b"\x1b@[65535P\x1b[65535\xad\xe4AAAAAAA",
+            b"mbinin\xd4, \x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92wide ",
+            b"\xe4\xb8\x96\xe7\x95\x8c and r\x1b[65535\xe5\x00b\x00",
+            b"/.e\xcc\x81\xcc\x82\xcc\xbb combi\x13\x18ning, ",
+            b";\xf0\x9f\x91\xa9\xe2\x80\xf0\x92\x9f\x8d\xbb\r\n",
+            b"\xff\x01\x09\x05\xff\x02\x01\x00\xff535I\x03\xc8\x00",
+            b"\xff\x04\x01\x03\xff\x05\x01\x00wide\xf0\x9f\x92\xb6",
+            b"\r\n\xff\x01\x03\x02\x09",
+        ];
+        term(&input.concat());
+    }
+
+    #[test]
+    fn fuzz_cold_config_covers_tiny_hot_ring_and_both_cap_modes() {
+        let mut saw_product = false;
+        let mut saw_tiny = false;
+        let mut hots = [false; 9];
+        for c in 0u8..=31 {
+            for r in 0u8..=31 {
+                let cfg = fuzz_cold_config(c, r);
+                let hot = cfg.hot.expect("fixed tiny hot ring");
+                assert!((1..=8).contains(&hot), "hot ring {hot} out of 1..=8");
+                hots[hot] = true;
+                if cfg.caps == Caps::PRODUCT {
+                    saw_product = true;
+                } else {
+                    assert!(cfg.caps.block_text <= 256);
+                    saw_tiny = true;
+                }
+            }
+        }
+        assert!(saw_product && saw_tiny);
+        assert!(hots[1..=8].iter().all(|&seen| seen));
     }
 }

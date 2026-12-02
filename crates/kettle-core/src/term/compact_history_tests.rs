@@ -206,3 +206,182 @@ fn session_snapshot_of_compact_rows_matches_screen_rows() {
     assert_eq!(from_history.len(), 9);
     assert_eq!(from_history, from_screen);
 }
+
+/// Exact filler payload matching the 100-character scaling workload: one needle
+/// line on the oldest history row followed by `history_lines + screen_rows - 2`
+/// filler lines so `grid.history_size() == history_lines` and `topmost_line()`
+/// holds the needle.
+fn scaling_payload(history_lines: usize, screen_rows: usize) -> Vec<u8> {
+    const ALPHA: &str = "abcdefghijklmnoprstuvwxyz0123456789 -";
+    let pattern: String = ALPHA.repeat(12);
+    let total_lines = history_lines + screen_rows - 1;
+    let mut out = String::with_capacity(total_lines * 102);
+    out.push_str("Qq");
+    for _ in 0..98 {
+        out.push('=');
+    }
+    out.push_str("\r\n");
+    let mut head = [0u8; 10];
+    for i in 1..total_lines {
+        let mut n = i;
+        for slot in (0..9).rev() {
+            head[slot] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        head[9] = b' ';
+        out.push_str(std::str::from_utf8(&head).unwrap());
+        let k = i % 97;
+        out.push_str(&pattern[k..k + 90]);
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
+/// Total bytes held for scrollback history: cold store bytes plus hot-ring rows.
+fn history_memory_bytes(grid: &Grid<Cell>) -> (usize, usize) {
+    let cold = grid.cold_store().map_or(0, |store| store.stored_bytes());
+    let hot: usize = (grid.ring_top_line().0..0)
+        .map(|line| {
+            grid.with_row(Line(line), |row| {
+                std::mem::size_of::<alacritty_terminal::grid::Row<Cell>>()
+                    + row.capacity() * std::mem::size_of::<Cell>()
+            })
+        })
+        .sum();
+    (cold, hot)
+}
+
+fn growth_exponent(y1: f64, y2: f64, n1: f64, n2: f64) -> f64 {
+    (y2 / y1).ln() / (n2 / n1).ln()
+}
+
+/// Print time, history memory (`ColdStore::stored_bytes` + hot ring), and
+/// full-history search time at 10k, 100k, and 1M lines: each metric must scale
+/// with growth exponent under 1.1.
+#[test]
+#[ignore = "scaling; run with --release -- --ignored --nocapture"]
+fn scrollback_scaling_10k_100k_1m() {
+    use std::time::Instant;
+
+    const COLS: usize = 120;
+    const ROWS: usize = 24;
+    const SIZES: [usize; 3] = [10_000, 100_000, 1_000_000];
+    const TRIALS: usize = 3;
+
+    // Warm up allocator, parser, cold encoder, and regex engine before timing.
+    {
+        let warm = scaling_payload(10_000, ROWS);
+        let mut pane = harness(COLS, ROWS, 10_064);
+        for chunk in warm.chunks(64 * 1024) {
+            pane.feed(chunk);
+        }
+        let term = locked(&pane);
+        let found = crate::search::search(&term, "Qq====");
+        assert_eq!(found.len(), 1);
+    }
+
+    struct PointSample {
+        lines: usize,
+        print_ms: f64,
+        cold_bytes: usize,
+        hot_bytes: usize,
+        total_bytes: usize,
+        search_ms: f64,
+    }
+
+    let mut samples = Vec::with_capacity(SIZES.len());
+    for &n in &SIZES {
+        let payload = scaling_payload(n, ROWS);
+        let mut print_samples = Vec::with_capacity(TRIALS);
+        let mut search_samples = Vec::with_capacity(TRIALS);
+        let mut cold_bytes = 0usize;
+        let mut hot_bytes = 0usize;
+
+        for _ in 0..TRIALS {
+            let mut pane = harness(COLS, ROWS, n + 64);
+            let t0 = Instant::now();
+            for chunk in payload.chunks(64 * 1024) {
+                pane.feed(chunk);
+            }
+            print_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+            let term = locked(&pane);
+            let grid = term.grid();
+            assert_eq!(grid.history_size(), n);
+            let (cold, hot) = history_memory_bytes(grid);
+            cold_bytes = cold;
+            hot_bytes = hot;
+
+            let t1 = Instant::now();
+            let matches = crate::search::search(&term, "Qq====");
+            search_samples.push(t1.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(matches.len(), 1, "needle match count at {n} lines");
+            assert_eq!(matches[0].start.line, grid.topmost_line().0);
+            assert_eq!(matches[0].start.column, 0);
+        }
+
+        print_samples.sort_by(f64::total_cmp);
+        search_samples.sort_by(f64::total_cmp);
+        samples.push(PointSample {
+            lines: n,
+            print_ms: print_samples[TRIALS / 2],
+            cold_bytes,
+            hot_bytes,
+            total_bytes: cold_bytes + hot_bytes,
+            search_ms: search_samples[TRIALS / 2],
+        });
+    }
+
+    eprintln!(
+        "| Lines | Print (ms) | Cold bytes | Hot bytes | Total history (bytes) | B/line (cold) | Search (ms) |"
+    );
+    eprintln!("|---:|---:|---:|---:|---:|---:|---:|");
+    for s in &samples {
+        eprintln!(
+            "| {} | {:.2} | {} | {} | {} | {:.2} | {:.2} |",
+            s.lines,
+            s.print_ms,
+            s.cold_bytes,
+            s.hot_bytes,
+            s.total_bytes,
+            s.cold_bytes as f64 / s.lines as f64,
+            s.search_ms
+        );
+    }
+
+    let (s10k, s100k, s1m) = (&samples[0], &samples[1], &samples[2]);
+    let print_exp_all = growth_exponent(s10k.print_ms, s1m.print_ms, 10_000.0, 1_000_000.0);
+    let print_exp_hi = growth_exponent(s100k.print_ms, s1m.print_ms, 100_000.0, 1_000_000.0);
+    let mem_exp_all = growth_exponent(
+        s10k.total_bytes as f64,
+        s1m.total_bytes as f64,
+        10_000.0,
+        1_000_000.0,
+    );
+    let mem_exp_hi = growth_exponent(
+        s100k.total_bytes as f64,
+        s1m.total_bytes as f64,
+        100_000.0,
+        1_000_000.0,
+    );
+    let search_exp_all = growth_exponent(s10k.search_ms, s1m.search_ms, 10_000.0, 1_000_000.0);
+    let search_exp_hi = growth_exponent(s100k.search_ms, s1m.search_ms, 100_000.0, 1_000_000.0);
+
+    eprintln!(
+        "exponents (10k->1M / 100k->1M): print={print_exp_all:.3}/{print_exp_hi:.3}, \
+         memory={mem_exp_all:.3}/{mem_exp_hi:.3}, search={search_exp_all:.3}/{search_exp_hi:.3}"
+    );
+
+    assert!(
+        print_exp_all < 1.1 && print_exp_hi < 1.1,
+        "print growth exponent >= 1.1 (10k->1M={print_exp_all:.3}, 100k->1M={print_exp_hi:.3})"
+    );
+    assert!(
+        mem_exp_all < 1.1 && mem_exp_hi < 1.1,
+        "memory growth exponent >= 1.1 (10k->1M={mem_exp_all:.3}, 100k->1M={mem_exp_hi:.3})"
+    );
+    assert!(
+        search_exp_all < 1.1 && search_exp_hi < 1.1,
+        "search growth exponent >= 1.1 (10k->1M={search_exp_all:.3}, 100k->1M={search_exp_hi:.3})"
+    );
+}
