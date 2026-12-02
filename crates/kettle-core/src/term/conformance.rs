@@ -968,6 +968,88 @@ fn backward_moves_from_a_pending_wrap_follow_xterm() {
     }
 }
 
+/// Erases, character edits, vertical addressing and linefeeds from a pending
+/// wrap, as xterm does them (checked against xterm 407 in a 3x3 window).
+/// EL 0/1/2, ED 0/1/2, ECH, ICH, DCH, VPA, CUP, HVP, CHA, LF and IND act at
+/// the stored cursor and clear the pending wrap, so the next character prints
+/// in place rather than wrapping. ED 3 only clears scrollback and leaves the
+/// wrap pending. ICH clears the wrap even outside left/right margins; DCH
+/// ignores calls outside margins, and DECIC/DECDC leave the wrap pending.
+#[test]
+fn erases_edits_and_vertical_moves_from_a_pending_wrap_follow_xterm() {
+    let cases: &[(&[u8], &str, &str, &str)] = &[
+        // Forward erase, insert and delete at the right edge erase/shift the
+        // last cell and clear the pending wrap (ClearRight, InsertChar, DeleteChar).
+        (b"abc\x1b[KX", "abX", "", ""),
+        (b"abc\x1b[JX", "abX", "", ""),
+        (b"abc\x1b[1XX", "abX", "", ""),
+        (b"abc\x1b[2XX", "abX", "", ""),
+        (b"abc\x1b[1@X", "abX", "", ""),
+        (b"abc\x1b[2@X", "abX", "", ""),
+        (b"abc\x1b[1PX", "abX", "", ""),
+        (b"abc\x1b[2PX", "abX", "", ""),
+        // Printing X at the last column re-arms the wrap for the next character.
+        (b"abc\x1b[KXY", "abX", "Y", ""),
+        (b"abc\x1b[1@XY", "abX", "Y", ""),
+        (b"abc\x1b[1PXY", "abX", "Y", ""),
+        // VPA routes through CursorSet and clears the pending wrap.
+        (b"abc\x1b[1dX", "abX", "", ""),
+        (b"abc\x1b[2dX", "abc", "  X", ""),
+        (b"abc\x1b[3dX", "abc", "", "  X"),
+        // Other erase modes: EL 1/2 and ED 1/2 clear the wrap; ED 3 keeps it.
+        (b"abc\x1b[1KX", "  X", "", ""),
+        (b"abc\x1b[2KX", "  X", "", ""),
+        (b"abc\x1b[1JX", "  X", "", ""),
+        (b"abc\x1b[2JX", "  X", "", ""),
+        (b"abc\x1b[3JX", "abc", "X", ""),
+        (b"123456789\x1b[1;1Habc\x1b[JX", "abX", "", ""),
+        (b"123\r\n456\r\n789\x1b[2;1Habc\x1b[1JX", "", "  X", "789"),
+        // Absolute positioning controls.
+        (b"abc\x1b[1;1HX", "Xbc", "", ""),
+        (b"abc\x1b[2;3HX", "abc", "  X", ""),
+        (b"abc\x1b[1;1fX", "Xbc", "", ""),
+        (b"abc\x1b[2;3fX", "abc", "  X", ""),
+        (b"abc\x1b[1GX", "Xbc", "", ""),
+        (b"abc\x1b[3GX", "abX", "", ""),
+        // Raw LF and IND clear the wrap via CursorDown, including at the bottom margin.
+        (b"abc\nX", "abc", "  X", ""),
+        (b"\x1b[3;1Habc\nX", "", "abc", "  X"),
+        (b"abc\x1bDX", "abc", "  X", ""),
+        // Without a pending wrap.
+        (b"ab\x1b[KX", "abX", "", ""),
+        (b"ab\x1b[2dX", "ab", "  X", ""),
+        // Selective erase and protection.
+        (b"abc\x1b[?0KX", "abX", "", ""),
+        (b"abc\x1b[?1KX", "  X", "", ""),
+        (b"abc\x1b[?2KX", "  X", "", ""),
+        (b"abc\x1b[?0JX", "abX", "", ""),
+        (b"abc\x1b[?1JX", "  X", "", ""),
+        (b"abc\x1b[?2JX", "  X", "", ""),
+        (b"ab\x1b[1\"qc\x1b[?0KX", "abX", "", ""),
+        (b"\x1b[1\"qabc\x1b[?1KX", "abc", "X", ""),
+        (b"ab\x1b[1\"qc\x1b[?1KX", "  X", "", ""),
+        (b"\x1bVabc\x1bW\x1b[KX", "abX", "", ""),
+        (b"\x1bVabc\x1bW\x1b[1XX", "abX", "", ""),
+        (b"\x1bVabc\x1bW\x1b[1KX", "abc", "X", ""),
+        // Left/right margins: ICH and LF reset wrap outside margins; DCH and DECIC/DECDC keep it.
+        (b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1@X", "  X", "", ""),
+        (b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1PX", "  c", "X", ""),
+        (b"\x1b[?69h\x1b[1;2s\x1b[3;3Hc\nX", "", "", "  X"),
+        (b"\x1b[?69habc\x1b[1'}X", "ab", "X", ""),
+        (b"\x1b[?69habc\x1b[1'~X", "ab", "X", ""),
+    ];
+    for &(input, r0, r1, r2) in cases {
+        let (mut t, mut p) = harness(3, 3);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            (row_text(&t, 0), row_text(&t, 1), row_text(&t, 2)),
+            (r0.to_string(), r1.to_string(), r2.to_string()),
+            "{}",
+            input.escape_ascii()
+        );
+    }
+}
+
 #[test]
 fn origin_mode_relative_moves_do_not_reapply_top_margin() {
     let (mut t, mut p) = harness(10, 24);
