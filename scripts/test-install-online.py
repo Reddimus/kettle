@@ -620,7 +620,8 @@ fi
                         data=b"x",
                     )
             elif variant == "implicit-directories":
-                for index in range(60):
+                extra_entries = max(1, min(20, 120 - len(archive.getmembers())))
+                for index in range(extra_entries):
                     self._add(
                         archive,
                         f"kettle/docs/licenses/dependency-{index}/LICENSE",
