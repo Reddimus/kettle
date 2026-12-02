@@ -16,6 +16,8 @@ pub mod cold;
 #[cfg(test)]
 mod cold_store_tests;
 #[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
 mod compact_tests;
 pub mod resize;
 mod row;

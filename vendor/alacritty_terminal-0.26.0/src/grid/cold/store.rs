@@ -1622,6 +1622,43 @@ impl ColdStore {
         assert_eq!(cur, self.end, "sum {cur} != end {}", self.end);
     }
 
+    /// Replace the sealed blocks with `copies` distinct deep copies (each with
+    /// its own block allocation so they do not share cache lines), for 10M-line
+    /// cold-pass timing tests.
+    #[cfg(test)]
+    pub(crate) fn repeat_sealed_distinct(&mut self, copies: usize) {
+        self.seal();
+        self.window.clear();
+        self.arena.clear();
+        self.clear_caches();
+        let template: Vec<Entry> = mem::take(&mut self.blocks).into();
+        let mut out = VecDeque::with_capacity(template.len() * copies);
+        let mut cursor = self.base;
+        for _ in 0..copies {
+            for e in &template {
+                let id = self.next_id;
+                self.next_id += 1;
+                let kind = match &e.kind {
+                    BlockKind::Encoded(enc) => {
+                        let mut c = (**enc).clone();
+                        c.block = Arc::new((*enc.block).clone());
+                        BlockKind::Encoded(Box::new(c))
+                    }
+                    BlockKind::Raw(raw) => BlockKind::Raw(raw.clone()),
+                };
+                out.push_back(Entry {
+                    id,
+                    start: cursor,
+                    rows: e.rows,
+                    kind,
+                });
+                cursor += e.rows;
+            }
+        }
+        self.blocks = out;
+        self.end = cursor;
+    }
+
     /// Append the row leaving the hot ring: `cells` at the store's width,
     /// or the cells a compact row stores (every later one is default), and
     /// `occ` as [`Row`] keeps it. Its last cell's `WRAPLINE` says whether
