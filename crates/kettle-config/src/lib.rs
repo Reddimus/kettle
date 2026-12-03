@@ -4668,13 +4668,13 @@ impl Config {
         // `parse::parse` strips the UTF-8 BOM, but the raw line scan below
         // does not, so strip it here too. Otherwise a BOM-prefixed first line
         // missing its `=` would be reported with the invisible BOM in it.
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let lines = text.strip_prefix('\u{feff}').unwrap_or(text);
         // The tokenizer drops every non-comment, non-empty line that lacks an
         // `=` (`parse::parse`), so a typo like `font-family Jetbrains Mono`
         // would disappear with no warning. Report the offending line
         // verbatim. Comment lines (`#`) and blanks are skipped by the same
         // rules `parse::parse` applies.
-        for raw in text.lines() {
+        for raw in lines.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -4692,6 +4692,8 @@ impl Config {
                 bad.push(format!("missing `=` separator: {line:?}"));
             }
         }
+        // The entries come from the whole text: the tokenizer strips the one
+        // BOM itself, and a second one stays in the key, as the loader reads it.
         bad.extend(
             Self::malformed_entries(text)
                 .into_iter()
@@ -11169,6 +11171,19 @@ split_horiz = <Control><Shift>j
         // not flagged at all.
         let ok = Config::detect_malformed_values("\u{feff}font-family = Hack\n");
         assert!(ok.is_empty(), "valid BOM-prefixed config: {ok:?}");
+        // Only the one BOM goes: the loader reads a second one as part of
+        // the key, an unknown one, so its value is not checked as a font
+        // size's. A reload notifies on these values and lists the loader's.
+        let text = "\u{feff}\u{feff}font-size = bogus\n";
+        assert_eq!(Config::detect_malformed_values(text), Vec::<String>::new());
+        assert_eq!(
+            Config::parse_collect(text).1,
+            ["\u{feff}font-size".to_owned()]
+        );
+        assert_eq!(
+            Config::detect_malformed_values("\u{feff}font-size = bogus\n").len(),
+            1
+        );
     }
 
     #[test]
