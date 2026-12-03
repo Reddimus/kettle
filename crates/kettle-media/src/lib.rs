@@ -74,8 +74,6 @@ pub const MAX_SOURCE_LINE_BYTES: usize = 4 * 1024;
 pub const MAX_SOURCE_LINES: usize = 2000;
 /// Video still count limit from Appendix A.3.
 pub const MAX_VIDEO_STILLS: u8 = 16;
-/// Largest still edge a model may ask for, from Appendix A.3.
-pub const MAX_VIDEO_EDGE: u32 = 2560;
 /// Largest still edge a worker job may ask for: a lane's poster or sheet,
 /// past what a model may ask for.
 pub const MAX_VIDEO_JOB_EDGE: u32 = 4096;
