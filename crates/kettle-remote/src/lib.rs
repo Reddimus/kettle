@@ -2867,27 +2867,13 @@ fn ssh_port_is_safe(port: &str) -> bool {
 /// connection (`StrictHostKeyChecking`, `ServerAliveInterval`, …) are ignored,
 /// as they always were.
 fn ssh_option_selects_endpoint(option: &str) -> bool {
-    // ssh hands the `-o` value to its own config reader
-    // (`process_config_line`), which splits tokens at space, tab, CR, LF and
-    // `=`, skips one empty token before the keyword (so leading whitespace or
-    // a leading `=` is ignored: `-o=ProxyJump=bastion` and
-    // `-o " ProxyJump bastion"` both set ProxyJump), and drops the quotes
-    // around a quoted keyword. Read the keyword the same way; a spelling ssh
+    // ssh hands the `-o` value to its own config reader, so a spelling ssh
     // honours but this reads as some other word lets the bastion be dropped.
-    // Stripping every leading delimiter also accepts a few spellings ssh
-    // rejects, which only costs the Reconnect entry.
-    const DELIMITERS: [char; 5] = [' ', '\t', '\r', '\n', '='];
-    let keyword: String = option
-        .trim_start_matches(DELIMITERS)
-        .split(DELIMITERS)
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|&c| c != '"')
-        .collect::<String>()
-        .to_ascii_lowercase();
+    let Some(keyword) = ssh_config_keyword(option) else {
+        return false;
+    };
     matches!(
-        keyword.as_str(),
+        keyword.to_ascii_lowercase().as_str(),
         "hostname"
             | "port"
             | "user"
@@ -2907,6 +2893,46 @@ fn ssh_option_selects_endpoint(option: &str) -> bool {
             | "controlpath"
             | "tag"
     )
+}
+
+/// The keyword OpenSSH's `process_config_line` (readconf.c) reads from an
+/// ssh_config line, as `ssh -o` passes it one: trailing whitespace dropped,
+/// then the first [`ssh_strdelim`] token, or the second when the first is
+/// empty (`-o=ProxyJump=x`, `-o " ProxyJump x"`). `None` where ssh ignores
+/// the line: no keyword, an unclosed quote, or `#`.
+fn ssh_config_keyword(line: &str) -> Option<String> {
+    let line = line.trim_end_matches([' ', '\t', '\r', '\n', '\x0c']);
+    let (mut keyword, rest) = ssh_strdelim(line)?;
+    if keyword.is_empty() {
+        keyword = ssh_strdelim(rest?)?.0;
+    }
+    (!keyword.is_empty() && !keyword.starts_with(['\n', '#'])).then_some(keyword)
+}
+
+/// One token as OpenSSH's `strdelim` (misc.c) splits it, with the remainder,
+/// `None` once no delimiter is left. A token ends at space, tab, CR, LF or
+/// `=`; the remainder skips the whitespace after it, and at most one `=`
+/// with its whitespace unless `=` ended the token. A `"` instead drops
+/// itself and ends the token at the next `"`, and with no closing quote the
+/// whole call fails.
+fn ssh_strdelim(s: &str) -> Option<(String, Option<&str>)> {
+    const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    let Some(at) = s.find([' ', '\t', '\r', '\n', '"', '=']) else {
+        return Some((s.to_owned(), None));
+    };
+    let (head, after) = (&s[..at], &s[at + 1..]);
+    if s.as_bytes()[at] == b'"' {
+        let close = after.find('"')?;
+        let rest = after[close + 1..].trim_start_matches(WHITESPACE);
+        return Some((format!("{head}{}", &after[..close]), Some(rest)));
+    }
+    let mut rest = after.trim_start_matches(WHITESPACE);
+    if s.as_bytes()[at] != b'='
+        && let Some(equals) = rest.strip_prefix('=')
+    {
+        rest = equals.trim_start_matches(WHITESPACE);
+    }
+    Some((head.to_owned(), Some(rest)))
 }
 
 /// Detect supported container-exec command lines and retain endpoint-selecting options.
@@ -5412,6 +5438,11 @@ mod tests {
             "ProxyJump\rbastion.example",
             "\"ProxyJump\" bastion.example",
             "\"HostName\"=10.0.0.9",
+            // A quote ends the keyword and drops itself, and an empty quoted
+            // token is skipped like an empty bare one.
+            "\"ProxyJump\"bastion.example",
+            "Proxy\"Jump\" bastion.example",
+            "\"\" ProxyJump=bastion.example",
         ] {
             let ctx = detect_ssh(&argv(&["ssh", "-o", suppressed, "box"]))
                 .unwrap_or_else(|| panic!("`-o {suppressed:?}` is still an ssh session"));
@@ -5438,6 +5469,10 @@ mod tests {
             "\tCompression yes",
             "=Compression=yes",
             "\"ServerAliveInterval\" 30",
+            // Lines ssh ignores: a second empty token, an unclosed quote.
+            "==ProxyJump=bastion.example",
+            "\"ProxyJump bastion.example",
+            "#ProxyJump bastion.example",
         ] {
             let ctx = detect_ssh(&argv(&["ssh", "-o", kept, "box"])).unwrap();
             assert_eq!(
