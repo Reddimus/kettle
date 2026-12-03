@@ -200,13 +200,14 @@ end
 # OSC 7 cwd report: powers new-tab/split cwd inheritance and
 # "Open folder" in kettle; the hostname is validated terminal-side so an
 # ssh session's remote cwd is never adopted locally. Segments are
-# percent-encoded individually so the `/` separators stay literal.
+# percent-encoded individually so the `/` separators stay literal. Fish's
+# own `$hostname` needs no `hostname` command, which some systems lack.
 function __kettle_osc7
     set -l enc
     for s in (string split '/' -- $PWD)
         set -a enc (string escape --style=url -- $s)
     end
-    printf '\e]7;file://%s%s\a' (hostname) (string join '/' -- $enc)
+    printf '\e]7;file://%s%s\a' "$hostname" (string join '/' -- $enc)
 end
 
 # Kettle's completion card uses Fish's own candidates, quoting, and insertion

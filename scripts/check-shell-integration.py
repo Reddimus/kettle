@@ -808,6 +808,28 @@ def check_fish(executable: str) -> None:
 
     print("Fish OSC 133 and OSC 7 fixture: PASS")
 
+    # Not every system has a `hostname` command (Arch without inetutils, most
+    # container images); Fish's own `$hostname` is always set.
+    with tempfile.TemporaryDirectory(prefix="kettle empty path ") as empty_path:
+        bare = run(
+            [
+                executable,
+                "--no-config",
+                "-c",
+                "source $argv[1] >/dev/null; printf 'KETTLE_HOST=%s\\n' $hostname; "
+                "__kettle_osc7",
+                str(INTEGRATION / "kettle.fish"),
+            ],
+            "Fish OSC 7 without a hostname command fixture",
+            announce=False,
+            environment={"PATH": empty_path},
+        )
+    if not re.fullmatch(rb"KETTLE_HOST=([^\n]+)\n\x1b\]7;file://\1/[^\x07]*\x07", bare):
+        raise RuntimeError(
+            f"Fish OSC 7 needed a hostname command: {bare[-1024:]!r}"
+        )
+    print("Fish OSC 7 without a hostname command fixture: PASS")
+
     completion = run(
         [
             executable,
