@@ -6,6 +6,98 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ## [Unreleased]
 
+### Changed
+
+- The desktop notification for ignored config values now lists only the lines
+  with an invalid value or no `=`, under its own heading. Unknown keys stay in
+  the in-app config notice. The notification quotes no text from the file
+  except its name and known keys, so a line with no `=` appears as its line
+  number and reason, never its words.
+
+- The Nix package now installs `LICENSE`, `NOTICE` and the third-party license
+  files under `share/doc/kettle`. The Arch package now installs the PowerShell
+  integration (`kettle.ps1`) with the other shell integrations.
+
+### Fixed
+
+- Output at the scrollback line cap (`scrollback`, 10,000 lines by default) no
+  longer re-parses a stored history block on every line feed. Once history was
+  full, each new line evicted the oldest one and read up to 4,096 stored
+  records again, so 100,000 short lines took 3.78 s in a release build. They
+  now take 0.014 s, close to the 0.010 s of history with no cap.
+
+- The theme picker no longer hangs Kettle when a configured theme name
+  contains an emoji such as U+2764 U+FE0F (❤️). The status line shortened
+  names by a different width measure than the one that checked the fit, so a
+  shortened name never fit and the UI thread spun while the picker was open.
+
+- Reconnect is no longer offered for an `ssh` session whose `-o` option sets
+  the endpoint (`ProxyJump`, `HostName` and the like) in a spelling OpenSSH
+  accepts but Kettle missed, such as `-o=ProxyJump=bastion` or a quoted
+  keyword. Reconnecting such a session skipped the bastion. Kettle now reads
+  the keyword the way OpenSSH's config reader does.
+
+- Container sessions started with an exec option that takes a value no longer
+  report that value as the container name. This covers kubectl's `--as-uid`,
+  `--tls-server-name`, `--profile`, `--profile-output`, `--vmodule` and
+  `--log-flush-frequency`, podman's `--preserve-fd`, and lxc-attach's
+  `--pty-log` (`-L`). `--as-uid` and `--tls-server-name` also withhold
+  Reconnect, because a session reopened without them would use a different
+  identity or fail its TLS handshake.
+
+- Settings saves no longer get undone by older spellings further down the
+  config file. Saving OSC 52 now also replaces a `clipboard` line, the older
+  spelling of `osc52`. Saving a shown tab bar now drops a
+  `tab-position = hidden` or `tab-bar-position = hidden` line, which hid the
+  bar again on the next load.
+
+- A managed install on a read-only filesystem no longer fails every launch,
+  `--version` and `kettle ctl` included, with "Read-only file system (os
+  error 30)". Startup update recovery now skips a read-only install
+  location, as it already skipped one Kettle cannot write to.
+
+- `kettle show` and the `kettle_show` tool now name only Kettle's own media
+  kinds in their summaries, so a free-form kind string from a reply, which
+  could carry an escape sequence, is no longer printed. They give a page
+  number only when it is within the page count, so a page index of
+  4,294,967,295 no longer reads as page 0.
+
+- SVG images whose `font-family` names contain digits, such as `'Font 1e-9'`
+  or `Acme1e2e10000001`, are no longer refused or rewritten. Kettle's SVG
+  check now leaves family names as written and ends a number at a second
+  exponent, as usvg does.
+
+- A media playback worker that reports frames larger than the size or frame
+  rate a session asked for now ends that session. Before, the session held
+  buffers sized to the worker's answer, up to nine times the memory it asked
+  for.
+
+- In Kitty graphics, `P=0` now means "no parent placement", which is the
+  protocol's default. `a=T,…,P=0` places the image, and `U=1,P=0` creates a
+  virtual placement instead of being refused. An animation frame (`a=f`)
+  that cannot be stored is now refused before Kettle builds a full-size
+  canvas for it, which cost about 7 ms per refused command on a 4096×4096
+  image.
+
+- In Bash, a `bind -x` widget such as fzf's Ctrl-R or Atuin's search no longer
+  marks a command start (OSC 133;C) at the prompt. That early mark left the
+  command run afterwards without one. A Bash started from inside a widget
+  inherits the widget's `READLINE_LINE`, and it no longer leaves every
+  command unmarked because of it. Bash 3.2 has no `READLINE_LINE` and is
+  unchanged.
+
+- In Fish, a singleton completion on a multi-line command line now keeps its
+  trailing space. After a line continuation, the completion card reports an
+  empty prefix instead of the previous line. The OSC 7 working-directory
+  report now uses Fish's built-in `$hostname`, so it works on systems with no
+  `hostname` command.
+
+- `kettle --help` now says that `--list-keybinds` reads `--config`, else
+  `--profile`, else the default config file, which is what it has always
+  done. The man page now says the Codex function approves `kettle_show` by
+  name, and it lists the handshake-free MCP 2026-07-28 revision the server
+  answers.
+
 ## [6.0.0] — 2026-12-02
 
 ### Added
