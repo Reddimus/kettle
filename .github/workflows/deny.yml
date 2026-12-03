@@ -38,6 +38,11 @@ on:
 permissions:
   contents: read
 
+# Cancel a superseded run on the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   cargo-deny:
     name: cargo deny check (${{ matrix.workspace.name }})

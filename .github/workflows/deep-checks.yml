@@ -47,7 +47,7 @@ jobs:
       - name: Install just and cargo-llvm-cov
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just,cargo-llvm-cov@0.9.2
+          tool: just@1.59.0,cargo-llvm-cov@0.9.2
       - run: just coverage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -74,7 +74,7 @@ jobs:
       - name: Install just and cargo-mutants
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just,cargo-mutants@27.1.0
+          tool: just@1.59.0,cargo-mutants@27.1.0
       # Exit 2 (missed mutants) and 3 (timeouts) are the advisory result;
       # anything else, such as a failing unmutated baseline, fails the job.
       - name: Mutation slice
@@ -126,5 +126,5 @@ jobs:
       - name: Install just
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just
+          tool: just@1.59.0
       - run: just sanitizer-test

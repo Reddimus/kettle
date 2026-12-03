@@ -614,7 +614,7 @@ Use these to isolate a failure or validate the area you changed:
 | `just vm-launcher-test` | QEMU launcher's command and network boundary | Python; no guest disk |
 | `just script-fixture-self-test` | Live-probe timing and menu-capture ownership fixtures | Unix and Python; no desktop |
 | `just deny` | License, source, and ban policy for both lock graphs | cargo-deny |
-| `just audit` | RustSec scans of product and vendor graphs | cargo-audit and advisory database access |
+| `just audit` | RustSec scans of the product, vendor and fuzz graphs | cargo-audit and advisory database access |
 | `just lru-scope` | Reviewed dependency path for the advisory exception | Python, Cargo metadata |
 | `just dbus-scope` | Exact all-target D-Bus graph for maintenance-only exceptions | Python, Cargo metadata |
 | `just shear` | Unused normal, dev and build dependencies; Rust files no module includes | cargo-shear |
@@ -1767,8 +1767,8 @@ A not-yet-published asset can skip that online part.
 Record that separately from the local install/uninstall result.
 
 `just package-templates` checks source rendering on a feature branch.
-Its hermetic tests compare installed TokyoNight license bytes for Homebrew,
-Arch, and the common Nix install hook. Nix's `tokyonight-license` flake check
+Its hermetic tests compare installed license bytes for Homebrew, Arch, and the
+common Nix install hook, which also installs LICENSE and NOTICE. Nix's `tokyonight-license` flake check
 compares the final store files on both supported platforms. A Linux packaging
 fixture checks that NOTICE includes the complete license for existing updaters.
 Installer tests cover recorded license replacement and removal, and reject
@@ -2057,7 +2057,7 @@ own PID, stale inherited values, and export to sh children. It also checks
 that a zsh alias leaves an empty marker and a fish abbreviation does not
 suppress Kettle's function. Rust reader tests cover PID mismatches in child
 shells. Its fish checks run only when fish is installed; the CI fish job exercises
-Fish 3.7, 4.2 and 4.8, and the Linux build job also installs fish. A real ccx
+Fish 3.7, 4.2 and 4.9, and the Linux build job also installs fish. A real ccx
 run and real card delivery end to end through a user wrapper are not part of
 CI. The [manual ccx acceptance](#ccx-entry-script-acceptance) records the
 verified entry recipe and tested versions; that scoped result does not make
@@ -2903,7 +2903,7 @@ backtraces. These workflow overrides apply to the dev and test profiles.
 
 | Job ID | Host | What it runs |
 | --- | --- | --- |
-| `fish-shell-integration` | Ubuntu 24.04 | Shell fixtures with Fish 3.7.x, 4.2.1, and 4.8.1; Apple payload fixture |
+| `fish-shell-integration` | Ubuntu 24.04 | Shell fixtures with Fish 3.7.x, 4.2.1, and 4.9.3; Apple payload fixture |
 | `macos-26-release-icon` | macOS 26 | Release AppIcon compilation with Xcode 26.x and retained assets |
 | `build` | Ubuntu, macOS, Windows latest | Stable workspace and native checks described below |
 | `msrv` | Ubuntu latest | Locked workspace build and tests with Rust 1.95 |
@@ -2936,8 +2936,12 @@ Linux adds these checks inside `build`:
 - Isolated Linux install/uninstall, including the online path when available.
 - Hidden main/alternate/split job-control fixtures and negative controls.
 - A windowed Xvfb GPU launch plus offscreen GPU-info, menu, and PNG checks.
-- Required search-history, text-presentation, split-exit-resize, program-keys,
-  color-scheme and steady-uploads live steps. Artifacts are retained on failure.
+- Centered confirmation dialogs and command correlation in native shells
+  under Xvfb.
+- Required search-history, text-presentation, split-exit-resize, window-app-id,
+  program-keys, color-scheme and steady-uploads live steps. Artifacts are
+  retained on failure.
+- Headless Wayland UI states compared with the Linux golden images.
 
 macOS adds these checks inside `build`:
 
@@ -3029,13 +3033,15 @@ Its three jobs are advisory: they point at work rather than gate merges.
 ### Advisories: `audit.yml`
 
 [.github/workflows/audit.yml](../.github/workflows/audit.yml) runs for PRs and
-`main` pushes touching Cargo manifests/locks, the lru scope scripts/tests, or
-this workflow. It also runs daily at 06:00.
+`main` pushes touching Cargo manifests/locks, the lru and D-Bus scope
+scripts/tests, or this workflow. It also runs daily at 06:00.
 
-- Job `pull-request-audit` runs only for PRs. It checks the lru exception scope
-  and audits the product and vendor lock graphs with read-only permissions.
-- Job `trusted-audit` runs for pushes/schedules. Its matrix covers `product`
-  and `vendor-validation`; RustSec reports checks/issues in this trusted job.
+- Job `pull-request-audit` runs only for PRs. It checks the lru and D-Bus
+  exception scopes and audits the product, vendor and fuzz lock graphs with
+  read-only permissions.
+- Job `trusted-audit` runs for pushes/schedules. Its matrix covers `product`,
+  `vendor-validation` and `fuzz`; RustSec reports checks/issues in this trusted
+  job.
 - Trusted legs also run explicit warnings-denied audit commands so a scheduled
   report cannot leave an affected graph green merely because an issue opened.
 
@@ -3046,7 +3052,7 @@ It also ignores the maintenance-only notices `RUSTSEC-2026-0370`,
 and every reverse dependency across all targets before admitting these notices.
 Its regression suite covers graph drift, source changes and unexpected
 consumers. `--deny warnings` remains enabled; vulnerability notices and all
-other warnings still fail. The vendor graph inherits none of these exceptions.
+other warnings still fail. The vendor and fuzz graphs inherit none of these exceptions.
 Read the Cargo audit configuration and guard before changing an exception.
 A changed or resolved dependency path must trigger reassessment and cleanup.
 
@@ -3090,8 +3096,8 @@ Required Xauthority, fonts and cross-linker headers remain explicit dependencies
 ### Native Linux audio: `linux-audio.yml`
 
 [.github/workflows/linux-audio.yml](../.github/workflows/linux-audio.yml)
-runs on manual dispatch and PRs touching media crates, the audio checker,
-root Cargo files, or the workflow.
+runs on manual dispatch, pushes to `main`, and PRs touching media crates, the
+audio checker, root Cargo files, or the workflow.
 
 - Job `audio` installs ffmpeg and PulseAudio on Ubuntu.
 - It builds the worker independently in the `media-worker` profile.
@@ -3108,8 +3114,9 @@ It still does not replace listening on the release user's hardware.
 ### Native macOS window: `native-window.yml`
 
 [.github/workflows/native-window.yml](../.github/workflows/native-window.yml)
-runs on manual dispatch and PRs touching `kettle-ui`, the named native checker
-helpers, modal-shortcut helper, live-UI helper, or the workflow.
+runs on manual dispatch, pushes to `main`, and PRs touching `kettle-ui`, the
+named native checker helpers, modal-shortcut helper, live-UI helper, or the
+workflow.
 
 - Job `titlebar` runs on macOS 26.
 - It runs checker unit tests, builds a debug Kettle fixture, and drives the
@@ -3127,7 +3134,7 @@ push to `main`.
 
 - Job `check` runs on Ubuntu 24.04 with upstream Nix installed by the action.
 - It evaluates all supported systems without updating the lockfile.
-- It builds the x86_64 Linux cargo-test and package-content checks.
+- It builds the x86_64 Linux cargo-test, package-content and license checks.
 - It launches the installed package under Xvfb, then explicitly builds the
   package without creating a result symlink.
 
@@ -3160,8 +3167,11 @@ The jobs execute in this order:
 4. `publish` waits for finalization. It re-verifies the staged set without the
    signing secret, uploads a complete draft, checks the exact remote assets,
    and publishes once.
-5. `upgrade` waits for publication on push-triggered runs and calls the reusable
-   upgrade workflow against the new release.
+5. `promote` waits for publication on a tag. It points GitHub's latest release
+   at the highest published stable `vMAJOR.MINOR.PATCH` release, never at an
+   older one; drafts and prereleases do not qualify.
+6. `upgrade` waits for publication and promotion on push-triggered runs and
+   calls the reusable upgrade workflow against the new release.
 
 Both Linux GNU packages build on Ubuntu 22.04.
 The workflow rejects glibc requirements above 2.35 in the binaries.
@@ -3205,10 +3215,22 @@ handles PR opened/synchronize/reopened/ready-for-review events.
 - It may post concrete inline findings; it does not build or test the product.
 - Its error-reporting step surfaces suppressed review failures.
 
+[.github/workflows/review-fallback.yml](../.github/workflows/review-fallback.yml)
+handles Greptile's PR comments, manual dispatch, and changes to its own script.
+
+- Job `fallback` runs when the Greptile App reports exhausted review credits on
+  an open, non-draft PR that targets the default branch. It labels the PR
+  `review:greptile-quota-fallback` and requests a CodeRabbit review of the
+  observed head. Dispatch it with a PR number to retry after a rate limit.
+- Job `tests` runs `.github/scripts/review-fallback.test.cjs` when the script
+  or workflow changes.
+
 [.github/workflows/labeler.yml](../.github/workflows/labeler.yml) handles
-`pull_request_target` opened/synchronize/reopened events.
+`pull_request` opened/synchronize/reopened events.
 
 - Job `label` adds path-based labels using `.github/labeler.yml`.
+- It runs only for branches in this repository and skips Dependabot, whose
+  token is read-only; Dependabot labels its own PRs.
 - It reads changed paths without checking out PR code and does not remove labels.
 - This is repository automation, not test evidence.
 
@@ -4064,12 +4086,6 @@ that the key hint gives way to an empty query's placeholder.
 hint's colour without a GPU; `a_picker_header_paints_its_key_hint_as_secondary_text`
 and `an_empty_picker_query_paints_its_placeholder` check the frame and print
 `PICKER_HEADER_GPU_SKIP` when no GPU adapter exists.
-
-menu while retaining Services and Windows registration. Existing keyboard tests
-exercise program-ownership yielding and terminal encoding. These checks do not
-establish live AppKit menu interaction; native CI must compile the AppKit layer,
-and an unlocked macOS session is needed for mouse, keyboard, Services and window
-list acceptance.
 
 ### Paste protection and compact context menus
 

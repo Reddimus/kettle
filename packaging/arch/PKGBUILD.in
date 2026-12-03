@@ -104,7 +104,7 @@ package() {
     # Shell-integration snippets so users can source them
     # directly rather than going through `kettle --shell-integration
     # <shell>` (which embeds the same bodies via include_str!).
-    for sh in bash zsh fish; do
+    for sh in bash zsh fish ps1; do
         if [ -f "shell-integration/kettle.${sh}" ]; then
             install -Dm644 "shell-integration/kettle.${sh}" \
                 "${pkgdir}/usr/share/doc/kettle/shell-integration/kettle.${sh}"

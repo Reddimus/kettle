@@ -28,6 +28,8 @@ class PreCommitTests(unittest.TestCase):
             "docs/examples/init.lua",
             "docs/licenses/tokyonight.nvim/LICENSE",
             "docs/licenses/tokyonight.nvim/README.md",
+            "docs/licenses/merman/README.md",
+            "docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE",
             "packaging/nix/README.md",
             "packaging/linux/kettle-256.png",
             "packaging/linux/kettle-light-256.png",

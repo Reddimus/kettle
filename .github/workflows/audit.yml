@@ -44,6 +44,12 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded PR runs only; trusted runs may be filing advisory issues.
+# The event name keeps a queued push run from replacing a queued schedule.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pull-request-audit:
     name: read-only pull request audit

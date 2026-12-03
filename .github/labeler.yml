@@ -148,13 +148,13 @@ dependencies:
           - "**/Cargo.toml"
           - "**/Cargo.lock"
 
-# `release` covers the version-bump + tag-day PR shape.
+# `release` covers the version-bump + tag-day PR shape. Release PRs come
+# from `release/` branches (`release/v5.9.0-cut`, `release/date-6.0.0`).
+# Matching on Cargo.toml, Cargo.lock or CHANGELOG.md instead also tagged
+# every dependency bump and every PR with a changelog entry.
 release:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "Cargo.toml"
-          - "Cargo.lock"
-          - "CHANGELOG.md"
+  - head-branch:
+      - "^release/"
 
 # `tooling` for `.editorconfig`, `Justfile`, `scripts/bench.sh`, etc.
 # — anything that touches the dev workflow but not the shipped

@@ -41,7 +41,7 @@ class PackageTemplateTests(unittest.TestCase):
                 self.assertEqual((root / "dist/kettle" / relative).read_bytes(),
                                  (ROOT / relative).read_bytes())
 
-    def test_nix_installs_tokyonight_license_bytes_on_both_platforms(self) -> None:
+    def test_nix_installs_license_bytes_on_both_platforms(self) -> None:
         install = shutil.which("ginstall") or shutil.which("install")
         if not install or sys.platform == "win32" or (sys.platform == "darwin" and not shutil.which("ginstall")):
             self.skipTest("GNU install is required to execute the Nix install hook")
@@ -58,9 +58,14 @@ class PackageTemplateTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in ("LICENSE", "README.md"):
-                relative = Path("docs/licenses/tokyonight.nvim") / name
+            expected = [Path("LICENSE"), Path("NOTICE")] + [
+                path.relative_to(ROOT)
+                for path in sorted((ROOT / "docs/licenses").rglob("*"))
+                if path.is_file()
+            ]
+            for relative in expected:
                 installed = prefix / "share/doc/kettle" / relative
+                self.assertTrue(installed.is_file(), f"missing installed {relative}")
                 self.assertEqual(installed.read_bytes(), (ROOT / relative).read_bytes())
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
 
@@ -114,6 +119,11 @@ class PackageTemplateTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_installed_licenses(source, root / "package/usr")
+            snippets = root / "package/usr/share/doc/kettle/shell-integration"
+            self.assertEqual(
+                {path.name for path in snippets.iterdir()},
+                {"kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1"},
+            )
 
     @unittest.skipUnless(shutil.which("ruby"), "Ruby is required to execute the Homebrew install method")
     def test_homebrew_preserves_licenses_without_copying_the_linux_capsule(self) -> None:

@@ -64,6 +64,7 @@ non_doc=$(git diff --cached --name-only --no-renames --diff-filter=ACMD \
             docs/kettle.example.config|docs/CONFIG.md|docs/AGENT.md|docs/SHELL-INTEGRATION.md|\
             docs/SETTINGS.md|docs/MEDIA-PROTOCOL.md|docs/INSTALL.md|docs/examples/init.lua|\
             docs/licenses/tokyonight.nvim/LICENSE|docs/licenses/tokyonight.nvim/README.md|\
+            docs/licenses/merman/README.md|docs/licenses/merman/merman-render-0.9.4/assets/zenuml/LICENSE|\
             packaging/nix/README.md|packaging/linux/kettle-256.png|packaging/linux/kettle-light-256.png|\
             packaging/linux/kettle.desktop|packaging/linux/kettle.1|packaging/macos/Info.plist|packaging/windows/kettle.ico)
                 printf '%s\n' "$path" ;;

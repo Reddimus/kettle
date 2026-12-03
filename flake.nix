@@ -162,11 +162,14 @@
               --profile media-worker -p kettle-media-worker
           '';
 
-          # Both platforms embed the TokyoNight palettes in the executable.
+          # Kettle's own LICENSE and NOTICE, and every bundled third-party
+          # license at the path the release archive uses: both platforms embed
+          # the TokyoNight palettes, and the Linux media worker links merman.
           postInstall = ''
-            for name in LICENSE README.md; do
-              install -Dm644 "docs/licenses/tokyonight.nvim/$name" \
-                "$out/share/doc/kettle/docs/licenses/tokyonight.nvim/$name"
+            install -Dm644 LICENSE "$out/share/doc/kettle/LICENSE"
+            install -Dm644 NOTICE "$out/share/doc/kettle/NOTICE"
+            find docs/licenses -type f -print0 | while IFS= read -r -d "" file; do
+              install -Dm644 "$file" "$out/share/doc/kettle/$file"
             done
           '' + pkgs.lib.optionalString pkgs.stdenv.isLinux ''
             # Linux-only desktop assets and media worker.
@@ -237,15 +240,6 @@
             "--package=kettle-remote"
           ];
 
-          # Skip the offscreen GPU and visual-regression tests during
-          # `nix build`: the sandbox has no Vulkan-capable GPU. CI on a real
-          # runner still exercises them.
-          checkFlags = [
-            "--skip=gpu_tests::gpu_pipelines_compile_and_render_offscreen"
-            "--skip=context_menu_renders_visibly_with_text"
-            "--skip=compact_scrollbar_is_visible_contrasting_and_edge_scoped"
-          ];
-
           meta = with pkgs.lib; {
             description = "Fast cross-platform terminal emulator";
             homepage = "https://github.com/Reddimus/kettle";
@@ -268,11 +262,10 @@
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
         };
 
-        # Standard `nix flake check` entrypoint — runs `cargo test`
-        # against the workspace MSRV. Excludes the GPU + visual
-        # regression tests for the same reason `checkFlags` above
-        # does. Linux additionally launches the installed binary
-        # under Xvfb without LD_LIBRARY_PATH so its RUNPATH is tested.
+        # Standard `nix flake check` entrypoint — runs `cargo test` for the
+        # crates `cargoTestFlags` selects, against the workspace MSRV. Linux
+        # additionally launches the installed binary under Xvfb without
+        # LD_LIBRARY_PATH so its RUNPATH is tested.
         checks = {
           cargo-test = self.packages.${system}.default;
           tokyonight-license = pkgs.runCommand "kettle-tokyonight-license" {} ''
@@ -346,6 +339,14 @@
                 "$package/share/kettle/shell-integration/kettle.$shell"
             done
 
+            assert_packaged_file "${./LICENSE}" "$package/share/doc/kettle/LICENSE"
+            assert_packaged_file "${./NOTICE}" "$package/share/doc/kettle/NOTICE"
+            licenses="${./docs/licenses}"
+            (cd "$licenses" && find . -type f) | while IFS= read -r file; do
+              assert_packaged_file "$licenses/$file" \
+                "$package/share/doc/kettle/docs/licenses/$file"
+            done
+
             # The share tree is wholly owned by the declarations above. Count
             # its directories and files as well as comparing every file so
             # additions cannot silently bypass a conscious package-content
@@ -354,8 +355,8 @@
               find "$package/share" \
                 -mindepth 1 ! -type d ! -type f -print -quit
             )"
-            test "$(find "$package/share" -mindepth 1 -type d | wc -l)" -eq 28
-            test "$(find "$package/share" -type f | wc -l)" -eq 16
+            test "$(find "$package/share" -mindepth 1 -type d | wc -l)" -eq 76
+            test "$(find "$package/share" -type f | wc -l)" -eq 75
 
             touch "$out"
           '';

@@ -815,8 +815,7 @@ refused by the parser (`RenderParse`), as an explicit SVG job is.
 
 **PDF pages.** A file whose first kilobyte holds `%PDF-`, and which no image
 signature claims first, is a PDF, read whole under its 64 MiB cap
-(`FileTooLarge` beyond it). hayro, pinned exactly and with its parser patched
-locally, draws the page asked for (an Auto job's first) on white, fitted to the
+(`FileTooLarge` beyond it). hayro, pinned exactly, draws the page asked for (an Auto job's first) on white, fitted to the
 target box within the vector ceiling exactly as an SVG is, a crop included; the
 reply says which page it is of how many. hayro parses the document in the
 worker's own process and is younger than the rest of what it runs, so a PDF

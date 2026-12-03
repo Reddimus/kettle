@@ -118,7 +118,7 @@ jobs:
       - name: Install just
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: just
+          tool: just@1.59.0
       # Kept as two steps on purpose. Chaining them in one `run:` block reports
       # only the last command's exit code, which can mask a failing first one.
       - name: Justfile parse validation
@@ -392,6 +392,7 @@ jobs:
           name: agent-cards-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/agent-cards
           if-no-files-found: warn
+          retention-days: 7
       - name: Centered media viewer (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 3
