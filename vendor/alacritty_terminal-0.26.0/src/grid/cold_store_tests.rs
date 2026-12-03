@@ -877,6 +877,27 @@ fn eviction_cuts_into_the_oldest_line() {
     assert_eq!(t.0.grid().history_origin(), t.1.grid().history_origin());
 }
 
+/// At the line cap every line feed evicts the oldest line. A block's layout
+/// stays parsed across those evictions: parsing it again for each one walks
+/// every record in the block, for each row of output.
+#[test]
+fn eviction_at_the_line_cap_parses_a_block_once() {
+    let mut t = terms(20, 2, 600, 8, Caps::PRODUCT);
+    for i in 0..3_000 {
+        feed(&mut t, &format!("{i}\r\n"));
+        if i % 500 == 499 {
+            same(&t, &format!("line {i}"));
+            store(&t.1).check_invariants();
+        }
+    }
+    let stats = store(&t.1).stats();
+    assert!(stats.rows_evicted >= 2_000, "{stats:?}");
+    assert!(
+        stats.layouts_parsed <= 2 * stats.blocks_sealed,
+        "a parse per evicted row: {stats:?}"
+    );
+}
+
 /// A head trim keeps a link whose last cell is the first one left, and
 /// gives its charge back once that cell goes too. The history is long
 /// enough that the trimmed line is read from its block, not from a copy the

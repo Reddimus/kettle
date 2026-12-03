@@ -505,6 +505,8 @@ date. Recheck that before upgrading a crate or dropping a patch.
   what the grid without the store gives. The line cap evicts from the oldest
   end, batching whole-line evictions per block before cutting into the oldest
   surviving line by rows (`Grid::forget_oldest_rows` takes a 64-bit count);
+  a block's parsed layout outlives whole-line evictions from its front as an
+  offset view, so the line feeds at the cap do not each parse it again;
   head-trimming a multi-block line (`trim_sealed_line_prefix` and
   `trim_open_line_prefix`) walks only the leading prefix segments needed to
   reach the cut, and sealing a continuing open line caches its reflow end
