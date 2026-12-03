@@ -103,6 +103,9 @@ struct Counters {
     image_order: AtomicU64,
     in_flight_slots: AtomicUsize,
     in_flight_bytes: AtomicUsize,
+    /// The most CPU bytes this account has held at once.
+    #[cfg(test)]
+    cpu_peak: AtomicUsize,
 }
 
 static PROCESS_COUNTERS: OnceLock<Arc<Counters>> = OnceLock::new();
@@ -353,6 +356,12 @@ impl GraphicsBudget {
         if !try_add(process_counter, bytes, process_limit) {
             return None;
         }
+        #[cfg(test)]
+        if matches!(resource, Resource::Cpu) {
+            self.process
+                .cpu_peak
+                .fetch_max(process_counter.load(Ordering::Acquire), Ordering::AcqRel);
+        }
         if retained {
             let scope_counter = counter(&self.scope, resource);
             if !try_add(scope_counter, bytes, self.limits.retained_bytes) {
@@ -381,6 +390,11 @@ impl GraphicsBudget {
             bytes,
             retained,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn process_cpu_peak(&self) -> usize {
+        self.process.cpu_peak.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
