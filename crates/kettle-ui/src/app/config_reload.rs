@@ -473,8 +473,8 @@ impl App {
             },
             None => (Config::default(), Vec::new()),
         };
-        if let Some((path, entries)) = diagnostics {
-            self.set_config_notice(&path, &entries);
+        if let Some((path, entries)) = &diagnostics {
+            self.set_config_notice(path, entries);
         } else {
             self.config_notice = None;
             self.config_notice_last = None;
@@ -485,13 +485,15 @@ impl App {
         // catches these at the CLI, but a live edit otherwise reverted with no
         // feedback. Edge-triggered via `should_notify_malformed` so kettle's
         // own settings-persistence writes don't spam an unchanged warning.
-        if should_notify_malformed(&malformed, &self.config_malformed_last) {
+        if should_notify_malformed(&malformed, &self.config_malformed_last)
+            && let Some(body) = diagnostics.as_ref().and_then(|(path, entries)| {
+                notices::config_values_ignored_body(path, entries, &self.ui_text)
+            })
+        {
             fire_notify(
                 self.ui_text
                     .text(kettle_i18n::Text::NotifyTitleConfigValuesIgnored),
-                &self.ui_text.notify_body_config_values_ignored(
-                    self.config_notice_last.as_deref().unwrap_or_default(),
-                ),
+                &body,
             );
         }
         self.config_malformed_last = malformed;

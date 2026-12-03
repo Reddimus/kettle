@@ -2670,6 +2670,11 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
         && Config::parse_text(&candidate_line).scrollback != INFINITE_SCROLLBACK;
     let enabled_bell =
         needle == "bell" && Config::parse_text(&candidate_line).bell != BellMode::Off;
+    // Terminator's `tab-position = hidden` hides the tab bar as `tab-bar =
+    // off` does, the last line winning. A tab bar saved as shown drops it, or
+    // one further down hides the bar again on the next load.
+    let shown_tab_bar =
+        needle == "tab_bar" && Config::parse_text(&candidate_line).tab_bar != TabBarMode::Off;
     let line_ending = preferred_line_ending(existing);
     let mut out = String::with_capacity(existing.len() + candidate_line.len() + 2);
     let mut replaced = false;
@@ -2690,6 +2695,17 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
         if section.applies()
             && enabled_bell
             && parse_line_key(line).is_some_and(|key| normalize_key(key) == "force_no_bell")
+        {
+            continue;
+        }
+        // The key is read as the scrollback and bell checks read theirs, as
+        // the loader does: a mid-file BOM stays in it, an unknown key.
+        if section.applies()
+            && shown_tab_bar
+            && parse_line_key(line).is_some_and(|key| normalize_key(key) == "tab_bar_position")
+            && parse::parse(line)
+                .iter()
+                .any(|entry| entry.value.eq_ignore_ascii_case("hidden"))
         {
             continue;
         }
@@ -3595,6 +3611,7 @@ const KEY_ALIASES: &[&[&str]] = &[
     &["cursor-blink", "cursor-style-blink"],
     &["cursor-style", "cursor-shape"],
     &["mouse-hide-while-typing", "mouse-hide", "mouse-autohide"],
+    &["osc52", "clipboard"],
     &["scrollback", "scrollback-limit", "scrollback-lines"],
     &[
         "scrollback-bytes",
@@ -4653,13 +4670,13 @@ impl Config {
         // `parse::parse` strips the UTF-8 BOM, but the raw line scan below
         // does not, so strip it here too. Otherwise a BOM-prefixed first line
         // missing its `=` would be reported with the invisible BOM in it.
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let lines = text.strip_prefix('\u{feff}').unwrap_or(text);
         // The tokenizer drops every non-comment, non-empty line that lacks an
         // `=` (`parse::parse`), so a typo like `font-family Jetbrains Mono`
         // would disappear with no warning. Report the offending line
         // verbatim. Comment lines (`#`) and blanks are skipped by the same
         // rules `parse::parse` applies.
-        for raw in text.lines() {
+        for raw in lines.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -4677,6 +4694,8 @@ impl Config {
                 bad.push(format!("missing `=` separator: {line:?}"));
             }
         }
+        // The entries come from the whole text: the tokenizer strips the one
+        // BOM itself, and a second one stays in the key, as the loader reads it.
         bad.extend(
             Self::malformed_entries(text)
                 .into_iter()
@@ -11154,6 +11173,19 @@ split_horiz = <Control><Shift>j
         // not flagged at all.
         let ok = Config::detect_malformed_values("\u{feff}font-family = Hack\n");
         assert!(ok.is_empty(), "valid BOM-prefixed config: {ok:?}");
+        // Only the one BOM goes: the loader reads a second one as part of
+        // the key, an unknown one, so its value is not checked as a font
+        // size's. A reload notifies on these values and lists the loader's.
+        let text = "\u{feff}\u{feff}font-size = bogus\n";
+        assert_eq!(Config::detect_malformed_values(text), Vec::<String>::new());
+        assert_eq!(
+            Config::parse_collect(text).1,
+            ["\u{feff}font-size".to_owned()]
+        );
+        assert_eq!(
+            Config::detect_malformed_values("\u{feff}font-size = bogus\n").len(),
+            1
+        );
     }
 
     #[test]
@@ -13523,6 +13555,49 @@ split_horiz = <Control><Shift>j
         }
     }
 
+    /// `tab-position = hidden` (Terminator's spelling) hides the tab bar, the
+    /// last line winning over `tab-bar`. Settings saving a shown tab bar
+    /// drops such a line, or one further down hides the bar again on reload;
+    /// a position line, and a hidden one when the bar is saved as off, stay.
+    #[test]
+    fn persist_shown_tab_bar_clears_hidden_tab_position() {
+        let dir = tempdir_for("tab-bar-hidden-position");
+        let path = dir.join("config");
+        for original in [
+            "tab-bar = always\ntab-position = hidden\n",
+            "tab-bar = off\nTab_Position = Hidden\ntab-bar-position = hidden\n",
+            "tab-position = left\ntab-bar = off\n",
+        ] {
+            for (value, expected) in [("auto", TabBarMode::Auto), ("always", TabBarMode::Always)] {
+                write_private_fixture(&path, original);
+                super::persist_config_toggle(&path, "tab-bar", value).unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let cfg = Config::parse_text(&text);
+                assert_eq!(cfg.tab_bar, expected, "{original:?} -> {text:?}");
+                assert!(!text.to_ascii_lowercase().contains("hidden"), "{text:?}");
+                if original.contains("left") {
+                    assert_eq!(cfg.tab_bar_pos, TabBarPos::Left, "{text:?}");
+                }
+            }
+        }
+        let original = "tab-bar = always\ntab-position = hidden\n";
+        write_private_fixture(&path, original);
+        super::persist_config_toggle(&path, "tab-bar", "off").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "tab-bar = off\ntab-position = hidden\n"
+        );
+        // A BOM inside the file is part of the key the loader reads, an
+        // unknown one that hides nothing, so the line stays.
+        let original = "tab-bar = off\n\u{feff}tab-position = hidden\n";
+        write_private_fixture(&path, original);
+        super::persist_config_toggle(&path, "tab-bar", "always").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "tab-bar = always\n\u{feff}tab-position = hidden\n"
+        );
+    }
+
     #[test]
     fn persist_finite_scrollback_clears_infinite_override() {
         let dir = tempdir_for("finite-scrollback");
@@ -13640,20 +13715,24 @@ split_horiz = <Control><Shift>j
     /// same edit, after a line such as `theme` that it must not drop. When
     /// that candidate cannot be saved, here because it would pass the size
     /// cap, the file keeps its bytes and its value: the old two-step Reset
-    /// had already committed the removal, leaving `clipboard = both` in force.
+    /// had already committed the removal, leaving the other line in force.
     #[test]
     fn reset_config_setting_commits_once_or_not_at_all() {
         let dir = tempdir_for("reset-setting");
         let path = dir.join("config");
-        let copy = |cfg: &Config| cfg.osc52 == Osc52::Copy;
-        let tail = "clipboard = both\nosc52=off\n";
+        let auto_update = |cfg: &Config| cfg.update_policy == UpdatePolicy::Auto;
+        let reset = [("update-policy", "auto")];
+        let tail = "update-check = false\nupdate-policy=off\n";
         let padding = super::MAX_CONFIG_BYTES as usize - 1 - tail.len() - 2;
         let original = format!("#{}\n{tail}", "x".repeat(padding));
         assert_eq!(original.len() as u64, super::MAX_CONFIG_BYTES - 1);
         write_private_fixture(&path, &original);
-        assert_eq!(Config::parse_text(&original).osc52, Osc52::Off);
+        assert_eq!(
+            Config::parse_text(&original).update_policy,
+            UpdatePolicy::Off
+        );
         assert!(
-            super::reset_config_setting(&path, &["osc52"], &[("osc52", "copy")], copy).is_err()
+            super::reset_config_setting(&path, &["update-policy"], &reset, auto_update).is_err()
         );
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(
@@ -13662,18 +13741,18 @@ split_horiz = <Control><Shift>j
             after.len(),
             &after[after.len().saturating_sub(40)..]
         );
-        assert_eq!(Config::load_from(&path).osc52, Osc52::Off);
+        assert_eq!(Config::load_from(&path).update_policy, UpdatePolicy::Off);
         // The same Reset in a small file adds the default after the line
         // that still sets the value.
         write_private_fixture(&path, tail);
         assert!(
-            super::reset_config_setting(&path, &["osc52"], &[("osc52", "copy")], copy)
+            super::reset_config_setting(&path, &["update-policy"], &reset, auto_update)
                 .unwrap()
                 .is_some()
         );
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, "clipboard = both\n\nosc52 = copy\n");
-        assert_eq!(Config::parse_text(&text).osc52, Osc52::Copy);
+        assert_eq!(text, "update-check = false\n\nupdate-policy = auto\n");
+        assert_eq!(Config::parse_text(&text).update_policy, UpdatePolicy::Auto);
         // A theme fixes the mode where `theme-mode` is gone: the default
         // mode is written after it, and the theme stays.
         let auto = |cfg: &Config| cfg.theme_mode == ThemeMode::Auto;
@@ -14045,12 +14124,32 @@ split_horiz = <Control><Shift>j
         }
     }
 
+    /// Settings saves OSC 52 as `osc52`, and the parser reads the older
+    /// `clipboard` spelling in the same arm, the last line winning. A save
+    /// replaces a `clipboard` line too, so one further down the file cannot
+    /// undo what Settings just wrote.
+    #[test]
+    fn saving_osc52_replaces_a_later_clipboard_line() {
+        let dir = tempdir_for("toggle-osc52-clipboard");
+        let path = dir.join("config");
+        write_private_fixture(&path, "osc52 = copy\nfont-size = 14\nclipboard = off\n");
+        super::persist_config_toggle(&path, "osc52", "both").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            super::Config::parse_text(&text).osc52,
+            super::Osc52::Both,
+            "{text:?}"
+        );
+        assert_eq!(text, "osc52 = both\nfont-size = 14\n");
+    }
+
     /// Two valid values for a canonical key in `KEY_ALIASES`, the second one
     /// not its default.
     fn alias_sample(key: &str) -> (&'static str, &'static str) {
         match key {
             "cursor-style" => ("underline", "beam"),
             "scrollback" => ("4000", "5000"),
+            "osc52" => ("paste", "both"),
             "scrollback-bytes" => ("524288", "1048576"),
             "tab-bar-position" => ("left", "bottom"),
             "window-padding-x" | "window-padding-y" => ("5", "7"),

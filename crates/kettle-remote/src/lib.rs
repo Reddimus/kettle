@@ -2867,19 +2867,13 @@ fn ssh_port_is_safe(port: &str) -> bool {
 /// connection (`StrictHostKeyChecking`, `ServerAliveInterval`, …) are ignored,
 /// as they always were.
 fn ssh_option_selects_endpoint(option: &str) -> bool {
-    // ssh accepts both `-o Keyword=value` and the quoted `-o "Keyword value"`,
-    // and OpenSSH's own config reader (`process_config_line`) skips leading
-    // whitespace before the keyword — so `-o " ProxyJump=bastion"` is honoured
-    // by ssh and must be honoured here too. Without the trim, the keyword is
-    // empty, matches nothing, and lets the bastion be dropped.
-    let keyword = option
-        .trim_start_matches([' ', '\t'])
-        .split(['=', ' ', '\t'])
-        .next()
-        .unwrap_or(option)
-        .to_ascii_lowercase();
+    // ssh hands the `-o` value to its own config reader, so a spelling ssh
+    // honours but this reads as some other word lets the bastion be dropped.
+    let Some(keyword) = ssh_config_keyword(option) else {
+        return false;
+    };
     matches!(
-        keyword.as_str(),
+        keyword.to_ascii_lowercase().as_str(),
         "hostname"
             | "port"
             | "user"
@@ -2899,6 +2893,46 @@ fn ssh_option_selects_endpoint(option: &str) -> bool {
             | "controlpath"
             | "tag"
     )
+}
+
+/// The keyword OpenSSH's `process_config_line` (readconf.c) reads from an
+/// ssh_config line, as `ssh -o` passes it one: trailing whitespace dropped,
+/// then the first [`ssh_strdelim`] token, or the second when the first is
+/// empty (`-o=ProxyJump=x`, `-o " ProxyJump x"`). `None` where ssh ignores
+/// the line: no keyword, an unclosed quote, or `#`.
+fn ssh_config_keyword(line: &str) -> Option<String> {
+    let line = line.trim_end_matches([' ', '\t', '\r', '\n', '\x0c']);
+    let (mut keyword, rest) = ssh_strdelim(line)?;
+    if keyword.is_empty() {
+        keyword = ssh_strdelim(rest?)?.0;
+    }
+    (!keyword.is_empty() && !keyword.starts_with(['\n', '#'])).then_some(keyword)
+}
+
+/// One token as OpenSSH's `strdelim` (misc.c) splits it, with the remainder,
+/// `None` once no delimiter is left. A token ends at space, tab, CR, LF or
+/// `=`; the remainder skips the whitespace after it, and at most one `=`
+/// with its whitespace unless `=` ended the token. A `"` instead drops
+/// itself and ends the token at the next `"`, and with no closing quote the
+/// whole call fails.
+fn ssh_strdelim(s: &str) -> Option<(String, Option<&str>)> {
+    const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    let Some(at) = s.find([' ', '\t', '\r', '\n', '"', '=']) else {
+        return Some((s.to_owned(), None));
+    };
+    let (head, after) = (&s[..at], &s[at + 1..]);
+    if s.as_bytes()[at] == b'"' {
+        let close = after.find('"')?;
+        let rest = after[close + 1..].trim_start_matches(WHITESPACE);
+        return Some((format!("{head}{}", &after[..close]), Some(rest)));
+    }
+    let mut rest = after.trim_start_matches(WHITESPACE);
+    if s.as_bytes()[at] != b'='
+        && let Some(equals) = rest.strip_prefix('=')
+    {
+        rest = equals.trim_start_matches(WHITESPACE);
+    }
+    Some((head.to_owned(), Some(rest)))
 }
 
 /// Detect supported container-exec command lines and retain endpoint-selecting options.
@@ -3156,6 +3190,16 @@ fn container_global_option(
         // one-flag equivalent, and a token or password must never be written
         // back out into a command line.
         (Runtime::Kubectl, "cluster" | "token" | "password") => (Slot::Unreproducible, true),
+        // `--as-uid` impersonates as `--as` does, and `--tls-server-name`
+        // names the certificate the API server must present; a reconnect
+        // without either is a different identity or a failed handshake.
+        (Runtime::Kubectl, "as-uid" | "tls-server-name") => (Slot::Unreproducible, true),
+        // kubectl's profiling and logging flags take a value and move nothing.
+        // Like every kubectl global they are accepted after `exec` too, where
+        // a missing entry left the value looking like the pod.
+        (Runtime::Kubectl, "profile" | "profile-output" | "vmodule" | "log-flush-frequency") => {
+            (Slot::Ignored, true)
+        }
         // Identity and credential selectors decide WHO the client
         // authenticates as, and therefore which cluster/daemon the same name
         // resolves against. Consuming them silently would turn
@@ -3224,15 +3268,17 @@ fn container_exec_option(
         // `-e` is `--elevated-privileges` here, a boolean — unlike the `-e`
         // that sets an environment variable for docker/podman.
         (Runtime::Lxc, "e") => (Slot::Ignored, false),
-        // lxc-attach's remaining value-taking options: `-u`/`--uid` and
-        // `-g`/`--gid` are its own, and `-o`/`--logfile` + `-l`/`--logpriority`
-        // come from the option set every lxc-* tool shares. A name missing
-        // here is read as a boolean, which leaves its VALUE looking like a
-        // positional, so `lxc-attach --uid 1000 -n web` would report the
-        // container as `1000` and offer to re-attach to it.
-        (Runtime::Lxc, "uid" | "gid" | "u" | "g" | "logfile" | "o" | "logpriority" | "l") => {
-            (Slot::Ignored, true)
-        }
+        // lxc-attach's remaining value-taking options: `-u`/`--uid`,
+        // `-g`/`--gid` and `--pty-log` (short `-L`, in the shared list below)
+        // are its own, and `-o`/`--logfile` + `-l`/`--logpriority` come from
+        // the option set every lxc-* tool shares. A name missing here is read
+        // as a boolean, which leaves its VALUE looking like a positional, so
+        // `lxc-attach --uid 1000 -n web` would report the container as `1000`
+        // and offer to re-attach to it.
+        (
+            Runtime::Lxc,
+            "uid" | "gid" | "u" | "g" | "pty-log" | "logfile" | "o" | "logpriority" | "l",
+        ) => (Slot::Ignored, true),
         // `kubectl exec -f pod.yaml -- sh` takes the pod from a manifest this
         // detector cannot open, and `podman exec --latest`/`-l` takes it from
         // "whichever container ran last". Neither leaves a name in the argv,
@@ -3261,6 +3307,7 @@ fn container_exec_option(
             | "filename"
             | "pod-running-timeout"
             | "preserve-fds"
+            | "preserve-fd"
             | "arch"
             | "namespaces"
             | "set-var"
@@ -5382,15 +5429,37 @@ mod tests {
             "  HostName=10.0.0.9",
             " HostName 10.0.0.9",
             "ProxyJump bastion.example",
+            // ssh skips one leading `=` and any leading CR or LF too, and
+            // drops the quotes around a quoted keyword.
+            "=ProxyJump=bastion.example",
+            " = ProxyJump bastion.example",
+            "\nProxyJump=bastion.example",
+            "\r\nHostName=10.0.0.9",
+            "ProxyJump\rbastion.example",
+            "\"ProxyJump\" bastion.example",
+            "\"HostName\"=10.0.0.9",
+            // A quote ends the keyword and drops itself, and an empty quoted
+            // token is skipped like an empty bare one.
+            "\"ProxyJump\"bastion.example",
+            "Proxy\"Jump\" bastion.example",
+            "\"\" ProxyJump=bastion.example",
         ] {
             let ctx = detect_ssh(&argv(&["ssh", "-o", suppressed, "box"]))
-                .unwrap_or_else(|| panic!("`-o {suppressed}` is still an ssh session"));
+                .unwrap_or_else(|| panic!("`-o {suppressed:?}` is still an ssh session"));
             assert_eq!(format_remote_title(&ctx), "ssh box");
             assert_eq!(
                 clone_session_command(&ctx),
                 None,
-                "`-o {suppressed}` reaches an endpoint this crate cannot rebuild"
+                "`-o {suppressed:?}` reaches an endpoint this crate cannot rebuild"
             );
+        }
+        // The same value attached to the flag: getopt hands ssh
+        // `=ProxyJump=bastion.example`, which it reads as ProxyJump.
+        for attached in ["-o=ProxyJump=bastion.example", "-o=HostName=10.0.0.9"] {
+            let ctx = detect_ssh(&argv(&["ssh", attached, "box"]))
+                .unwrap_or_else(|| panic!("`{attached}` is still an ssh session"));
+            assert_eq!(format_remote_title(&ctx), "ssh box");
+            assert_eq!(clone_session_command(&ctx), None, "`{attached}`");
         }
         // Keywords that only tune the connection keep Reconnect, leading
         // whitespace and all.
@@ -5398,6 +5467,12 @@ mod tests {
             "ServerAliveInterval=30",
             " StrictHostKeyChecking=no",
             "\tCompression yes",
+            "=Compression=yes",
+            "\"ServerAliveInterval\" 30",
+            // Lines ssh ignores: a second empty token, an unclosed quote.
+            "==ProxyJump=bastion.example",
+            "\"ProxyJump bastion.example",
+            "#ProxyJump bastion.example",
         ] {
             let ctx = detect_ssh(&argv(&["ssh", "-o", kept, "box"])).unwrap();
             assert_eq!(
@@ -5906,9 +5981,11 @@ mod tests {
             "password",
             "as",
             "as-group",
+            "as-uid",
             "certificate-authority",
             "client-certificate",
             "client-key",
+            "tls-server-name",
         ] {
             let flag = format!("--{name}");
             let joined = format!("{flag}=prod-admin");
@@ -6262,12 +6339,62 @@ mod tests {
             &["lxc-attach", "--logfile", "/tmp/lxc.log", "-n", "web"],
             &["lxc-attach", "-l", "DEBUG", "-n", "web"],
             &["lxc-attach", "-n", "web", "--uid", "1000", "--gid", "1000"],
+            &["lxc-attach", "--pty-log", "attach.log", "web"],
+            &["lxc-attach", "--pty-log=attach.log", "web"],
+            &["lxc-attach", "-L", "attach.log", "web"],
         ] {
             assert_eq!(
                 detect_container(&argv(form)),
                 Some(container_ctx(ContainerRuntime::Lxc, "web")),
                 "{form:?} names container `web`"
             );
+        }
+    }
+
+    /// Value-taking options the runtimes accept after `exec` that leave the
+    /// endpoint alone: podman's `--preserve-fd` and kubectl's profiling and
+    /// logging globals. Each value is consumed, never taken for the container,
+    /// and Reconnect re-attaches to the container the session named.
+    #[test]
+    fn exec_option_values_that_move_nothing_keep_the_named_container() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for form in [
+            &["podman", "exec", "--preserve-fd", "3", "web", "sh"][..],
+            &["podman", "exec", "--preserve-fd=3,4", "web", "sh"],
+        ] {
+            let ctx = detect_container(&argv(form)).expect("podman exec session");
+            assert_eq!(format_remote_title(&ctx), "podman: web", "{form:?}");
+            assert_eq!(
+                clone_session_command(&ctx),
+                Some(session_command(&[
+                    "podman", "exec", "-it", "web", "/bin/sh"
+                ])),
+                "{form:?}"
+            );
+        }
+        for (name, value) in [
+            ("profile", "cpu"),
+            ("profile-output", "exec.pprof"),
+            ("vmodule", "exec=4"),
+            ("log-flush-frequency", "10s"),
+        ] {
+            let flag = format!("--{name}");
+            let joined = format!("{flag}={value}");
+            for form in [
+                &["kubectl", "exec", flag.as_str(), value, "api-0", "--", "sh"][..],
+                &["kubectl", flag.as_str(), value, "exec", "api-0", "--", "sh"],
+                &["kubectl", "exec", joined.as_str(), "api-0", "--", "sh"],
+            ] {
+                let ctx = detect_container(&argv(form)).expect("kubectl exec session");
+                assert_eq!(format_remote_title(&ctx), "kubectl: api-0", "{form:?}");
+                assert_eq!(
+                    clone_session_command(&ctx),
+                    Some(session_command(&[
+                        "kubectl", "exec", "-it", "api-0", "--", "/bin/sh"
+                    ])),
+                    "{form:?}"
+                );
+            }
         }
     }
 
@@ -6305,6 +6432,12 @@ mod tests {
             "username",
             "as",
             "as-group",
+            "as-uid",
+            "tls-server-name",
+            "profile",
+            "profile-output",
+            "vmodule",
+            "log-flush-frequency",
             "certificate-authority",
             "client-certificate",
             "client-key",
@@ -6334,6 +6467,7 @@ mod tests {
             "o",
             "logfile",
             "logpriority",
+            "pty-log",
             "container",
             "filename",
             "f",
@@ -6345,6 +6479,7 @@ mod tests {
             "cidfile",
             "pod-running-timeout",
             "preserve-fds",
+            "preserve-fd",
             "arch",
             "namespaces",
             "set-var",

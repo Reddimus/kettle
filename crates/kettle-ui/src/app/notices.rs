@@ -95,6 +95,44 @@ pub(super) fn config_notice_message(
     entries: &[kettle_config::ConfigDiagnostic],
     tr: &kettle_i18n::Translator,
 ) -> Option<String> {
+    let entries: Vec<_> = entries.iter().collect();
+    config_notice_lines(path, &entries, tr, true).map(|lines| tr.config_notice(&lines))
+}
+
+/// The body of the desktop notification a reload sends when its malformed
+/// values changed (`LoadedConfig::malformed_values`): the lines with an
+/// invalid value or no `=`, as the config notice words them, under the
+/// notification's own heading. Unknown keys stay in the config notice only,
+/// and so does the first word of a line with no `=`: neither is a key Kettle
+/// knows, and either can be anything the file holds, so a notification the
+/// desktop keeps quotes no text from the file but its name and known keys.
+pub(super) fn config_values_ignored_body(
+    path: &std::path::Path,
+    entries: &[kettle_config::ConfigDiagnostic],
+    tr: &kettle_i18n::Translator,
+) -> Option<String> {
+    let invalid: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            !matches!(
+                entry.kind,
+                kettle_config::ConfigDiagnosticKind::UnknownKey { .. }
+            )
+        })
+        .collect();
+    config_notice_lines(path, &invalid, tr, false)
+        .map(|lines| tr.notify_body_config_values_ignored(&lines))
+}
+
+/// One line per diagnostic, `file:line  key: reason`, for at most three,
+/// then how many more there are. Without `line_words`, a malformed line is
+/// `file:line  reason`: its first word stands in for a key it does not have.
+fn config_notice_lines(
+    path: &std::path::Path,
+    entries: &[&kettle_config::ConfigDiagnostic],
+    tr: &kettle_i18n::Translator,
+    line_words: bool,
+) -> Option<String> {
     if entries.is_empty() {
         return None;
     }
@@ -130,13 +168,16 @@ pub(super) fn config_notice_message(
                     missing_equals: false,
                 } => tr.text(T::ConfigNoticeMalformed).into(),
             };
+            if !line_words && matches!(entry.kind, Kind::MalformedLine { .. }) {
+                return format!("{file}:{}  {reason}", entry.line);
+            }
             format!("{file}:{}  {key}: {reason}", entry.line)
         })
         .collect();
     if entries.len() > 3 {
         lines.push(tr.config_notice_more((entries.len() - 3) as u64));
     }
-    Some(tr.config_notice(&lines.join("\n")))
+    Some(lines.join("\n"))
 }
 
 /// The part of a toast at `(x, y)` on `geometry` that a click acts on,
@@ -741,6 +782,76 @@ mod tests {
                     .contains(secret)
             );
         }
+    }
+
+    /// The reload notification has its own heading, so its body is the
+    /// skipped lines alone: not the config notice's heading again, and not
+    /// the unknown keys its heading does not describe.
+    #[test]
+    fn config_values_ignored_body_lists_only_skipped_lines_under_its_own_heading() {
+        let path = std::path::Path::new("/fixture/kettle.cfg");
+        let secret = "FAKE_SECRET_do_not_display";
+        let text = format!("font-size = {secret}\nfont-sise = {secret}\nfont-size {secret}\n");
+        let loaded = kettle_config::LoadedConfig {
+            config: Config::parse_text(&text),
+            unknown_keys: Config::parse_collect(&text).1,
+            malformed_values: Config::detect_malformed_values(&text),
+            text,
+        };
+        let entries = loaded.diagnostics();
+        for language in [kettle_i18n::Language::En, kettle_i18n::Language::Es] {
+            let tr = kettle_i18n::Translator::new(language);
+            let lines = [
+                format!(
+                    "kettle.cfg:1  font-size: {}",
+                    tr.config_notice_number("5", "72")
+                ),
+                format!(
+                    "kettle.cfg:3  {}",
+                    tr.text(kettle_i18n::Text::ConfigNoticeMissingEquals)
+                ),
+            ]
+            .join("\n");
+            let body = config_values_ignored_body(path, &entries, &tr);
+            assert_eq!(
+                body,
+                Some(tr.notify_body_config_values_ignored(&lines)),
+                "{language:?}"
+            );
+            assert!(!body.unwrap().contains(secret));
+        }
+        // A line with no `=` can be pasted text. With the unknown keys left
+        // to the config notice it would be the first line shown, so the
+        // notification gives its place and reason, never its words.
+        let text = format!("typo-a = 1\ntypo-b = 1\ntypo-c = 1\n{secret} pasted text\n");
+        let loaded = kettle_config::LoadedConfig {
+            config: Config::parse_text(&text),
+            unknown_keys: Config::parse_collect(&text).1,
+            malformed_values: Config::detect_malformed_values(&text),
+            text,
+        };
+        let tr = kettle_i18n::Translator::default();
+        let body = config_values_ignored_body(path, &loaded.diagnostics(), &tr);
+        assert_eq!(
+            body,
+            Some(tr.notify_body_config_values_ignored(&format!(
+                "kettle.cfg:4  {}",
+                tr.text(kettle_i18n::Text::ConfigNoticeMissingEquals)
+            )))
+        );
+        let notice = config_notice_message(path, &loaded.diagnostics(), &tr).unwrap();
+        assert!(
+            notice.contains("typo-c") && !notice.contains(secret),
+            "{notice}"
+        );
+        let unknown_only: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| entry.key == "font-sise")
+            .collect();
+        assert_eq!(
+            config_values_ignored_body(path, &unknown_only, &Default::default()),
+            None
+        );
     }
 
     #[test]

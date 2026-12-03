@@ -339,25 +339,49 @@ fn columns(text: &str) -> usize {
 }
 
 /// `text` cut to `max` columns, ending in an ellipsis when cut.
+///
+/// The cut keeps whole graphemes, and the kept text fits by [`columns`], the
+/// measure the footer fits by. Summed codepoint by codepoint, U+2764 U+FE0F
+/// counts one column where the string counts two, so a cut name came back
+/// wider than it went in and the footer's shortening loop never ended. The
+/// graphemes are summed in one pass, then the kept text is measured whole
+/// and shortened again should it measure wider than its sum.
 fn elide(text: &str, max: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     if columns(text) <= max {
         return text.to_string();
     }
     if max == 0 {
         return String::new();
     }
-    let mut out = String::new();
+    // Printable ASCII is one grapheme and one column a byte, so a cut whose
+    // kept text and next character are printable ASCII needs no segmenting.
+    // A name the footer cuts again ends in its earlier ellipsis.
+    if text
+        .as_bytes()
+        .get(..max)
+        .is_some_and(|head| head.iter().all(|byte| (b' '..=b'~').contains(byte)))
+    {
+        return format!("{}…", &text[..max - 1]);
+    }
+    let mut end = 0;
     let mut used = 0;
-    for ch in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + w + 1 > max {
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let width = columns(grapheme);
+        if used + width + 1 > max {
             break;
         }
-        out.push(ch);
-        used += w;
+        used += width;
+        end = at + grapheme.len();
     }
-    out.push('…');
-    out
+    let mut kept = &text[..end];
+    while columns(kept) + 1 > max {
+        let Some((at, _)) = kept.grapheme_indices(true).next_back() else {
+            break;
+        };
+        kept = &kept[..at];
+    }
+    format!("{kept}…")
 }
 
 /// The label for how the theme is chosen.
