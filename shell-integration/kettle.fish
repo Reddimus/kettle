@@ -524,9 +524,11 @@ function __kettle_completion_insert_captured --argument insertion candidate appe
     abbr --query -- $candidate 2>/dev/null; and return
     string match --quiet '*{*' -- (commandline -ct); and not string match --quiet '*}*' -- (commandline -ct); and return
 
-    set -l line (commandline -b)
+    # Collect both substitutions: a multi-line buffer or a newline after the
+    # cursor otherwise becomes a list whose joined form can read as one space.
+    set -l line (commandline -b | string collect)
     set -l cursor (commandline -C)
-    set -l following (string sub --start (math $cursor + 1) --length 1 -- $line)
+    set -l following (string sub --start (math $cursor + 1) --length 1 -- $line | string collect)
     test "$following" = ' '; or commandline -i ' '
 end
 

@@ -1057,6 +1057,43 @@ def check_fish(executable: str) -> None:
         )
     print("Fish singleton completion stays detached fixture: PASS")
 
+    # Fish's native delimiter is skipped only before a literal space. A
+    # newline after the cursor is not one, even though a command substitution
+    # turns it into an empty list element.
+    before_newline = run(
+        [
+            executable,
+            "--no-config",
+            "-c",
+            "source $argv[1] >/dev/null; "
+            "set -g KETTLE_TAIL \\nnext; "
+            "set -g KETTLE_BUFFER cmd$KETTLE_TAIL; set -g KETTLE_CURSOR 3; "
+            "functions --erase __kettle_completion_rows; "
+            "function __kettle_completion_rows; "
+            "printf 'ordinary\\tdescription\\n'; end; "
+            "function commandline; switch $argv[1]; "
+            "case -b; printf %s $KETTLE_BUFFER; "
+            "case -C; printf %s $KETTLE_CURSOR; case -ct; printf cmd; "
+            "case -rt; set -g KETTLE_BUFFER \"$argv[-1]$KETTLE_TAIL\"; "
+            "set -g KETTLE_CURSOR (string length -- $argv[-1]); "
+            "case -i; set -l head (string sub --length $KETTLE_CURSOR -- \"$KETTLE_BUFFER\"); "
+            "set -g KETTLE_BUFFER \"$head$argv[-1]$KETTLE_TAIL\"; "
+            "set -g KETTLE_CURSOR (math $KETTLE_CURSOR + (string length -- $argv[-1])); "
+            "end; end; "
+            "__kettle_completion_cycle 1 >/dev/null; "
+            "printf 'KETTLE_BUFFER=<%s>' (string escape -- \"$KETTLE_BUFFER\")",
+            str(INTEGRATION / "kettle.fish"),
+        ],
+        "Fish singleton delimiter before a newline fixture",
+        announce=False,
+    )
+    if b"KETTLE_BUFFER=<ordinary\\ \\nnext>" not in before_newline:
+        raise RuntimeError(
+            "Fish skipped the singleton delimiter before a newline: "
+            f"{before_newline!r}"
+        )
+    print("Fish singleton delimiter before a newline fixture: PASS")
+
     # A real key-binding round trip, not just a helper call. Fish emits its
     # prompt event during an explicit `repaint`, so repainting after publishing
     # clears the list in the same Tab press. Use a capable terminal type so the
@@ -1322,6 +1359,25 @@ def check_fish(executable: str) -> None:
             raise RuntimeError(
                 "Fish did not publish a leading-dash completion cleanly: "
                 f"{option_output[-1024:]!r}"
+            )
+
+        # The delimiter check reads the character after the cursor. On a
+        # multi-line buffer it must index the whole buffer, not each line at
+        # the whole-buffer offset; the probe prints one record per line.
+        os.write(master, b"echo first\x1b\rkettle-singleton o\t")
+        multiline_output, _ = drain_until_completion(5.0)
+        os.write(master, b"\x07")
+        multiline_output += drain_until(
+            rb"KETTLE_SINGLETON_BUFFER=<kettle-singleton[^>]*>", 5.0
+        )
+        if (
+            b"KETTLE_SINGLETON_BUFFER=<echo first>" not in multiline_output
+            or b"KETTLE_SINGLETON_BUFFER=<kettle-singleton ordinary >"
+            not in multiline_output
+        ):
+            raise RuntimeError(
+                "Fish lost the singleton delimiter on a multi-line command line: "
+                f"{multiline_output[-1024:]!r}"
             )
 
         os.write(master, b"\x03")
