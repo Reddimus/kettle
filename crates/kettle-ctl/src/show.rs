@@ -562,6 +562,17 @@ pub fn size_label(bytes: u64) -> String {
     }
 }
 
+/// A reply's `kind` as one of Kettle's own words, or `media` for any other.
+fn kind_word(kind: &str) -> &'static str {
+    use MediaKind::{Markdown, Mermaid, Pdf, Raster, Svg, Video};
+    [Raster, Svg, Mermaid, Markdown, Video, Pdf]
+        .map(MediaKind::as_str)
+        .into_iter()
+        .chain([FILE_KIND])
+        .find(|word| *word == kind)
+        .unwrap_or("media")
+}
+
 /// A PDF page shown: which, from 0, of how many.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowPage {
@@ -624,10 +635,13 @@ impl ShowResult {
             return format!("{FILE_KIND} {}, {why}", size_label(file.bytes));
         }
         let Some(video) = &self.video else {
-            let summary = format!("{} {}x{}", self.kind, self.width, self.height);
+            let summary = format!("{} {}x{}", kind_word(&self.kind), self.width, self.height);
             return match self.page {
-                Some(page) => format!("{summary}, page {} of {}", page.index + 1, page.count),
-                None => summary,
+                // `index < count` keeps `index + 1` in range.
+                Some(page) if page.index < page.count => {
+                    format!("{summary}, page {} of {}", page.index + 1, page.count)
+                }
+                _ => summary,
             };
         };
         let codec = kettle_media::VideoCodec::ALL
@@ -986,6 +1000,31 @@ mod tests {
         assert_eq!(result.summary(), "pdf 816x1056, page 3 of 12");
         let value = serde_json::to_value(&result).unwrap();
         assert_eq!(value["page"], json!({"index": 2, "count": 12}));
+    }
+
+    /// A summary is printed to the terminal and read by a model, so a reply
+    /// gets only Kettle's own words and the pages its document has into it: a
+    /// kind it made up is not repeated, and a page past the count is not told.
+    #[test]
+    fn a_summary_repeats_no_word_or_page_a_reply_made_up() {
+        let reply = json!({
+            "pane": 1, "verified": true, "window": 1, "item": 2,
+            "kind": "\u{1b}]52;c;aGk=\u{7}", "width": 816, "height": 1056,
+            "warnings": [], "page": {"index": u32::MAX, "count": 1},
+        });
+        let mut result: ShowResult = serde_json::from_value(reply).unwrap();
+        assert_eq!(result.summary(), "media 816x1056");
+        result.kind = "pdf".into();
+        assert_eq!(result.summary(), "pdf 816x1056");
+        result.page = Some(ShowPage { index: 1, count: 1 });
+        assert_eq!(result.summary(), "pdf 816x1056");
+        result.page = Some(ShowPage { index: 0, count: 1 });
+        assert_eq!(result.summary(), "pdf 816x1056, page 1 of 1");
+        for kind in ["raster", "svg", "mermaid", "markdown", "video", "pdf"] {
+            result.kind = kind.into();
+            result.page = None;
+            assert_eq!(result.summary(), format!("{kind} 816x1056"));
+        }
     }
 
     /// A file may name a page of the Markdown gallery it holds, from 0 to
