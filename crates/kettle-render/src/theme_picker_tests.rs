@@ -263,6 +263,51 @@ fn the_footer_fits_the_narrowest_picker_by_shortening_names() {
     }
 }
 
+/// A theme name is free text in the config, and one in emoji presentation,
+/// U+2764 U+FE0F, is two columns as a string but one plus zero by codepoint.
+/// The status line still shortens such names to fit, keeps each emoji whole,
+/// and returns: cut by codepoint widths, each cut came back wider than it
+/// went in, and the layout spun on the UI thread for as long as the picker
+/// was open.
+#[test]
+fn the_footer_shortens_names_measured_wider_than_their_codepoints() {
+    let heart = "\u{2764}\u{fe0f}";
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut f = footer(
+            "TokyoNight Night",
+            ThemeFollow::Schedule,
+            Some(ThemeSlot::Dark),
+        );
+        f.dark_theme = heart.repeat(12);
+        f.light_theme = heart.repeat(12);
+        f.min_columns = crate::theme_footer_min_columns(&f, &EN);
+        assert_eq!(f.fits(360.0, 8.4), (true, true));
+        let layout = theme_footer_layout(&f, &EN, (0.0, 100.0, 360.0), (8.4, 17.0));
+        let lines: Vec<_> = layout
+            .lines
+            .iter()
+            .map(|line| (line.text(), line.left - line.bounds.0, line.bounds.2))
+            .collect();
+        let _ = tx.send(lines);
+    });
+    let lines = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the footer layout returns");
+    for (text, start, bound) in &lines {
+        assert!(
+            start + columns(text) as f32 * 8.4 <= bound + 0.5,
+            "{text:?} overflows {bound:.0}px"
+        );
+    }
+    let slots = &lines.last().expect("the status line").0;
+    assert!(slots.contains('…'), "{slots:?}");
+    assert!(
+        !slots.contains("\u{2764}\u{2026}"),
+        "an emoji is cut from its selector: {slots:?}"
+    );
+}
+
 /// The status line's width does not change as the contrast button steps, so
 /// a press on the button never drops the line it sits on.
 #[test]
