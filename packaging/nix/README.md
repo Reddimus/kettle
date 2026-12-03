@@ -122,7 +122,9 @@ for Rust dependencies.
 - **Linux outputs carry the complete desktop payload.** The package installs
   `kettle.desktop`, the scalable and 16/24/32/48/64/128/256-pixel hicolor
   icons, `man1/kettle.1`, and all four shell-integration snippets beneath
-  `$out/share`. The Linux-only `package-contents` check byte-compares every
+  `$out/share`. Both platforms install `LICENSE`, `NOTICE` and every file
+  under `docs/licenses` in `$out/share/doc/kettle`, as the release archive
+  does. The Linux-only `package-contents` check byte-compares every
   installed asset with its checked-in source, verifies immutable regular-file
   modes, and rejects an unreviewed addition to the package's share tree.
 - **On Linux, `postFixup` appends to the existing RUNPATH** with
@@ -137,12 +139,6 @@ for Rust dependencies.
   with the default CPU renderer and no `LD_LIBRARY_PATH`. This verifies the
   installed package's RUNPATH for the X11 window and CPU presenter. CI runs
   `cargo-test` and `runtime-smoke` in separate steps.
-- **GPU + visual regression tests are skipped during `nix build`**
-  via `checkFlags`: `gpu_tests::gpu_pipelines_compile_and_render_offscreen`,
-  `context_menu_renders_visibly_with_text`, and
-  `compact_scrollbar_is_visible_contrasting_and_edge_scoped`. The
-  Nix sandbox has no Vulkan-capable GPU; CI on a real GitHub runner
-  under software-Vulkan still exercises them.
 - **On Linux, `devShells.default`** sets `LD_LIBRARY_PATH` to the
   same runtime libs so `cargo run` inside the dev shell mirrors
   the patched-rpath behavior of the built package. Darwin uses the
