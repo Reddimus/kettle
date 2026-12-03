@@ -3,18 +3,17 @@
 # every PR and gives the PR list a glance-readable shape (`docs +
 # vt + tests` at a glance reads as "VT conformance + doc update").
 #
-# Triggered on:
-#   - pull_request_target (with `permissions.pull-requests: write`)
-#     so the action can apply labels. The bare `pull_request` event
-#     runs in a forked PR's context with no write perms — labels
-#     would silently no-op. `pull_request_target` runs in the base
-#     repo's context with the maintainer's token; safe here because
-#     we only read the file list, never check out the fork's code.
+# Triggered on `pull_request`. GitHub blocks `pull_request_target` by default
+# in public repositories since 2026-12-02 unless an Actions event policy
+# allows it, which left every run of this workflow at `startup_failure`.
+# A `pull_request` run gets a write token only for branches in this
+# repository, so the job skips fork and Dependabot PRs, whose token is
+# read-only. Dependabot labels its own PRs through `.github/dependabot.yml`.
 
 name: PR Auto-label
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -22,10 +21,7 @@ permissions:
   pull-requests: write
 
 # Cancel superseded labeler runs on the same PR. The group keys on the PR
-# number, not `github.ref` as ci.yml does, because `pull_request_target`
-# sets `github.ref` to the base branch (refs/heads/main). Keying on the
-# ref would cancel labeler runs across all open PRs, not just this PR's
-# earlier runs.
+# number so one PR's runs never cancel another's.
 concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -33,6 +29,9 @@ concurrency:
 jobs:
   label:
     name: Apply labels by changed paths
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     # Budget cap. Vendored JS action, ~10 s real time;
     # 5 min handles a GitHub API rate-limit retry.
