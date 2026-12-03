@@ -226,7 +226,10 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
   esac
   PS1="$PS1"'\[\033]133;B\007\]'
   __kettle_command_ready=0
-  trap 'if [[ ${__kettle_command_ready:-0} == 1 && $BASH_COMMAND != __kettle_pc &&
+  # Readline sets READLINE_LINE only while a `bind -x` widget (fzf, Atuin)
+  # runs at the prompt; that is not the typed command. Bash 3.2 sets none.
+  trap 'if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
+      $BASH_COMMAND != __kettle_pc &&
       $BASH_COMMAND != __kettle_prompt_ready &&
       $BASH_COMMAND != __kettle_correlation_arm && ${FUNCNAME[0]-} != __kettle_correlation_arm ]]; then
     __kettle_command_ready=0

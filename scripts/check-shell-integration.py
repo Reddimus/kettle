@@ -541,9 +541,99 @@ def check_bash_correlation_revalidation(executable: str) -> None:
     )
 
 
+def check_bash_widget_command_marks(executable: str) -> None:
+    """A `bind -x` widget (fzf's Ctrl-R, Atuin) runs while the user edits.
+
+    The DEBUG trap must not mistake it for the typed command: that would send
+    133;C at the prompt and leave the command itself without one.
+    """
+    import fcntl
+    import pty
+    import select
+    import termios
+
+    version = run([executable, "--version"], "Bash version probe", announce=False)
+    major = re.search(rb"version (\d+)\.", version)
+    label = "Bash bind -x widget command marks"
+    if major is None or int(major.group(1)) < 4:
+        # Bash 3.2 runs a widget with no READLINE_LINE to tell it apart.
+        print(f"{label}: SKIP (Bash {version.splitlines()[0]!r} predates READLINE_LINE)")
+        return
+
+    master, slave = pty.openpty()
+
+    def own_controlling_terminal() -> None:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen(
+        [executable, "--noprofile", "--norc", "-i"],
+        cwd=ROOT,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/"),
+            "TERM": "xterm-256color",
+            "HISTFILE": os.devnull,
+            "INPUTRC": os.devnull,
+            "KETTLE_BASH_INTEGRATION": str(INTEGRATION / "kettle.bash"),
+        },
+        preexec_fn=own_controlling_terminal,
+        close_fds=True,
+    )
+    os.close(slave)
+
+    def drain_until(pattern: bytes, seconds: float = 5.0) -> bytes:
+        deadline = time.monotonic() + seconds
+        output = bytearray()
+        while time.monotonic() < deadline and not re.search(pattern, output):
+            ready, _, _ = select.select([master], [], [], 0.05)
+            if not ready:
+                continue
+            try:
+                output.extend(os.read(master, 65536))
+            except OSError:
+                break
+        return bytes(output)
+
+    try:
+        # `printf KETTLE_%s NAME` keeps the echoed input from matching output.
+        os.write(
+            master,
+            b"PS1='$ '; source \"$KETTLE_BASH_INTEGRATION\"; "
+            b"bind -x '\"\\C-g\": printf KETTLE_%s WIDGET'; printf KETTLE_%s READY\n",
+        )
+        drain_until(rb"KETTLE_READY[\s\S]*\x1b\]133;B\x07")
+        os.write(master, b"\x07")
+        output = drain_until(rb"KETTLE_WIDGET")
+        os.write(master, b"printf KETTLE_%s RAN\n")
+        output += drain_until(rb"KETTLE_RAN[\s\S]*\x1b\]133;D;")
+    finally:
+        try:
+            os.write(master, b"\x03exit\n")
+        except OSError:
+            pass
+        os.close(master)
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+
+    events = re.findall(rb"\x1b\]133;C[^\x07]*\x07|KETTLE_WIDGET|KETTLE_RAN", output)
+    if events != [b"KETTLE_WIDGET", OSC_C, b"KETTLE_RAN"]:
+        raise RuntimeError(
+            f"Bash marked a bind -x widget as the command start: {events!r}"
+        )
+    print(f"{label}: PASS")
+
+
 def check_bash(executable: str, require_32: bool) -> None:
     check_bash_correlation_revalidation(executable)
     check_correlation_binding_ownership(executable, "bash")
+    check_bash_widget_command_marks(executable)
     version = run([executable, "--version"], "Bash version probe").splitlines()[0]
     if require_32 and b"version 3.2" not in version:
         raise RuntimeError(
@@ -1893,6 +1983,10 @@ def main() -> int:
         check_zsh("/bin/zsh")
         check_codex_zsh("/bin/zsh")
         check_bash("/bin/bash", require_32=True)
+        # The shipped 3.2 skips the widget check; a newer Bash on PATH runs it.
+        newer_bash = shutil.which("bash")
+        if newer_bash is not None and Path(newer_bash).resolve() != Path("/bin/bash"):
+            check_bash_widget_command_marks(newer_bash)
     elif os.name != "nt":
         zsh = shutil.which("zsh")
         if zsh is None:
