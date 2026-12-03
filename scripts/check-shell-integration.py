@@ -1270,7 +1270,7 @@ def check_fish(executable: str) -> None:
             "set -g KETTLE_BUFFER \"$head$argv[-1]$KETTLE_TAIL\"; "
             "set -g KETTLE_CURSOR (math $KETTLE_CURSOR + (string length -- $argv[-1])); "
             "end; end; "
-            "__kettle_completion_cycle 1 >/dev/null; "
+            "set -l forward 1; __kettle_completion_cycle $forward >/dev/null; "
             "printf 'KETTLE_BUFFER=<%s>' (string escape -- \"$KETTLE_BUFFER\")",
             str(INTEGRATION / "kettle.fish"),
         ],
