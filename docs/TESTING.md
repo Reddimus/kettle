@@ -3573,6 +3573,11 @@ from shell callbacks: an owner macro containing the same text as the callback
 stays owned. The positive fixture installs the integration and revalidates it
 across repeated prompts; it fails with the old colon-rejecting guard.
 
+The Bash widget fixture runs a `bind -x` key at the prompt and then a command,
+and requires the one 133;C to come with the command. It needs Bash 4 or later,
+whose Readline sets `READLINE_LINE` while a widget runs. On macOS the shipped
+Bash 3.2 skips it and a newer Bash on `PATH` runs it.
+
 The native Fish fixture explicitly selects the `default` map after returning
 from Vi to Emacs. Fish 3.7 under `--no-config` has no variable-change hook to
 reset the active map; leaving it in `insert` removes ordinary Enter handling.
