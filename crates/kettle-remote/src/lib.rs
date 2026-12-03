@@ -2867,16 +2867,24 @@ fn ssh_port_is_safe(port: &str) -> bool {
 /// connection (`StrictHostKeyChecking`, `ServerAliveInterval`, …) are ignored,
 /// as they always were.
 fn ssh_option_selects_endpoint(option: &str) -> bool {
-    // ssh accepts both `-o Keyword=value` and the quoted `-o "Keyword value"`,
-    // and OpenSSH's own config reader (`process_config_line`) skips leading
-    // whitespace before the keyword — so `-o " ProxyJump=bastion"` is honoured
-    // by ssh and must be honoured here too. Without the trim, the keyword is
-    // empty, matches nothing, and lets the bastion be dropped.
-    let keyword = option
-        .trim_start_matches([' ', '\t'])
-        .split(['=', ' ', '\t'])
+    // ssh hands the `-o` value to its own config reader
+    // (`process_config_line`), which splits tokens at space, tab, CR, LF and
+    // `=`, skips one empty token before the keyword (so leading whitespace or
+    // a leading `=` is ignored: `-o=ProxyJump=bastion` and
+    // `-o " ProxyJump bastion"` both set ProxyJump), and drops the quotes
+    // around a quoted keyword. Read the keyword the same way; a spelling ssh
+    // honours but this reads as some other word lets the bastion be dropped.
+    // Stripping every leading delimiter also accepts a few spellings ssh
+    // rejects, which only costs the Reconnect entry.
+    const DELIMITERS: [char; 5] = [' ', '\t', '\r', '\n', '='];
+    let keyword: String = option
+        .trim_start_matches(DELIMITERS)
+        .split(DELIMITERS)
         .next()
-        .unwrap_or(option)
+        .unwrap_or_default()
+        .chars()
+        .filter(|&c| c != '"')
+        .collect::<String>()
         .to_ascii_lowercase();
     matches!(
         keyword.as_str(),
@@ -5395,15 +5403,32 @@ mod tests {
             "  HostName=10.0.0.9",
             " HostName 10.0.0.9",
             "ProxyJump bastion.example",
+            // ssh skips one leading `=` and any leading CR or LF too, and
+            // drops the quotes around a quoted keyword.
+            "=ProxyJump=bastion.example",
+            " = ProxyJump bastion.example",
+            "\nProxyJump=bastion.example",
+            "\r\nHostName=10.0.0.9",
+            "ProxyJump\rbastion.example",
+            "\"ProxyJump\" bastion.example",
+            "\"HostName\"=10.0.0.9",
         ] {
             let ctx = detect_ssh(&argv(&["ssh", "-o", suppressed, "box"]))
-                .unwrap_or_else(|| panic!("`-o {suppressed}` is still an ssh session"));
+                .unwrap_or_else(|| panic!("`-o {suppressed:?}` is still an ssh session"));
             assert_eq!(format_remote_title(&ctx), "ssh box");
             assert_eq!(
                 clone_session_command(&ctx),
                 None,
-                "`-o {suppressed}` reaches an endpoint this crate cannot rebuild"
+                "`-o {suppressed:?}` reaches an endpoint this crate cannot rebuild"
             );
+        }
+        // The same value attached to the flag: getopt hands ssh
+        // `=ProxyJump=bastion.example`, which it reads as ProxyJump.
+        for attached in ["-o=ProxyJump=bastion.example", "-o=HostName=10.0.0.9"] {
+            let ctx = detect_ssh(&argv(&["ssh", attached, "box"]))
+                .unwrap_or_else(|| panic!("`{attached}` is still an ssh session"));
+            assert_eq!(format_remote_title(&ctx), "ssh box");
+            assert_eq!(clone_session_command(&ctx), None, "`{attached}`");
         }
         // Keywords that only tune the connection keep Reconnect, leading
         // whitespace and all.
@@ -5411,6 +5436,8 @@ mod tests {
             "ServerAliveInterval=30",
             " StrictHostKeyChecking=no",
             "\tCompression yes",
+            "=Compression=yes",
+            "\"ServerAliveInterval\" 30",
         ] {
             let ctx = detect_ssh(&argv(&["ssh", "-o", kept, "box"])).unwrap();
             assert_eq!(
