@@ -1,11 +1,21 @@
-# Screenshots
+# Screenshots and animations
 
-`kettle-hero.png` captures the native macOS 6.0.0 app with the default
-`macos-titlebar-style = tabs`. Terminal output is real; test counts depend on
-the checkout. The diagram is [terminal-pipeline.svg](terminal-pipeline.svg).
+All visuals in this directory are captured from Kettle 6.0.0 with isolated
+settings (`background-opacity = 1.0`, `record = false`, `restore-session = false`)
+and no personal environment state.
 
-To reproduce the layout in the installed app, save this as `capture.ini` and
-launch `kettle --config "$PWD/capture.ini"`:
+## Hero and Linux captures
+
+- `kettle-hero.png` — native macOS 6.0.0 window (`macos-titlebar-style = tabs`,
+  TokyoNight Night, 1380x757 points) with real `cargo test` output beside the
+  pinned [terminal-pipeline.svg](terminal-pipeline.svg) preview lane.
+- `settings-appearance.png` — native Linux/GNOME 6.0.0 window showing the
+  searchable **Settings** overlay (`Ctrl+,`) on the Appearance page.
+- `media-viewer.png` — native Ubuntu 6.0.0 window showing the centered SVG media
+  viewer opened from `kettle show`.
+
+To reproduce the `kettle-hero.png` layout in an installed signed app, save this
+as `capture.ini` and launch `kettle --config "$PWD/capture.ini"`:
 
 ```ini
 theme = TokyoNight Night
@@ -18,7 +28,28 @@ agent-display = true
 Run `kettle show docs/images/terminal-pipeline.svg --title Pipeline` from the
 repository, then open the media shelf from the command palette. A local macOS
 build shows no preview, because its media worker is unsigned (see
-[From source](../INSTALL.md#from-source)). Size the window to 1380x757 points
-and capture it, titlebar included and shadow left out, with the OS screenshot
-tool (`screencapture -o -l <window-id>` on macOS).
-`--screenshot` renders a synthetic test fixture and does not capture native chrome.
+[From source](../INSTALL.md#from-source)). Capture the 1380x757-point window,
+titlebar included and shadow omitted, with the OS screenshot tool
+(`screencapture -o -l <window-id>` on macOS). `--screenshot` renders a synthetic
+test fixture and does not capture native chrome.
+
+## Feature gallery and animated demos
+
+These assets are captured directly from Kettle 6.0.0's GPU renderer via the
+isolated `kettle ctl` automation path (matching `scripts/capture-ui-states.py`):
+
+- `demo-themes.gif` — interactive Theme Picker cycling through dark and light
+  themes (`TokyoNight Night`, `TokyoNight Day`, `Catppuccin Mocha`,
+  `Gruvbox Dark`, `Rose Pine`, `Solarized Light`, `Nord`) with live contrast
+  readout.
+- `demo-splits-search.gif` — Command Palette, vertical and horizontal splits,
+  pane zoom (`Zoomed` indicator), and live regex search with scrollbar ticks.
+- `demo-shell-integration.gif` — automatic OSC 133 shell integration with
+  green/red exit-status gutters, `Ctrl+Up`/`Ctrl+Down` prompt-jump highlight
+  wash, and the jump-to-bottom pill.
+- `text-rendering.png` — SGR text attributes (including colored curly underlines
+  and overline), 16/256/truecolor palettes, box drawing, Braille, Powerline
+  glyphs, color emoji, CJK alignment, combining marks, programming ligatures,
+  Arabic/Hebrew RTL bidi, and OSC 8 hyperlinks.
+- `light-theme-workspace.png` — `TokyoNight Day` light theme with three native
+  tabs, split panes, and active Quick-Select Hints (`Ctrl+Shift+H`).
