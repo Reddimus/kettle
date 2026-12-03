@@ -200,13 +200,14 @@ end
 # OSC 7 cwd report: powers new-tab/split cwd inheritance and
 # "Open folder" in kettle; the hostname is validated terminal-side so an
 # ssh session's remote cwd is never adopted locally. Segments are
-# percent-encoded individually so the `/` separators stay literal.
+# percent-encoded individually so the `/` separators stay literal. Fish's
+# own `$hostname` needs no `hostname` command, which some systems lack.
 function __kettle_osc7
     set -l enc
     for s in (string split '/' -- $PWD)
         set -a enc (string escape --style=url -- $s)
     end
-    printf '\e]7;file://%s%s\a' (hostname) (string join '/' -- $enc)
+    printf '\e]7;file://%s%s\a' "$hostname" (string join '/' -- $enc)
 end
 
 # Kettle's completion card uses Fish's own candidates, quoting, and insertion
@@ -437,7 +438,9 @@ function __kettle_completion_capture
     if status is-interactive
         set token (commandline -ct | string collect)
         set -l cursor (commandline -C)
-        set prefix (string sub --start 1 --length $cursor -- (commandline -b | string collect))
+        # Keep trailing newlines: after one, the cursor's line is empty, and
+        # a trimmed buffer would hand back the previous line as the prefix.
+        set prefix (string sub --start 1 --length $cursor -- (commandline -b | string collect -N))
         set prefix (string split \n -- $prefix)[-1]
     end
     if test (string length -- "$token") -le 4096
@@ -524,9 +527,11 @@ function __kettle_completion_insert_captured --argument insertion candidate appe
     abbr --query -- $candidate 2>/dev/null; and return
     string match --quiet '*{*' -- (commandline -ct); and not string match --quiet '*}*' -- (commandline -ct); and return
 
-    set -l line (commandline -b)
+    # Collect both substitutions: a multi-line buffer or a newline after the
+    # cursor otherwise becomes a list whose joined form can read as one space.
+    set -l line (commandline -b | string collect)
     set -l cursor (commandline -C)
-    set -l following (string sub --start (math $cursor + 1) --length 1 -- $line)
+    set -l following (string sub --start (math $cursor + 1) --length 1 -- $line | string collect)
     test "$following" = ' '; or commandline -i ' '
 end
 

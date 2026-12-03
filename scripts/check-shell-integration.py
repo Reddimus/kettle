@@ -541,9 +541,177 @@ def check_bash_correlation_revalidation(executable: str) -> None:
     )
 
 
+def check_bash_readline_line_cleanup(executable: str) -> None:
+    """Loading the integration drops an inherited READLINE_LINE only.
+
+    Bash exports the variable while a widget runs, so a shell a widget starts
+    inherits it, and the widget guard would then mark no command. A function,
+    a nameref or a readonly of that name is the user's own and stays.
+    """
+    version = run([executable, "--version"], "Bash version probe", announce=False)
+    match = re.search(rb"version (\d+)\.(\d+)", version)
+    has_nameref = match is not None and tuple(map(int, match.groups())) >= (4, 3)
+    cases = [
+        ("READLINE_LINE=", "", [b"KETTLE_INHERITED=<>"]),
+        (
+            None,
+            "READLINE_LINE() { :; }\n",
+            [b"KETTLE_FUNCTION=<READLINE_LINE>"],
+        ),
+    ]
+    if has_nameref:
+        cases.append(
+            (None, "owner_state=keep\ndeclare -n READLINE_LINE=owner_state\n",
+             [b"KETTLE_STATE=<keep>", b"KETTLE_DECLARED=<-n>"])
+        )
+    for inherited, setup, expected in cases:
+        program = (
+            f"PS1=''\n{setup}"
+            'source "$1"\n'
+            "printf 'KETTLE_INHERITED=<%s>' \"${READLINE_LINE+set}\"\n"
+            "printf 'KETTLE_FUNCTION=<%s>' \"$(declare -F READLINE_LINE)\"\n"
+            "printf 'KETTLE_STATE=<%s>' \"${owner_state-}\"\n"
+            "declared=$(declare -p READLINE_LINE 2>/dev/null)\n"
+            "declared=${declared#declare }\n"
+            "printf 'KETTLE_DECLARED=<%s>' \"${declared%% *}\"\n"
+            "exit 0\n"
+        )
+        # A fixed environment: an inherited PROMPT_COMMAND or BASHOPTS would
+        # change what the integration or `declare` does before the checks.
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/"),
+            "TERM": "xterm-256color",
+            "HISTFILE": os.devnull,
+        }
+        if inherited is not None:
+            name, _, value = inherited.partition("=")
+            environment[name] = value
+        result = subprocess.run(
+            [
+                executable, "--noprofile", "--norc", "-i", "-s", "--",
+                str(INTEGRATION / "kettle.bash"),
+            ],
+            input=program.encode("ascii"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            timeout=10,
+            check=False,
+        )
+        if not all(fragment in result.stdout for fragment in expected):
+            raise RuntimeError(
+                f"Bash READLINE_LINE cleanup for {setup or inherited!r}: "
+                f"{result.stdout!r} {result.stderr[-400:]!r}"
+            )
+    print("Bash inherited READLINE_LINE cleanup: PASS")
+
+
+def check_bash_widget_command_marks(executable: str) -> None:
+    """A `bind -x` widget (fzf's Ctrl-R, Atuin) runs while the user edits.
+
+    The DEBUG trap must not mistake it for the typed command: that would send
+    133;C at the prompt and leave the command itself without one.
+    """
+    import fcntl
+    import pty
+    import select
+    import termios
+
+    version = run([executable, "--version"], "Bash version probe", announce=False)
+    major = re.search(rb"version (\d+)\.", version)
+    label = "Bash bind -x widget command marks"
+    if major is None or int(major.group(1)) < 4:
+        # Bash 3.2 runs a widget with no READLINE_LINE to tell it apart.
+        print(f"{label}: SKIP (Bash {version.splitlines()[0]!r} predates READLINE_LINE)")
+        return
+
+    master, slave = pty.openpty()
+
+    def own_controlling_terminal() -> None:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen(
+        [executable, "--noprofile", "--norc", "-i"],
+        cwd=ROOT,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/"),
+            "TERM": "xterm-256color",
+            "HISTFILE": os.devnull,
+            "INPUTRC": os.devnull,
+            "KETTLE_BASH_INTEGRATION": str(INTEGRATION / "kettle.bash"),
+            # Bash exports READLINE_LINE while a widget runs, so a shell a
+            # widget starts inherits it; the integration must still mark the
+            # commands typed in that shell.
+            "READLINE_LINE": "",
+        },
+        preexec_fn=own_controlling_terminal,
+        close_fds=True,
+    )
+    os.close(slave)
+
+    def drain_until(pattern: bytes, seconds: float = 5.0) -> bytes:
+        deadline = time.monotonic() + seconds
+        output = bytearray()
+        while time.monotonic() < deadline and not re.search(pattern, output):
+            ready, _, _ = select.select([master], [], [], 0.05)
+            if not ready:
+                continue
+            try:
+                output.extend(os.read(master, 65536))
+            except OSError:
+                break
+        return bytes(output)
+
+    try:
+        # `printf KETTLE_%s NAME` keeps the echoed input from matching output.
+        os.write(
+            master,
+            b"PS1='$ '; source \"$KETTLE_BASH_INTEGRATION\"; "
+            b"bind -x '\"\\C-g\": printf KETTLE_%s WIDGET'; printf KETTLE_%s READY\n",
+        )
+        drain_until(rb"KETTLE_READY[\s\S]*\x1b\]133;B\x07")
+        # A command before any widget: Bash unsets READLINE_LINE once a
+        # widget returns, so only this one sees the inherited value.
+        os.write(master, b"printf KETTLE_%s FIRST\n")
+        output = drain_until(rb"KETTLE_FIRST[\s\S]*\x1b\]133;B\x07")
+        os.write(master, b"\x07")
+        output += drain_until(rb"KETTLE_WIDGET")
+        os.write(master, b"printf KETTLE_%s RAN\n")
+        output += drain_until(rb"KETTLE_RAN[\s\S]*\x1b\]133;D;")
+    finally:
+        try:
+            os.write(master, b"\x03exit\n")
+        except OSError:
+            pass
+        os.close(master)
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
+
+    events = re.findall(
+        rb"\x1b\]133;C[^\x07]*\x07|KETTLE_FIRST|KETTLE_WIDGET|KETTLE_RAN", output
+    )
+    if events != [OSC_C, b"KETTLE_FIRST", b"KETTLE_WIDGET", OSC_C, b"KETTLE_RAN"]:
+        raise RuntimeError(
+            "Bash marked a bind -x widget as the command start, or no command "
+            f"under an inherited READLINE_LINE: {events!r}"
+        )
+    print(f"{label}: PASS")
+
+
 def check_bash(executable: str, require_32: bool) -> None:
     check_bash_correlation_revalidation(executable)
     check_correlation_binding_ownership(executable, "bash")
+    check_bash_widget_command_marks(executable)
+    check_bash_readline_line_cleanup(executable)
     version = run([executable, "--version"], "Bash version probe").splitlines()[0]
     if require_32 and b"version 3.2" not in version:
         raise RuntimeError(
@@ -717,6 +885,28 @@ def check_fish(executable: str) -> None:
         )
 
     print("Fish OSC 133 and OSC 7 fixture: PASS")
+
+    # Not every system has a `hostname` command (Arch without inetutils, most
+    # container images); Fish's own `$hostname` is always set.
+    with tempfile.TemporaryDirectory(prefix="kettle empty path ") as empty_path:
+        bare = run(
+            [
+                executable,
+                "--no-config",
+                "-c",
+                "source $argv[1] >/dev/null; printf 'KETTLE_HOST=%s\\n' $hostname; "
+                "__kettle_osc7",
+                str(INTEGRATION / "kettle.fish"),
+            ],
+            "Fish OSC 7 without a hostname command fixture",
+            announce=False,
+            environment={"PATH": empty_path},
+        )
+    if not re.fullmatch(rb"KETTLE_HOST=([^\n]+)\n\x1b\]7;file://\1/[^\x07]*\x07", bare):
+        raise RuntimeError(
+            f"Fish OSC 7 needed a hostname command: {bare[-1024:]!r}"
+        )
+    print("Fish OSC 7 without a hostname command fixture: PASS")
 
     completion = run(
         [
@@ -1057,6 +1247,43 @@ def check_fish(executable: str) -> None:
         )
     print("Fish singleton completion stays detached fixture: PASS")
 
+    # Fish's native delimiter is skipped only before a literal space. A
+    # newline after the cursor is not one, even though a command substitution
+    # turns it into an empty list element.
+    before_newline = run(
+        [
+            executable,
+            "--no-config",
+            "-c",
+            "source $argv[1] >/dev/null; "
+            "set -g KETTLE_TAIL \\nnext; "
+            "set -g KETTLE_BUFFER cmd$KETTLE_TAIL; set -g KETTLE_CURSOR 3; "
+            "functions --erase __kettle_completion_rows; "
+            "function __kettle_completion_rows; "
+            "printf 'ordinary\\tdescription\\n'; end; "
+            "function commandline; switch $argv[1]; "
+            "case -b; printf %s $KETTLE_BUFFER; "
+            "case -C; printf %s $KETTLE_CURSOR; case -ct; printf cmd; "
+            "case -rt; set -g KETTLE_BUFFER \"$argv[-1]$KETTLE_TAIL\"; "
+            "set -g KETTLE_CURSOR (string length -- $argv[-1]); "
+            "case -i; set -l head (string sub --length $KETTLE_CURSOR -- \"$KETTLE_BUFFER\"); "
+            "set -g KETTLE_BUFFER \"$head$argv[-1]$KETTLE_TAIL\"; "
+            "set -g KETTLE_CURSOR (math $KETTLE_CURSOR + (string length -- $argv[-1])); "
+            "end; end; "
+            "set -l forward 1; __kettle_completion_cycle $forward >/dev/null; "
+            "printf 'KETTLE_BUFFER=<%s>' (string escape -- \"$KETTLE_BUFFER\")",
+            str(INTEGRATION / "kettle.fish"),
+        ],
+        "Fish singleton delimiter before a newline fixture",
+        announce=False,
+    )
+    if b"KETTLE_BUFFER=<ordinary\\ \\nnext>" not in before_newline:
+        raise RuntimeError(
+            "Fish skipped the singleton delimiter before a newline: "
+            f"{before_newline!r}"
+        )
+    print("Fish singleton delimiter before a newline fixture: PASS")
+
     # A real key-binding round trip, not just a helper call. Fish emits its
     # prompt event during an explicit `repaint`, so repainting after publishing
     # clears the list in the same Tab press. Use a capable terminal type so the
@@ -1322,6 +1549,50 @@ def check_fish(executable: str) -> None:
             raise RuntimeError(
                 "Fish did not publish a leading-dash completion cleanly: "
                 f"{option_output[-1024:]!r}"
+            )
+
+        # The delimiter check reads the character after the cursor. On a
+        # multi-line buffer it must index the whole buffer, not each line at
+        # the whole-buffer offset; the probe prints one record per line.
+        os.write(master, b"echo first\x1b\rkettle-singleton o\t")
+        multiline_output, _ = drain_until_completion(5.0)
+        os.write(master, b"\x07")
+        multiline_output += drain_until(
+            rb"KETTLE_SINGLETON_BUFFER=<kettle-singleton[^>]*>", 5.0
+        )
+        if (
+            b"KETTLE_SINGLETON_BUFFER=<echo first>" not in multiline_output
+            or b"KETTLE_SINGLETON_BUFFER=<kettle-singleton ordinary >"
+            not in multiline_output
+        ):
+            raise RuntimeError(
+                "Fish lost the singleton delimiter on a multi-line command line: "
+                f"{multiline_output[-1024:]!r}"
+            )
+
+        # The prefix hint is the cursor's editor line up to the cursor. Right
+        # after a line continuation that line is empty, not the line above.
+        os.write(master, b"kettle-singleton \\\x1b\r\t")
+        continuation_output, _ = drain_until_completion(5.0)
+        os.write(master, b"\x07")
+        continuation_output += drain_until(
+            rb"KETTLE_SINGLETON_BUFFER=<ordinary[^>]*>", 5.0
+        )
+        continuation_shows = re.findall(
+            rb"\x1b\]777;kettle-completion;4;show;[^\x07]*\x07", continuation_output
+        )
+        continuation_fields = (
+            continuation_shows[-1][2:-1].split(b";") if continuation_shows else []
+        )
+        if (
+            len(continuation_fields) < 12
+            or continuation_fields[9] != b"fish"
+            or continuation_fields[10] != b""
+            or continuation_fields[11] != b""
+        ):
+            raise RuntimeError(
+                "Fish reported the previous editor line as the completion prefix: "
+                f"{continuation_shows[-1:]!r}"
             )
 
         os.write(master, b"\x03")
@@ -1812,6 +2083,11 @@ def main() -> int:
         check_zsh("/bin/zsh")
         check_codex_zsh("/bin/zsh")
         check_bash("/bin/bash", require_32=True)
+        # The shipped 3.2 skips the widget check; a newer Bash on PATH runs it.
+        newer_bash = shutil.which("bash")
+        if newer_bash is not None and Path(newer_bash).resolve() != Path("/bin/bash"):
+            check_bash_widget_command_marks(newer_bash)
+            check_bash_readline_line_cleanup(newer_bash)
     elif os.name != "nt":
         zsh = shutil.which("zsh")
         if zsh is None:

@@ -175,6 +175,19 @@ impl ReadCaches {
 /// map of non-trivial records.
 #[derive(Debug)]
 struct Parsed {
+    /// The parse. A later version of the block that only lost whole lines
+    /// from its front shares it: the line cap evicts one row per line feed,
+    /// and parsing the block again each time walks every record.
+    layout: Arc<ParsedLayout>,
+    /// Records before `start` left with those lines and own no rows.
+    start: u32,
+    /// `layout.before[start]`: the rows they owned, which offsets into the
+    /// block no longer count.
+    base: u64,
+}
+
+#[derive(Debug)]
+struct ParsedLayout {
     /// `before[r]`: active rows owned by live records `< r`; one entry per
     /// record and one past the last.
     before: Vec<u64>,
@@ -185,6 +198,41 @@ struct Parsed {
 }
 
 impl Parsed {
+    fn whole(before: Vec<u64>, recs: Vec<RecMeta>, map: Vec<(u8, u32)>) -> Self {
+        Self {
+            layout: Arc::new(ParsedLayout { before, recs, map }),
+            start: 0,
+            base: 0,
+        }
+    }
+
+    /// This parse once the block's whole lines before record `start` are
+    /// evicted, which changes no other record's rows.
+    fn trimmed(&self, start: u32) -> Option<Self> {
+        let base = *self.layout.before.get(start as usize)?;
+        Some(Self {
+            layout: self.layout.clone(),
+            start: start.max(self.start),
+            base: base.max(self.base),
+        })
+    }
+
+    /// Active rows owned by live records `< rec`.
+    fn before(&self, rec: usize) -> Option<u64> {
+        let rec = rec.max(self.start as usize);
+        self.layout.before.get(rec).map(|b| b - self.base)
+    }
+
+    /// The record among the first `live_end` that owns the block's row
+    /// `off`, and that row's place in the record's line.
+    fn locate(&self, live_end: usize, off: u64) -> Option<(usize, u64)> {
+        let start = self.start as usize;
+        let upto = self.layout.before.get(start..=live_end)?;
+        let off = off.checked_add(self.base)?;
+        let i = upto.partition_point(|&b| b <= off).checked_sub(1)?;
+        Some((start + i, off - upto[i]))
+    }
+
     /// Build a parsed index for an encoded sealed block at `active_width`.
     fn for_entry(
         layout: Layout,
@@ -266,7 +314,7 @@ impl Parsed {
         }
         before.shrink_to_fit();
         map.shrink_to_fit();
-        Self { before, recs, map }
+        Self::whole(before, recs, map)
     }
 
     /// Build a parsed index for the open block (always written at `active_width`).
@@ -316,26 +364,30 @@ impl Parsed {
         }
         before.shrink_to_fit();
         map.shrink_to_fit();
-        Self { before, recs, map }
+        Self::whole(before, recs, map)
     }
 
     /// Bytes the parsed layout takes.
     fn bytes(&self) -> usize {
-        self.before.capacity() * 8
-            + self.recs.capacity() * mem::size_of::<RecMeta>()
-            + self.map.capacity() * mem::size_of::<(u8, u32)>()
+        let layout = &*self.layout;
+        layout.before.capacity() * 8
+            + layout.recs.capacity() * mem::size_of::<RecMeta>()
+            + layout.map.capacity() * mem::size_of::<(u8, u32)>()
     }
 
     fn rows(&self, rec: u32) -> u64 {
+        if rec < self.start {
+            return 0;
+        }
         let r = rec as usize;
-        match (self.before.get(r), self.before.get(r + 1)) {
+        match (self.layout.before.get(r), self.layout.before.get(r + 1)) {
             (Some(a), Some(b)) => b - a,
             _ => 0,
         }
     }
 
     fn meta(&self, rec: u32) -> Option<&RecMeta> {
-        self.recs.get(rec as usize)
+        self.layout.recs.get(rec as usize)
     }
 
     fn cont(&self, rec: u32) -> bool {
@@ -350,7 +402,7 @@ impl Parsed {
         if m.trivial {
             return &[];
         }
-        self.map.get(m.map.clone()).unwrap_or(&[])
+        self.layout.map.get(m.map.clone()).unwrap_or(&[])
     }
 
     /// The unit kind of record `rec`'s stored cell `cell`: [`K_NARROW`] past
@@ -1001,6 +1053,8 @@ pub struct Stats {
     pub regrown_rows: u64,
     /// Blocks decoded on read cache misses.
     pub blocks_decoded: u64,
+    /// Sealed blocks' layouts parsed on read cache misses.
+    pub layouts_parsed: u64,
     /// Blocks decoded and rows built during resize for the open line's carry.
     pub reflow_carry: DecodeCounts,
     /// Blocks decoded and rows built during resize for irregular runs.
@@ -1033,6 +1087,7 @@ impl Stats {
         self.rows_cut += other.rows_cut;
         self.regrown_rows += other.regrown_rows;
         self.blocks_decoded += other.blocks_decoded;
+        self.layouts_parsed += other.layouts_parsed;
         self.reflow_carry.add(&other.reflow_carry);
         self.reflow_irregular.add(&other.reflow_irregular);
         self.reflow_ordinary.add(&other.reflow_ordinary);
@@ -1088,6 +1143,8 @@ pub struct ColdStore {
     stats: Stats,
     #[cfg(any(test, feature = "fuzzing"))]
     blocks_decoded: StdCell<u64>,
+    #[cfg(any(test, feature = "fuzzing"))]
+    layouts_parsed: StdCell<u64>,
 }
 
 #[cfg(any(test, feature = "fuzzing"))]
@@ -1128,6 +1185,8 @@ impl Clone for ColdStore {
             stats: self.stats,
             #[cfg(any(test, feature = "fuzzing"))]
             blocks_decoded: StdCell::new(self.blocks_decoded.get()),
+            #[cfg(any(test, feature = "fuzzing"))]
+            layouts_parsed: StdCell::new(self.layouts_parsed.get()),
         }
     }
 }
@@ -1367,6 +1426,8 @@ impl ColdStore {
             stats: Stats::default(),
             #[cfg(any(test, feature = "fuzzing"))]
             blocks_decoded: StdCell::new(0),
+            #[cfg(any(test, feature = "fuzzing"))]
+            layouts_parsed: StdCell::new(0),
         }
     }
 
@@ -1375,6 +1436,7 @@ impl ColdStore {
         #[cfg(any(test, feature = "fuzzing"))]
         return Stats {
             blocks_decoded: self.blocks_decoded.get(),
+            layouts_parsed: self.layouts_parsed.get(),
             ..self.stats
         };
         #[cfg(not(any(test, feature = "fuzzing")))]
@@ -1649,12 +1711,12 @@ impl ColdStore {
                 if let Some(layout) = codec::parse_layout(&enc.block, &mut scratch) {
                     let parsed = Parsed::for_entry(layout, enc, self.width as u32, is_newest);
                     assert_eq!(
-                        parsed.before[enc.live.end as usize],
-                        e.rows,
-                        "block {bi}/{} rows {} != parsed {} (open={} live={:?} written={} w={} w0={} states={:?} cuts={:?})",
+                        parsed.before(enc.live.end as usize),
+                        Some(e.rows),
+                        "block {bi}/{} rows {} != parsed {:?} (open={} live={:?} written={} w={} w0={} states={:?} cuts={:?})",
                         self.blocks.len(),
                         e.rows,
-                        parsed.before[enc.live.end as usize],
+                        parsed.before(enc.live.end as usize),
                         self.open.is_some(),
                         enc.live,
                         enc.written,
@@ -1663,6 +1725,27 @@ impl ColdStore {
                         enc.states,
                         enc.cuts,
                     );
+                    // A cached layout, a trimmed one included, reads as a new parse.
+                    let key = Key {
+                        id: e.id,
+                        version: enc.version,
+                    };
+                    let cached = self.caches.borrow().as_deref().and_then(|c| {
+                        c.layouts
+                            .entries
+                            .iter()
+                            .find(|entry| entry.0 == key)
+                            .map(|entry| entry.1.clone())
+                    });
+                    if let Some(cached) = cached {
+                        for rec in 0..=enc.live.end as usize {
+                            assert_eq!(
+                                cached.before(rec),
+                                parsed.before(rec),
+                                "block {bi} cached layout at record {rec}"
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -2094,6 +2177,8 @@ impl ColdStore {
         if let Some(p) = self.with_caches(|c| c.layouts.get(key)) {
             return Some(p);
         }
+        #[cfg(any(test, feature = "fuzzing"))]
+        self.layouts_parsed.set(self.layouts_parsed.get() + 1);
         let mut scratch = Vec::new();
         let layout = codec::parse_layout(&enc.block, &mut scratch);
         debug_assert!(layout.is_some(), "a cold block's layout does not parse");
@@ -2104,7 +2189,8 @@ impl ColdStore {
             is_newest,
         ));
         debug_assert_eq!(
-            parsed.before[enc.live.end as usize], e.rows,
+            parsed.before(enc.live.end as usize),
+            Some(e.rows),
             "parsed block row count disagrees with entry"
         );
         self.with_caches(|c| {
@@ -2126,7 +2212,7 @@ impl ColdStore {
         debug_assert!(layout.is_some(), "the open block's layout does not parse");
         let parsed = Arc::new(Parsed::for_open(layout?, open));
         debug_assert_eq!(
-            parsed.before.last().copied().unwrap_or(0),
+            parsed.layout.before.last().copied().unwrap_or(0),
             open.rows,
             "parsed open row count disagrees with open entry"
         );
@@ -2251,9 +2337,7 @@ impl ColdStore {
         } else {
             self.open.as_ref()?.b.records()
         };
-        let upto = parsed.before.get(..=live_end)?;
-        let rec = upto.partition_point(|&b| b <= off).checked_sub(1)?;
-        let row = off - parsed.before[rec];
+        let (rec, row) = parsed.locate(live_end, off)?;
         if rec >= live_end || row >= parsed.rows(rec as u32) {
             debug_assert!(false, "a cold row outside its block");
             return None;
@@ -3106,7 +3190,6 @@ impl ColdStore {
             } else {
                 self.open.as_ref().map_or(0, |o| o.b.records())
             };
-            let upto = &p.before[..=live_end];
             // Cache the resolved line across consecutive rows of the same line.
             let mut cached_line: Option<(u32, ResolvedLine<'_>)> = None;
             let mut walk = |row_id: u64, scratch: &mut Row<Cell>| -> ControlFlow<B> {
@@ -3114,8 +3197,11 @@ impl ColdStore {
                     return f(row_id, row);
                 }
                 let off = row_id - first;
-                let rec = upto.partition_point(|&b| b <= off) - 1;
-                let row_in_line = off - upto[rec];
+                let Some((rec, row_in_line)) = p.locate(live_end, off) else {
+                    debug_assert!(false, "a cold row outside its block");
+                    scratch.refill(|r| r.resize_with(self.width, Cell::default));
+                    return f(row_id, scratch);
+                };
                 let rec_u32 = rec as u32;
                 let use_fast = if fast_block {
                     (rec_u32 == 0 || !p.cont(rec_u32 - 1))
@@ -3443,11 +3529,25 @@ impl ColdStore {
                     enc.states.retain(|&(r, _)| r > last_evicted);
                     enc.cuts.retain(|&(r, _)| r > last_evicted);
                     enc.version += 1;
+                    let key = Key {
+                        id: eid,
+                        version: enc.version,
+                    };
                     e.start += evicted_rows;
                     e.rows -= evicted_rows;
                     self.base += evicted_rows;
                     n -= evicted_rows;
                     self.purge_layout(eid);
+                    // The lines left own the rows they did: keep the parse,
+                    // offset past the evicted ones, so the next line feed at
+                    // the cap does not parse the whole block again.
+                    if let Some(trimmed) = parsed.trimmed(last_evicted + 1) {
+                        let bytes = trimmed.bytes();
+                        self.with_caches(|c| {
+                            c.layouts
+                                .insert(key, Arc::new(trimmed), bytes, LAYOUT_BYTES);
+                        });
+                    }
                     if dropped {
                         self.purge_decoded(eid);
                     }

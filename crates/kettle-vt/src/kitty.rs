@@ -793,7 +793,14 @@ impl KittyState {
         let dim = |key: &str| values.get(key).and_then(|value| value.parse::<u32>().ok());
         let placement = if id == 0 { 0 } else { dim("p").unwrap_or(0) };
         let virtual_placement = values.get("U").is_some_and(|value| value == "1");
-        if virtual_placement && values.contains_key("P") {
+        // `P` defaults to 0 like every other id: only a non-zero parent makes
+        // a relative placement. An unparsable one still refuses `U=1`.
+        let parent = dim("P").filter(|&parent| parent != 0);
+        if virtual_placement
+            && values
+                .get("P")
+                .is_some_and(|value| value.parse::<u32>().is_err() || parent.is_some())
+        {
             return CommandResult::refused(intent, CommandStatus::InvalidPlacement);
         }
         let key = (id, placement);
@@ -830,7 +837,7 @@ impl KittyState {
                 },
             );
         }
-        if let Some(parent_img) = dim("P") {
+        if let Some(parent_img) = parent {
             if id == 0 {
                 return CommandResult::refused(intent, CommandStatus::MissingImage);
             }
@@ -2014,10 +2021,9 @@ impl KittyState {
             })
     }
 
-    fn animation_replacement_fits(&self, old: Option<&ImageData>, new: &ImageData) -> bool {
+    fn animation_frame_fits(&self, bytes: usize) -> bool {
         self.animation_bytes()
-            .checked_sub(old.map_or(0, ImageData::byte_len))
-            .and_then(|n| n.checked_add(new.byte_len()))
+            .checked_add(bytes)
             .is_some_and(|n| n <= self.budget.limits().animation_bytes)
     }
 
@@ -2161,7 +2167,7 @@ impl KittyState {
         let Some(root) = self.store.get(&id) else {
             return CommandResult::refused(intent, CommandStatus::MissingImage);
         };
-        let (width, height) = (root.width, root.height);
+        let (width, height, frame_bytes) = (root.width, root.height, root.byte_len());
         if !x.checked_add(patch.width).is_some_and(|end| end <= width)
             || !y.checked_add(patch.height).is_some_and(|end| end <= height)
         {
@@ -2195,7 +2201,21 @@ impl KittyState {
             }
             return CommandResult::animated(intent, id, Some(frame));
         }
+        // A missing background frame is a bad command however much room is
+        // left, so it is refused as such before the room is checked.
         let background = dim("c").filter(|&frame| frame != 0);
+        if background.is_some_and(|frame| self.frame_image(id, frame).is_none()) {
+            return CommandResult::refused(intent, CommandStatus::InvalidFrameGeometry);
+        }
+        // A new frame is always root-sized. Refuse one that cannot be stored
+        // before building a root-sized canvas for it, a full fill or copy.
+        if !self.animation_frame_fits(frame_bytes)
+            || self.animation_frame_count() >= self.budget.limits().animation_frames
+            || (!self.frames.contains_key(&id)
+                && self.frames.len() >= self.budget.limits().placements)
+        {
+            return CommandResult::refused(intent, CommandStatus::NoSpace);
+        }
         let color = dim("Y");
         let mut frame = if x == 0
             && y == 0
@@ -2233,13 +2253,7 @@ impl KittyState {
             }
             canvas
         };
-        if !self.animation_replacement_fits(None, &frame)
-            || self.animation_frame_count() >= self.budget.limits().animation_frames
-            || (!self.frames.contains_key(&id)
-                && self.frames.len() >= self.budget.limits().placements)
-        {
-            return CommandResult::refused(intent, CommandStatus::NoSpace);
-        }
+        debug_assert_eq!(frame.byte_len(), frame_bytes);
         if let Some(frames) = self.frames.get_mut(&id) {
             if frames.try_reserve(1).is_err() || !frame.try_move_to_scope(&self.budget) {
                 return CommandResult::refused(intent, CommandStatus::NoSpace);
@@ -3673,6 +3687,35 @@ mod tests {
     }
 
     #[test]
+    fn zero_parent_id_is_no_parent() {
+        // `P` defaults to 0, like the other ids, so a client that spells out
+        // every default gets an ordinary or virtual placement.
+        let mut k = KittyState::default();
+        assert!(matches!(
+            k.feed(&format!("a=T,i=1,f=32,s=1,v=1,P=0;{PX}")),
+            KittyOut::Place(_)
+        ));
+        assert!(matches!(
+            k.feed("a=p,i=1,p=3,U=1,P=0"),
+            KittyOut::Virtual {
+                id: 1,
+                placement: 3
+            }
+        ));
+        assert!(k.relative_placement(1, 0).is_none());
+        // A non-zero parent still makes a relative placement, and a virtual
+        // placement still cannot have one.
+        assert!(matches!(
+            k.feed("a=p,i=1,p=4,P=1"),
+            KittyOut::Relative {
+                id: 1,
+                placement: 4
+            }
+        ));
+        assert!(matches!(k.feed("a=p,i=1,p=5,U=1,P=1"), KittyOut::None));
+    }
+
+    #[test]
     fn relative_placement_deletion_cascades_through_the_full_budget() {
         let mut state = KittyState::default();
         let cap = state.budget.limits().placements as u32;
@@ -4199,6 +4242,46 @@ mod tests {
             cap,
             "frames Vec for one id must clamp at MAX_FRAMES_PER_IMAGE"
         );
+    }
+
+    #[test]
+    fn a_refused_frame_builds_no_root_sized_canvas() {
+        // A frame smaller than its root is composed on a root-sized canvas.
+        // When the frame cannot be stored anyway, building that canvas first
+        // costs a full root fill or copy per tiny command (64 MiB at most).
+        let limits = crate::GraphicsLimits {
+            animation_frames: 2,
+            ..crate::GraphicsLimits::default()
+        };
+        let budget = crate::GraphicsBudget::isolated(limits).unwrap();
+        let mut k = KittyState::new(budget.clone());
+        let root_bytes = 64 * 64 * 4;
+        let root = base64::engine::general_purpose::STANDARD.encode(vec![0u8; root_bytes]);
+        k.feed(&format!("a=t,i=1,f=32,s=64,v=64;{root}"));
+        for _ in 0..2 {
+            k.feed(&format!("a=f,i=1,f=32,s=1,v=1;{PX}"));
+        }
+        assert_eq!(k.frames(1).len(), 2);
+        let held = budget.usage().0;
+        for control in ["a=f,i=1,f=32,s=1,v=1", "a=f,i=1,f=32,s=1,v=1,c=1"] {
+            k.feed(&format!("{control};{PX}"));
+            assert_eq!(k.frames(1).len(), 2);
+            assert_eq!(budget.usage().0, held);
+            assert!(
+                budget.process_cpu_peak() < held + root_bytes,
+                "{control}: a refused frame reserved a root-sized canvas"
+            );
+        }
+        // Without room, a frame on a background that does not exist is still
+        // refused for that, the reply it got when the canvas came first.
+        let missing = format!("a=f,i=1,f=32,s=1,v=1,c=99;{PX}");
+        assert!(matches!(
+            k.feed_command(Command::parse(&missing).unwrap()).completion,
+            CommandCompletion::Finished(Some(CommandReply {
+                status: CommandStatus::InvalidFrameGeometry,
+                ..
+            }))
+        ));
     }
 
     #[test]
