@@ -541,6 +541,66 @@ def check_bash_correlation_revalidation(executable: str) -> None:
     )
 
 
+def check_bash_readline_line_cleanup(executable: str) -> None:
+    """Loading the integration drops an inherited READLINE_LINE only.
+
+    Bash exports the variable while a widget runs, so a shell a widget starts
+    inherits it, and the widget guard would then mark no command. A function,
+    a nameref or a readonly of that name is the user's own and stays.
+    """
+    version = run([executable, "--version"], "Bash version probe", announce=False)
+    match = re.search(rb"version (\d+)\.(\d+)", version)
+    has_nameref = match is not None and tuple(map(int, match.groups())) >= (4, 3)
+    cases = [
+        ("READLINE_LINE=", "", b"KETTLE_INHERITED=<>"),
+        (
+            None,
+            "READLINE_LINE() { :; }\n",
+            b"KETTLE_FUNCTION=<READLINE_LINE>",
+        ),
+    ]
+    if has_nameref:
+        cases.append(
+            (None, "owner_state=keep\ndeclare -n READLINE_LINE=owner_state\n",
+             b"KETTLE_STATE=<keep>")
+        )
+    for inherited, setup, expected in cases:
+        program = (
+            f"PS1=''\n{setup}"
+            'source "$1"\n'
+            "printf 'KETTLE_INHERITED=<%s>' \"${READLINE_LINE+set}\"\n"
+            "printf 'KETTLE_FUNCTION=<%s>' \"$(declare -F READLINE_LINE)\"\n"
+            "printf 'KETTLE_STATE=<%s>' \"${owner_state-}\"\n"
+            "exit 0\n"
+        )
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"READLINE_LINE", "READLINE_POINT"}
+        }
+        if inherited is not None:
+            name, _, value = inherited.partition("=")
+            environment[name] = value
+        result = subprocess.run(
+            [
+                executable, "--noprofile", "--norc", "-i", "-s", "--",
+                str(INTEGRATION / "kettle.bash"),
+            ],
+            input=program.encode("ascii"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            timeout=10,
+            check=False,
+        )
+        if expected not in result.stdout:
+            raise RuntimeError(
+                f"Bash READLINE_LINE cleanup for {setup or inherited!r}: "
+                f"{result.stdout!r} {result.stderr[-400:]!r}"
+            )
+    print("Bash inherited READLINE_LINE cleanup: PASS")
+
+
 def check_bash_widget_command_marks(executable: str) -> None:
     """A `bind -x` widget (fzf's Ctrl-R, Atuin) runs while the user edits.
 
@@ -645,6 +705,7 @@ def check_bash(executable: str, require_32: bool) -> None:
     check_bash_correlation_revalidation(executable)
     check_correlation_binding_ownership(executable, "bash")
     check_bash_widget_command_marks(executable)
+    check_bash_readline_line_cleanup(executable)
     version = run([executable, "--version"], "Bash version probe").splitlines()[0]
     if require_32 and b"version 3.2" not in version:
         raise RuntimeError(
@@ -2020,6 +2081,7 @@ def main() -> int:
         newer_bash = shutil.which("bash")
         if newer_bash is not None and Path(newer_bash).resolve() != Path("/bin/bash"):
             check_bash_widget_command_marks(newer_bash)
+            check_bash_readline_line_cleanup(newer_bash)
     elif os.name != "nt":
         zsh = shutil.which("zsh")
         if zsh is None:

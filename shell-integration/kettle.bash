@@ -230,8 +230,12 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
   # runs at the prompt; that is not the typed command. Bash 3.2 sets none.
   # Bash also exports it then, so a shell started from a widget (a file
   # manager's subshell) inherits one and would mark no command at all. No
-  # widget is running while this file is sourced: drop an inherited one.
-  unset READLINE_LINE
+  # widget is running while this file is sourced: drop an inherited one,
+  # which is always a plain exported variable. A nameref, a readonly or a
+  # function of the name is the user's own and stays.
+  case "$(declare -p READLINE_LINE 2>/dev/null)" in
+    "declare -x READLINE_LINE="*) unset -v READLINE_LINE ;;
+  esac
   trap 'if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
       $BASH_COMMAND != __kettle_pc &&
       $BASH_COMMAND != __kettle_prompt_ready &&
