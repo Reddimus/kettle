@@ -16,9 +16,10 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) list_themes: bool,
 
-    /// Print the keymap (trigger → action) and exit. Honors `--config FILE`
-    /// to show the *effective* keymap after overrides + unbinds; without it,
-    /// shows the built-in defaults.
+    /// Print the effective keymap (trigger → action), the built-in defaults
+    /// plus the config's overrides and unbinds, and exit. Reads `--config
+    /// FILE`, else the `--profile NAME` file, else the default config path;
+    /// with no config there, prints the built-in defaults.
     #[arg(long)]
     pub(crate) list_keybinds: bool,
 

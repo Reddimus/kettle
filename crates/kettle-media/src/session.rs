@@ -46,6 +46,34 @@ const MAX_OTHER_FRAME_BYTES: usize = 256;
 /// Buffers the reader keeps for frames to come, beyond the one waiting.
 const SPARES: usize = 2;
 
+/// The most a session's frames may be: the room and rate its PlayOpen
+/// asked for.
+#[derive(Clone, Copy, Debug)]
+struct Room {
+    width: u32,
+    height: u32,
+    fps_milli: u32,
+}
+
+impl Room {
+    fn of(open: &PlayOpen) -> Self {
+        Self {
+            width: open.max_width,
+            height: open.max_height,
+            fps_milli: open.max_fps_milli,
+        }
+    }
+
+    /// Whether `opened` fits, as every decoder fits it with `play_size` and
+    /// the asked rate. A worker that answers larger is broken: each of the
+    /// session's frame buffers is sized from its answer.
+    fn holds(self, opened: &Opened) -> bool {
+        opened.width <= self.width
+            && opened.height <= self.height
+            && opened.fps_milli <= self.fps_milli
+    }
+}
+
 /// Where a session is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionStatus {
@@ -232,10 +260,11 @@ impl PlaySession {
             wake,
         });
         let supervised = Arc::clone(&inner);
+        let room = Room::of(open);
         let started = std::thread::Builder::new()
             .name("kettle-media-play".into())
             .spawn(move || {
-                supervise(&supervised, &hello, hello_bytes, open_bytes, budgets);
+                supervise(&supervised, &hello, hello_bytes, open_bytes, room, budgets);
                 supervised.uncount();
             });
         if started.is_err() {
@@ -336,6 +365,7 @@ fn supervise(
     hello: &Hello,
     hello_bytes: Vec<u8>,
     open_bytes: Vec<u8>,
+    room: Room,
     budgets: Budgets,
 ) {
     let shared = Arc::clone(&inner.shared);
@@ -355,7 +385,15 @@ fn supervise(
     }
     let (said, heard) = mpsc::channel();
     let (go, opening) = mpsc::channel();
-    if start_reader(stdout, said, Arc::clone(inner), hello.clone(), budgets).is_err()
+    if start_reader(
+        stdout,
+        said,
+        Arc::clone(inner),
+        hello.clone(),
+        room,
+        budgets,
+    )
+    .is_err()
         || start_writer(Arc::clone(inner), stdin, hello_bytes, open_bytes, opening).is_err()
     {
         worker.kill();
@@ -451,6 +489,7 @@ fn start_reader(
     said: Sender<Said>,
     inner: Arc<Inner>,
     _hello: Hello,
+    room: Room,
     _budgets: Budgets,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
@@ -512,7 +551,11 @@ fn start_reader(
                 _ => Err(Said::Broken),
             };
             let opened = match opening {
-                Ok(opened) => opened,
+                Ok(opened) if room.holds(&opened) => opened,
+                Ok(_) => {
+                    let _ = said.send(Said::Broken);
+                    return;
+                }
                 Err(error) => {
                     let _ = said.send(error);
                     return;
@@ -790,6 +833,8 @@ mod tests {
         sounds: bool,
         /// Says its sound is this as it starts playing.
         says_sound: Option<AudioStatus>,
+        /// Opens at this size, its first frame too, whatever the room.
+        opens_at: Option<(u32, u32)>,
     }
 
     const PLAYS: Behavior = Behavior {
@@ -810,6 +855,7 @@ mod tests {
         ended_exit: WorkerExit::Code(0),
         sounds: false,
         says_sound: None,
+        opens_at: None,
     };
 
     /// What the fake worker saw, for the test to look at.
@@ -981,11 +1027,17 @@ mod tests {
             return behavior.refused_exit;
         }
         std::thread::sleep(behavior.opens_after);
-        out(
-            &mut stdout,
-            &Frame::Opened(if behavior.sounds { SOUNDING } else { OPENED }),
-        );
-        out(&mut stdout, &frame(0, false));
+        let mut opened = if behavior.sounds { SOUNDING } else { OPENED };
+        let mut first = frame(0, false);
+        if let (Some((width, height)), Frame::VideoFrame(pixels)) = (behavior.opens_at, &mut first)
+        {
+            (opened.width, opened.height) = (width, height);
+            (opened.info.width, opened.info.height) = (width, height);
+            (pixels.width, pixels.height) = (width, height);
+            pixels.rgba = vec![0; (width * height * 4) as usize];
+        }
+        out(&mut stdout, &Frame::Opened(opened));
+        out(&mut stdout, &first);
         out(&mut stdout, &Frame::PlayState(PlayState::Paused));
         if behavior.leaves_open {
             return WorkerExit::Code(0);
@@ -1106,6 +1158,39 @@ mod tests {
 
     /// A session opens paused on its first frame, plays its frames, and
     /// ends; its worker is reaped and it no longer counts.
+    /// A worker that opens larger than the room, or faster than the rate,
+    /// the session asked for breaks it: the session's frame buffers are
+    /// sized from that answer, so it never opens and shows no frame.
+    #[test]
+    fn an_opened_past_the_room_asked_for_fails_the_session() {
+        let mut slow = open();
+        slow.max_fps_milli = OPENED.fps_milli - 1;
+        for (behavior, open) in [
+            (
+                Behavior {
+                    opens_at: Some((1280, 720)),
+                    ..PLAYS
+                },
+                open(),
+            ),
+            (PLAYS, slow),
+        ] {
+            let (client, _) = client(behavior);
+            let session = client.play(&open, Box::new(|| {})).unwrap();
+            until("the session fails", || {
+                matches!(session.status(), SessionStatus::Failed(_))
+            });
+            assert_eq!(
+                session.status(),
+                SessionStatus::Failed(FailureCode::WorkerUnavailable)
+            );
+            assert!(session.take_frame().is_none());
+            until("the slot freed", || {
+                client.shared.sessions.load(Ordering::SeqCst) == 0
+            });
+        }
+    }
+
     #[test]
     fn a_session_opens_plays_and_ends() {
         let (client, seen) = client(PLAYS);

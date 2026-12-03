@@ -290,7 +290,8 @@ fn number_spans(text: &str, mut each: impl FnMut(usize, usize)) {
             b'0'..=b'9' => start.is_none(),
             b'.' => start.is_none() || dot || exponent,
             b'+' | b'-' => !(start.is_some() && matches!(previous, b'e' | b'E')),
-            b'e' | b'E' if start.is_some() => {
+            // A second `e` ends the number, as it ends usvg's.
+            b'e' | b'E' if start.is_some() && !exponent => {
                 exponent = true;
                 false
             }
@@ -507,6 +508,11 @@ pub(super) fn check_declaration(name: &str, value: &str) -> Result<String, Failu
     };
     if refused {
         return Err(FailureCode::RenderParse);
+    }
+    // usvg reads a family list as names only: a digit run in one is part of
+    // a name, never a number to bound or round.
+    if name == "font-family" {
+        return Ok(value.to_owned());
     }
     bound_numbers(value)
 }
@@ -1256,6 +1262,45 @@ mod tests {
             bound_numbers("1e-9 #a1e99 URL('#g1e99') 2e-9#b").unwrap(),
             "0 #a1e99 URL('#g1e99') 0#b"
         );
+    }
+
+    /// usvg reads `1e70e0` as `1e70` and keeps the path up to the error
+    /// after it, so the bounds read it the same way: past `MAX_NUMBER` it
+    /// refuses the document (an arc to `1e70` is drawn as some 1e11 curves),
+    /// and below `MIN_NUMBER` it is written as zero.
+    #[test]
+    fn a_second_exponent_hides_no_number_from_the_bounds() {
+        for value in [
+            r#"<path d="M0 0L0 1e70e0"/>"#,
+            r#"<path d="M0 0A1 1 0 0 1 0 1e70e0"/>"#,
+            r#"<polyline points="0 0 0 9e9e9"/>"#,
+            r#"<svg viewBox="0 0 1 1e70e0"/>"#,
+        ] {
+            let svg = format!("{OPEN}{value}</svg>");
+            assert_eq!(clean(&svg).unwrap_err(), FailureCode::RenderParse, "{svg}");
+        }
+        assert_eq!(bound_numbers("M0 0L0 1e-70e0").unwrap(), "M0 0L0 0e0");
+        // A unit beginning with `e` still ends the number it follows.
+        assert_eq!(bound_numbers("1e-9em 2e-9ex").unwrap(), "0em 0ex");
+        let mut tokens = Vec::new();
+        numbers("1e70e0 1e5e-3", |token| tokens.push(token.to_owned()));
+        assert_eq!(tokens, ["1e70", "0", "1e5", "-3"]);
+    }
+
+    /// A font family is a list of names, so the bounds leave the digits in
+    /// one alone: a name with a long digit run or a second exponent is not
+    /// refused, and one with a tiny-looking number is not rewritten.
+    #[test]
+    fn font_family_names_are_kept_as_written() {
+        for family in [
+            "'Acme1e2e10000001',sans-serif",
+            "Font99999999, serif",
+            "'Font 1e-9'",
+        ] {
+            assert_eq!(check_declaration("font-family", family).unwrap(), family);
+            let svg = format!(r#"{OPEN}<text font-family="{family}">a</text></svg>"#);
+            assert!(clean(&svg).is_ok(), "{svg}");
+        }
     }
 
     #[test]
