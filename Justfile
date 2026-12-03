@@ -231,11 +231,6 @@ vendor-clipboard-check:
 # Complete direct validation for all patched crates on the current OS.
 vendor-check: vendor-parser-check vendor-pty-check vendor-clipboard-check
 
-# Audit every Git-tracked path: index/worktree object identity, path/case
-# uniqueness, UTF-8/LF hygiene, manifests, Markdown links, and binary font/image
-# bounds. The focused self-test pins that a missing Markdown target is fatal.
-# The JSON ledger is written under ignored target/diagnostics.
-
 # Verify the generated platform icon set against the canonical geometry model.
 # The check compares the Linux SVG, the native AppIcon.icon document and its
 # SVG artwork, 17 decoded PNGs, all 7 ICO resolutions, and required PNG
@@ -253,6 +248,10 @@ icons-check-required:
     python3 scripts/test-gen-icons.py
     python3 scripts/gen-icons.py --check --require-tooling
 
+# Audit every Git-tracked path: index/worktree object identity, path/case
+# uniqueness, UTF-8/LF hygiene, manifests, Markdown links, and binary font/image
+# bounds. The focused self-test pins that a missing Markdown target is fatal.
+# The JSON ledger is written under ignored target/diagnostics.
 [unix]
 tracked-audit:
     python3 scripts/test-audit-tracked-files.py

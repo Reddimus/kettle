@@ -30,6 +30,12 @@ git fetch origin main --tags
   echo "::error::Cargo.toml does not declare ${version}" >&2
   exit 1
 }
+# release.yml rejects a tag whose flake.nix version differs; catch it before
+# the tag is pushed rather than after.
+[[ $(awk -F\" '/^[[:space:]]*version = "/ { print $2; exit }' flake.nix) == "$version" ]] || {
+  echo "::error::flake.nix does not declare ${version}" >&2
+  exit 1
+}
 grep -qE "^## \[${version}\] — [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || {
   echo "::error::CHANGELOG.md has no dated ${version} section" >&2
   exit 1
