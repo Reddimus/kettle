@@ -3156,6 +3156,16 @@ fn container_global_option(
         // one-flag equivalent, and a token or password must never be written
         // back out into a command line.
         (Runtime::Kubectl, "cluster" | "token" | "password") => (Slot::Unreproducible, true),
+        // `--as-uid` impersonates as `--as` does, and `--tls-server-name`
+        // names the certificate the API server must present; a reconnect
+        // without either is a different identity or a failed handshake.
+        (Runtime::Kubectl, "as-uid" | "tls-server-name") => (Slot::Unreproducible, true),
+        // kubectl's profiling and logging flags take a value and move nothing.
+        // Like every kubectl global they are accepted after `exec` too, where
+        // a missing entry left the value looking like the pod.
+        (Runtime::Kubectl, "profile" | "profile-output" | "vmodule" | "log-flush-frequency") => {
+            (Slot::Ignored, true)
+        }
         // Identity and credential selectors decide WHO the client
         // authenticates as, and therefore which cluster/daemon the same name
         // resolves against. Consuming them silently would turn
@@ -3224,15 +3234,17 @@ fn container_exec_option(
         // `-e` is `--elevated-privileges` here, a boolean — unlike the `-e`
         // that sets an environment variable for docker/podman.
         (Runtime::Lxc, "e") => (Slot::Ignored, false),
-        // lxc-attach's remaining value-taking options: `-u`/`--uid` and
-        // `-g`/`--gid` are its own, and `-o`/`--logfile` + `-l`/`--logpriority`
-        // come from the option set every lxc-* tool shares. A name missing
-        // here is read as a boolean, which leaves its VALUE looking like a
-        // positional, so `lxc-attach --uid 1000 -n web` would report the
-        // container as `1000` and offer to re-attach to it.
-        (Runtime::Lxc, "uid" | "gid" | "u" | "g" | "logfile" | "o" | "logpriority" | "l") => {
-            (Slot::Ignored, true)
-        }
+        // lxc-attach's remaining value-taking options: `-u`/`--uid`,
+        // `-g`/`--gid` and `--pty-log` (short `-L`, in the shared list below)
+        // are its own, and `-o`/`--logfile` + `-l`/`--logpriority` come from
+        // the option set every lxc-* tool shares. A name missing here is read
+        // as a boolean, which leaves its VALUE looking like a positional, so
+        // `lxc-attach --uid 1000 -n web` would report the container as `1000`
+        // and offer to re-attach to it.
+        (
+            Runtime::Lxc,
+            "uid" | "gid" | "u" | "g" | "pty-log" | "logfile" | "o" | "logpriority" | "l",
+        ) => (Slot::Ignored, true),
         // `kubectl exec -f pod.yaml -- sh` takes the pod from a manifest this
         // detector cannot open, and `podman exec --latest`/`-l` takes it from
         // "whichever container ran last". Neither leaves a name in the argv,
@@ -3261,6 +3273,7 @@ fn container_exec_option(
             | "filename"
             | "pod-running-timeout"
             | "preserve-fds"
+            | "preserve-fd"
             | "arch"
             | "namespaces"
             | "set-var"
@@ -5906,9 +5919,11 @@ mod tests {
             "password",
             "as",
             "as-group",
+            "as-uid",
             "certificate-authority",
             "client-certificate",
             "client-key",
+            "tls-server-name",
         ] {
             let flag = format!("--{name}");
             let joined = format!("{flag}=prod-admin");
@@ -6262,12 +6277,62 @@ mod tests {
             &["lxc-attach", "--logfile", "/tmp/lxc.log", "-n", "web"],
             &["lxc-attach", "-l", "DEBUG", "-n", "web"],
             &["lxc-attach", "-n", "web", "--uid", "1000", "--gid", "1000"],
+            &["lxc-attach", "--pty-log", "attach.log", "web"],
+            &["lxc-attach", "--pty-log=attach.log", "web"],
+            &["lxc-attach", "-L", "attach.log", "web"],
         ] {
             assert_eq!(
                 detect_container(&argv(form)),
                 Some(container_ctx(ContainerRuntime::Lxc, "web")),
                 "{form:?} names container `web`"
             );
+        }
+    }
+
+    /// Value-taking options the runtimes accept after `exec` that leave the
+    /// endpoint alone: podman's `--preserve-fd` and kubectl's profiling and
+    /// logging globals. Each value is consumed, never taken for the container,
+    /// and Reconnect re-attaches to the container the session named.
+    #[test]
+    fn exec_option_values_that_move_nothing_keep_the_named_container() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for form in [
+            &["podman", "exec", "--preserve-fd", "3", "web", "sh"][..],
+            &["podman", "exec", "--preserve-fd=3,4", "web", "sh"],
+        ] {
+            let ctx = detect_container(&argv(form)).expect("podman exec session");
+            assert_eq!(format_remote_title(&ctx), "podman: web", "{form:?}");
+            assert_eq!(
+                clone_session_command(&ctx),
+                Some(session_command(&[
+                    "podman", "exec", "-it", "web", "/bin/sh"
+                ])),
+                "{form:?}"
+            );
+        }
+        for (name, value) in [
+            ("profile", "cpu"),
+            ("profile-output", "exec.pprof"),
+            ("vmodule", "exec=4"),
+            ("log-flush-frequency", "10s"),
+        ] {
+            let flag = format!("--{name}");
+            let joined = format!("{flag}={value}");
+            for form in [
+                &["kubectl", "exec", flag.as_str(), value, "api-0", "--", "sh"][..],
+                &["kubectl", flag.as_str(), value, "exec", "api-0", "--", "sh"],
+                &["kubectl", "exec", joined.as_str(), "api-0", "--", "sh"],
+            ] {
+                let ctx = detect_container(&argv(form)).expect("kubectl exec session");
+                assert_eq!(format_remote_title(&ctx), "kubectl: api-0", "{form:?}");
+                assert_eq!(
+                    clone_session_command(&ctx),
+                    Some(session_command(&[
+                        "kubectl", "exec", "-it", "api-0", "--", "/bin/sh"
+                    ])),
+                    "{form:?}"
+                );
+            }
         }
     }
 
@@ -6305,6 +6370,12 @@ mod tests {
             "username",
             "as",
             "as-group",
+            "as-uid",
+            "tls-server-name",
+            "profile",
+            "profile-output",
+            "vmodule",
+            "log-flush-frequency",
             "certificate-authority",
             "client-certificate",
             "client-key",
@@ -6334,6 +6405,7 @@ mod tests {
             "o",
             "logfile",
             "logpriority",
+            "pty-log",
             "container",
             "filename",
             "f",
@@ -6345,6 +6417,7 @@ mod tests {
             "cidfile",
             "pod-running-timeout",
             "preserve-fds",
+            "preserve-fd",
             "arch",
             "namespaces",
             "set-var",
