@@ -217,7 +217,7 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
-          scripts/install-ci-linux-deps.sh gcc-aarch64-linux-gnu
+          scripts/install-ci-linux-deps.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           rustup target add aarch64-unknown-linux-gnu
           cargo build --locked --release --target aarch64-unknown-linux-gnu -p kettle
           cargo build --locked --profile media-worker --target aarch64-unknown-linux-gnu -p kettle-media-worker
