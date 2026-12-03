@@ -509,6 +509,11 @@ pub(super) fn check_declaration(name: &str, value: &str) -> Result<String, Failu
     if refused {
         return Err(FailureCode::RenderParse);
     }
+    // usvg reads a family list as names only: a digit run in one is part of
+    // a name, never a number to bound or round.
+    if name == "font-family" {
+        return Ok(value.to_owned());
+    }
     bound_numbers(value)
 }
 
@@ -1280,6 +1285,22 @@ mod tests {
         let mut tokens = Vec::new();
         numbers("1e70e0 1e5e-3", |token| tokens.push(token.to_owned()));
         assert_eq!(tokens, ["1e70", "0", "1e5", "-3"]);
+    }
+
+    /// A font family is a list of names, so the bounds leave the digits in
+    /// one alone: a name with a long digit run or a second exponent is not
+    /// refused, and one with a tiny-looking number is not rewritten.
+    #[test]
+    fn font_family_names_are_kept_as_written() {
+        for family in [
+            "'Acme1e2e10000001',sans-serif",
+            "Font99999999, serif",
+            "'Font 1e-9'",
+        ] {
+            assert_eq!(check_declaration("font-family", family).unwrap(), family);
+            let svg = format!(r#"{OPEN}<text font-family="{family}">a</text></svg>"#);
+            assert!(clean(&svg).is_ok(), "{svg}");
+        }
     }
 
     #[test]
