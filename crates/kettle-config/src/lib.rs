@@ -2670,6 +2670,11 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
         && Config::parse_text(&candidate_line).scrollback != INFINITE_SCROLLBACK;
     let enabled_bell =
         needle == "bell" && Config::parse_text(&candidate_line).bell != BellMode::Off;
+    // Terminator's `tab-position = hidden` hides the tab bar as `tab-bar =
+    // off` does, the last line winning. A tab bar saved as shown drops it, or
+    // one further down hides the bar again on the next load.
+    let shown_tab_bar =
+        needle == "tab_bar" && Config::parse_text(&candidate_line).tab_bar != TabBarMode::Off;
     let line_ending = preferred_line_ending(existing);
     let mut out = String::with_capacity(existing.len() + candidate_line.len() + 2);
     let mut replaced = false;
@@ -2690,6 +2695,15 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
         if section.applies()
             && enabled_bell
             && parse_line_key(line).is_some_and(|key| normalize_key(key) == "force_no_bell")
+        {
+            continue;
+        }
+        if section.applies()
+            && shown_tab_bar
+            && parse::parse(line).iter().any(|entry| {
+                matches!(entry.key.as_str(), "tab-bar-position" | "tab-position")
+                    && entry.value.eq_ignore_ascii_case("hidden")
+            })
         {
             continue;
         }
@@ -13522,6 +13536,40 @@ split_horiz = <Control><Shift>j
             super::persist_config_toggle(&path, "bell", "off").unwrap();
             assert!(Config::load_from(&path).force_no_bell);
         }
+    }
+
+    /// `tab-position = hidden` (Terminator's spelling) hides the tab bar, the
+    /// last line winning over `tab-bar`. Settings saving a shown tab bar
+    /// drops such a line, or one further down hides the bar again on reload;
+    /// a position line, and a hidden one when the bar is saved as off, stay.
+    #[test]
+    fn persist_shown_tab_bar_clears_hidden_tab_position() {
+        let dir = tempdir_for("tab-bar-hidden-position");
+        let path = dir.join("config");
+        for original in [
+            "tab-bar = always\ntab-position = hidden\n",
+            "tab-bar = off\nTab_Position = Hidden\ntab-bar-position = hidden\n",
+            "tab-position = left\ntab-bar = off\n",
+        ] {
+            for (value, expected) in [("auto", TabBarMode::Auto), ("always", TabBarMode::Always)] {
+                write_private_fixture(&path, original);
+                super::persist_config_toggle(&path, "tab-bar", value).unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let cfg = Config::parse_text(&text);
+                assert_eq!(cfg.tab_bar, expected, "{original:?} -> {text:?}");
+                assert!(!text.to_ascii_lowercase().contains("hidden"), "{text:?}");
+                if original.contains("left") {
+                    assert_eq!(cfg.tab_bar_pos, TabBarPos::Left, "{text:?}");
+                }
+            }
+        }
+        let original = "tab-bar = always\ntab-position = hidden\n";
+        write_private_fixture(&path, original);
+        super::persist_config_toggle(&path, "tab-bar", "off").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "tab-bar = off\ntab-position = hidden\n"
+        );
     }
 
     #[test]
