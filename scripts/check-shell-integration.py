@@ -552,17 +552,17 @@ def check_bash_readline_line_cleanup(executable: str) -> None:
     match = re.search(rb"version (\d+)\.(\d+)", version)
     has_nameref = match is not None and tuple(map(int, match.groups())) >= (4, 3)
     cases = [
-        ("READLINE_LINE=", "", b"KETTLE_INHERITED=<>"),
+        ("READLINE_LINE=", "", [b"KETTLE_INHERITED=<>"]),
         (
             None,
             "READLINE_LINE() { :; }\n",
-            b"KETTLE_FUNCTION=<READLINE_LINE>",
+            [b"KETTLE_FUNCTION=<READLINE_LINE>"],
         ),
     ]
     if has_nameref:
         cases.append(
             (None, "owner_state=keep\ndeclare -n READLINE_LINE=owner_state\n",
-             b"KETTLE_STATE=<keep>")
+             [b"KETTLE_STATE=<keep>", b"KETTLE_DECLARED=<-n>"])
         )
     for inherited, setup, expected in cases:
         program = (
@@ -571,12 +571,18 @@ def check_bash_readline_line_cleanup(executable: str) -> None:
             "printf 'KETTLE_INHERITED=<%s>' \"${READLINE_LINE+set}\"\n"
             "printf 'KETTLE_FUNCTION=<%s>' \"$(declare -F READLINE_LINE)\"\n"
             "printf 'KETTLE_STATE=<%s>' \"${owner_state-}\"\n"
+            "declared=$(declare -p READLINE_LINE 2>/dev/null)\n"
+            "declared=${declared#declare }\n"
+            "printf 'KETTLE_DECLARED=<%s>' \"${declared%% *}\"\n"
             "exit 0\n"
         )
+        # A fixed environment: an inherited PROMPT_COMMAND or BASHOPTS would
+        # change what the integration or `declare` does before the checks.
         environment = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"READLINE_LINE", "READLINE_POINT"}
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/"),
+            "TERM": "xterm-256color",
+            "HISTFILE": os.devnull,
         }
         if inherited is not None:
             name, _, value = inherited.partition("=")
@@ -593,7 +599,7 @@ def check_bash_readline_line_cleanup(executable: str) -> None:
             timeout=10,
             check=False,
         )
-        if expected not in result.stdout:
+        if not all(fragment in result.stdout for fragment in expected):
             raise RuntimeError(
                 f"Bash READLINE_LINE cleanup for {setup or inherited!r}: "
                 f"{result.stdout!r} {result.stderr[-400:]!r}"
