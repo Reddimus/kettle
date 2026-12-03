@@ -2201,6 +2201,12 @@ impl KittyState {
             }
             return CommandResult::animated(intent, id, Some(frame));
         }
+        // A missing background frame is a bad command however much room is
+        // left, so it is refused as such before the room is checked.
+        let background = dim("c").filter(|&frame| frame != 0);
+        if background.is_some_and(|frame| self.frame_image(id, frame).is_none()) {
+            return CommandResult::refused(intent, CommandStatus::InvalidFrameGeometry);
+        }
         // A new frame is always root-sized. Refuse one that cannot be stored
         // before building a root-sized canvas for it, a full fill or copy.
         if !self.animation_frame_fits(frame_bytes)
@@ -2210,7 +2216,6 @@ impl KittyState {
         {
             return CommandResult::refused(intent, CommandStatus::NoSpace);
         }
-        let background = dim("c").filter(|&frame| frame != 0);
         let color = dim("Y");
         let mut frame = if x == 0
             && y == 0
@@ -4267,6 +4272,16 @@ mod tests {
                 "{control}: a refused frame reserved a root-sized canvas"
             );
         }
+        // Without room, a frame on a background that does not exist is still
+        // refused for that, the reply it got when the canvas came first.
+        let missing = format!("a=f,i=1,f=32,s=1,v=1,c=99;{PX}");
+        assert!(matches!(
+            k.feed_command(Command::parse(&missing).unwrap()).completion,
+            CommandCompletion::Finished(Some(CommandReply {
+                status: CommandStatus::InvalidFrameGeometry,
+                ..
+            }))
+        ));
     }
 
     #[test]
