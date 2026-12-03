@@ -11,7 +11,8 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   graph and registry sources are guarded by `scripts/check-dbus-scope.py`;
   `cargo audit --deny warnings` remains enforced for every other notice and
   vulnerability. Reassess these exceptions when the guarded Linux desktop
-  integration dependencies change. The vendor-validation graph has no waiver.
+  integration dependencies change. The vendor-validation and fuzz graphs have no
+  waiver.
   Moving to zbus 6 is blocked upstream. Checked 2026-11-20: zbus is at 6.4.0
   and no longer depends on the three crates, but the newest `accesskit_unix`
   (0.24.1, also AccessKit's `main`) requires zbus 5.19 and `atspi` 0.29, and

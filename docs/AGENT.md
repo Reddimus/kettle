@@ -1331,7 +1331,7 @@ its arguments, so no function there could pass them on exactly.
 
 ```sh
 codex() {
-  command '/Applications/Kettle.app/Contents/MacOS/kettle' agent-setup --launch-codex -- "$@"
+  command '/Applications/kettle.app/Contents/MacOS/kettle' agent-setup --launch-codex -- "$@"
 }
 ```
 

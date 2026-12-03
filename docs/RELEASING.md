@@ -324,6 +324,8 @@ three packages, their three sidecars, the manifest and signature with their two
 sidecars, plus the rendered Homebrew formula and Arch `PKGBUILD`. The publish
 job reverifies those files, creates or resumes a draft release, uploads and
 checks the exact remote size/SHA-256 set, and only then makes the release public.
+The `promote` job then points GitHub's latest release at the newest published
+release, so a patch for an older line cannot take latest from a newer one.
 
 Once the release is public, `.github/workflows/upgrade.yml` upgrades to it the
 way a user would. On x86_64 and arm64 Linux it installs the previous release

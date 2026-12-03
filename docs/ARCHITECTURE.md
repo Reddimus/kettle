@@ -164,7 +164,7 @@ jobs. Raster images, SVG and Mermaid diagrams are rendered, Markdown
 diagram galleries and PDF pages too, and so is an Auto job: one held snapshot
 of a file, classified by its bytes as raster, PDF, SVG, Markdown or Mermaid and
 rendered as that, with a typed reply that says which. A PDF page is drawn by
-hayro (`pdf.rs`), whose parser is the patched local copy, on white and placed
+hayro (`pdf.rs`), pinned exactly from crates.io, on white and placed
 as an SVG is; the worker renders one only when it confined itself, since hayro
 parses the document in-process and is younger than the rest. A gallery is the Mermaid fences
 of one CommonMark document (pulldown-cmark, shared with merman-render), at most 32 of at most 64 KiB each in at most 1 MiB; its
