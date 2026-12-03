@@ -779,8 +779,6 @@ fn line_too_large() -> CtlError {
 /// Time a client may spend reading its own ancestry to find its Kettle.
 const ANCESTRY_BUDGET: Duration = Duration::from_millis(250);
 
-/// `KETTLE_PID` when it is a well-formed pid: the Kettle whose pane started
-/// this process, unless something changed it.
 /// The Kettle a client that names none uses: the nearest one it runs
 /// inside, matched by pid and start, else the one `KETTLE_PID` names. Under
 /// [`Fallback::Nothing`] that inherited name counts only when its entry
@@ -832,6 +830,8 @@ enum Fallback {
     Nothing,
 }
 
+/// `KETTLE_PID` when it is a well-formed pid: the Kettle whose pane started
+/// this process, unless something changed it.
 fn kettle_pid_hint(env: impl Fn(&str) -> Option<String>) -> Option<u32> {
     env("KETTLE_PID")
         .filter(|value| {
