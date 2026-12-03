@@ -2699,7 +2699,8 @@ mod tests {
         assert_eq!(starts("error"), [0, 6]);
         assert_eq!(starts("Error"), [6]);
         assert_eq!(starts("rror|b"), [1, 7, 14, 19]);
-        assert_eq!(starts(r"foo"), Vec::<usize>::new());
+        assert_eq!(starts(r"\bfoo\b"), Vec::<usize>::new());
+        assert_eq!(starts(r"\bfoo"), [16]);
         assert_eq!(starts("a(b"), [12]);
         assert_eq!(starts(""), Vec::<usize>::new());
         for (mode, found) in [
