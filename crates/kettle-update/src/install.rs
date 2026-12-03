@@ -911,7 +911,7 @@ fn acquire_startup_recovery_lock(prefix: &Path) -> Result<StartupRecovery, Updat
     match kettle_state::ExclusiveFileLock::try_acquire(&prefix.join(".kettle-update.lock")) {
         Ok(Some(lock)) => Ok(StartupRecovery::Held(lock)),
         Ok(None) => Ok(StartupRecovery::Busy),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+        Err(error) if update_lock_unavailable(&error) => {
             log::debug!(
                 "skipping startup update recovery: {} is not writable by this user",
                 prefix.display()
@@ -920,6 +920,18 @@ fn acquire_startup_recovery_lock(prefix: &Path) -> Result<StartupRecovery, Updat
         }
         Err(error) => Err(UpdateError::Io(error)),
     }
+}
+
+/// Whether a failure to open the update lock means no process of this user
+/// can hold it: the prefix is not theirs to write, or it is on a read-only
+/// filesystem. Linux checks the mount before permissions, so a read-only
+/// prefix refuses the lock with `EROFS` whoever owns it.
+#[cfg(any(windows, target_os = "linux", test))]
+fn update_lock_unavailable(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -7819,6 +7831,33 @@ mod tests {
             detect_managed_install(),
             Err(UpdateError::UnsupportedPlatform)
         ));
+    }
+
+    /// A prefix on a read-only filesystem must not stop kettle from starting
+    /// either. Its lock open fails with `EROFS`, not `EACCES`, even when the
+    /// prefix is root's, and every process (`--version` and `kettle ctl`
+    /// included) runs startup recovery, so that error must mean "skip
+    /// recovery" as a permission refusal does, never reach `main`.
+    #[test]
+    fn startup_recovery_skips_a_prefix_on_a_read_only_filesystem() {
+        use std::io::{Error, ErrorKind};
+        assert!(update_lock_unavailable(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
+        assert!(update_lock_unavailable(&Error::from(
+            ErrorKind::ReadOnlyFilesystem
+        )));
+        #[cfg(unix)]
+        assert!(update_lock_unavailable(&Error::from_raw_os_error(
+            libc::EROFS
+        )));
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::InvalidData,
+            ErrorKind::Other,
+        ] {
+            assert!(!update_lock_unavailable(&Error::from(kind)), "{kind:?}");
+        }
     }
 
     /// A prefix this user cannot write must not stop kettle from starting.
