@@ -579,6 +579,10 @@ def check_bash_widget_command_marks(executable: str) -> None:
             "HISTFILE": os.devnull,
             "INPUTRC": os.devnull,
             "KETTLE_BASH_INTEGRATION": str(INTEGRATION / "kettle.bash"),
+            # Bash exports READLINE_LINE while a widget runs, so a shell a
+            # widget starts inherits it; the integration must still mark the
+            # commands typed in that shell.
+            "READLINE_LINE": "",
         },
         preexec_fn=own_controlling_terminal,
         close_fds=True,
@@ -606,8 +610,12 @@ def check_bash_widget_command_marks(executable: str) -> None:
             b"bind -x '\"\\C-g\": printf KETTLE_%s WIDGET'; printf KETTLE_%s READY\n",
         )
         drain_until(rb"KETTLE_READY[\s\S]*\x1b\]133;B\x07")
+        # A command before any widget: Bash unsets READLINE_LINE once a
+        # widget returns, so only this one sees the inherited value.
+        os.write(master, b"printf KETTLE_%s FIRST\n")
+        output = drain_until(rb"KETTLE_FIRST[\s\S]*\x1b\]133;B\x07")
         os.write(master, b"\x07")
-        output = drain_until(rb"KETTLE_WIDGET")
+        output += drain_until(rb"KETTLE_WIDGET")
         os.write(master, b"printf KETTLE_%s RAN\n")
         output += drain_until(rb"KETTLE_RAN[\s\S]*\x1b\]133;D;")
     finally:
@@ -622,10 +630,13 @@ def check_bash_widget_command_marks(executable: str) -> None:
             process.kill()
             process.wait(timeout=2)
 
-    events = re.findall(rb"\x1b\]133;C[^\x07]*\x07|KETTLE_WIDGET|KETTLE_RAN", output)
-    if events != [b"KETTLE_WIDGET", OSC_C, b"KETTLE_RAN"]:
+    events = re.findall(
+        rb"\x1b\]133;C[^\x07]*\x07|KETTLE_FIRST|KETTLE_WIDGET|KETTLE_RAN", output
+    )
+    if events != [OSC_C, b"KETTLE_FIRST", b"KETTLE_WIDGET", OSC_C, b"KETTLE_RAN"]:
         raise RuntimeError(
-            f"Bash marked a bind -x widget as the command start: {events!r}"
+            "Bash marked a bind -x widget as the command start, or no command "
+            f"under an inherited READLINE_LINE: {events!r}"
         )
     print(f"{label}: PASS")
 

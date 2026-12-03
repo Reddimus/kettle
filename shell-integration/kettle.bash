@@ -228,6 +228,10 @@ if [[ -z ${__kettle_shell_integration_installed-} ]]; then
   __kettle_command_ready=0
   # Readline sets READLINE_LINE only while a `bind -x` widget (fzf, Atuin)
   # runs at the prompt; that is not the typed command. Bash 3.2 sets none.
+  # Bash also exports it then, so a shell started from a widget (a file
+  # manager's subshell) inherits one and would mark no command at all. No
+  # widget is running while this file is sourced: drop an inherited one.
+  unset READLINE_LINE
   trap 'if [[ ${__kettle_command_ready:-0} == 1 && -z ${READLINE_LINE+x} &&
       $BASH_COMMAND != __kettle_pc &&
       $BASH_COMMAND != __kettle_prompt_ready &&
