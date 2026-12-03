@@ -793,7 +793,14 @@ impl KittyState {
         let dim = |key: &str| values.get(key).and_then(|value| value.parse::<u32>().ok());
         let placement = if id == 0 { 0 } else { dim("p").unwrap_or(0) };
         let virtual_placement = values.get("U").is_some_and(|value| value == "1");
-        if virtual_placement && values.contains_key("P") {
+        // `P` defaults to 0 like every other id: only a non-zero parent makes
+        // a relative placement. An unparsable one still refuses `U=1`.
+        let parent = dim("P").filter(|&parent| parent != 0);
+        if virtual_placement
+            && values
+                .get("P")
+                .is_some_and(|value| value.parse::<u32>().is_err() || parent.is_some())
+        {
             return CommandResult::refused(intent, CommandStatus::InvalidPlacement);
         }
         let key = (id, placement);
@@ -830,7 +837,7 @@ impl KittyState {
                 },
             );
         }
-        if let Some(parent_img) = dim("P") {
+        if let Some(parent_img) = parent {
             if id == 0 {
                 return CommandResult::refused(intent, CommandStatus::MissingImage);
             }
@@ -3670,6 +3677,35 @@ mod tests {
         assert!(k.relative_placement(2, 8).is_some());
         k.feed("a=d,d=i,i=2");
         assert!(k.relative_placement(2, 8).is_none());
+    }
+
+    #[test]
+    fn zero_parent_id_is_no_parent() {
+        // `P` defaults to 0, like the other ids, so a client that spells out
+        // every default gets an ordinary or virtual placement.
+        let mut k = KittyState::default();
+        assert!(matches!(
+            k.feed(&format!("a=T,i=1,f=32,s=1,v=1,P=0;{PX}")),
+            KittyOut::Place(_)
+        ));
+        assert!(matches!(
+            k.feed("a=p,i=1,p=3,U=1,P=0"),
+            KittyOut::Virtual {
+                id: 1,
+                placement: 3
+            }
+        ));
+        assert!(k.relative_placement(1, 0).is_none());
+        // A non-zero parent still makes a relative placement, and a virtual
+        // placement still cannot have one.
+        assert!(matches!(
+            k.feed("a=p,i=1,p=4,P=1"),
+            KittyOut::Relative {
+                id: 1,
+                placement: 4
+            }
+        ));
+        assert!(matches!(k.feed("a=p,i=1,p=5,U=1,P=1"), KittyOut::None));
     }
 
     #[test]
