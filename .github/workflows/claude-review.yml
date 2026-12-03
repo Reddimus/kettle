@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
+# The job grants the token it needs; nothing else gets one.
+permissions: {}
+
 concurrency:
   group: advisory-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true

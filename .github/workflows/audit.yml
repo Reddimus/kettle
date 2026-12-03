@@ -44,6 +44,11 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded PR runs only; trusted runs may be filing advisory issues.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pull-request-audit:
     name: read-only pull request audit
