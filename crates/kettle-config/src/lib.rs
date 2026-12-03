@@ -2698,12 +2698,14 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
         {
             continue;
         }
+        // The key is read as the scrollback and bell checks read theirs, as
+        // the loader does: a mid-file BOM stays in it, an unknown key.
         if section.applies()
             && shown_tab_bar
-            && parse::parse(line).iter().any(|entry| {
-                matches!(entry.key.as_str(), "tab-bar-position" | "tab-position")
-                    && entry.value.eq_ignore_ascii_case("hidden")
-            })
+            && parse_line_key(line).is_some_and(|key| normalize_key(key) == "tab_bar_position")
+            && parse::parse(line)
+                .iter()
+                .any(|entry| entry.value.eq_ignore_ascii_case("hidden"))
         {
             continue;
         }
@@ -13584,6 +13586,15 @@ split_horiz = <Control><Shift>j
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "tab-bar = off\ntab-position = hidden\n"
+        );
+        // A BOM inside the file is part of the key the loader reads, an
+        // unknown one that hides nothing, so the line stays.
+        let original = "tab-bar = off\n\u{feff}tab-position = hidden\n";
+        write_private_fixture(&path, original);
+        super::persist_config_toggle(&path, "tab-bar", "always").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "tab-bar = always\n\u{feff}tab-position = hidden\n"
         );
     }
 
