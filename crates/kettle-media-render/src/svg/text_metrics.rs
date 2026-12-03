@@ -275,7 +275,8 @@ pub(crate) fn measure_shape_with_whitespace(
     };
     #[cfg(test)]
     let ink = (!space_probe && !start.flattened().children().is_empty())
-        .then(|| start.flattened().bounding_box());
+        .then(|| start.flattened().bounding_box())
+        .flatten();
     Ok(Some(Metrics {
         advance,
         bounds,

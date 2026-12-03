@@ -425,6 +425,95 @@ fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
 }
 
 #[cfg(unix)]
+#[test]
+fn wait_writable_returns_when_the_program_reads() {
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    const FILL_WAIT: Duration = Duration::from_millis(50);
+    const IO_DEADLINE: Duration = Duration::from_secs(2);
+    const WRITABLE_WAIT: Duration = Duration::from_secs(5);
+
+    let (mut stdin, mut slave) = native_stdin_pair();
+    // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
+    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
+    // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
+    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
+    // SAFETY: attrs is initialized and exclusively borrowed for cfmakeraw.
+    unsafe { libc::cfmakeraw(&mut attrs) };
+    attrs.c_cc[libc::VMIN] = 1;
+    attrs.c_cc[libc::VTIME] = 0;
+    assert_eq!(
+        // SAFETY: slave owns the live descriptor and attrs contains valid raw settings.
+        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
+        0
+    );
+
+    let payload: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+    let mut pending = payload.as_slice();
+    let filling = Instant::now();
+    loop {
+        assert!(
+            filling.elapsed() < IO_DEADLINE,
+            "the full PTY never blocked the wait"
+        );
+        assert!(!pending.is_empty(), "the PTY never filled");
+        let written = stdin.try_write(pending).unwrap();
+        pending = &pending[written..];
+        if written != 0 {
+            continue;
+        }
+
+        // Linux can move queued input into the slave's line discipline before
+        // the program reads. Keep filling through early wakes until a wait blocks.
+        let waiting = Instant::now();
+        stdin.wait_writable(FILL_WAIT).unwrap();
+        if waiting.elapsed() >= FILL_WAIT {
+            break;
+        }
+    }
+
+    let len = payload.len();
+    let (received_tx, received_rx) = mpsc::channel();
+    let draining = Instant::now();
+    let reader = std::thread::spawn(move || {
+        let mut received = vec![0; len];
+        let result = slave.read_exact(&mut received).map(|()| received);
+        let _ = received_tx.send((slave, result));
+    });
+    // Wait before retrying the first blocked write so this also checks readiness.
+    while !pending.is_empty() {
+        stdin.wait_writable(WRITABLE_WAIT).unwrap();
+        assert!(
+            draining.elapsed() < IO_DEADLINE,
+            "writer did not wake when read"
+        );
+        let written = stdin.try_write(pending).unwrap();
+        pending = &pending[written..];
+    }
+    let (_slave, received) = received_rx
+        .recv_timeout(IO_DEADLINE)
+        .expect("the program did not receive the full input");
+    assert!(
+        received.unwrap() == payload,
+        "the PTY changed the input byte stream"
+    );
+    reader.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_writable_reports_slave_hangup() {
+    use std::time::Duration;
+
+    let (stdin, slave) = native_stdin_pair();
+    drop(slave);
+    assert!(stdin.wait_writable(Duration::from_secs(1)).is_err());
+}
+
+#[cfg(unix)]
 fn read_native_record(slave: &mut std::fs::File) -> Vec<u8> {
     use std::io::Read as _;
     use std::os::fd::AsRawFd as _;

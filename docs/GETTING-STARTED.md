@@ -1,239 +1,185 @@
 # Getting started with kettle
 
-Set up Kettle, learn the common keys, and change preferences in **Settings**.
+Set up Kettle, learn everyday shortcuts, and customize its appearance.
 
 ## 1. Install
 
-- **Linux** — one line, no `sudo`:
+- **Linux (no `sudo` required):**
+  Check the [Linux installer requirements](INSTALL.md#linux) before running the installer.
+
   ```sh
   curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/install-online.sh | sh
   ```
-  This path needs a current `curl`, GNU `tar`, OpenSSL 3.0 or newer, and
-  Python 3. It stops before extraction if the bounded signed-release checks
-  cannot run.
-  Then press **Super** and type **kettle**.
-- **macOS** — download `kettle-macos-universal.zip`, unzip, drag `kettle.app`
-  to `~/Applications` (create it if needed), or `/Applications` when writable.
-  The official app is notarized and opens normally.
 
-See [INSTALL.md](INSTALL.md) for Nix, the generated-but-not-yet-published
-Homebrew/AUR metadata, and SHA-256 verification.
+  Press **Super** and type **kettle** to launch.
+- **macOS:** Download `kettle-macos-universal.zip`, extract it, and drag
+  `kettle.app` into `~/Applications` (or `/Applications` if writable). Official
+  releases are Developer ID signed and notarized.
+
+See [INSTALL.md](INSTALL.md) for Nix packages, SHA-256 verification, and
+source builds.
 
 ## 2. Your first window
 
-kettle opens a normal terminal with your usual shell. Type commands like you
-would anywhere. Run `kettle` commands here; from another macOS terminal,
-use `~/Applications/kettle.app/Contents/MacOS/kettle` if `kettle` is not on
-your `PATH`.
+Kettle opens directly into your default shell. To run `kettle` CLI subcommands
+from another terminal on macOS without adding it to `PATH`, call
+`~/Applications/kettle.app/Contents/MacOS/kettle`.
 
-A single-tab window hides the tab strip by default. Creating another tab shows
-it; set `tab-bar = always` to keep it visible. Horizontal and vertical strips
-expose their tab titles, selected tab, Close buttons, New Tab, and New Tab Options
-to screen readers. The menu button beside `+` opens shell choices and shortcuts.
-On macOS, where the tabs sit in the title bar, they split the title bar evenly, a lone tab included, and leave an empty lane before the controls for moving the window; when they no longer fit, the strip scrolls. A gear before the joined `+ ▾` button opens
-Settings, as `Cmd+,` does. The dropdown keeps shell choices, profiles, layouts
-and SSH; Settings and other app commands remain in the macOS menu bar.
+A single-tab window hides the tab strip by default on X11 and other non-titlebar
+desktops. Opening a second tab reveals it, and `tab-bar = always` keeps it
+visible. Horizontal and vertical strips expose titles, close buttons, `+`, and
+the options menu to screen readers.
 
-If the shell or directly launched command fails, its pane stays open with
-"Process exited with code N". Press **Enter** or click **Restart** to run the
-same command with its original working directory and environment in that pane.
-Press **Escape**, click **Close**, or use the close-pane chord to close it.
-Successful processes close automatically. Set `exit-behavior = hold` to keep
-successful exits too, or `exit-behavior = close` to close every exit.
+See [Platform titlebars](CONFIG.md#platform-titlebars) for the macOS tab layout
+and GNOME/Wayland window controls.
 
-### Profiles, layouts and SSH
+Hold `Cmd` (macOS) or `Alt` (Linux) to show `1–9` tab badges. By default,
+closing asks for confirmation only when a foreground command is running. Use
+**Don't ask again** to disable the prompt.
 
-The **▾** menu beside New tab and the macOS **Shell** menu offer
-**New Window with Profile**, **Save Layout…**, **Open Layout…** and **SSH launcher**.
-The command palette (`Ctrl+Shift+K`) also offers these actions and one entry
-per profile. Profiles open a separate process/window so their font, theme and
-other application settings apply safely. When none exist, **Create Profile…**
-opens the profiles directory; add a `NAME.config` file there (copy your current
-config as a starting point). Reopen the menu to discover new files.
+If your shell or `-e` command exits with a non-zero code, the pane stays open
+with **"Process exited with code N"**. Press `Enter` or click **Restart** to
+re-run it with its original directory and environment, or press `Esc` / click
+**Close** to dismiss it. Set `exit-behavior = hold` to keep every exited pane
+open, or `exit-behavior = close` to close even failed exits automatically.
 
-**Save Layout…** accepts 1–128 ASCII letters, digits, dots, underscores or
-hyphens (except `.` and `..`). Enter saves, Escape cancels. Reusing a name
-replaces the saved arrangement. Open Layout lists saved names, with a hint to
-save when empty. Layouts keep normal windows, tabs, splits and directories;
-quick-terminal windows are excluded. Opening a layout launches new shells or
-saved commands, without prior terminal output or running process state.
+### Profiles, layouts, and SSH
 
-The **SSH launcher** (`Ctrl+Shift+S`) lists your `ssh-host` entries and the
-`Host` aliases in `~/.ssh/config`. Type a target such as `me@db.example.com`
-and press Enter to connect to it. To keep it, press Down until
-**Save "…" as a host…** is selected and press Enter, accept or change the
-suggested name, and press Enter again; the launcher reopens with the new host
-selected. Type a saved name exactly, press Down until
-**Remove "…" from Kettle…** is selected and press Enter; it asks before it
-deletes the entry. Saving under a name that already exists asks before it replaces that
-host's target. Kettle never edits `~/.ssh/config` itself.
+Open the `▾` menu beside **New tab**, the macOS **Shell** menu, or the command
+palette (`Ctrl+Shift+K`) for workspace tools:
 
-Use the palette's broadcast actions to send input to all panes, a group or a
-window, and choose broadcast off to stop. The pane you type in is outlined
-solid and the panes that receive are outlined dashed, so you can see where
-your typing goes. See
-[Sessions, profiles and layouts](../README.md#sessions-profiles-and-layouts)
-for restore behavior and [CONFIG.md](CONFIG.md) for configuration paths and SSH
-host entries.
+- **Profiles (`New Window with Profile` / `--profile NAME`):** Launches a
+  separate window and process so per-profile fonts, themes, and settings apply
+  cleanly. If you have none yet, **Create Profile…** opens your `profiles/`
+  directory; drop a `NAME.config` file there and reopen the menu.
+- **Layouts (`Save Layout…` / `Open Layout…` / `--layout NAME`):** Saves open
+  windows, tabs, splits, and working directories, excluding quick terminals.
+  Reopening a layout starts fresh shells in those directories without prior
+  scrollback or live processes.
+- **SSH launcher (`Ctrl+Shift+S`):** Search configured `ssh-host` entries and
+  `Host` aliases from `~/.ssh/config`, or type a target such as
+  `me@db.example.com` and press `Enter` to connect. Select **Save "…" as a
+  host…** or **Remove "…" from Kettle…** with `Down` and `Enter` to manage
+  saved entries (Kettle never modifies `~/.ssh/config`).
+- **Broadcast input (`Ctrl+Cmd+B` on macOS, `Ctrl+Shift+G` on Windows, `Super+G`
+  elsewhere):** Mirror keystrokes to a tab, window, or group. Sending panes
+  show a solid broadcast outline and receiving panes show a dashed outline; use
+  the menu or **Stop broadcasting input** to disarm it (unfocused windows keep
+  their own broadcast armed until refocused).
 
-## 3. Change settings — no file editing required
+See [Session restore](SESSION-RESTORE.md) for relaunch recovery and
+[Configuration](CONFIG.md#profiles-and-named-layouts-in-the-ui) for file paths
+and layout naming rules.
 
-Press **`Ctrl + ,`** (or **right-click → Settings…**) to open the **Settings**
-panel. Use the keyboard:
+## 3. Customize appearance and settings
 
-- **↑ / ↓** — move between options
-- **← / →** — change the highlighted option (font size, theme opacity,
-  scrollbar, bell, cursor, …)
-- **Tab** — cycle categories, including Agents and Keybinds. In **Keybinds**,
-  pick an action, press a chord (with a modifier) to bind it live, and it's
-  written to your config.
-- **Esc** — close
+Press **Cmd+,** on macOS or **Ctrl+,** elsewhere (or right-click → **Settings…**)
+to open **Settings**:
 
-Changes save automatically. Most apply immediately; shell startup settings
-affect new panes. See [Settings](SETTINGS.md) for exceptions. For advanced
-options not in the panel, the
-**Advanced** path opens the config file with your operating system's default app. Full reference:
-[SETTINGS.md](SETTINGS.md) and [CONFIG.md](CONFIG.md).
+- `↑` / `↓` — move between options
+- `←` / `→` — adjust the selected value or toggle switches
+- `Tab` — switch categories (including **Agents** and **Keybinds**, where you
+  can record shortcuts interactively by pressing a key chord)
+- `Esc` — close the panel
 
-Unknown config keys and invalid values show a dismissible notice inside the
-window at startup and reload. It names up to three filename:line locations and
-keys, with a count of additional issues. The affected settings use defaults;
-valid settings still apply. Run `kettle --check-config` to see every issue.
+Settings save automatically and most apply live. See [Settings](SETTINGS.md#when-changes-apply)
+for timing and [Configuration](CONFIG.md#settings-display-text) for invalid-setting notices.
 
-## 4. Splits, tabs, and getting around
+**Change the font family.** If the config file does not exist, run
+`kettle --write-default-config`. In the command palette (`Ctrl+Shift+K` or
+`Shift+Cmd+P` on macOS), choose **Open config file with default app**. Set
+`font-family = Hack` (use the name of an installed font), then save the file.
+If the font does not update, choose **Reload config** in the palette.
+See [Configuration](CONFIG.md#keys) for more font options.
 
-Kettle starts with these pane and tab keys:
+## 4. Splits, tabs, and navigation
 
-| Do this | Press |
-|---|---|
-| Split left/right | `Ctrl+Shift+E`, or `Cmd+D` on macOS |
-| Split top/bottom | `Ctrl+Shift+O`, or `Shift+Cmd+D` on macOS |
-| New tab | `Ctrl+Shift+T` |
-| Close pane | `Ctrl+Shift+W` |
-| Move focus between panes, Linux | `Alt + Arrow` |
-| Move focus between panes, macOS | `Cmd+Opt+Arrow` |
+| Action | Shortcut |
+| --- | --- |
+| Split left / right | `Ctrl+Shift+E`, or `Cmd+D` (macOS) |
+| Split top / bottom | `Ctrl+Shift+O`, or `Shift+Cmd+D` (macOS) |
+| New tab | `Ctrl+Shift+T`, or `Cmd+T` (macOS) |
+| Close pane | `Ctrl+Shift+W`, or `Cmd+W` (macOS) |
+| Focus pane in direction (Linux) | `Alt+Arrow` |
+| Focus pane in direction (macOS) | `Cmd+Opt+Arrow` or `Ctrl+Cmd+Arrow` |
 | Cycle panes | `Ctrl+Shift+N` / `Ctrl+Shift+P` |
-| Resize the split (a program such as Codex or Neovim gets the keys while it runs) | `Shift + Arrow` |
-| Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp`, or `Shift+Cmd+]` / `Shift+Cmd+[` on macOS |
-| Search screen + scrollback | `Ctrl+Shift+F` |
-| Settings | `Ctrl+,` |
-| Command palette (search every action) | `Ctrl+Shift+K` |
+| Resize focused split | `Shift+Arrow` (yielded to interactive TUIs when running) |
+| Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp`, or `Shift+Cmd+]` / `Shift+Cmd+[` (macOS) |
+| Search screen + scrollback | `Ctrl+Shift+F`, or `Cmd+F` (macOS) |
+| Settings | `Ctrl+,`, or `Cmd+,` (macOS) |
+| Command palette | `Ctrl+Shift+K`, or `Shift+Cmd+P` (macOS) |
 
-See the full list any time with `kettle --list-keybinds`, or press
-`Ctrl+Shift+K` and type what you want.
+Run `kettle --list-keybinds` or pick **Keyboard Shortcuts** in the Help or
+new-tab menu to inspect every active shortcut. Empty-query command palettes
+group actions by task and match descriptions once you type four or more
+characters.
 
-A fresh window opens at about 164 columns on a 1080p monitor (a `160x45`
-baseline fitted to your monitor). That is on purpose: agent TUIs
-lay out side panels above ~110 columns, and Claude Code's fullscreen diff panel
-auto-opens at 144. On a 1366 px wide laptop a fresh window has about 154
-columns at macOS's 13 px font, or 143 at the 14 px default on Linux and
-Windows, where maximizing the window gives 159. A 1280-logical-pixel
-display gets 134 columns fresh and 149 maximized at 14 px. Set `window-width` / `window-height` for a different size,
-or `window-state = maximise`. A split pane is narrower than the window; zoom it (`Ctrl+Shift+X`)
-when a tool wants the full width. See
-[TERMINAL-CLIENT-COMPATIBILITY.md](TERMINAL-CLIENT-COMPATIBILITY.md#claude-code-diff-panel)
-for the panel's exact requirements.
+Kettle fits the initial window size to your screen. See [Configuration](CONFIG.md#keys)
+to set a different size, or press `Ctrl+Shift+X` to zoom a split temporarily.
 
-On Linux, the focus chord is edge-aware: if no visible split exists in the
-arrow's direction, Kettle passes `Alt+Arrow` to the program instead. This keeps
-terminal-app shortcuts such as Codex's `Alt+Left`/`Alt+Right` word motion and
-`Alt+Up` previous-message editor usable without giving up fast split
-navigation. A zoomed pane (`Ctrl+Shift+X`, or the `scaled_zoom` action) hides
-its siblings, so every `Alt+Arrow` reaches the program until you leave the zoom;
-a one-pane tab passes it through as well.
-
-macOS leaves `Option+Arrow` to the terminal, so split focus lives on
-`Cmd+Opt+Arrow`, the chord iTerm2 and Ghostty both use. `Ctrl+Cmd+Arrow` does
-the same thing and stays bound. `Ctrl+Shift+N` / `Ctrl+Shift+P` cycles panes on
-every platform.
-
-Right-click a terminal to reach Copy, Paste and Select All first. A link adds
-Open Link and Copy Link before those actions. Split, Pane, Tab, Window, Title,
-Group and Appearance commands live in submenus. Click a category or press Right
-to enter it; Left or Escape returns to its parent. Hovering a category also
-opens it. Menus and the command palette show native shortcut symbols on macOS
-(for example, ⌘V and ⇧⌘D); other platforms keep Ctrl+Shift+V notation.
-
-Pasting text that contains a newline or a control character other than tab
-asks for confirmation when the receiving program has not enabled bracketed
-paste. The dialog says why it asked, and Cancel is selected initially. Choose
-Paste to send the original text, Paste without controls (offered and
-recommended when the text has control characters) to drop them, or Paste as
-one line to replace line breaks and other control characters with spaces
-(tabs stay tabs). A short preview spells control characters in ASCII (`ESC`,
-`^C`) so they are visible, and a list says what each one does. Bracketed paste
-keeps multi-line text and strips embedded ESC bytes so pasted text cannot
-close the bracket early. Set `paste-protection = always` to confirm multi-line
-text even in editors, or `paste-protection = off` to disable confirmation, in
-the config or under Settings > Behavior > Paste protection, which the dialog's
-"Paste settings…" link opens. See [configuration](CONFIG.md).
+- **Focus edge pass-through:** On Linux, `Alt+Arrow` focuses the neighbor pane
+  only when one exists in that direction; otherwise the keystroke passes straight
+  to the terminal program (such as Codex word navigation). When a pane is zoomed
+  or alone, `Alt+Arrow` always reaches the app. On macOS, `Option+Arrow` stays
+  free for the terminal while pane focus uses `Cmd+Opt+Arrow` or
+  `Ctrl+Cmd+Arrow`.
+- **Context menu:** Right-click a tab for Rename, Duplicate, Move Left/Right,
+  Close, and Close Other Tabs. Right-click a pane for Copy, Paste, Select All,
+  Command Output selection, and Open/Copy Link over URLs and paths. Press
+  `Right` or hover to open submenus, and press `Left` or `Esc` to return.
+- **Mouse:** Double-click a tab to rename it, middle-click it to close it, and
+  drag it to reorder it or out of the window to tear it off. Drag a split
+  divider to resize it, or double-click it to even out the panes inside that
+  split. Drag a pane by its titlebar to move it within the tab.
+- **Safe paste and links:** Press `Cmd+V` / `Ctrl+Shift+V` to paste; Kettle
+  prompts before unbracketed control payloads reach the pane. See
+  [Clipboard and paste](CLIPBOARD-AND-PASTE.md) for selection modifiers, links,
+  and dialog controls.
 
 ## 5. Search screen and scrollback
 
-Press **`Ctrl+Shift+F`** to open the bottom search bar. Enter a Rust regular
-expression (up to 4096 UTF-8 bytes). One that fails to parse, such as `call(x`,
-is searched as literal text. A valid expression that exceeds the bounded engine
-budget shows **Pattern too complex**.
+Press `Ctrl+Shift+F` to open the search bar below the active pane. See
+[Scrollback search](CONFIG.md#scrollback-search) for regex behavior and limits.
 
-- `Enter` / `Shift+Enter` finds in the default / opposite direction.
-- `F3` / `Shift+F3` always finds next / previous, and so do `Cmd+G` /
-  `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on Linux).
-- **Wrap** controls whether stepping crosses the history boundary.
-- **Regex** switches between regular expressions and literal text. Click it or
-  press `Alt+R` on Linux and Windows, `Cmd+Alt+R` on macOS; regex starts on,
-  including the literal fallback for invalid patterns.
-- Click **Case** to cycle modes. **Smart** ignores case until the pattern contains an uppercase character;
-  **Match** always matches case; **Ignore** never matches case.
-- **Invert** flips the default direction. `Escape` closes the bar while keeping
-  the selected result anchored on screen.
+- `Enter` / `Shift+Enter` steps in the current / reverse direction; `F3` /
+  `Shift+F3` and `Cmd+G` / `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on Linux)
+  always step next / previous.
+- **Regex** (`Alt+R`, `Cmd+Alt+R` on macOS) switches regex vs. literal mode,
+  **Case** cycles Smart / Match / Ignore, **Wrap** toggles boundary wrapping,
+  **Invert** reverses default direction, and `Esc` closes the bar while keeping
+  the active match visible.
 
-The query shows its current match and total, such as **3/122**, **No matches**,
-or **Counting…** until the count finishes. Capacity-limited searches show
-**Results limited**.
+While searching, keyboard focus stays in the query box (`Ctrl+Z`/`Cmd+Z` undoes
+edits and `Ctrl+Shift+C` copies selected query text first), while you can still
+scroll, select text, or click another split to move search there.
 
-The bar is a lane below the grid, not a dialog over it: while it is open you
-can still drag-select text, double-click words, open links, scroll, and
-right-click for the menu, exactly as in Terminator. Keyboard focus stays in the
-query. `Ctrl+Shift+C` copies the query's own selection if it has one, otherwise
-the text you selected in the grid. Kettle's other shortcuts keep working, such
-as a new tab or font zoom, and `Ctrl+Z` (`Cmd+Z` on macOS) undoes an edit to
-the query. Clicking
-another split moves the bar to that pane and searches it with the same query and
-toggles. A program that has turned
-on mouse reporting receives your clicks while the bar is open, just as it does
-without it.
+When you scroll up into history, Kettle retains up to **10,000 lines** per pane
+within a **64 MB** inline-grid budget estimate by default (`scrollback` and
+`scrollback-bytes`), compressing older rows in cold storage so ordinary lines
+use far less resident memory. It marks the top once trimmed with **Start of
+kept history**, and shows a **↓ N lines** button at the bottom right
+(`Ctrl+End` by default) to snap back to live output. See
+[Scrolling settings](SETTINGS.md#scrolling) and [key bindings](CONFIG.md#keys).
 
-The query editor follows Unicode grapheme boundaries for caret movement and
-deletion, so combining marks and emoji sequences are not split. Kettle
-remembers the last query for each pane within its current window. The status
-shows boundary, invalid, too-complex, or **Results limited** feedback alongside
-the count. Results limited means a pathological
-soft-wrapped line, an output-interrupted navigation, or the nearby-highlight
-cap prevented an exact count or made ordering uncertain; Kettle will not claim a possibly wrong first,
-last, or miss. Ordinary work-budget pauses resume automatically. This keeps
-large or infinite scrollback responsive.
+## 6. Troubleshooting
 
-When you scroll into history, click the **↓ 1,234 lines** button at the pane's
-bottom-right to return to live output, or press the key it shows (Ctrl+End by
-default). The default history budget is 64 MB per pane with a 10,000-line cap;
-once output has gone past it, the top of the history says **Start of kept
-history · 10,000 lines**. Settings shows **64 MB** under **Scrollback memory**;
-`scrollback-bytes` and `scrollback` let you change the two limits independently.
-Selection and non-current search highlights are strengthened for visibility in
-faint themes, and the current search result has a distinct underline.
+- **Config changes have no effect:** Run `kettle --config-path` to find the
+  active file, then `kettle --check-config` to check its syntax.
+- **Glyphs are missing or drawn as boxes:** Set `font-family` to an installed
+  font that includes those glyphs.
+- **Colors or keys break over SSH:** Check that the remote session has
+  `TERM=xterm-256color` and matching terminfo. Use `ssh-host` to save the
+  destination for the SSH launcher.
+- **Prompt jumps or command marks are missing:** Check
+  [shell integration](SHELL-INTEGRATION.md#automatic-integration). The macOS
+  system Bash 3.2 needs the [manual hook](SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell).
 
-## 6. If something looks wrong
-
-- **Text too big/small?** Open Settings (`Ctrl+,`) → Appearance → Font size,
-  or use `Ctrl + +` / `Ctrl + -`.
-- **Want the defaults back?** Delete your config file (its location is shown by
-  `kettle --config-path`) and relaunch.
-- **Found a bug?** On Linux and macOS, crash logs are written to
-  `$XDG_STATE_HOME/kettle/crash/` when set and otherwise
-  `~/.local/state/kettle/crash/`. GPU device-loss records are written to
-  `$XDG_CACHE_HOME/kettle/diagnostics/` when set and otherwise
-  `~/.cache/kettle/diagnostics/`; they contain adapter/recovery metadata and no
-  terminal contents. Attach the relevant file to an issue.
-
-Welcome aboard. For everything else, [CONFIG.md](CONFIG.md) is the full
-reference and [README.md](../README.md) has the feature tour.
+- **Change text size:** Use **Settings → Appearance → Font size**, or press
+  `Ctrl++` / `Ctrl+-` (`Cmd++` / `Cmd+-` on macOS).
+- **Reset to defaults:** Find your config path with `kettle --config-path`,
+  remove or rename the file, and restart Kettle.
+- **Report a crash or GPU fault:** Attach the latest log from
+  `$XDG_STATE_HOME/kettle/crash/` (`~/.local/state/kettle/crash/`) or GPU
+  diagnostics from `$XDG_CACHE_HOME/kettle/diagnostics/`
+  (`~/.cache/kettle/diagnostics/`, which contains adapter metadata only, with no
+  terminal output).

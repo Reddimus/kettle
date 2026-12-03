@@ -41,7 +41,7 @@ impl NativeTextHost {
     pub(crate) fn policy(&self) -> Result<TextMeasurementPolicy, FailureCode> {
         let name =
             MeasurementProfileId::new("kettle-native-svg").map_err(|_| FailureCode::RenderParse)?;
-        let identity = TextMeasurementProfileIdentity::new(name, "usvg-0.49.0-fira-4.301-v1")
+        let identity = TextMeasurementProfileIdentity::new(name, "usvg-0.50.0-fira-4.301-v1")
             .map_err(|_| FailureCode::RenderParse)?;
         Ok(TextMeasurementPolicy::host_display(
             identity,

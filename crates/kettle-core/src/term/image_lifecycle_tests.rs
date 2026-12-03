@@ -846,7 +846,7 @@ fn quota_eviction_retains_new_ids_through_a_real_pty() {
 }
 
 #[test]
-fn first_retransmission_chunk_releases_all_active_placement_and_animation_owners() {
+fn chunked_retransmission_releases_all_active_placement_and_animation_owners_when_it_completes() {
     for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();
         harness.feed(b"\x1b_Ga=T,i=24,p=1,f=32,s=1,v=1,c=2,r=2;AQID/w==\x1b\\");
@@ -855,10 +855,18 @@ fn first_retransmission_chunk_releases_all_active_placement_and_animation_owners
         harness.feed(b"\x1b_Ga=f,i=24,f=32,s=1,v=1,z=37;AQID/w==\x1b\\");
         let root = Arc::downgrade(&harness.images.lock().unwrap()[0].img.rgba);
         let frame = Arc::downgrade(&harness.anims.lock().unwrap()[&24].imgs[1].rgba);
+        // The first chunk retires nothing: the replacement has not decoded.
+        harness.feed(b"\x1b_Ga=t,i=24,f=32,s=1,v=1,m=1;BQYH\x1b\\");
+        assert_eq!(harness.images.lock().unwrap().len(), 1);
+        assert_eq!(harness.virtuals.lock().unwrap().len(), 1);
+        assert_eq!(harness.relatives.lock().unwrap().len(), 1);
+        assert!(harness.anims.lock().unwrap().contains_key(&24));
+        assert!(root.upgrade().is_some());
+        assert!(frame.upgrade().is_some());
         if synchronized {
             harness.feed(b"\x1b[?2026h");
         }
-        harness.feed(b"\x1b_Ga=t,i=24,f=32,s=1,v=1,m=1;BQYH\x1b\\");
+        harness.feed(b"\x1b_Gm=0;/w==\x1b\\");
         if synchronized {
             assert_eq!(harness.images.lock().unwrap().len(), 1);
             assert!(root.upgrade().is_some());
@@ -870,10 +878,6 @@ fn first_retransmission_chunk_releases_all_active_placement_and_animation_owners
         assert!(harness.anims.lock().unwrap().is_empty());
         assert!(root.upgrade().is_none());
         assert!(frame.upgrade().is_none());
-        harness.feed(b"\x1b_Ga=p,i=24\x1b\\");
-        assert!(harness.images.lock().unwrap().is_empty());
-        harness.feed(b"\x1b_Gm=0;/w==\x1b\\");
-        assert!(harness.images.lock().unwrap().is_empty());
         harness.feed(b"\x1b_Ga=p,i=24,p=4,c=1,r=1\x1b\\");
         assert_eq!(
             harness.images.lock().unwrap()[0].img.rgba.as_slice(),
@@ -944,15 +948,18 @@ fn retransmission_keeps_same_numeric_id_on_the_other_screen() {
     harness.feed(b"\x1b[?47h\x1b_Ga=T,i=25,p=1,f=32,s=1,v=1;CQgH/w==\x1b\\");
     let alternate = Arc::downgrade(&harness.images.lock().unwrap()[0].img.rgba);
     harness.feed(b"\x1b[?47l\x1b_Ga=t,i=25,f=32,s=1,v=1,m=1;BQYH\x1b\\");
-    assert!(harness.images.lock().unwrap().is_empty());
-    assert!(primary.upgrade().is_none());
+    assert!(primary.upgrade().is_some());
     assert!(alternate.upgrade().is_some());
     harness.feed(b"\x1b[?47h");
     assert_eq!(
         harness.images.lock().unwrap()[0].img.rgba.as_slice(),
         &[9, 8, 7, 255]
     );
-    harness.feed(b"\x1b[?47l\x1b_Gm=0;/w==\x1b\\\x1b_Ga=p,i=25,p=2\x1b\\");
+    harness.feed(b"\x1b[?47l\x1b_Gm=0;/w==\x1b\\");
+    assert!(harness.images.lock().unwrap().is_empty());
+    assert!(primary.upgrade().is_none());
+    assert!(alternate.upgrade().is_some());
+    harness.feed(b"\x1b_Ga=p,i=25,p=2\x1b\\");
     assert_eq!(
         harness.images.lock().unwrap()[0].img.rgba.as_slice(),
         &[5, 6, 7, 255]
@@ -970,6 +977,9 @@ fn retransmission_invalidates_relative_children_without_deleting_independent_pla
     let parent = Arc::downgrade(&harness.images.lock().unwrap()[0].img.rgba);
     let child = Arc::downgrade(&harness.relatives.lock().unwrap()[&(32, 2)].img.rgba);
     harness.feed(b"\x1b_Ga=t,i=31,f=32,s=1,v=1,m=1;BQYH\x1b\\");
+    assert_eq!(harness.images.lock().unwrap().len(), 2);
+    assert!(parent.upgrade().is_some());
+    harness.feed(b"\x1b_Gm=0;/w==\x1b\\");
     assert_eq!(harness.images.lock().unwrap().len(), 1);
     assert_eq!(harness.images.lock().unwrap()[0].id, Some(32));
     assert!(harness.relatives.lock().unwrap().is_empty());
@@ -2402,6 +2412,36 @@ fn history_pruning_cache_distinguishes_equal_origins_in_each_buffer() {
 }
 
 #[test]
+fn image_history_pruner_keyed_path_reports_empty_registry_when_origin_changes() {
+    let images: Images = Arc::new(Mutex::new(vec![placement(0), placement(5)]));
+    let mut pruner = ImageHistoryPruner::default();
+
+    // At origin 0, both placements survive.
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 0), &images),
+        Some(true)
+    );
+    assert_eq!(images.lock().unwrap().len(), 2);
+
+    // Unchanged key skips locking/pruning and leaves state undecided (None).
+    assert_eq!(pruner.prune_if_changed_with_key((false, 0), &images), None);
+
+    // Advancing origin past placement(0) keeps placement(5).
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 2), &images),
+        Some(true)
+    );
+    assert_eq!(images.lock().unwrap().len(), 1);
+
+    // Advancing origin past placement(5) empties the registry and reports false.
+    assert_eq!(
+        pruner.prune_if_changed_with_key((false, 6), &images),
+        Some(false)
+    );
+    assert!(images.lock().unwrap().is_empty());
+}
+
+#[test]
 fn selected_frame_playback_rebases_the_core_clock() {
     for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();
@@ -2483,4 +2523,39 @@ fn repeated_frame_selection_rebases_playback_without_resetting_gap_updates() {
         harness.feed(b"\x1b_Ga=a,i=7,c=4\x1b\\");
         assert_eq!(harness.anims.lock().unwrap()[&7].started, rebased);
     }
+}
+
+/// A finite animation that finished, stopped and ran again without `v` starts a
+/// new clock and plays its configured passes again, then stops requesting frames
+/// (#957).
+#[test]
+fn a_stopped_finite_animation_run_again_replays_its_passes() {
+    let mut harness = SyncGraphicsHarness::new();
+    harness.feed(b"\x1b_Ga=T,i=7,f=32,s=1,v=1;AQID/w==\x1b\\");
+    harness.feed(b"\x1b_Ga=f,i=7,f=32,s=1,v=1,z=100;CAkK/w==\x1b\\");
+    harness.feed(b"\x1b_Ga=a,i=7,r=1,z=100,c=1,s=3,v=3\x1b\\");
+    let old_start = std::time::Instant::now() - std::time::Duration::from_secs(30);
+    {
+        let mut animations = harness.anims.lock().unwrap();
+        let animation = animations.get_mut(&7).unwrap();
+        animation.started = old_start;
+        assert_eq!(
+            kettle_vt::kitty::playback_state(&animation.gaps, &animation.state, 30_000),
+            (1, false),
+            "two passes have long finished"
+        );
+    }
+    harness.feed(b"\x1b_Ga=a,i=7,s=1\x1b\\");
+    harness.feed(b"\x1b_Ga=a,i=7,s=3\x1b\\");
+    let animations = harness.anims.lock().unwrap();
+    let animation = &animations[&7];
+    assert!(
+        animation.started > old_start,
+        "running again restarts the clock"
+    );
+    assert_eq!(animation.state.loops, 2);
+    let at = |elapsed| kettle_vt::kitty::playback_state(&animation.gaps, &animation.state, elapsed);
+    assert_eq!(at(0), (0, true));
+    assert_eq!(at(299), (0, true));
+    assert_eq!(at(300), (1, false), "the second pass holds its last frame");
 }

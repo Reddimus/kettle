@@ -298,8 +298,11 @@ fn full_paste_queue_focus_loss_releases_an_accepted_press_once() {
             }
             if byte_full {
                 let bytes =
-                    super::QUEUED_PASTE_BYTES_MAX - if deferred { b"press".len() } else { 0 };
-                queue.push_back(queued(QueuedPasteContent::Text("x".repeat(bytes))));
+                    super::QUEUED_INPUT_BYTES_MAX - if deferred { b"press".len() } else { 0 };
+                queue.push_back(queued(QueuedPasteContent::Input {
+                    targets: vec![(pane, vec![b'x'; bytes])],
+                    prepare_input: true,
+                }));
             } else {
                 while queue.len() < super::QUEUED_PASTES_MAX {
                     queue.push_back(queued(QueuedPasteContent::Text("x".into())));
@@ -349,8 +352,10 @@ fn full_paste_queue_focus_loss_releases_an_accepted_press_once() {
             queue.pop_front();
             if byte_full {
                 // The last entry carries the release; retain it as the fence.
-                if let QueuedPasteContent::Text(text) = &mut queue.back_mut().unwrap().content {
-                    text.clear();
+                if let QueuedPasteContent::Input { targets, .. } =
+                    &mut queue.back_mut().unwrap().content
+                {
+                    targets[0].1.clear();
                 }
             }
             assert_eq!(
@@ -429,7 +434,7 @@ fn deferred_key_presses_bound_their_owed_release_recipients() {
 }
 
 #[test]
-fn deferred_authored_input_obeys_the_existing_queue_byte_limit() {
+fn deferred_authored_input_obeys_its_queue_byte_limit() {
     let queued = |content| super::QueuedPaste {
         key_presses: Vec::new(),
         key_releases: Vec::new(),
@@ -450,13 +455,140 @@ fn deferred_authored_input_obeys_the_existing_queue_byte_limit() {
         super::paste::defer_authored_input(
             &mut queue,
             queued(super::QueuedPasteContent::Input {
-                targets: vec![(1, vec![b'x'; super::QUEUED_PASTE_BYTES_MAX + 1])],
+                targets: vec![(1, vec![b'x'; super::QUEUED_INPUT_BYTES_MAX + 1])],
                 prepare_input: true,
             }),
         ),
         Some(PaneInputResult::Oversize)
     );
     assert_eq!(queue.len(), 1);
+}
+
+/// A paste of the largest size waits behind an encoding image, and keys
+/// typed behind it wait in room of their own instead of being refused. When
+/// the image is done, the paste and then the keys reach the pane.
+#[test]
+fn a_largest_paste_waiting_on_an_image_keeps_room_for_keys_behind_it() {
+    use super::QueuedPasteContent;
+    use super::paste::{
+        defer_authored_input, pop_ready_paste, queue_admits_paste, paste_text_into_target,
+    };
+    let max = kettle_config::PASTE_MAX_BYTES_DEFAULT;
+    let (mux, ids) = title_test_tab_mux(1);
+    let pane = ids[0];
+    let mut ws = WindowState::new(1, mux);
+    let captured = ws.mux.panes.get_mut(&pane).unwrap().capture_input_for_test();
+    let queued = |content| key_release_test_paste(pane, content);
+    let keys = |bytes: Vec<u8>| {
+        queued(QueuedPasteContent::Input {
+            targets: vec![(pane, bytes)],
+            prepare_input: true,
+        })
+    };
+    let mut queue = std::collections::VecDeque::from([queued(QueuedPasteContent::Image {
+        id: 0,
+        fallback: String::new(),
+        path: None,
+    })]);
+
+    assert!(queue_admits_paste(&queue, max, max));
+    queue.push_back(queued(QueuedPasteContent::Text("p".repeat(max))));
+    assert!(!queue_admits_paste(&queue, 1, max), "pastes are full");
+    assert!(queue_admits_paste(&queue, 0, max), "an image may still wait");
+    assert_eq!(
+        defer_authored_input(&mut queue, keys(b"keys".to_vec())),
+        Some(PaneInputResult::Queued)
+    );
+    // Typed input has room of its own, and only that.
+    assert_eq!(
+        defer_authored_input(&mut queue, keys(vec![b'k'; super::QUEUED_INPUT_BYTES_MAX])),
+        Some(PaneInputResult::Oversize)
+    );
+
+    queue.pop_front(); // The image is done.
+    let paste = pop_ready_paste(&mut queue).unwrap();
+    let QueuedPasteContent::Text(text) = paste.content else {
+        panic!("the paste comes first");
+    };
+    let bracketed = std::collections::HashMap::from([(pane, true)]);
+    assert_eq!(
+        paste_text_into_target(&mut ws.mux, Some(pane), &text, &bracketed),
+        Some(PaneInputResult::Queued)
+    );
+    drop(text);
+    let typed = pop_ready_paste(&mut queue).unwrap();
+    let QueuedPasteContent::Input {
+        targets,
+        prepare_input,
+    } = typed.content
+    else {
+        panic!("the keys come next");
+    };
+    assert_eq!(
+        App::deliver_deferred_input(
+            &mut ws,
+            &targets,
+            &typed.key_presses,
+            prepare_input,
+            false,
+            Default::default(),
+        ),
+        PaneInputResult::Queued
+    );
+    assert!(queue.is_empty());
+    let lane = captured();
+    ws.mux.kill_children();
+    assert_eq!(lane.len(), 2);
+    assert_eq!(lane[0].len(), max + b"\x1b[200~\x1b[201~".len());
+    assert!(lane[0].starts_with(b"\x1b[200~p") && lane[0].ends_with(b"p\x1b[201~"));
+    assert_eq!(lane[1], b"keys");
+}
+
+/// With `paste-max-bytes` raised past the default, a paste between the two
+/// limits still waits behind an encoding image, and keys behind it queue.
+#[test]
+fn a_raised_paste_limit_lets_a_larger_paste_wait_on_an_image() {
+    use super::QueuedPasteContent;
+    use super::paste::{defer_authored_input, queue_admits_paste};
+    use kettle_config::{PASTE_MAX_BYTES_DEFAULT, PASTE_MAX_BYTES_LIMIT, PASTE_MAX_BYTES_MIN};
+    let raised = 128 << 20;
+    let large = 96 << 20;
+    let queued = |content| key_release_test_paste(1, content);
+    let mut queue = std::collections::VecDeque::from([queued(QueuedPasteContent::Image {
+        id: 0,
+        fallback: String::new(),
+        path: None,
+    })]);
+    assert!(!queue_admits_paste(&queue, large, PASTE_MAX_BYTES_DEFAULT));
+    assert!(queue_admits_paste(&queue, large, raised));
+    assert!(queue_admits_paste(&queue, raised, raised));
+    assert!(!queue_admits_paste(&queue, raised + 1, raised));
+    assert!(queue_admits_paste(
+        &queue,
+        PASTE_MAX_BYTES_LIMIT,
+        PASTE_MAX_BYTES_LIMIT
+    ));
+    // A lower limit keeps the default's room; the entry cap bounds it too.
+    assert!(queue_admits_paste(
+        &queue,
+        PASTE_MAX_BYTES_DEFAULT,
+        PASTE_MAX_BYTES_MIN
+    ));
+
+    queue.push_back(queued(QueuedPasteContent::Text("p".repeat(large))));
+    assert!(queue_admits_paste(&queue, raised - large, raised));
+    assert!(!queue_admits_paste(&queue, raised - large + 1, raised));
+    assert_eq!(
+        defer_authored_input(
+            &mut queue,
+            queued(QueuedPasteContent::Input {
+                targets: vec![(1, b"keys".to_vec())],
+                prepare_input: true,
+            }),
+        ),
+        Some(PaneInputResult::Queued)
+    );
+    assert_eq!(queue.len(), 3);
 }
 
 /// Every path paste is checked before it is formatted or delivered, so a
@@ -612,7 +744,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         "a missing worker result must expire pending state on a scheduled wake"
     );
     let gpu_recovery = wait
-        .split("if self.gpu.as_ref().is_some_and(|g| g.is_lost())")
+        .split("if self.window_gpu_lost(ws) {")
         .nth(1)
         .and_then(|rest| rest.split("if ws.pty_resize_retry.take_due(now)").next())
         .expect("GPU recovery scheduler");
@@ -829,10 +961,11 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
 
 #[test]
 fn local_paste_limit_rejects_instead_of_silently_truncating() {
-    let at_limit = "x".repeat(4 << 20);
-    assert!(local_paste_within_limit(&at_limit));
+    let max = kettle_config::PASTE_MAX_BYTES_DEFAULT;
+    let at_limit = "x".repeat(max);
+    assert!(local_paste_within_limit(&at_limit, max));
     let over_limit = format!("{at_limit}y");
-    assert!(!local_paste_within_limit(&over_limit));
+    assert!(!local_paste_within_limit(&over_limit, max));
     assert!(
         input_rejection_message(PaneInputResult::Oversize).is_some(),
         "oversized paste rejection must have visible feedback"
@@ -1350,7 +1483,7 @@ fn coalesced_input_never_exceeds_one_pty_message() {
         fallback: String::new(),
         path: None,
     })]);
-    let limit = kettle_core::term::MAX_LOCAL_ECHO_BYTES;
+    let limit = crate::mux::MAX_USER_INPUT_MESSAGE_BYTES;
     let size = limit / 2 + 1;
     for byte in *b"ab" {
         assert_eq!(
@@ -1394,7 +1527,7 @@ fn bounded_clipboard_errors_reject_paste_with_translated_feedback() {
             kettle_i18n::Text::NotifyBodyClipboardTimeout,
         ),
     ] {
-        let reason = super::paste::clipboard_paste_result(Err(error));
+        let reason = super::paste::clipboard_paste_result(Err(error), 4 << 20);
         assert!(
             reason.is_err(),
             "clipboard budget failure must reject paste with feedback"
@@ -1407,11 +1540,12 @@ fn bounded_clipboard_errors_reject_paste_with_translated_feedback() {
         assert_ne!(en, es);
     }
     assert_eq!(
-        super::paste::clipboard_paste_result(Ok("text".into())).unwrap(),
+        super::paste::clipboard_paste_result(Ok("text".into()), 4 << 20).unwrap(),
         "text"
     );
     assert_eq!(
-        super::paste::clipboard_paste_result(Err(arboard::Error::ContentNotAvailable)).unwrap(),
+        super::paste::clipboard_paste_result(Err(arboard::Error::ContentNotAvailable), 4 << 20)
+            .unwrap(),
         ""
     );
 }
@@ -1419,11 +1553,13 @@ fn bounded_clipboard_errors_reject_paste_with_translated_feedback() {
 #[test]
 fn bounded_clipboard_extra_byte_rejects_instead_of_truncating() {
     use super::paste::clipboard_paste_result;
-    assert!(clipboard_paste_result(Ok("x".repeat(4 << 20))).is_ok());
-    assert_eq!(
-        clipboard_paste_result(Ok("x".repeat((4 << 20) + 1))),
-        Err(kettle_i18n::Text::NotifyBodyClipboardLimitExceeded)
-    );
+    for max in [4 << 20, kettle_config::PASTE_MAX_BYTES_DEFAULT] {
+        assert!(clipboard_paste_result(Ok("x".repeat(max)), max).is_ok());
+        assert_eq!(
+            clipboard_paste_result(Ok("x".repeat(max + 1)), max),
+            Err(kettle_i18n::Text::NotifyBodyClipboardLimitExceeded)
+        );
+    }
 }
 
 /// A paste question as `confirm_text_paste` asks it, with access keys.
@@ -1560,6 +1696,15 @@ fn paste_as_one_line_removes_execution_controls_and_keeps_tabs() {
         let text = super::paste_as_one_line(&(byte as char).to_string());
         assert_eq!(text.as_bytes(), if byte == b'\t' { b"\t" } else { b" " });
     }
+    // C1 controls are replaced with spaces; bidi format characters are stripped.
+    assert_eq!(
+        super::paste_as_one_line("a\u{0085}b\u{009b}201~\u{009d}c\te"),
+        "a b 201~ c\te"
+    );
+    assert_eq!(
+        super::paste_as_one_line("safe\u{202e}evil\u{2066}bidi\u{2069}ok"),
+        "safeevilbidiok"
+    );
 }
 
 #[test]
@@ -2654,6 +2799,7 @@ fn vim_y_never_chooses_a_paste_that_can_run_lines() {
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     };
     assert_eq!(key_outcome(&close, "y", M::empty(), false), O::Activate(1));
 }
@@ -2845,6 +2991,7 @@ fn focus_walks_the_link_then_the_buttons_and_arrows_follow_the_layout() {
     let stops = |stacked| ConfirmStops {
         buttons: 4,
         link: true,
+        checkbox: false,
         stacked,
     };
     const LINK: usize = 4;
@@ -2895,6 +3042,7 @@ fn focus_walks_the_link_then_the_buttons_and_arrows_follow_the_layout() {
     let plain = |stacked| ConfirmStops {
         buttons: 2,
         link: false,
+        checkbox: false,
         stacked,
     };
     assert_eq!(confirm_stop_keypress(0, plain(false), K::Up), R::Scroll(-1));
@@ -2975,6 +3123,7 @@ fn focus_walks_the_link_then_the_buttons_and_arrows_follow_the_layout() {
         armed_press: None,
         space_pressed: None,
         paste: None,
+        dont_ask_again: None,
     };
     assert_eq!(
         key_outcome(&close, "Down", M::empty(), false),

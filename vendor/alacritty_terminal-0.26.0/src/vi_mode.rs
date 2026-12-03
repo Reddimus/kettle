@@ -7,7 +7,7 @@ use crate::event::EventListener;
 use crate::grid::{Dimensions, GridCell};
 use crate::index::{Boundary, Column, Direction, Line, Point, Side};
 use crate::term::Term;
-use crate::term::cell::Flags;
+use crate::term::cell::{Cell, Flags};
 
 /// Possible vi mode motion movements.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -109,11 +109,14 @@ impl ViModeCursor {
             }
             ViMotion::First => {
                 self.point = term.expand_wide(self.point, Direction::Left);
-                while self.point.column == 0
-                    && self.point.line > term.topmost_line()
-                    && is_wrap(term, Point::new(self.point.line - 1, term.last_column()))
-                {
-                    self.point.line -= 1;
+                if self.point.column == 0 {
+                    let wrapped = term
+                        .grid()
+                        .row_ends(term.topmost_line()..self.point.line)
+                        .rev()
+                        .take_while(|(_, end)| end.wraps)
+                        .count();
+                    self.point.line -= wrapped;
                 }
                 self.point.column = Column(0);
             }
@@ -128,7 +131,8 @@ impl ViModeCursor {
             }
             ViMotion::Middle => {
                 let display_offset = term.grid().display_offset() as i32;
-                let line = Line(-display_offset + term.screen_lines() as i32 / 2 - 1);
+                let line = Line(-display_offset + term.screen_lines() as i32 / 2 - 1)
+                    .grid_clamp(term, Boundary::Grid);
                 let col = first_occupied_in_line(term, line)
                     .unwrap_or_default()
                     .column;
@@ -173,8 +177,8 @@ impl ViModeCursor {
                 let topmost_line = term.topmost_line();
                 self.point.line = (*topmost_line..*self.point.line)
                     .rev()
-                    .skip_while(|line| term.grid()[Line(*line)].is_clear())
-                    .find(|line| term.grid()[Line(*line)].is_clear())
+                    .skip_while(|line| term.grid().row_is_clear(Line(*line)))
+                    .find(|line| term.grid().row_is_clear(Line(*line)))
                     .map_or(topmost_line, Line);
                 self.point.column = Column(0);
             }
@@ -183,8 +187,8 @@ impl ViModeCursor {
                 // then skip over the paragraph until we reach the next empty line.
                 let bottommost_line = term.bottommost_line();
                 self.point.line = (*self.point.line..*bottommost_line)
-                    .skip_while(|line| term.grid()[Line(*line)].is_clear())
-                    .find(|line| term.grid()[Line(*line)].is_clear())
+                    .skip_while(|line| term.grid().row_is_clear(Line(*line)))
+                    .find(|line| term.grid().row_is_clear(Line(*line)))
                     .map_or(bottommost_line, Line);
                 self.point.column = Column(0);
             }
@@ -216,7 +220,9 @@ impl ViModeCursor {
 /// Find next end of line to move to.
 fn last<T>(term: &Term<T>, mut point: Point) -> Point {
     // Expand across wide cells.
-    point = term.expand_wide(point, Direction::Right);
+    point = term
+        .expand_wide(point, Direction::Right)
+        .grid_clamp(term, Boundary::Grid);
 
     // Find last non-empty cell in the current line.
     let occupied = last_occupied_in_line(term, point.line).unwrap_or_default();
@@ -224,9 +230,10 @@ fn last<T>(term: &Term<T>, mut point: Point) -> Point {
     if point.column < occupied.column {
         // Jump to last occupied cell when not already at or beyond it.
         occupied
-    } else if is_wrap(term, point) {
+    } else if point.line < term.bottommost_line() && is_wrap(term, point) {
         // Jump to last occupied cell across linewraps.
-        while is_wrap(term, point) {
+        point.line += 1;
+        while point.line < term.bottommost_line() && is_wrap(term, point) {
             point.line += 1;
         }
 
@@ -253,8 +260,8 @@ fn first_occupied<T>(term: &Term<T>, mut point: Point) -> Point {
         let mut occupied = None;
 
         // Search for non-empty cell in previous lines.
-        for line in (term.topmost_line().0..point.line.0).rev().map(Line::from) {
-            if !is_wrap(term, Point::new(line, last_column)) {
+        for (line, end) in term.grid().row_ends(term.topmost_line()..point.line).rev() {
+            if !end.wraps {
                 break;
             }
 
@@ -270,7 +277,7 @@ fn first_occupied<T>(term: &Term<T>, mut point: Point) -> Point {
                 }
 
                 let last_cell = Point::new(line, last_column);
-                if !is_wrap(term, last_cell) {
+                if line == term.bottommost_line() || !is_wrap(term, last_cell) {
                     break last_cell;
                 }
 
@@ -292,11 +299,12 @@ fn semantic<T: EventListener>(
     // Expand semantically based on movement direction.
     let expand_semantic = |point: Point| {
         // Do not expand when currently on a semantic escape char.
-        let cell = &term.grid()[point];
-        if term.semantic_escape_chars().contains(cell.semantic_char())
-            && !cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        let (c, flags) = term.grid().with_row(point.line, |row| {
+            let cell = &row[point.column];
+            (cell.semantic_char(), cell.flags)
+        });
+        if term.semantic_escape_chars().contains(c)
+            && !flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
         {
             point
         } else if direction == Direction::Left {
@@ -382,16 +390,22 @@ fn word<T: EventListener>(
 
 /// Find first non-empty cell in line.
 fn first_occupied_in_line<T>(term: &Term<T>, line: Line) -> Option<Point> {
-    (0..term.columns())
-        .map(|col| Point::new(line, Column(col)))
-        .find(|&point| !is_space(term, point))
+    let column = term.grid().with_row(line, |row| {
+        (0..term.columns())
+            .map(Column)
+            .find(|&column| !is_space_cell(&row[column]))
+    });
+    column.map(|column| Point::new(line, column))
 }
 
 /// Find last non-empty cell in line.
 fn last_occupied_in_line<T>(term: &Term<T>, line: Line) -> Option<Point> {
-    (0..term.columns())
-        .map(|col| Point::new(line, Column(col)))
-        .rfind(|&point| !is_space(term, point))
+    let column = term.grid().with_row(line, |row| {
+        (0..term.columns())
+            .map(Column)
+            .rfind(|&column| !is_space_cell(&row[column]))
+    });
+    column.map(|column| Point::new(line, column))
 }
 
 /// Advance point based on direction.
@@ -405,7 +419,12 @@ fn advance<T>(term: &Term<T>, point: Point, direction: Direction) -> Point {
 
 /// Check if cell at point contains whitespace.
 fn is_space<T>(term: &Term<T>, point: Point) -> bool {
-    let cell = &term.grid()[point.line][point.column];
+    term.grid()
+        .with_row(point.line, |row| is_space_cell(&row[point.column]))
+}
+
+/// Check if a cell contains whitespace.
+fn is_space_cell(cell: &Cell) -> bool {
     !cell
         .flags()
         .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -414,7 +433,7 @@ fn is_space<T>(term: &Term<T>, point: Point) -> bool {
 
 /// Check if the cell at a point contains the WRAPLINE flag.
 fn is_wrap<T>(term: &Term<T>, point: Point) -> bool {
-    term.grid()[point].flags.contains(Flags::WRAPLINE)
+    term.cell_flags(point).contains(Flags::WRAPLINE)
 }
 
 /// Check if point is at screen boundary.
@@ -430,6 +449,7 @@ mod tests {
     use super::*;
 
     use crate::event::VoidListener;
+    use crate::grid::Scroll;
     use crate::index::{Column, Line};
     use crate::term::test::TermSize;
     use crate::term::{Config, Term};
@@ -496,6 +516,32 @@ mod tests {
     }
 
     #[test]
+    fn motion_last_stops_at_wrapped_bottom_row() {
+        let mut term = term();
+        let before_bottom = Point::new(Line(18), Column(19));
+        let bottom_right = Point::new(Line(19), Column(19));
+        let occupied = Point::new(Line(19), Column(7));
+        term.grid_mut()[before_bottom.line][before_bottom.column].c = 'x';
+        term.grid_mut()[occupied.line][occupied.column].c = 'y';
+        for point in [before_bottom, bottom_right] {
+            term.grid_mut()[point.line][point.column]
+                .flags
+                .insert(Flags::WRAPLINE);
+        }
+
+        let cursor = ViModeCursor::new(before_bottom);
+        assert_eq!(cursor.motion(&mut term, ViMotion::Last).point, occupied);
+
+        let cursor = ViModeCursor::new(bottom_right);
+        assert_eq!(cursor.motion(&mut term, ViMotion::Last).point, bottom_right);
+
+        term.grid_mut()[bottom_right.line][bottom_right.column]
+            .flags
+            .insert(Flags::LEADING_WIDE_CHAR_SPACER);
+        assert_eq!(cursor.motion(&mut term, ViMotion::Last).point, bottom_right);
+    }
+
+    #[test]
     fn motion_first_occupied() {
         let mut term = term();
         term.grid_mut()[Line(0)][Column(0)].c = ' ';
@@ -521,6 +567,21 @@ mod tests {
     }
 
     #[test]
+    fn motion_first_occupied_stops_at_empty_wrapped_bottom_row() {
+        let mut term = term();
+        let point = Point::new(Line(19), Column(19));
+        term.grid_mut()[point.line][point.column]
+            .flags
+            .insert(Flags::WRAPLINE);
+
+        let cursor = ViModeCursor::new(point);
+        assert_eq!(
+            cursor.motion(&mut term, ViMotion::FirstOccupied).point,
+            point
+        );
+    }
+
+    #[test]
     fn motion_high_middle_low() {
         let mut term = term();
 
@@ -534,6 +595,39 @@ mod tests {
 
         cursor = cursor.motion(&mut term, ViMotion::Low);
         assert_eq!(cursor.point, Point::new(Line(19), Column(0)));
+    }
+
+    #[test]
+    fn motion_in_one_line_view_at_top_of_history() {
+        let size = TermSize::new(4, 1);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        term.grid_mut()[Line(0)][Column(2)].c = 'x';
+        term.newline();
+        term.scroll_display(Scroll::Top);
+
+        assert_eq!(term.grid().display_offset(), 1);
+        let first = Point::new(Line(-1), Column(0));
+        let occupied = Point::new(Line(-1), Column(2));
+        for (motion, start, expected) in [
+            (ViMotion::First, first, first),
+            (ViMotion::FirstOccupied, occupied, occupied),
+            (ViMotion::High, first, occupied),
+            (ViMotion::Low, first, occupied),
+            (ViMotion::Middle, first, occupied),
+        ] {
+            let cursor = ViModeCursor::new(start);
+            assert_eq!(
+                cursor.motion(&mut term, motion).point,
+                expected,
+                "{motion:?}"
+            );
+            assert_eq!(term.grid().display_offset(), 1, "{motion:?}");
+        }
+
+        // Preserve Middle's target when the preceding row is inside the grid.
+        term.scroll_display(Scroll::Bottom);
+        let cursor = ViModeCursor::new(Point::new(Line(0), Column(0)));
+        assert_eq!(cursor.motion(&mut term, ViMotion::Middle).point, occupied);
     }
 
     #[test]

@@ -170,7 +170,7 @@ fn foreign_broadcast_deferred_rejection_cancellation_empty_and_release_do_not_no
                 targets.push((accepted, Vec::new()));
             }
             "release" => *prepare_input = false,
-            "oversize" => targets[0].1 = vec![b'x'; super::QUEUED_PASTE_BYTES_MAX + 1],
+            "oversize" => targets[0].1 = vec![b'x'; super::QUEUED_INPUT_BYTES_MAX + 1],
             _ => {}
         }
         let mut queue = std::collections::VecDeque::from([key_release_test_paste(

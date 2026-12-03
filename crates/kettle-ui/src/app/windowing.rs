@@ -144,6 +144,37 @@ impl App {
         moved
     }
 
+    /// A tab drag resting on an overflow arrow scrolls the strip a tab
+    /// toward it every [`TAB_DRAG_SCROLL_DWELL`], by moving the dragged
+    /// tab, which the strip keeps in view, one place past the last one shown.
+    /// Called from the scheduler; returns when to look again.
+    pub(super) fn scroll_tab_drag_at_arrow(
+        &mut self,
+        ws: &mut WindowState,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let dragging = ws.tab_drag_active && ws.tab_drag_press.is_none();
+        let over = ws.hovered_scroll_arrow.filter(|_| dragging);
+        // The dragged tab is the active one: at either end it can go no
+        // further that way, and the drag waits on nothing there.
+        let (step, rest) = tab_drag_arrow_pass(
+            ws.tab_drag_arrow,
+            over,
+            (ws.mux.active, ws.mux.tabs.len()),
+            now,
+        );
+        ws.tab_drag_arrow = rest;
+        if let Some(forward) = step
+            && ws.mux.move_active_tab(if forward { 1 } else { -1 })
+        {
+            ws.mux.touch_active_tab_seen();
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+        rest.map(|(_, since)| since + TAB_DRAG_SCROLL_DWELL)
+    }
+
     /// Window attributes shared by window 1 (`resumed_inner`) and
     /// windows 2..N (`open_window`), so a second window honors borderless /
     /// always-on-top / hide-from-taskbar / geometry-hinting / WM_CLASS
@@ -200,7 +231,7 @@ impl App {
         {
             // Kettle draws the header bar; `sync_macos_titlebar` confirms
             // the window really is on Wayland once it exists.
-            attrs = attrs.with_decorations(false);
+            attrs = attrs.with_decorations(false).with_transparent(true);
         }
         // Terminator parity, terminatorlib/config.py:75 +
         // 78. `borderless` removes OS chrome; `always-on-top` keeps
@@ -355,10 +386,11 @@ impl App {
         pos: Option<winit::dpi::Position>,
         size: Option<winit::dpi::PhysicalSize<u32>>,
     ) -> Result<u64, Box<WindowOpen>> {
-        let Some(gpu) = self.gpu.clone() else {
-            log::warn!("open_window: GPU context not ready (window 1 still initializing)");
+        let gpu = self.gpu.clone();
+        if !self.renderers_ready() {
+            log::warn!("open_window: renderer not ready (window 1 still initializing)");
             return Err(Box::new(open));
-        };
+        }
         let source_color = match &open {
             WindowOpen::AdoptTab { source_color, .. } => *source_color,
             _ => None,
@@ -443,15 +475,29 @@ impl App {
         let scale = window.scale_factor() as f32;
         // Synchronous renderer init against the shared device — no block_on,
         // no watchdog (those are window-1 costs; see Renderer::new_with_gpu).
-        let renderer = match Renderer::new_with_gpu(
-            &gpu,
-            window.clone(),
-            size.width.max(1),
-            size.height.max(1),
-            scale,
-            &self.cfg,
-            Some(fonts),
-        ) {
+        // A CPU app draws every window on the CPU.
+        let renderer = match &gpu {
+            Some(gpu) => Renderer::new_with_gpu(
+                gpu,
+                window.clone(),
+                size.width.max(1),
+                size.height.max(1),
+                scale,
+                &self.cfg,
+                Some(fonts),
+            ),
+            None => cpu_window::cpu_window_renderer(
+                &window,
+                event_loop.owned_display_handle(),
+                &self.cfg,
+                Some(fonts),
+            )
+            .or_else(|error| {
+                log::warn!("renderer: the CPU renderer could not start ({error:#}); using the GPU");
+                self.gpu_window_after_cpu_failure(window.clone())
+            }),
+        };
+        let renderer = match renderer {
             Ok(r) => r,
             Err(e) => {
                 log::error!("open_window: renderer init failed: {e}");
@@ -756,7 +802,7 @@ impl App {
             _ => (0.0, 0.0),
         };
         let bar = self.tab_bar(ws);
-        let bar_h = f64::from(self.tab_bar_h(ws)).max(8.0);
+        let bar_h = f64::from(bar.tab_row_height()).max(8.0);
         let seg = bar.segments.iter().find(|s| s.active).map(|s| s.rect);
         let in_seg_x = seg
             .map(|(sx, _, seg_w, _)| f64::from((cx - sx).clamp(16.0, (seg_w - 16.0).max(16.0))))
@@ -767,7 +813,24 @@ impl App {
             .unwrap_or(12.0)
             .min(f64::from(size.height) - 24.0);
         let strip_w = f64::from(self.cfg.tab_bar_width).max(8.0);
-        let destination_band = self.tear_off_tab_band(ws, (size.width, size.height), bar_h as f32);
+        let dest_h = if ws.linux_titlebar {
+            let s = src.scale_factor() as f32;
+            if self.cfg.tab_bar == TabBarMode::Always {
+                (LINUX_HEADER_HEIGHT + LINUX_TAB_ROW_HEIGHT) * s
+            } else {
+                LINUX_HEADER_HEIGHT * s
+            }
+        } else {
+            bar_h as f32
+        };
+        let destination_band = self.tear_off_tab_band(ws, (size.width, size.height), dest_h);
+        let destination_tab = tear_off_destination_tab(
+            &self.cfg,
+            destination_band,
+            (ws.linux_titlebar, ws.macos_titlebar_tabs),
+            src.scale_factor() as f32,
+            &self.linux_button_layout(ws),
+        );
         let in_seg_x = if ws.macos_titlebar_tabs {
             titlebar_tear_off_grab_x(
                 &self.cfg,
@@ -781,7 +844,10 @@ impl App {
             in_seg_x
         };
         let grab = match self.cfg.tab_bar_pos {
-            TabBarPos::Top => (ftc.0 + in_seg_x, ftc.1 + bar_h * 0.5),
+            TabBarPos::Top => (
+                ftc.0 + in_seg_x,
+                ftc.1 + f64::from(destination_tab.1) + f64::from(destination_tab.3) * 0.5,
+            ),
             TabBarPos::Bottom => (
                 ftc.0 + in_seg_x,
                 ftc.1 + f64::from(destination_band.1) + bar_h * 0.5,
@@ -1737,17 +1803,32 @@ impl App {
             let along_x = (press.0 - f64::from(x)).clamp(8.0, f64::from(width.max(16.0)) - 8.0);
             let along_y = (press.1 - f64::from(y)).clamp(4.0, f64::from(height.max(8.0)) - 4.0);
             let size = window.inner_size();
-            let destination_band = self.tear_off_tab_band(ws, (size.width, size.height), height);
+            let scale_f = window.scale_factor() as f32;
+            let dest_h = if ws.linux_titlebar {
+                if self.cfg.tab_bar == TabBarMode::Always {
+                    (LINUX_HEADER_HEIGHT + LINUX_TAB_ROW_HEIGHT) * scale_f
+                } else {
+                    LINUX_HEADER_HEIGHT * scale_f
+                }
+            } else {
+                height
+            };
+            let destination_band = self.tear_off_tab_band(ws, (size.width, size.height), dest_h);
             let destination_tab = tear_off_destination_tab(
                 &self.cfg,
                 destination_band,
                 (ws.linux_titlebar, ws.macos_titlebar_tabs),
-                window.scale_factor() as f32,
+                scale_f,
                 &self.linux_button_layout(ws),
             );
             let along_x = wayland_tab_anchor_x(self.cfg.tab_bar_pos, destination_tab, along_x);
             match self.cfg.tab_bar_pos {
-                TabBarPos::Top => (along_x, along_y),
+                TabBarPos::Top => (
+                    along_x,
+                    f64::from(destination_tab.1)
+                        + (press.1 - f64::from(y))
+                            .clamp(4.0, f64::from(destination_tab.3.max(8.0)) - 4.0),
+                ),
                 TabBarPos::Bottom => (along_x, f64::from(destination_band.1) + along_y),
                 TabBarPos::Left => (
                     along_x,
@@ -2329,6 +2410,61 @@ pub(super) fn tab_drag_target_index(
     last_shown
         .or_else(|| segments.last().map(|seg| seg.idx))
         .unwrap_or(0)
+}
+
+/// How long a dragged tab rests on an overflow arrow before the strip
+/// scrolls a tab toward it, and again for each further tab.
+pub(super) const TAB_DRAG_SCROLL_DWELL: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A tab drag and the overflow arrows at `now`: `rest` is the arrow the drag
+/// rests on (`true` forward) and since when, `over` the arrow under the
+/// pointer while a drag is live, and `can_step` whether the dragged tab can
+/// move a place that way. Returns the way to scroll now, if the rest has
+/// lasted [`TAB_DRAG_SCROLL_DWELL`], and the rest to keep: a step starts the
+/// next one, and moving to the other arrow or off them starts over. Where
+/// the tab can go no further there is no rest and nothing to wake for; the
+/// rest starts again once a move or a new tab lets it.
+pub(super) fn tab_drag_arrow_step(
+    rest: Option<(bool, std::time::Instant)>,
+    over: Option<bool>,
+    can_step: impl Fn(bool) -> bool,
+    now: std::time::Instant,
+) -> (Option<bool>, Option<(bool, std::time::Instant)>) {
+    match (rest, over) {
+        (_, None) => (None, None),
+        (_, Some(arrow)) if !can_step(arrow) => (None, None),
+        (Some((forward, since)), Some(arrow)) if forward == arrow => {
+            if now.saturating_duration_since(since) >= TAB_DRAG_SCROLL_DWELL {
+                (Some(forward), Some((forward, now)))
+            } else {
+                (None, Some((forward, since)))
+            }
+        }
+        (_, Some(arrow)) => (None, Some((arrow, now))),
+    }
+}
+
+/// One scheduler pass of a tab drag over the overflow arrows, with the
+/// dragged tab at `at` of `count` tabs: the step to take now, as
+/// [`tab_drag_arrow_step`] says, and the rest to keep after it. The rest is
+/// kept only while the tab could take another step that way from where the
+/// step leaves it, so the last step to an end schedules no wake.
+pub(super) fn tab_drag_arrow_pass(
+    rest: Option<(bool, std::time::Instant)>,
+    over: Option<bool>,
+    (at, count): (usize, usize),
+    now: std::time::Instant,
+) -> (Option<bool>, Option<(bool, std::time::Instant)>) {
+    let can_step = |at: usize, forward: bool| {
+        if forward { at + 1 < count } else { at > 0 }
+    };
+    let (step, rest) = tab_drag_arrow_step(rest, over, |forward| can_step(at, forward), now);
+    let after = match step {
+        Some(true) => at + 1,
+        Some(false) => at.saturating_sub(1),
+        None => at,
+    };
+    (step, rest.filter(|&(forward, _)| can_step(after, forward)))
 }
 
 /// Pixel distance a held tab press must move before Kettle promotes the click
@@ -3103,9 +3239,10 @@ impl App {
     }
 
     pub(super) fn drain_activation_requests(&mut self, event_loop: &ActiveEventLoop) {
-        // Keep requests queued while window 1 is still creating the shared GPU
-        // context. `resumed` calls this again immediately after initialization.
-        if self.gpu.is_none() {
+        // Keep requests queued while window 1 is still creating its renderer
+        // (and the shared GPU context). `resumed` calls this again
+        // immediately after initialization.
+        if !self.renderers_ready() {
             return;
         }
         let pending = self

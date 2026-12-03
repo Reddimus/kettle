@@ -68,16 +68,28 @@ impl App {
     }
 
     pub(super) fn update_media_paste_receipt_hover(&self, ws: &mut WindowState) -> bool {
-        let hovered = self.media_paste_receipt_hovered(ws);
+        let geometry = self.media_paste_receipt_geometry(ws);
+        let hovered = geometry.is_some_and(|geometry| {
+            rect_contains(geometry.rect, ws.cursor.x as f32, ws.cursor.y as f32)
+        });
+        let dismiss_hovered = geometry.is_some_and(|geometry| {
+            ws.native_pointer.is_some_and(|pointer| {
+                rect_contains(geometry.dismiss_rect, pointer.x as f32, pointer.y as f32)
+            })
+        });
+        let dismiss_changed = dismiss_hovered != ws.media_paste_receipt_dismiss_hovered;
+        ws.media_paste_receipt_dismiss_hovered = dismiss_hovered;
         let changed = ws
             .media_paste_receipt
             .as_mut()
             .is_some_and(|receipt| receipt.set_hover(hovered, std::time::Instant::now()));
         if changed {
             ws.accessibility_pending = true;
-            if let Some(window) = &ws.window {
-                window.request_redraw();
-            }
+        }
+        if (changed || dismiss_changed)
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
         }
         hovered
     }
@@ -297,7 +309,9 @@ impl App {
         let result = self
             .clipboard
             .as_mut()
-            .map(|clipboard| get_clipboard_text_bounded(clipboard, target, LOCAL_PASTE_MAX + 1))
+            .map(|clipboard| {
+                get_clipboard_text_bounded(clipboard, target, self.cfg.paste_max_bytes + 1)
+            })
             .unwrap_or(Err(arboard::Error::ContentNotAvailable));
         self.checked_paste_text(result)
     }
@@ -305,7 +319,7 @@ impl App {
     /// The text a paste read, or `None` after telling the user why it was
     /// refused. An empty clipboard is empty text.
     fn checked_paste_text(&self, result: Result<String, arboard::Error>) -> Option<String> {
-        match clipboard_paste_result(result) {
+        match clipboard_paste_result(result, self.cfg.paste_max_bytes) {
             Ok(text) => Some(text),
             Err(reason) => {
                 self.notify_paste_refused(reason);
@@ -330,7 +344,7 @@ impl App {
             images: self.cfg.paste_images.enabled(),
         };
         let read = match self.clipboard.as_mut() {
-            Some(clipboard) => clipboard.paste_for_user(want, LOCAL_PASTE_MAX + 1),
+            Some(clipboard) => clipboard.paste_for_user(want, self.cfg.paste_max_bytes + 1),
             None => UserRead::Now(PasteContent::Text(Err(arboard::Error::ContentNotAvailable))),
         };
         match read {
@@ -724,12 +738,7 @@ impl App {
 
     /// Whether one more paste of `bytes` may wait in the queue.
     pub(super) fn paste_queue_admits(&self, bytes: usize) -> bool {
-        let waiting = self
-            .queued_pastes
-            .iter()
-            .map(|paste| paste.content.bytes())
-            .fold(bytes, usize::saturating_add);
-        self.queued_pastes.len() < QUEUED_PASTES_MAX && waiting <= QUEUED_PASTE_BYTES_MAX
+        queue_admits_paste(&self.queued_pastes, bytes, self.cfg.paste_max_bytes)
     }
 
     /// Queue `content` to paste where a paste made now would go, once the
@@ -942,7 +951,10 @@ impl App {
     /// and `paste_primary` (and any future paste channel) can't drift on the
     /// safety/scoping rules.
     pub(super) fn paste_text(&mut self, ws: &mut WindowState, text: String) {
-        if !self.queued_pastes.is_empty() && !text.is_empty() && local_paste_within_limit(&text) {
+        if !self.queued_pastes.is_empty()
+            && !text.is_empty()
+            && local_paste_within_limit(&text, self.cfg.paste_max_bytes)
+        {
             self.queue_paste(ws, QueuedPasteContent::Text(text));
             return;
         }
@@ -957,7 +969,7 @@ impl App {
         // Reject rather than silently truncate. A truncated shell command,
         // patch, or encoded file can be more dangerous than no paste, and the
         // explicit notice tells the user to pass the data by file instead.
-        if !local_paste_within_limit(text) {
+        if !local_paste_within_limit(text, self.cfg.paste_max_bytes) {
             self.report_input_result(PaneInputResult::Oversize);
             return;
         }
@@ -1167,7 +1179,7 @@ impl App {
         let mut preview = match crate::mux::format_paths_for_paste_bounded(
             &argv,
             &paths,
-            LOCAL_PASTE_MAX.saturating_sub(usize::from(trailing_space)),
+            PATH_PASTE_MAX.saturating_sub(usize::from(trailing_space)),
         ) {
             Ok(preview) => preview,
             Err(error) => {
@@ -1181,13 +1193,12 @@ impl App {
         }
         let checked = (|| {
             if !ws.mux.is_broadcast_on() {
-                return Ok(local_paste_within_limit(&preview));
+                return Ok(preview.len() <= PATH_PASTE_MAX);
             }
-            if !ws.mux.broadcast_paste_paths_within_limit(
-                &paths,
-                trailing_space,
-                LOCAL_PASTE_MAX,
-            )? {
+            if !ws
+                .mux
+                .broadcast_paste_paths_within_limit(&paths, trailing_space, PATH_PASTE_MAX)?
+            {
                 return Ok(false);
             }
             if Mux::scope_crosses_windows(&ws.mux.broadcast) {
@@ -1196,7 +1207,7 @@ impl App {
                         &ws.mux.broadcast,
                         &paths,
                         trailing_space,
-                        LOCAL_PASTE_MAX,
+                        PATH_PASTE_MAX,
                     )? {
                         return Ok(false);
                     }
@@ -1274,7 +1285,7 @@ impl App {
             let mut delivery = ws.mux.broadcast_paste_paths_delivery(
                 paths,
                 trailing_space,
-                LOCAL_PASTE_MAX,
+                PATH_PASTE_MAX,
                 receipt_pane,
             );
             if Mux::scope_crosses_windows(&scope) {
@@ -1331,7 +1342,7 @@ impl App {
             scope,
             paths,
             trailing_space,
-            LOCAL_PASTE_MAX,
+            PATH_PASTE_MAX,
             receipt_pane,
         );
         Self::dismiss_media_paste_receipt_after_delivery(ws, delivery);
@@ -1523,6 +1534,7 @@ impl App {
             remote: receipt.remote,
             expanded: receipt.expanded(now),
             prefer_top: receipt.prefer_top,
+            dismiss_hovered: ws.media_paste_receipt_dismiss_hovered,
         })
     }
 
@@ -1549,10 +1561,34 @@ impl App {
     }
 }
 
+/// Whether one more paste of `bytes` may wait in `queue`, with
+/// `paste-max-bytes` at `paste_max`. Typed input waiting there has its own
+/// room ([`QUEUED_INPUT_BYTES_MAX`]), which pastes never take.
+pub(super) fn queue_admits_paste(
+    queue: &std::collections::VecDeque<QueuedPaste>,
+    bytes: usize,
+    paste_max: usize,
+) -> bool {
+    queue.len() < QUEUED_PASTES_MAX
+        && queued_bytes(queue, false).saturating_add(bytes) <= queued_paste_bytes_max(paste_max)
+}
+
+/// The bytes waiting in `queue` that are typed input, or with `input` false,
+/// that are pastes.
+fn queued_bytes(queue: &std::collections::VecDeque<QueuedPaste>, input: bool) -> usize {
+    queue
+        .iter()
+        .filter(|paste| paste.content.is_input() == input)
+        .map(|paste| paste.content.bytes())
+        .fold(0, usize::saturating_add)
+}
+
 /// Queue input typed while a paste ahead of it is still being prepared, so
 /// it reaches the panes after that paste. `None` when nothing is waiting and
 /// the input can go now. Input for the same panes as the entry before it
-/// joins that entry, so a held key cannot fill the queue's entries.
+/// joins that entry, so a held key cannot fill the queue's entries. It waits
+/// in room of its own, so keys typed behind a paste of the largest size
+/// still queue.
 pub(super) fn defer_authored_input(
     queue: &mut std::collections::VecDeque<QueuedPaste>,
     input: QueuedPaste,
@@ -1570,11 +1606,7 @@ pub(super) fn defer_authored_input(
             return Some(PaneInputResult::Oversize);
         }
     }
-    let bytes = queue
-        .iter()
-        .map(|paste| paste.content.bytes())
-        .fold(input.content.bytes(), usize::saturating_add);
-    if bytes > QUEUED_PASTE_BYTES_MAX {
+    if queued_bytes(queue, true).saturating_add(input.content.bytes()) > QUEUED_INPUT_BYTES_MAX {
         return Some(PaneInputResult::Oversize);
     }
     if let (
@@ -1706,11 +1738,31 @@ impl QueuedPasteContent {
     fn encoding(&self) -> bool {
         matches!(self, Self::Image { path: None, .. })
     }
+
+    /// Whether it is typed input rather than a paste.
+    fn is_input(&self) -> bool {
+        matches!(self, Self::Input { .. })
+    }
 }
 
-/// Most pastes that may wait behind encoding images, and their text bytes.
+/// Most entries, pastes and typed input, that may wait behind encoding
+/// images.
 pub(super) const QUEUED_PASTES_MAX: usize = 64;
-pub(super) const QUEUED_PASTE_BYTES_MAX: usize = 4 * LOCAL_PASTE_MAX;
+/// Most bytes of typed input (keys, input-method text, `text:` actions) that
+/// may wait behind encoding images: four ordinary input messages, each entry
+/// at most one. Pastes never take this room, so keys typed behind a paste of
+/// the largest size queue.
+pub(super) const QUEUED_INPUT_BYTES_MAX: usize = 4 * crate::mux::MAX_USER_INPUT_MESSAGE_BYTES;
+
+/// Most paste bytes (text, path lists, an image's fallback text) that may
+/// wait behind encoding images with `paste-max-bytes` at `paste_max`: one
+/// paste of the largest size, and never less than the default limit, so
+/// several smaller pastes or a path list still fit under a low limit. With
+/// [`QUEUED_INPUT_BYTES_MAX`], the queue holds at most 256 MiB of pastes and
+/// 16 MiB of typed input.
+fn queued_paste_bytes_max(paste_max: usize) -> usize {
+    paste_max.max(kettle_config::PASTE_MAX_BYTES_DEFAULT)
+}
 
 /// Terminator parity (`terminal.py:real_copy_clipboard` +
 /// `config.py:smart_copy`): what `Action::Copy` writes to the clipboard.
@@ -1754,20 +1806,21 @@ pub(super) fn putty_paste_source(source_clipboard: bool) -> PasteSource {
     }
 }
 
-/// 4 MiB limit on a *local* clipboard paste. The OSC 52 cap above guards
-/// against a hostile remote program pushing an unbounded payload into
-/// the system clipboard; this guards the reverse direction — a user
-/// accidentally pastes a multi-GB file and kettle would otherwise feed
-/// every byte into the PTY in one shot, freezing the terminal until
-/// the program at the other end (cat? vim?) drained the pipe. 4 MiB
-/// fits any realistic code-review / log-snippet paste with room to spare.
-/// Larger payloads are rejected with visible feedback rather than truncated,
-/// since silently shortening a command, patch, or encoded file is unsafe.
-const LOCAL_PASTE_MAX: usize = 4 << 20;
-
-pub(super) fn local_paste_within_limit(text: &str) -> bool {
-    text.len() <= LOCAL_PASTE_MAX
+/// Whether a *local* clipboard paste of `text` fits `max`, the configured
+/// `paste-max-bytes`. The OSC 52 cap guards against a hostile remote program
+/// pushing an unbounded payload into the system clipboard; this bounds the
+/// reverse direction: the memory one paste holds (the clipboard read, the
+/// text and its encoded copy) whatever owns the clipboard. The paste reaches
+/// the program through the PTY input worker in small writes as the program
+/// reads, so its size never blocks the window. Larger payloads are rejected
+/// with visible feedback rather than truncated, since silently shortening a
+/// command, patch, or encoded file is unsafe.
+pub(super) fn local_paste_within_limit(text: &str, max: usize) -> bool {
+    text.len() <= max
 }
+
+/// Largest shell-quoted path list one file paste or drop types.
+const PATH_PASTE_MAX: usize = 4 << 20;
 
 /// A paste whose clipboard answer the window stopped waiting for (macOS,
 /// `crate::clipboard::LateAnswer`). It is delivered when the answer comes,
@@ -1881,11 +1934,15 @@ fn dropped_pane_reason(content: crate::clipboard::PasteContent) -> Option<kettle
         PasteContent::Refused(PasteRefusal::Image) => {
             Some(Text::NotifyBodyClipboardImageUnreadable)
         }
-        PasteContent::Text(result) => match clipboard_paste_result(result) {
-            Ok(text) if text.is_empty() => None,
-            Ok(_) => Some(Text::NotifyBodyClipboardPasteMoved),
-            Err(reason) => Some(reason),
-        },
+        // The answer was read within the limit configured when the paste
+        // was asked for, so only the largest allowed limit is checked here.
+        PasteContent::Text(result) => {
+            match clipboard_paste_result(result, kettle_config::PASTE_MAX_BYTES_LIMIT) {
+                Ok(text) if text.is_empty() => None,
+                Ok(_) => Some(Text::NotifyBodyClipboardPasteMoved),
+                Err(reason) => Some(reason),
+            }
+        }
     }
 }
 
@@ -2076,7 +2133,7 @@ pub(super) fn paste_paths_into_target(
     let mut text = match crate::mux::format_paths_for_paste_bounded(
         pane.path_argv(),
         paths,
-        LOCAL_PASTE_MAX.saturating_sub(usize::from(trailing_space)),
+        PATH_PASTE_MAX.saturating_sub(usize::from(trailing_space)),
     ) {
         Ok(text) => text,
         Err(error) => return Some(PaneInputDelivery::rejected(error)),
@@ -2122,14 +2179,19 @@ pub(super) fn video_preview_target_window(
     })
 }
 
+/// The text a clipboard read gave a paste limited to `max` bytes, or why
+/// there is none to paste.
 pub(super) fn clipboard_paste_result(
     result: Result<String, arboard::Error>,
+    max: usize,
 ) -> Result<String, kettle_i18n::Text> {
     use kettle_i18n::Text;
     match result {
         Err(arboard::Error::LimitExceeded) => Err(Text::NotifyBodyClipboardLimitExceeded),
         Err(arboard::Error::Timeout) => Err(Text::NotifyBodyClipboardTimeout),
-        Ok(text) if !local_paste_within_limit(&text) => Err(Text::NotifyBodyClipboardLimitExceeded),
+        Ok(text) if !local_paste_within_limit(&text, max) => {
+            Err(Text::NotifyBodyClipboardLimitExceeded)
+        }
         other => Ok(other.unwrap_or_default()),
     }
 }
@@ -2391,13 +2453,8 @@ const FINDING_ROWS: usize = 4;
 pub(super) fn paste_as_one_line(text: &str) -> String {
     text.replace("\r\n", " ")
         .chars()
-        .map(|c| {
-            if c.is_ascii_control() && c != '\t' {
-                ' '
-            } else {
-                c
-            }
-        })
+        .filter(|&c| !super::title::is_bidi_format_char(c))
+        .map(|c| if c.is_control() && c != '\t' { ' ' } else { c })
         .collect()
 }
 
@@ -2614,6 +2671,7 @@ pub(super) fn text_paste_confirmation(
             access_keys,
             recommended,
         })),
+        dont_ask_again: None,
     }
 }
 

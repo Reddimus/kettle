@@ -28,7 +28,7 @@ Pin the version for a reproducible install:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/install-online.sh \
-  | KETTLE_VERSION=v5.9.0 sh
+  | KETTLE_VERSION=v6.0.0 sh
 ```
 
 For a custom prefix, use `KETTLE_PREFIX`. The invoking user needs write access:
@@ -59,11 +59,12 @@ The installer places both `kettle` and `kettle-media-worker` in `~/.local/bin`,
 the launcher in `~/.local/share/applications`, and icons under
 `~/.local/share/icons/hicolor`. It uses an absolute PNG icon path so the user
 launcher does not depend on an icon cache. Add `~/.local/bin` to `PATH`. If the
-launcher does not appear, log out and back in.
+launcher does not appear, log out and back in. Press **Super** and type
+**kettle** to launch.
 
 ### Uninstalling
 
-Hit the **Super key** and type **"kettle"** to launch. To remove everything later:
+To remove the installation:
 
 ```sh
 ~/.local/share/kettle/install.sh --uninstall
@@ -112,8 +113,9 @@ The flake defines x86_64/aarch64 Linux and Apple Silicon macOS outputs. Intel
 macOS needs the universal release app. Only x86_64 Linux has a repository Nix
 build/runtime CI check. Linux packages include the media worker; Darwin Nix
 packages provide the text terminal, with media unavailable under the worker
-signature policy. Nix supplies libraries, but the host still needs a usable GPU
-driver. See [Nix packaging](../packaging/nix/README.md) for pinned tags,
+signature policy. On Linux, Kettle defaults to CPU rendering via
+shared memory without loading a GPU driver; a host GPU driver is optional and
+needed only when opting into `renderer = gpu`. See [Nix packaging](../packaging/nix/README.md) for pinned tags,
 home-manager, system configuration, driver setup and `nix develop`.
 
 ## Archived Windows installs
@@ -145,13 +147,13 @@ recovery. Updating from macOS 3.1.1 requires a manual app replacement once.
 
 ## Verifying a download (SHA-256)
 
-Every release from **v1.3.4** onward ships a `.sha256` sidecar (current latest: v5.9.0)
+Every release from **v1.3.4** onward ships a `.sha256` sidecar (current latest: v6.0.0)
 
 Download the matching archive and sidecar before extracting. For Linux x86_64:
 
 ```sh
-curl -fLO https://github.com/Reddimus/kettle/releases/download/v5.9.0/kettle-linux-x86_64.tar.gz
-curl -fLO https://github.com/Reddimus/kettle/releases/download/v5.9.0/kettle-linux-x86_64.tar.gz.sha256
+curl -fLO https://github.com/Reddimus/kettle/releases/download/v6.0.0/kettle-linux-x86_64.tar.gz
+curl -fLO https://github.com/Reddimus/kettle/releases/download/v6.0.0/kettle-linux-x86_64.tar.gz.sha256
 sha256sum -c kettle-linux-x86_64.tar.gz.sha256
 ```
 
@@ -183,8 +185,9 @@ cp target/media-worker/kettle-media-worker target/release/kettle-media-worker
 ```
 
 Install the equivalent development packages on other Linux distributions.
-Runtime rendering also needs a Vulkan loader and a hardware or software driver
-(`libvulkan1` and `mesa-vulkan-drivers` on Debian/Ubuntu). macOS needs Rust and
+Runtime rendering uses CPU shared-memory presentation (`wl_shm`/MIT-SHM) by
+default; opting into `renderer = gpu` also needs a Vulkan loader and a hardware
+or software driver (`libvulkan1` and `mesa-vulkan-drivers` on Debian/Ubuntu). macOS needs Rust and
 Apple's command-line developer tools. Official universal app packaging has
 additional [Xcode and signing requirements](../packaging/macos/README.md).
 
@@ -241,10 +244,8 @@ videos, PDFs and HEIF and AVIF stills are refused.
 Linux sound also needs PulseAudio or a compatible PipeWire server and
 `libpulse.so.0` (`libpulse0` on Debian/Ubuntu).
 
-Opening video in an external player uses QuickTime Player on macOS or
-`/usr/bin/mpv` on Linux. Install the latter with `sudo apt install mpv` or
-`sudo dnf install mpv`; without it, the external-player row is absent.
-Opening a PDF outside Kettle uses Preview on macOS, and on Linux
-`/usr/bin/papers` (GNOME 47 and later), or `/usr/bin/evince` where Papers is
-missing (`sudo apt install evince`); without either, that row is absent too.
-See [Agent media](AGENT.md) for playback, previews and decoder diagnostics.
+Open videos externally with QuickTime Player on macOS or `/usr/bin/mpv` on Linux
+(`sudo apt install mpv` / `sudo dnf install mpv`), and open PDFs with Preview on
+macOS or `/usr/bin/papers` / `/usr/bin/evince` on Linux (the external-open item
+stays hidden if missing). See [Automation and MCP](AGENT.md) for playback,
+previews, and decoder diagnostics.

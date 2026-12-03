@@ -39,9 +39,11 @@ class QualificationReceipts(unittest.TestCase):
             for i in range(3)
         ]
 
-    def test_all_six_need_300_repetitions_across_three_allocations(self):
+    def test_all_seven_need_300_repetitions_across_three_allocations(self):
         result = qualification.summarize(self.receipts())
         self.assertEqual(result["counts"], dict.fromkeys(qualification.SCENARIOS, 300))
+        self.assertEqual(len(result["counts"]), 7)
+        self.assertEqual(result["counts"]["window-app-id"], 300)
         self.assertEqual(result["allocations"], 3)
         with self.assertRaises(ValueError):
             qualification.summarize(self.receipts()[:2])
@@ -791,7 +793,7 @@ class CampaignAdmission(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(receipt["status"], "PASS")
         self.assertEqual(receipt["counts"], dict.fromkeys(qualification.SCENARIOS, 100))
-        self.assertEqual(calls, 600)
+        self.assertEqual(calls, 700)
 
     def test_first_failure_stops_without_retries_or_an_earned_pass(self):
         code, receipt, calls = self.campaign({"passed": False})
@@ -806,6 +808,24 @@ class CampaignAdmission(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(receipt["unchanged"])
         self.campaign({"passed": True}, mismatch=True)
+
+
+class LiveSessionPreconditions(unittest.TestCase):
+    def test_a_python_without_waitid_refuses_before_launching_kettle(self):
+        live = qualification.load_live()
+        saved = getattr(live.os, "waitid", None)
+        if saved is not None:
+            del live.os.waitid
+        try:
+            with patch.object(live.platform, "system", return_value="Darwin"), patch.object(
+                live.subprocess, "run"
+            ) as run:
+                reason = live.live_session_failure_reason()
+        finally:
+            if saved is not None:
+                live.os.waitid = saved
+        self.assertIn("has no os.waitid", reason)
+        run.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -102,39 +102,117 @@ impl App {
         }
     }
 
-    fn new_tab_tooltip(
-        &self,
-        ws: &WindowState,
-        controls: &[kettle_render::WindowControlButton],
-    ) -> Option<String> {
-        if !ws.window_focused
-            || self.pointer_modal_open(ws)
-            || ws.context_menu.is_some()
-            || ws.pressed_new_tab
-            || ws.pressed_new_tab_menu
-            || ws.pressed_settings
-            || ws.pressed_search
-            || ws.pressed_window_control.is_some()
+    /// What a strip tooltip needs besides the window's own state.
+    fn strip_tooltip_context(&self, ws: &WindowState, bar: &TabBar) -> StripTooltipContext<'_> {
+        // The cell the strip fits tab titles by, as the renderer has it.
+        let cell = self.overlay_text_cell_width(ws);
+        StripTooltipContext {
+            modal_open: self.pointer_modal_open(ws),
+            bindings: &self.cfg.keybinds,
+            tr: &self.ui_text,
+            tab_format: &self.cfg.tab_format,
+            tab_cell_width: if bar.in_titlebar {
+                let scale = ws
+                    .window
+                    .as_ref()
+                    .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+                cell * kettle_render::titlebar_tab_text_scale(
+                    bar.tab_row_height(),
+                    self.overlay_text_line_height(ws),
+                    scale,
+                    !bar.lone_title,
+                )
+            } else {
+                cell
+            },
+        }
+    }
+
+    /// Give `bar` the strip's tooltip in this frame: the hovered control's,
+    /// once [`crate::tooltip::TooltipClock`] says it shows.
+    fn attach_strip_tooltip(&self, ws: &WindowState, bar: &mut TabBar) {
+        let now = std::time::Instant::now();
+        // Most layouts have no tooltip showing: skip working one out.
+        if ws.tooltip.shown(now).is_none() {
+            return;
+        }
+        if let Some(tip) = shown_strip_tooltip(ws, bar, &self.strip_tooltip_context(ws, bar), now) {
+            bar.tooltip = Some(tip.text);
+            bar.tooltip_suffix = tip.suffix;
+            bar.tooltip_anchor = tip.anchor;
+        }
+    }
+
+    /// Give the frame's `bar` the tooltip of the lane button under the
+    /// pointer, when the strip has none, once it shows. A strip hidden with
+    /// one tab still carries it to the renderer.
+    pub(super) fn attach_lane_tooltip(&self, ws: &WindowState, bar: &mut TabBar) {
+        let shown = ws.tooltip.shown(std::time::Instant::now());
+        if bar.tooltip.is_some() || !matches!(shown, Some(crate::tooltip::TooltipTarget::Media(..)))
         {
-            return None;
+            return;
         }
-        if let Some(label) = window_control_tooltip_label(controls) {
-            return Some(label.to_owned());
+        if let Some(tip) = self
+            .lane_control_tooltip(ws)
+            .filter(|tip| shown == Some(tip.target))
+        {
+            bar.tooltip = Some(tip.text);
+            bar.tooltip_suffix = tip.suffix;
+            bar.tooltip_anchor = tip.anchor;
         }
-        if ws.hovered_new_tab_menu && ws.linux_titlebar {
-            return Some(self.ui_text.text(kettle_i18n::Text::A11yMainMenu).into());
+    }
+
+    /// The tooltip of the Find bar button under the real pointer.
+    pub(super) fn search_control_tooltip(&self, ws: &WindowState) -> Option<ChromeTooltip> {
+        let geometry = self.search_geometry(ws)?;
+        search_control_tooltip_for(
+            ws,
+            &geometry,
+            self.non_search_modal_open(ws),
+            &self.cfg.keybinds,
+            &self.ui_text,
+        )
+    }
+
+    /// Attach a due Find bar button tooltip onto `bar` when no higher-priority
+    /// tooltip is already showing.
+    pub(super) fn attach_search_tooltip(&self, ws: &WindowState, bar: &mut TabBar) {
+        let shown = ws.tooltip.shown(std::time::Instant::now());
+        if bar.tooltip.is_some()
+            || !matches!(
+                shown,
+                Some(crate::tooltip::TooltipTarget::SearchControl(..))
+            )
+        {
+            return;
         }
-        let target = if ws.hovered_settings {
-            Some(NewTabHoverTarget::Settings)
-        } else if ws.hovered_search {
-            Some(NewTabHoverTarget::Search)
-        } else if ws.hovered_new_tab_menu {
-            Some(NewTabHoverTarget::Menu)
-        } else {
-            ws.hovered_new_tab.then_some(NewTabHoverTarget::Plus)
-        };
-        let shortcut = target.and_then(|target| chrome_button_shortcut(&self.cfg.keybinds, target));
-        new_tab_tooltip(target, &self.ui_text, shortcut.as_deref())
+        if let Some(tip) = self
+            .search_control_tooltip(ws)
+            .filter(|tip| shown == Some(tip.target))
+        {
+            bar.tooltip = Some(tip.text);
+            bar.tooltip_suffix = tip.suffix;
+            bar.tooltip_anchor = tip.anchor;
+        }
+    }
+
+    /// Tell the window's tooltip clock which strip control is under the
+    /// pointer, after a pointer move set the strip's hover, and repaint when
+    /// the tooltip shown changes.
+    pub(super) fn sync_tooltip(&self, ws: &mut WindowState, bar: &TabBar) {
+        let target = strip_tooltip_target(ws, bar, &self.strip_tooltip_context(ws, bar))
+            .or_else(|| self.lane_control_tooltip(ws))
+            .map(|tip| (tip.target, tip.rect));
+        let target = target.or_else(|| {
+            self.search_control_tooltip(ws)
+                .map(|tip| (tip.target, tip.rect))
+        });
+        let pointer = ws.native_pointer.map(|p| (p.x as f32, p.y as f32));
+        if ws.tooltip.hover(target, pointer, std::time::Instant::now())
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
     }
 
     pub(super) fn tab_bar(&self, ws: &WindowState) -> TabBar {
@@ -148,9 +226,13 @@ impl App {
     pub(super) fn tab_bar_at_height(&self, ws: &WindowState, height: f32) -> TabBar {
         let band = self.tab_band(ws, height);
         let button_layout = self.linux_button_layout(ws);
-        let window_controls = self.linux_window_controls(ws, band, &button_layout);
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let header_h = LINUX_HEADER_HEIGHT * scale;
         let (left_controls, right_controls) = if ws.linux_titlebar {
-            button_layout.reservations(band.2, height)
+            button_layout.reservations(band.2, header_h.min(height))
         } else {
             (0.0, 0.0)
         };
@@ -164,6 +246,13 @@ impl App {
             return self.tab_bar_vertical(ws, band, height);
         }
         if ws.editing_title.is_some() {
+            let two_row = ws.linux_titlebar && height > header_h + 0.5;
+            let control_band = if two_row {
+                (band.0, band.1, band.2, header_h)
+            } else {
+                band
+            };
+            let window_controls = self.linux_window_controls(ws, control_band, &button_layout);
             let strip_w = if is_vertical {
                 self.cfg.tab_bar_width
             } else {
@@ -179,11 +268,14 @@ impl App {
                 pressed_new_tab_menu: false,
                 new_tab_menu_open: false,
                 new_tab_shortcut: None,
-                settings_shortcut: None,
                 tooltip: None,
+                tooltip_suffix: None,
+                tooltip_anchor: None,
                 in_titlebar: ws.macos_titlebar_tabs,
                 linux_header: ws.linux_titlebar,
                 lone_title: false,
+                header_height: if two_row { header_h } else { 0.0 },
+                header_title_rect: None,
                 recording_notice: String::new(),
                 height,
                 y,
@@ -192,15 +284,13 @@ impl App {
                 new_tab_menu: (0.0, 0.0, 0.0, 0.0),
                 hovered_new_tab: false,
                 hovered_new_tab_menu: false,
-                settings: (0.0, 0.0, 0.0, 0.0),
-                hovered_settings: false,
-                pressed_settings: false,
                 search: (0.0, 0.0, 0.0, 0.0),
                 hovered_search: false,
                 pressed_search: false,
                 search_open: false,
                 broadcast: ws.mux.is_broadcast_on(),
                 hovered_close_idx: None,
+                pressed_close_idx: None,
                 hovered_tab_idx: None,
                 drag_cursor_x: None,
                 drag_cursor_y: None,
@@ -210,6 +300,19 @@ impl App {
                 band,
                 scroll_left: (0.0, 0.0, 0.0, 0.0),
                 scroll_right: (0.0, 0.0, 0.0, 0.0),
+                hovered_scroll_left: false,
+                hovered_scroll_right: false,
+                pressed_scroll_left: false,
+                pressed_scroll_right: false,
+                peek_badges: Vec::new(),
+                new_tab_icon_mask: None,
+                new_tab_menu_icon_mask: None,
+                linux_new_tab_split_menu: (0.0, 0.0, 0.0, 0.0),
+                hovered_linux_new_tab_split_menu: false,
+                pressed_linux_new_tab_split_menu: false,
+                linux_new_tab_split_menu_open: false,
+                linux_yaru_icons: self.linux_yaru_icons(ws.linux_titlebar),
+                linux_rounded_top_corners: Self::linux_rounded_top_corners(ws),
             };
         }
         let labels = ws.mux.tab_labels(&self.ui_text);
@@ -229,10 +332,20 @@ impl App {
             self.cfg.tab_bar,
             self.cfg.tab_bar_pos,
         );
-        let scale = ws
-            .window
-            .as_ref()
-            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let two_row = ws.linux_titlebar && !lone_title && height > header_h + 0.5;
+        let control_band = if two_row {
+            (band.0, band.1, band.2, header_h)
+        } else {
+            band
+        };
+        let window_controls = self.linux_window_controls(ws, control_band, &button_layout);
+        let (tab_row_y, tab_row_h) = if two_row {
+            (y + header_h, (height - header_h).max(0.0))
+        } else {
+            (y, height)
+        };
+        let header_title_rect =
+            two_row.then(|| linux_header_title_rect(control_band, scale, &button_layout));
         let active = ws.mux.active;
         // A close with the pointer holds a title-bar strip while the pointer
         // stays on it; a lone GNOME title is no tab and is never held.
@@ -245,19 +358,32 @@ impl App {
         let HorizontalTabGeometry {
             arrow_rect,
             plus_rect,
+            split_menu_rect,
             search_rect,
-            settings_rect,
             lead,
             strip,
             layout,
-        } = horizontal_tab_geometry_in(
-            tab_lane,
-            scale,
-            (ws.linux_titlebar, ws.macos_titlebar_tabs),
-            (n, active),
-            &self.cfg,
-            (&mut strip_state, hold),
-        );
+        } = if two_row {
+            linux_two_row_tab_geometry_in(
+                band,
+                tab_row_y,
+                tab_row_h,
+                scale,
+                (n, active),
+                &button_layout,
+                &self.cfg,
+                (&mut strip_state, hold),
+            )
+        } else {
+            horizontal_tab_geometry_in(
+                tab_lane,
+                scale,
+                (ws.linux_titlebar, ws.macos_titlebar_tabs),
+                (n, active),
+                &self.cfg,
+                (&mut strip_state, hold),
+            )
+        };
         ws.titlebar_strip.set(strip_state);
         if held
             && strip_state.held.is_none()
@@ -265,8 +391,8 @@ impl App {
         {
             window.request_redraw();
         }
-        // Tab positions count from past the GNOME header's leading `+`.
-        let x0 = x0 + lead;
+        // Tab positions count from past the GNOME header's leading `+` or centered inset.
+        let x0 = (if two_row { band.0 } else { x0 }) + lead;
         // Tabs scrolled out of view are parked off-screen (kept in the segment
         // list, idx-indexed, so reorder / dock / ghost logic is undisturbed).
         let now = std::time::Instant::now();
@@ -294,12 +420,10 @@ impl App {
                 } else {
                     layout.width
                 };
-                let rect = (x, y, seg_w, height);
+                let rect = (x, tab_row_y, seg_w, tab_row_h);
                 // A tab narrowed below its close button's width has no room
                 // for one: the button would reach past it onto the arrows.
-                let hovered = ws
-                    .native_pointer
-                    .is_some_and(|p| rect_contains(rect, p.x as f32, p.y as f32));
+                let hovered = chrome_pointer(ws).is_some_and(|(x, y)| rect_contains(rect, x, y));
                 let mut full_label = kettle_config::template::fill(
                     &self.cfg.tab_format,
                     &[
@@ -310,31 +434,47 @@ impl App {
                 if i == active && !recording_notice.is_empty() {
                     full_label = format!("{recording_notice} {full_label}");
                 }
-                // A lone title-bar tab stands for the window's title: its
-                // go-to-tab key would go nowhere.
-                let hint = if ws.macos_titlebar_tabs && n == 1 {
-                    None
-                } else {
-                    tab_goto_hint(&self.cfg.keybinds, i)
-                };
+                // Horizontal tabs omit inline go-to-tab hints so titles stay
+                // centered and uncluttered; hovering a tab shows its shortcut
+                // in the tooltip, and `{n}` in `tab-format` remains available.
+                let hint: Option<String> = None;
                 let cell_w = self.overlay_text_cell_width(ws);
                 let cell_w = if ws.macos_titlebar_tabs {
                     cell_w
-                        * kettle_render::tab_text_scale(height, self.overlay_text_line_height(ws))
+                        * kettle_render::titlebar_tab_text_scale(
+                            tab_row_h,
+                            self.overlay_text_line_height(ws),
+                            scale,
+                            !lone_title,
+                        )
                 } else {
                     cell_w
                 };
-                // A lone header title is no tab: no close button or hint.
-                let show_controls = n > 1 || (hovered && !lone_title);
-                let mut content = kettle_render::horizontal_tab_content_layout(
-                    rect,
-                    show_controls,
-                    self.cfg.close_button_on_tab,
-                    kettle_render::activity_lane(activity, scale),
-                    &full_label,
-                    hint.as_deref(),
-                    cell_w,
-                );
+                let activity_lane = kettle_render::activity_lane(activity, scale);
+                // A strip's only tab shows its close button on hover alone,
+                // in a lane laid out for it at rest too, so its title holds
+                // still. A lone header title is no tab: no close button or
+                // hint.
+                let mut content = if n == 1 && !lone_title {
+                    kettle_render::hover_close_tab_content_layout(
+                        rect,
+                        hovered,
+                        self.cfg.close_button_on_tab,
+                        activity_lane,
+                        &full_label,
+                        cell_w,
+                    )
+                } else {
+                    kettle_render::horizontal_tab_content_layout(
+                        rect,
+                        n > 1,
+                        self.cfg.close_button_on_tab,
+                        activity_lane,
+                        &full_label,
+                        hint.as_deref(),
+                        cell_w,
+                    )
+                };
                 // GNOME centres a header bar's title on the window.
                 if lone_title {
                     let window_width = band.0 + band.2;
@@ -357,37 +497,44 @@ impl App {
             .collect();
         let segments_hovered = segments
             .iter()
-            .find(|s| {
-                ws.native_pointer
-                    .is_some_and(|p| rect_contains(s.rect, p.x as f32, p.y as f32))
-            })
+            .find(|s| chrome_pointer(ws).is_some_and(|(x, y)| rect_contains(s.rect, x, y)))
             .map(|s| s.idx);
         let arrow_width = layout.arrow_width;
-        let to_btn =
-            |ox: Option<f32>| ox.map_or((0.0, 0.0, 0.0, 0.0), |x| (x0 + x, y, arrow_width, height));
-        let tooltip = self.new_tab_tooltip(ws, &window_controls);
-        TabBar {
+        let to_btn = |ox: Option<f32>| {
+            ox.map_or((0.0, 0.0, 0.0, 0.0), |x| {
+                (x0 + x, tab_row_y, arrow_width, tab_row_h)
+            })
+        };
+        let (new_tab_icon_mask, new_tab_menu_icon_mask) = Self::titlebar_symbol_masks(ws, scale);
+        let linux_new_tab_split_menu_open = ws.linux_titlebar
+            && ws
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| matches!(menu.origin, MenuOrigin::NewTab { compact: true }));
+        let mut bar = TabBar {
             window_controls,
             pressed_new_tab: ws.pressed_new_tab,
             pressed_new_tab_menu: ws.pressed_new_tab_menu,
-            new_tab_menu_open: ws
-                .context_menu
-                .as_ref()
-                .is_some_and(|menu| menu.origin.is_new_tab()),
+            new_tab_menu_open: ws.context_menu.as_ref().is_some_and(|menu| {
+                if ws.linux_titlebar {
+                    matches!(menu.origin, MenuOrigin::MainMenu)
+                } else {
+                    menu.origin.is_new_tab()
+                }
+            }),
             new_tab_shortcut: chrome_button_description(
                 &self.cfg.keybinds,
                 NewTabHoverTarget::Plus,
                 &self.ui_text,
             ),
-            settings_shortcut: chrome_button_description(
-                &self.cfg.keybinds,
-                NewTabHoverTarget::Settings,
-                &self.ui_text,
-            ),
-            tooltip,
+            tooltip: None,
+            tooltip_suffix: None,
+            tooltip_anchor: None,
             in_titlebar: ws.macos_titlebar_tabs,
             linux_header: ws.linux_titlebar,
             lone_title,
+            header_height: if two_row { header_h } else { 0.0 },
+            header_title_rect,
             recording_notice,
             height,
             y,
@@ -396,9 +543,6 @@ impl App {
             new_tab_menu: arrow_rect,
             hovered_new_tab: ws.hovered_new_tab,
             hovered_new_tab_menu: ws.hovered_new_tab_menu,
-            settings: settings_rect,
-            hovered_settings: ws.hovered_settings,
-            pressed_settings: ws.pressed_settings,
             search: search_rect,
             hovered_search: ws.hovered_search,
             pressed_search: ws.pressed_search,
@@ -407,6 +551,7 @@ impl App {
             broadcast: ws.mux.is_broadcast_on(),
             // Close hover and tab hover share the physical pointer geometry.
             hovered_close_idx: ws.hovered_close_idx,
+            pressed_close_idx: pressed_tab_close_idx(ws),
             // The lone title has no hover state of its own to paint.
             hovered_tab_idx: segments_hovered.filter(|_| !lone_title),
             // While a tab-bar drag is in progress, hand
@@ -424,13 +569,70 @@ impl App {
             // anchored to the visible edge before or after the landing slot.
             insert_marker: ws.dock_preview.map(|idx| {
                 let x = horizontal_tab_insert_x(&layout, idx, strip);
-                (x0 + x, y, kettle_render::tab_drag::INSERT_MARKER_PX, height)
+                (
+                    x0 + x,
+                    tab_row_y,
+                    kettle_render::tab_drag::INSERT_MARKER_PX,
+                    tab_row_h,
+                )
             }),
             // Tear-off UX: the dock-highlight canvas.
             band,
             scroll_left: to_btn(layout.arrow_left),
             scroll_right: to_btn(layout.arrow_right),
+            hovered_scroll_left: ws.hovered_scroll_arrow == Some(false),
+            hovered_scroll_right: ws.hovered_scroll_arrow == Some(true),
+            pressed_scroll_left: ws.pressed_scroll_arrow == Some(false)
+                && ws.hovered_scroll_arrow == Some(false),
+            pressed_scroll_right: ws.pressed_scroll_arrow == Some(true)
+                && ws.hovered_scroll_arrow == Some(true),
+            peek_badges: Vec::new(),
+            new_tab_icon_mask,
+            new_tab_menu_icon_mask,
+            linux_new_tab_split_menu: split_menu_rect,
+            hovered_linux_new_tab_split_menu: ws.hovered_linux_new_tab_split_menu,
+            pressed_linux_new_tab_split_menu: ws.pressed_linux_new_tab_split_menu,
+            linux_new_tab_split_menu_open,
+            linux_yaru_icons: self.linux_yaru_icons(ws.linux_titlebar),
+            linux_rounded_top_corners: Self::linux_rounded_top_corners(ws),
+        };
+        bar.peek_badges = self.horizontal_tab_peek_badges(ws, &bar);
+        self.attach_strip_tooltip(ws, &mut bar);
+        bar
+    }
+
+    fn linux_yaru_icons(&self, linux_titlebar: bool) -> bool {
+        linux_titlebar
+            && self
+                .system_motion
+                .get()
+                .is_some_and(|motion| motion.is_yaru_icons())
+    }
+
+    fn linux_rounded_top_corners(ws: &WindowState) -> bool {
+        ws.linux_titlebar
+            && ws
+                .window
+                .as_ref()
+                .is_some_and(|w| !w.is_maximized() && w.fullscreen().is_none())
+    }
+
+    #[allow(unused_variables)]
+    fn titlebar_symbol_masks(
+        ws: &WindowState,
+        scale: f32,
+    ) -> (
+        Option<kettle_render::SymbolMask>,
+        Option<kettle_render::SymbolMask>,
+    ) {
+        #[cfg(target_os = "macos")]
+        if ws.macos_titlebar_tabs && !ws.linux_titlebar {
+            return (
+                crate::macos_symbols::rasterize_titlebar_symbol("plus", 13.0, scale),
+                crate::macos_symbols::rasterize_titlebar_symbol("chevron.down", 10.5, scale),
+            );
         }
+        (None, None)
     }
 
     pub(super) fn title_edit_rect(&self, ws: &WindowState) -> kettle_render::Rect4 {
@@ -453,6 +655,9 @@ impl App {
             row_h,
         );
         if ws.linux_titlebar {
+            if bar.header_height > 0.0 {
+                return (0.0, bar.tab_row_y(), sw, bar.tab_row_height());
+            }
             let (left, right) = self.linux_button_layout(ws).reservations(sw, bar.height);
             return (
                 rect.0 + left,
@@ -537,7 +742,11 @@ impl App {
             (strip_x, plus_y, strip_w, height),
             height.min(strip_w * 0.5),
         );
-        TabBar {
+        let hovered_tab_idx = segments
+            .iter()
+            .find(|s| chrome_pointer(ws).is_some_and(|(x, y)| rect_contains(s.rect, x, y)))
+            .map(|s| s.idx);
+        let mut bar = TabBar {
             window_controls: Vec::new(),
             pressed_new_tab: ws.pressed_new_tab,
             pressed_new_tab_menu: ws.pressed_new_tab_menu,
@@ -550,15 +759,14 @@ impl App {
                 NewTabHoverTarget::Plus,
                 &self.ui_text,
             ),
-            settings_shortcut: chrome_button_description(
-                &self.cfg.keybinds,
-                NewTabHoverTarget::Settings,
-                &self.ui_text,
-            ),
-            tooltip: self.new_tab_tooltip(ws, &[]),
+            tooltip: None,
+            tooltip_suffix: None,
+            tooltip_anchor: None,
             in_titlebar: false,
             linux_header: false,
             lone_title: false,
+            header_height: 0.0,
+            header_title_rect: None,
             recording_notice: String::new(),
             height,
             y: strip_y,
@@ -567,16 +775,14 @@ impl App {
             new_tab_menu: menu,
             hovered_new_tab: ws.hovered_new_tab,
             hovered_new_tab_menu: ws.hovered_new_tab_menu,
-            settings: (0.0, 0.0, 0.0, 0.0),
-            hovered_settings: false,
-            pressed_settings: false,
             search: (0.0, 0.0, 0.0, 0.0),
             hovered_search: false,
             pressed_search: false,
             search_open: false,
             broadcast: ws.mux.is_broadcast_on(),
             hovered_close_idx: ws.hovered_close_idx,
-            hovered_tab_idx: None,
+            pressed_close_idx: pressed_tab_close_idx(ws),
+            hovered_tab_idx,
             // A vertical strip's ghost rides the cursor's y down a fixed
             // column, so the main-axis coordinate is `y` here and `x` on the
             // horizontal bar. Using `x` here would pin the ghost to the top of
@@ -609,7 +815,122 @@ impl App {
             // and next tab, which scrolls the strip.
             scroll_left: arrow(0),
             scroll_right: arrow(layout.plus.saturating_sub(1)),
+            hovered_scroll_left: ws.hovered_scroll_arrow == Some(false),
+            hovered_scroll_right: ws.hovered_scroll_arrow == Some(true),
+            pressed_scroll_left: ws.pressed_scroll_arrow == Some(false)
+                && ws.hovered_scroll_arrow == Some(false),
+            pressed_scroll_right: ws.pressed_scroll_arrow == Some(true)
+                && ws.hovered_scroll_arrow == Some(true),
+            peek_badges: Vec::new(),
+            new_tab_icon_mask: None,
+            new_tab_menu_icon_mask: None,
+            linux_new_tab_split_menu: (0.0, 0.0, 0.0, 0.0),
+            hovered_linux_new_tab_split_menu: false,
+            pressed_linux_new_tab_split_menu: false,
+            linux_new_tab_split_menu_open: false,
+            linux_yaru_icons: false,
+            linux_rounded_top_corners: false,
+        };
+        self.attach_strip_tooltip(ws, &mut bar);
+        bar
+    }
+
+    /// What a primary release does after a press on `+` or GNOME's Find
+    /// (`release_strip_button`): `+` opens a tab and Find opens or closes
+    /// Find, as its shortcut does, when the release lands back on the button.
+    /// Native and ctl releases both come here.
+    pub(super) fn act_on_strip_release(
+        &mut self,
+        ws: &mut WindowState,
+        released: Option<NewTabHoverTarget>,
+    ) {
+        match released {
+            Some(NewTabHoverTarget::Plus) => {
+                let area = self.area(ws);
+                let (cols, rows) = self.grid_of(ws, area);
+                let geometry = self.pty_geometry_for_grid(ws, cols, rows);
+                // Log a `+`-button new-tab spawn failure rather than
+                // swallowing it, and fire TabAdd on success so Lua `TabAdd`
+                // and dev-record see the new tab.
+                let pre = self.focus_key(ws);
+                match ws.mux.new_tab_geometry(&self.cfg, geometry, self.waker()) {
+                    Ok(()) => {
+                        self.note_focus_change(ws, pre);
+                        self.fire_tab_add_event(ws);
+                    }
+                    Err(e) => log::warn!("could not open a new tab (+ button): {e}"),
+                }
+                // A second tab can bring the strip in, which takes room
+                // from the panes.
+                self.resize_all(ws);
+            }
+            Some(NewTabHoverTarget::Search) => self.toggle_header_find(ws),
+            Some(NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu) | None => {}
         }
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Close tab `idx` for a release over its close button, or a middle
+    /// click on it, native or ctl. Both destroy as much as `Action::CloseTab`
+    /// and so ask the same `ask-before-closing` question, naming the tab by a
+    /// pane it holds since it need not be the focused one. Plugins hear of
+    /// the close, and a title-bar strip then holds its tabs under the
+    /// pointer. Says whether the window is closing with its last tab.
+    pub(super) fn close_tab_with_pointer(
+        &mut self,
+        ws: &mut WindowState,
+        idx: usize,
+        bar: &TabBar,
+    ) -> bool {
+        let (panes, busy) = tab_close_scope(ws, idx);
+        if let Some(anchor) = Some(ws.mux.tab_anchor_panes(idx)).filter(|a| !a.is_empty())
+            && self.confirm_close(ws, panes, busy, ConfirmAction::CloseTabHolding(anchor))
+        {
+            return false;
+        }
+        // Closing a tab can shift focus to another (`reap_tabs`'s
+        // bookkeeping): treat it as any focus change, so the cursor on the
+        // now-active tab shows at once.
+        let pre = self.focus_key(ws);
+        let before = ws.titlebar_strip.get();
+        if ws.mux.close_tab_at(idx) {
+            // The last tab: save the (empty) session so the next launch
+            // starts fresh, as the other exit paths do.
+            self.fire_tab_close_event(ws, idx);
+            self.save_session(ws);
+            self.request_window_close(ws.seq);
+            return true;
+        }
+        self.fire_tab_close_event(ws, idx);
+        self.note_focus_change(ws, pre);
+        hold_tabs_after_pointer_close(ws, bar, before);
+        false
+    }
+
+    /// A primary press, native or ctl, on the body of tab `idx` at `at`,
+    /// which it has just made the active tab. The second press of a
+    /// double-click opens that tab's title editor and takes the press, so no
+    /// drag arms; any other press is noted as a possible first.
+    pub(super) fn double_click_tab(
+        &mut self,
+        ws: &mut WindowState,
+        idx: usize,
+        at: (f32, f32),
+        event_loop: &ActiveEventLoop,
+    ) -> bool {
+        let now = std::time::Instant::now();
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        if tab_double_click(ws.tab_click.take(), now, idx, at, 4.0 * scale) {
+            self.handle_action(ws, Action::EditTabTitle, event_loop);
+            return true;
+        }
+        ws.tab_click = Some((now, idx, at.0, at.1));
+        false
     }
 
     /// A press on an overflow arrow, native or ctl. A title-bar strip
@@ -622,6 +943,7 @@ impl App {
         bar: &TabBar,
         forward: bool,
     ) {
+        ws.pressed_scroll_arrow = Some(forward);
         if bar.in_titlebar {
             let mut strip = ws.titlebar_strip.get();
             strip.scroll(if forward { 1 } else { -1 }, ws.mux.tabs.len());
@@ -1102,28 +1424,6 @@ pub(super) fn horizontal_new_tab_controls(
     (menu, plus, reserve)
 }
 
-/// The separate Settings gear before the joined pair. Its size follows `+`,
-/// and its 8 pt gap keeps it outside the split button. It shows while the lane
-/// still keeps `room` beside every control: the room the tabs need at the
-/// minimum (one between both scroll arrows once they overflow) and the whole
-/// drag lane, so it is the first to go in a narrowing window. Returns the
-/// rect and the reservation it adds, both zero when hidden.
-pub(super) fn titlebar_settings_control(
-    plus: kettle_render::Rect4,
-    lane_width: f32,
-    reserve: f32,
-    scale: f32,
-    room: f32,
-) -> (kettle_render::Rect4, f32) {
-    let gap = 8.0 * scale;
-    let side = plus.2;
-    let extra = side + gap;
-    if side <= 0.0 || lane_width - reserve - extra < room.max(1.0) {
-        return ((0.0, 0.0, 0.0, 0.0), 0.0);
-    }
-    ((plus.0 - gap - side, plus.1, side, plus.3), extra)
-}
-
 /// The live shortcut a strip control's tooltip names: whatever key runs the
 /// control's action, so it follows a rebind and is gone when unbound.
 pub(super) fn chrome_button_shortcut(
@@ -1135,9 +1435,10 @@ pub(super) fn chrome_button_shortcut(
 
 fn chrome_button_action(target: NewTabHoverTarget) -> Action {
     match target {
-        NewTabHoverTarget::Settings => Action::OpenSettings,
         NewTabHoverTarget::Search => Action::StartSearch,
-        NewTabHoverTarget::Menu | NewTabHoverTarget::Plus => Action::NewTab,
+        NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu | NewTabHoverTarget::Plus => {
+            Action::NewTab
+        }
     }
 }
 
@@ -1151,18 +1452,309 @@ pub(super) fn chrome_button_description(
         .map(|trigger| trigger.spoken_label(macos, tr))
 }
 
+/// What a chrome tooltip says and the control it names. `anchor` is the
+/// control's rect when it is not one of the strip's own buttons, which the
+/// renderer finds from their hover state.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ChromeTooltip {
+    pub(super) target: crate::tooltip::TooltipTarget,
+    pub(super) text: String,
+    pub(super) suffix: Option<String>,
+    pub(super) anchor: Option<kettle_render::Rect4>,
+    /// Where the pointer names this control: a press hides its tooltip
+    /// until the pointer leaves this. Everywhere in it, and nowhere outside
+    /// it, the pointer names this target.
+    pub(super) rect: kettle_render::Rect4,
+}
+
+/// Canonical trailing shortcut suffix kept visible after an ellipsis when a
+/// tooltip truncates.
+pub(super) fn tooltip_suffix(shortcut: Option<&str>) -> Option<String> {
+    shortcut
+        .filter(|key| !key.is_empty())
+        .map(|key| format!("  {key}"))
+}
+
+/// Pair a tooltip label with its optional trailing shortcut suffix.
+pub(super) fn tooltip_with_shortcut(
+    label: impl Into<String>,
+    shortcut: Option<&str>,
+) -> (String, Option<String>) {
+    let label = label.into();
+    match tooltip_suffix(shortcut) {
+        Some(suffix) => (format!("{label}{suffix}"), Some(suffix)),
+        None => (label, None),
+    }
+}
+
+/// Where a tab names its own title: the whole tab but its close button,
+/// which sits at its trailing end and names nothing.
+pub(super) fn tab_title_region(seg: &kettle_render::TabSeg) -> kettle_render::Rect4 {
+    let (x, y, w, h) = seg.rect;
+    if seg.close.2 > 0.0 && seg.close.3 > 0.0 {
+        (x, y, (seg.close.0 - x).clamp(0.0, w), h)
+    } else {
+        seg.rect
+    }
+}
+
+/// What a strip tooltip needs besides the window's own state.
+pub(super) struct StripTooltipContext<'a> {
+    /// A modal owns the pointer.
+    pub(super) modal_open: bool,
+    pub(super) bindings: &'a kettle_config::keybinds::Bindings,
+    pub(super) tr: &'a kettle_i18n::Translator,
+    /// What tab labels are made of, and the cell the strip fits them by.
+    pub(super) tab_format: &'a str,
+    pub(super) tab_cell_width: f32,
+}
+
+pub(super) fn search_control_tooltip_for(
+    ws: &WindowState,
+    geometry: &kettle_render::SearchBarGeometry,
+    non_search_modal_open: bool,
+    bindings: &kettle_config::keybinds::Bindings,
+    tr: &kettle_i18n::Translator,
+) -> Option<ChromeTooltip> {
+    use kettle_render::SearchControl;
+    if !ws.window_focused
+        || !ws.search.open
+        || ws.search.pressed_control.is_some()
+        || non_search_modal_open
+        || ws.context_menu.is_some()
+        || ws.tab_drag_active
+    {
+        return None;
+    }
+    let pointer = ws.native_pointer?;
+    let (x, y) = (pointer.x as f32, pointer.y as f32);
+    let control = geometry
+        .hit_test(x, y)
+        .filter(|&c| c != SearchControl::Editor)?;
+    let rect = geometry.control_rect(control);
+    if rect.2 <= 0.0 || rect.3 <= 0.0 {
+        return None;
+    }
+    let label = control.accessible_label(tr);
+    let shortcut: Option<String> = match control {
+        SearchControl::Previous => Some("Shift+Enter".to_string()),
+        SearchControl::Next => Some("Enter".to_string()),
+        SearchControl::Regex => {
+            kettle_config::keybinds::ui_hint_label(bindings, &Action::ToggleSearchRegex)
+        }
+        SearchControl::Close => Some("Esc".to_string()),
+        SearchControl::Editor
+        | SearchControl::Wrap
+        | SearchControl::Case
+        | SearchControl::Invert => None,
+    };
+    let (text, suffix) = tooltip_with_shortcut(label, shortcut.as_deref());
+    Some(ChromeTooltip {
+        target: crate::tooltip::TooltipTarget::SearchControl(control),
+        text,
+        suffix,
+        anchor: Some(rect),
+        rect,
+    })
+}
+
+/// The strip control under the pointer on `bar` that has a tooltip, and
+/// what the tooltip says, whether or not it shows yet. Nothing in an
+/// unfocused window, under a modal or menu, while a strip button is held, or
+/// while a tab is dragged.
+pub(super) fn strip_tooltip_target(
+    ws: &WindowState,
+    bar: &TabBar,
+    context: &StripTooltipContext<'_>,
+) -> Option<ChromeTooltip> {
+    use crate::tooltip::TooltipTarget;
+    let (bindings, tr) = (context.bindings, context.tr);
+    if !ws.window_focused
+        || context.modal_open
+        || ws.context_menu.is_some()
+        || ws.pressed_new_tab
+        || ws.pressed_new_tab_menu
+        || ws.pressed_linux_new_tab_split_menu
+        || ws.pressed_search
+        || ws.pressed_window_control.is_some()
+        || ws.pressed_scroll_arrow.is_some()
+        || ws.tab_drag_active
+        || ws.dock_preview.is_some()
+        || !matches!(ws.detach_drag, crate::detach::DragState::Idle)
+    {
+        return None;
+    }
+    let strip = |target, text, suffix, rect| {
+        Some(ChromeTooltip {
+            target,
+            text,
+            suffix,
+            anchor: None,
+            rect,
+        })
+    };
+    if let Some(button) = hovered_window_control_button(&bar.window_controls) {
+        return strip(
+            TooltipTarget::WindowControl(button.action),
+            button.label.clone(),
+            None,
+            button.rect,
+        );
+    }
+    if ws.hovered_new_tab_menu && ws.linux_titlebar {
+        return strip(
+            TooltipTarget::NewTabMenu,
+            tr.text(kettle_i18n::Text::A11yMainMenu).into(),
+            None,
+            bar.new_tab_menu,
+        );
+    }
+    if let Some(tip) = scroll_arrow_tooltip(ws, bar, bindings, tr) {
+        return Some(tip);
+    }
+    let target = if ws.hovered_search {
+        Some(NewTabHoverTarget::Search)
+    } else if ws.hovered_linux_new_tab_split_menu {
+        Some(NewTabHoverTarget::SplitMenu)
+    } else if ws.hovered_new_tab_menu {
+        Some(NewTabHoverTarget::Menu)
+    } else {
+        ws.hovered_new_tab.then_some(NewTabHoverTarget::Plus)
+    };
+    let Some(target) = target else {
+        return tab_title_tooltip(ws, bar, context);
+    };
+    let shortcut = chrome_button_shortcut(bindings, target);
+    let text = new_tab_tooltip(Some(target), tr, shortcut.as_deref())?;
+    let suffix = (!matches!(
+        target,
+        NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu
+    ))
+    .then(|| tooltip_suffix(shortcut.as_deref()))
+    .flatten();
+    let (target, rect) = match target {
+        NewTabHoverTarget::Menu => (TooltipTarget::NewTabMenu, bar.new_tab_menu),
+        NewTabHoverTarget::SplitMenu => {
+            (TooltipTarget::NewTabSplitMenu, bar.linux_new_tab_split_menu)
+        }
+        NewTabHoverTarget::Plus => (TooltipTarget::NewTab, bar.new_tab),
+        NewTabHoverTarget::Search => (TooltipTarget::Search, bar.search),
+    };
+    strip(target, text, suffix, rect)
+}
+
+/// The tab under the pointer, off its close button, when hovering it has
+/// something to reveal: on a multi-tab strip with a go-to-tab binding, the
+/// full title followed by that shortcut; otherwise, the full title when the
+/// strip shortened it. A lone title-bar title stands for the window and has
+/// none.
+fn tab_title_tooltip(
+    ws: &WindowState,
+    bar: &TabBar,
+    context: &StripTooltipContext<'_>,
+) -> Option<ChromeTooltip> {
+    let pointer = ws.native_pointer?;
+    let (x, y) = (pointer.x as f32, pointer.y as f32);
+    if bar.lone_title || bar.height <= 0.0 {
+        return None;
+    }
+    let seg = bar.segments.iter().find(|s| rect_contains(s.rect, x, y))?;
+    if seg.close.2 > 0.0 && rect_contains(seg.close, x, y) {
+        return None;
+    }
+    let full_title = seg.path.as_deref().unwrap_or(&seg.title);
+    let shortcut = (bar.segments.len() > 1)
+        .then(|| tab_goto_hint(context.bindings, seg.idx))
+        .flatten();
+    let (text, suffix) = if let Some(key) = shortcut {
+        tooltip_with_shortcut(full_title, Some(&key))
+    } else if kettle_render::tab_segment_label_cut(
+        seg,
+        context.tab_format,
+        context.tab_cell_width,
+        &bar.recording_notice,
+    ) {
+        (full_title.to_owned(), None)
+    } else {
+        return None;
+    };
+    Some(ChromeTooltip {
+        target: crate::tooltip::TooltipTarget::TabTitle(seg.idx),
+        text,
+        suffix,
+        anchor: Some(seg.rect),
+        rect: tab_title_region(seg),
+    })
+}
+
+/// The overflow arrow under the pointer, named for what a press on it does:
+/// a title-bar strip scrolls and leaves the selected tab alone, any other
+/// strip selects the previous or next tab, whose shortcut follows.
+fn scroll_arrow_tooltip(
+    ws: &WindowState,
+    bar: &TabBar,
+    bindings: &kettle_config::keybinds::Bindings,
+    tr: &kettle_i18n::Translator,
+) -> Option<ChromeTooltip> {
+    use crate::tooltip::TooltipTarget;
+    use kettle_i18n::Text;
+    let forward = ws.hovered_scroll_arrow?;
+    let rect = if forward {
+        bar.scroll_right
+    } else {
+        bar.scroll_left
+    };
+    if rect.2 <= 0.0 || rect.3 <= 0.0 {
+        return None;
+    }
+    let (label, action) = match (bar.in_titlebar, forward) {
+        (true, false) => (Text::TabScrollLeft, None),
+        (true, true) => (Text::TabScrollRight, None),
+        (false, false) => (Text::TabScrollPrevious, Some(Action::PrevTab)),
+        (false, true) => (Text::TabScrollNext, Some(Action::NextTab)),
+    };
+    let label = tr.text(label);
+    let shortcut =
+        action.and_then(|action| kettle_config::keybinds::ui_hint_label(bindings, &action));
+    let (text, suffix) = tooltip_with_shortcut(label, shortcut.as_deref());
+    Some(ChromeTooltip {
+        target: if forward {
+            TooltipTarget::ScrollForward
+        } else {
+            TooltipTarget::ScrollBack
+        },
+        text,
+        suffix,
+        anchor: Some(rect),
+        rect,
+    })
+}
+
+/// The strip's tooltip at `now`: the hovered control's, once the pointer has
+/// rested on it or tooltips are warm, and never after a press on it until
+/// the pointer leaves (see [`crate::tooltip::TooltipClock`]).
+pub(super) fn shown_strip_tooltip(
+    ws: &WindowState,
+    bar: &TabBar,
+    context: &StripTooltipContext<'_>,
+    now: std::time::Instant,
+) -> Option<ChromeTooltip> {
+    strip_tooltip_target(ws, bar, context).filter(|tip| ws.tooltip.shown(now) == Some(tip.target))
+}
+
 pub(super) fn new_tab_tooltip(
     target: Option<NewTabHoverTarget>,
     tr: &kettle_i18n::Translator,
     shortcut: Option<&str>,
 ) -> Option<String> {
     let label = match target? {
-        NewTabHoverTarget::Menu => return Some(tr.text(kettle_i18n::Text::TabNewOptions).into()),
+        NewTabHoverTarget::Menu | NewTabHoverTarget::SplitMenu => {
+            return Some(tr.text(kettle_i18n::Text::TabNewOptions).into());
+        }
         NewTabHoverTarget::Plus => tr.text(kettle_i18n::Text::MenuNewTab),
-        NewTabHoverTarget::Settings => tr.text(kettle_i18n::Text::SettingsA11yTitle),
         NewTabHoverTarget::Search => tr.text(kettle_i18n::Text::A11yHeaderFind),
     };
-    Some(shortcut.map_or_else(|| label.into(), |key| format!("{label}  {key}")))
+    Some(tooltip_with_shortcut(label, shortcut).0)
 }
 
 /// Split the trailing new-tab button into `(arrow_left, plus_right)`
@@ -1182,9 +1774,9 @@ pub(super) fn split_new_tab_button(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NewTabHoverTarget {
     Menu,
+    /// The GNOME header's joined split dropdown beside `+`.
+    SplitMenu,
     Plus,
-    /// The Settings gear that leads the pair in a macOS title bar.
-    Settings,
     /// The GNOME header's Find button.
     Search,
 }
@@ -1194,100 +1786,186 @@ pub(super) fn search_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
     bar.search.2 > 0.0 && bar.search.3 > 0.0 && rect_contains(bar.search, x, y)
 }
 
-/// Whether `(x, y)` is on the title bar's Settings gear, when it has one.
-pub(super) fn settings_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
-    bar.settings.2 > 0.0 && bar.settings.3 > 0.0 && rect_contains(bar.settings, x, y)
-}
-
-/// The action a primary release ends a press on the Settings gear with:
-/// Settings, as Cmd+, opens it, but only when the release lands on the gear
-/// too, so dragging off it cancels like any button.
-pub(super) fn settings_release_action(
-    pressed: bool,
-    bar: &TabBar,
-    x: f32,
-    y: f32,
-) -> Option<Action> {
-    (pressed && settings_button_at(bar, x, y)).then_some(Action::OpenSettings)
-}
-
-/// Whether a press goes to the Settings gear ahead of open Settings, which
-/// would take any press outside its panel as a request to close. A primary
-/// press on the gear arms it instead, so its release does what Cmd+, does.
-/// While Settings edits text or captures a key, Settings keeps the press.
-pub(super) fn settings_gear_takes_press_over_settings(
-    nav: Option<&crate::settings::SettingsNav>,
-    editing_text: bool,
-    primary: bool,
-    on_gear: bool,
-) -> bool {
-    primary && on_gear && !editing_text && nav.is_some_and(|nav| !nav.capturing)
-}
-
-/// With Settings open, a press at the pointer arms the gear ahead of
-/// Settings' close-on-outside-press when
-/// `settings_gear_takes_press_over_settings` says so. Says whether it did.
-pub(super) fn arm_settings_gear_over_settings(
-    ws: &mut WindowState,
-    bar: &TabBar,
-    button: u8,
-) -> bool {
-    let on_gear = settings_button_at(bar, ws.cursor.x as f32, ws.cursor.y as f32);
-    if !settings_gear_takes_press_over_settings(
-        ws.settings_nav.as_ref(),
-        ws.settings_text_edit.is_some(),
-        button == 0,
-        on_gear,
-    ) {
-        return false;
+/// A primary press on a click-style strip button: `+`, or the GNOME header's
+/// Find. It arms the button, which shows pressed while the pointer stays on
+/// it, and acts on its release (`release_strip_button`), as GTK and AppKit
+/// buttons do. The `▾` (GNOME's `≡`) is a menu button and opens on press.
+/// Says whether the press was on `+` or Find.
+pub(super) fn press_strip_button(ws: &mut WindowState, bar: &TabBar, (x, y): (f32, f32)) -> bool {
+    match new_tab_hover_target(bar, x, y) {
+        Some(NewTabHoverTarget::Plus) => ws.pressed_new_tab = true,
+        Some(NewTabHoverTarget::Search) => ws.pressed_search = true,
+        _ => return false,
     }
-    ws.pressed_settings = true;
     true
 }
 
-/// A tab-bar press at `(x, y)` with `button` (0 primary, 1 middle) on the
-/// Settings gear: the gear takes it, and a primary press arms it so its
-/// release can open Settings, like a native button. A middle press there
-/// does nothing. Says whether the press was on the gear; native and ctl
-/// presses both come here.
-pub(super) fn press_settings_gear(
+/// A primary release, native or ctl, after `press_strip_button` armed a
+/// button: `None` when none is armed, so the release goes on to the rest of
+/// the window. Otherwise the press ends, and the release names the button to
+/// act on only when it lands back on that button while no modal owns the
+/// pointer; dragging off cancels. `bar` gives the strip under the pointer.
+pub(super) fn release_strip_button(
+    ws: &mut WindowState,
+    bar: impl FnOnce(&WindowState) -> TabBar,
+) -> Option<Option<NewTabHoverTarget>> {
+    let pressed = if ws.pressed_new_tab {
+        NewTabHoverTarget::Plus
+    } else if ws.pressed_search {
+        NewTabHoverTarget::Search
+    } else {
+        return None;
+    };
+    ws.pressed_new_tab = false;
+    ws.pressed_search = false;
+    let bar = bar(ws);
+    ws.held_buttons.end_own(0);
+    let over = new_tab_hover_target(&bar, ws.cursor.x as f32, ws.cursor.y as f32);
+    Some((over == Some(pressed) && !modal_owns_pointer(ws)).then_some(pressed))
+}
+
+/// A press on a tab that closes it: the primary button on its close button,
+/// or the middle button anywhere on it. It arms the close, which acts on a
+/// release back over the same place (`release_tab_close`), as a browser's
+/// tab close does, so dragging off cancels and a press on the close button
+/// never starts a tab drag. Says whether the press armed a close.
+/// The tab index whose `✕` button is actively held down under the pointer.
+fn pressed_tab_close_idx(ws: &WindowState) -> Option<usize> {
+    let idx = ws.hovered_close_idx?;
+    let (button, panes) = ws.pressed_tab_close.as_ref()?;
+    (*button == 0 && ws.mux.tab_anchor_panes(idx) == *panes).then_some(idx)
+}
+
+pub(super) fn press_tab_close(
     ws: &mut WindowState,
     bar: &TabBar,
     (x, y): (f32, f32),
     button: u8,
 ) -> bool {
-    if !settings_button_at(bar, x, y) {
+    let Some(idx) = tab_close_target(bar, (x, y), button) else {
         return false;
-    }
-    ws.pressed_settings = button == 0;
+    };
+    ws.pressed_tab_close = Some((button, ws.mux.tab_anchor_panes(idx)));
     true
 }
 
-/// A primary release, native or ctl, after a press on the gear: `None` when
-/// the gear was not pressed, so the release goes on to the rest of the
-/// window. Otherwise the press ends, and the release runs Settings when it
-/// lands back on the gear (`bar` gives the strip under the pointer then).
-pub(super) fn release_settings_gear(
-    ws: &mut WindowState,
-    bar: impl FnOnce(&WindowState) -> TabBar,
-) -> Option<Option<Action>> {
-    if !ws.pressed_settings {
-        return None;
+/// The tab a press or release of `button` at `(x, y)` closes on `bar`: the
+/// tab whose close button is under a primary press, or the tab under a
+/// middle press.
+pub(super) fn tab_close_target(bar: &TabBar, (x, y): (f32, f32), button: u8) -> Option<usize> {
+    let seg = bar.segments.iter().find(|s| rect_contains(s.rect, x, y))?;
+    match button {
+        0 => rect_contains(seg.close, x, y).then_some(seg.idx),
+        1 => Some(seg.idx),
+        _ => None,
     }
-    ws.pressed_settings = false;
+}
+
+/// The release of `button`, native or ctl, after `press_tab_close` armed a
+/// close with it: `None` when none is armed, so the release goes on to the
+/// rest of the window. Otherwise the press ends, and the release names the
+/// tab to close only when it lands back where the press would close the
+/// same tab, while no modal owns the pointer.
+pub(super) fn release_tab_close(
+    ws: &mut WindowState,
+    button: u8,
+    bar: impl FnOnce(&WindowState) -> TabBar,
+) -> Option<Option<usize>> {
+    let (_, panes) = ws
+        .pressed_tab_close
+        .take_if(|(pressed, _)| *pressed == button)?;
     let bar = bar(ws);
-    ws.held_buttons.end_own(0);
-    Some(settings_release_action(
-        true,
-        &bar,
-        ws.cursor.x as f32,
-        ws.cursor.y as f32,
-    ))
+    let at = (ws.cursor.x as f32, ws.cursor.y as f32);
+    Some(
+        tab_close_target(&bar, at, button)
+            .filter(|&idx| ws.mux.tab_anchor_panes(idx) == panes)
+            .filter(|_| !modal_owns_pointer(ws)),
+    )
+}
+
+#[cfg(test)]
+mod strip_button_tests {
+    use super::{NewTabHoverTarget, press_strip_button, release_strip_button};
+
+    fn strip() -> kettle_render::TabBar {
+        let mut bar = kettle_render::TabBar::hidden();
+        bar.height = 28.0;
+        bar.band = (0.0, 0.0, 800.0, 28.0);
+        bar.search = (8.0, 0.0, 28.0, 28.0);
+        bar.new_tab = (40.0, 0.0, 28.0, 28.0);
+        bar.new_tab_menu = (68.0, 0.0, 20.0, 28.0);
+        bar
+    }
+
+    fn at(ws: &mut crate::window_state::WindowState, (x, y): (f32, f32)) {
+        ws.cursor = winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y));
+    }
+
+    /// `+` and Find act on a release back over themselves and nowhere else:
+    /// pressing does nothing yet, dragging off and releasing cancels, and
+    /// releasing over the other button does not run it. The `▾` is not
+    /// theirs, and a release with nothing armed goes on to the window.
+    #[test]
+    fn plus_and_find_act_on_a_release_over_themselves() {
+        let bar = strip();
+        let mut ws = crate::window_state::WindowState::new(0, crate::mux::Mux::new());
+        assert_eq!(release_strip_button(&mut ws, |_| strip()), None);
+        assert!(
+            !press_strip_button(&mut ws, &bar, (78.0, 14.0)),
+            "the menu button"
+        );
+        assert!(
+            !press_strip_button(&mut ws, &bar, (400.0, 14.0)),
+            "empty strip"
+        );
+        for (button, target, other) in [
+            ((54.0, 14.0), NewTabHoverTarget::Plus, (22.0, 14.0)),
+            ((22.0, 14.0), NewTabHoverTarget::Search, (54.0, 14.0)),
+        ] {
+            ws.held_buttons.pressed(0, None, (0, 0));
+            assert!(press_strip_button(&mut ws, &bar, button));
+            assert!(
+                ws.pressed_new_tab || ws.pressed_search,
+                "{target:?} shows pressed"
+            );
+            at(&mut ws, button);
+            assert_eq!(
+                release_strip_button(&mut ws, |_| strip()),
+                Some(Some(target))
+            );
+            assert!(!ws.pressed_new_tab && !ws.pressed_search);
+            assert_eq!(ws.held_buttons.dragging(), None, "the press is over");
+            assert_eq!(release_strip_button(&mut ws, |_| strip()), None, "once");
+            // Press, drag off and release: cancelled.
+            for off in [(400.0, 14.0), (54.0, 200.0), other] {
+                assert!(press_strip_button(&mut ws, &bar, button));
+                at(&mut ws, off);
+                assert_eq!(
+                    release_strip_button(&mut ws, |_| strip()),
+                    Some(None),
+                    "{target:?} released at {off:?}"
+                );
+            }
+        }
+        // A modal that opened while the button was held keeps the release.
+        assert!(press_strip_button(&mut ws, &bar, (54.0, 14.0)));
+        at(&mut ws, (54.0, 14.0));
+        ws.palette_input = Some((crate::text_editor::TextEditor::default(), 0));
+        assert_eq!(release_strip_button(&mut ws, |_| strip()), Some(None));
+    }
 }
 
 /// What in the tab bar is under the pointer. A change between two pointer
 /// moves calls for a redraw.
-pub(super) type TabBarHover = (Option<usize>, Option<usize>, bool, bool, bool, bool);
+pub(super) type TabBarHover = (
+    Option<usize>,
+    Option<usize>,
+    bool,
+    bool,
+    bool,
+    bool,
+    Option<bool>,
+);
 
 pub(super) fn tab_bar_hover(ws: &WindowState) -> TabBarHover {
     (
@@ -1295,37 +1973,63 @@ pub(super) fn tab_bar_hover(ws: &WindowState) -> TabBarHover {
         ws.hovered_tab_idx,
         ws.hovered_new_tab,
         ws.hovered_new_tab_menu,
-        ws.hovered_settings,
+        ws.hovered_linux_new_tab_split_menu,
         ws.hovered_search,
+        ws.hovered_scroll_arrow,
     )
+}
+
+/// The physical pointer where the window's chrome sees it: nowhere while a
+/// modal owns the pointer. The modal takes every press there (it closes, or
+/// ignores it), so no tab, `✕`, button or window control under it lights up
+/// or takes the hand cursor.
+pub(super) fn chrome_pointer(ws: &WindowState) -> Option<(f32, f32)> {
+    ws.native_pointer
+        .filter(|_| !modal_owns_pointer(ws))
+        .map(|p| (p.x as f32, p.y as f32))
 }
 
 /// Point the tab bar's hover at what lies under the pointer on `bar`: a
 /// tab, its `✕`, or one of the strip's buttons. Returns the strip button
-/// hovered, if any, and whether the hover changed.
+/// hovered, if any, and whether the hover changed. While a modal owns the
+/// pointer nothing in the strip is hovered, so opening one clears the hover
+/// already shown.
 pub(super) fn hover_tab_bar(
     ws: &mut WindowState,
     bar: &TabBar,
 ) -> (Option<NewTabHoverTarget>, bool) {
     let before = tab_bar_hover(ws);
     let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-    ws.hovered_tab_idx = bar.hovered_tab_idx;
-    ws.hovered_close_idx = hovered_close_button(&bar.segments, x, y);
-    let target = new_tab_hover_target(bar, x, y);
+    let modal = modal_owns_pointer(ws);
+    ws.hovered_tab_idx = bar.hovered_tab_idx.filter(|_| !modal);
+    ws.hovered_close_idx = hovered_close_button(&bar.segments, x, y).filter(|_| !modal);
+    let target = new_tab_hover_target(bar, x, y).filter(|_| !modal);
     ws.hovered_new_tab = target == Some(NewTabHoverTarget::Plus);
     ws.hovered_new_tab_menu = target == Some(NewTabHoverTarget::Menu);
-    ws.hovered_settings = target == Some(NewTabHoverTarget::Settings);
+    ws.hovered_linux_new_tab_split_menu = target == Some(NewTabHoverTarget::SplitMenu);
     ws.hovered_search = target == Some(NewTabHoverTarget::Search);
+    ws.hovered_scroll_arrow = scroll_arrow_at(bar, x, y).filter(|_| !modal);
     (target, tab_bar_hover(ws) != before)
 }
 
+/// The overflow arrow at `(x, y)`, from the rects a press uses: `Some(true)`
+/// for forward, `Some(false)` for back.
+pub(super) fn scroll_arrow_at(bar: &TabBar, x: f32, y: f32) -> Option<bool> {
+    [(bar.scroll_left, false), (bar.scroll_right, true)]
+        .into_iter()
+        .find(|(arrow, _)| arrow.2 > 0.0 && arrow.3 > 0.0 && rect_contains(*arrow, x, y))
+        .map(|(_, forward)| forward)
+}
+
 pub(super) fn new_tab_hover_target(bar: &TabBar, x: f32, y: f32) -> Option<NewTabHoverTarget> {
-    if settings_button_at(bar, x, y) {
-        Some(NewTabHoverTarget::Settings)
-    } else if search_button_at(bar, x, y) {
+    if search_button_at(bar, x, y) {
         Some(NewTabHoverTarget::Search)
     } else if bar.new_tab_menu.2 > 0.0 && rect_contains(bar.new_tab_menu, x, y) {
         Some(NewTabHoverTarget::Menu)
+    } else if bar.linux_new_tab_split_menu.2 > 0.0
+        && rect_contains(bar.linux_new_tab_split_menu, x, y)
+    {
+        Some(NewTabHoverTarget::SplitMenu)
     } else if rect_contains(bar.new_tab, x, y) {
         Some(NewTabHoverTarget::Plus)
     } else {
@@ -1519,16 +2223,21 @@ fn new_tab_dropdown_visible() -> bool {
 
 /// The empty title-bar space, in points, kept between the last tab (or `›`)
 /// and the trailing controls so there is always somewhere to move the window
-/// from and to double-click. 48 points is half again a 28-32 point title bar:
-/// wider than any control beside it, so a press-and-drag or a double-click
-/// (which allows 4 points of travel) lands there without aiming, and still
-/// under 4% of a 1280-point window.
+/// from and to double-click.
 pub(super) const TITLEBAR_DRAG_LANE: f32 = 48.0;
 
 /// The least the drag lane narrows to, in points, in a window too narrow for
-/// a minimum-width tab beside the full lane: a lone tab narrows below
-/// `tab-min-width` only once the lane is down to this.
+/// a minimum-width tab beside the full lane.
 pub(super) const TITLEBAR_DRAG_LANE_FLOOR: f32 = 16.0;
+
+/// Per-side empty drag space, in points, reserved equally on both sides of
+/// the centered macOS title-bar tab cluster so split tabs share the window's
+/// midline while leaving generous drag affordance at both ends.
+pub(super) const TITLEBAR_DRAG_LANE_SIDE: f32 = 24.0;
+
+/// Minimum per-side drag reserve, in points, before a narrowing macOS window
+/// falls back to the uncentered lane.
+pub(super) const TITLEBAR_DRAG_LANE_SIDE_FLOOR: f32 = 8.0;
 
 /// The room a title-bar strip lays its tabs out in, all in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1653,6 +2362,10 @@ pub(super) fn titlebar_tab_layout(
         width: layout.width,
         arrow: layout.arrow_width,
         strip,
+        lead: 0.0,
+        drag: lane.drag,
+        floor: lane.floor,
+        lane: (0, 0),
         seen: Some((active, n, slots, bits)),
         held: None,
     };
@@ -1733,10 +2446,10 @@ pub(super) fn horizontal_tab_lane(band: Rect, reservations: (f32, f32)) -> Rect 
 pub(super) struct HorizontalTabGeometry {
     pub arrow_rect: Rect,
     pub plus_rect: Rect,
+    /// The GNOME header's joined split dropdown beside `+`, zero elsewhere.
+    pub split_menu_rect: Rect,
     /// The GNOME header's Find button, zero elsewhere.
     pub search_rect: Rect,
-    /// The macOS title bar's Settings gear, zero elsewhere.
-    pub settings_rect: Rect,
     /// How far into the lane the tabs start: past the GNOME header's
     /// leading `+`, and zero on every other strip. `layout` positions count
     /// from there.
@@ -1788,11 +2501,12 @@ pub(super) fn horizontal_tab_geometry_in(
     } else {
         lane.3
     };
-    let (arrow_rect, plus_rect, search_rect, lead, mut button_w) = if linux {
+    let (arrow_rect, plus_rect, split_menu_rect, search_rect, lead, button_w) = if linux {
         let controls = linux_header_tab_controls(lane, scale, new_tab_dropdown_visible());
         (
             controls.menu,
             controls.plus,
+            controls.split_menu,
             controls.search,
             controls.lead,
             controls.trail,
@@ -1803,17 +2517,107 @@ pub(super) fn horizontal_tab_geometry_in(
         } else {
             horizontal_new_tab_controls(lane, scale, new_tab_dropdown_visible())
         };
-        (menu, plus, (0.0, 0.0, 0.0, 0.0), 0.0, reserve)
+        (
+            menu,
+            plus,
+            (0.0, 0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, 0.0),
+            0.0,
+            reserve,
+        )
     };
-    // Only a macOS title bar gets the gear: Linux's header and plain strips
-    // keep Settings in their `≡` / `▾` menus. It goes first as the window
-    // narrows, before the drag lane or a tab gives way.
-    let mut settings_rect = (0.0, 0.0, 0.0, 0.0);
     if titlebar && !linux {
-        let room = titlebar_tab_room(n, min, arrow, cfg.scroll_tabbar) + drag;
-        let (rect, extra) = titlebar_settings_control(plus_rect, lane.2, button_w, scale, room);
-        settings_rect = rect;
-        button_w += extra;
+        let lane_key = (lane.0.to_bits(), lane.2.to_bits());
+        if hold
+            && let Some(held) = state.held
+            && held.tabs == n
+            && held.lane == lane_key
+        {
+            let held_strip = f32::from_bits(held.strip);
+            let titlebar_lane = TitlebarLane {
+                strip: held_strip,
+                arrow,
+                min,
+                drag: held.drag,
+                floor: held.floor,
+                scroll: cfg.scroll_tabbar,
+            };
+            let layout = titlebar_tab_layout(n, active, &titlebar_lane, state, true);
+            if state.held.is_some() {
+                state.lead = held.lead;
+                state.drag = held.drag;
+                state.floor = held.floor;
+                state.lane = lane_key;
+                return HorizontalTabGeometry {
+                    arrow_rect,
+                    plus_rect,
+                    split_menu_rect,
+                    search_rect,
+                    lead: held.lead,
+                    strip: held_strip,
+                    layout,
+                };
+            }
+        }
+        let window_w = lane.0 + lane.2;
+        let base_side = lane.0.max(button_w);
+        let need = titlebar_tab_room(n, min, arrow, cfg.scroll_tabbar);
+        let centered_span = window_w - 2.0 * base_side;
+        let full_side = TITLEBAR_DRAG_LANE_SIDE * scale;
+        let floor_side = TITLEBAR_DRAG_LANE_SIDE_FLOOR * scale;
+        let (lead, strip, used_drag, used_floor, layout) =
+            if centered_span >= need + 2.0 * floor_side {
+                let drag_side = ((centered_span - need) * 0.5).clamp(floor_side, full_side);
+                let side_reserve = base_side + drag_side;
+                let lead = (side_reserve - lane.0).max(0.0);
+                let strip = (window_w - 2.0 * side_reserve).max(0.0);
+                let titlebar_lane = TitlebarLane {
+                    strip,
+                    arrow,
+                    min,
+                    drag: 0.0,
+                    floor: 0.0,
+                    scroll: cfg.scroll_tabbar,
+                };
+                (
+                    lead,
+                    strip,
+                    0.0,
+                    0.0,
+                    titlebar_tab_layout(n, active, &titlebar_lane, state, hold),
+                )
+            } else {
+                let strip = tab_segment_strip_width(lane.2, button_w, 0.0);
+                let floor = TITLEBAR_DRAG_LANE_FLOOR * scale;
+                let titlebar_lane = TitlebarLane {
+                    strip,
+                    arrow,
+                    min,
+                    drag,
+                    floor,
+                    scroll: cfg.scroll_tabbar,
+                };
+                (
+                    0.0,
+                    strip,
+                    drag,
+                    floor,
+                    titlebar_tab_layout(n, active, &titlebar_lane, state, hold),
+                )
+            };
+        state.lead = lead;
+        state.drag = used_drag;
+        state.floor = used_floor;
+        state.lane = lane_key;
+        return HorizontalTabGeometry {
+            arrow_rect,
+            plus_rect,
+            split_menu_rect,
+            search_rect,
+            lead,
+            strip,
+            layout,
+        };
     }
     let strip = tab_segment_strip_width(lane.2 - lead, button_w, 0.0);
     let layout = if titlebar {
@@ -1832,9 +2636,67 @@ pub(super) fn horizontal_tab_geometry_in(
     HorizontalTabGeometry {
         arrow_rect,
         plus_rect,
+        split_menu_rect,
         search_rect,
-        settings_rect,
         lead,
+        strip,
+        layout,
+    }
+}
+
+/// Centered Row 1 title lane for a two-row GNOME header bar.
+pub(super) fn linux_header_title_rect(
+    header_band: Rect,
+    scale: f32,
+    button_layout: &crate::window_buttons::ButtonLayout,
+) -> Rect {
+    let lane = horizontal_tab_lane(
+        header_band,
+        button_layout.reservations(header_band.2, header_band.3),
+    );
+    let controls = linux_header_tab_controls(lane, scale, new_tab_dropdown_visible());
+    let left = lane.0 + controls.lead + 8.0;
+    let right = (lane.0 + lane.2 - controls.trail - 8.0).max(left);
+    let raw = (left, header_band.1, right - left, header_band.3);
+    centered_title_lane(raw, header_band.0 + header_band.2 * 0.5)
+}
+
+/// Layout of a two-row GNOME header bar: Row 1 holds `+`, `🔍`, `≡`, window
+/// controls, and the centered active title; Row 2 holds full-width tabs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn linux_two_row_tab_geometry_in(
+    band: Rect,
+    tab_row_y: f32,
+    tab_row_h: f32,
+    scale: f32,
+    (n, active): (usize, usize),
+    button_layout: &crate::window_buttons::ButtonLayout,
+    cfg: &Config,
+    (state, hold): (&mut TitlebarStrip, bool),
+) -> HorizontalTabGeometry {
+    let header_h = (tab_row_y - band.1).max(LINUX_HEADER_HEIGHT * scale);
+    let header_band = (band.0, band.1, band.2, header_h);
+    let header_lane = horizontal_tab_lane(
+        header_band,
+        button_layout.reservations(header_band.2, header_band.3),
+    );
+    let controls = linux_header_tab_controls(header_lane, scale, new_tab_dropdown_visible());
+    let strip = band.2.max(0.0);
+    let lane = TitlebarLane {
+        strip,
+        arrow: tab_row_h.max(1.0),
+        min: cfg.tab_min_width * scale,
+        drag: 0.0,
+        floor: 0.0,
+        scroll: cfg.scroll_tabbar,
+    };
+    let layout = titlebar_tab_layout(n, active, &lane, state, hold);
+    HorizontalTabGeometry {
+        arrow_rect: controls.menu,
+        plus_rect: controls.plus,
+        split_menu_rect: controls.split_menu,
+        search_rect: controls.search,
+        lead: 0.0,
         strip,
         layout,
     }
@@ -1853,15 +2715,24 @@ pub(super) fn tear_off_destination_tab(
     if cfg.tab_bar_pos.is_vertical() || !header.1 {
         return band;
     }
-    let reservations = if header.0 {
-        buttons.reservations(band.2, band.3)
-    } else {
-        (0.0, 0.0)
-    };
-    let lane = horizontal_tab_lane(band, reservations);
-    let geometry = horizontal_tab_geometry(lane, scale, header, (1, 0), cfg);
+    if header.0 {
+        let header_h = LINUX_HEADER_HEIGHT * scale;
+        if cfg.tab_bar == TabBarMode::Always && band.3 > header_h + 0.5 {
+            return (band.0, band.1 + header_h, band.2, band.3 - header_h);
+        }
+        let reservations = buttons.reservations(band.2, band.3);
+        let lane = horizontal_tab_lane(band, reservations);
+        let geometry = horizontal_tab_geometry(lane, scale, header, (1, 0), cfg);
+        return (
+            lane.0 + geometry.lead + geometry.layout.xs[0].unwrap_or(0.0),
+            band.1,
+            geometry.layout.last_width,
+            band.3,
+        );
+    }
+    let geometry = horizontal_tab_geometry(band, scale, header, (1, 0), cfg);
     (
-        lane.0 + geometry.lead + geometry.layout.xs[0].unwrap_or(0.0),
+        band.0 + geometry.lead + geometry.layout.xs[0].unwrap_or(0.0),
         band.1,
         geometry.layout.last_width,
         band.3,
@@ -1884,10 +2755,10 @@ pub(super) fn titlebar_tear_off_grab_x(
     f64::from(tab.0) + in_tab.clamp(f64::from(margin), f64::from((tab.2 - margin).max(margin)))
 }
 
-/// The shortcut shown on tab `index`: whatever key the bindings give "go to
-/// tab N" (Cmd+N on macOS and Alt+N elsewhere by default, or the user's own),
-/// so the tab bar teaches the shortcut on every platform. Only the first nine
-/// tabs have one.
+/// The shortcut shown in the tooltip for tab `index`: whatever key the
+/// bindings give "go to tab N" (Cmd+N on macOS and Alt+N elsewhere by
+/// default, or the user's own), so the tab bar teaches the shortcut on every
+/// platform. Only the first nine tabs have one.
 pub(super) fn tab_goto_hint(
     bindings: &kettle_config::keybinds::Bindings,
     index: usize,
@@ -1935,4 +2806,147 @@ pub(super) fn tab_render_activity(
             }
         })
         .unwrap_or(RenderTabActivity::Normal)
+}
+
+/// Keycap badge text for tab `index` (`0..9`) under the exact held modifier
+/// set `held`, respecting user keybind overrides (e.g. `"1"` for `Cmd+1` or
+/// `Alt+1`, `"F1"` for `Ctrl+F1`).
+pub(super) fn tab_peek_label_for_held_mods(
+    bindings: &kettle_config::keybinds::Bindings,
+    held: kettle_config::keybinds::Mods,
+    index: usize,
+) -> Option<String> {
+    if held.is_empty() || index >= 9 {
+        return None;
+    }
+    let action = Action::GotoTab(index as u8);
+    bindings
+        .iter()
+        .filter(|(trigger, bound)| *bound == &action && trigger.mods == held)
+        .filter_map(|(trigger, _)| {
+            let full = trigger.label();
+            let keypart = if full.ends_with("++") || full == "+" {
+                "+"
+            } else {
+                full.rsplit('+').next().unwrap_or("")
+            };
+            (!keypart.is_empty()).then(|| keypart.to_string())
+        })
+        .min_by_key(|keypart| {
+            let alnum = keypart.len() == 1 && keypart.chars().all(|c| c.is_ascii_alphanumeric());
+            (!alnum, keypart.len(), keypart.clone())
+        })
+}
+
+impl App {
+    /// Whether `ws` may currently display modifier-hold horizontal tab peek
+    /// badges. Only checks `hovered_link_at_cursor` when `check_link_hover` is
+    /// requested (event-driven; never called from `about_to_wait_inner`).
+    pub(super) fn tab_hint_peek_eligible(&self, ws: &WindowState, check_link_hover: bool) -> bool {
+        if !ws.window_focused
+            || self.any_modal_open(ws)
+            || ws.context_menu.is_some()
+            || ws.editing_title.is_some()
+            || ws.confirm_dialog.is_some()
+            || self.cfg.tab_bar_pos.is_vertical()
+            || ws.mux.tabs.len() <= 1
+            || self.tab_bar_h(ws) <= 0.0
+        {
+            return false;
+        }
+        let held = super::keyboard::to_mods(ws.mods);
+        if held.is_empty() {
+            return false;
+        }
+        let limit = ws.mux.tabs.len().min(9);
+        let any_bound = (0..limit)
+            .any(|idx| tab_peek_label_for_held_mods(&self.cfg.keybinds, held, idx).is_some());
+        if !any_bound {
+            return false;
+        }
+        if check_link_hover
+            && self.hovered_link_at_cursor(ws).is_some()
+            && super::links::link_click_opens(self.cfg.link_single_click, ws.mods)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Synchronize `ws.tab_hint_peek` after modifier changes or eligibility
+    /// transitions. Arms a `0..255 ms` fade-in when entering eligibility.
+    pub(super) fn sync_tab_hint_peek(&mut self, ws: &mut WindowState, now: std::time::Instant) {
+        let held = super::keyboard::to_mods(ws.mods);
+        let limit = ws.mux.tabs.len().min(9);
+        let has_mod_match = !held.is_empty()
+            && (0..limit)
+                .any(|idx| tab_peek_label_for_held_mods(&self.cfg.keybinds, held, idx).is_some());
+        if !has_mod_match {
+            if ws.tab_hint_peek.reset()
+                && let Some(window) = &ws.window
+            {
+                window.request_redraw();
+            }
+            return;
+        }
+        if !self.tab_hint_peek_eligible(ws, true) {
+            if ws.tab_hint_peek.suppress()
+                && let Some(window) = &ws.window
+            {
+                window.request_redraw();
+            }
+            return;
+        }
+        if ws.tab_hint_peek.is_hidden() {
+            ws.tab_hint_peek.begin(now);
+        }
+    }
+
+    fn horizontal_tab_peek_badges(
+        &self,
+        ws: &WindowState,
+        bar: &TabBar,
+    ) -> Vec<kettle_render::TabPeekBadge> {
+        let alpha = ws
+            .tab_hint_peek
+            .alpha(std::time::Instant::now(), !self.motion_allowed());
+        if alpha <= 0.0 || bar.lone_title || !self.tab_hint_peek_eligible(ws, false) {
+            return Vec::new();
+        }
+        let held = super::keyboard::to_mods(ws.mods);
+        let scale = ws
+            .window
+            .as_deref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let line_h = self.overlay_text_line_height(ws);
+        let text_scale = if ws.macos_titlebar_tabs {
+            kettle_render::titlebar_tab_text_scale(
+                bar.tab_row_height(),
+                line_h,
+                scale,
+                !bar.lone_title,
+            )
+        } else {
+            1.0
+        };
+        let cell = (
+            self.overlay_text_cell_width(ws) * text_scale,
+            line_h * text_scale,
+        );
+        let inset_pill = bar.in_titlebar || bar.linux_header;
+        bar.segments
+            .iter()
+            .filter_map(|seg| {
+                let label = tab_peek_label_for_held_mods(&self.cfg.keybinds, held, seg.idx)?;
+                let rect =
+                    kettle_render::tab_peek_badge_rect(seg.rect, inset_pill, &label, cell, scale)?;
+                Some(kettle_render::TabPeekBadge {
+                    idx: seg.idx,
+                    rect,
+                    label,
+                    alpha,
+                })
+            })
+            .collect()
+    }
 }

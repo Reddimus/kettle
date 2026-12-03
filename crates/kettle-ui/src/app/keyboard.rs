@@ -150,6 +150,18 @@ pub(super) fn stamp_accepted_input(
 /// window had all painted; any other pane's output, and output that was
 /// already streaming, is not this key's echo (see `crate::typed_echo`).
 pub(super) fn note_keystroke(ws: &mut WindowState, at: std::time::Instant, recipients: &[u64]) {
+    let mut dismissed = false;
+    for id in recipients {
+        if let Some(pane) = ws.mux.panes.get_mut(id) {
+            dismissed |= pane.osc52_notice.dismiss_copy();
+        }
+    }
+    if dismissed {
+        ws.accessibility_pending = true;
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
     ws.last_typed = Some(at);
     let seen = &ws.seen_output_gen;
     let panes = &ws.mux.panes;
@@ -406,6 +418,8 @@ pub(super) fn parse_ui_key(token: &str) -> Option<(ModifiersState, Key)> {
                 | NamedKey::ArrowRight
                 | NamedKey::Home
                 | NamedKey::End
+                | NamedKey::PageUp
+                | NamedKey::PageDown
                 | NamedKey::F3
         ) | Key::Character(_)
     ) {
@@ -738,7 +752,10 @@ pub(super) fn remember_closing_key(
 /// A Kettle modal whose keys do not all repeat (see `modal_repeat_is_inert`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModalRepeat {
-    ConfirmDialog,
+    /// `vim_nav`: `vim-menu-nav` is on, so `j`/`k` and Ctrl+D/U scroll.
+    ConfirmDialog {
+        vim_nav: bool,
+    },
     /// `vim_nav`: `vim-menu-nav` is on, so `j`/`k` and Ctrl+D/U move.
     ContextMenu {
         vim_nav: bool,
@@ -787,21 +804,28 @@ pub(super) fn modal_repeat_is_inert(
         )
     };
     let letter = |key: &Key, letters: &[&str]| matches!(key, Key::Character(c) if letters.iter().any(|l| c.eq_ignore_ascii_case(l)));
+    // With vim-menu-nav, `j`/`k` and Ctrl+D/U/F/B move as the arrows and page
+    // keys do.
+    let vim_move = |vim_nav: bool, key: &Key| {
+        vim_nav
+            && if ctrl {
+                letter(key, &["d", "u", "f", "b"])
+            } else {
+                letter(key, &["j", "k"])
+            }
+    };
     match modal {
         // Rows are also picked by mnemonic letters and vim `l`; only the
         // highlight moves repeat: arrows, and with vim-menu-nav `j`/`k` and
-        // Ctrl+D/U half pages. Without it, `j` and `k` are mnemonics.
-        ModalRepeat::ContextMenu { vim_nav } => {
-            let vim_move = vim_nav
-                && if ctrl {
-                    letter(key, &["d", "u"])
-                } else {
-                    letter(key, &["j", "k"])
-                };
-            !(moves(key) || vim_move)
+        // Ctrl+D/U/F/B pages. Without it, `j` and `k` are mnemonics.
+        ModalRepeat::ContextMenu { vim_nav } => !(moves(key) || vim_move(vim_nav, key)),
+        // A dialog's letters and Enter/Space answer it; focus moves (`h`/`l`
+        // too under vim-menu-nav) and scrolls repeat.
+        ModalRepeat::ConfirmDialog { vim_nav } => {
+            !(moves(key)
+                || vim_move(vim_nav, key)
+                || (vim_nav && !ctrl && letter(key, &["h", "l"])))
         }
-        // A dialog's letters and Enter/Space answer it; focus moves repeat.
-        ModalRepeat::ConfirmDialog => !moves(key),
         // The query is typed text; only Enter runs the selection.
         ModalRepeat::Palette => matches!(key, Key::Named(NamedKey::Enter)),
         // Like the palette, but a held Tab must not flip between the sides

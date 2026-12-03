@@ -21,11 +21,13 @@ on:
       - ".github/workflows/**"
       - ".github/labeler.yml"
       - ".github/dependabot.yml"
+      - "scripts/install-ci-linux-deps.sh"
   pull_request:
     paths:
       - ".github/workflows/**"
       - ".github/labeler.yml"
       - ".github/dependabot.yml"
+      - "scripts/install-ci-linux-deps.sh"
 
 permissions:
   contents: read
@@ -81,10 +83,7 @@ jobs:
           ACTION_REF_PATTERN: '^\s*(?:-\s*)?uses:\s+(?!\./)(?![^@[:space:]]+@[0-9a-f]{40}(?:[[:space:]]|$))'
       - name: Install shellcheck
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
+        run: scripts/install-ci-linux-deps.sh shellcheck
       # Download a fixed actionlint release and authenticate the archive before
       # extracting it. Avoid executing a mutable raw.githubusercontent.com script.
       - name: Run actionlint

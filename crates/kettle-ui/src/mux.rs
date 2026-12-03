@@ -36,10 +36,21 @@ const TERM_EVENT_QUEUE_DEPTH: usize = 1024;
 /// a worker so a child that stops reading cannot block the window thread.
 const PTY_INPUT_QUEUE_DEPTH: usize = 64;
 const PTY_INPUT_WRITE_CHUNK_BYTES: usize = 8 * 1024;
-// `LOCAL_PASTE_MAX` is 4 MiB; leave room for the bracketed-paste envelope and
-// a small amount of already-queued interactive input.
-pub(crate) const MAX_USER_INPUT_MESSAGE_BYTES: usize = kettle_core::term::MAX_LOCAL_ECHO_BYTES;
+/// One user input message other than a paste: 4 MiB with room for framing.
+pub(crate) const MAX_USER_INPUT_MESSAGE_BYTES: usize = 4 * 1024 * 1024 + 64;
+/// One paste: the largest `paste-max-bytes` allows, with its bracketed-paste
+/// envelope. The configured limit is enforced before the paste is encoded.
+pub(crate) const MAX_PASTE_MESSAGE_BYTES: usize = kettle_core::term::MAX_LOCAL_ECHO_BYTES;
+const _: () = assert!(
+    kettle_config::PASTE_MAX_BYTES_LIMIT + 12 <= MAX_PASTE_MESSAGE_BYTES
+        && MAX_USER_INPUT_MESSAGE_BYTES <= MAX_PASTE_MESSAGE_BYTES
+);
+/// Leaves room for a small amount of interactive input behind a full message.
 const MAX_QUEUED_USER_INPUT_BYTES: usize = MAX_USER_INPUT_MESSAGE_BYTES + 64 * 1024;
+/// What a paste may queue past one ordinary message: one paste of the
+/// largest size. That part is charged here, so input typed behind a large
+/// paste still finds the room the user lane keeps.
+const MAX_QUEUED_PASTE_EXCESS_BYTES: usize = MAX_PASTE_MESSAGE_BYTES - MAX_USER_INPUT_MESSAGE_BYTES;
 // A 1 MiB OSC 52 clipboard payload expands to roughly 1.34 MiB after base64.
 const MAX_PROTOCOL_REPLY_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_QUEUED_PROTOCOL_REPLY_BYTES: usize = 2 * 1024 * 1024;
@@ -334,12 +345,19 @@ struct QueuedPtyInput {
     bytes: Arc<[u8]>,
     echo: Option<kettle_core::term::LocalEcho>,
     queued_bytes: Arc<AtomicUsize>,
+    /// A paste's bytes past one ordinary message, and the paste budget they
+    /// are charged to instead of `queued_bytes`.
+    paste_excess: Option<(Arc<AtomicUsize>, usize)>,
 }
 
 impl Drop for QueuedPtyInput {
     fn drop(&mut self) {
+        let excess = self.paste_excess.as_ref().map_or(0, |(_, excess)| *excess);
         self.queued_bytes
-            .fetch_sub(self.bytes.len(), Ordering::AcqRel);
+            .fetch_sub(self.bytes.len() - excess, Ordering::AcqRel);
+        if let Some((budget, excess)) = &self.paste_excess {
+            budget.fetch_sub(*excess, Ordering::AcqRel);
+        }
     }
 }
 
@@ -499,6 +517,8 @@ struct PtyInputQueue {
     user_tx: Sender<QueuedPtyInput>,
     reply_tx: Sender<QueuedPtyInput>,
     queued_user_bytes: Arc<AtomicUsize>,
+    /// The user lane's paste bytes past one ordinary message each.
+    queued_paste_excess: Arc<AtomicUsize>,
     queued_reply_bytes: Arc<AtomicUsize>,
     /// Replies dropped since one last queued: see [`Self::enqueue_reply`].
     dropped_replies: AtomicUsize,
@@ -532,7 +552,15 @@ impl PtyInputQueue {
                     &worker_stop,
                     &worker_waker,
                     &worker_backpressured,
-                    |bytes| pty_stdin.try_write(bytes),
+                    |bytes| {
+                        // Retry when the PTY has room, up to the worker's 1 ms backoff.
+                        let written = pty_stdin.try_write(bytes)?;
+                        if written != 0 {
+                            return Ok(written);
+                        }
+                        pty_stdin.wait_writable(Duration::from_millis(1))?;
+                        pty_stdin.try_write(bytes)
+                    },
                 );
             })
             .context("cannot spawn PTY input worker")?;
@@ -543,6 +571,7 @@ impl PtyInputQueue {
             user_tx,
             reply_tx,
             queued_user_bytes,
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes,
             dropped_replies: AtomicUsize::new(0),
             failed,
@@ -565,6 +594,7 @@ impl PtyInputQueue {
             user_tx,
             reply_tx,
             queued_user_bytes: Arc::new(AtomicUsize::new(0)),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
             dropped_replies: AtomicUsize::new(0),
             failed: Arc::new(AtomicBool::new(false)),
@@ -641,38 +671,51 @@ impl PtyInputQueue {
     }
 
     fn enqueue_user(&self, reporting_mode: TermMode, bytes: Arc<[u8]>) -> PaneInputResult {
-        self.enqueue_user_with_echo(reporting_mode, bytes, None)
+        self.enqueue_user_with_echo(reporting_mode, bytes, None, false)
     }
 
+    /// Queue user input, or with `paste` a paste, which may be as large as
+    /// [`MAX_PASTE_MESSAGE_BYTES`].
     fn enqueue_user_with_echo(
         &self,
         reporting_mode: TermMode,
         bytes: Arc<[u8]>,
         echo: Option<kettle_core::term::LocalEcho>,
+        paste: bool,
     ) -> PaneInputResult {
         let result = self.retry_pending_reports(reporting_mode);
         if !result.is_queued() {
             return result;
         }
-        self.enqueue_user_raw_with_echo(bytes, echo)
+        self.enqueue_user_raw_with_echo(bytes, echo, paste)
     }
 
     fn enqueue_user_raw(&self, bytes: Arc<[u8]>) -> PaneInputResult {
-        self.enqueue_user_raw_with_echo(bytes, None)
+        self.enqueue_user_raw_with_echo(bytes, None, false)
     }
 
     fn enqueue_user_raw_with_echo(
         &self,
         bytes: Arc<[u8]>,
         echo: Option<kettle_core::term::LocalEcho>,
+        paste: bool,
     ) -> PaneInputResult {
-        let required = bytes.len();
+        // A paste charges the user lane as one ordinary message at most;
+        // the rest goes to the paste budget.
+        let (max_message_bytes, excess) = if paste {
+            let excess = bytes.len().saturating_sub(MAX_USER_INPUT_MESSAGE_BYTES);
+            (MAX_PASTE_MESSAGE_BYTES, excess)
+        } else {
+            (MAX_USER_INPUT_MESSAGE_BYTES, 0)
+        };
+        let required = bytes.len() - excess;
         let result = self.enqueue(
             &self.user_tx,
             &self.queued_user_bytes,
-            (MAX_USER_INPUT_MESSAGE_BYTES, MAX_QUEUED_USER_INPUT_BYTES),
+            (max_message_bytes, MAX_QUEUED_USER_INPUT_BYTES),
             PTY_INPUT_QUEUE_DEPTH,
             (bytes, echo),
+            (excess > 0).then_some((&self.queued_paste_excess, MAX_QUEUED_PASTE_EXCESS_BYTES)),
             false,
         );
         if result == PaneInputResult::Backpressured {
@@ -681,6 +724,8 @@ impl PtyInputQueue {
             if self.user_tx.len() < PTY_INPUT_QUEUE_DEPTH
                 && self.queued_user_bytes.load(Ordering::Acquire)
                     <= MAX_QUEUED_USER_INPUT_BYTES.saturating_sub(required)
+                && self.queued_paste_excess.load(Ordering::Acquire)
+                    <= MAX_QUEUED_PASTE_EXCESS_BYTES.saturating_sub(excess)
             {
                 (self.waker)();
             }
@@ -701,6 +746,7 @@ impl PtyInputQueue {
             ),
             PTY_INPUT_QUEUE_DEPTH + MOUSE_RELEASE_RESERVE_DEPTH,
             (bytes, None),
+            None,
             false,
         )
     }
@@ -720,6 +766,7 @@ impl PtyInputQueue {
             ),
             PTY_INPUT_QUEUE_DEPTH,
             (bytes, None),
+            None,
             false,
         );
         match result {
@@ -747,6 +794,9 @@ impl PtyInputQueue {
 
     /// Queue `bytes` on a lane: refused past `max_message_bytes` for one
     /// message, `max_queued_bytes` in all, or `max_depth` messages waiting.
+    /// With a paste `budget`, the bytes past one ordinary message are
+    /// charged to it, at most its `max` in all, instead of to the lane.
+    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &self,
         tx: &Sender<QueuedPtyInput>,
@@ -754,6 +804,7 @@ impl PtyInputQueue {
         (max_message_bytes, max_queued_bytes): (usize, usize),
         max_depth: usize,
         (bytes, echo): (Arc<[u8]>, Option<kettle_core::term::LocalEcho>),
+        budget: Option<(&Arc<AtomicUsize>, usize)>,
         fail_on_reject: bool,
     ) -> PaneInputResult {
         if bytes.is_empty() {
@@ -782,14 +833,30 @@ impl PtyInputQueue {
             }
             return PaneInputResult::Backpressured;
         }
+        let excess = budget.map_or(0, |_| {
+            bytes.len().saturating_sub(MAX_USER_INPUT_MESSAGE_BYTES)
+        });
+        let charged = bytes.len() - excess;
         // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
-        let reserved = queued_bytes.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            current
-                .checked_add(bytes.len())
-                .filter(|next| *next <= max_queued_bytes)
-        });
-        if reserved.is_err() {
+        let reserve = |counter: &AtomicUsize, amount: usize, max: usize| {
+            counter
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    current.checked_add(amount).filter(|next| *next <= max)
+                })
+                .is_ok()
+        };
+        let reserved = reserve(queued_bytes, charged, max_queued_bytes)
+            && match budget {
+                Some((budget, max)) if excess > 0 => {
+                    reserve(budget, excess, max) || {
+                        queued_bytes.fetch_sub(charged, Ordering::AcqRel);
+                        false
+                    }
+                }
+                _ => true,
+            };
+        if !reserved {
             if fail_on_reject {
                 self.fail();
                 return PaneInputResult::Failed;
@@ -801,6 +868,9 @@ impl PtyInputQueue {
             bytes,
             echo,
             queued_bytes: queued_bytes.clone(),
+            paste_excess: budget
+                .filter(|_| excess > 0)
+                .map(|(budget, _)| (budget.clone(), excess)),
         };
         match tx.try_send(message) {
             Ok(()) => PaneInputResult::Queued,
@@ -1000,6 +1070,7 @@ pub(crate) enum PtyOutputClosePhase {
 #[derive(Default)]
 pub(crate) struct Osc52NoticeState {
     pub message: Option<String>,
+    pub copy_deadline: Option<std::time::Instant>,
     pub revision: u64,
     pub last_copy: Option<std::time::Instant>,
     pub denied_read: bool,
@@ -1108,14 +1179,6 @@ pub struct Pane {
     /// to the PTY. Unix input policy accepts it only when its pid still matches
     /// a fresh `tcgetpgrp` snapshot; Windows combines it with OSC 133 state.
     pub foreground_process: Option<kettle_remote::ForegroundProcess>,
-    /// Document row (see `kettle_core::restore::primary_end_row`) before which
-    /// this pane's primary grid may still hold a remote session's output,
-    /// recorded when the pane stops counting as remote, or when restore
-    /// replays output saved as remote. It never moves back, so with
-    /// `restore-scrollback-remote` off those rows stay out of the saved output
-    /// after `ssh` exits, until eviction, a scrollback clear or a reset has
-    /// taken every one of them out of the grid.
-    pub remote_output_end: Option<u64>,
     /// Media shown in this pane with `show`. It moves with the pane, into
     /// another window too.
     pub media_shelf: crate::media::Shelf,
@@ -1139,14 +1202,19 @@ impl Pane {
     /// Everything now in the primary grid may be a remote session's output:
     /// keep it out of the saved output (see [`Pane::remote_output_end`]).
     pub(crate) fn note_remote_output_ended(&mut self) {
-        let end = kettle_core::restore::primary_end_row(
-            &self
-                .term
-                .term
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        self.remote_output_end = Some(self.remote_output_end.map_or(end, |known| known.max(end)));
+        self.term.exclude_output_so_far();
+    }
+
+    /// Document row (see `kettle_core::restore::primary_end_row`) before which
+    /// this pane's primary grid may still hold a remote session's output,
+    /// recorded when the pane stops counting as remote, or when restore
+    /// replays output saved as remote. It never moves back over that output,
+    /// and a width change carries it with the rewrapped rows, so with
+    /// `restore-scrollback-remote` off those rows stay out of the saved output
+    /// after `ssh` exits, until eviction, a scrollback clear or a reset has
+    /// taken every one of them out of the grid.
+    pub(crate) fn remote_output_end(&self) -> Option<u64> {
+        self.term.excluded_output_end()
     }
 
     #[cfg(test)]
@@ -1293,13 +1361,15 @@ impl Pane {
 
     pub fn feed_input_shared(&self, bytes: Arc<[u8]>) -> PaneInputResult {
         let typed_text = crate::typed_echo::is_typed_text(&bytes);
-        self.feed_user_input(bytes, typed_text)
+        self.feed_user_input(bytes, typed_text, false)
     }
 
     /// Write a paste, or keys replayed in one block after one, as user input.
     /// It is the same input as [`Self::feed_input`] except that it is never
     /// typed text, however short: a paste is not one keystroke, so it never
-    /// teaches or arms the typed-echo settle (`crate::typed_echo`).
+    /// teaches or arms the typed-echo settle (`crate::typed_echo`). A paste
+    /// may be as large as [`MAX_PASTE_MESSAGE_BYTES`]; the caller holds it to
+    /// `paste-max-bytes`.
     pub fn feed_paste(&self, bytes: &[u8]) -> PaneInputResult {
         if let Some(result) = pane_input_policy(
             !self.held && self.pty_input.failed(),
@@ -1307,7 +1377,7 @@ impl Pane {
         ) {
             return result;
         }
-        if bytes.len() > MAX_USER_INPUT_MESSAGE_BYTES {
+        if bytes.len() > MAX_PASTE_MESSAGE_BYTES {
             return PaneInputResult::Oversize;
         }
         self.feed_paste_shared(Arc::from(bytes))
@@ -1315,10 +1385,10 @@ impl Pane {
 
     /// [`Self::feed_paste`] for a payload shared between panes.
     pub fn feed_paste_shared(&self, bytes: Arc<[u8]>) -> PaneInputResult {
-        self.feed_user_input(bytes, false)
+        self.feed_user_input(bytes, false, true)
     }
 
-    fn feed_user_input(&self, bytes: Arc<[u8]>, typed_text: bool) -> PaneInputResult {
+    fn feed_user_input(&self, bytes: Arc<[u8]>, typed_text: bool, paste: bool) -> PaneInputResult {
         if let Some(result) = pane_input_policy(
             !self.held && self.pty_input.failed(),
             self.read_only || self.held,
@@ -1329,9 +1399,12 @@ impl Pane {
         let reporting_mode = self.input_reporting_mode();
         self.term
             .with_keyboard_input_admission(&[input], bytes.clone(), |echo| {
-                let result =
-                    self.pty_input
-                        .enqueue_user_with_echo(reporting_mode, bytes.clone(), echo);
+                let result = self.pty_input.enqueue_user_with_echo(
+                    reporting_mode,
+                    bytes.clone(),
+                    echo,
+                    paste,
+                );
                 self.record_user_input(result, !bytes.is_empty());
                 self.record_typed_text(result, typed_text);
                 self.record_bell_answer(result, !bytes.is_empty());
@@ -1371,9 +1444,9 @@ impl Pane {
         let joined: Arc<[u8]> = Arc::from(joined);
         self.term
             .with_keyboard_input_admission(&boundaries, joined.clone(), |echo| {
-                let result = self
-                    .pty_input
-                    .enqueue_user_with_echo(reporting_mode, joined, echo);
+                let result =
+                    self.pty_input
+                        .enqueue_user_with_echo(reporting_mode, joined, echo, false);
                 self.record_user_input(result, nonempty);
                 self.record_typed_text(result, nonempty && typed_text);
                 self.record_bell_answer(result, nonempty);
@@ -1887,6 +1960,28 @@ impl Node {
     /// split's rect (the drag handler, via `ratio_from_pos`) already hold the
     /// divider `MIN_SPLIT_PX` away from either edge; this only rejects the
     /// non-finite and out-of-range values a caller without a rect could pass.
+    /// Equalize the split addressed by `path` and every split inside it, as
+    /// [`Node::equalize`] does for a whole tab. False on a stale path.
+    fn equalize_at(&mut self, path: &[bool]) -> bool {
+        let Some((&go_b, rest)) = path.split_first() else {
+            if matches!(self, Node::Leaf(_)) {
+                return false;
+            }
+            self.equalize();
+            return true;
+        };
+        match self {
+            Node::Split { a, b, .. } => {
+                if go_b {
+                    b.equalize_at(rest)
+                } else {
+                    a.equalize_at(rest)
+                }
+            }
+            Node::Leaf(_) => false,
+        }
+    }
+
     fn set_ratio_at(&mut self, path: &[bool], ratio: f32) -> bool {
         match self {
             Node::Split { ratio: r, a, b, .. } => match path.split_first() {
@@ -2288,6 +2383,15 @@ pub struct DetachedTab {
     pub panes: Vec<(u64, Pane)>,
 }
 
+/// What [`Mux::close_tabs_except`] closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkClosed {
+    /// The tab at this index, as it was when it closed.
+    Tab(usize),
+    /// This pane alone, from a tab that keeps panes opened since.
+    Pane(u64),
+}
+
 pub struct Mux {
     restore_content: std::collections::VecDeque<crate::session_content::PaneContent>,
     restore_divider: String,
@@ -2427,7 +2531,7 @@ impl Mux {
                     output: pane.term.output_generation(),
                     geometry: pane.term.geometry_generation(),
                     remote: pane_saves_as_remote(pane),
-                    remote_end: pane.remote_output_end,
+                    remote_end: pane.remote_output_end(),
                 },
                 None => crate::session_content::PaneContentKey {
                     id,
@@ -2466,7 +2570,7 @@ impl Mux {
                         let first = kettle_core::restore::primary_first_row(&term);
                         match remote_rows(
                             remote_now,
-                            pane.remote_output_end,
+                            pane.remote_output_end(),
                             first,
                             cfg.restore_scrollback_remote,
                         ) {
@@ -2868,7 +2972,6 @@ impl Mux {
                 reconnect_launch: launch.cloned(),
                 remote_context: None,
                 foreground_process: None,
-                remote_output_end: None,
                 agent_attached: false,
                 read_only: false,
                 completion_overlay: cfg.completion_overlay
@@ -3854,6 +3957,15 @@ impl Mux {
             .unwrap_or(false)
     }
 
+    /// Give every pane inside the split addressed by `path` in `tab` an equal
+    /// share, leaving the rest of the tab as it is. False on a stale path.
+    /// Call `resize_all` afterward to update the PTYs.
+    pub fn equalize_split(&mut self, tab: usize, path: &[bool]) -> bool {
+        self.tabs
+            .get_mut(tab)
+            .is_some_and(|t| t.root.equalize_at(path))
+    }
+
     /// Toggle zoom (maximize the focused pane) for the active tab.
     pub fn toggle_zoom(&mut self) {
         let a = self.active;
@@ -4196,6 +4308,31 @@ impl Mux {
         self.relocate_active_tab(to)
     }
 
+    /// Move tab `idx` `delta` places along the bar, wrapping like
+    /// [`Mux::nudge_active_tab`], while the active tab stays active: the tab
+    /// menu moves the tab it was opened on, which need not be the active one.
+    pub fn nudge_tab(&mut self, idx: usize, delta: i32) -> bool {
+        if idx == self.active {
+            return self.nudge_active_tab(delta);
+        }
+        let n = self.tabs.len();
+        if n < 2 || delta == 0 || idx >= n {
+            return false;
+        }
+        let to = (idx as i32 + delta).rem_euclid(n as i32) as usize;
+        let tab = self.tabs.remove(idx);
+        let mut active = self.active;
+        if active > idx {
+            active -= 1;
+        }
+        self.tabs.insert(to, tab);
+        if active >= to {
+            active += 1;
+        }
+        self.active = active;
+        true
+    }
+
     /// Lift the active tab out of the bar and put it back down at `to`,
     /// following it with the focus. Shared by the drag and keyboard paths so
     /// they cannot drift apart on the part that actually reorders.
@@ -4499,6 +4636,39 @@ impl Mux {
             }
         }
         self.tabs.is_empty()
+    }
+
+    /// Close the panes `captured` that are still open outside tab `keep`,
+    /// which becomes the active tab, and say what closed, in order. A tab
+    /// whose every pane is captured closes whole, the last first, so each
+    /// index names the tab it was read for; a tab that has gained panes since
+    /// they were captured loses only the captured ones, and a tab of none
+    /// stays.
+    pub fn close_tabs_except(&mut self, keep: usize, captured: &[u64]) -> Vec<BulkClosed> {
+        let kept = self.tab_anchor_panes(keep);
+        if kept.is_empty() {
+            return Vec::new();
+        }
+        let mut closed = Vec::new();
+        for idx in (0..self.tabs.len()).rev() {
+            let panes = self.tabs[idx].root.leaf_ids();
+            if idx != keep && !panes.is_empty() && panes.iter().all(|id| captured.contains(id)) {
+                self.close_tab_at(idx);
+                closed.push(BulkClosed::Tab(idx));
+            }
+        }
+        for &pane in captured {
+            let Some(idx) = self.tab_index_of_any_pane(&[pane]) else {
+                continue;
+            };
+            if Some(idx) != self.tab_index_of_any_pane(&kept) && self.focus_pane(pane) {
+                self.close_focused();
+                closed.push(BulkClosed::Pane(pane));
+            }
+        }
+        self.active = self.tab_index_of_any_pane(&kept).unwrap_or(0);
+        self.touch_active_tab_seen();
+        closed
     }
 
     /// Open a new tab that duplicates the focused pane's argv + OSC-7
@@ -6733,6 +6903,7 @@ mod node_tests {
                 user_tx,
                 reply_tx,
                 queued_user_bytes: Arc::new(AtomicUsize::new(0)),
+                queued_paste_excess: Arc::new(AtomicUsize::new(0)),
                 queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
                 dropped_replies: AtomicUsize::new(0),
                 failed: Arc::new(AtomicBool::new(false)),
@@ -7373,6 +7544,7 @@ mod node_tests {
             user_tx,
             reply_tx,
             queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
             dropped_replies: AtomicUsize::new(0),
             failed: Arc::new(AtomicBool::new(false)),
@@ -7435,6 +7607,7 @@ mod node_tests {
             user_tx,
             reply_tx,
             queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
             dropped_replies: AtomicUsize::new(0),
             failed: Arc::new(AtomicBool::new(false)),
@@ -7523,6 +7696,73 @@ mod node_tests {
     }
 
     #[test]
+    fn a_large_paste_keeps_the_user_lane_room_and_its_own_budget() {
+        let (user_tx, user_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
+        let (reply_tx, _reply_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
+        let queued_user_bytes = Arc::new(AtomicUsize::new(0));
+        let queued_paste_excess = Arc::new(AtomicUsize::new(0));
+        let queue = PtyInputQueue {
+            pending_focus: Mutex::default(),
+            pending_key_releases: Mutex::default(),
+            user_backpressured: Arc::default(),
+            user_tx,
+            reply_tx,
+            queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: queued_paste_excess.clone(),
+            queued_reply_bytes: Arc::new(AtomicUsize::new(0)),
+            dropped_replies: AtomicUsize::new(0),
+            failed: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            waker: Arc::new(|| {}),
+        };
+        let mode = TermMode::empty();
+        let paste = |len: usize| -> Arc<[u8]> { Arc::from(vec![b'p'; len]) };
+        // The paste budget holds one paste of the largest size. Past it, a
+        // paste waits for the one ahead and gives back what it reserved on
+        // the lane. (The budget is filled by hand: no test allocates 256 MiB.)
+        queued_paste_excess.store(MAX_QUEUED_PASTE_EXCESS_BYTES, Ordering::Release);
+        assert_eq!(
+            queue.enqueue_user_with_echo(mode, paste(MAX_USER_INPUT_MESSAGE_BYTES + 1), None, true),
+            PaneInputResult::Backpressured
+        );
+        assert_eq!(queued_user_bytes.load(Ordering::Acquire), 0);
+        queued_paste_excess.store(0, Ordering::Release);
+        // A 16 MiB paste is one message: the lane is charged one ordinary
+        // message, the paste budget the rest.
+        let large = 16 * 1024 * 1024 + 12;
+        assert_eq!(
+            queue.enqueue_user_with_echo(mode, paste(large), None, true),
+            PaneInputResult::Queued
+        );
+        assert_eq!(
+            queued_user_bytes.load(Ordering::Acquire),
+            MAX_USER_INPUT_MESSAGE_BYTES
+        );
+        assert_eq!(
+            queued_paste_excess.load(Ordering::Acquire),
+            large - MAX_USER_INPUT_MESSAGE_BYTES
+        );
+        // Keys typed behind it still queue, in order.
+        assert_eq!(
+            queue.enqueue_user(mode, Arc::from(&b"k"[..])),
+            PaneInputResult::Queued
+        );
+        // Other input keeps its own limit.
+        assert_eq!(
+            queue.enqueue_user(mode, paste(MAX_USER_INPUT_MESSAGE_BYTES + 1)),
+            PaneInputResult::Oversize
+        );
+        let lane: Vec<_> = user_rx.try_iter().collect();
+        assert_eq!(
+            lane.iter().map(|m| m.bytes.len()).collect::<Vec<_>>(),
+            [large, 1]
+        );
+        drop(lane);
+        assert_eq!(queued_user_bytes.load(Ordering::Acquire), 0);
+        assert_eq!(queued_paste_excess.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn pty_input_queues_preserve_paste_contract_and_drop_unread_replies() {
         let (user_tx, user_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(PTY_INPUT_QUEUE_DEPTH);
@@ -7538,6 +7778,7 @@ mod node_tests {
             user_tx,
             reply_tx,
             queued_user_bytes: queued_user_bytes.clone(),
+            queued_paste_excess: Arc::new(AtomicUsize::new(0)),
             queued_reply_bytes: queued_reply_bytes.clone(),
             dropped_replies: AtomicUsize::new(0),
             failed: failed.clone(),
@@ -7652,6 +7893,7 @@ mod node_tests {
                 echo: None,
                 bytes: user_bytes.clone(),
                 queued_bytes: queued_user_bytes.clone(),
+                paste_excess: None,
             })
             .unwrap();
         drop(user_tx);
@@ -7682,6 +7924,7 @@ mod node_tests {
                             echo: None,
                             bytes: reply_bytes.clone(),
                             queued_bytes: queued_reply_bytes.clone(),
+                            paste_excess: None,
                         })
                         .unwrap();
                 }
@@ -7708,6 +7951,7 @@ mod node_tests {
                 echo: None,
                 bytes: Arc::from(&b"u"[..]),
                 queued_bytes: queued_user_bytes.clone(),
+                paste_excess: None,
             })
             .unwrap();
         drop(user_tx);
@@ -7717,6 +7961,7 @@ mod node_tests {
                     echo: None,
                     bytes: Arc::from(&[byte][..]),
                     queued_bytes: queued_reply_bytes.clone(),
+                    paste_excess: None,
                 })
                 .unwrap();
         }
@@ -8427,6 +8672,51 @@ mod node_tests {
             };
         }
         node
+    }
+
+    /// A double-click on a divider evens out only the split it addresses and
+    /// the splits inside it: the rest of the tab keeps its ratios, and a path
+    /// that no longer names a split changes nothing.
+    #[test]
+    fn equalize_at_evens_out_only_the_addressed_split() {
+        let ratio = |node: &Node| match node {
+            Node::Split { ratio, .. } => *ratio,
+            Node::Leaf(_) => panic!("a split"),
+        };
+        let inner = Node::Split {
+            dir: Dir::Vertical,
+            ratio: 0.8,
+            a: Box::new(Node::Leaf(2)),
+            b: Box::new(Node::Split {
+                dir: Dir::Vertical,
+                ratio: 0.9,
+                a: Box::new(Node::Leaf(3)),
+                b: Box::new(Node::Leaf(4)),
+            }),
+        };
+        let mut root = Node::Split {
+            dir: Dir::Horizontal,
+            ratio: 0.3,
+            a: Box::new(Node::Leaf(1)),
+            b: Box::new(inner),
+        };
+        assert!(root.equalize_at(&[true]));
+        assert_eq!(ratio(&root), 0.3, "the outer split keeps its ratio");
+        let Node::Split { b, .. } = &root else {
+            unreachable!()
+        };
+        assert!(
+            (ratio(b) - 1.0 / 3.0).abs() < 1e-6,
+            "three panes, a third each"
+        );
+        let Node::Split { b: deepest, .. } = b.as_ref() else {
+            unreachable!()
+        };
+        assert_eq!(ratio(deepest), 0.5);
+        assert!(!root.equalize_at(&[false]), "a leaf is no split");
+        assert!(!root.equalize_at(&[true, true, true]), "a stale path");
+        assert!(root.equalize_at(&[]));
+        assert_eq!(ratio(&root), 0.25, "the root evens out the whole tab");
     }
 
     /// A fixed `[0.05, 0.95]` ratio band cannot represent a chain that needs
@@ -10656,6 +10946,55 @@ mod node_tests {
     }
 
     #[test]
+    fn nudging_a_background_tab_keeps_the_active_tab_active() {
+        let tab = |id: u64| Tab {
+            root: Node::Leaf(id),
+            focus: id,
+            title_override: None,
+            zoomed: false,
+            last_output_at: None,
+            last_seen_at: None,
+            bell: false,
+            scaled_zoom_owner: false,
+            generated_group_name: None,
+            lanes: HashMap::new(),
+        };
+        let order = |m: &Mux| m.tabs.iter().map(|t| t.focus).collect::<Vec<_>>();
+        let active = |m: &Mux| m.tabs[m.active].focus;
+        // (active tab, moved tab, delta, order after)
+        for (on, moved, delta, after) in [
+            (1, 3, -1, vec![1, 3, 2, 4]),
+            (1, 2, 1, vec![1, 3, 2, 4]),
+            (4, 1, 1, vec![2, 1, 3, 4]),
+            (3, 2, 1, vec![1, 3, 2, 4]),
+            (2, 3, -1, vec![1, 3, 2, 4]),
+            // Wrapping past either end, as Move Tab Left/Right do.
+            (2, 1, -1, vec![2, 3, 4, 1]),
+            (3, 4, 1, vec![4, 1, 2, 3]),
+        ] {
+            let mut m = Mux::new();
+            m.tabs.extend((1..=4).map(tab));
+            m.active = (on - 1) as usize;
+            assert!(
+                m.nudge_tab((moved - 1) as usize, delta),
+                "{on} {moved} {delta}"
+            );
+            assert_eq!(order(&m), after, "{on} {moved} {delta}");
+            assert_eq!(active(&m), on, "the active tab stays active");
+        }
+        // The active tab itself moves with the focus, as the keys move it.
+        let mut m = Mux::new();
+        m.tabs.extend((1..=3).map(tab));
+        m.active = 1;
+        assert!(m.nudge_tab(1, 1));
+        assert_eq!((order(&m), m.active), (vec![1, 3, 2], 2));
+        assert!(!m.nudge_tab(7, 1), "no such tab");
+        let mut single = Mux::new();
+        single.tabs.push(tab(1));
+        assert!(!single.nudge_tab(0, 1));
+    }
+
+    #[test]
     fn close_tab_at_keeps_active_valid() {
         // Build a 3-tab mux without spawning real terminals.
         let mut m = Mux::new();
@@ -12276,12 +12615,12 @@ mod restore_content_tests {
             vec![PaneContent {
                 remote: false,
                 lines: ["drop", "first", "second"]
-                    .map(|s| (s.into(), false, vec![]))
+                    .map(|s| (s.into(), false, vec![], vec![]))
                     .into(),
             }],
             vec![PaneContent {
                 remote: true,
-                lines: vec![("remote secret".into(), false, vec![])],
+                lines: vec![("remote secret".into(), false, vec![], vec![])],
             }],
         ];
         let mut mux = Mux::new();
@@ -12347,7 +12686,7 @@ mod restore_content_tests {
         };
         let content = vec![vec![PaneContent {
             remote: false,
-            lines: vec![("old content".into(), false, vec![])],
+            lines: vec![("old content".into(), false, vec![], vec![])],
         }]];
         let mut mux = Mux::new();
         let outcome = mux.restore_geometry_with_content(
@@ -12439,7 +12778,7 @@ mod restore_content_tests {
         };
         let content = vec![vec![PaneContent {
             remote: false,
-            lines: vec![("old content".into(), false, vec![])],
+            lines: vec![("old content".into(), false, vec![], vec![])],
         }]];
         let mut mux = Mux::new();
         mux.restore_geometry_with_content(

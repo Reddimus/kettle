@@ -8,7 +8,7 @@ use super::{
     clip_quads, color, composed_bg_alpha, cursor_policy, emit_cell_locked_glyphs, font_features,
     inline_cards, inline_image_clip, pane_backdrop_rect, pane_grid_origin, pane_metrics, rect,
     resolved_cell_foreground_cached, resolved_highlight_foreground_cached, selection_row_span,
-    single_column_text_presentation, visible_selection_rows,
+    visible_selection_rows,
 };
 
 /// A card a frame drew: its pane, its nonce, and the part of it inside its
@@ -91,10 +91,10 @@ pub(crate) fn search_highlight_at(
         .then_some(span.active)
 }
 
-/// Where highlighted runs of cells in bidi rows start and end when the
-/// right-to-left text in them is drawn past their cell edges: the x of a
-/// run's left side, keyed by its viewport row and first visual column, and
-/// of its right side, keyed by its last.
+/// Where highlighted runs of cells start and end when the right-to-left or
+/// Arabic text in them is drawn past their cell edges: the x of a run's left
+/// side, keyed by its viewport row and first visual column, and of its right
+/// side, keyed by its last.
 #[derive(Default)]
 pub(crate) struct HighlightReach {
     left: std::collections::HashMap<(i32, usize), f32>,
@@ -103,12 +103,14 @@ pub(crate) struct HighlightReach {
 
 impl HighlightReach {
     /// Add one viewport row's runs. `cells` are its highlighted cells sorted
-    /// by visual column, each with whether it is right-to-left text; `drawn`
-    /// is the x span each visual column's text is drawn over. A run reaches
-    /// only over its right-to-left text, within `clip`, the pixel columns
+    /// by visual column, each with whether it is right-to-left or Arabic
+    /// text; `drawn` is the x span each visual column's text is drawn over. A
+    /// run reaches only over that text, within `clip`, the pixel columns
     /// that keep the pane's text. The fills at a run's ends take its reach,
-    /// whichever highlight they are, so the run's fill stays one block. Two
-    /// runs reaching into the same gap meet halfway through their overlap.
+    /// whichever highlight they are, so the run's fill stays one block. Text
+    /// drawn across a whole run reaches on into the gap beyond it, which
+    /// that run's fill takes. Two runs reaching into the same gap meet
+    /// halfway through their overlap.
     pub(crate) fn add_row(
         &mut self,
         cells: &[(i32, usize, bool)],
@@ -142,6 +144,12 @@ impl HighlightReach {
                 }
             })
             .collect();
+        for index in 1..runs.len() {
+            runs[index].reach.1 = runs[index].reach.1.max(runs[index - 1].reach.1);
+        }
+        for index in (1..runs.len()).rev() {
+            runs[index - 1].reach.0 = runs[index - 1].reach.0.min(runs[index].reach.0);
+        }
         for index in 1..runs.len() {
             let mut right = runs[index - 1].reach.1.min(runs[index].cells.0);
             let mut left = runs[index].reach.0.max(runs[index - 1].cells.1);
@@ -294,6 +302,94 @@ mod highlight_reach_tests {
             assert_eq!(reach.widen(&mut quad, row, first, last), [None; 2]);
             assert_eq!((quad.pos, quad.size), before, "row {row} {first}..={last}");
         }
+    }
+
+    #[test]
+    fn text_drawn_across_a_whole_run_reaches_on_past_it() {
+        let (ox, cw) = (5.0, 10.0);
+        let mut drawn = vec![None; 10];
+        // Column 0's ligature is drawn over the one-cell runs at columns 2
+        // and 5, ending in column 6; column 9's reaches back past column 3.
+        drawn[0] = Some((5.0, 72.0));
+        drawn[9] = Some((22.0, 105.0));
+        let mut reach = HighlightReach::default();
+        let cells = [(0, 0, true), (0, 2, false), (0, 5, false), (0, 8, false)];
+        reach.add_row(&cells, &drawn, (ox, cw), (0.0, 200.0));
+        reach.add_row(
+            &[(1, 3, false), (1, 9, true)],
+            &drawn,
+            (ox, cw),
+            (0.0, 200.0),
+        );
+        let widened = |row: i32, column: usize| {
+            let mut quad = rect(
+                ox + column as f32 * cw,
+                0.0,
+                cw,
+                10.0,
+                Rgb::new(0, 0, 0),
+                1.0,
+            );
+            reach.widen(&mut quad, row, column, column);
+            (quad.pos[0], quad.pos[0] + quad.size[0])
+        };
+        // Each fill reaches the next run, and the last one under the ink
+        // takes the rest of it: 5..72 is covered without a gap.
+        assert_eq!(widened(0, 0), (5.0, 25.0));
+        assert_eq!(widened(0, 2), (25.0, 55.0));
+        assert_eq!(widened(0, 5), (55.0, 72.0));
+        assert_eq!(widened(0, 8), (85.0, 95.0), "past the ink");
+        // Leftward the same way: 22..105 is covered.
+        assert_eq!(widened(1, 3), (22.0, 45.0));
+        assert_eq!(widened(1, 9), (45.0, 105.0));
+    }
+}
+
+/// The leftmost visual column of the OSC 8 link whose dotted underline is
+/// being drawn, kept across that link's cells. On a bidi row the column comes
+/// from the link's visual runs, which allocate and sort one entry per cell, so
+/// computing it per cell made a wide link quadratic in its width.
+#[derive(Default)]
+struct DottedLinkOrigin(Option<(usize, usize)>);
+
+impl DottedLinkOrigin {
+    /// The origin of the link at `link_index`, computed once per link.
+    fn get(&mut self, link_index: usize, compute: impl FnOnce() -> usize) -> usize {
+        match self.0 {
+            Some((index, vcol)) if index == link_index => vcol,
+            _ => {
+                let vcol = compute();
+                self.0 = Some((link_index, vcol));
+                vcol
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod dotted_link_origin_tests {
+    use super::DottedLinkOrigin;
+
+    /// Every cell of a link gets the origin of its own link, computed once
+    /// per link however wide it is.
+    #[test]
+    fn each_link_computes_its_origin_once() {
+        let mut origin = DottedLinkOrigin::default();
+        let mut computed = Vec::new();
+        let mut seen = Vec::new();
+        for (link_index, width, vcol) in [(1, 6400, 40), (2, 3, 7), (5, 1, 0)] {
+            for _ in 0..width {
+                seen.push(origin.get(link_index, || {
+                    computed.push(link_index);
+                    vcol
+                }));
+            }
+        }
+
+        assert_eq!(computed, [1, 2, 5]);
+        assert_eq!(seen.len(), 6404);
+        assert!(seen[..6400].iter().all(|&v| v == 40));
+        assert_eq!(&seen[6400..], [7, 7, 7, 0]);
     }
 }
 
@@ -474,14 +570,15 @@ pub(crate) struct PendingCursorGlyph {
     /// same mask as the pane, so this pass prepares no glyphon text for it;
     /// `ch` and `text` name it for the damage key.
     pub(crate) builtin: Option<BuiltinCell>,
-    /// The cell's emoji cluster, which the glyph pipeline draws from the
-    /// pane's own images, so the cursor cannot change its size or crop.
+    /// The cell's emoji cluster or fitted symbol, which the glyph pipeline
+    /// draws from the pane's own images, so the cursor cannot change its size
+    /// or crop.
     pub(crate) emoji: Option<EmojiCursorCell>,
 }
 
-/// An emoji cluster's images in the uploaded pane instances: the pane's
-/// terminal rect, the cluster's buffer line (viewport row) and grid column,
-/// and the instance range.
+/// An emoji cluster's images, or a symbol fitted to its cell, in the uploaded
+/// pane instances: the pane's terminal rect, the cluster's buffer line
+/// (viewport row) and grid column, and the instance range.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PaneEmojiCell {
     pub(crate) pane: [f32; 4],
@@ -625,6 +722,30 @@ impl Renderer {
         self.painted_bidi.clone_from(&self.drawn_bidi);
     }
 
+    /// What this frame painted, kept aside while the frame is held for the
+    /// compositor (a CPU window's deferred frame): it reaches
+    /// [`Self::commit_painted_cards`]'s state only when the frame is
+    /// committed, so a frame built meanwhile and not drawn cannot stand in
+    /// for it.
+    pub(crate) fn hold_painted(&self, scene: crate::cursor_patch::SceneFacts) -> HeldPaint {
+        debug_assert_eq!(self.drawn_cards.len(), self.card_scene.shown.len());
+        HeldPaint {
+            cards: self.drawn_cards.clone(),
+            shown: self.card_scene.shown.clone(),
+            bidi: self.drawn_bidi.clone(),
+            scene,
+        }
+    }
+
+    /// A held frame reached the screen: what it painted is now on screen.
+    pub(crate) fn commit_held_paint(&mut self, held: HeldPaint) {
+        self.painted_cards = held.cards;
+        self.painted_shown = held.shown;
+        self.painted_bidi = held.bidi;
+        self.last_scene = Some(held.scene);
+        self.frames_presented += 1;
+    }
+
     /// The bidi layout of viewport row `row` in the pane drawn at `terminal`
     /// on screen, or `None` when that row is shown in logical order.
     pub fn painted_row_bidi(
@@ -660,6 +781,7 @@ impl Renderer {
         inactive: f32,
         family: &str,
         window_focused: bool,
+        cursor_focused: bool,
         composing: bool,
         search_highlights: &[HighlightRect],
         links: &[LinkRect],
@@ -684,6 +806,7 @@ impl Renderer {
             inactive,
             family,
             window_focused,
+            cursor_focused,
             composing,
             search_highlights,
             links,
@@ -712,6 +835,7 @@ impl Renderer {
         inactive: f32,
         family: &str,
         window_focused: bool,
+        cursor_focused: bool,
         composing: bool,
         search_highlights: &[HighlightRect],
         links: &[LinkRect],
@@ -853,11 +977,33 @@ impl Renderer {
             }
         }
         if !cell_positions.is_empty() {
+            // Mode 2027 flags every printed cell, but on the grid renderer a
+            // row of single ASCII scalars draws exactly as it does with the
+            // mode off (see
+            // `grapheme_mode_draws_single_scalar_cells_as_without_it`), so
+            // only a grapheme row that holds some other cell is placed cell
+            // by cell. Per-cell spans make shaping the row several times
+            // dearer, and full-screen output is mostly such rows. The legacy
+            // renderer places a row without cell metadata continuously, so
+            // there every grapheme row keeps its cells.
+            let whole_ascii_rows = cfg.text_renderer == TextRendererMode::Grid;
+            let mut grapheme_rows = vec![(false, !whole_ascii_rows); cell_positions.len()];
             for cell in &snap.cells {
-                if cell.flags.contains(Flags::GRAPHEME)
-                    && let Ok(row) = usize::try_from(cell.line + display_off)
-                    && let Some(positions) = cell_positions.get_mut(row)
+                if let Ok(row) = usize::try_from(cell.line + display_off)
+                    && let Some((grapheme, other)) = grapheme_rows.get_mut(row)
                 {
+                    *grapheme |= cell.flags.contains(Flags::GRAPHEME);
+                    *other |= !cell.c.is_ascii()
+                        || !cell.zerowidth().is_empty()
+                        || cell.flags.intersects(
+                            Flags::WIDE_CHAR
+                                | Flags::WIDE_CHAR_SPACER
+                                | Flags::LEADING_WIDE_CHAR_SPACER,
+                        );
+                }
+            }
+            for (positions, (grapheme, other)) in cell_positions.iter_mut().zip(grapheme_rows) {
+                if grapheme && other {
                     positions.get_or_insert_with(Vec::new);
                 }
             }
@@ -887,7 +1033,6 @@ impl Renderer {
         } else {
             shape
         };
-        let cursor_focused = window_focused && pv.focused;
         let shape = unfocused_cursor_shape(shape, cursor_focused, cfg.cursor_unfocused_style);
         let cvrow = cp.line.0 + display_off;
         // Built in its on phase whatever the blink phase: the off phase skips
@@ -941,10 +1086,33 @@ impl Renderer {
         let mut search_quads = Vec::new();
         let mut highlight_decorations = Vec::new();
         let mut selection_cell_fills = Vec::new();
-        // The highlighted cells of rows drawn in bidi order: viewport row,
-        // visual column, and whether the cell is right-to-left text.
+        // The highlighted cells of rows drawn in bidi order or holding Arabic
+        // text: viewport row, visual column, and whether the cell is
+        // right-to-left or Arabic text, whose drawn width its highlight
+        // follows.
         let mut bidi_highlights = Vec::new();
+        // Rows without a layout whose Arabic text is not strong right to
+        // left, such as U+FDFD drawn many cells wide. Like the layouts, only
+        // the normal screen with `bidi` on has them.
+        let mut arabic_rows = Vec::new();
+        if cfg.bidi
+            && !snap.alt_screen
+            && (selection_range.is_some() || !search_highlights.is_empty())
+        {
+            arabic_rows.resize(screen_rows.max(0) as usize, false);
+            for cell in &snap.cells {
+                if super::bidi_rows::is_arabic(cell.c)
+                    && let Ok(row) = usize::try_from(cell.line + display_off)
+                    && let Some(arabic) = arabic_rows.get_mut(row)
+                {
+                    *arabic = true;
+                }
+            }
+        }
 
+        // A link's cells are adjacent in this loop, so each link computes the
+        // dotted underline's origin once instead of once per cell.
+        let mut dotted_link_origin = DottedLinkOrigin::default();
         for (snapshot_index, sc) in snap.cells.iter().enumerate() {
             let row = sc.line;
             let col = sc.col;
@@ -1107,10 +1275,16 @@ impl Renderer {
                 None if selected => CellHighlight::Selection,
                 None => CellHighlight::None,
             };
-            if let Some(map) = map
-                && !matches!(highlight, CellHighlight::None)
+            if !matches!(highlight, CellHighlight::None)
+                && (map.is_some()
+                    || usize::try_from(vrow)
+                        .ok()
+                        .and_then(|row| arabic_rows.get(row))
+                        == Some(&true))
             {
-                bidi_highlights.push((vrow, vcol, map.is_rtl(col)));
+                let reaches =
+                    map.is_some_and(|map| map.is_rtl(col)) || super::bidi_rows::is_arabic(sc.c);
+                bidi_highlights.push((vrow, vcol, reaches));
             }
             let highlight_bg = if matches!(highlight, CellHighlight::None) {
                 bg
@@ -1214,15 +1388,22 @@ impl Renderer {
                 // cursor pass draws this recolored copy on top of the block.
                 // See `color::cursor_glyph_color` for which colour and why.
                 let cursor_fg = color::cursor_glyph_color(theme, term_colors, bg);
+                // The same face as the pane's span for this cell.
+                let symbol_face = if text_presentation {
+                    text_family
+                        .clone()
+                        .or_else(|| self.text_symbol_family.map(std::sync::Arc::from))
+                } else {
+                    self.grapheme_text_cache.symbol_face(
+                        &mut self.font_system,
+                        cfg.family_for(bold, italic),
+                        dc,
+                        marks.contains(&'\u{FE0F}'),
+                        self.text_symbol_family,
+                    )
+                };
                 let mut attrs = run_attrs(cfg, &font_features(cfg), cursor_fg, bold, italic);
-                if let Some(symbol_family) = text_family
-                    .as_deref()
-                    .or(self.text_symbol_family)
-                    .filter(|_| {
-                        text_presentation
-                            || (!marks.contains(&'\u{FE0F}') && single_column_text_presentation(dc))
-                    })
-                {
+                if let Some(symbol_family) = symbol_face.as_deref() {
                     attrs = attrs.family(Family::Name(symbol_family));
                 } else if let Some(emoji_family) = self
                     .emoji_family
@@ -1232,9 +1413,12 @@ impl Renderer {
                     attrs = attrs.family(Family::Name(emoji_family));
                 }
                 if cursor_focused {
+                    // A symbol the grid may fit to its cell is looked up among
+                    // the pane's drawn images like an emoji; one drawn as
+                    // shaped is not among them and keeps the glyphon pass.
                     let emoji = builtin.is_none()
-                        && !text_presentation
-                        && super::fonts::emoji_presentation(dc, marks);
+                        && ((!text_presentation && super::fonts::emoji_presentation(dc, marks))
+                            || super::fonts::fitted_symbol(dc));
                     cursor_glyph_capture =
                         Some((dc, cursor_fg, marks, AttrsOwned::new(&attrs), emoji));
                     cursor_builtin =
@@ -1377,10 +1561,12 @@ impl Renderer {
                     // Dots keep one phase across the link's cells, from the
                     // link's leftmost drawn cell.
                     let step = (3.0 * self.scale).max(1.0);
-                    let link_vcol = map.map_or(link.col, |map| {
-                        map.visual_runs(link.col..=link.col + link.width.saturating_sub(1))
-                            .first()
-                            .map_or(link.col, |run| run.start)
+                    let link_vcol = dotted_link_origin.get(link_index, || {
+                        map.map_or(link.col, |map| {
+                            map.visual_runs(link.col..=link.col + link.width.saturating_sub(1))
+                                .first()
+                                .map_or(link.col, |run| run.start)
+                        })
                     });
                     let link_x = ox + link_vcol as f32 * cw;
                     let mut x = link_x + ((cell_x - link_x) / step).ceil() * step;
@@ -1466,7 +1652,7 @@ impl Renderer {
         // steady-state frames don't relayout; a zoom / pane-resize relayouts
         // internally while PRESERVING each line's shaping cache.
         let buffer_height = (rh - cfg.padding_y * 2.0).max(1.0);
-        let height_changed = buf.size().1 != Some(buffer_height);
+        let height_changed = buf.size().1 != Some(buffer_height) || buf.metrics() != pm;
         buf.set_metrics(pm);
         buf.set_size(
             Some((rw - cfg.padding_x * 2.0).max(1.0)),
@@ -1549,35 +1735,148 @@ impl Renderer {
         // Row r's runs are `spans[breaks[r-1]..breaks[r]]`. `span_line_breaks`
         // records the live run count at each row transition (one entry per
         // crossed row, `rows - 1` total).
-        let mut start = 0usize;
-        let mut grapheme_rows_to_validate = Vec::new();
-        let mut reshaped_rows = Vec::new();
-        for row in 0..rows {
-            let end = span_line_breaks.get(row).copied().unwrap_or(n).min(n);
-            let runs = &spans[start.min(end)..end];
-            start = end;
-            // Shape the row only up to its last inked cell (see `ShapedRow`).
-            // The key covers exactly what is shaped, so recolouring the
-            // blanks after that cell reshapes nothing.
-            let shaped = ShapedRow::of(runs);
-            let positions = cell_positions
+        let row_end = |row: usize| span_line_breaks.get(row).copied().unwrap_or(n).min(n);
+        let row_runs = |row: usize| {
+            let end = row_end(row);
+            let start = row.checked_sub(1).map_or(0, row_end);
+            &spans[start.min(end)..end]
+        };
+        let row_positions = |row: usize| {
+            cell_positions
                 .get(row)
                 .and_then(Option::as_deref)
-                .unwrap_or_default();
-            let key = shaped.key_with_positions(runs, positions);
+                .unwrap_or_default()
+        };
+        // Shape each row only up to its last inked cell (see `ShapedRow`).
+        // The key covers exactly what is shaped, so recolouring the blanks
+        // after that cell reshapes nothing.
+        let row_keys: Vec<u64> = (0..rows)
+            .map(|row| {
+                ShapedRow::of(row_runs(row)).key_with_positions(row_runs(row), row_positions(row))
+            })
+            .collect();
+        // Rows that need no shaping of their own: a row whose key another
+        // row had last frame (scrolled output) takes a copy of that row's
+        // shaped line, taken before any row is rewritten; a row whose key an
+        // earlier row has this frame takes that row's line once it is shaped.
+        use std::collections::HashMap;
+        let mut plan = vec![RowPlan::Shape; rows];
+        let mut moved_lines: HashMap<usize, (usize, BufferLine)> = HashMap::new();
+        if row_keys
+            .iter()
+            .enumerate()
+            .any(|(row, key)| keys.get(row) != Some(key))
+        {
+            let mut last_frame: HashMap<u64, usize> = HashMap::with_capacity(keys.len());
+            for (row, &key) in keys.iter().enumerate().take(buf.lines.len()) {
+                // Only reuse rows that already have a layout: moving an
+                // unlaid-out `Cached::Empty` line saves no shaping work and
+                // does not trigger `Buffer::resolve_dirty()`.
+                if buf.lines[row].layout_opt().is_some() {
+                    last_frame.entry(key).or_insert(row);
+                }
+            }
+            let mut this_frame: HashMap<u64, usize> = HashMap::with_capacity(rows);
+            for (row, &key) in row_keys.iter().enumerate() {
+                let first = *this_frame.entry(key).or_insert(row);
+                plan[row] = if keys.get(row) == Some(&key) {
+                    RowPlan::Kept
+                } else if first < row {
+                    RowPlan::Copy(first)
+                } else if let Some(&from) = last_frame.get(&key) {
+                    // The last row to take a line moves it; the others copy.
+                    moved_lines
+                        .entry(from)
+                        .and_modify(|(last, _)| *last = row)
+                        .or_insert_with(|| (row, buf.lines[from].clone()));
+                    RowPlan::Move(from)
+                } else {
+                    RowPlan::Shape
+                };
+            }
+        } else {
+            plan.fill(RowPlan::Kept);
+        }
+        let last_shifts = if moved_lines.is_empty() {
+            Vec::new()
+        } else {
+            self.pane_mark_shifts[idx].clone()
+        };
+        let mut moved_rows = Vec::new();
+        let mut copied_rows = Vec::new();
+        let mut grapheme_rows_to_validate = Vec::new();
+        let mut reshaped_rows = Vec::new();
+        // Record which buffer lines actually yielded a visible LayoutRun last
+        // frame: cosmic-text's `shape_until_scroll` can populate `layout_opt`
+        // for a clipped boundary row that `layout_runs()` skips, so
+        // `replace_unsupported_graphemes` only validated rows present here.
+        let prev_visible_rows: Vec<bool> = if !height_changed
+            && cell_positions
+                .iter()
+                .any(|p| p.as_deref().is_some_and(|v| !v.is_empty()))
+        {
+            let mut visible = vec![false; buf.lines.len()];
+            for run in buf.layout_runs() {
+                if let Some(slot) = visible.get_mut(run.line_i) {
+                    *slot = true;
+                }
+            }
+            visible
+        } else {
+            Vec::new()
+        };
+        for (row, &key) in row_keys.iter().enumerate() {
+            let runs = row_runs(row);
+            let shaped = ShapedRow::of(runs);
+            let positions = row_positions(row);
             let prev = keys.get(row).copied();
-            if grapheme_row_needs_validation(
+            // A kept or moved line was already validated only if it yielded a
+            // visible LayoutRun last frame; a copied line clones `first` after
+            // `first` is validated.
+            let source_visible = match plan[row] {
+                RowPlan::Kept => prev_visible_rows.get(row).copied().unwrap_or(false),
+                RowPlan::Move(from) => prev_visible_rows.get(from).copied().unwrap_or(false),
+                RowPlan::Shape | RowPlan::Copy(_) => false,
+            };
+            if planned_grapheme_row_needs_validation(
+                plan[row],
                 !positions.is_empty(),
-                prev == Some(key),
+                source_visible,
                 height_changed,
             ) {
                 grapheme_rows_to_validate.push(row);
             }
-            if prev == Some(key) {
+            if plan[row] == RowPlan::Kept {
                 continue;
             }
-            // This row reshapes — the buffer's glyph vertices will differ.
+            // This row changes — the buffer's glyph vertices will differ.
             text_changed = true;
+            if keys.len() <= row {
+                keys.push(key);
+            } else {
+                keys[row] = key;
+            }
+            match plan[row] {
+                RowPlan::Move(from) => {
+                    let line = match moved_lines.get(&from) {
+                        Some(&(last, _)) if last == row => {
+                            moved_lines.remove(&from).map(|(_, line)| line)
+                        }
+                        Some((_, line)) => Some(line.clone()),
+                        None => None,
+                    };
+                    if let Some(line) = line {
+                        buf.lines[row] = line;
+                    }
+                    moved_rows.push((row, from));
+                    continue;
+                }
+                RowPlan::Copy(first) => {
+                    copied_rows.push((row, first));
+                    continue;
+                }
+                RowPlan::Kept | RowPlan::Shape => {}
+            }
             reshaped_rows.push(row);
             row_text.clear();
             let mut attrs_list = AttrsList::new(&default_attrs);
@@ -1597,11 +1896,11 @@ impl Renderer {
                 // the cascade whose cmap has the codepoint, and on macOS that
                 // is Apple Color Emoji for anything the text faces lack. `⏺`
                 // U+23FA is one cell wide, so a square colour bitmap both
-                // reads wrong and covers the next column. Narrower spans are
-                // added after the run's own, so they win.
-                if let Some(symbol_family) = text_symbol_family
-                    && !text.is_ascii()
-                {
+                // reads wrong and covers the next column. A symbol the run's
+                // own family has stays in it; one it lacks goes to a
+                // monospaced face before the cascade (`symbol_face`).
+                // Narrower spans are added after the run's own, so they win.
+                if !text.is_ascii() {
                     let mut at = s;
                     let mut chars = text.chars().peekable();
                     while let Some(ch) = chars.next() {
@@ -1612,9 +1911,15 @@ impl Renderer {
                         // overriding that would be the same class of bug in the
                         // other direction.
                         let qualified = chars.peek() == Some(&'\u{FE0F}');
-                        if !qualified && single_column_text_presentation(ch) {
+                        if let Some(face) = self.grapheme_text_cache.symbol_face(
+                            &mut self.font_system,
+                            cfg.family_for(*bold, *italic),
+                            ch,
+                            qualified,
+                            text_symbol_family,
+                        ) {
                             let text_attrs = run_attrs(cfg, &ff, *fg, *bold, *italic)
-                                .family(Family::Name(symbol_family));
+                                .family(Family::Name(&face));
                             attrs_list.add_span(at..at + len, &text_attrs);
                         }
                         at += len;
@@ -1649,19 +1954,25 @@ impl Renderer {
             } else {
                 buf.lines[row].reset_new(row_text.as_str(), LineEnding::Lf, attrs_list, shaping);
             }
-            if keys.len() <= row {
-                keys.push(key);
-            } else {
-                keys[row] = key;
-            }
         }
         self.line_text_scratch = row_text;
+        self.rows_shaped += reshaped_rows.len() as u64;
         // Shapes whatever the loop dirtied; cached rows walk their warm
         // layout caches. (The buffer's scroll provably stays at the default
         // (0, 0.0) on this path: `shape_until_scroll` only moves it when
         // `scroll.vertical` is already non-zero or `scroll.line > 0`, and
         // nothing here sets either.)
         buf.shape_until_scroll(&mut self.font_system, false);
+        if rows > old_lines {
+            for row in old_lines..rows {
+                if (row as f32) * pm.line_height > buffer_height {
+                    break;
+                }
+                if buf.lines[row].layout_opt().is_none() {
+                    buf.line_layout(&mut self.font_system, row);
+                }
+            }
+        }
         let replaced = replace_unsupported_graphemes(
             buf,
             &mut self.font_system,
@@ -1673,18 +1984,28 @@ impl Renderer {
             buf.shape_until_scroll(&mut self.font_system, false);
             reshaped_rows.extend_from_slice(&grapheme_rows_to_validate);
         }
+        for &(row, first) in &copied_rows {
+            buf.lines[row] = buf.lines[first].clone();
+        }
         // Fallback mark placement is a function of the shaped row alone, in
         // ems, so it is redone only for the rows shaped above. A relayout
         // (zoom, resize) keeps it. A row past the buffer's height has no
         // layout yet; it is placed once a relayout gives it one.
         let shifts = &mut self.pane_mark_shifts[idx];
         shifts.resize_with(rows, Default::default);
+        for &(row, from) in &moved_rows {
+            shifts[row] = last_shifts.get(from).cloned().flatten();
+        }
         for &row in &reshaped_rows {
             shifts[row] = None;
         }
+        for &(row, _) in &copied_rows {
+            shifts[row] = None;
+        }
         self.mark_cache.use_features(&ff);
-        for (line, shifts) in buf.lines.iter().zip(shifts.iter_mut()) {
+        for (row, (line, shifts)) in buf.lines.iter().zip(shifts.iter_mut()).enumerate() {
             if shifts.is_none()
+                && !copied_rows.iter().any(|&(copy, _)| copy == row)
                 && let Some(layout) = line.layout_opt().and_then(|layout| layout.first())
             {
                 *shifts = Some(super::mark_fallback::line_shifts(
@@ -1696,9 +2017,13 @@ impl Renderer {
                 ));
             }
         }
-        // Right-to-left text can be drawn wider than its cells: a wide Arabic
-        // final overhangs its open side, a wide isolated letter its right. A
-        // highlighted run of a bidi row reaches as far as its text is drawn.
+        for &(row, first) in &copied_rows {
+            shifts[row] = shifts[first].clone();
+        }
+        // Right-to-left and Arabic text can be drawn wider than its cells: a
+        // wide Arabic final overhangs its open side, a wide isolated letter
+        // or ligature its right. A highlighted run reaches as far as that
+        // text is drawn.
         let mut reach = HighlightReach::default();
         if bidi_highlights.iter().any(|&(_, _, rtl)| rtl) {
             bidi_highlights.sort_unstable_by_key(|&(row, column, _)| (row, column));
@@ -1992,7 +2317,7 @@ impl Renderer {
                 .round()
                 .min(cursor.clip.0 + cursor.clip.2);
             cursor.clip = (left, cursor.clip.1, (right - left).max(0.0), cursor.clip.3);
-            let offset = alacritty_terminal::term::grapheme_base_offset(text);
+            let offset = alacritty_terminal::term::grapheme_shaping_base_offset(text);
             if offset > 0
                 && let Some(run) = buf.layout_runs().find(|run| run.line_i == cvrow as usize)
             {
@@ -2097,7 +2422,7 @@ impl Renderer {
             pane_buffers,
             glyph_char_starts,
             emoji_cells,
-            gpu,
+            device,
             cell_w,
             pane_bidi,
             pane_mark_shifts,
@@ -2107,8 +2432,7 @@ impl Renderer {
             ..
         } = self;
         let cw = *cell_w;
-        let device = &gpu.device;
-        let queue = &gpu.queue;
+        let device = device.handle();
         emoji_cells.clear();
         let mut pane_emoji = Vec::new();
 
@@ -2168,7 +2492,6 @@ impl Renderer {
                     swash,
                     font_system,
                     device,
-                    queue,
                     glyph_char_starts,
                     &mut pane_emoji,
                 );
@@ -2185,7 +2508,6 @@ impl Renderer {
                     *builtin_strokes,
                     glyph_pipeline,
                     device,
-                    queue,
                     builtin_mask,
                 ) {
                     out.push(glyph);
@@ -2249,6 +2571,19 @@ pub(crate) struct CellGlyphSpan {
     pub family: Option<std::sync::Arc<str>>,
 }
 
+/// What a pane row needs this frame (`build_pane_cells`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowPlan {
+    /// Its line already holds this content.
+    Kept,
+    /// The line this row number held last frame.
+    Move(usize),
+    /// The line of this earlier row, once shaped.
+    Copy(usize),
+    /// Shape it.
+    Shape,
+}
+
 pub(crate) fn apply_cell_positions(
     attrs: &mut AttrsList,
     positions: &[CellGlyphSpan],
@@ -2279,6 +2614,22 @@ pub(crate) fn grapheme_row_needs_validation(
     height_changed: bool,
 ) -> bool {
     has_graphemes && (!cached || height_changed)
+}
+
+pub(crate) fn planned_grapheme_row_needs_validation(
+    plan: RowPlan,
+    has_graphemes: bool,
+    source_visible: bool,
+    height_changed: bool,
+) -> bool {
+    match plan {
+        // `first < row` is validated and re-shaped before copied rows clone it.
+        RowPlan::Copy(_) => false,
+        RowPlan::Shape => grapheme_row_needs_validation(has_graphemes, false, height_changed),
+        RowPlan::Kept | RowPlan::Move(_) => {
+            grapheme_row_needs_validation(has_graphemes, source_visible, height_changed)
+        }
+    }
 }
 
 pub(crate) fn replace_unsupported_graphemes(
@@ -2595,4 +2946,12 @@ fn push_gapped_line(
         }
         sx += pitch;
     }
+}
+
+/// A held frame's painted state; see [`Renderer::hold_painted`].
+pub(crate) struct HeldPaint {
+    cards: Vec<PaintedCard>,
+    shown: Vec<bool>,
+    bidi: Vec<crate::PaintedBidi>,
+    scene: crate::cursor_patch::SceneFacts,
 }

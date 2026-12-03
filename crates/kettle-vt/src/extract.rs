@@ -121,6 +121,75 @@ pub enum Chunk {
     Completion(CompletionUpdate),
 }
 
+/// Borrowed view over a [`Chunk`] emitted by [`Extractor::feed_with_slices`].
+///
+/// Plain pass-through runs borrow directly from the caller's read buffer when no
+/// earlier prefix is pending, avoiding intermediate `Vec<u8>` allocations and
+/// copies on throughput-heavy streams.
+#[derive(Debug)]
+pub enum ChunkRef<'a> {
+    /// Bytes to forward to the terminal engine unchanged.
+    Pass(&'a [u8]),
+    /// Bytes for the terminal engine only.
+    Terminal(&'a [u8]),
+    /// Original bytes for raw output consumers only.
+    Raw(&'a [u8]),
+    /// Control/image/semantic chunk that already owns any payload it needs.
+    Other(Box<Chunk>),
+}
+
+trait FeedSink {
+    fn on_owned(&mut self, ext: &mut Extractor, chunk: Chunk);
+    fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]);
+}
+
+struct OwnedSink<F>(F);
+
+impl<F: FnMut(&mut Extractor, Chunk)> FeedSink for OwnedSink<F> {
+    fn on_owned(&mut self, ext: &mut Extractor, chunk: Chunk) {
+        (self.0)(ext, chunk);
+    }
+
+    fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]) {
+        (self.0)(ext, Chunk::Pass(slice.to_vec()));
+    }
+}
+
+struct SliceSink<F>(F);
+
+impl<F: for<'s> FnMut(&mut Extractor, ChunkRef<'s>)> FeedSink for SliceSink<F> {
+    fn on_owned(&mut self, ext: &mut Extractor, chunk: Chunk) {
+        match chunk {
+            Chunk::Pass(mut buf) => {
+                (self.0)(ext, ChunkRef::Pass(&buf));
+                buf.clear();
+                if ext.pass.is_empty()
+                    && buf.capacity() > ext.pass.capacity()
+                    && buf.capacity() <= MAX_SEQ_RESYNC_BYTES
+                {
+                    ext.pass = buf;
+                }
+            }
+            Chunk::Terminal(mut buf) => {
+                (self.0)(ext, ChunkRef::Terminal(&buf));
+                buf.clear();
+                if ext.escape_controls.is_empty()
+                    && buf.capacity() > ext.escape_controls.capacity()
+                    && buf.capacity() <= MAX_SEQ_RESYNC_BYTES
+                {
+                    ext.escape_controls = buf;
+                }
+            }
+            Chunk::Raw(buf) => (self.0)(ext, ChunkRef::Raw(&buf)),
+            other => (self.0)(ext, ChunkRef::Other(Box::new(other))),
+        }
+    }
+
+    fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]) {
+        (self.0)(ext, ChunkRef::Pass(slice));
+    }
+}
+
 /// One process-budgeted graphics control string deferred by DEC 2026.
 pub struct DeferredGraphics {
     bytes: Vec<u8>,
@@ -288,6 +357,24 @@ impl PrivateOutputFilter {
         if capture {
             output.reserve(input.len());
         }
+        self.feed_impl(input, capture, |slice| output.extend_from_slice(slice));
+        output
+    }
+
+    /// Stream non-private output slices directly to `on_raw` without allocating
+    /// a copy of the buffer. Equivalent to `feed(input, true)` when the sink
+    /// only needs to inspect each emitted slice synchronously.
+    pub fn observe<F>(&mut self, input: &[u8], on_raw: F)
+    where
+        F: FnMut(&[u8]),
+    {
+        self.feed_impl(input, true, on_raw);
+    }
+
+    fn feed_impl<F>(&mut self, input: &[u8], capture: bool, mut on_slice: F)
+    where
+        F: FnMut(&[u8]),
+    {
         let mut index = 0usize;
         while index < input.len() {
             if matches!(self.mode, OutputFilterMode::Ground) && self.recovery_private_prefix > 0 {
@@ -326,15 +413,15 @@ impl PrivateOutputFilter {
             match self.mode {
                 OutputFilterMode::Ground => match memchr::memchr(0x1b, &input[index..]) {
                     Some(offset) => {
-                        if capture {
-                            output.extend_from_slice(&input[index..index + offset]);
+                        if capture && offset > 0 {
+                            on_slice(&input[index..index + offset]);
                         }
                         index += offset + 1;
                         self.mode = OutputFilterMode::Escape;
                     }
                     None => {
-                        if capture {
-                            output.extend_from_slice(&input[index..]);
+                        if capture && index < input.len() {
+                            on_slice(&input[index..]);
                         }
                         break;
                     }
@@ -344,15 +431,20 @@ impl PrivateOutputFilter {
                     index += 1;
                     if escape_continues(byte) {
                         if capture {
-                            output.extend(self.escape_prefix.hold(byte));
+                            let held = self.escape_prefix.hold(byte);
+                            if !held.is_empty() {
+                                on_slice(&held);
+                            }
                         }
                     } else if byte == b']' {
                         self.mode = OutputFilterMode::CompletionPrefix { matched: 0 };
                     } else {
                         let prefix = self.escape_prefix.take(false, capture);
                         if capture {
-                            output.extend(prefix);
-                            output.push(byte);
+                            if !prefix.is_empty() {
+                                on_slice(&prefix);
+                            }
+                            on_slice(&[byte]);
                         }
                         self.mode = OutputFilterMode::Ground;
                     }
@@ -364,8 +456,8 @@ impl PrivateOutputFilter {
                         let next = matched + 1;
                         self.mode = if next == completion::PREFIX.len() {
                             let controls = self.escape_prefix.take(true, capture);
-                            if capture {
-                                output.extend(controls);
+                            if capture && !controls.is_empty() {
+                                on_slice(&controls);
                             }
                             self.private_tail_len = 0;
                             OutputFilterMode::Completion {
@@ -384,15 +476,19 @@ impl PrivateOutputFilter {
                     // the mismatch point begin the next control string.
                     let prefix = self.escape_prefix.take(false, capture);
                     if capture {
-                        output.extend(prefix);
-                        output.push(b']');
-                        output.extend_from_slice(&completion::PREFIX[..matched]);
+                        if !prefix.is_empty() {
+                            on_slice(&prefix);
+                        }
+                        on_slice(b"]");
+                        if matched > 0 {
+                            on_slice(&completion::PREFIX[..matched]);
+                        }
                     }
                     if byte == 0x1b {
                         self.mode = OutputFilterMode::Escape;
                     } else {
                         if capture {
-                            output.push(byte);
+                            on_slice(&[byte]);
                         }
                         self.mode = OutputFilterMode::Ground;
                     }
@@ -559,7 +655,6 @@ impl PrivateOutputFilter {
                 }
             }
         }
-        output
     }
 
     fn note_recovery_private(&mut self, consumed: &[u8]) {
@@ -949,7 +1044,7 @@ impl Extractor {
 
     /// Consume a saved graphics control at its synchronized-output marker.
     /// Reuse its allocation and lease without disturbing the live PTY parser.
-    pub fn replay_graphics_with<F>(&mut self, graphics: DeferredGraphics, mut handle: F)
+    pub fn replay_graphics_with<F>(&mut self, graphics: DeferredGraphics, handle: F)
     where
         F: FnMut(&mut Self, Chunk),
     {
@@ -980,8 +1075,9 @@ impl Extractor {
             defer_graphics: false,
         };
         let mut out = Vec::with_capacity(1);
-        self.dispatch_seq(bytes, Some(reservation), context, &mut out, &mut handle);
-        self.handle_pending_chunks(&mut out, &mut handle);
+        let mut sink = OwnedSink(handle);
+        self.dispatch_seq(bytes, Some(reservation), context, &mut out, &mut sink);
+        self.handle_pending_chunks(&mut out, &mut sink);
     }
 
     /// Apply a metadata-only quota plan to both screen namespaces. The core
@@ -1045,10 +1141,32 @@ impl Extractor {
     /// next APC preserves wire order when delete and re-place/re-transmit
     /// commands arrive in one PTY read. Quota feedback likewise releases the
     /// chosen registry owners before the same APC admits its decoded pixels.
-    pub fn feed_with<F>(&mut self, input: &[u8], mut handle: F)
+    pub fn feed_with<F>(&mut self, input: &[u8], handle: F)
     where
         F: FnMut(&mut Self, Chunk),
     {
+        let mut sink = OwnedSink(handle);
+        self.feed_with_impl::<false, _>(input, &mut sink);
+    }
+
+    /// Streaming zero-copy variant of [`Self::feed_with`].
+    ///
+    /// Emits borrowed [`ChunkRef::Pass`] slices directly from `input` when no
+    /// buffered pass bytes are pending and recycles internal `self.pass` /
+    /// `self.escape_controls` capacities after owned chunk callbacks return.
+    pub fn feed_with_slices<F>(&mut self, input: &[u8], handle: F)
+    where
+        F: for<'s> FnMut(&mut Self, ChunkRef<'s>),
+    {
+        let mut sink = SliceSink(handle);
+        self.feed_with_impl::<true, _>(input, &mut sink);
+    }
+
+    fn feed_with_impl<const SLICE_FAST_PATH: bool, S: FeedSink>(
+        &mut self,
+        input: &[u8],
+        sink: &mut S,
+    ) {
         // `finish_seq` and `flush_pass` each emit at most two chunks. Reusing
         // a tiny staging Vec keeps their established, heavily-tested parsing
         // paths intact while still handing chunks off at sequence boundaries.
@@ -1090,17 +1208,32 @@ impl Extractor {
                         let b = input[i];
                         i += 1;
                         self.esc_pending = false;
-                        self.dispatch_escape_follower(b, &mut out, &mut handle);
+                        self.dispatch_escape_follower(b, &mut out, sink);
                     } else {
                         // Bulk path: everything up to the next ESC is plain.
                         match memchr::memchr(0x1b, &input[i..]) {
                             Some(off) => {
-                                self.pass.extend_from_slice(&input[i..i + off]);
+                                if SLICE_FAST_PATH
+                                    && off >= 512
+                                    && self.pass.is_empty()
+                                    && self.escape_controls.is_empty()
+                                {
+                                    sink.on_pass_slice(self, &input[i..i + off]);
+                                } else {
+                                    self.pass.extend_from_slice(&input[i..i + off]);
+                                }
                                 self.esc_pending = true;
                                 i += off + 1;
                             }
                             None => {
-                                self.pass.extend_from_slice(&input[i..]);
+                                if SLICE_FAST_PATH
+                                    && self.pass.is_empty()
+                                    && self.escape_controls.is_empty()
+                                {
+                                    sink.on_pass_slice(self, &input[i..]);
+                                } else {
+                                    self.pass.extend_from_slice(&input[i..]);
+                                }
                                 break;
                             }
                         }
@@ -1113,8 +1246,8 @@ impl Extractor {
                         if b == b'\\' {
                             i += 1;
                             self.term = SeqTerminator::EscSt;
-                            self.finish_seq(&mut out, &mut handle);
-                            self.handle_pending_chunks(&mut out, &mut handle);
+                            self.finish_seq(&mut out, sink);
+                            self.handle_pending_chunks(&mut out, sink);
                             continue;
                         }
                         // CAN/SUB cancel here too. An ESC arriving mid-string
@@ -1138,7 +1271,7 @@ impl Extractor {
                             let pair = &pair[..if b == 0x1b { 1 } else { 2 }];
                             let consumed = self.consume_seq_bytes(pair);
                             match consumed {
-                                0 => self.dispatch_escape_follower(b, &mut out, &mut handle),
+                                0 => self.dispatch_escape_follower(b, &mut out, sink),
                                 1 if self.mode == Mode::Pass
                                     && self.recovery_private_prefix > 0 =>
                                 {
@@ -1152,7 +1285,7 @@ impl Extractor {
                                 1 => i -= 1,
                                 _ => {}
                             }
-                            self.handle_pending_chunks(&mut out, &mut handle);
+                            self.handle_pending_chunks(&mut out, sink);
                             continue;
                         }
                         // OSC, DCS passthrough, and APC strings all leave their
@@ -1162,8 +1295,8 @@ impl Extractor {
                         // immediate while over-limit discard is active too.
                         i += 1;
                         self.cancel_seq();
-                        self.dispatch_escape_follower(b, &mut out, &mut handle);
-                        self.handle_pending_chunks(&mut out, &mut handle);
+                        self.dispatch_escape_follower(b, &mut out, sink);
+                        self.handle_pending_chunks(&mut out, sink);
                         continue;
                     } else {
                         // Bulk path: sequence bytes run to the next ESC, raw
@@ -1232,7 +1365,7 @@ impl Extractor {
                                     } else {
                                         SeqTerminator::C1St
                                     };
-                                    self.finish_seq(&mut out, &mut handle);
+                                    self.finish_seq(&mut out, sink);
                                 }
                             }
                             None => {
@@ -1243,18 +1376,15 @@ impl Extractor {
                     }
                 }
             }
-            self.handle_pending_chunks(&mut out, &mut handle);
+            self.handle_pending_chunks(&mut out, sink);
         }
         self.flush_pass(&mut out);
-        self.handle_pending_chunks(&mut out, &mut handle);
+        self.handle_pending_chunks(&mut out, sink);
     }
 
-    fn handle_pending_chunks<F>(&mut self, out: &mut Vec<Chunk>, handle: &mut F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
+    fn handle_pending_chunks<S: FeedSink>(&mut self, out: &mut Vec<Chunk>, sink: &mut S) {
         for chunk in out.drain(..) {
-            handle(self, chunk);
+            sink.on_owned(self, chunk);
         }
     }
 
@@ -1282,10 +1412,7 @@ impl Extractor {
     ///
     /// Two synchronized graphics frames in one PTY read, the ordinary case for
     /// an animation, are enough to trigger this.
-    fn dispatch_escape_follower<F>(&mut self, b: u8, out: &mut Vec<Chunk>, handle: &mut F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
+    fn dispatch_escape_follower<S: FeedSink>(&mut self, b: u8, out: &mut Vec<Chunk>, sink: &mut S) {
         if escape_continues(b) {
             if escape_executes(b) {
                 if self.raw_tap {
@@ -1326,7 +1453,7 @@ impl Extractor {
         self.flush_pass(out);
         // Drain here, not at the bottom of the loop: `handle` must see a parser
         // that is between sequences, not one part-way into opening this string.
-        self.handle_pending_chunks(out, handle);
+        self.handle_pending_chunks(out, sink);
         self.mode = mode;
         self.begin_seq();
         self.seq_prefix = std::mem::take(&mut self.escape_prefix.bytes);
@@ -1344,6 +1471,22 @@ impl Extractor {
         self.seq_tail_len = 0;
         self.private_completion = false;
         self.completion_prefix = Some(0);
+    }
+
+    fn reserve_seq_bytes(&mut self, bytes: usize) -> bool {
+        if bytes <= UNMETERED_SEQ_BYTES {
+            self.seq_reservation = None;
+            return true;
+        }
+        if let Some(r) = self.seq_reservation.as_mut() {
+            r.try_grow_to(bytes)
+        } else {
+            let Some(r) = self.budget.reserve_transient_cpu(bytes) else {
+                return false;
+            };
+            self.seq_reservation = Some(r);
+            true
+        }
     }
 
     fn append_seq(&mut self, bytes: &[u8]) -> bool {
@@ -1365,21 +1508,35 @@ impl Extractor {
         // only the short resync window, which would resume ground state
         // inside the payload and paint the rest of it as text.
         let room = limit - self.seq.len();
-        if new_len > UNMETERED_SEQ_BYTES {
-            if let Some(r) = self.seq_reservation.as_mut() {
-                if !r.try_grow_to(new_len) {
+        if new_len > self.seq.capacity() {
+            let mut target = if self.seq.is_empty() {
+                new_len
+            } else {
+                new_len
+                    .max(self.seq.capacity().saturating_mul(2).max(256))
+                    .min(limit)
+            };
+            if !self.reserve_seq_bytes(target) {
+                if target == new_len || !self.reserve_seq_bytes(new_len) {
                     self.bail(room);
                     return false;
                 }
-            } else {
-                let Some(r) = self.budget.reserve_transient_cpu(new_len) else {
+                target = new_len;
+            }
+            if self.seq.try_reserve_exact(target - self.seq.len()).is_err() {
+                if target == new_len || self.seq.try_reserve_exact(bytes.len()).is_err() {
                     self.bail(room);
                     return false;
-                };
-                self.seq_reservation = Some(r);
+                }
+                if !self.reserve_seq_bytes(self.seq.capacity().max(new_len)) {
+                    self.bail(room);
+                    return false;
+                }
             }
-        }
-        if self.seq.try_reserve_exact(bytes.len()).is_err() {
+        } else if new_len > UNMETERED_SEQ_BYTES
+            && self.seq_reservation.is_none()
+            && !self.reserve_seq_bytes(self.seq.capacity().max(new_len))
+        {
             self.bail(room);
             return false;
         }
@@ -1619,10 +1776,7 @@ impl Extractor {
         self.term = SeqTerminator::EscSt;
     }
 
-    fn finish_seq<F>(&mut self, out: &mut Vec<Chunk>, handle: &mut F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
+    fn finish_seq<S: FeedSink>(&mut self, out: &mut Vec<Chunk>, sink: &mut S) {
         if self.discarding_seq {
             self.reset_discard();
             return;
@@ -1636,19 +1790,17 @@ impl Extractor {
             defer_graphics: self.defer_graphics,
         };
         self.private_completion = false;
-        self.dispatch_seq(seq, reservation, context, out, handle);
+        self.dispatch_seq(seq, reservation, context, out, sink);
     }
 
-    fn dispatch_seq<F>(
+    fn dispatch_seq<S: FeedSink>(
         &mut self,
         mut seq: Vec<u8>,
         mut seq_reservation: Option<GraphicsReservation>,
         mut context: SequenceContext,
         out: &mut Vec<Chunk>,
-        handle: &mut F,
-    ) where
-        F: FnMut(&mut Self, Chunk),
-    {
+        sink: &mut S,
+    ) {
         let mode = context.mode;
         let terminator = context.terminator;
 
@@ -1767,18 +1919,27 @@ impl Extractor {
             else {
                 return;
             };
+            // DeferredGraphics retains `seq`'s heap allocation until replay, so
+            // the reservation must cover `seq.capacity()` (not just `raw_len`).
+            let charge = raw_len.max(seq.capacity());
             let mut reservation = match seq_reservation {
-                Some(reservation) => reservation,
+                Some(mut reservation) => {
+                    if !reservation.try_grow_to(charge) {
+                        return;
+                    }
+                    reservation
+                }
                 None => {
-                    let Some(reservation) = self.budget.reserve_transient_cpu(raw_len) else {
+                    let Some(reservation) = self.budget.reserve_transient_cpu(charge) else {
                         return;
                     };
                     reservation
                 }
             };
-            if !reservation.try_grow_to(raw_len)
-                || seq.try_reserve_exact(2 + terminator_len).is_err()
-            {
+            if seq.try_reserve_exact(2 + terminator_len).is_err() {
+                return;
+            }
+            if seq.capacity() > charge && !reservation.try_grow_to(seq.capacity()) {
                 return;
             }
             let payload_len = seq.len();
@@ -1876,7 +2037,7 @@ impl Extractor {
                             terminal_only = self.raw_tap;
                             out.push(Chunk::DeleteImages(delete));
                             let epoch = self.graphics_epoch;
-                            self.handle_pending_chunks(out, handle);
+                            self.handle_pending_chunks(out, sink);
                             // A reentrant reset, screen change, or newer command
                             // supersedes this upload; never restore stale work.
                             if epoch.is_none() || epoch != self.graphics_epoch {
@@ -1884,7 +2045,26 @@ impl Extractor {
                             }
                         }
                         let mut result = self.kitty_mut().feed_command(command);
-                        if let Some(pending) = self.kitty_mut().take_pending_transmit() {
+                        // Taken before any callback runs, so a reentrant
+                        // command cannot pick up this upload.
+                        let pending = self.kitty_mut().take_pending_transmit();
+                        // A multi-chunk retransmission retires the image it
+                        // replaces once its final chunk decodes. Owners drop
+                        // the old pixels before the replacement is admitted.
+                        if let Some(delete) = self.kitty_mut().take_completed_retirement() {
+                            if !raw_emitted {
+                                self.emit_raw_control(&context, &seq, out);
+                                raw_emitted = true;
+                                terminal_only = self.raw_tap;
+                            }
+                            out.push(Chunk::DeleteImages(delete));
+                            let epoch = self.graphics_epoch;
+                            self.handle_pending_chunks(out, sink);
+                            if epoch.is_none() || epoch != self.graphics_epoch {
+                                return;
+                            }
+                        }
+                        if let Some(pending) = pending {
                             if let Some(mut request) = self.kitty().quota_request(&pending) {
                                 match self.graphics_screen {
                                     GraphicsScreen::Primary => self
@@ -1901,7 +2081,7 @@ impl Extractor {
                                 }
                                 out.push(Chunk::ImageQuota(request));
                                 let epoch = self.graphics_epoch;
-                                self.handle_pending_chunks(out, handle);
+                                self.handle_pending_chunks(out, sink);
                                 if epoch.is_none() || epoch != self.graphics_epoch {
                                     return;
                                 }
@@ -2138,7 +2318,7 @@ impl Extractor {
                     return;
                 };
                 if let Some(reservation) = seq_reservation.as_mut()
-                    && !reservation.try_grow_to(pass_len)
+                    && !reservation.try_grow_to(pass_len.max(seq.capacity()))
                 {
                     return;
                 }
@@ -4510,6 +4690,131 @@ mod tests {
             assert_eq!(budget.usage().0, 4);
         }
     }
+
+    /// A chunked retransmission retires the old image when its final chunk
+    /// decodes, not on its first, and callback owners still release the old
+    /// pixels before the replacement is admitted.
+    #[test]
+    fn chunked_retransmission_retires_on_the_final_chunk_for_every_read_split() {
+        let wire = b"\x1b_Ga=T,i=51,f=32,s=1,v=1;AQID/w==\x1b\\\x1b_Ga=T,i=51,f=32,s=1,v=1,m=1;BQYH\x1b\\\x1b_Gm=0;/w==\x1b\\";
+        let stored = b"\x1b_Ga=T,i=51,f=32,s=1,v=1;AQID/w==\x1b\\".len();
+        let final_chunk = wire.len() - b"\x1b_Gm=0;/w==\x1b\\".len();
+        for split in 0..=wire.len() {
+            let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits {
+                image_bytes: 4,
+                retained_bytes: 4,
+                animation_bytes: 4,
+                ..crate::GraphicsLimits::default()
+            })
+            .unwrap();
+            let mut extractor = Extractor::with_budget(budget.clone());
+            let mut displayed: Option<crate::Placed> = None;
+            let mut first = None;
+            let mut events = Vec::new();
+            for (index, part) in [&wire[..split], &wire[split..]].into_iter().enumerate() {
+                extractor.feed_with(part, |extractor, chunk| match chunk {
+                    Chunk::Image(placed) => {
+                        if first.is_none() {
+                            first = Some(std::sync::Arc::downgrade(&placed.img.rgba));
+                        }
+                        events.push("place");
+                        displayed = Some(placed);
+                    }
+                    Chunk::DeleteImages(delete) => {
+                        assert!(matches!(
+                            delete.target,
+                            crate::kitty::DeleteTarget::Image {
+                                id: 51,
+                                placement_id: None
+                            }
+                        ));
+                        drop(displayed.take());
+                        extractor.apply_kitty_delete_result(&[], &[51]);
+                        events.push("retire");
+                    }
+                    _ => {}
+                });
+                if index == 0 && (stored..final_chunk).contains(&split) {
+                    assert!(!events.contains(&"retire"), "split {split}");
+                    assert_eq!(
+                        extractor.kitty().image(51).unwrap().rgba.as_slice(),
+                        &[1, 2, 3, 255],
+                        "split {split}"
+                    );
+                }
+            }
+            assert_eq!(events, ["place", "retire", "place"], "split {split}");
+            assert_eq!(
+                displayed.as_ref().unwrap().img.rgba.as_slice(),
+                &[5, 6, 7, 255]
+            );
+            assert!(first.unwrap().upgrade().is_none());
+            assert_eq!(budget.usage().0, 4);
+        }
+    }
+
+    #[test]
+    fn chunked_replacement_raw_tap_remains_exact_and_retires_once() {
+        for terminator in [&b"\x1b\\"[..], &b"\x9c"[..]] {
+            let mut extractor = Extractor::isolated();
+            extractor.kitty_mut().feed("a=t,i=51,f=32,s=1,v=1;AQID/w==");
+            extractor.set_raw_tap(true);
+            let mut first = b"\x1b_Ga=T,i=51,f=32,s=1,v=1,m=1;BQYH".to_vec();
+            first.extend_from_slice(terminator);
+            let chunks = extractor.feed(&first);
+            assert_eq!(tapped(&chunks), first);
+            assert!(
+                !chunks.iter().any(|c| matches!(c, Chunk::DeleteImages(_))),
+                "the first chunk retires nothing"
+            );
+            let mut last = b"\x1b_Gm=0;/w==".to_vec();
+            last.extend_from_slice(terminator);
+            let chunks = extractor.feed(&last);
+            assert_eq!(tapped(&chunks), last);
+            assert_eq!(
+                chunks
+                    .iter()
+                    .filter(|c| matches!(c, Chunk::DeleteImages(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                extractor.kitty().image(51).unwrap().rgba.as_slice(),
+                &[5, 6, 7, 255]
+            );
+        }
+    }
+
+    #[test]
+    fn chunked_retirement_callback_cannot_restore_work_after_reset_screen_switch_or_new_upload() {
+        for operation in 0..3 {
+            let mut extractor = Extractor::isolated();
+            extractor.feed(b"\x1b_Ga=t,i=51,f=32,s=1,v=1;AQID/w==\x1b\\");
+            extractor.feed(b"\x1b_Ga=T,i=51,f=32,s=1,v=1,m=1;BQYH\x1b\\");
+            let mut retirements = 0;
+            let mut images = 0;
+            extractor.feed_with(b"\x1b_Gm=0;/w==\x1b\\", |extractor, chunk| match chunk {
+                Chunk::DeleteImages(_) => {
+                    retirements += 1;
+                    match operation {
+                        0 => extractor.reset_all_graphics(),
+                        1 => extractor.enter_alternate_screen(false),
+                        _ => {
+                            extractor.feed(b"\x1b_Ga=p,i=52,p=1\x1b\\");
+                        }
+                    }
+                }
+                Chunk::Image(_) => images += 1,
+                _ => {}
+            });
+            assert_eq!(retirements, 1, "operation {operation}");
+            assert_eq!(images, 0, "operation {operation}");
+            assert!(extractor.kitty_primary.image(51).is_none());
+            assert!(extractor.kitty_alternate.image(51).is_none());
+            assert!(extractor.kitty_mut().take_pending_transmit().is_none());
+        }
+    }
+
     #[test]
     fn replacement_raw_tap_remains_exact_for_every_result_and_terminator() {
         for action in ["a=t", "a=T", "a=T,U=1,p=2,c=1,r=1"] {
@@ -5465,6 +5770,8 @@ mod animation_graphics_reply_tests {
         assert_eq!(budget.retained_cpu_bytes(), 16);
     }
 
+    /// Kitty clamps a frame number past the last frame to one past it and
+    /// appends, replying with that number; `r=99` here writes frame 2.
     #[test]
     fn numbered_frame_upload_reports_generated_id_and_actual_append_index() {
         let mut extractor = Extractor::default();
@@ -5678,5 +5985,307 @@ mod animation_graphics_reply_tests {
             &[255, 0, 0, 255, 0, 0, 255, 255],
         );
         assert_eq!(budget.retained_cpu_bytes(), 16);
+    }
+
+    #[test]
+    fn private_output_filter_observe_matches_feed_across_chunk_splits() {
+        use super::PrivateOutputFilter;
+        let mut stream = Vec::from(&b"plain\x1b]0;public\x07more\x1b]"[..]);
+        stream.extend_from_slice(crate::completion::PREFIX);
+        stream.extend_from_slice(b"secret\x1b\\after\x1bP1q#0;2\x1b\\end");
+        let stream = stream.as_slice();
+        let mut expected = PrivateOutputFilter::default();
+        let expected_bytes = expected.feed(stream, true);
+        assert!(
+            !expected_bytes
+                .windows(b"secret".len())
+                .any(|window| window == b"secret"),
+            "private completion payload must be stripped"
+        );
+        assert!(
+            expected_bytes
+                .windows(b"public".len())
+                .any(|window| window == b"public"),
+            "public OSC output must remain visible"
+        );
+
+        for chunk_size in [1, 3, 7, 16, stream.len()] {
+            let mut f_feed = PrivateOutputFilter::default();
+            let mut f_obs = PrivateOutputFilter::default();
+            let mut got_feed = Vec::new();
+            let mut got_obs = Vec::new();
+            for chunk in stream.chunks(chunk_size) {
+                got_feed.extend(f_feed.feed(chunk, true));
+                f_obs.observe(chunk, |slice| got_obs.extend_from_slice(slice));
+            }
+            assert_eq!(got_obs, expected_bytes, "chunk_size={chunk_size}");
+            assert_eq!(got_obs, got_feed, "chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
+    fn extractor_feed_with_slices_matches_feed_with_and_recycles_pass_buffer() {
+        use super::ChunkRef;
+        let mut stream = vec![b'A'; 700];
+        stream.extend_from_slice(b"\x1b]0;title\x07");
+        stream.extend_from_slice(b"\x1b[31mshort\x1b[0m");
+        stream.extend(std::iter::repeat_n(b'B', 900));
+        stream.extend_from_slice(b"\x1b_Ga=t,i=41,q=2,f=24,s=1,v=1;AAAA\x1b\\tail");
+
+        let collect_owned = |input: &[u8], chunk_size: usize| -> (Vec<u8>, Vec<u8>) {
+            let mut ex = Extractor::new();
+            let mut pass = Vec::new();
+            let mut replies = Vec::new();
+            for piece in input.chunks(chunk_size) {
+                ex.feed_with(piece, |_, chunk| match chunk {
+                    Chunk::Pass(b) | Chunk::Terminal(b) => pass.extend_from_slice(&b),
+                    Chunk::GraphicsReply(r) => replies.extend_from_slice(r.encode().as_bytes()),
+                    _ => {}
+                });
+            }
+            (pass, replies)
+        };
+
+        let (want_pass, want_replies) = collect_owned(&stream, stream.len());
+        for chunk_size in [1, 13, 64, 512, stream.len()] {
+            let mut ex = Extractor::new();
+            let mut got_pass = Vec::new();
+            let mut got_replies = Vec::new();
+            for piece in stream.chunks(chunk_size) {
+                ex.feed_with_slices(piece, |_, chunk| match chunk {
+                    ChunkRef::Pass(b) | ChunkRef::Terminal(b) => got_pass.extend_from_slice(b),
+                    ChunkRef::Raw(_) => {}
+                    ChunkRef::Other(other) => {
+                        if let Chunk::GraphicsReply(r) = *other {
+                            got_replies.extend_from_slice(r.encode().as_bytes());
+                        }
+                    }
+                });
+            }
+            assert_eq!(got_pass, want_pass, "chunk_size={chunk_size}");
+            assert_eq!(got_replies, want_replies, "chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
+    fn extractor_invalid_retransmission_emits_no_delete_chunk_and_preserves_image() {
+        for (body, expected_error) in [
+            ("a=t,i=401,f=32,s=1,v=1;AAAA", "\x1b_Gi=401;EINVAL:"),
+            ("a=t,i=401,f=100;AAAA", "\x1b_Gi=401;EINVAL:"),
+            ("a=t,i=401,f=99,s=1,v=1;AQID/w==", "\x1b_Gi=401;EINVAL:"),
+            (
+                "a=t,i=401,t=f,f=32,s=1,v=1;AQID/w==",
+                "\x1b_Gi=401;ENOTSUP:",
+            ),
+            ("a=t,i=401,f=32,s=1,v=1,o=z;AAAA", "\x1b_Gi=401;EINVAL:"),
+        ] {
+            let mut extractor = root();
+            let mut deletions = 0;
+            let mut animations = 0;
+            let mut replies = Vec::new();
+            extractor.feed_with(
+                format!("\x1b_G{body}\x1b\\").as_bytes(),
+                |_, chunk| match chunk {
+                    Chunk::DeleteImages(_) => deletions += 1,
+                    Chunk::Animation { .. } => animations += 1,
+                    Chunk::GraphicsReply(reply) => replies.push(reply.encode()),
+                    _ => {}
+                },
+            );
+            assert_eq!(deletions, 0, "{body}: must not emit DeleteImages");
+            assert_error(&(replies, animations), expected_error);
+            assert_eq!(
+                extractor.kitty().image(401).unwrap().rgba.as_slice(),
+                &[255, 0, 0, 255, 0, 0, 255, 255],
+                "{body}: root pixels must survive failed replacement"
+            );
+        }
+    }
+
+    /// #976: the chunked form of the test above. Nothing is retired on the
+    /// first chunk, and a final chunk that fails to decode retires nothing.
+    #[test]
+    fn extractor_invalid_chunked_retransmission_emits_no_delete_chunk_and_preserves_image() {
+        for (first, last) in [
+            ("a=t,i=401,f=32,s=2,v=1,m=1;/wAA", "i=401,m=0;/w=="),
+            ("a=t,i=401,f=100,m=1;bm90", "i=401,m=0;IGFuIGltYWdl"),
+            ("a=t,i=401,f=32,s=2,v=1,m=1;/wAA", "m=0;!!!"),
+            ("a=t,i=401,f=100,m=1;bm90IGFuIGltYWdl", "m=0;"),
+        ] {
+            let mut extractor = root();
+            let mut deletions = 0;
+            let mut animations = 0;
+            let mut replies = Vec::new();
+            for body in [first, last] {
+                extractor.feed_with(
+                    format!("\x1b_G{body}\x1b\\").as_bytes(),
+                    |_, chunk| match chunk {
+                        Chunk::DeleteImages(_) => deletions += 1,
+                        Chunk::Animation { .. } => animations += 1,
+                        Chunk::GraphicsReply(reply) => replies.push(reply.encode()),
+                        _ => {}
+                    },
+                );
+            }
+            assert_eq!(deletions, 0, "{first} {last}: must not emit DeleteImages");
+            assert_error(&(replies, animations), "\x1b_Gi=401;EINVAL:");
+            assert_eq!(
+                extractor.kitty().image(401).unwrap().rgba.as_slice(),
+                &[255, 0, 0, 255, 0, 0, 255, 255],
+                "{first} {last}: root pixels must survive failed replacement"
+            );
+        }
+    }
+
+    #[test]
+    fn slice_sink_does_not_retain_oversized_pass_or_terminal_buffers() {
+        fn noop_sink(_: &mut Extractor, _: super::ChunkRef<'_>) {}
+        let mut ex = Extractor::isolated();
+        let mut sink = super::SliceSink(noop_sink);
+        let oversized_pass = vec![b'x'; super::MAX_SEQ_RESYNC_BYTES + 1024];
+        super::FeedSink::on_owned(&mut sink, &mut ex, Chunk::Pass(oversized_pass));
+        assert!(
+            ex.pass.capacity() <= super::MAX_SEQ_RESYNC_BYTES,
+            "oversized pass buffer retained: {}",
+            ex.pass.capacity()
+        );
+
+        let oversized_term = vec![0x1bu8; super::MAX_SEQ_RESYNC_BYTES + 64];
+        super::FeedSink::on_owned(&mut sink, &mut ex, Chunk::Terminal(oversized_term));
+        assert!(
+            ex.escape_controls.capacity() <= super::MAX_SEQ_RESYNC_BYTES,
+            "oversized terminal control buffer retained: {}",
+            ex.escape_controls.capacity()
+        );
+    }
+
+    #[test]
+    fn append_seq_grows_geometrically_across_small_chunks_without_breaking_budget() {
+        let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits::default()).unwrap();
+        let mut ex = Extractor::with_budget(budget.clone());
+        let total = 512 * 1024;
+        let step = 4 * 1024;
+        assert!(ex.feed(b"\x1b]0;").is_empty());
+        let mut caps = Vec::new();
+        for _ in 0..(total / step) {
+            let chunk = vec![b'a'; step];
+            assert!(ex.feed(&chunk).is_empty());
+            let cap = ex.seq.capacity();
+            if caps.last().copied() != Some(cap) {
+                caps.push(cap);
+            }
+        }
+        // Geometric growth hits ~11 reallocations for 512 KiB in 4 KiB slices rather than 128 linear ones.
+        assert!(
+            caps.len() <= 16,
+            "expected geometric capacity growth, got {} reallocations: {caps:?}",
+            caps.len()
+        );
+        let out = ex.feed(b"\x07");
+        assert_eq!(out.len(), 1);
+        assert!(matches!(&out[0], Chunk::Pass(p) if p.len() == 4 + total + 1));
+        drop(out);
+        drop(ex);
+        assert_eq!(budget.usage(), (0, 0, 0, 0));
+
+        // Exact-fit fallback: when transient budget allows `new_len` but not 2x `capacity`.
+        let small_limits = crate::GraphicsLimits {
+            transient_cpu_bytes: super::UNMETERED_SEQ_BYTES + 16 * 1024,
+            ..crate::GraphicsLimits::default()
+        };
+        let tight_budget = crate::GraphicsBudget::isolated(small_limits).unwrap();
+        let mut tight_ex = Extractor::with_budget(tight_budget.clone());
+        let first = vec![b'b'; super::UNMETERED_SEQ_BYTES + 1];
+        let mut start = b"\x1b]0;".to_vec();
+        start.extend_from_slice(&first);
+        assert!(tight_ex.feed(&start).is_empty());
+        // Adding 4 KiB keeps total under UNMETERED + 16 KiB, whereas 2x capacity exceeds it;
+        // exact-fit fallback must still succeed instead of bailing.
+        let extra = vec![b'c'; 4096];
+        assert!(tight_ex.feed(&extra).is_empty());
+        let out = tight_ex.feed(b"\x07");
+        assert_eq!(out.len(), 1);
+        assert!(matches!(
+            &out[0],
+            Chunk::Pass(p) if p.len() == 4 + first.len() + extra.len() + 1
+        ));
+        drop(out);
+        drop(tight_ex);
+        assert_eq!(tight_budget.usage(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn deferred_graphics_reservation_covers_retained_capacity() {
+        let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits {
+            transient_cpu_bytes: 256 * 1024,
+            ..crate::GraphicsLimits::default()
+        })
+        .unwrap();
+        let mut ex = Extractor::with_budget(budget.clone());
+        ex.set_graphics_deferred(true);
+
+        let stream_deferred = |ex: &mut Extractor, id: u32| -> Option<super::DeferredGraphics> {
+            let header = format!("\x1b_Ga=t,i={id},f=32,s=1,v=1;");
+            assert!(ex.feed(header.as_bytes()).is_empty());
+            let total = 70 * 1024;
+            let step = 4096;
+            let mut sent = 0;
+            while sent < total {
+                let len = (total - sent).min(step);
+                let chunk = vec![b'A'; len];
+                assert!(ex.feed(&chunk).is_empty());
+                sent += len;
+            }
+            ex.feed(b"\x1b\\")
+                .into_iter()
+                .find_map(|chunk| match chunk {
+                    Chunk::DeferredGraphics(graphics) => Some(graphics),
+                    _ => None,
+                })
+        };
+
+        let first = stream_deferred(&mut ex, 1).expect("first deferred graphics must succeed");
+        let first_cap = first.bytes.capacity();
+        assert!(
+            first_cap > first.as_bytes().len(),
+            "geometric growth should leave spare capacity: cap={first_cap}, len={}",
+            first.as_bytes().len()
+        );
+        assert_eq!(budget.transient_usage().0, first_cap);
+
+        let mut held = vec![first];
+        let mut rejected = false;
+        for id in 2..=6 {
+            if let Some(graphics) = stream_deferred(&mut ex, id) {
+                held.push(graphics);
+            } else {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(
+            rejected,
+            "repeated deferred graphics must eventually hit transient_cpu_bytes limit"
+        );
+        let total_cap: usize = held.iter().map(|graphics| graphics.bytes.capacity()).sum();
+        assert!(
+            total_cap <= budget.limits().transient_cpu_bytes,
+            "retained capacity {total_cap} exceeded transient budget {}",
+            budget.limits().transient_cpu_bytes
+        );
+        assert_eq!(budget.transient_usage().0, total_cap);
+
+        // Replay the first deferred string and drop the remainder; all budget must return.
+        ex.set_graphics_deferred(false);
+        let mut replayed = Vec::new();
+        let mut iter = held.into_iter();
+        if let Some(first) = iter.next() {
+            ex.replay_graphics_with(first, |_, chunk| replayed.push(chunk));
+        }
+        drop(replayed);
+        drop(iter);
+        drop(ex);
+        assert_eq!(budget.transient_usage().0, 0);
+        assert_eq!(budget.usage(), (0, 0, 0, 0));
     }
 }

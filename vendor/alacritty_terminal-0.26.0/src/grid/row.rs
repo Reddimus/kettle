@@ -234,8 +234,10 @@ impl<T: Default> Row<T> {
     /// `history` stores its cells in the newest of `spares` close to the size
     /// it needs, and the allocation `cleared` stored its cells in joins the
     /// spares, so scrolling through a full history seldom allocates or frees,
-    /// whatever the lengths of its lines. A spare keeps its old cells until it
-    /// is reused or dropped. `cleared` then holds only default cells.
+    /// whatever the lengths of its lines. A spare's old cells are dropped as
+    /// it joins the spares, so what they held (OSC 8 links among it) goes
+    /// when their row leaves the history. `cleared` then holds only default
+    /// cells.
     pub(crate) fn recycle(history: &mut Row<T>, cleared: &mut Row<T>, spares: &mut Vec<Vec<T>>)
     where
         T: GridCell + PartialEq,
@@ -245,16 +247,13 @@ impl<T: Default> Row<T> {
         };
         let fits = |spare: &Vec<T>| spare.capacity() > end && spare.capacity() <= end + end / 2 + 8;
         let stored = match spares.iter().rposition(fits) {
-            Some(index) => {
-                let mut spare = spares.remove(index);
-                T::clear_cells(&mut spare);
-                spare
-            }
+            Some(index) => spares.remove(index),
             None => Vec::with_capacity(end + 1),
         };
         let buffer = history.store_compact(end, stored);
         if cleared.compact_len == buffer.len() {
-            let spare = mem::replace(&mut cleared.inner, buffer);
+            let mut spare = mem::replace(&mut cleared.inner, buffer);
+            T::clear_cells(&mut spare);
             cleared.occ = 0;
             cleared.compact_len = 0;
             // Drop the oldest, so the spares follow the lengths output has now.
@@ -376,6 +375,39 @@ impl<T> Row<T> {
         max(self.inner.len(), self.compact_len)
     }
 
+    /// The cells the row stores: all of them, or for a compact row the
+    /// ones before its blank end and one blank that stands for the rest.
+    #[inline]
+    pub(crate) fn stored(&self) -> &[T] {
+        &self.inner
+    }
+
+    /// Rebuild the row from scratch in its own allocation: `fill` gets the
+    /// emptied cell buffer and must leave the row's cells in it. Every cell
+    /// counts as occupied, as in [`Row::from_vec`].
+    #[inline]
+    pub(crate) fn refill(&mut self, fill: impl FnOnce(&mut Vec<T>))
+    where
+        T: GridCell,
+    {
+        T::clear_cells(&mut self.inner);
+        fill(&mut self.inner);
+        self.occ = self.inner.len();
+        self.compact_len = 0;
+    }
+
+    /// Drop every stored cell without freeing the buffer, so a reused scratch
+    /// row never keeps cell extras or links alive between visits.
+    #[inline]
+    pub(crate) fn clear_cells(&mut self)
+    where
+        T: GridCell,
+    {
+        T::clear_cells(&mut self.inner);
+        self.occ = 0;
+        self.compact_len = 0;
+    }
+
     /// Whether the row stores fewer cells than it has.
     #[inline]
     pub(crate) fn is_compact(&self) -> bool {
@@ -434,6 +466,35 @@ impl<T> Row<T> {
         T: GridCell,
     {
         self.inner.iter().all(GridCell::is_empty)
+    }
+
+    /// The columns up to and including the last cell that is not empty
+    /// ([`GridCell::is_empty`]), or zero when [`Row::is_clear`] holds.
+    ///
+    /// Cells past `occ` all equal the last one, so when that one is empty
+    /// only the cells before `occ` are looked at.
+    #[inline]
+    pub fn occupied(&self) -> Column
+    where
+        T: GridCell,
+    {
+        let Some(last) = self.inner.last() else {
+            return Column(0);
+        };
+        if !last.is_empty() {
+            return Column(self.len());
+        }
+        let written = min(self.occ, self.inner.len() - 1);
+        debug_assert!(
+            self.inner[written..].iter().all(GridCell::is_empty),
+            "a cell past `occ` differs from the last cell"
+        );
+        Column(
+            self.inner[..written]
+                .iter()
+                .rposition(|cell| !cell.is_empty())
+                .map_or(0, |index| index + 1),
+        )
     }
 
     #[inline]

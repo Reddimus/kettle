@@ -122,6 +122,16 @@ impl SearchControl {
     }
 }
 
+/// Maximum number of search match ticks projected onto the scrollbar track.
+pub const MAX_SEARCH_MATCH_TICKS: usize = 512;
+
+/// One distinct row in a pane's history holding a search match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatchTick {
+    pub row: u64,
+    pub focused: bool,
+}
+
 /// Full renderer projection for the in-window search lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchOverlay {
@@ -154,6 +164,8 @@ pub struct SearchOverlay {
     pub hovered: Option<SearchControl>,
     /// Button held down by the pointer. It activates on release over it.
     pub pressed: Option<SearchControl>,
+    /// Bounded, row-deduplicated match positions projected onto the scrollbar.
+    pub match_ticks: Vec<SearchMatchTick>,
 }
 
 #[cfg(any(test, feature = "test-defaults"))]
@@ -178,6 +190,7 @@ impl Default for SearchOverlay {
             focused: SearchControl::Editor,
             hovered: None,
             pressed: None,
+            match_ticks: Vec::new(),
         }
     }
 }

@@ -1,6 +1,10 @@
 //! Bounded filled and stroked rounded surfaces for ordered UI layers.
 use crate::upload::{RetainedBytes, UploadCounters, UploadCounts, write_buffer_if_changed};
 use bytemuck::{Pod, Zeroable};
+/// `params.z` mode that rounds only the surface's top corners (leaving bottom
+/// corners square), used by fullscreen modal scrims inside rounded CSD frames.
+pub(crate) const SHAPE_TOP_ROUNDED: f32 = 5.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct RoundedSurface {
@@ -10,6 +14,13 @@ pub(crate) struct RoundedSurface {
     pub stroke: [f32; 4],
     pub params: [f32; 4],
 }
+/// The surfaces a layer draws a frame unless it asks for another limit.
+pub(crate) const DEFAULT_CAPACITY: usize = 128;
+
+/// Hard upper bound on rounded surfaces uploaded per pass so pathological
+/// scenes fail bounded rather than allocating unbounded GPU/CPU buffers.
+pub(crate) const MAX_CAPACITY: usize = 4096;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Screen {
@@ -40,7 +51,8 @@ fn linear(c:vec3<f32>) -> vec3<f32> {
  return select(c/12.92,pow((c+vec3<f32>(0.055))/vec3<f32>(1.055),vec3<f32>(2.4)),c>vec3<f32>(0.04045));
 }
 @fragment fn fs(in:Out) -> @location(0) vec4<f32> {
- let radius=clamp(in.params.x,0.0,min(in.size.x,in.size.y)*0.5);
+ let max_radius=clamp(in.params.x,0.0,min(in.size.x,in.size.y)*0.5);
+ let radius=select(max_radius,0.0,in.params.z==5.0 && in.local.y>in.size.y*0.5);
  let q=abs(in.local-in.size*0.5)-(in.size*0.5-vec2<f32>(radius));
  var distance=length(max(q,vec2<f32>(0.0)))+min(max(q.x,q.y),0.0)-radius;
  let p=(in.local-in.size*0.5)/(in.size*0.5);
@@ -84,7 +96,7 @@ pub struct RoundedSurfacePipeline {
 
 impl RoundedSurfacePipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        Self::with_capacity(device, format, 32)
+        Self::with_capacity(device, format, DEFAULT_CAPACITY)
     }
 
     /// A pipeline that draws at most `capacity` surfaces a frame.
@@ -203,7 +215,7 @@ impl RoundedSurfacePipeline {
     /// Writes only what changed since the last upload (see `upload.rs`).
     pub fn upload(
         &mut self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: [f32; 2],
         data: &[RoundedSurface],
@@ -218,10 +230,32 @@ impl RoundedSurfacePipeline {
             }),
             &self.counters,
         );
-        if data.len() > self.capacity {
-            log::warn!("rounded surface budget exceeded; skipping frame");
+        if data.len() > MAX_CAPACITY {
+            log::warn!(
+                "rounded surface budget exceeded ({} > {MAX_CAPACITY}); skipping frame",
+                data.len()
+            );
             self.count = 0;
             return;
+        }
+        if data.len() > self.capacity {
+            let grown = data.len().next_power_of_two().min(MAX_CAPACITY);
+            let bytes = grown
+                .checked_mul(std::mem::size_of::<RoundedSurface>())
+                .and_then(|n| u64::try_from(n).ok());
+            let Some(size) = bytes else {
+                log::warn!("rounded surface buffer size overflow; skipping frame");
+                self.count = 0;
+                return;
+            };
+            self.instances = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("kettle-rounded-surface-instances"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.capacity = grown;
+            self.instances_held.invalidate();
         }
         write_buffer_if_changed(
             queue,
@@ -239,7 +273,7 @@ impl RoundedSurfacePipeline {
         });
     }
 
-    pub fn draw_range<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, range: std::ops::Range<u32>) {
+    pub fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
         let start = range.start.min(self.count);
         let end = range.end.min(self.count);
         if start >= end {

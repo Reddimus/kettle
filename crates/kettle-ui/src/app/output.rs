@@ -828,7 +828,7 @@ impl App {
         let render_quiesced = output_wakeup_must_quiesce(
             window_is_render_hidden(ws),
             ws.frame_recovery.has_pending(),
-            ws.renderer.is_none() || self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()),
+            ws.renderer.is_none() || self.window_gpu_lost(ws),
         );
         for pane in ws.mux.panes.values() {
             // A hidden surface does not need paint wakeups, but an opt-in
@@ -857,7 +857,6 @@ impl App {
     ) {
         ws.reuse_pane_snapshots_once = false;
         match ev {
-            #[cfg(target_os = "macos")]
             UserEvent::ProfilesReady => {}
             #[cfg(target_os = "macos")]
             UserEvent::DockReopen
@@ -950,7 +949,7 @@ impl App {
                 if output_wakeup_must_quiesce(
                     window_is_render_hidden(ws),
                     ws.frame_recovery.has_pending(),
-                    ws.renderer.is_none() || self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()),
+                    ws.renderer.is_none() || self.window_gpu_lost(ws),
                 ) {
                     if ws.mux.panes.values().any(|pane| pane.output_rx.is_some()) {
                         // Rearm before draining. Output racing after this point

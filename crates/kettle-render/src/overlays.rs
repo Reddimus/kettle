@@ -74,11 +74,27 @@ pub struct ContextMenuRow {
     /// hint: the shortcut in words, then the description. `None` reads the
     /// hint as it is painted.
     pub a11y_description: Option<String>,
+    /// The row's name as built, when fitting the label to the panel
+    /// shortened it: what a screen reader hears. `None` hears `label`.
+    pub a11y_name: Option<String>,
+    /// What the row acts on, as the picker that built it names it: a
+    /// command, a layout, a theme, an SSH row's kind and host. Accessibility
+    /// binds the row's node to it, so rows whose fitted labels match are
+    /// never one result. `None` binds the row by its name.
+    pub a11y_key: Option<String>,
     /// A group heading, such as the empty palette's "Tabs": painted as a
     /// disabled row in secondary text, with a divider above it unless it is
     /// the first row. It is never selected, pressed, or announced as an
     /// option, and option indices skip it ([`menu_row_option`]).
     pub heading: bool,
+    /// Static information in a context menu, with the contrast of shortcut
+    /// labels. The row still uses `enabled` to determine selectability.
+    pub informational: bool,
+    /// Lit under the pointer without being selected: a picker row a hover
+    /// may not select, such as the SSH launcher's Save row, which a click
+    /// still runs. Painted fainter than the selection, and only on an
+    /// enabled row that is not the highlighted one.
+    pub prelit: bool,
 }
 
 /// The option a picker's row `row` is, counting only rows that can be
@@ -290,10 +306,43 @@ pub(crate) fn menu_swatch_surfaces<'a>(
     out
 }
 
+/// Pinned explanatory text outside a menu's selectable/scrolling rows.
+pub struct MenuStatus {
+    pub lines: Vec<String>,
+    pub line_height: f32,
+}
+
+impl MenuStatus {
+    /// Use the renderer's natural overlay advance and line height, independent
+    /// of terminal cell scaling.
+    pub fn new(text: &str, width: f32, text_cell: (f32, f32)) -> Self {
+        let columns = menu::text_columns(width - 32.0, text_cell.0).max(1);
+        Self {
+            lines: crate::confirm::wrap(text, columns),
+            line_height: text_cell.1 + 4.0,
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.lines.len() as f32 * self.line_height + 12.0
+    }
+
+    pub fn line_rect(&self, band: Rect4, index: usize) -> Rect4 {
+        (
+            band.0 + 16.0,
+            band.1 + 6.0 + index as f32 * self.line_height,
+            (band.2 - 32.0).max(0.0),
+            self.line_height,
+        )
+    }
+}
+
 /// Vertical menu panel used by the right-click menu and the command, layout,
 /// and SSH pickers. The UI clamps the anchor and remains the source of truth
 /// for selection and dispatch; the renderer owns only shared list paint.
 pub struct ContextMenu {
+    /// Fixed explanatory band between a picker header and its result rows.
+    pub status: Option<MenuStatus>,
     /// Picker header above `anchor`; zero for ordinary context menus.
     pub picker_header_height: f32,
     /// The theme picker's sample and status line under its rows, inside its
@@ -333,11 +382,29 @@ impl ContextMenu {
         )
     }
 
-    /// A picker's query header: as wide as the card, just above its rows.
+    pub fn status_rect(&self) -> Option<Rect4> {
+        self.status.as_ref().map(|status| {
+            (
+                self.anchor.0,
+                self.anchor.1 - status.height(),
+                self.panel_w_clamped,
+                status.height(),
+            )
+        })
+    }
+
+    /// The picker's query header ([`Self::picker_header_rect`]).
+    pub fn header_rect(&self) -> Rect4 {
+        self.picker_header_rect()
+    }
+
+    /// A picker's query header: as wide as the card, just above its rows and
+    /// any pinned status band between them.
     pub fn picker_header_rect(&self) -> Rect4 {
+        let status_h = self.status.as_ref().map_or(0.0, MenuStatus::height);
         (
             self.anchor.0,
-            self.anchor.1 - self.picker_header_height,
+            self.anchor.1 - status_h - self.picker_header_height,
             self.panel_w_clamped,
             self.picker_header_height,
         )
@@ -345,12 +412,13 @@ impl ContextMenu {
 
     pub fn card_rect(&self) -> Rect4 {
         let (x, y, w, h) = self.rows_rect();
-        (
-            x,
-            y - self.picker_header_height,
-            w,
-            h + self.picker_header_height + self.picker_footer_height(),
-        )
+        let above =
+            self.picker_header_height + self.status.as_ref().map_or(0.0, MenuStatus::height);
+        (x, y - above, w, h + above + self.picker_footer_height())
+    }
+
+    pub(crate) fn text_buffer_count(&self) -> usize {
+        self.rows.len() + self.status.as_ref().map_or(0, |status| status.lines.len())
     }
 
     /// The height of the theme picker's footer under the rows, or zero.
@@ -370,7 +438,6 @@ impl ContextMenu {
         let (x, y, w, h) = self.rows_rect();
         Some(crate::theme_footer_layout(footer, tr, (x, y + h, w), cell))
     }
-
     /// Only fully painted picker rows have pointer/accessibility targets.
     pub fn visible_row_rect(&self, index: usize) -> Option<Rect4> {
         if self.picker_header_height <= 0.0
@@ -449,17 +516,33 @@ pub struct TitleEditOverlay {
     pub rect: Rect4,
 }
 
-/// The title editor's text before its input: the pencil and the label. The
+/// Prefix icons verified present in both bundled JetBrains Mono and Fira Sans.
+pub const TITLE_EDIT_ICON: char = '\u{25b8}';
+pub const THEME_PICKER_ICON: char = '\u{25cf}';
+pub const LAYOUT_PICKER_ICON: char = '\u{25ca}';
+
+/// The title editor's text before its input: the indicator and the label. The
 /// line is this prefix, the input with its caret, then the hint. The UI places
 /// the input-method window after it, so both measure the same text.
 pub fn title_edit_prefix(label: &str) -> String {
-    format!("  ✎ {label} ")
+    format!("  {TITLE_EDIT_ICON} {label} ")
 }
 
 /// The theme picker input bar's text before the query, which the UI measures
 /// to place an input method's candidate window at the painted caret.
 pub fn theme_picker_prefix(tr: &Translator) -> String {
-    format!("  ◐ {} ", tr.text(Text::PickerThemePrompt))
+    format!(
+        "  {THEME_PICKER_ICON} {} ",
+        tr.text(Text::PickerThemePrompt)
+    )
+}
+
+/// The layout picker input bar's text before the query.
+pub fn layout_picker_prefix(tr: &Translator) -> String {
+    format!(
+        "  {LAYOUT_PICKER_ICON} {} ",
+        tr.text(Text::PickerLayoutPrompt)
+    )
 }
 
 /// Active input-method composition projected over the focused terminal cursor.
@@ -509,6 +592,8 @@ pub struct MediaPasteReceiptOverlay {
     /// Keep the card away from the live prompt: top when the cursor is in the
     /// lower half of the grid, bottom when it is in the upper half.
     pub prefer_top: bool,
+    /// True while the pointer hovers the card's dismiss footer.
+    pub dismiss_hovered: bool,
 }
 
 /// Overlay state projected by the UI, covering search, links, hints, pickers,
@@ -623,6 +708,11 @@ pub struct Overlay {
     pub update_toast: Option<UpdateToastOverlay>,
     /// Persistent notices use the same painter and geometry as update toasts.
     pub notices: Vec<UpdateToastOverlay>,
+    /// Visual arrival wash after jumping to an OSC 133 prompt row.
+    pub prompt_jump_highlights: Vec<PromptJumpHighlightOverlay>,
+    /// Per-pane scrollbar ease factor in `(0.0, 1.0)` while transitioning
+    /// between rest and active states.
+    pub scrollbar_ease: Vec<(u64, f32)>,
     /// Terminator parity (drag a terminal elsewhere in its tab): `Some(rect)`
     /// while a live pane drag has a drop target latched. The rect is the half
     /// of the target pane the dropped terminal would take, washed in accent
@@ -630,9 +720,40 @@ pub struct Overlay {
     /// [`TabBar::insert_marker`], so the renderer never has to know how splits
     /// are laid out.
     pub pane_drop_hint: Option<Rect4>,
+    /// Highlighted split divider seam (`(rect, dragging)`) when hovered or
+    /// actively dragged by the pointer.
+    pub active_split_divider: Option<(Rect4, bool)>,
+    /// True while the pointer hovers or drags the open picker's scrollbar.
+    pub picker_scrollbar_active: bool,
+}
+
+/// Arrival wash projected over the destination prompt row after jumping to a
+/// prompt mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PromptJumpHighlightOverlay {
+    pub pane: u64,
+    pub row: u64,
+    pub alpha: f32,
 }
 
 impl Overlay {
+    /// Whether an in-window modal, search bar, picker, dialog, or hint mode
+    /// currently holds keyboard focus away from the terminal grid.
+    pub fn modal_owns_focus(&self) -> bool {
+        self.text_field.is_some()
+            || self.search.is_some()
+            || self.settings.is_some()
+            || self.confirm_dialog.is_some()
+            || self.palette_query.is_some()
+            || self.ssh_query.is_some()
+            || self.layout_picker_query.is_some()
+            || self.theme_picker_query.is_some()
+            || self.edit_title.is_some()
+            || !self.hint_labels.is_empty()
+            || self.media_viewer_rect.is_some()
+            || self.context_menu.is_some()
+    }
+
     /// The size chip's text while it shows: `resize_overlay_text`, or the
     /// grid as `cols×rows`.
     pub(crate) fn visible_resize_label(&self) -> Option<String> {
@@ -671,6 +792,13 @@ pub struct UpdateToastOverlay {
     pub close: String,
     pub opacity: f32,
     pub focused: Option<usize>,
+    /// The part under the pointer that a click acts on, numbered as
+    /// `focused`: 1 the details action (Show, Open config), 2 the close
+    /// action (×, Dismiss), and 0 a body that acts on a click.
+    pub hovered: Option<usize>,
+    /// The part currently held down by a primary press, numbered like
+    /// `hovered`.
+    pub pressed: Option<usize>,
 }
 
 impl UpdateToastOverlay {
@@ -933,6 +1061,12 @@ pub struct ConfirmDialogOverlay {
     pub scroll: usize,
     /// Structured content below the body: what a paste would send.
     pub detail: Option<ConfirmDialogDetail>,
+    /// Optional "Don't ask again" checkbox shown above the buttons on close prompts.
+    pub dont_ask_again: Option<bool>,
+    pub dont_ask_again_label: Option<String>,
+    pub dont_ask_again_hovered: bool,
+    /// True while the pointer hovers the paste policy's "Settings" link.
+    pub link_hovered: bool,
 }
 
 /// Paint-side button shape. Destructive buttons use a warning accent;
@@ -1458,6 +1592,20 @@ pub struct TabSeg {
     pub activity: TabActivity,
 }
 
+/// Compact shortcut badge drawn over the leading edge of a visible
+/// horizontal tab while holding a go-to-tab modifier, fading in from 0 to 255 ms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabPeekBadge {
+    /// Tab index in `TabBar::segments`.
+    pub idx: usize,
+    /// Pill bounding rectangle in physical pixels.
+    pub rect: Rect4,
+    /// Shortcut trigger token (`"1"`..`"9"` or rebound trigger such as `"F1"`).
+    pub label: String,
+    /// Fade-in opacity in `0.0..=1.0`.
+    pub alpha: f32,
+}
+
 /// Thin status-bar strip at the top or bottom of the
 /// surface. Disabled by default; when on, the App sets `height` > 0
 /// and supplies a pre-formatted single-line string.
@@ -1520,11 +1668,17 @@ pub struct TabBar {
     pub pressed_new_tab_menu: bool,
     /// The launcher menu owns the popup, including while a submenu is open.
     pub new_tab_menu_open: bool,
-    /// Live shortcuts in spoken form for accessibility descriptions.
+    /// Live shortcut in spoken form for accessibility descriptions.
     pub new_tab_shortcut: Option<String>,
-    pub settings_shortcut: Option<String>,
     /// Localized action and live shortcut for the currently hovered control.
     pub tooltip: Option<String>,
+    /// Trailing shortcut suffix (for example `"  ⌘1"`) kept visible after an
+    /// ellipsis when [`Self::tooltip`] must truncate to fit the window.
+    pub tooltip_suffix: Option<String>,
+    /// The control `tooltip` hangs from when it is not one of the strip's
+    /// own buttons, which the renderer finds from their hover state: an
+    /// overflow arrow, a tab whose title is cut, or a media viewer's button.
+    pub tooltip_anchor: Option<Rect4>,
     /// The strip replaces the macOS caption and has a fixed native height.
     pub in_titlebar: bool,
     /// Kettle draws this strip as the Linux (GNOME) header bar: `+` leads
@@ -1534,6 +1688,12 @@ pub struct TabBar {
     /// accent line, hover fill or close button, and its title is resolved
     /// against the header. A second tab brings back the tab look.
     pub lone_title: bool,
+    /// Row 1 header bar height above a dedicated tab strip row (`0.0` for
+    /// single-row strips; `46 * scale` on a two-row GNOME header).
+    pub header_height: f32,
+    /// Centered Row 1 title lane for a two-row GNOME header when tabs sit
+    /// on the dedicated row below it.
+    pub header_title_rect: Option<Rect4>,
     /// Recording warning, independent of the configurable tab format.
     pub recording_notice: String,
     /// Bar height in px (0 = hidden).
@@ -1556,12 +1716,6 @@ pub struct TabBar {
     /// The pointer is over the shell-dropdown hit target beside
     /// `+`. Kept separate so each half has an unambiguous hover response.
     pub hovered_new_tab_menu: bool,
-    /// The Settings button that leads the `+ ▾` pair in a macOS title bar,
-    /// drawn as a gear. Zero-area `(0,0,0,0)` everywhere else, and in a lane
-    /// too narrow to keep a tab beside it; the renderer then draws nothing.
-    pub settings: Rect4,
-    pub hovered_settings: bool,
-    pub pressed_settings: bool,
     /// The GNOME header's Find button, left of its main menu: GNOME's
     /// `edit-find` magnifier, which opens Find and closes it again.
     /// Zero-area `(0,0,0,0)` on every other strip and in a header too narrow
@@ -1585,7 +1739,9 @@ pub struct TabBar {
     /// show it only on the active or hovered segment; side tabs always show
     /// it. Computed in the UI's cursor-sync path.
     pub hovered_close_idx: Option<usize>,
-    /// Horizontal segment under the pointer.
+    /// Index of the segment whose `✕` close button is held down by a primary press.
+    pub pressed_close_idx: Option<usize>,
+    /// Segment under the pointer.
     pub hovered_tab_idx: Option<usize>,
     /// Ghost-drag indicator: `Some(cursor_x)` while a
     /// left-button drag is in progress in the tab bar. The renderer
@@ -1629,9 +1785,41 @@ pub struct TabBar {
     pub scroll_left: Rect4,
     /// The forward scroll button, `›` or `⌄` (see `scroll_left`).
     pub scroll_right: Rect4,
+    /// The pointer is over `scroll_left` or `scroll_right`, from the same
+    /// rects the press uses.
+    pub hovered_scroll_left: bool,
+    pub hovered_scroll_right: bool,
+    /// Primary press held on `scroll_left` or `scroll_right`.
+    pub pressed_scroll_left: bool,
+    pub pressed_scroll_right: bool,
+    /// Compact shortcut badges overlaid on visible horizontal tabs while a
+    /// go-to-tab modifier is held.
+    pub peek_badges: Vec<TabPeekBadge>,
+    /// Optional rasterized symbol masks for the titlebar `+` and `▾` controls.
+    pub new_tab_icon_mask: Option<crate::header_icons::SymbolMask>,
+    pub new_tab_menu_icon_mask: Option<crate::header_icons::SymbolMask>,
+    /// Joined dropdown chevron next to the Linux header's `+` button, when visible.
+    pub linux_new_tab_split_menu: Rect4,
+    pub hovered_linux_new_tab_split_menu: bool,
+    pub pressed_linux_new_tab_split_menu: bool,
+    pub linux_new_tab_split_menu_open: bool,
+    /// Use thinner Ubuntu Yaru symbolic strokes in the Linux header.
+    pub linux_yaru_icons: bool,
+    /// Round the window's top outer corners when unmaximized under Wayland CSD.
+    pub linux_rounded_top_corners: bool,
 }
 
 impl TabBar {
+    /// Height of the strip row holding tabs and overflow controls.
+    pub fn tab_row_height(&self) -> f32 {
+        (self.height - self.header_height).max(0.0)
+    }
+
+    /// Top Y of the strip row holding tabs and overflow controls.
+    pub fn tab_row_y(&self) -> f32 {
+        self.y + self.header_height
+    }
+
     pub fn hidden() -> Self {
         TabBar {
             window_controls: Vec::new(),
@@ -1639,11 +1827,14 @@ impl TabBar {
             pressed_new_tab_menu: false,
             new_tab_menu_open: false,
             new_tab_shortcut: None,
-            settings_shortcut: None,
             tooltip: None,
+            tooltip_suffix: None,
+            tooltip_anchor: None,
             in_titlebar: false,
             linux_header: false,
             lone_title: false,
+            header_height: 0.0,
+            header_title_rect: None,
             recording_notice: String::new(),
             height: 0.0,
             y: 0.0,
@@ -1652,15 +1843,13 @@ impl TabBar {
             new_tab_menu: (0.0, 0.0, 0.0, 0.0),
             hovered_new_tab: false,
             hovered_new_tab_menu: false,
-            settings: (0.0, 0.0, 0.0, 0.0),
-            hovered_settings: false,
-            pressed_settings: false,
             search: (0.0, 0.0, 0.0, 0.0),
             hovered_search: false,
             pressed_search: false,
             search_open: false,
             broadcast: false,
             hovered_close_idx: None,
+            pressed_close_idx: None,
             hovered_tab_idx: None,
             drag_cursor_x: None,
             drag_cursor_y: None,
@@ -1669,6 +1858,19 @@ impl TabBar {
             band: (0.0, 0.0, 0.0, 0.0),
             scroll_left: (0.0, 0.0, 0.0, 0.0),
             scroll_right: (0.0, 0.0, 0.0, 0.0),
+            hovered_scroll_left: false,
+            hovered_scroll_right: false,
+            pressed_scroll_left: false,
+            pressed_scroll_right: false,
+            peek_badges: Vec::new(),
+            new_tab_icon_mask: None,
+            new_tab_menu_icon_mask: None,
+            linux_new_tab_split_menu: (0.0, 0.0, 0.0, 0.0),
+            hovered_linux_new_tab_split_menu: false,
+            pressed_linux_new_tab_split_menu: false,
+            linux_new_tab_split_menu_open: false,
+            linux_yaru_icons: false,
+            linux_rounded_top_corners: false,
         }
     }
 }
@@ -1889,9 +2091,9 @@ pub(crate) const MENU_SHADOW_LAYERS: [(f32, f32, f32); 4] = [
     (6.0, 4.0, 0.05),
     (10.0, 6.0, 0.035),
 ];
-/// The most rounded surfaces one level paints: its shadow, panel, selection
-/// and a picker's scrollbar thumb.
-pub(crate) const MENU_LEVEL_SURFACES: usize = MENU_SHADOW_LAYERS.len() + 3;
+/// The most rounded surfaces one level paints: its shadow, panel, selection,
+/// a picker row's hover prelight and a picker's scrollbar thumb.
+pub(crate) const MENU_LEVEL_SURFACES: usize = MENU_SHADOW_LAYERS.len() + 4;
 /// Levels whose surfaces fit in one frame. Kettle's own menus nest a few
 /// levels deep at most; a deeper stack paints only its deepest levels' panels.
 pub(crate) const MENU_SURFACE_LEVELS: usize = 16;
@@ -1899,9 +2101,10 @@ pub(crate) const MENU_SURFACES: usize = MENU_LEVEL_SURFACES * MENU_SURFACE_LEVEL
 
 /// The rounded surfaces of one menu or picker level, in draw order: a soft
 /// layered shadow, the bordered panel, then the highlighted row's inset
-/// selection. The selection is filled with the opaque colour the label pass
-/// resolves its text contrast against. Only the radii, the shadow and the
-/// selection's inset follow `scale`; rows, paddings and hit targets do not.
+/// selection and a prelit row's fainter one. Each is filled with the opaque
+/// colour the label pass resolves its text contrast against. Only the radii,
+/// the shadow and the selection's inset follow `scale`; rows, paddings and
+/// hit targets do not.
 pub(crate) fn menu_level_surfaces(
     menu: &ContextMenu,
     theme: &kettle_config::Theme,
@@ -1927,14 +2130,10 @@ pub(crate) fn menu_level_surfaces(
     };
     let panel = menu_panel(menu, cw, ch);
     let card = if menu.picker_header_height > 0.0 {
-        // A picker's card holds its query header above the rows.
-        let (x, rows_y) = menu.anchor;
-        Some((
-            x,
-            rows_y - menu.picker_header_height,
-            context_menu_panel_width(menu, cw),
-            menu.picker_header_height + menu.panel_h_clamped + menu.picker_footer_height(),
-        ))
+        // A picker's card holds its query header, and any pinned status
+        // band, above the rows.
+        let (x, y, _, h) = menu.card_rect();
+        Some((x, y, context_menu_panel_width(menu, cw), h))
     } else {
         panel.as_ref().map(|p| (p.ax, p.ay, p.panel_w, p.panel_h))
     };
@@ -1967,15 +2166,12 @@ pub(crate) fn menu_level_surfaces(
         stroke: rgba(border, 1.0),
         params: [radius, 1.0, 0.0, 0.0],
     });
-    let selected = context_menu_row_rects(menu, (cw, ch))
-        .into_iter()
-        .find(|(i, _)| menu_row_selected(menu, *i));
-    if let Some((_, (rx, ry, rw, rh))) = selected {
+    let rows = context_menu_row_rects(menu, (cw, ch));
+    let mut inset_row = |(rx, ry, rw, rh): Rect4, fill: Rgb| {
         let inset_x = (MENU_SELECTION_INSET.0 * scale).min(MENU_SELECTION_MAX_INSET_X);
         let inset_y = (MENU_SELECTION_INSET.1 * scale).min(rh * 0.15);
         let (sw, sh) = (rw - 2.0 * inset_x, rh - 2.0 * inset_y);
         if sw > 0.0 && sh > 0.0 {
-            let fill = menu_selection_fill(theme, accent, colors, linear);
             out.push(RoundedSurface {
                 pos: [rx + inset_x, ry + inset_y],
                 size: [sw, sh],
@@ -1984,6 +2180,12 @@ pub(crate) fn menu_level_surfaces(
                 params: [(MENU_SELECTION_RADIUS * scale).min(sh * 0.5), 0.0, 0.0, 0.0],
             });
         }
+    };
+    if let Some(&(_, rect)) = rows.iter().find(|(i, _)| menu_row_selected(menu, *i)) {
+        inset_row(rect, menu_selection_fill(theme, accent, colors, linear));
+    }
+    if let Some(&(_, rect)) = rows.iter().find(|(i, _)| menu_row_prelit(menu, *i)) {
+        inset_row(rect, menu_prelight_fill(theme, accent, colors, linear));
     }
     if let Some((tx, ty, tw, th)) = picker_scroll_thumb(menu, (cw, ch), scale) {
         out.push(RoundedSurface {
@@ -1997,18 +2199,22 @@ pub(crate) fn menu_level_surfaces(
     out
 }
 
-/// The scrollbar thumb of a picker whose rows do not all fit: a pill in the
-/// gap between the selection's right inset and the panel border, so it
-/// never covers the selection, a label, a hint or a swatch strip. Its length
-/// is the visible share of the rows, at least one row, and its place follows
-/// the scroll offset.
-/// The track stops a corner radius short of the panel's rounded bottom.
-/// Decorative: pointer input does not hit it.
-pub(crate) fn picker_scroll_thumb(
+/// Geometry for a picker's interactive vertical scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickerScrollbarGeometry {
+    pub track: Rect4,
+    /// Wider hit target spanning the right gutter so the scrollbar is easy to grab.
+    pub hit_track: Rect4,
+    pub thumb: Rect4,
+    pub max_offset: usize,
+}
+
+/// Interactive scrollbar geometry for an overflowing picker.
+pub fn picker_scrollbar_geometry(
     menu: &ContextMenu,
     cell: (f32, f32),
     scale: f32,
-) -> Option<Rect4> {
+) -> Option<PickerScrollbarGeometry> {
     if menu.picker_header_height <= 0.0 {
         return None;
     }
@@ -2035,7 +2241,47 @@ pub(crate) fn picker_scroll_thumb(
         .min(track);
     let max_offset = total - visible;
     let offset = menu.scroll_offset.min(max_offset) as f32 / max_offset as f32;
-    Some((x, top + (track - height) * offset, width, height))
+    let thumb = (x, top + (track - height) * offset, width, height);
+    let hit_w = (12.0 * scale).max(inset_x).min(panel.panel_w * 0.25);
+    let hit_track = (panel.ax + panel.panel_w - hit_w, top, hit_w, track);
+    Some(PickerScrollbarGeometry {
+        track: (x, top, width, track),
+        hit_track,
+        thumb,
+        max_offset,
+    })
+}
+
+/// Map a pointer Y coordinate and grab offset from the thumb's top edge to a
+/// clamped picker scroll offset.
+pub fn picker_scrollbar_offset_for_y(
+    sb: &PickerScrollbarGeometry,
+    y: f32,
+    grab_offset: f32,
+) -> usize {
+    if sb.max_offset == 0 {
+        return 0;
+    }
+    let travel = (sb.track.3 - sb.thumb.3).max(0.0);
+    if travel <= 0.0 {
+        return 0;
+    }
+    let frac = ((y - grab_offset - sb.track.1) / travel).clamp(0.0, 1.0);
+    (frac * sb.max_offset as f32).round() as usize
+}
+
+/// The scrollbar thumb of a picker whose rows do not all fit: a pill in the
+/// gap between the selection's right inset and the panel border, so it
+/// never covers the selection, a label, a hint or a swatch strip. Its length
+/// is the visible share of the rows, at least one row, and its place follows
+/// the scroll offset.
+/// The track stops a corner radius short of the panel's rounded bottom.
+pub(crate) fn picker_scroll_thumb(
+    menu: &ContextMenu,
+    cell: (f32, f32),
+    scale: f32,
+) -> Option<Rect4> {
+    picker_scrollbar_geometry(menu, cell, scale).map(|sb| sb.thumb)
 }
 
 /// The thumb's colour: the theme's foreground dimmed as muted text is, held
@@ -2079,6 +2325,24 @@ pub(crate) fn push_input_bar(
     quads.push(rect(x, y, w, h, fill, 1.0));
     quads.push(rect(x, y, w, 2.0, edge, 1.0));
     quads.push(rect(x, y, 4.0, h, edge, 1.0));
+}
+
+pub(crate) fn push_resize_overlay_chrome(
+    quads: &mut Vec<QuadInstance>,
+    (x, y, w, h): Rect4,
+    theme: &kettle_config::Theme,
+    accent: Rgb,
+    colors: &mut chrome::Colors,
+) -> Rgb {
+    let palette = colors.completion(theme, accent);
+    let edge = colors.icon(accent, palette.panel_bg);
+    // Opaque chrome keeps contrast independent of terminal pixels below it.
+    quads.push(rect(x, y, w, h, palette.panel_bg, 1.0));
+    quads.push(rect(x, y, w, 1.0, edge, 1.0));
+    quads.push(rect(x, y + h - 1.0, w, 1.0, edge, 1.0));
+    quads.push(rect(x, y, 1.0, h, edge, 1.0));
+    quads.push(rect(x + w - 1.0, y, 1.0, h, edge, 1.0));
+    palette.label
 }
 
 // Named constants for the right-click context-menu chrome. Public so
@@ -2131,10 +2395,23 @@ pub mod menu {
 
     /// Recover the number of text columns that fit inside a panel width.
     pub fn panel_columns(panel_width: f32, cell_width: f32) -> usize {
+        let columns = text_columns(panel_width - H_PAD, cell_width);
+        let next = columns.saturating_add(1);
+        // Inverting the panel width can round an exact fit below a whole
+        // column. Check the next column with the forward width calculation.
+        if cell_width > 0.0 && next as f32 * cell_width + H_PAD <= panel_width {
+            next
+        } else {
+            columns
+        }
+    }
+
+    /// Text-column budget after the caller has removed its slot's padding.
+    pub fn text_columns(content_width: f32, cell_width: f32) -> usize {
         if cell_width <= 0.0 {
             return 0;
         }
-        ((panel_width - H_PAD).max(0.0) / cell_width).floor() as usize
+        (content_width.max(0.0) / cell_width).floor() as usize
     }
     /// Top + bottom breathing room reserved when clamping the panel
     /// height to the surface (for scrollable submenus). Keeps
@@ -2230,6 +2507,16 @@ pub(crate) fn menu_row_selected(menu: &ContextMenu, index: usize) -> bool {
             .is_some_and(|row| row.enabled && !row.separator)
 }
 
+/// Whether row `index` of `menu` paints the hover prelight: a prelit enabled
+/// item that is not also the selected row, which paints the selection.
+pub(crate) fn menu_row_prelit(menu: &ContextMenu, index: usize) -> bool {
+    !menu_row_selected(menu, index)
+        && menu
+            .rows
+            .get(index)
+            .is_some_and(|row| row.prelit && row.enabled && !row.separator)
+}
+
 /// The opaque fill behind the selected row, which its text is resolved against.
 pub(crate) fn menu_selection_fill(
     theme: &kettle_config::Theme,
@@ -2238,6 +2525,18 @@ pub(crate) fn menu_selection_fill(
     linear: bool,
 ) -> Rgb {
     colors.surface(theme.background, accent, 0.18, linear)
+}
+
+/// The opaque fill behind a prelit row: half the selection's accent, the
+/// hover mix the dialog buttons use, so it reads as a hover and not as a
+/// second selection.
+pub(crate) fn menu_prelight_fill(
+    theme: &kettle_config::Theme,
+    accent: Rgb,
+    colors: &mut chrome::Colors,
+    linear: bool,
+) -> Rgb {
+    colors.surface(theme.background, accent, 0.09, linear)
 }
 
 /// The surface a menu row's text sits on.
@@ -2255,10 +2554,32 @@ pub(crate) fn menu_row_background(
     }
 }
 
+/// The surface row `index` of `menu` paints its text on: the selection, the
+/// hover prelight, or the panel.
+pub(crate) fn menu_row_fill(
+    menu: &ContextMenu,
+    index: usize,
+    theme: &kettle_config::Theme,
+    accent: Rgb,
+    colors: &mut chrome::Colors,
+    linear: bool,
+) -> Rgb {
+    if menu_row_prelit(menu, index) {
+        menu_prelight_fill(theme, accent, colors, linear)
+    } else {
+        menu_row_background(
+            menu_row_selected(menu, index),
+            theme,
+            accent,
+            colors,
+            linear,
+        )
+    }
+}
+
 /// The colour of a menu row's label on `background`. A picker's disabled row
-/// is its empty-state message ("No matching command"), which people read, so
-/// it is secondary text; a context menu's disabled row is an unavailable
-/// command and stays muted.
+/// is its empty-state message ("No matching command"). Messages and static
+/// information use secondary text. Unavailable commands stay muted.
 pub(crate) fn menu_row_text_color(
     menu: &ContextMenu,
     row: &ContextMenuRow,
@@ -2268,7 +2589,7 @@ pub(crate) fn menu_row_text_color(
 ) -> Rgb {
     if row.enabled {
         colors.text(theme.foreground, background)
-    } else if menu.picker_header_height > 0.0 {
+    } else if row.informational || menu.picker_header_height > 0.0 {
         colors.secondary(theme.foreground, background)
     } else {
         colors.muted(theme.foreground, background)

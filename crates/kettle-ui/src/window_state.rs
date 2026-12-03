@@ -22,8 +22,8 @@ use winit::window::{CursorIcon, Window};
 use kettle_render::Renderer;
 
 use crate::app::{
-    ConfirmDialogState, ContextMenuState, HintTarget, LinksScanKey, PaneDrag, SplitDrag,
-    TitleEditState, ViState,
+    ConfirmDialogState, ContextMenuState, DividerClick, HintTarget, LinksScanKey, PaneDrag,
+    SplitDrag, TitleEditState, ToastButton, ViState,
 };
 use crate::mux::Mux;
 use crate::search_input::SearchState;
@@ -167,6 +167,10 @@ impl FrameRecoveryState {
         self.pending.is_some()
     }
 
+    pub(crate) fn first_renderer_rebuild(&self) -> bool {
+        self.renderer_attempts == 1
+    }
+
     pub(crate) fn renderer_rebuild_pending(&self) -> bool {
         self.pending
             .is_some_and(|pending| pending.action == FrameRecoveryAction::RebuildRenderer)
@@ -270,6 +274,17 @@ impl OutputPaintPacer {
     pub(crate) fn presentation_failed(&mut self) {
         if self.phase == OutputPaintPhase::Presenting {
             self.phase = OutputPaintPhase::Deferred;
+        }
+    }
+
+    /// A CPU window's frame was not drawn because the compositor had not
+    /// taken the last one (`FrameOutcome::Paced`). The output stays dirty,
+    /// and the presenter tick (`App::tick_cpu_presenter`) asks winit for the
+    /// redraw once a frame can be drawn, so the redraw counts as queued and
+    /// the pacer does not ask again meanwhile.
+    pub(crate) fn paced(&mut self) {
+        if self.phase == OutputPaintPhase::Presenting {
+            self.phase = OutputPaintPhase::Queued;
         }
     }
 
@@ -532,6 +547,196 @@ impl MouseOverrideHint {
     }
 
     /// Take the hint down once its time is up, saying whether it was.
+    pub(crate) fn expire(&mut self, now: std::time::Instant) -> bool {
+        self.deadline().is_some_and(|until| now >= until) && self.dismiss()
+    }
+}
+
+/// How long a pointer that moved a theme picker selection must rest before
+/// the window previews that theme, so a sweep across rows does not flash
+/// every theme it crosses. The keyboard previews at once.
+pub(crate) const THEME_HOVER_PREVIEW_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
+/// The open picker's list as the pointer and the wheel see it: the command
+/// palette, theme, layout or SSH picker, whichever is open. Reset when one
+/// opens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PickerView {
+    /// The first row the list showed when it was last painted, or where the
+    /// wheel left it. The list moves from there only as far as it must to
+    /// keep the selection in view. `None` until it first paints.
+    pub(crate) scroll: Option<usize>,
+    /// Where the pointer was when the picker last saw it: at a hover, or when
+    /// it opened, took a key or scrolled. Rows move under a pointer that
+    /// stays put, so only a pointer somewhere else selects the row under it,
+    /// and the keyboard's selection holds until the pointer really moves.
+    pub(crate) pointer_seen: Option<PhysicalPosition<f64>>,
+    /// The row under the pointer that a hover lights without selecting: the
+    /// SSH launcher's Save or Remove row, which only a click or a deliberate
+    /// Down selects.
+    pub(crate) prelight: Option<usize>,
+    /// Where a theme the pointer selected stands on its way to the window's
+    /// preview; see `PointerPreview`.
+    pub(crate) pointer_preview: PointerPreview,
+    /// Clickable target hovered inside the theme picker's footer.
+    pub(crate) footer_hover: Option<kettle_render::FooterHover>,
+}
+
+/// A theme picker selection the pointer made, which the window previews only
+/// once the pointer rests on its row. The keyboard previews at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PointerPreview {
+    /// Nothing waits: the window wears the selection.
+    #[default]
+    None,
+    /// The pointer is on the selected row: preview it at this instant if the
+    /// pointer has not moved again by then. Each motion within the row, or a
+    /// wheel step that moves the selection, sets a later one.
+    At(std::time::Instant),
+    /// The pointer left the row, or the window, before it rested. The window
+    /// keeps the theme it wears until a key, or a rest on a row.
+    Held,
+}
+
+/// How long "No hints here" stays on its pane.
+pub(crate) const NO_HINTS_NOTICE_LIFETIME: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Modifier-hold duration over which horizontal tab peek badges fade from
+/// transparent (`0.0`) to opaque (`1.0`).
+pub(crate) const TAB_HINT_PEEK_FADE: std::time::Duration = std::time::Duration::from_millis(255);
+
+/// Frame step while fading horizontal tab peek badges in (`~60 fps`).
+pub(crate) const TAB_HINT_PEEK_STEP: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// State machine driving the modifier-hold tab number badge fade (`0..255 ms`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabHintPeek {
+    #[default]
+    Hidden,
+    FadingIn {
+        started: std::time::Instant,
+        next_frame: std::time::Instant,
+    },
+    Visible,
+    Suppressed,
+}
+
+impl TabHintPeek {
+    /// Start fading in tab peek badges from `now`.
+    pub(crate) fn begin(&mut self, now: std::time::Instant) {
+        *self = Self::FadingIn {
+            started: now,
+            next_frame: (now + TAB_HINT_PEEK_STEP).min(now + TAB_HINT_PEEK_FADE),
+        };
+    }
+
+    /// Suppress badges until modifiers are released (e.g. after pressing a key
+    /// or hovering an actionable link). Returns `true` when visible badges hid.
+    pub(crate) fn suppress(&mut self) -> bool {
+        let was_visible = matches!(self, Self::FadingIn { .. } | Self::Visible);
+        if !matches!(self, Self::Hidden) {
+            *self = Self::Suppressed;
+        }
+        was_visible
+    }
+
+    /// Return to `Hidden` (used when modifiers are released or focus leaves).
+    /// Returns `true` when visible badges cleared.
+    pub(crate) fn reset(&mut self) -> bool {
+        let was_visible = matches!(self, Self::FadingIn { .. } | Self::Visible);
+        *self = Self::Hidden;
+        was_visible
+    }
+
+    pub(crate) fn is_hidden(self) -> bool {
+        matches!(self, Self::Hidden)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_suppressed(self) -> bool {
+        matches!(self, Self::Suppressed)
+    }
+
+    /// `true` only while actively fading in and needing timer wakeups.
+    pub(crate) fn is_active(self) -> bool {
+        matches!(self, Self::FadingIn { .. })
+    }
+
+    /// Advance fade state at `now`, returning `(needs_redraw, next_wake)`.
+    /// Under `reduced_motion`, skips intermediate frames and snaps at `255 ms`.
+    pub(crate) fn poll(
+        &mut self,
+        now: std::time::Instant,
+        reduced_motion: bool,
+    ) -> (bool, Option<std::time::Instant>) {
+        let Self::FadingIn {
+            started,
+            next_frame,
+        } = self
+        else {
+            return (false, None);
+        };
+        let due = *started + TAB_HINT_PEEK_FADE;
+        if now >= due {
+            *self = Self::Visible;
+            return (true, None);
+        }
+        if reduced_motion {
+            return (false, Some(due));
+        }
+        if now >= *next_frame {
+            *next_frame = (now + TAB_HINT_PEEK_STEP).min(due);
+            return (true, Some(*next_frame));
+        }
+        (false, Some(*next_frame))
+    }
+
+    /// Current badge opacity (`0.0..=1.0`) at `now`.
+    pub(crate) fn alpha(self, now: std::time::Instant, reduced_motion: bool) -> f32 {
+        match self {
+            Self::Hidden | Self::Suppressed => 0.0,
+            Self::Visible => 1.0,
+            Self::FadingIn { started, .. } => {
+                if reduced_motion {
+                    0.0
+                } else {
+                    let elapsed = now.saturating_duration_since(started).as_secs_f32();
+                    (elapsed / TAB_HINT_PEEK_FADE.as_secs_f32()).clamp(0.0, 1.0)
+                }
+            }
+        }
+    }
+}
+
+/// The pane status that says quick select found nothing to label, so the
+/// key that asked for it does not seem to do nothing.
+#[derive(Debug, Default)]
+pub(crate) struct NoHintsNotice {
+    showing: Option<(u64, std::time::Instant)>,
+}
+
+impl NoHintsNotice {
+    /// Show the notice on `pane` for `NO_HINTS_NOTICE_LIFETIME` from `now`.
+    pub(crate) fn show(&mut self, pane: u64, now: std::time::Instant) {
+        self.showing = Some((pane, now + NO_HINTS_NOTICE_LIFETIME));
+    }
+
+    /// The pane the notice shows on, until it expires or is dismissed.
+    pub(crate) fn pane(&self) -> Option<u64> {
+        self.showing.map(|(pane, _)| pane)
+    }
+
+    pub(crate) fn deadline(&self) -> Option<std::time::Instant> {
+        self.showing.map(|(_, until)| until)
+    }
+
+    /// Take the notice down, saying whether it was up.
+    pub(crate) fn dismiss(&mut self) -> bool {
+        self.showing.take().is_some()
+    }
+
+    /// Take the notice down once its time is up, saying whether it was.
     pub(crate) fn expire(&mut self, now: std::time::Instant) -> bool {
         self.deadline().is_some_and(|until| now >= until) && self.dismiss()
     }
@@ -920,10 +1125,11 @@ impl SurfaceCaps {
 
     /// Whether `cfg` needs a capability this window was created without, so
     /// only a new window can show it. Lowering the opacity of a window that is
-    /// already translucent, or turning blur off, applies at once.
-    pub(crate) fn lacks_for(self, cfg: &kettle_config::Config) -> bool {
+    /// already translucent, or turning blur off, applies at once. Blur counts
+    /// only where the session `can_blur`: a new window would not blur either.
+    pub(crate) fn lacks_for(self, cfg: &kettle_config::Config, can_blur: bool) -> bool {
         let wanted = Self::for_config(cfg);
-        (wanted.alpha && !self.alpha) || (wanted.blur && !self.blur)
+        (wanted.alpha && !self.alpha) || (can_blur && wanted.blur && !self.blur)
     }
 }
 
@@ -941,6 +1147,12 @@ pub(crate) struct TitlebarStrip {
     pub(crate) width: f32,
     pub(crate) arrow: f32,
     pub(crate) strip: f32,
+    /// Outer lead offset, drag reserve/floor, and lane `(x, width)` used when
+    /// laying out `strip`, so a pointer-close hold preserves absolute tab edges.
+    pub(crate) lead: f32,
+    pub(crate) drag: f32,
+    pub(crate) floor: f32,
+    pub(crate) lane: (u32, u32),
     /// The active tab, tab count, slots and strip width the last layout
     /// saw. When one of them changes the strip scrolls the active tab
     /// into view: a new tab, a tab chosen from the keyboard, a close, a
@@ -963,6 +1175,10 @@ pub(crate) struct HeldTabs {
     pub(crate) first: usize,
     /// Slots between the arrows, 0 when the strip did not overflow.
     pub(crate) slots: usize,
+    pub(crate) lead: f32,
+    pub(crate) drag: f32,
+    pub(crate) floor: f32,
+    pub(crate) lane: (u32, u32),
 }
 
 impl TitlebarStrip {
@@ -977,6 +1193,10 @@ impl TitlebarStrip {
             arrow: self.arrow,
             first: self.first,
             slots: self.slots,
+            lead: self.lead,
+            drag: self.drag,
+            floor: self.floor,
+            lane: self.lane,
         })
     }
 
@@ -995,6 +1215,77 @@ impl TitlebarStrip {
         let moved = first != self.first;
         self.first = first;
         moved
+    }
+}
+
+/// How long a Settings toggle switch animates between states.
+pub(crate) const SETTINGS_TOGGLE_ANIM_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(140);
+/// How long a prompt-jump arrival wash stays visible.
+pub(crate) const PROMPT_JUMP_HIGHLIGHT_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(450);
+/// How long an Auto scrollbar eases between rest and active states.
+pub(crate) const SCROLLBAR_EASE_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(120);
+
+/// Active prompt-jump row highlight state for one pane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PromptJumpHighlight {
+    pub(crate) row: u64,
+    pub(crate) started: std::time::Instant,
+    pub(crate) reduce_motion: bool,
+}
+
+/// Active scrollbar rest/active transition for one pane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollbarEase {
+    pub(crate) from: f32,
+    pub(crate) to: f32,
+    pub(crate) started: std::time::Instant,
+}
+
+impl ScrollbarEase {
+    pub(crate) fn value_at(self, now: std::time::Instant) -> Option<f32> {
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed >= SCROLLBAR_EASE_DURATION {
+            return None;
+        }
+        let u = elapsed.as_secs_f32() / SCROLLBAR_EASE_DURATION.as_secs_f32();
+        let eased = crate::motion::ease_out_cubic(u);
+        Some(self.from + (self.to - self.from) * eased)
+    }
+}
+
+pub(crate) fn settings_toggle_value_at(
+    from: f32,
+    to: f32,
+    started: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<f32> {
+    let elapsed = now.saturating_duration_since(started);
+    if elapsed >= SETTINGS_TOGGLE_ANIM_DURATION {
+        return None;
+    }
+    let u = elapsed.as_secs_f32() / SETTINGS_TOGGLE_ANIM_DURATION.as_secs_f32();
+    let eased = crate::motion::ease_out_cubic(u);
+    Some(from + (to - from) * eased)
+}
+
+pub(crate) fn prompt_jump_alpha_at(
+    highlight: PromptJumpHighlight,
+    motion_allowed: bool,
+    now: std::time::Instant,
+) -> Option<f32> {
+    let elapsed = now.saturating_duration_since(highlight.started);
+    if elapsed >= PROMPT_JUMP_HIGHLIGHT_DURATION {
+        return None;
+    }
+    if highlight.reduce_motion || !motion_allowed {
+        Some(0.14)
+    } else {
+        let u = elapsed.as_secs_f32() / PROMPT_JUMP_HIGHLIGHT_DURATION.as_secs_f32();
+        let eased = crate::motion::ease_out_cubic(u);
+        Some(0.22 * (1.0 - eased))
     }
 }
 
@@ -1151,6 +1442,10 @@ pub(crate) struct WindowState {
     /// The lane whose picture the real pointer rests on: what starts a
     /// hover preview.
     pub(crate) lane_hover: Option<LaneHover>,
+    /// The lane button under the real pointer, by pane, whose chip is lit.
+    pub(crate) lane_control_hover: Option<(u64, kettle_render::MediaLaneHit)>,
+    /// The toast or notice button under the real pointer, which is lit.
+    pub(crate) toast_control_hover: Option<kettle_render::Rect4>,
     pub(crate) selecting: bool,
     pub(crate) selection_hint_plain: bool,
     /// Pane that owns the active pointer selection gesture. Focus can
@@ -1162,6 +1457,9 @@ pub(crate) struct WindowState {
     /// horizontal exit. `CursorLeft` has no coordinate, so this latches the
     /// direction inferred from the last in-client position.
     pub(crate) selection_autoscroll_edge: i8,
+    /// When selection autoscroll last scrolled a step, used to pace both
+    /// redraw requests and viewport steps to ~30 fps on high-refresh displays.
+    pub(crate) last_autoscroll_tick: Option<std::time::Instant>,
     /// Whether the pointer crossed the drag threshold after the current
     /// selection press. The inner auto-scroll zone is a drag affordance; a
     /// held click and sub-threshold jitter at the edge must remain inert.
@@ -1186,6 +1484,8 @@ pub(crate) struct WindowState {
     /// while the left button is held after a press landed on a divider seam;
     /// each CursorMoved recomputes the addressed split's ratio from the cursor.
     pub(crate) dragging_split: Option<SplitDrag>,
+    /// The last primary divider press, cleared as soon as a drag moves it.
+    pub(crate) divider_click: Option<DividerClick>,
     /// Cache key for the last viewport link-autodetect scan — see
     /// app.rs (`scan_links` re-scans only on output, resize, scroll, focus or
     /// cwd).
@@ -1214,8 +1514,9 @@ pub(crate) struct WindowState {
     /// When `cfg.ssh_hosts` no longer equals it, `sync_ssh_hosts` moves the
     /// selection back to row 0.
     pub(crate) ssh_hosts_shown: Vec<(String, String)>,
-    /// Profile names captured when opening the palette; all projections use this list.
-    pub(crate) palette_profiles: Vec<String>,
+    /// Opening snapshot shared by every palette projection; None means discovery
+    /// had not completed when it opened. Completion never changes this snapshot.
+    pub(crate) palette_profiles: Option<Vec<String>>,
     /// `Some((query, selected))` while the command palette is open.
     pub(crate) palette_input: Option<(crate::text_editor::TextEditor, usize)>,
     /// The open palette lists only commands with a keyboard shortcut
@@ -1228,15 +1529,13 @@ pub(crate) struct WindowState {
     /// over the settings panel; keystrokes route to it until Enter (persist) or
     /// Esc (cancel). Only meaningful while `settings_nav` is also `Some`.
     pub(crate) settings_text_edit: Option<crate::settings::SettingsTextEdit>,
-    /// Set when a persisted Settings change needs a restart or a new window to
-    /// take effect. GPU pin, power preference, backend, and force-software
-    /// changes need the next launch; background opacity, background type, and
-    /// window blur need a new window only when `surface_caps` lacks what the
-    /// new config asks for. The settings overlay shows a restart
-    /// footer while this is true; opening the overlay clears it.
-    pub(crate) settings_restart_pending: bool,
-    /// What this window's OS surface was created able to show. A Settings
-    /// change asks for a new window only when it needs more than this.
+    /// The Settings hover the last presented frame shows, so a pointer move
+    /// repaints only when what it is over differs. Each frame works it out
+    /// afresh.
+    pub(crate) settings_hover: Option<kettle_render::SettingsHover>,
+    /// What this window's OS surface was created able to show. Settings asks
+    /// for a new window while the config needs more than this
+    /// (`settings::pending_apply`).
     pub(crate) surface_caps: SurfaceCaps,
     /// The animated-background frame index last requested for paint.
     /// The event loop requests a bg redraw only when the live frame index
@@ -1282,6 +1581,7 @@ pub(crate) struct WindowState {
     /// held; its release over the same button returns the pane to live
     /// output.
     pub(crate) scrollback_pill_press: Option<u64>,
+    pub(crate) toast_press: Option<ToastButton>,
     /// The cards on screen as of the last presented frame: since when each
     /// is where it is, and the instance that names it.
     pub(crate) card_sightings: crate::media::CardSightings,
@@ -1332,6 +1632,8 @@ pub(crate) struct WindowState {
     pub(crate) confirm_dialog: Option<ConfirmDialogState>,
     /// A modal press owns its release even if a key dismisses the dialog first.
     pub(crate) confirm_pointer_release: bool,
+    /// Button or checkbox stop hovered in the open confirm dialog.
+    pub(crate) confirm_hover: Option<usize>,
     pub(crate) window_focused: bool,
     /// The pane that held the keyboard at the last focus-report
     /// reconciliation (DEC mode 1004), whether or not it asked for reports,
@@ -1357,6 +1659,9 @@ pub(crate) struct WindowState {
     /// Drag-to-reorder tab state. `true` while a left-mouse-button press in
     /// the tab bar is being held; cleared on release.
     pub(crate) tab_drag_active: bool,
+    /// The overflow arrow a live tab drag rests on (`true` forward), and
+    /// since when, or since the strip last scrolled for it.
+    pub(crate) tab_drag_arrow: Option<(bool, std::time::Instant)>,
     /// Surface position where the in-window tab reorder gesture was armed.
     /// A click stays visually a click until movement crosses the drag-distance
     /// threshold; this prevents the drag ghost from flashing under a normal
@@ -1366,6 +1671,15 @@ pub(crate) struct WindowState {
     /// a visual press state only; hit-test and drag behavior use the segment
     /// rects and `tab_drag_*` fields.
     pub(crate) tab_pressed_idx: Option<usize>,
+    /// A tab close a press armed, to act on its release: the button (the
+    /// primary on a tab's close button, the middle anywhere on a tab) and
+    /// that tab's panes, so a release over a tab that has since moved or
+    /// gone closes nothing.
+    pub(crate) pressed_tab_close: Option<(u8, Vec<u64>)>,
+    /// The last primary press on a tab's body: when, which tab, and where. A
+    /// second press on the same tab within the double-click interval opens
+    /// its title editor.
+    pub(crate) tab_click: Option<(std::time::Instant, usize, f32, f32)>,
     /// Tab tear-off drag FSM state. Distinct from the in-window
     /// `tab_drag_active` reorder; both fire from the same mouse-down on the tab
     /// bar. Once the cursor crosses the band threshold, `maybe_tear_off` tears
@@ -1397,19 +1711,36 @@ pub(crate) struct WindowState {
     pub(crate) hovered_tab_idx: Option<usize>,
     /// Hovered half of the trailing horizontal new-tab control. Stored beside
     /// close hover so pointer motion repaints only when the visual state
-    /// actually changes; `tab_bar()` forwards it to the renderer.
+    /// actually changes; `tab_bar()` forwards it to the renderer. A press on
+    /// `+` arms it, and a release back on it opens the tab.
     pub(crate) pressed_new_tab: bool,
     pub(crate) pressed_new_tab_menu: bool,
     pub(crate) hovered_new_tab: bool,
     pub(crate) hovered_new_tab_menu: bool,
-    /// The pointer is over, or pressed, the macOS title bar's Settings gear.
-    /// A press opens Settings on a release over the gear.
-    pub(crate) hovered_settings: bool,
-    pub(crate) pressed_settings: bool,
+    pub(crate) hovered_linux_new_tab_split_menu: bool,
+    pub(crate) pressed_linux_new_tab_split_menu: bool,
     /// The pointer is over, or pressed, the GNOME header's Find button. A
-    /// press opens or closes Find; the press only shows until its release.
+    /// press arms it; a release back on it opens or closes Find.
     pub(crate) hovered_search: bool,
     pub(crate) pressed_search: bool,
+    /// The tab strip's overflow arrow under the pointer: `Some(true)` for
+    /// forward, `Some(false)` for back.
+    pub(crate) hovered_scroll_arrow: Option<bool>,
+    /// Primary press held on a tab strip overflow arrow: `Some(true)` for
+    /// forward, `Some(false)` for back.
+    pub(crate) pressed_scroll_arrow: Option<bool>,
+    /// Split divider seam path currently hovered by the native pointer.
+    pub(crate) hovered_split_seam: Option<Vec<bool>>,
+    /// True while the native pointer hovers the media paste receipt dismiss bar.
+    pub(crate) media_paste_receipt_dismiss_hovered: bool,
+    /// Grab offset from thumb top while dragging the Settings scrollbar.
+    pub(crate) settings_scrollbar_drag: Option<f32>,
+    /// Grab offset from thumb top while dragging the open picker's scrollbar.
+    pub(crate) picker_scrollbar_drag: Option<f32>,
+    /// True while the native pointer hovers the open picker's scrollbar track.
+    pub(crate) picker_scrollbar_hover: bool,
+    /// When the tooltip of the control under the pointer shows.
+    pub(crate) tooltip: crate::tooltip::TooltipClock,
     /// The pointer is over the tab bar's update chip.
     /// What a screen reader calls the open context menu, when it is not the
     /// terminal's. Each new menu resets it.
@@ -1417,6 +1748,9 @@ pub(crate) struct WindowState {
     /// The pane and stable row id the terminal menu was opened over, for its
     /// Select Command Output row. Taken by the menu's next action.
     pub(crate) context_menu_output_row: Option<(u64, u64)>,
+    /// The open menu's pointer state and placement limit. Each new menu
+    /// resets it.
+    pub(crate) context_menu_session: crate::app::ContextMenuSession,
     /// Vi-mode (Alacritty parity): `Some(ViState)` while kettle is
     /// intercepting keys for vi-style navigation.
     pub(crate) vi_mode: Option<ViState>,
@@ -1437,6 +1771,7 @@ pub(crate) struct WindowState {
     pub(crate) last_blink: std::time::Instant,
     pub(crate) term_animation_active: bool,
     pub(crate) term_animation_tick_at: Option<std::time::Instant>,
+    pub(crate) micro_animation_tick_at: Option<std::time::Instant>,
     /// The last keystroke, paste, focus change, or settings change. The cursor
     /// stops blinking `cursor-blink-timeout` after it. Output does not count.
     pub(crate) last_blink_activity: std::time::Instant,
@@ -1448,6 +1783,16 @@ pub(crate) struct WindowState {
     /// Entries are dropped by the idle loop once `BELL_FLASH_DURATION` has
     /// passed, so a pane that closes mid-flash cannot leak one.
     pub(crate) bell_flashes: std::collections::HashMap<u64, std::time::Instant>,
+    pub(crate) bell_flash_tick_at: Option<std::time::Instant>,
+    /// Active Settings switch transitions keyed by setting key (`from, to, started`).
+    pub(crate) settings_toggle_anims:
+        std::collections::HashMap<&'static str, (f32, f32, std::time::Instant)>,
+    /// Active prompt-jump arrival washes keyed by pane id.
+    pub(crate) prompt_jump_highlights: std::collections::HashMap<u64, PromptJumpHighlight>,
+    /// Active scrollbar ease transitions keyed by pane id.
+    pub(crate) scrollbar_ease: std::collections::HashMap<u64, ScrollbarEase>,
+    /// Last seen discrete scrollbar active state per pane, for transition detection.
+    pub(crate) last_scrollbar_targets: std::collections::HashMap<u64, bool>,
     /// The pane whose unanswered focused bell the last repaint was asked to
     /// mark (`Mux::focused_bell_pane`), so a change repaints once.
     pub(crate) focused_bell_drawn: Option<u64>,
@@ -1575,10 +1920,22 @@ pub(crate) struct WindowState {
     /// The Shift hint over a program that uses the mouse; see
     /// `MouseOverrideHint`.
     pub(crate) mouse_override_hint: MouseOverrideHint,
+    /// "No hints here" after quick select found nothing; see `NoHintsNotice`.
+    pub(crate) no_hints_notice: NoHintsNotice,
+    /// Modifier-hold tab number badge fade state; see `TabHintPeek`.
+    pub(crate) tab_hint_peek: TabHintPeek,
+    /// The open picker's scroll, pointer and preview state; see `PickerView`.
+    pub(crate) picker_view: PickerView,
     /// The first `Resized` after window creation is the initial
     /// placement, not a user resize — `resize-overlay = after-first`
     /// (the default) skips it.
     pub(crate) seen_first_resize: bool,
+    /// Whether the window was fullscreen or maximized at its last committed
+    /// resize: leaving either state shows no size chip either.
+    pub(crate) resize_snapped: bool,
+    /// The physical size of the last committed resize; a commit at the same
+    /// size leaves the size chip as it is.
+    pub(crate) resized_to: Option<(u32, u32)>,
     /// When this WindowState was created. Session
     /// restore / `window-state = maximised` / tear-off creation deliver a
     /// short STORM of placement `Resized` events, not just one —
@@ -1639,22 +1996,35 @@ impl WindowState {
 
     pub(crate) fn install_preview_overlay(&mut self, overlay: crate::media::Overlay) {
         self.dragging_split = None;
+        self.tab_hint_peek.suppress();
+        // The viewer takes the pointer: a button held under it
+        // does not act on its release, even once the viewer has closed.
+        self.cancel_button_presses();
         self.preview_overlay = Some(overlay);
     }
 
-    /// On focus loss, drop every title-bar button press and the window
-    /// controls' hover: their releases may never come here. The Settings
-    /// gear loses its hover too, so a release elsewhere never opens
-    /// Settings and the gear never stays lit.
-    pub(crate) fn release_titlebar_buttons(&mut self) {
+    /// End armed title-bar and toast presses when a modal takes the pointer
+    /// or a new primary press begins. The `▾` acts on press and is left showing.
+    pub(crate) fn cancel_button_presses(&mut self) {
         self.pressed_window_control = None;
-        self.hovered_window_control = None;
         self.pressed_new_tab = false;
-        self.pressed_new_tab_menu = false;
-        self.hovered_settings = false;
-        self.pressed_settings = false;
-        self.hovered_search = false;
         self.pressed_search = false;
+        self.pressed_tab_close = None;
+        self.pressed_scroll_arrow = None;
+        self.settings_scrollbar_drag = None;
+        self.picker_scrollbar_drag = None;
+        self.toast_press = None;
+    }
+
+    /// On focus loss, drop every title-bar button press and the window
+    /// controls' hover: their releases may never come here.
+    pub(crate) fn release_titlebar_buttons(&mut self) {
+        self.cancel_button_presses();
+        self.hovered_window_control = None;
+        self.pressed_new_tab_menu = false;
+        self.pressed_linux_new_tab_split_menu = false;
+        self.hovered_linux_new_tab_split_menu = false;
+        self.hovered_search = false;
     }
 
     /// When the pointer leaves the window no jump button is under it, and a
@@ -1668,14 +2038,23 @@ impl WindowState {
     }
 
     /// When the pointer leaves the window, nothing in the tab bar is under
-    /// it or pressed any more.
+    /// it or pressed any more, no tooltip shows and no lane or toast button
+    /// is lit.
     pub(crate) fn leave_tab_bar(&mut self) {
         self.release_tab_hold();
+        self.tooltip.hover(None, None, std::time::Instant::now());
+        self.lane_control_hover = None;
+        self.toast_control_hover = None;
         self.release_titlebar_buttons();
         self.hovered_close_idx = None;
         self.hovered_tab_idx = None;
         self.hovered_new_tab = false;
         self.hovered_new_tab_menu = false;
+        self.hovered_linux_new_tab_split_menu = false;
+        self.hovered_scroll_arrow = None;
+        self.hovered_split_seam = None;
+        self.media_paste_receipt_dismiss_hovered = false;
+        self.picker_scrollbar_hover = false;
     }
 
     /// Scroll the title-bar strip to the active tab at its next layout,
@@ -1887,16 +2266,20 @@ impl WindowState {
             lane_previews: std::collections::HashMap::new(),
             lane_playbacks: std::collections::HashMap::new(),
             lane_hover: None,
+            lane_control_hover: None,
+            toast_control_hover: None,
             selecting: false,
             selection_hint_plain: false,
             selecting_pane: None,
             selection_autoscroll_edge: 0,
+            last_autoscroll_tick: None,
             selection_dragged: false,
             selection_drag_origin: None,
             selection_button: None,
             scrollbar_drag_offset: None,
             scrollbar_hover: None,
             dragging_split: None,
+            divider_click: None,
             links_scan_key: None,
             link_hover_key: None,
             held_buttons: crate::held_buttons::HeldButtons::default(),
@@ -1907,11 +2290,11 @@ impl WindowState {
             ssh_status: None,
             ssh_hosts_shown: Vec::new(),
             palette_input: None,
-            palette_profiles: Vec::new(),
+            palette_profiles: None,
             palette_bound_only: false,
             settings_nav: None,
             settings_text_edit: None,
-            settings_restart_pending: false,
+            settings_hover: None,
             surface_caps: SurfaceCaps::default(),
             last_bg_frame: None,
             layout_picker_input: None,
@@ -1925,6 +2308,7 @@ impl WindowState {
             card_press: None,
             scrollback_pill_hover: None,
             scrollback_pill_press: None,
+            toast_press: None,
             card_sightings: crate::media::CardSightings::default(),
             card_focus: None,
             tab_focus: None,
@@ -1939,6 +2323,7 @@ impl WindowState {
             pending_resize: false,
             confirm_dialog: None,
             confirm_pointer_release: false,
+            confirm_hover: None,
             window_focused: true,
             focus_observed_pane: None,
             os_focus_known: false,
@@ -1946,8 +2331,11 @@ impl WindowState {
             mouse_hidden: false,
             last_cursor_icon: None,
             tab_drag_active: false,
+            tab_drag_arrow: None,
             tab_drag_press: None,
             tab_pressed_idx: None,
+            pressed_tab_close: None,
+            tab_click: None,
             detach_drag: crate::detach::DragState::default(),
             drag_press: None,
             pane_drag: None,
@@ -1958,12 +2346,21 @@ impl WindowState {
             pressed_new_tab_menu: false,
             hovered_new_tab: false,
             hovered_new_tab_menu: false,
-            hovered_settings: false,
-            pressed_settings: false,
+            hovered_linux_new_tab_split_menu: false,
+            pressed_linux_new_tab_split_menu: false,
             hovered_search: false,
             pressed_search: false,
+            hovered_scroll_arrow: None,
+            pressed_scroll_arrow: None,
+            hovered_split_seam: None,
+            media_paste_receipt_dismiss_hovered: false,
+            settings_scrollbar_drag: None,
+            picker_scrollbar_drag: None,
+            picker_scrollbar_hover: false,
+            tooltip: crate::tooltip::TooltipClock::default(),
             context_menu_a11y_label: None,
             context_menu_output_row: None,
+            context_menu_session: Default::default(),
             vi_mode: None,
             scaled_zoom_prev_font_size: None,
             last_emitted_focus: None,
@@ -1972,10 +2369,16 @@ impl WindowState {
             last_blink: std::time::Instant::now(),
             term_animation_active: false,
             term_animation_tick_at: None,
+            micro_animation_tick_at: None,
             last_blink_activity: std::time::Instant::now(),
             blink_layer: crate::cursor_blink::BlinkLayer::default(),
             cursor_exit_log: crate::cursor_exit_log::CursorExitLog::default(),
             bell_flashes: std::collections::HashMap::new(),
+            bell_flash_tick_at: None,
+            settings_toggle_anims: std::collections::HashMap::new(),
+            prompt_jump_highlights: std::collections::HashMap::new(),
+            scrollbar_ease: std::collections::HashMap::new(),
+            last_scrollbar_targets: std::collections::HashMap::new(),
             focused_bell_drawn: None,
             last_paint: None,
             output_pacer: OutputPaintPacer::default(),
@@ -2007,7 +2410,12 @@ impl WindowState {
             resize_overlay: None,
             resize_overlay_label: None,
             mouse_override_hint: MouseOverrideHint::default(),
+            no_hints_notice: NoHintsNotice::default(),
+            tab_hint_peek: TabHintPeek::default(),
+            picker_view: PickerView::default(),
             seen_first_resize: false,
+            resize_snapped: false,
+            resized_to: None,
             spawned_at: std::time::Instant::now(),
             pane_snapshots: Vec::new(),
             pane_snapshot_keys: Vec::new(),
@@ -2525,6 +2933,28 @@ mod tests {
     }
 
     #[test]
+    fn a_paced_frame_keeps_its_output_dirty_and_its_redraw_queued() {
+        let mut pacer = OutputPaintPacer::default();
+        pacer.defer();
+        assert!(pacer.queue_deferred_redraw());
+        assert!(pacer.begin_frame());
+        pacer.paced();
+        assert!(pacer.is_deferred(), "the output was not drawn");
+        assert!(
+            pacer.redraw_queued(),
+            "the presenter tick asks for the redraw; the pacer does not"
+        );
+        assert!(!pacer.queue_deferred_redraw());
+        assert!(pacer.begin_frame(), "the redraw flushes the output");
+        pacer.presented();
+        assert!(!pacer.is_deferred());
+        // A paced frame that drew no output leaves the pacer alone.
+        let mut idle = OutputPaintPacer::default();
+        idle.paced();
+        assert!(!idle.is_deferred());
+    }
+
+    #[test]
     fn frame_timeout_retries_are_one_shot_deadlines_with_a_cap() {
         let mut recovery = FrameRecoveryState::default();
         let mut now = std::time::Instant::now();
@@ -2981,25 +3411,25 @@ mod surface_caps_tests {
         // The Linux default: 99% with blur requested (unavailable on GNOME).
         let created = SurfaceCaps::for_config(&config(0.99, true));
         assert!(created.transparent_window());
-        assert!(!created.lacks_for(&config(0.59, true)));
-        assert!(!created.lacks_for(&config(0.2, false)));
-        assert!(!created.lacks_for(&config(1.0, true)));
+        assert!(!created.lacks_for(&config(0.59, true), true));
+        assert!(!created.lacks_for(&config(0.2, false), true));
+        assert!(!created.lacks_for(&config(1.0, true), true));
     }
 
     #[test]
     fn an_opaque_window_needs_a_new_window_to_turn_translucent() {
         let created = SurfaceCaps::for_config(&config(1.0, false));
         assert!(!created.transparent_window());
-        assert!(created.lacks_for(&config(0.8, false)));
-        assert!(!created.lacks_for(&config(1.0, false)));
+        assert!(created.lacks_for(&config(0.8, false), true));
+        assert!(!created.lacks_for(&config(1.0, false), true));
     }
 
     #[test]
     fn turning_blur_on_needs_a_new_window_and_turning_it_off_does_not() {
         let without_blur = SurfaceCaps::for_config(&config(0.86, false));
-        assert!(without_blur.lacks_for(&config(0.86, true)));
+        assert!(without_blur.lacks_for(&config(0.86, true), true));
         let with_blur = SurfaceCaps::for_config(&config(0.86, true));
-        assert!(!with_blur.lacks_for(&config(0.86, false)));
+        assert!(!with_blur.lacks_for(&config(0.86, false), true));
     }
 
     #[test]
@@ -3008,11 +3438,22 @@ mod surface_caps_tests {
         // which blur does not change, so a 100% window still needs a new one.
         let created = SurfaceCaps::for_config(&config(1.0, true));
         assert!(created.transparent_window());
-        assert!(created.lacks_for(&config(0.7, true)));
+        assert!(created.lacks_for(&config(0.7, true), true));
+    }
+
+    /// Where the session cannot blur (X11 without a blur protocol, GNOME),
+    /// turning blur on asks for no new window: one would not blur either.
+    /// A translucent background it also needs still does.
+    #[test]
+    fn blur_the_session_cannot_show_needs_no_new_window() {
+        let created = SurfaceCaps::for_config(&config(1.0, false));
+        assert!(created.lacks_for(&config(1.0, true), true));
+        assert!(!created.lacks_for(&config(1.0, true), false));
+        assert!(created.lacks_for(&config(0.8, true), false));
     }
 
     #[test]
     fn a_window_state_without_a_window_assumes_no_capabilities() {
-        assert!(SurfaceCaps::default().lacks_for(&config(0.5, false)));
+        assert!(SurfaceCaps::default().lacks_for(&config(0.5, false), true));
     }
 }

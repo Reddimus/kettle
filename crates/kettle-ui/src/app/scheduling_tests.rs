@@ -239,6 +239,28 @@ fn effective_output_budget_grows_under_sustained_flood() {
     assert!(effective_output_budget(OUTPUT_FRAME_BUDGET, u32::MAX) <= Duration::from_millis(50));
 }
 
+/// Only a parser that is behind its output makes sustained output a flood:
+/// output that is parsed as it comes, however often, paints at the monitor
+/// rate.
+#[test]
+fn a_flood_needs_a_parser_behind_its_output() {
+    use super::parser_behind;
+    use kettle_core::{PtyReadProgress, PtyReadStatus};
+    let pane = |pending_chunks| PtyReadProgress {
+        status: PtyReadStatus::Reading,
+        generation: 7,
+        pending_chunks,
+    };
+    assert!(!parser_behind([]));
+    assert!(!parser_behind([pane(0), pane(0)]));
+    assert!(parser_behind([pane(0), pane(2)]));
+    let redraw = include_str!("redraw.rs");
+    assert!(
+        redraw.contains("ws.flood_paints = if was_coalescing_paint && parser_behind {"),
+        "the flood tier advances only while a parser is behind"
+    );
+}
+
 #[test]
 fn output_frame_budget_tracks_monitor_refresh_with_safe_bounds() {
     use super::{OUTPUT_FRAME_BUDGET, output_frame_budget_for_refresh};
@@ -382,7 +404,7 @@ fn output_frame_transition_follows_every_renderability_guard() {
 fn terminal_animation_redraw_waits_for_frame_deadline() {
     let src = production_source();
     let redraw = src
-        .split("if (bell_active")
+        .split("if (bell_redraw")
         .nth(1)
         .unwrap()
         .split("let blink_wait")
@@ -1016,4 +1038,324 @@ fn echo_settle_releases_a_real_panes_split_echo_at_the_wake_of_its_second_public
     assert_eq!(ws.typed_echo.counts().settled_early, 1);
     ws.mux.panes.insert(id, closed);
     ws.mux.kill_children();
+}
+
+/// The resize chip does not change while it is up, so it asks for no frames
+/// of its own: the scheduler wakes once, when it expires, to erase it.
+/// It used to redraw the same frame at about 30 fps for its 750 ms.
+#[test]
+fn the_static_resize_chip_wakes_once_at_its_expiry() {
+    use std::time::{Duration, Instant};
+    use super::RESIZE_OVERLAY_DURATION;
+    let shown = Instant::now();
+    assert_eq!(
+        super::resize_chip_wait(Some(shown), shown),
+        Some(RESIZE_OVERLAY_DURATION)
+    );
+    assert_eq!(
+        super::resize_chip_wait(Some(shown), shown + Duration::from_millis(700)),
+        Some(Duration::from_millis(50))
+    );
+    for gone in [RESIZE_OVERLAY_DURATION, Duration::from_secs(5)] {
+        assert_eq!(super::resize_chip_wait(Some(shown), shown + gone), None);
+    }
+    assert_eq!(super::resize_chip_wait(None, shown), None);
+    let src = production_source();
+    let wait = src
+        .split("fn about_to_wait_inner(")
+        .nth(1)
+        .expect("about_to_wait_inner");
+    let redraw = wait
+        .split("if (bell_redraw")
+        .nth(1)
+        .and_then(|rest| rest.split("let blink_wait").next())
+        .expect("redraw block");
+    assert!(
+        !redraw.contains("resize_chip"),
+        "the chip must not request a redraw every turn"
+    );
+    let animation = wait
+        .split("let mut wait = animation_wait(")
+        .nth(1)
+        .and_then(|rest| rest.split(");").next())
+        .expect("animation wait");
+    assert!(
+        !animation.contains("resize_chip"),
+        "the chip must not join the 30 fps animation tick"
+    );
+    assert!(wait.contains("if let Some(next) = resize_chip_wait {"));
+}
+
+/// Under `auto` the system's motion preference is asked for from the first
+/// turn of the event loop, so the first bell, toast fade or slide does not
+/// wait on the desktop's first answer, which holds motion back.
+#[test]
+fn the_motion_preference_is_asked_for_from_the_first_turn() {
+    let src = production_source();
+    let wait = src
+        .split("fn about_to_wait_inner(")
+        .nth(1)
+        .expect("about_to_wait_inner");
+    let asked = wait
+        .find("self.watch_system_motion();")
+        .expect("asked on every turn");
+    let toasts = wait.find("self.tick_update_toast(ws, now)").unwrap();
+    assert!(asked < toasts, "before anything that moves");
+    let watch = src
+        .split("fn watch_system_motion(&self) {")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("watch_system_motion");
+    assert!(watch.contains("self.cfg.reduce_motion == kettle_config::ReduceMotion::Auto"));
+    assert!(watch.contains(".prepare();"));
+}
+
+/// Reduced motion reaches the renderer before it schedules or draws an
+/// animated background: the scheduler and every frame pass
+/// `motion_allowed`, so the starfield and an animated image hold still and
+/// ask for no wakes.
+#[test]
+fn reduced_motion_reaches_the_background_before_it_is_scheduled_or_drawn() {
+    let src = production_source();
+    let wait = src
+        .split("fn about_to_wait_inner(")
+        .nth(1)
+        .expect("about_to_wait_inner");
+    let synced = wait
+        .find("self.sync_background_motion(renderer, now);")
+        .expect("the scheduler passes reduced motion");
+    assert!(synced < wait.find(".bg_anim_interval_ms(").unwrap());
+    assert!(synced < wait.find(".bg_current_frame_index(").unwrap());
+    let redraw = src
+        .split("fn redraw(&mut self, ws: &mut WindowState) {")
+        .nth(1)
+        .expect("redraw");
+    let drawn = redraw
+        .find("self.sync_background_motion(renderer, std::time::Instant::now());")
+        .expect("each frame passes reduced motion");
+    assert!(drawn < redraw.find(".render_frame_with_status_and_pre_present(").unwrap());
+    let sync = src
+        .split("fn sync_background_motion(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("sync_background_motion");
+    assert!(sync.contains("renderer.set_background_motion(self.motion_allowed(), now);"));
+}
+
+#[test]
+fn phase3_micro_animations_expire_cleanly_and_honor_reduce_motion() {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    // Settings toggle ease finishes at 140 ms.
+    assert!(crate::window_state::settings_toggle_value_at(0.0, 1.0, start, start).is_some());
+    let mid = crate::window_state::settings_toggle_value_at(
+        0.0,
+        1.0,
+        start,
+        start + Duration::from_millis(70),
+    )
+    .expect("midpoint toggle ease");
+    assert!(mid > 0.5 && mid < 1.0, "cubic ease-out at halfway: {mid}");
+    assert_eq!(
+        crate::window_state::settings_toggle_value_at(
+            0.0,
+            1.0,
+            start,
+            start + crate::window_state::SETTINGS_TOGGLE_ANIM_DURATION,
+        ),
+        None
+    );
+
+    // Prompt jump fades over 450 ms with motion allowed and stays flat static under reduce-motion.
+    let animated = crate::window_state::PromptJumpHighlight {
+        row: 42,
+        started: start,
+        reduce_motion: false,
+    };
+    let reduced = crate::window_state::PromptJumpHighlight {
+        row: 42,
+        started: start,
+        reduce_motion: true,
+    };
+    let a0 = crate::window_state::prompt_jump_alpha_at(animated, true, start).unwrap();
+    let a1 = crate::window_state::prompt_jump_alpha_at(
+        animated,
+        true,
+        start + Duration::from_millis(225),
+    )
+    .unwrap();
+    assert!(a0 > a1 && a1 > 0.0);
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(
+            animated,
+            false,
+            start + Duration::from_millis(100),
+        ),
+        Some(0.14),
+        "live reduced-motion toggle must snap active prompt washes to static tint"
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(reduced, true, start),
+        Some(0.14)
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(reduced, true, start + Duration::from_millis(300)),
+        Some(0.14)
+    );
+    assert_eq!(
+        crate::window_state::prompt_jump_alpha_at(
+            reduced,
+            true,
+            start + crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
+        ),
+        None
+    );
+
+    // Scrollbar ease finishes cleanly at 120 ms.
+    let ease = crate::window_state::ScrollbarEase {
+        from: 0.0,
+        to: 1.0,
+        started: start,
+    };
+    assert!(ease.value_at(start + Duration::from_millis(60)).is_some());
+    assert_eq!(
+        ease.value_at(start + crate::window_state::SCROLLBAR_EASE_DURATION),
+        None
+    );
+
+    // Scheduling keeps reduced-motion prompt wash out of continuous redraws and paces micro-animations.
+    let src = production_source();
+    let wait = src
+        .split("fn about_to_wait_inner(")
+        .nth(1)
+        .expect("about_to_wait_inner");
+    assert!(wait.contains("!h.reduce_motion"));
+    assert!(wait.contains("if let Some(next) = prompt_static_wait"));
+    assert!(
+        wait.contains("terminal_animation_tick(micro_anim_active, now, &mut ws.micro_animation_tick_at)")
+    );
+    assert!(wait.contains("|| micro_anim_due"));
+
+    // Hidden scrollbars and inactive tabs must not populate `scrollbar_ease`.
+    let (mux, panes) = title_test_tab_mux(2);
+    // Tab 1 is now active; pane `panes[0]` sits in inactive tab 0 with history.
+    {
+        let mut term = mux.panes[&panes[0]].term.term.lock().unwrap();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *term, &"row\r\n".repeat(40).into_bytes());
+        term.scroll_display(alacritty_terminal::grid::Scroll::Delta(1));
+    }
+    let mut ws = WindowState::new(1, mux);
+    super::sync_scrollbar_ease_with(&mut ws, kettle_config::ScrollbarMode::Auto, true, start);
+    assert!(ws.scrollbar_ease.is_empty());
+
+    // Switch back to tab 0 so the scrolled pane is active, then verify clearing history and `Never` cancel ramps.
+    assert!(ws.mux.focus_pane(panes[0]));
+    super::sync_scrollbar_ease_with(&mut ws, kettle_config::ScrollbarMode::Auto, true, start);
+    assert_eq!(ws.last_scrollbar_targets.get(&panes[0]).copied(), Some(true));
+    ws.mux.panes[&panes[0]]
+        .term
+        .term
+        .lock()
+        .unwrap()
+        .grid_mut()
+        .scroll_display(alacritty_terminal::grid::Scroll::Bottom);
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Auto,
+        true,
+        start + Duration::from_millis(10),
+    );
+    assert!(ws.scrollbar_ease.contains_key(&panes[0]));
+    ws.mux.panes[&panes[0]]
+        .term
+        .term
+        .lock()
+        .unwrap()
+        .grid_mut()
+        .clear_history();
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Auto,
+        true,
+        start + Duration::from_millis(20),
+    );
+    assert!(ws.scrollbar_ease.is_empty());
+    assert!(!ws.last_scrollbar_targets.contains_key(&panes[0]));
+
+    super::sync_scrollbar_ease_with(
+        &mut ws,
+        kettle_config::ScrollbarMode::Never,
+        true,
+        start + Duration::from_millis(30),
+    );
+    assert!(ws.scrollbar_ease.is_empty());
+    assert!(ws.last_scrollbar_targets.is_empty());
+    ws.mux.kill_children();
+}
+
+#[test]
+fn selection_autoscroll_is_paced_to_33ms_steps() {
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let mut last_tick = None;
+
+    // First active turn requests a redraw immediately.
+    assert_eq!(
+        super::autoscroll_tick(true, t0, &mut last_tick),
+        (true, Some(super::AUTOSCROLL_INTERVAL))
+    );
+    assert!(super::take_autoscroll_step(t0, &mut last_tick));
+    assert_eq!(last_tick, Some(t0));
+
+    // High-refresh turns inside 33ms neither request redraws nor scroll again.
+    let t_fast = t0 + Duration::from_millis(8);
+    assert_eq!(
+        super::autoscroll_tick(true, t_fast, &mut last_tick),
+        (false, Some(Duration::from_millis(25)))
+    );
+    assert!(!super::take_autoscroll_step(t_fast, &mut last_tick));
+    assert_eq!(last_tick, Some(t0));
+
+    // At 33ms the next step becomes due and advances the stamp.
+    let t_next = t0 + super::AUTOSCROLL_INTERVAL;
+    assert_eq!(
+        super::autoscroll_tick(true, t_next, &mut last_tick),
+        (true, Some(super::AUTOSCROLL_INTERVAL))
+    );
+    assert!(super::take_autoscroll_step(t_next, &mut last_tick));
+    assert_eq!(last_tick, Some(t_next));
+
+    // Ending autoscroll clears the stamp so the next edge drag starts at once.
+    assert_eq!(
+        super::autoscroll_tick(false, t_next + Duration::from_millis(5), &mut last_tick),
+        (false, None)
+    );
+    assert_eq!(last_tick, None);
+}
+
+#[test]
+fn cursor_layer_handoff_defers_for_toasts_media_and_osc52_timers() {
+    let src = production_source();
+    let other_animation = src
+        .split_once("other_animation:")
+        .expect("other_animation field")
+        .1
+        .split_once("ime_preedit:")
+        .expect("ime_preedit field")
+        .0;
+    for wait in [
+        "update_toast_wait.is_some()",
+        "notification_toast_wait.is_some()",
+        "lane_preview_wait.is_some()",
+        "lane_playback_wait.is_some()",
+        "osc52_notice_wait.is_some()",
+    ] {
+        assert!(
+            other_animation.contains(wait),
+            "other_animation must include {wait}"
+        );
+    }
 }

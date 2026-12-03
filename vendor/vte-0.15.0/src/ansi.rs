@@ -44,6 +44,15 @@ const SYNC_BUFFER_SIZE: usize = 0x20_0000;
 /// Maximum number of out-of-band events retained by one synchronized update.
 pub const SYNC_MARKER_CAPACITY: usize = 256;
 
+/// Maximum UTF-8 byte length retained for an OSC 0/2 window title.
+pub const MAX_TITLE_BYTES: usize = 4096;
+
+/// Maximum UTF-8 byte length accepted for an OSC 8 hyperlink URI.
+pub const MAX_HYPERLINK_URI_BYTES: usize = 4096;
+
+/// Maximum UTF-8 byte length accepted for an OSC 8 hyperlink `id` parameter.
+pub const MAX_HYPERLINK_ID_BYTES: usize = 256;
+
 /// Number of bytes in the BSU/ESU CSI sequences.
 const SYNC_ESCAPE_LEN: usize = 8;
 
@@ -372,6 +381,13 @@ impl<T: Timeout> Processor<T> {
     /// Synchronized update timeout.
     pub fn sync_timeout(&self) -> &T {
         &self.state.sync_state.timeout
+    }
+
+    /// Current allocated capacity of the underlying parser's raw OSC buffer.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn osc_raw_capacity(&self) -> usize {
+        self.parser.osc_raw_capacity()
     }
 
     /// Process a new byte from the PTY.
@@ -1707,14 +1723,76 @@ where
         self.abandon_dcs_query();
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
+        fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+            if s.len() <= max_bytes {
+                return s;
+            }
+            let mut end = max_bytes;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            &s[..end]
+        }
+
+        fn build_bounded_title(params: &[&[u8]]) -> String {
+            let mut title = String::new();
+            let mut saw_param = false;
+            for param in params {
+                let Ok(segment) = str::from_utf8(param) else {
+                    continue;
+                };
+                if saw_param {
+                    if title.len() >= MAX_TITLE_BYTES {
+                        break;
+                    }
+                    title.push(';');
+                }
+                saw_param = true;
+                let chunk = if title.is_empty() { segment.trim_start() } else { segment };
+                if chunk.is_empty() {
+                    continue;
+                }
+                let remaining = MAX_TITLE_BYTES.saturating_sub(title.len());
+                if remaining == 0 {
+                    break;
+                }
+                let fitted = truncate_utf8(chunk, remaining);
+                title.push_str(fitted);
+                if fitted.len() < chunk.len() {
+                    break;
+                }
+            }
+            let trimmed_len = title.trim_end().len();
+            title.truncate(trimmed_len);
+            title
+        }
+
         fn unhandled(params: &[&[u8]]) {
+            if !log::log_enabled!(log::Level::Debug) {
+                return;
+            }
+            const MAX_UNHANDLED_LOG_BYTES: usize = 256;
             let mut buf = String::new();
-            for items in params {
+            let mut truncated = false;
+            'outer: for items in params {
+                if buf.len() >= MAX_UNHANDLED_LOG_BYTES {
+                    truncated = true;
+                    break;
+                }
                 buf.push('[');
                 for item in *items {
+                    if buf.len() >= MAX_UNHANDLED_LOG_BYTES {
+                        truncated = true;
+                        break 'outer;
+                    }
                     let _ = write!(buf, "{:?}", *item as char);
                 }
-                buf.push_str("],");
+                if buf.len() < MAX_UNHANDLED_LOG_BYTES {
+                    buf.push_str("],");
+                }
+            }
+            if truncated {
+                buf.push_str("...");
             }
             debug!("[unhandled osc_dispatch]: [{}] at line {}", buf, line!());
         }
@@ -1727,13 +1805,7 @@ where
             // Set window title.
             b"0" | b"2" => {
                 if params.len() >= 2 {
-                    let title = params[1..]
-                        .iter()
-                        .flat_map(|x| str::from_utf8(x))
-                        .collect::<Vec<&str>>()
-                        .join(";")
-                        .trim()
-                        .to_owned();
+                    let title = build_bounded_title(&params[1..]);
                     self.handler.set_title(Some(title));
                     return;
                 }
@@ -1789,11 +1861,25 @@ where
             b"8" if params.len() > 2 => {
                 let link_params = params[1];
 
+                // Reject oversized URIs before allocating a rebuilt String.
+                let mut uri_bytes = params[2].len();
+                for param in &params[3..] {
+                    uri_bytes = uri_bytes.saturating_add(1).saturating_add(param.len());
+                }
+                if uri_bytes > MAX_HYPERLINK_URI_BYTES {
+                    // Empty URI inside `Some` is distinct from `None` (OSC 8 close)
+                    // so handlers can mark covered cells refused without allocating
+                    // the oversized URI or exposing visible text to auto-linking.
+                    self.handler.set_hyperlink(Some(Hyperlink { id: None, uri: String::new() }));
+                    return;
+                }
+
                 // NOTE: The escape sequence is of form 'OSC 8 ; params ; URI ST', where
                 // URI is URL-encoded. However `;` is a special character and might be
                 // passed as is, thus we need to rebuild the URI.
-                let mut uri = str::from_utf8(params[2]).unwrap_or_default().to_string();
-                for param in params[3..].iter() {
+                let mut uri = String::with_capacity(uri_bytes);
+                uri.push_str(str::from_utf8(params[2]).unwrap_or_default());
+                for param in &params[3..] {
                     uri.push(';');
                     uri.push_str(str::from_utf8(param).unwrap_or_default());
                 }
@@ -1809,6 +1895,7 @@ where
                 let id = link_params
                     .split(|&b| b == b':')
                     .find_map(|kv| kv.strip_prefix(b"id="))
+                    .filter(|kv| kv.len() <= MAX_HYPERLINK_ID_BYTES)
                     .and_then(|kv| str::from_utf8(kv).ok().map(|e| e.to_owned()));
 
                 self.handler.set_hyperlink(Some(Hyperlink { id, uri }));
@@ -3414,5 +3501,53 @@ mod tests {
         let rgb1 = Rgb { r: 0x12, g: 0x34, b: 0x56 };
         let rgb2 = Rgb { r: 0xFE, g: 0xDC, b: 0xBA };
         assert!((rgb1.contrast(rgb2) - 9.786_558_997_257_74).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn osc_title_is_capped_on_utf8_boundary_and_osc8_rejects_oversized_uri() {
+        #[derive(Default)]
+        struct CaptureHandler {
+            titles: Vec<Option<String>>,
+            links: Vec<Option<Hyperlink>>,
+        }
+
+        impl Handler for CaptureHandler {
+            fn set_title(&mut self, title: Option<String>) {
+                self.titles.push(title);
+            }
+
+            fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
+                self.links.push(hyperlink);
+            }
+        }
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = CaptureHandler::default();
+
+        // 1 ASCII byte + 2048 two-byte chars = 4097 bytes; must truncate cleanly
+        // at 4095 bytes on a UTF-8 char boundary.
+        let mut seq = Vec::from(&b"\x1b]2;  x"[..]);
+        for _ in 0..2048 {
+            seq.extend_from_slice("é".as_bytes());
+        }
+        seq.extend_from_slice(b";extra\x07");
+        parser.advance(&mut handler, &seq);
+
+        let title = handler.titles.pop().flatten().expect("title set");
+        assert_eq!(title.len(), MAX_TITLE_BYTES - 1);
+        assert!(title.starts_with('x'));
+        assert!(title[1..].chars().all(|c| c == 'é'));
+
+        // Oversized OSC 8 URI (> MAX_HYPERLINK_URI_BYTES) signals a refused link
+        // with an empty URI rather than allocating the full URI.
+        let mut osc8 = Vec::from(&b"\x1b]8;id=abc;https://example.test/"[..]);
+        osc8.resize(osc8.len() + MAX_HYPERLINK_URI_BYTES, b'a');
+        osc8.extend_from_slice(b"\x1b\\");
+        parser.advance(&mut handler, &osc8);
+        assert_eq!(handler.links, vec![Some(Hyperlink { id: None, uri: String::new() })]);
+
+        // Normal OSC 8 close still dispatches `None`.
+        parser.advance(&mut handler, b"\x1b]8;;\x1b\\");
+        assert_eq!(handler.links.last(), Some(&None));
     }
 }

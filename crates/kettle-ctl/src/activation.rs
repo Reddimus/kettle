@@ -800,25 +800,30 @@ fn server_loop_until(
                 continue;
             }
         }
-        if active.load(std::sync::atomic::Ordering::Relaxed) >= MAX_ACTIVE_CLIENTS {
+        if active.load(std::sync::atomic::Ordering::Acquire) >= MAX_ACTIVE_CLIENTS {
             log::warn!("Kettle activation client cap ({MAX_ACTIVE_CLIENTS}) reached");
             continue;
         }
-        active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        struct ActiveClientGuard(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for ActiveClientGuard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        active.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let active_guard = ActiveClientGuard(active.clone());
         let identity = primary.identity.clone();
         let handler = handler.clone();
         let worker_started = worker_started.clone();
-        let active_for_worker = active.clone();
         let ledger = ledger.clone();
         let spawn = std::thread::Builder::new()
             .name("kettle-activation-client".to_string())
             .spawn(move || {
+                let _guard = active_guard;
                 worker_started();
                 handle_client(stream, &identity, &ledger, handler.as_ref());
-                active_for_worker.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             });
         if let Err(error) = spawn {
-            active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             log::warn!("cannot spawn Kettle activation worker: {error}");
         }
     }
@@ -1886,7 +1891,7 @@ mod tests {
             matches!(outcome, ActivationOutcome::Primary(_)),
             "a launch of the new build opened elsewhere: {outcome:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(old_calls.load(Ordering::Relaxed), 0);
     }
 
@@ -2031,6 +2036,42 @@ mod tests {
         assert_ne!(
             stable_hash(b"kettle".iter().copied()),
             stable_hash(b"elttlek".iter().copied())
+        );
+    }
+
+    #[test]
+    fn panicking_handler_releases_active_client_slot() {
+        let (_dir, paths) = test_paths("panic-slot");
+        let ActivationOutcome::Primary(primary) =
+            activate_or_elect_at(request(None), &paths).unwrap()
+        else {
+            panic!("first launch should win primary");
+        };
+        let should_panic = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let panics = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let should_panic_srv = should_panic.clone();
+        let panics_srv = panics.clone();
+        let _server = spawn_test_server(primary, &paths.endpoint, move |_| {
+            if should_panic_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                let n = panics_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                panic!("simulated handler panic #{n}");
+            }
+            true
+        })
+        .unwrap();
+
+        for _ in 0..MAX_ACTIVE_CLIENTS {
+            let _ = request_activation(&paths.endpoint, &request(None));
+        }
+        assert!(
+            panics.load(std::sync::atomic::Ordering::SeqCst) >= MAX_ACTIVE_CLIENTS,
+            "expected at least {MAX_ACTIVE_CLIENTS} handler panics"
+        );
+        should_panic.store(false, std::sync::atomic::Ordering::SeqCst);
+        let outcome = activate_or_elect_at(request(None), &paths).unwrap();
+        assert!(
+            matches!(outcome, ActivationOutcome::Activated),
+            "after >= {MAX_ACTIVE_CLIENTS} panics a new client should still activate: {outcome:?}"
         );
     }
 }

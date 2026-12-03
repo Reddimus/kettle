@@ -14,11 +14,13 @@ pub(super) fn modal_holds_cursor_steady(ws: &WindowState) -> bool {
         || ws.theme_picker_input.is_some()
         || ws.hint_state.is_some()
         || ws.search.open
-        // The title-edit and confirm-dialog input bars are also active text
-        // surfaces, like the other modals.
+        // The title-edit, confirm-dialog, context-menu, settings, and preview overlays
+        // all capture modal focus away from the blinking terminal cursor.
         || ws.editing_title.is_some()
         || ws.confirm_dialog.is_some()
         || ws.settings_nav.is_some()
+        || ws.context_menu.is_some()
+        || ws.preview_overlay.is_some()
 }
 
 /// Whether the terminal cursor draws solid this frame whatever its blink

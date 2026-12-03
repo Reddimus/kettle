@@ -122,6 +122,6 @@ jobs:
         with:
           ref: ${{ inputs.to }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Swap the notarized bundle in and check its seal
         run: scripts/check-macos-update-smoke.sh "$TO"

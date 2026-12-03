@@ -2,6 +2,13 @@
 
 use super::*;
 
+pub(super) fn release_button_target<T: PartialEq>(
+    armed: Option<T>,
+    reached: Option<T>,
+) -> Option<T> {
+    reached.filter(|target| armed.as_ref() == Some(target))
+}
+
 /// A selection point from the pointer, kept on the pane's grid. The pointer
 /// can sit past the last column, over a neighboring split; the point stays on
 /// the last column, taking its right half, so a drag past the edge selects
@@ -21,32 +28,49 @@ fn selection_point_to_grid(
 }
 
 impl App {
+    /// A press on a pane's titlebar. The titlebar is Kettle's chrome, not
+    /// the terminal, so no button pressed there reaches the pane's program:
+    /// the primary button arms a pane drag (`arm_pane_drag`), the secondary
+    /// opens Kettle's menu for that pane, and the middle button only focuses
+    /// it, pasting nothing.
     pub(super) fn press_pane_drag(&mut self, ws: &mut WindowState, button: u8) -> bool {
-        if button != 0 {
-            return false;
-        }
-        let Some(pane) = self.pane_at_titlebar_click(ws, ws.cursor.x as f32, ws.cursor.y as f32)
-        else {
+        let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
+        let Some(pane) = self.pane_at_titlebar_click(ws, px, py) else {
             return false;
         };
+        let press = pane_titlebar_press(button);
         let pre = self.focus_key(ws);
-        arm_pane_drag(ws, pane);
+        if press == PaneTitlebarPress::Drag {
+            arm_pane_drag(ws, pane);
+        } else {
+            ws.mux.focus_pane(pane);
+        }
         self.note_focus_change(ws, pre);
+        if press == PaneTitlebarPress::Menu {
+            let offer_copied = ws.mods.shift_key();
+            self.open_context_menu(ws, px, py, offer_copied);
+        }
         if let Some(window) = &ws.window {
             window.request_redraw();
         }
         true
     }
 
-    pub(super) fn drag_pane(&self, ws: &mut WindowState) -> bool {
+    pub(super) fn drag_pane(&mut self, ws: &mut WindowState) -> bool {
         if ws.pane_drag.is_none() {
             return false;
         }
         let area = self.area(ws);
+        let was_live = ws.pane_drag.as_ref().is_some_and(|drag| drag.live);
         if update_pane_drag(ws, area)
             && let Some(window) = &ws.window
         {
             window.request_redraw();
+        }
+        // The press became a drag: the closed hand, now rather than on the
+        // next move.
+        if !was_live && ws.pane_drag.as_ref().is_some_and(|drag| drag.live) {
+            self.sync_cursor_icon(ws);
         }
         true
     }
@@ -69,6 +93,8 @@ impl App {
         } else if rename {
             self.handle_action(ws, Action::EditPaneTitle, event_loop);
         }
+        // The hand the drag held goes with it.
+        self.sync_cursor_icon(ws);
         if let Some(window) = &ws.window {
             window.request_redraw();
         }
@@ -146,31 +172,15 @@ impl App {
             .as_ref()
             .map(|window| window.scale_factor() as f32)
             .unwrap_or(1.0);
-        let hit = kettle_render::scrollbar_hit_rect(terminal, scale, self.cfg.scrollbar_width);
-        if require_zone && !scrollbar_hit_contains(hit, px, py) {
-            return None;
-        }
-        let pane = ws.mux.active_focus()?;
-        let p = ws.mux.panes.get(&pane)?;
-        let Ok(mut t) = p.term.term.lock() else {
-            return None;
-        };
-        use kettle_core::Dimensions;
-        let g = t.grid();
-        let (rows, hist, off) = (g.screen_lines(), g.history_size(), g.display_offset());
-        // Interactable whenever there is something to scroll. `Auto` paints the
-        // bar whenever history is present (not only while scrolled back), so a
-        // click anywhere on the gutter jumps the viewport.
-        if hist == 0 {
-            return None;
-        }
-        let bar = pane_scrollbar(&self.cfg, ws, pane, terminal, scale, (rows, hist, off));
-        let (grab, target) = scrollbar_drag_target(&bar, terminal, py, hist, grab_offset)?;
-        let delta = target as i32 - off as i32;
-        if delta != 0 {
-            t.scroll_display(kettle_core::Scroll::Delta(delta));
-        }
-        Some(grab)
+        scroll_focused_pane_by_scrollbar(
+            &self.cfg,
+            ws,
+            terminal,
+            scale,
+            (px, py),
+            require_zone,
+            grab_offset,
+        )
     }
 
     /// The pane whose scaled scrollbar hit strip contains the pointer.
@@ -199,6 +209,27 @@ impl App {
                 );
                 scrollbar_hit_contains(hit, px, py).then_some(pane)
             })
+    }
+
+    /// Overlay-scrollbar hover-brighten: point `scrollbar_hover` at the pane
+    /// whose bar is under the pointer, repainting only on the enter/leave
+    /// edge so it costs nothing while the pointer is elsewhere. A drag holds
+    /// the hover it started with until its release. The hover is the physical
+    /// pointer's (`scrollbar_hover_pointer`), so with the pointer outside the
+    /// window no bar is hovered.
+    pub(super) fn update_scrollbar_hover(&self, ws: &mut WindowState) {
+        if ws.scrollbar_drag_offset.is_some() {
+            return;
+        }
+        let area = self.area(ws);
+        let hover = scrollbar_hover_pointer(ws)
+            .and_then(|(px, py)| self.scrollbar_pane_at(ws, area, px, py));
+        if hover != ws.scrollbar_hover {
+            ws.scrollbar_hover = hover;
+            if let Some(w) = &ws.window {
+                w.request_redraw();
+            }
+        }
     }
 
     pub(super) fn px_to_point(
@@ -234,12 +265,14 @@ impl App {
         )
     }
 
+    /// The structured token under viewport cell (`row`, `col`), as its first
+    /// and last cells in grid coordinates.
     pub(super) fn smart_selection_for_cell(
         &self,
         ws: &WindowState,
         row: usize,
         col: usize,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<(kettle_core::Point, kettle_core::Point)> {
         use kettle_core::Dimensions;
         let pane = ws.mux.panes.get(&ws.mux.active_focus()?)?;
         let term = pane.term.term.lock().ok()?;
@@ -253,8 +286,8 @@ impl App {
         kettle_core::hints::selection_at(term.grid(), point.line.0, col)
     }
 
-    /// Install a `Simple` selection from `(row, start)` to
-    /// `(row, end)` inclusive in the focused pane. Returns true if the
+    /// Install a `Simple` selection from grid point `start` to `end`
+    /// inclusive in the focused pane. Returns true if the
     /// selection was set, false if there's no focused pane or the lock
     /// failed (in which case the caller falls through to its normal
     /// `begin_selection` path).
@@ -262,9 +295,8 @@ impl App {
         &mut self,
         ws: &mut WindowState,
         area: Rect,
-        row: usize,
-        start: usize,
-        end: usize,
+        start: kettle_core::Point,
+        end: kettle_core::Point,
     ) -> bool {
         // `area` is unused but kept in the signature to mirror
         // `begin_selection`'s API; future viewport-aware variants may
@@ -277,24 +309,14 @@ impl App {
         let Ok(mut t) = pane.term.term.lock() else {
             return false;
         };
-        // The click `row` is viewport-relative; convert both ends to
-        // grid-absolute so a double-click word-select while scrolled back
-        // selects (and copies) the row the user actually clicked.
-        let off = t.grid().display_offset();
-        let anchor = viewport_point_to_grid(
-            kettle_core::Point::new(kettle_core::Line(row as i32), kettle_core::Column(start)),
-            off,
-        );
-        let end_pt = viewport_point_to_grid(
-            kettle_core::Point::new(kettle_core::Line(row as i32), kettle_core::Column(end)),
-            off,
-        );
+        // Both ends are grid-absolute already, so a double-click while
+        // scrolled back selects (and copies) the token the user clicked.
         let mut sel = kettle_core::Selection::new(
             kettle_core::SelectionType::Simple,
-            anchor,
+            start,
             kettle_core::Side::Left,
         );
-        sel.update(end_pt, kettle_core::Side::Right);
+        sel.update(end, kettle_core::Side::Right);
         t.selection = Some(sel);
         // Like Semantic, a smart selection resolves on press; the
         // caller treats `selecting=false` so motion doesn't extend it.
@@ -481,7 +503,7 @@ impl App {
             && !held.alt_key()
             && let Some((row, col)) = cell
             && let Some((start, end)) = self.smart_selection_for_cell(ws, row, col)
-            && self.apply_smart_selection(ws, area, row, start, end)
+            && self.apply_smart_selection(ws, area, start, end)
         {
             smart_selected = true;
         }
@@ -589,7 +611,8 @@ impl App {
     /// wherever focus has gone since, so no program is left holding half a
     /// click and no other gets a release it never had the press for. The
     /// newest press owns the drag, so a gesture of Kettle's own started
-    /// since takes it. Hover goes to the focused pane.
+    /// since takes it. Hover goes to the focused pane, and only while the
+    /// pointer is over that pane's terminal.
     pub(super) fn report_mouse(
         &mut self,
         ws: &mut WindowState,
@@ -625,8 +648,12 @@ impl App {
         let Some(rect) = self.focused_terminal(ws, self.area(ws)) else {
             return MouseReport::Declined;
         };
-        // Motion over a lane is the lane's: only a drag the program's own
-        // press began follows the pointer there (above).
+        // Motion outside the pane is not the program's, and motion over a
+        // lane is the lane's: only a drag the program's own press began
+        // follows the pointer there (above).
+        if !hover_reaches_pane(motion, rect, (ws.cursor.x as f32, ws.cursor.y as f32)) {
+            return MouseReport::Declined;
+        }
         if motion && self.preview_lane_under_pointer(ws) {
             return MouseReport::Declined;
         }
@@ -807,7 +834,9 @@ impl App {
     ///
     /// `steps.notches` drives discrete consumers (one action per physical
     /// detent, independent of `scroll-multiplier`); `steps.lines` drives
-    /// continuous ones. Returns whether the wheel was consumed.
+    /// continuous ones; `steps.report_lines`/`report_cols` are the wheel
+    /// reports a mouse-reporting program gets (see `input::wheel_route`).
+    /// Returns whether the wheel was consumed.
     pub(super) fn dispatch_wheel(
         &mut self,
         ws: &mut WindowState,
@@ -951,64 +980,40 @@ impl App {
         let mode = self
             .pane_mode(ws, wheel_pane)
             .unwrap_or(kettle_core::TermMode::empty());
-        let (track, _) = input::mouse_tracking(mode);
-        let track_active = track != input::MouseTracking::Off && !ws.mods.shift_key();
-        if track_active {
-            // Horizontal wheel reports as xterm buttons 6/7 (encoded 66/67)
-            // alongside the vertical 64/65. `mouse_encode` passes any
-            // `btn >= 64` through unchanged, so no encoder change is needed.
-            let mut reported = false;
-            if steps.lines != 0 {
-                let btn = if steps.lines > 0 { 64 } else { 65 };
-                for _ in 0..steps.lines.unsigned_abs().min(8) {
-                    reported |= self
-                        .send_mouse_to(
-                            ws,
-                            wheel_pane,
-                            MouseAt::Pointer(wheel_rect),
-                            btn,
-                            true,
-                            false,
-                        )
-                        .consumed();
+        // A read-only pane gets no mouse reports (see `send_mouse_to`), so a
+        // mouse-tracking TUI in one still scrolls Kettle's scrollback.
+        let read_only = ws.mux.panes.get(&wheel_pane).is_some_and(|p| p.read_only);
+        match input::wheel_route(steps, mode, ws.mods.shift_key(), read_only) {
+            // The program owns the wheel even while motion builds toward its
+            // next report, so a trackpad never scrolls Kettle's scrollback
+            // under it. `mouse_encode` passes any `btn >= 64` through.
+            input::WheelRoute::Report(buttons) => {
+                for btn in buttons {
+                    self.send_mouse_to(
+                        ws,
+                        wheel_pane,
+                        MouseAt::Pointer(wheel_rect),
+                        btn,
+                        true,
+                        false,
+                    );
                 }
-            }
-            if steps.cols != 0 {
-                let btn = if steps.cols > 0 { 66 } else { 67 };
-                for _ in 0..steps.cols.unsigned_abs().min(8) {
-                    reported |= self
-                        .send_mouse_to(
-                            ws,
-                            wheel_pane,
-                            MouseAt::Pointer(wheel_rect),
-                            btn,
-                            true,
-                            false,
-                        )
-                        .consumed();
-                }
-            }
-            if reported {
                 return true;
             }
-            // `send_mouse_to` declined every report because the pane is read-only
-            // (or Shift re-entered mid-gesture). Fall through to local scrollback
-            // so a read-only pane running a mouse-tracking TUI still scrolls.
-        } else if !ws.mods.shift_key()
-            && steps.lines != 0
-            && let Some(bytes) = input::alternate_scroll_key(steps.lines, mode)
-        {
-            let result = ws
-                .mux
-                .panes
-                .get(&wheel_pane)
-                .map(|pane| pane.feed_pointer_input(&bytes))
-                .unwrap_or(PaneInputResult::Queued);
-            self.report_input_result(result);
-            Self::dismiss_media_paste_receipt_after_input(ws, wheel_pane, result);
-            if result != PaneInputResult::ReadOnly {
-                return true;
+            input::WheelRoute::Keys(bytes) => {
+                let result = ws
+                    .mux
+                    .panes
+                    .get(&wheel_pane)
+                    .map(|pane| pane.feed_pointer_input(&bytes))
+                    .unwrap_or(PaneInputResult::Queued);
+                self.report_input_result(result);
+                Self::dismiss_media_paste_receipt_after_input(ws, wheel_pane, result);
+                if result != PaneInputResult::ReadOnly {
+                    return true;
+                }
             }
+            input::WheelRoute::Scrollback(_) => {}
         }
         if steps.lines != 0 {
             if let Some(pane) = ws.mux.panes.get(&wheel_pane)
@@ -1021,6 +1026,39 @@ impl App {
             }
         }
         true
+    }
+}
+
+/// Whether a mouse event that no held button owns reaches the focused
+/// pane's program, with `terminal` that pane's terminal and the pointer at
+/// `(x, y)`. Plain motion does only while the pointer is over the pane, as
+/// xterm reports none for a pointer outside its window: moving over the tab
+/// bar, the status bar or another split reports nothing, rather than motion
+/// pinned to the pane's edge cell. A press is not held back here, and a drag
+/// the program's own press began is not decided here: it follows the pointer
+/// anywhere, at the nearest edge cell.
+pub(super) fn hover_reaches_pane(motion: bool, terminal: Rect, (x, y): (f32, f32)) -> bool {
+    !motion || rect_contains(terminal, x, y)
+}
+
+#[cfg(test)]
+mod hover_report_tests {
+    use super::hover_reaches_pane;
+
+    /// Motion is the program's only inside its pane's terminal, its first
+    /// row and column included; past any edge it reports nothing. A press is
+    /// never held back here.
+    #[test]
+    fn plain_motion_reaches_the_program_only_over_its_pane() {
+        let terminal = (100.0, 40.0, 640.0, 384.0);
+        for inside in [(100.0, 40.0), (420.0, 200.0), (739.9, 423.9)] {
+            assert!(hover_reaches_pane(true, terminal, inside), "{inside:?}");
+        }
+        // The tab bar above, the status bar below, a split to either side.
+        for outside in [(420.0, 16.0), (420.0, 424.0), (99.0, 200.0), (740.0, 200.0)] {
+            assert!(!hover_reaches_pane(true, terminal, outside), "{outside:?}");
+            assert!(hover_reaches_pane(false, terminal, outside), "{outside:?}");
+        }
     }
 }
 
@@ -1138,12 +1176,188 @@ pub(super) fn pane_scrollbar(
 ) -> kettle_render::PaneScrollbar {
     let interacting = ws.scrollbar_hover == Some(pane)
         || (ws.mux.active_focus() == Some(pane) && ws.scrollbar_drag_offset.is_some());
-    kettle_render::pane_scrollbar_geometry(terminal, scale, cfg, rows, hist, off, interacting)
+    let ease = (cfg.reduce_motion != kettle_config::ReduceMotion::On)
+        .then(|| {
+            ws.scrollbar_ease
+                .get(&pane)
+                .and_then(|ramp| ramp.value_at(std::time::Instant::now()))
+        })
+        .flatten();
+    kettle_render::pane_scrollbar_geometry_eased(
+        terminal,
+        scale,
+        cfg,
+        rows,
+        hist,
+        off,
+        interacting,
+        ease,
+    )
 }
 
 /// Whether the pointer is on a scrollbar's hit strip, edges included.
 pub(super) fn scrollbar_hit_contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
     px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+/// Where the scrollbar hover looks: the physical pointer, never a control
+/// client's cursor, and nowhere once the pointer has left the window. A drag
+/// captured past the window's edge can end with a release before any move
+/// reports where the pointer is; the last position seen inside, which
+/// `ws.cursor` still holds, must not light the bar under it.
+pub(super) fn scrollbar_hover_pointer(ws: &WindowState) -> Option<(f32, f32)> {
+    ws.native_pointer.map(|p| (p.x as f32, p.y as f32))
+}
+
+#[cfg(test)]
+mod scrollbar_hover_pointer_tests {
+    use super::scrollbar_hover_pointer;
+    use winit::dpi::PhysicalPosition;
+
+    /// The hover follows the physical pointer, not a control client's
+    /// cursor, and finds nothing after the pointer left the window, though
+    /// the last cursor position it had is kept.
+    #[test]
+    fn the_scrollbar_hover_reads_only_the_physical_pointer() {
+        let mut ws = crate::window_state::WindowState::new(1, crate::mux::Mux::new());
+        ws.cursor = PhysicalPosition::new(795.0, 300.0);
+        ws.native_pointer = Some(PhysicalPosition::new(795.0, 300.0));
+        assert_eq!(scrollbar_hover_pointer(&ws), Some((795.0, 300.0)));
+        ws.cursor = PhysicalPosition::new(20.0, 40.0);
+        assert_eq!(
+            scrollbar_hover_pointer(&ws),
+            Some((795.0, 300.0)),
+            "ctl moves"
+        );
+        // `CursorLeft`: the pointer is gone, the stale cursor stays.
+        ws.cursor = PhysicalPosition::new(795.0, 300.0);
+        ws.native_pointer = None;
+        assert_eq!(scrollbar_hover_pointer(&ws), None);
+    }
+}
+
+/// [`App::scrollbar_at`] once the focused pane's `terminal` rect and the
+/// window's `scale` are known: scroll that pane so its thumb sits under the
+/// pointer, and return where the pointer holds the thumb.
+pub(super) fn scroll_focused_pane_by_scrollbar(
+    cfg: &kettle_config::Config,
+    ws: &mut WindowState,
+    terminal: Rect,
+    scale: f32,
+    (px, py): (f32, f32),
+    require_zone: bool,
+    grab_offset: Option<f32>,
+) -> Option<f32> {
+    if cfg.scrollbar == kettle_config::ScrollbarMode::Never {
+        return None;
+    }
+    let hit = kettle_render::scrollbar_hit_rect(terminal, scale, cfg.scrollbar_width);
+    if require_zone && !scrollbar_hit_contains(hit, px, py) {
+        return None;
+    }
+    let pane = ws.mux.active_focus()?;
+    let p = ws.mux.panes.get(&pane)?;
+    let Ok(mut t) = p.term.term.lock() else {
+        return None;
+    };
+    use kettle_core::Dimensions;
+    let g = t.grid();
+    let (rows, hist, off) = (g.screen_lines(), g.history_size(), g.display_offset());
+    // Interactable whenever there is something to scroll. `Auto` paints the
+    // bar whenever history is present (not only while scrolled back), so a
+    // click anywhere on the gutter jumps the viewport.
+    if hist == 0 {
+        return None;
+    }
+    let bar = pane_scrollbar(cfg, ws, pane, terminal, scale, (rows, hist, off));
+    let (grab, target) = scrollbar_drag_target(&bar, terminal, py, hist, grab_offset)?;
+    let delta = target as i32 - off as i32;
+    if delta != 0 {
+        t.scroll_display(kettle_core::Scroll::Delta(delta));
+    }
+    Some(grab)
+}
+
+/// End a scrollbar drag, if one is live. Says whether one was: the bar it
+/// held wide narrows back on the frame this asks for, and the cursor it held
+/// as the arrow, and the hover it froze, must be worked out again where the
+/// pointer is now. The frozen hover goes with the drag, so a release off the
+/// bar leaves it narrow.
+pub(super) fn end_scrollbar_drag(ws: &mut WindowState) -> bool {
+    if ws.scrollbar_drag_offset.take().is_none() {
+        return false;
+    }
+    ws.scrollbar_hover = None;
+    if let Some(window) = &ws.window {
+        window.request_redraw();
+    }
+    true
+}
+
+#[cfg(test)]
+mod scrollbar_release_tests {
+    use super::end_scrollbar_drag;
+
+    /// A release ends a live drag once and says so, so its caller works the
+    /// cursor out again; with no drag live it changes nothing.
+    #[test]
+    fn a_release_ends_a_scrollbar_drag_once_and_says_so() {
+        let mut ws = crate::window_state::WindowState::new(1, crate::mux::Mux::new());
+        ws.scrollbar_hover = Some(7);
+        assert!(!end_scrollbar_drag(&mut ws), "no drag to end");
+        assert_eq!(ws.scrollbar_hover, Some(7), "a hover with no drag stays");
+        ws.scrollbar_drag_offset = Some(4.0);
+        assert!(end_scrollbar_drag(&mut ws), "the drag ended");
+        assert_eq!(ws.scrollbar_drag_offset, None);
+        assert!(!end_scrollbar_drag(&mut ws), "it ends once");
+    }
+}
+
+/// Whether a primary press on a pane's scrollbar strip grabs the bar: the
+/// pane has `history` to scroll, so the bar is drawn, and its program does
+/// not take the press first. A program reporting the mouse (`track`) gets it,
+/// unless Shift keeps it Kettle's or the pane is read-only, as `send_mouse_to`
+/// decides.
+pub(super) fn scrollbar_grabs_press(
+    history: usize,
+    track: input::MouseTracking,
+    shift: bool,
+    read_only: bool,
+) -> bool {
+    history > 0 && (track == input::MouseTracking::Off || shift || read_only)
+}
+
+#[cfg(test)]
+mod scrollbar_press_tests {
+    use super::scrollbar_grabs_press;
+    use crate::input::MouseTracking;
+
+    /// The bar takes a press once there is history; a program in mouse mode
+    /// takes it first, unless Shift is held or the pane is read-only.
+    #[test]
+    fn a_press_grabs_the_scrollbar_only_where_the_program_does_not_take_it() {
+        assert!(!scrollbar_grabs_press(0, MouseTracking::Off, false, false));
+        assert!(scrollbar_grabs_press(1, MouseTracking::Off, false, false));
+        for (mode, track) in [
+            (1000, MouseTracking::Click),
+            (1002, MouseTracking::Drag),
+            (1003, MouseTracking::Motion),
+        ] {
+            assert!(!scrollbar_grabs_press(40, track, false, false), "{mode}");
+            assert!(
+                scrollbar_grabs_press(40, track, true, false),
+                "{mode}: Shift"
+            );
+            assert!(
+                scrollbar_grabs_press(40, track, false, true),
+                "{mode}: read-only"
+            );
+            assert!(
+                !scrollbar_grabs_press(0, track, true, true),
+                "{mode}: no history"
+            );
+        }
+    }
 }
 
 /// A press or drag at `py` on `bar`: where the pointer holds the thumb and
@@ -1515,6 +1729,7 @@ pub(super) fn arm_selection_gesture(ws: &mut WindowState, pane_id: u64, button: 
     ws.selecting = true;
     ws.selecting_pane = Some(pane_id);
     ws.selection_autoscroll_edge = 0;
+    ws.last_autoscroll_tick = None;
     ws.selection_dragged = false;
     ws.selection_drag_origin = Some(ws.cursor);
     ws.selection_button = Some(button);
@@ -1529,10 +1744,22 @@ pub(super) fn selection_copy_owner(selecting: bool, pane_id: Option<u64>) -> Opt
 }
 
 pub(super) fn clear_selection_gesture(ws: &mut WindowState) {
+    // A single press installs an anchor in case it becomes a drag.
+    // Once the gesture ends, retain only a selection that covers cells.
+    if let Some(pane) = ws.selecting_pane.and_then(|id| ws.mux.panes.get(&id))
+        && let Ok(mut term) = pane.term.term.lock()
+        && term
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.to_range(&term).is_none())
+    {
+        term.selection = None;
+    }
     ws.selection_hint_plain = false;
     ws.selecting = false;
     ws.selecting_pane = None;
     ws.selection_autoscroll_edge = 0;
+    ws.last_autoscroll_tick = None;
     ws.selection_dragged = false;
     ws.selection_drag_origin = None;
     ws.selection_button = None;
@@ -1631,6 +1858,142 @@ pub(super) fn arm_pane_drag(ws: &mut WindowState, pane: u64) {
     });
 }
 
+/// What a press on a pane's titlebar does, by button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaneTitlebarPress {
+    /// The primary button: focus the pane and arm a drag that moves it.
+    Drag,
+    /// The secondary button: focus the pane and open Kettle's menu for it.
+    Menu,
+    /// Any other button: focus the pane, and nothing more.
+    Focus,
+}
+
+pub(super) fn pane_titlebar_press(button: u8) -> PaneTitlebarPress {
+    match button {
+        0 => PaneTitlebarPress::Drag,
+        2 => PaneTitlebarPress::Menu,
+        _ => PaneTitlebarPress::Focus,
+    }
+}
+
+/// The pointer's shape for a pane's titlebar: the closed hand while a press
+/// there drags a pane, and the arrow over a titlebar, which is chrome, not
+/// text to select.
+pub(super) fn pane_titlebar_cursor_icon(
+    over_titlebar: bool,
+    drag_live: bool,
+) -> Option<CursorIcon> {
+    if drag_live {
+        Some(CursorIcon::Grabbing)
+    } else if over_titlebar {
+        Some(CursorIcon::Default)
+    } else {
+        None
+    }
+}
+
+/// How soon a second primary press must follow the first to double-click
+/// Kettle's own chrome, a tab or a split divider: the interval the
+/// terminal's multi-click and the GNOME header's double-click use.
+pub(super) const CHROME_DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+pub(crate) struct DividerClick {
+    pub(super) time: std::time::Instant,
+    pub(super) tab: usize,
+    pub(super) path: Vec<bool>,
+    pub(super) position: (f32, f32),
+}
+
+pub(super) fn divider_double_click(
+    previous: Option<&DividerClick>,
+    now: std::time::Instant,
+    tab: usize,
+    path: &[bool],
+    position: (f32, f32),
+    tolerance: f32,
+) -> bool {
+    previous.is_some_and(|previous| {
+        previous.tab == tab
+            && previous.path == path
+            && titlebar_double_click(
+                Some((previous.time, previous.position.0, previous.position.1)),
+                now,
+                position,
+                CHROME_DOUBLE_CLICK,
+                tolerance,
+            )
+    })
+}
+
+/// Whether a primary press on the body of tab `idx` at `at`, at `now`, is the
+/// second of a double-click on that tab: `previous` is the last tab-body
+/// press (`WindowState::tab_click`), at most `tolerance` away on each axis.
+pub(super) fn tab_double_click(
+    previous: Option<(std::time::Instant, usize, f32, f32)>,
+    now: std::time::Instant,
+    idx: usize,
+    at: (f32, f32),
+    tolerance: f32,
+) -> bool {
+    previous.is_some_and(|(t, prev, x, y)| {
+        prev == idx
+            && titlebar_double_click(Some((t, x, y)), now, at, CHROME_DOUBLE_CLICK, tolerance)
+    })
+}
+
+/// Returns whether this press equalized the split and needs to save the layout.
+pub(super) fn begin_split_divider(
+    ws: &mut WindowState,
+    drag: SplitDrag,
+    now: std::time::Instant,
+    tolerance: f32,
+) -> bool {
+    let tab = ws.mux.active;
+    let position = (ws.cursor.x as f32, ws.cursor.y as f32);
+    if divider_double_click(
+        ws.divider_click.take().as_ref(),
+        now,
+        tab,
+        &drag.path,
+        position,
+        tolerance,
+    ) {
+        ws.dragging_split = None;
+        return ws.mux.equalize_split(tab, &drag.path);
+    }
+    ws.divider_click = Some(DividerClick {
+        time: now,
+        tab,
+        path: drag.path.clone(),
+        position,
+    });
+    ws.dragging_split = Some(drag);
+    false
+}
+
+pub(super) fn move_split_divider(ws: &mut WindowState, area: Rect) -> Option<Dir> {
+    let drag = ws.dragging_split.as_ref()?;
+    let tab = ws.mux.active;
+    let seams = ws.mux.split_seams(tab, area);
+    let Some(seam) = seams.iter().find(|seam| seam.path == drag.path) else {
+        ws.dragging_split = None;
+        return None;
+    };
+    let ratio =
+        crate::mux::ratio_from_pos(seam.rect, drag.dir, ws.cursor.x as f32, ws.cursor.y as f32);
+    let (x, y, w, h) = seam.rect;
+    let (start, extent) = match drag.dir {
+        Dir::Horizontal => (x, w),
+        Dir::Vertical => (y, h),
+    };
+    if start + crate::mux::split_extent_px(extent, ratio) != seam.pos {
+        ws.divider_click = None;
+    }
+    ws.mux.set_split_ratio(tab, &drag.path, ratio);
+    Some(drag.dir)
+}
+
 pub(super) fn finish_pane_drag(ws: &mut WindowState) -> Option<(bool, bool)> {
     let drag = ws.pane_drag.take()?;
     let moved = drag.live
@@ -1701,7 +2064,7 @@ impl App {
         })
     }
 
-    pub(super) fn press_split_divider(&self, ws: &mut WindowState, button: u8) -> bool {
+    pub(super) fn press_split_divider(&mut self, ws: &mut WindowState, button: u8) -> bool {
         if button != 0 || self.pointer_modal_open(ws) {
             return false;
         }
@@ -1710,10 +2073,18 @@ impl App {
         else {
             return false;
         };
-        let dir = drag.dir;
-        ws.dragging_split = Some(drag);
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        if begin_split_divider(ws, drag, std::time::Instant::now(), 4.0 * scale) {
+            self.resize_all(ws);
+            self.save_session(ws);
+        }
         if let Some(window) = &ws.window {
-            window.set_cursor(Self::resize_cursor_for(dir));
+            if let Some(drag) = &ws.dragging_split {
+                window.set_cursor(Self::resize_cursor_for(drag.dir));
+            }
             window.request_redraw();
         }
         true
@@ -1723,30 +2094,14 @@ impl App {
         if ws.dragging_split.is_none() {
             return false;
         }
-        let (path, dir) = {
-            let d = ws.dragging_split.as_ref().unwrap();
-            (d.path.clone(), d.dir)
-        };
         let area = self.area(ws);
-        let seams = ws.mux.split_seams(ws.mux.active, area);
-        match seams.iter().find(|s| s.path == path).map(|s| s.rect) {
-            Some(rect) => {
-                let ratio =
-                    crate::mux::ratio_from_pos(rect, dir, ws.cursor.x as f32, ws.cursor.y as f32);
-                ws.mux.set_split_ratio(ws.mux.active, &path, ratio);
-                // The layout-tree
-                // ratio changed, but each pane's PTY grid is resized
-                // only by resize_all (the keyboard resize path reaches
-                // it via handle_action's tail). Without this the child
-                // TUIs keep their old cols/rows — rendering clipped —
-                // until some unrelated event fires a resize.
-                self.resize_all(ws);
-                if let Some(w) = &ws.window {
-                    w.set_cursor(Self::resize_cursor_for(dir));
-                    w.request_redraw();
-                }
+        if let Some(dir) = move_split_divider(ws, area) {
+            // Applying the ratio alone leaves each pane's PTY grid at its old size.
+            self.resize_all(ws);
+            if let Some(w) = &ws.window {
+                w.set_cursor(Self::resize_cursor_for(dir));
+                w.request_redraw();
             }
-            None => ws.dragging_split = None,
         }
         true
     }
@@ -1768,6 +2123,75 @@ impl App {
             SPLIT_SEAM_TOL,
         )?;
         Some(Self::resize_cursor_for(seams[i].dir))
+    }
+
+    /// Whether the pointer is dragging a scrollbar, or is on one a primary
+    /// press would grab: the pane under it has history to scroll, and its
+    /// program does not take the press first (`scrollbar_grabs_press`).
+    fn scrollbar_takes_pointer(&self, ws: &WindowState) -> bool {
+        if ws.scrollbar_drag_offset.is_some() {
+            return true;
+        }
+        let area = self.area(ws);
+        let Some(pane) = self.scrollbar_pane_at(ws, area, ws.cursor.x as f32, ws.cursor.y as f32)
+        else {
+            return false;
+        };
+        let Some(p) = ws.mux.panes.get(&pane) else {
+            return false;
+        };
+        let Ok(term) = p.term.term.lock() else {
+            return false;
+        };
+        let (track, _) = input::mouse_tracking(*term.mode());
+        scrollbar_grabs_press(
+            term.grid().history_size(),
+            track,
+            ws.mods.shift_key(),
+            p.read_only,
+        )
+    }
+
+    /// The I-beam over a modal's text field: the palette's, a picker's, title
+    /// edit's or a Settings value's, wherever a press places its caret, and
+    /// open Settings' search box, which a press focuses. The find bar's
+    /// editor has its own (`search_hover`).
+    fn modal_text_hover_icon(&self, ws: &WindowState) -> Option<CursorIcon> {
+        let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
+        let field = self
+            .modal_text_press_rect(ws)
+            .is_some_and(|rect| rect_contains(rect, x, y));
+        // Only Settings itself takes the press: not a dialog or a menu over
+        // it, and not while it edits a value or captures a key.
+        let search = matches!(
+            top_modal(ws),
+            Some(KeyModal::Settings | KeyModal::SettingsSearch)
+        ) && self.settings_pointer_hit(ws, (x, y))
+            == Some(kettle_render::SettingsHit::Search);
+        (field || search).then_some(CursorIcon::Text)
+    }
+
+    /// What of open Settings is at `(x, y)`, as `settings_mouse` finds it.
+    fn settings_pointer_hit(
+        &self,
+        ws: &WindowState,
+        (x, y): (f32, f32),
+    ) -> Option<kettle_render::SettingsHit> {
+        let set = self.settings_overlay_projection(ws)?;
+        let surface = ws.renderer.as_ref().map_or((800.0, 600.0), |r| {
+            let (w, h) = r.surface_size();
+            (w as f32, h as f32)
+        });
+        let layout = kettle_render::settings_layout(
+            &set,
+            (self.menu_cell(ws).0, self.overlay_text_line_height(ws)),
+            surface,
+            self.overlay_text_cell_width(ws),
+            ws.window
+                .as_ref()
+                .map_or(1.0, |window| window.scale_factor() as f32),
+        );
+        Some(layout.pointer_hit((x, y), None))
     }
 
     /// Set the OS mouse-cursor icon, deduped against the last value pushed
@@ -1798,8 +2222,9 @@ impl App {
         // Browser / iTerm2 / Ghostty convention: the OS cursor turns into
         // a "pointing hand" while the user holds the same modifier that
         // would open a URL on click (Ctrl on Linux/Windows, Cmd on
-        // macOS — winit's `super_key` maps Cmd) and the pointer sits on
-        // a clickable link. Otherwise show the standard text-I-beam, the
+        // macOS — winit's `super_key` maps Cmd; with `link-single-click`
+        // none is needed) and the pointer sits on a clickable link
+        // (`link_click_opens`). Otherwise show the standard text-I-beam, the
         // affordance every modern terminal uses for "this surface accepts
         // mouse selection."
         //
@@ -1816,8 +2241,14 @@ impl App {
         // `tab_bar()`).
         let bar = self.tab_bar(ws);
         let (new_tab_hover, hover_changed) = hover_tab_bar(ws, &bar);
+        self.sync_lane_control_hover(ws);
+        self.sync_toast_control_hover(ws);
+        self.sync_tooltip(ws, &bar);
         let (cursor_x, cursor_y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-        let control_hover = window_control_at(&bar, cursor_x, cursor_y);
+        // A modal owns the pointer: chrome under it takes no press, so it
+        // shows no hover either (`chrome_pointer`).
+        let modal = self.pointer_modal_open(ws);
+        let control_hover = window_control_at(&bar, cursor_x, cursor_y).filter(|_| !modal);
         if control_hover != ws.hovered_window_control {
             ws.hovered_window_control = control_hover;
             if let Some(window) = &ws.window {
@@ -1829,12 +2260,14 @@ impl App {
             window.request_redraw();
         }
         let close_hover = tab_close_hover_icon(ws.hovered_close_idx.is_some());
-        let new_tab_hover_icon = new_tab_hover.is_some().then_some(CursorIcon::Pointer);
+        let new_tab_hover_icon = (new_tab_hover.is_some() || ws.hovered_scroll_arrow.is_some())
+            .then_some(CursorIcon::Pointer);
         let confirm_hover = if self.confirm_button_hovered(ws) {
             Some(CursorIcon::Pointer)
         } else {
             None
         };
+        let modal_text_hover = self.modal_text_hover_icon(ws);
         let search_hover = self.search_geometry(ws).and_then(|geometry| {
             let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
             geometry
@@ -1849,6 +2282,66 @@ impl App {
                 .or_else(|| rect_contains(geometry.rect, x, y).then_some(CursorIcon::Default))
         });
         let media_receipt_hover = media_receipt_action_hovered.then_some(CursorIcon::Pointer);
+        let settings_hover_icon = if ws.settings_scrollbar_drag.is_some() {
+            Some(CursorIcon::Grabbing)
+        } else {
+            self.settings_overlay_projection(ws)
+                .and_then(|set| self.settings_hover(ws, &set))
+                .map(|_| CursorIcon::Pointer)
+        };
+        let picker_scrollbar_hover = (ws.context_menu.is_none()
+            && ws.native_pointer.is_some()
+            && (ws.palette_input.is_some()
+                || ws.theme_picker_input.is_some()
+                || ws.layout_picker_input.is_some()
+                || ws.ssh_input.is_some()))
+        .then(|| {
+            let menu = self.picker_menu(ws)?;
+            let scale = ws
+                .window
+                .as_ref()
+                .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+            let sb = kettle_render::picker_scrollbar_geometry(&menu, self.menu_cell(ws), scale)?;
+            Some(rect_contains(sb.hit_track, cursor_x, cursor_y))
+        })
+        .flatten()
+        .unwrap_or(false);
+        if picker_scrollbar_hover != ws.picker_scrollbar_hover {
+            ws.picker_scrollbar_hover = picker_scrollbar_hover;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+        let picker_scrollbar_icon = if ws.picker_scrollbar_drag.is_some() {
+            Some(CursorIcon::Grabbing)
+        } else if picker_scrollbar_hover {
+            Some(CursorIcon::Pointer)
+        } else {
+            None
+        };
+        let hovered_split_seam = if self.any_modal_open(ws) || ws.dragging_split.is_some() {
+            None
+        } else {
+            let area = self.area(ws);
+            let seams = ws.mux.split_seams(ws.mux.active, area);
+            crate::mux::seam_at(&seams, cursor_x, cursor_y, SPLIT_SEAM_TOL)
+                .map(|i| seams[i].path.clone())
+        };
+        if hovered_split_seam != ws.hovered_split_seam {
+            ws.hovered_split_seam = hovered_split_seam;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+        let theme_footer_hover_icon = (ws.theme_picker_input.is_some()
+            && ws.context_menu.is_none()
+            && ws.native_pointer.is_some())
+        .then(|| {
+            let menu = self.picker_menu(ws)?;
+            super::pickers::theme_footer_hover(&menu, &self.ui_text, self.menu_cell(ws), ws.cursor)
+                .map(|_| CursorIcon::Pointer)
+        })
+        .flatten();
         // A settled card under the pointer takes a click: the pointing hand.
         let card_hover = self.note_card_hover(ws).then_some(CursorIcon::Pointer);
         let chrome =
@@ -1859,26 +2352,35 @@ impl App {
         // the user is holding a tab. Restore is automatic because `want` is
         // recomputed from live state on every cursor move, so the next event
         // after the FSM returns to `Idle` falls through to the rules below.
-        let drag_icon = tab_drag_cursor_icon(&ws.detach_drag);
+        // A pane carried by its titlebar holds the cursor the same way.
+        let drag_icon = tab_drag_cursor_icon(&ws.detach_drag).or(pane_titlebar_cursor_icon(
+            false,
+            ws.pane_drag.as_ref().is_some_and(|drag| drag.live),
+        ));
         // A split divider under the cursor shows the resize cursor
         // (after chrome/close-button, before the link-pointer / I-beam default).
         let toast_hover = self
             .persistent_notices(ws)
             .into_iter()
             .rev()
-            .map(|(_, toast)| toast)
+            .map(|(_, toast)| (toast, false))
             .chain(
                 self.notification_toast_projection(ws)
-                    .map(|view| view.overlay),
+                    .map(|view| (view.overlay, true)),
             )
-            .chain(self.update_toast_projection(ws))
-            .find_map(|toast| {
+            .chain(self.update_toast_projection(ws).map(|toast| (toast, false)))
+            .filter(|_| !modal)
+            .find_map(|(toast, body_acts)| {
                 let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                toast.geometry.hit_test(x, y).map(|hit| match hit {
-                    kettle_render::UpdateToastHit::Details
-                    | kettle_render::UpdateToastHit::Close => CursorIcon::Pointer,
-                    kettle_render::UpdateToastHit::Body => CursorIcon::Default,
-                })
+                toast
+                    .control_geometry()
+                    .hit_test(x, y)
+                    .map(|hit| match hit {
+                        kettle_render::UpdateToastHit::Details
+                        | kettle_render::UpdateToastHit::Close => CursorIcon::Pointer,
+                        kettle_render::UpdateToastHit::Body if body_acts => CursorIcon::Pointer,
+                        kettle_render::UpdateToastHit::Body => CursorIcon::Default,
+                    })
             });
         let outer_resize = self.linux_resize_at(ws, cursor_x, cursor_y);
         let above_pill = outer_resize
@@ -1889,8 +2391,12 @@ impl App {
             .or(close_hover)
             .or(new_tab_hover_icon)
             .or(confirm_hover)
+            .or(modal_text_hover)
             .or(search_hover)
-            .or(media_receipt_hover);
+            .or(media_receipt_hover)
+            .or(settings_hover_icon)
+            .or(picker_scrollbar_icon)
+            .or(theme_footer_hover_icon);
         // The jump button under the pointer, where a press would reach it:
         // it takes the hand and paints its hover fill, repainted only as the
         // pointer enters or leaves it. Whatever covers it here also takes
@@ -1910,11 +2416,26 @@ impl App {
             .or(card_hover)
             // A lane takes every press over it.
             .or_else(|| self.lane_cursor_icon(ws))
+            // A pane's titlebar takes a press before a divider does.
+            .or_else(|| {
+                pane_titlebar_cursor_icon(
+                    self.pane_at_titlebar_click(ws, cursor_x, cursor_y)
+                        .is_some(),
+                    false,
+                )
+            })
             .or_else(|| self.split_seam_hover_icon(ws))
             .unwrap_or_else(|| {
-                let want_pointer = self.hovered_link_at_cursor(ws).is_some();
+                // The hand promises a click opens the link: only with the
+                // open modifier held, or `link-single-click` on.
+                let want_pointer = self.hovered_link_at_cursor(ws).is_some()
+                    && link_click_opens(self.cfg.link_single_click, ws.mods);
                 if want_pointer {
                     CursorIcon::Pointer
+                } else if self.scrollbar_takes_pointer(ws) {
+                    // A scrollbar is a control, not text: the arrow, as
+                    // over the chrome.
+                    CursorIcon::Default
                 } else {
                     CursorIcon::Text
                 }

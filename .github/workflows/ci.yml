@@ -24,7 +24,7 @@ env:
 
 jobs:
   fish-shell-integration:
-    name: Fish 3.7, 4.2, and 4.8 shell integration
+    name: Fish 3.7, 4.2, and 4.9 shell integration
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -47,7 +47,7 @@ jobs:
             digest="$2"
             archive="fish-${version}-linux-x86_64.tar.xz"
             url="https://github.com/fish-shell/fish-shell/releases/download/${version}/${archive}"
-            curl --fail --location --retry 3 --output "$archive" "$url"
+            curl --proto '=https' --tlsv1.2 --fail --location --retry 5 --retry-all-errors --output "$archive" "$url"
             printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
             mkdir ".fish-${version}"
             tar -xJf "$archive" -C ".fish-${version}"
@@ -59,7 +59,7 @@ jobs:
           # 4.2 has two names for the Vi insert-mode Tab byte; 4.3 fixed that
           # alias. Keep both sides of that boundary in the required gate.
           install_fish 4.2.1 19b88f3a255105226a660a771c81c99196a54f9057567f6dbfcfed68865acdb0
-          install_fish 4.8.1 39cab35242ab77bfdbce73b473000c3b045aaf2fe0951b042199bb7fdba3df78
+          install_fish 4.9.3 8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095
 
   macos-26-release-icon:
     name: macOS 26 release icon toolchain
@@ -100,23 +100,23 @@ jobs:
       - name: CI package setup fixtures
         if: runner.os != 'Windows'
         run: python3 scripts/test-ci-linux-deps.py
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           components: clippy, rustfmt
       - name: Linux deps
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core fish xclip x11-utils xdotool libxtst6 dbus-daemon ffmpeg \
-            weston fontconfig libgl1-mesa-dri libegl-mesa0
+            weston fontconfig libgl1-mesa-dri libegl-mesa0 python3-pil
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
       - name: Install just
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: just
       # Kept as two steps on purpose. Chaining them in one `run:` block reports
@@ -176,8 +176,8 @@ jobs:
         run: python3 scripts/check-live-ui-smoke.py self-test
       - name: UI regression gate headless fixtures
         run: just ui-states-self-test
-      - name: Qualification supervisor fixtures (Unix)
-        if: runner.os != 'Windows'
+      - name: Qualification supervisor fixtures (macOS)
+        if: runner.os == 'macOS'
         run: python3 scripts/test-qualify-live-ui.py
       - name: Conformance adapter tests (Windows)
         if: runner.os == 'Windows'
@@ -271,10 +271,10 @@ jobs:
       - name: Icon rasters match the Pillow generator
         # Without this gate, generated vectors and rasters can drift from their
         # generator unnoticed. Exercise the documented wrapper as well as its
-        # tests; --require-tooling makes an absent Pillow fatal here.
+        # tests; --require-tooling makes an absent Pillow fatal here. Pillow is
+        # installed from Ubuntu's apt repository in the Linux deps step above.
         if: runner.os == 'Linux'
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check Pillow
           python3 scripts/test-gen-icons.py
           ./scripts/gen-icons.sh --check --require-tooling
       - name: Package template lockstep
@@ -334,7 +334,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps
       - name: Build release binaries (Linux/macOS)
         # Native smokes use the GUI release build; Linux installer fixtures
         # additionally require the independently built media worker.
@@ -349,19 +349,19 @@ jobs:
           case "$(uname -s):$(uname -m)" in
             Linux:x86_64)
               target=x86_64-unknown-linux-musl
-              checksum=a0ef8b2debc3bf747e07b1a039354de31300ac0dcc2276498ba281470b5d9115 ;;
+              checksum=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392 ;;
             Darwin:arm64)
               target=aarch64-apple-darwin
-              checksum=5e5a51470dce2423f9d96bd191d0bbc4cc0e2848a6833df5178eaf47a07a3768 ;;
+              checksum=bd121f8abd6b28b3fc476da04a348e25a83e89eda19d39107f68f8e966053092 ;;
             Darwin:x86_64)
               target=x86_64-apple-darwin
-              checksum=ff22ad0bf28b8568dbfb28ef0ea64451fe5170fa0f9118bf764ca6cb24c27791 ;;
+              checksum=10a0972a1535206305e7b0ce2b096ddb4253542b4ac1599265b2d0c0898d278a ;;
             *) echo "unsupported image-paste client architecture" >&2; exit 1 ;;
           esac
           client_dir="$RUNNER_TEMP/image-paste-client"
           mkdir -p "$client_dir"
-          curl --fail --location --retry 3 --max-time 120 \
-            "https://github.com/openai/codex/releases/download/rust-v0.155.1/codex-$target.tar.gz" \
+          curl --proto '=https' --tlsv1.2 --fail --location --retry 5 --retry-all-errors --max-time 120 \
+            "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-$target.tar.gz" \
             --output "$client_dir/client.tar.gz"
           echo "$checksum  $client_dir/client.tar.gz" | shasum -a 256 --check
           tar -xzf "$client_dir/client.tar.gz" -C "$client_dir"
@@ -465,9 +465,9 @@ jobs:
             ${{ runner.temp }}/modal-shortcuts/*.json
             ${{ runner.temp }}/modal-shortcuts/*.log
             ${{ runner.temp }}/modal-shortcuts/*.png
-            ${{ runner.temp }}/native-titlebar/*.json
-            ${{ runner.temp }}/native-titlebar/*.log
-            ${{ runner.temp }}/native-titlebar/*.png
+            ${{ runner.temp }}/native-titlebar/**/*.json
+            ${{ runner.temp }}/native-titlebar/**/*.log
+            ${{ runner.temp }}/native-titlebar/**/*.png
           if-no-files-found: ignore
           retention-days: 7
       - name: Agent CLI non-interactive smoke (macOS)
@@ -541,7 +541,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --release -p kettle
+          cargo build --locked --release -p kettle
           $ver = (& ".\target\release\kettle.exe" --version | Out-String).Trim()
           Write-Host "kettle --version => $ver"
           if ($ver -notmatch 'kettle \d+\.\d+\.\d+') {
@@ -554,16 +554,22 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          # The `bash -c '…$rc…'` invocation is single-quoted on
-          # purpose so the inner `$rc` expands inside the *nested*
-          # bash, not the outer wrapper. SC2016 flags the outer-shell
-          # view; disabled here because the inner expansion is what
-          # we want.
-          # shellcheck disable=SC2016
-          xvfb-run -a bash -c 'timeout 10 ./target/release/kettle >/tmp/out.log 2>&1; rc=$?; \
-            grep -qiE "panic|thread .* panicked" /tmp/out.log && { echo "panic in run"; cat /tmp/out.log; exit 1; }; \
-            test $rc -eq 124 -o $rc -eq 0 || { echo "bad exit $rc"; cat /tmp/out.log; exit 1; }; \
-            echo "headless run OK (exit $rc)"'
+          fixture=$(mktemp -d)
+          # Kettle seals its shell-integration files read-only under HOME.
+          trap 'chmod -R u+w "$fixture" 2>/dev/null; rm -rf "$fixture"' EXIT
+          mkdir -m 700 "$fixture/home" "$fixture/config-home"
+          printf '%s\n' 'renderer = gpu' 'record = false' 'restore-session = false' > "$fixture/kettle.cfg"
+          rc=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET HOME="$fixture/home" \
+            XDG_CONFIG_HOME="$fixture/config-home" RUST_LOG=info xvfb-run -a timeout 10 \
+            ./target/release/kettle --config "$fixture/kettle.cfg" -e /bin/sh > "$fixture/kettle.log" 2>&1 || rc=$?
+          if { [ "$rc" -ne 124 ] && [ "$rc" -ne 0 ]; } ||
+            grep -qiE 'panic|thread .* panicked' "$fixture/kettle.log" ||
+            ! grep -qE 'renderer: GPU$' "$fixture/kettle.log"; then
+            cat "$fixture/kettle.log"
+            exit 1
+          fi
+          echo "headless GPU run OK (exit $rc)"
       - name: Command correlation in native shells (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -571,14 +577,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           xvfb-run -a python3 scripts/check-command-correlation.py \
-            --kettle ./target/debug/kettle \
+            --kettle ./target/release/kettle --shell bash --shell fish \
             --output target/diagnostics/command-correlation-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Command correlation in native shells (macOS)
         if: runner.os == 'macOS'
         timeout-minutes: 5
         run: |
           python3 scripts/check-command-correlation.py \
-            --kettle ./target/debug/kettle \
+            --kettle ./target/release/kettle --shell bash32 --shell zsh \
             --output target/diagnostics/command-correlation-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload command correlation evidence
         if: runner.os != 'Windows' && always()
@@ -719,7 +725,8 @@ jobs:
         # GPU: the renderer keeps a copy of each buffer and writes only what
         # changed. Under Xvfb the window never gets focus, so --screenshots-only
         # runs just the first phase (screenshots of an unchanged window add no
-        # writes); the blinking phases run on a developer Mac.
+        # writes). The smoke requires a live wgpu renderer and also checks
+        # that an idle CPU window stops presenting.
         timeout-minutes: 5
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -741,7 +748,8 @@ jobs:
         # Every Kettle UI state (palette, Settings, Search, tabs, splits, theme
         # picker) in English and Spanish, captured through kettle ctl from a
         # fresh isolated Kettle each, so a pull request that changes the UI
-        # carries its images. Committed baselines under tests/ui-states/linux
+        # carries its images. Kettle uses CPU/wl_shm and Weston uses llvmpipe.
+        # Committed baselines under tests/ui-states/linux
         # are compared when present.
         timeout-minutes: 20
         run: |
@@ -791,6 +799,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           ./target/release/kettle --gpu-info | tee /tmp/gpu-info.txt
+          grep -qE '^Renderer preference: (auto|cpu|gpu)$' /tmp/gpu-info.txt
+          grep -qE '^Software adapter fallback: (yes|no)$' /tmp/gpu-info.txt
           grep -qE '^Backend:[[:space:]]+' /tmp/gpu-info.txt
           grep -qE '^Adapter:[[:space:]]+' /tmp/gpu-info.txt
           grep -qE '^Max texture:[[:space:]]+[0-9]+ px / side$' /tmp/gpu-info.txt
@@ -798,9 +808,9 @@ jobs:
         # Exercise the context menu's render path through the CLI.
         # `--screenshot` renders a no-overlay frame, and the `kettle-ui::app`
         # unit tests pin only the menu's behavior (highlight stepping, anchor
-        # clamping), not its appearance. Also run on macOS (real Metal GPU),
-        # not just Linux's software Vulkan. `wc -c <` instead of GNU
-        # `stat -c%s` keeps the size check portable to BSD/macOS stat.
+        # clamping), not its appearance. This exercises the default offscreen
+        # renderer on each platform (Linux CPU, macOS Metal). `wc -c <` keeps
+        # the size check portable to BSD/macOS.
         if: runner.os != 'Windows'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -818,13 +828,9 @@ jobs:
             || { echo "kettle-menu.png is too small ($size bytes) — likely the blank-menu regression"; exit 1; }
           echo "screenshot-menu OK ($size bytes)"
       - name: --screenshot end-to-end (Linux/macOS)
-        # capture_png drives the real GPU text + quad + image pipeline
-        # (bundled Nerd Font, glyphon shaping, wgpu offscreen device +
-        # texture, image::save PNG encode). The offscreen_selftest unit test
-        # only compiles the WGSL shaders and covers none of that. No DISPLAY
-        # is needed; capture_png builds its own offscreen device with
-        # compatible_surface=None. Linux runs it on software Vulkan and macOS
-        # on the runner's real Metal GPU. `wc -c <` is BSD/macOS-portable.
+        # Exercise the default offscreen renderer from text shaping through
+        # PNG encoding. Linux uses CPU rasterization and macOS uses Metal.
+        # Neither capture opens a window. `wc -c <` is BSD/macOS-portable.
         if: runner.os != 'Windows'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -832,8 +838,7 @@ jobs:
           ./target/release/kettle --screenshot /tmp/kettle-ci.png
           # PNG magic bytes (89 50 4E 47 = \211PNG) — guards against
           # capture_png silently producing a zero-byte or
-          # not-actually-PNG file. wgpu errors typically surface as
-          # a panic; this is the belt-and-suspenders check on the
+          # invalid PNG file. Check the encoded output at the
           # encode path.
           head -c 4 /tmp/kettle-ci.png | xxd | grep -q "8950 4e47"
           # Sanity floor: the default 96×28 cells render to ~765×500
@@ -851,183 +856,14 @@ jobs:
         # select the Git-for-Windows Bash that hosted runners provide.
         shell: bash
         run: |
-          # First run the shared cross-platform contract. It always performs a
-          # locked rebuild and requires the binary's exact 12-character
-          # Git/dirty identity, so a stale artifact cannot satisfy this step.
+          # Run the shared cross-platform contract in an isolated scratch dir.
+          # It always performs a locked rebuild and requires the binary's exact
+          # 12-character Git/dirty identity, so a stale artifact cannot pass.
           if [ "$RUNNER_OS" = "Windows" ]; then
             python scripts/check-cli-smoke.py
           else
             python3 scripts/check-cli-smoke.py
           fi
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            KETTLE_CI_BIN="./target/debug/kettle.exe"
-          else
-            KETTLE_CI_BIN="./target/debug/kettle"
-          fi
-          if [ ! -x "$KETTLE_CI_BIN" ]; then
-            cargo build --locked -q -p kettle
-          fi
-          # --version exercises the build.rs git-SHA
-          # capture. On a CI checkout (clean tip) we expect
-          # "kettle X.Y.Z (sha12)" — verify the format with grep so
-          # a regression that drops the SHA (e.g. build.rs git
-          # invocation silently failing) fails CI instead of going
-          # un-noticed.
-          "$KETTLE_CI_BIN" --version | tee /tmp/kettle-version.txt
-          grep -E '^kettle [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+(\+dirty)?\)' /tmp/kettle-version.txt
-          # Pin the `--help` output's shape: clap's "Usage: kettle ..." prelude,
-          # the verbatim-doc-comment flags (--shell-integration,
-          # --print-completions, --print-default-config), and three
-          # load-bearing flags (--config, --screenshot, --gpu-info). A
-          # clap-derive regression that drops or renames a flag fails here.
-          "$KETTLE_CI_BIN" --help > /tmp/kettle-help.txt
-          grep -qE '^Usage: kettle' /tmp/kettle-help.txt
-          grep -q -- '--config' /tmp/kettle-help.txt
-          grep -q -- '--screenshot' /tmp/kettle-help.txt
-          grep -q -- '--gpu-info' /tmp/kettle-help.txt
-          grep -q -- '--shell-integration' /tmp/kettle-help.txt
-          grep -q -- '--print-completions' /tmp/kettle-help.txt
-          grep -q -- '--print-default-config' /tmp/kettle-help.txt
-          # --check-config exercises the lead-line
-          # version + read-once + i/o-error categorization. On a
-          # fresh CI runner there's no kettle config, so it falls
-          # back to defaults and reports "status: OK". Just verify
-          # it exits 0 and includes the kettle: build-identity line.
-          "$KETTLE_CI_BIN" --check-config | grep -E '^kettle:  [0-9]'
-          # When no config file exists at the resolved
-          # default path (which is exactly the state on a fresh CI
-          # runner), --check-config emits a `hint:` line pointing
-          # at the bootstrap one-liner. Verify the hint
-          # appears so a future regression that drops the hint
-          # (or breaks the path interpolation) is caught here, not
-          # by a confused first-time user.
-          "$KETTLE_CI_BIN" --check-config \
-            | grep -E '^hint: +kettle --print-default-config > '
-          "$KETTLE_CI_BIN" --config-path
-          # `--list-themes` should always be 500+ entries (the bundled
-          # iTerm2-Color-Schemes ghostty set). A regression in
-          # `theme_filter` that over-rejects would drop the count below 400.
-          "$KETTLE_CI_BIN" --list-themes > themes.txt
-          test "$(wc -l < themes.txt)" -gt 400
-          # `--list-actions` should list every action name + aliases,
-          # plus the parametric/unbind tail lines. Floor at 50 leaves
-          # plenty of headroom; a missing-action regression would
-          # drop the count fast (each Action variant tends to have
-          # 2-3 alias rows).
-          "$KETTLE_CI_BIN" --list-actions > actions.txt
-          test "$(wc -l < actions.txt)" -gt 50
-          # `--list-keybinds` should show the default Terminator-
-          # compatible set (~55 chords). Floor at 40 keeps the assertion
-          # from going stale on future chord-shadow rebalances
-          # while still catching "I accidentally cleared `defaults()`".
-          "$KETTLE_CI_BIN" --list-keybinds > keybinds.txt
-          test "$(wc -l < keybinds.txt)" -gt 40
-          # A fresh CI runner has no `ssh-host = name=target` entries, so
-          # `--list-ssh-hosts` must print the explicit `format_ssh_hosts`
-          # fallback line rather than nothing.
-          "$KETTLE_CI_BIN" --list-ssh-hosts \
-            | grep -E '^\(no ssh-host entries configured\)$'
-          # `--print-default-config` is the one-command first-launch
-          # bootstrap (`kettle --print-default-config > ~/.config/
-          # kettle/config`). It emits the embedded
-          # `docs/kettle.example.config` (~570 lines). Floor at 50
-          # catches an accidental empty include_str! or a near-empty
-          # rewrite of the example file. Round-trip through
-          # `--check-config` confirms the parser accepts the output —
-          # if the example file ever introduces a malformed example
-          # value, this catches it before users hit it.
-          "$KETTLE_CI_BIN" --print-default-config > /tmp/k.cfg
-          test "$(wc -l < /tmp/k.cfg)" -gt 50
-          "$KETTLE_CI_BIN" --config /tmp/k.cfg --check-config \
-            | grep -E '^status: +OK'
-          # --profile NAME interaction smoke. Every introspection flag resolves
-          # its path through `resolve_config_path`, so --check-config must
-          # check the profile, not silently fall back to the default path.
-          # Write a tiny profile with a deliberately malformed value, then
-          # assert the EXIT CODE goes non-zero (--check-config exits non-zero
-          # whenever it finds issues). Check kettle's exit code directly, not
-          # through a pipe in an if-condition, whose semantics differ under
-          # Windows bash.
-          # Pin the config dir via XDG_CONFIG_HOME, the cross-platform override
-          # honored on every OS. kettle otherwise uses %APPDATA% on Windows and
-          # deliberately ignores a stray HOME, so a profile written under
-          # ~/.config would NOT be found by the Windows binary.
-          export XDG_CONFIG_HOME="$HOME/.config"
-          mkdir -p "$XDG_CONFIG_HOME/kettle/profiles"
-          echo 'font-size = not_a_number' > "$XDG_CONFIG_HOME/kettle/profiles/cibad.config"
-          # --profile picks up the file → check-config exits non-zero:
-          out=$("$KETTLE_CI_BIN" --profile cibad --check-config 2>&1) && \
-              { echo "::error::--profile cibad --check-config exited 0 (should be non-zero on malformed font-size)"; \
-                echo "$out"; \
-                exit 1; }
-          # Use if/then/else, not `A && B || C`, which SC2015 flags because the
-          # error branch C also fires if the success echo B fails.
-          if echo "$out" | grep -q 'font-size'; then
-              echo "✓ --profile cibad --check-config surfaces malformed font-size"
-          else
-              echo "::error::--profile cibad output missing 'font-size' diagnostic"
-              echo "$out"
-              exit 1
-          fi
-          rm -f "$XDG_CONFIG_HOME/kettle/profiles/cibad.config"
-          # --shell-integration <bash|zsh|fish> emits the
-          # embedded shell-integration/kettle.{bash,zsh,fish} snippet.
-          # Verify each shell's snippet emits something non-trivial
-          # (a regression to an empty include_str! would silently
-          # produce no output). The `OSC 133` substring is the
-          # invariant in every snippet's header — if a maintainer
-          # rewrites the script without that comment, this fails
-          # and they have to touch this smoke step on purpose.
-          # `powershell` remains retained code, so generation stays in the
-          # cross-platform CLI contract even though no installer ships it.
-          for sh in bash zsh fish powershell; do
-            "$KETTLE_CI_BIN" --shell-integration "$sh" > "/tmp/k.${sh}"
-            grep -q "OSC 133" "/tmp/k.${sh}"
-            test "$(wc -l < /tmp/k.${sh})" -gt 8
-          done
-          # Unknown shell exits non-zero with a clear error.
-          if "$KETTLE_CI_BIN" --shell-integration tcsh 2>/dev/null; then
-            echo "expected --shell-integration tcsh to error"; exit 1
-          fi
-          # --print-completions <shell> emits a per-shell
-          # tab-completion script via clap_complete. Verify each
-          # known shell emits non-trivial output mentioning the
-          # `kettle` command name. The unit test
-          # 'print_completions_emits_per_shell_scripts' is the
-          # primary contract; this is the CLI-surface end-to-end
-          # smoke for the wiring between Cli and clap_complete.
-          for sh in bash zsh fish powershell; do
-            "$KETTLE_CI_BIN" --print-completions "$sh" > "/tmp/k.completions.${sh}"
-            test "$(wc -c < /tmp/k.completions.${sh})" -gt 200
-            grep -q "kettle" "/tmp/k.completions.${sh}"
-          done
-          # Unknown shell errors clearly.
-          if "$KETTLE_CI_BIN" --print-completions tcsh 2>/dev/null; then
-            echo "expected --print-completions tcsh to error"; exit 1
-          fi
-          # A missing --config or --working-directory path must exit non-zero,
-          # not fall back to defaults. The unit tests in main.rs cover the parse
-          # but never reach this exit-code path. Use a path just removed so the
-          # test is self-contained, and pair each flag with --config-path (a
-          # no-GUI, no-PTY introspection command) so the assertion is the exit
-          # code, not windowed-run side effects.
-          typo=/tmp/kettle-ci-definitely-no-such-path-$RANDOM
-          rm -rf "$typo"
-          if "$KETTLE_CI_BIN" --config "$typo" --config-path 2>/dev/null; then
-            echo "expected --config $typo to exit nonzero"; exit 1
-          fi
-          if "$KETTLE_CI_BIN" --working-directory "$typo" --config-path 2>/dev/null; then
-            echo "expected --working-directory $typo to exit nonzero"; exit 1
-          fi
-          # And the happy path: passing the bootstrap config we just
-          # wrote should round-trip through --config-path. Match on the
-          # basename only — Git-Bash on Windows translates the bash-side
-          # `/tmp/k.cfg` arg into a Windows path (`C:\Users\runneradmin
-          # \AppData\Local\Temp\k.cfg`) before kettle sees it, so
-          # `--config-path` echoes the Windows form. The basename is
-          # invariant across all three OSes.
-          "$KETTLE_CI_BIN" --config /tmp/k.cfg --config-path \
-            | grep -qE 'k\.cfg$'
 
 
   # Verify the declared workspace MSRV (`rust-version = "1.95"` in
@@ -1048,23 +884,19 @@ jobs:
     # the observed build + test time; tighter than `build` because this job
     # is Linux-only (no Windows runner overhead).
     timeout-minutes: 30
-    # The `menu_visual.rs` integration test
-    # initializes wgpu (it renders a PNG via the same `capture_png_with`
-    # path the `--screenshot-menu` CLI flag uses). The MSRV job needs
-    # the same Vulkan + GL setup the matrix `build` job uses, otherwise
-    # `cargo test --workspace` panics in menu_visual.rs with
-    # `no GPU adapter: NotFound`.
+    # Keep the software Vulkan setup for workspace tests that exercise wgpu
+    # explicitly, including offscreen GPU and renderer parity tests.
     env:
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.95"
       - name: Linux deps
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
@@ -1093,11 +925,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: nightly
       - name: Linux deps
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
@@ -1127,7 +959,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
           targets: aarch64-unknown-linux-gnu
@@ -1137,4 +969,4 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: aarch64-linux
-      - run: cargo build --workspace --target aarch64-unknown-linux-gnu
+      - run: cargo build --locked --workspace --target aarch64-unknown-linux-gnu

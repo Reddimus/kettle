@@ -88,7 +88,10 @@ grid width. If the fallback fonts cannot compose a sequence, Kettle draws
 one replacement glyph while retaining the original text for copying and
 search. Default emoji and VS16 presentation scale to fit the cell height
 without exceeding its width; VS15 selects text presentation and narrows a default
-emoji with a registered text variation sequence to one cell. Indic spacing marks
+emoji with a registered text variation sequence to one cell. A one-column
+symbol comes from the configured font when it has one, else from the system's
+monospaced face, and a symbol glyph wider than its cell is scaled to fit it,
+so `⚠ 1 warning` never overlaps; Nerd Font icons keep their size. Indic spacing marks
 and conjuncts, and Thai/Lao spacing vowels, occupy two cells per cluster. A
 skin-tone modifier after a space or other non-emoji base starts its own
 two-cell cluster; attached emoji modifiers keep the emoji cluster together.
@@ -178,10 +181,12 @@ remain gapless. These rules follow the
 [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
 
 Direct Kitty retransmission of an existing image id retires its previous data,
-placements, and animation at the first accepted chunk. A transmit-only `a=t`
+placements, and animation once the replacement decodes, which for a chunked
+upload is at its final chunk. A replacement that fails to decode leaves them in
+place; kitty itself frees them when the upload starts. A transmit-only `a=t`
 upload remains unplaced until `a=p` or a new display transmission. Synchronized
 output keeps the old placements visible until commit, then processes retirement
-before replacement decoding. Other partial uploads and the other screen's
+before admitting the replacement. Other partial uploads and the other screen's
 matching numeric id remain independent. Relative children follow parent deletion;
 a child with an independent placement retains its image data. Actual retained
 render snapshots remain charged and can prevent replacement admission.
@@ -237,16 +242,16 @@ use that pipeline. Linux PRIMARY text takes precedence over the clipboard.
 Codex CLI 0.155.1 handles bare `Ctrl+V` itself. A successful image attachment
 appears as `[Image #1]` in its composer, without Kettle's thumbnail receipt.
 Kettle cannot confirm a client-owned clipboard read. Both `Ctrl+Shift+V` and
-`Ctrl+V` were verified with a clipboard bitmap in the local Codex composer;
-this does not assert that a prompt was submitted or a model read the image.
+`Ctrl+V` were verified with a clipboard bitmap in the Codex CLI 0.155.1
+composer; this does not assert that a prompt was submitted or a model read the
+image.
 Copying an existing image file pastes its path and does not create Kettle's
 bitmap thumbnail. Preview settings, focus, and later input also affect receipt
 visibility. These distinctions prevent a missing thumbnail from being mistaken
 for a failed attachment.
 
-Current local `codex --help` also exposes `-i, --image <FILE>...` for images
-attached to an initial prompt. This is the durable Codex fallback when starting
-a session:
+`codex --help` also lists `-i, --image <FILE>...` for images attached to an
+initial prompt. This is the durable Codex fallback when starting a session:
 
 ```sh
 codex --image ./screenshot.png "Inspect this image"
@@ -255,7 +260,7 @@ codex -i ./screenshot.png "Inspect this image"
 ```
 
 Under WSL, pass a path visible inside the distro, such as
-`/mnt/c/Users/me/Pictures/screenshot.png`. No equivalent Claude Code local-image
+`/mnt/c/path/to/screenshot.png`. No equivalent Claude Code local-image
 flag is claimed here; consult the installed client's current help for its
 supported attachment flows.
 
@@ -557,7 +562,12 @@ shrink with them again, add `keybind = ctrl+shift+minus=decrease_font_size`
 and `keybind = ctrl+shift+_=decrease_font_size`.
 
 The pointer works the same way. While a program has mouse reporting on, it
-gets your clicks, and Shift keeps a click Kettle's: Shift+drag selects text,
+gets your clicks. Plain motion, for a program that asks for it (DEC 1003), is
+reported only while the pointer is over the program's pane: over the tab bar,
+the status bar, a pane title bar or another split it hears nothing, as in
+xterm. A drag that began with a press in the pane keeps reporting, at the
+nearest edge cell, until the button is released. Shift keeps a click Kettle's:
+Shift+drag selects text,
 and Shift+right-click opens Kettle's menu, which also offers "Preview Copied
 File" when the clipboard names an image, SVG, Mermaid, Markdown, PDF or video
 file. With text
@@ -571,11 +581,10 @@ menu while a program uses the mouse", for a few seconds. It comes back only
 after the program turns mouse reporting off and on again, and never more than
 once every 30 seconds in a window. A right-click Kettle keeps from the
 program, such as one on the search bar, brings up no notice. The menu that
-Shift+right-click opens over such a program starts with the same sentence,
-broken over as many lines as the menu's width needs, and a screen reader
-reads it as one menu item, not line by line. With `putty-paste-style` on
-there is neither the notice nor the menu's sentence, since Shift+right-click
-pastes there.
+Shift+right-click opens over such a program starts with a short reminder
+of both Shift gestures. The panel widens to fit the reminder within the
+window, and a screen reader reads it as one item. With
+`putty-paste-style` on, Shift+right-click pastes and both hints are omitted.
 
 ## Claude Code diff panel
 
@@ -616,6 +625,9 @@ Claude Code session through both answers.
   the keyboard, not only the window: a pane that enabled them hears `CSI O`
   when focus moves to another pane or tab (or the window loses OS focus) and
   `CSI I` when it comes back, once per change. Zooming changes nothing.
+- Pending-wrap handling matches xterm for erases (`EL 0`, `ED 0`), character
+  edits (`ECH`, `ICH`, `DCH`), `VPA`, and linefeeds (`LF`), clearing the pending
+  wrap rather than corrupting the last column or wrapping an extra line.
 - Keep Kettle's outer `TERM=xterm-256color`. Inside tmux, keep tmux's
   `default-terminal` at `tmux-256color`; do not globally force either value over
   the other. `COLORTERM=truecolor`, `TERM_PROGRAM=kettle`, and
@@ -699,6 +711,13 @@ or exhaustive race coverage; the related background issue remains open.
 
 Kettle follows the client's negotiated modes. It does not clear them based on
 a process name or assume every foreground shell uses legacy keyboard input.
+Its bash and zsh integration does not push or pop keyboard flags around the
+prompt either. The flag stack is positional and shared by every process on
+the terminal, so a shell cannot tell its own entry from a client's: a
+background client's balanced pop removes the shell's entry, a nested bash
+left with Ctrl+D leaves one behind, and `set -T`, `bind -x` widgets and zsh
+widgets that run `fg` slip past the command hooks such a handoff would need.
+Ghostty and kitty leave the flags to the programs as well.
 
 See [Unix suspend/resume compatibility](TESTING.md#unix-suspendresume-compatibility)
 for the offline regression scenario and the explicit real-Codex probe. Until a
@@ -725,3 +744,35 @@ extensionless POSIX shim to `CreateProcessW`; run the script with `--self-test`
 to exercise that resolver without installed clients.
 The live `agent-tui` variants add the build-gated tmux SIXEL render check; an
 older, disabled, or unverified tmux build is recorded as a skip, not a pass.
+
+## Verified interactive clients (Linux, 6.0.0)
+
+Kettle 6.0.0 ran in a private headless GNOME Shell Wayland session on Ubuntu
+26.04 with the default CPU renderer (`wl_shm`). Each client was driven through
+`kettle ctl` and native GNOME keyboard and pointer input, captured with
+`kettle ctl screenshot`, and checked for leftovers after exit by typing at the
+shell prompt again. Kettle's log showed no errors.
+
+| Client | Version | Result |
+|---|---|---|
+| Claude Code (fullscreen TUI) | 2.1.332 | Shift+Enter, Alt+Enter and Ctrl+J newlines; bracketed paste of three lines; slash menu and Esc; Ctrl+V image and Kettle's Ctrl+Shift+V image path both attach; clean exit. Streaming not run: the account was at its usage limit |
+| Codex CLI | 0.172.0 | Same input set; streaming with a resize mid-turn and no torn frames in compositor captures; wheel scrolls its transcript; clean exit. Its `tui.notifications` sends BEL to Kettle, which marks the tab |
+| opencode | 1.19.6 | Input set, streaming with resize, wheel, clean exit |
+| Gemini CLI, agy | 0.71.1, 1.5.15 | Startup and sign-in screens, menu keys, clean exit; no prompt without an account |
+| Neovim + AstroNvim | 0.12.6 + v7.0 | Truecolor, coloured undercurl, Nerd Font glyphs, statusline and tabline, which-key, picker, neo-tree mouse, split drag, OSC 52 write, kitty keys (`<C-i>` apart from Tab, `<S-CR>`, `<C-CR>`, `<M-CR>`), focus events |
+| lazyvcs.nvim | 0.14.1 | Sidebar, mouse double-click opens a side-by-side diff |
+| lazygit | 0.66.3 | Standalone and in AstroNvim's `<leader>gg` float: mouse, wheel, diff colours, resize |
+| tmux | 3.6 | See [tmux and full-screen clients](#tmux-and-full-screen-clients): mouse pane select and border drag, copy mode to OSC 52, extended keys, passthrough, focus events, nested, inside Kettle splits; `-CC` is not supported |
+| Other full-screen programs | fzf 0.67.0, htop 3.4.1, btop 1.4.6, yazi 26.9.1, zellij 0.46.1, ranger 1.9.4, mc 4.8.33, Emacs 30.2 `-nw`, Helix 25.07.1, gitui 0.28.1, tig 2.6.0, nnn 5.1, vifm 0.14.3, w3m 0.5.3, ncdu 1.22, k9s 0.51.0, lazydocker 0.25.2 | Render, keys, mouse reports, resize, clean exit |
+
+Notes from these runs:
+
+- A mouse wheel notch reached a program as three wheel reports, one per line
+  Kettle would scroll, so Neovim's default `mousescroll` moved nine lines.
+  Kettle 6.0.0 sends one report per notch, as xterm and GNOME Terminal do;
+  see `scroll-multiplier` in [CONFIG.md](CONFIG.md).
+- AstroNvim passes lazygit an `LG_CONFIG_FILE` list that includes lazygit's
+  own `config.yml`; on a fresh install without that file, `<leader>gg` closes
+  at once. Create an empty `config.yml` in the directory `lazygit -cd` prints.
+- Midnight Commander's blue panels are hard to read in the default TokyoNight
+  Night theme. `minimum-contrast = 4.5` makes them legible.

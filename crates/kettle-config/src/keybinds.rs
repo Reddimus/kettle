@@ -45,11 +45,9 @@ pub struct Trigger {
 
 impl Trigger {
     pub fn new(mods: Mods, key: Key) -> Self {
-        // The Ctrl+Shift+1..9 defaults and their US-shifted symbols share
-        // a trigger so overrides and unbinds apply to either spelling. So do
-        // Shift+Cmd+] / [ and the `}` / `{` AppKit reports for them: one
-        // chord, one binding, whichever spelling a config, a key event or
-        // Settings uses.
+        // Normalize `Ctrl+Shift+1..9` US-shifted symbols and AppKit's
+        // `Shift+Cmd+]`/`[` (`}`/`{`) into one Trigger so config overrides, key
+        // events, and Settings always agree.
         let key = match key {
             // Exactly Shift+Cmd: with Option or Ctrl as well, a brace can sit
             // on its own key (German macOS types `{` with Option+8 and `[`
@@ -570,6 +568,7 @@ pub enum Action {
     /// it was set, which is Preferences — not a third button on a destructive
     /// one-line prompt.
     SetAskBeforeClosingAlways,
+    SetAskBeforeClosingBusy,
     SetAskBeforeClosingBusyOrMultiple,
     SetAskBeforeClosingMultiple,
     SetAskBeforeClosingNever,
@@ -970,6 +969,7 @@ pub fn action_names() -> Vec<&'static str> {
         "set_scrollbar_auto",
         "set_scrollbar_never",
         "set_ask_before_closing_always",
+        "set_ask_before_closing_busy",
         "set_ask_before_closing_busy_or_multiple",
         "set_ask_before_closing_multiple",
         "set_ask_before_closing_never",
@@ -1312,6 +1312,9 @@ impl Action {
             "set_scrollbar_never" | "set-scrollbar-never" | "scrollbar_never" => SetScrollbarNever,
             "set_ask_before_closing_always" | "set-ask-before-closing-always" => {
                 SetAskBeforeClosingAlways
+            }
+            "set_ask_before_closing_busy" | "set-ask-before-closing-busy" => {
+                SetAskBeforeClosingBusy
             }
             "set_ask_before_closing_busy_or_multiple"
             | "set-ask-before-closing-busy-or-multiple" => SetAskBeforeClosingBusyOrMultiple,
@@ -2377,17 +2380,8 @@ mod tests {
 
     #[test]
     fn readme_still_documents_how_to_move_between_panes() {
-        // `readme_documented_chords_are_actually_bound` checks the other
-        // direction: that a chord the README names still does what the row
-        // claims. It cannot notice a row being *deleted*. Splits are the
-        // feature users ask about first, so the README has to keep saying how
-        // to move between them.
-        //
-        // Textual, like `man_page_documents_load_bearing_default_keybinds`: the
-        // README writes chords as prose, not as `Action` names. Scoped to the
-        // "Common keys" table rather than the whole file, so a chord that
-        // happens to appear in surrounding prose cannot hold this green while
-        // the table itself has lost the row.
+        // Complement to `readme_documented_chords_are_actually_bound`: catch
+        // deleted pane-navigation rows inside the "Common keys" table itself.
         const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
 
         let after = README

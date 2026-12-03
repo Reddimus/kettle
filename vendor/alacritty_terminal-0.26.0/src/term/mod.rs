@@ -1,6 +1,6 @@
 //! Exports the `Term` type which is a high-level API for the Grid.
 
-use std::ops::{Index, IndexMut, Range};
+use std::ops::{ControlFlow, Index, IndexMut, Range, RangeInclusive};
 use std::sync::Arc;
 use std::{cmp, mem, ptr, slice, str};
 
@@ -14,10 +14,10 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
-use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
+use crate::grid::{Dimensions, Grid, GridIterator, Row, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
-use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::cell::{Cell, Flags, HyperlinkBudget, LineLength};
 use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
@@ -35,15 +35,21 @@ mod restore_clear_guard;
 pub mod search;
 
 #[cfg(test)]
-mod column_tests;
-#[cfg(test)]
 mod ascii_run_tests;
 #[cfg(test)]
+mod column_tests;
+#[cfg(test)]
 mod grapheme_width_tests;
+#[cfg(test)]
+mod hyperlink_tests;
+#[cfg(test)]
+mod reader_tests;
 #[cfg(test)]
 mod rectangle_tests;
 #[cfg(test)]
 mod restore_clear_guard_tests;
+#[cfg(test)]
+pub(crate) mod varied_output;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ProtectionMode {
@@ -61,9 +67,14 @@ pub const MIN_COLUMNS: usize = 2;
 /// Minimum number of visible lines.
 pub const MIN_SCREEN_LINES: usize = 1;
 
-/// UTF-8 offset of a stored cluster's spacing base, retaining prefix order.
+/// UTF-8 offset of a scalar-width base for raw text classification.
 pub fn grapheme_base_offset(text: &str) -> usize {
     grapheme::base_offset(text)
+}
+
+/// UTF-8 offset of a stored GRAPHEME cell's shaping base, retaining prefix order.
+pub fn grapheme_shaping_base_offset(text: &str) -> usize {
+    grapheme::shaping_base_offset(text)
 }
 
 /// Unicode Emoji_Presentation property from the engine's pinned tables.
@@ -72,7 +83,25 @@ pub fn emoji_presentation(c: char) -> bool {
 }
 
 /// Max size of the window title stack.
-const TITLE_STACK_MAX_DEPTH: usize = 4096;
+pub const TITLE_STACK_MAX_DEPTH: usize = 4096;
+
+/// Max UTF-8 byte length stored for a window title.
+pub const MAX_TITLE_BYTES: usize = 4096;
+
+/// Max base64 byte length accepted by OSC 52 clipboard writes before decoding.
+pub const MAX_OSC52_BASE64_BYTES: usize = 2 * 1024 * 1024;
+
+/// Truncate a title in place to [`MAX_TITLE_BYTES`] on a UTF-8 char boundary.
+fn truncate_title(title: &mut String) {
+    if title.len() <= MAX_TITLE_BYTES {
+        return;
+    }
+    let mut end = MAX_TITLE_BYTES;
+    while end > 0 && !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    title.truncate(end);
+}
 
 /// Default semantic escape characters.
 pub const SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
@@ -412,6 +441,9 @@ pub struct Term<T> {
     may_have_partial_wraps: bool,
     conformance_level: u8,
     input_reset_generation: u64,
+    partial_scroll_generation: u64,
+    /// What the links on both screens and in the history may hold.
+    hyperlink_budget: Arc<HyperlinkBudget>,
     keyboard_locked: bool,
     local_echo: bool,
     reverse_wrap: bool,
@@ -421,6 +453,7 @@ pub struct Term<T> {
     grapheme_clustering: bool,
     grapheme_state: grapheme::GraphemeState,
     grapheme_width: grapheme::GraphemeWidth,
+    grapheme_base_seen: bool,
     grapheme_anchor: Option<GraphemeAnchor>,
     grapheme_template: Cell,
     last_grapheme: Vec<char>,
@@ -440,11 +473,11 @@ pub struct Term<T> {
     event_proxy: T,
 
     /// Current title of the window.
-    title: Option<String>,
+    title: Option<Arc<str>>,
 
     /// Stack of saved window titles. When a title is popped from this stack, the `title` for the
     /// term is set.
-    title_stack: Vec<Option<String>>,
+    title_stack: Vec<Option<Arc<str>>>,
 
     /// The stack for the keyboard modes.
     keyboard_mode_stack: Vec<KeyboardModes>,
@@ -686,6 +719,12 @@ pub struct Config {
     /// `None` leaves both silent. Only seeds a new terminal: change it with
     /// [`Term::set_color_scheme`].
     pub color_scheme_dark: Option<bool>,
+
+    /// Bytes the OSC 8 links of this terminal may hold together, counted by
+    /// [`HyperlinkBudget`]; zero means no limit. Once they hold this much, a
+    /// new link is stored as [`Hyperlink::refused`](cell::Hyperlink::refused)
+    /// until older ones leave the history or the screen.
+    pub hyperlink_bytes: usize,
 }
 
 impl Default for Config {
@@ -702,9 +741,14 @@ impl Default for Config {
             osc52: Default::default(),
             xtversion: None,
             color_scheme_dark: None,
+            hyperlink_bytes: DEFAULT_HYPERLINK_BYTES,
         }
     }
 }
+
+/// The default [`Config::hyperlink_bytes`]: 64 MB, Kettle's default
+/// scrollback memory budget.
+pub const DEFAULT_HYPERLINK_BYTES: usize = 64_000_000;
 
 /// OSC 52 behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -732,6 +776,7 @@ impl<T> Term<T> {
     fn stop_grapheme(&mut self) {
         self.grapheme_state = Default::default();
         self.grapheme_width = Default::default();
+        self.grapheme_base_seen = false;
         self.grapheme_anchor = None;
     }
 
@@ -764,6 +809,7 @@ impl<T> Term<T> {
         let history_size = config.scrolling_history;
         let grid = Grid::new(num_lines, num_cols, history_size);
         let inactive_grid = Grid::new(num_lines, num_cols, 0);
+        let hyperlink_budget = HyperlinkBudget::new(config.hyperlink_bytes);
 
         let tabs = TabStops::new(grid.columns());
 
@@ -782,6 +828,8 @@ impl<T> Term<T> {
             may_have_partial_wraps: false,
             conformance_level: 5,
             input_reset_generation: 0,
+            partial_scroll_generation: 0,
+            hyperlink_budget,
             keyboard_locked: false,
             local_echo: false,
             reverse_wrap: false,
@@ -791,6 +839,7 @@ impl<T> Term<T> {
             grapheme_clustering: config.grapheme_clustering,
             grapheme_state: Default::default(),
             grapheme_width: Default::default(),
+            grapheme_base_seen: false,
             grapheme_anchor: None,
             grapheme_template: Cell::default(),
             last_grapheme: Vec::new(),
@@ -934,13 +983,14 @@ impl<T> Term<T> {
         // configured reset default or a mode selected by its application.
         options.grapheme_clustering = self.config.grapheme_clustering;
         let old_config = mem::replace(&mut self.config, options);
+        self.hyperlink_budget.set_limit(self.config.hyperlink_bytes);
         if !self.config.keyboard_input_modes {
             self.keyboard_locked = false;
             self.local_echo = false;
         }
 
         let title_event = match &self.title {
-            Some(title) => Event::Title(title.clone()),
+            Some(title) => Event::Title(title.to_string()),
             None => Event::ResetTitle,
         };
 
@@ -955,6 +1005,11 @@ impl<T> Term<T> {
             grid.update_history_on_growth(self.config.scrolling_history);
         } else if self.config.scrolling_history != old_config.scrolling_history {
             grid.update_history(self.config.scrolling_history);
+        }
+        // A semantic selection resolved with the old escape characters is
+        // stale: see `Grid::revision`.
+        if self.config.semantic_escape_chars != old_config.semantic_escape_chars {
+            self.grid.mark_changed();
         }
         self.normalize_selection_to_grid();
 
@@ -1009,32 +1064,22 @@ impl<T> Term<T> {
                 ty: SelectionType::Block,
                 ..
             }) => {
-                for line in (start.line.0..end.line.0).map(Line::from) {
-                    let text = self.line_to_string_mode(
-                        line,
-                        start.column..end.column,
-                        start.column.0 != 0,
-                        trim_padding,
-                    );
-                    res += if trim_padding.is_none() {
-                        text.trim_end()
-                    } else {
-                        text.trim_end_matches('\n')
-                    };
-                    res += "\n";
-                }
-
-                let text = self.line_to_string_mode(
-                    end.line,
-                    start.column..end.column,
-                    true,
+                let lead = start.column.0 != 0;
+                self.lines_to_strings(
+                    start.line..=end.line,
+                    |line| (start.column..end.column, lead || line == end.line),
                     trim_padding,
+                    |line, text| {
+                        res += if trim_padding.is_none() {
+                            text.trim_end()
+                        } else {
+                            text.trim_end_matches('\n')
+                        };
+                        if line != end.line {
+                            res += "\n";
+                        }
+                    },
                 );
-                res += if trim_padding.is_none() {
-                    text.trim_end()
-                } else {
-                    text.trim_end_matches('\n')
-                };
             }
             Some(Selection {
                 ty: SelectionType::Lines,
@@ -1062,61 +1107,109 @@ impl<T> Term<T> {
         trim_padding: Option<bool>,
     ) -> String {
         let mut res = String::new();
+        let last_column = self.last_column();
 
-        for line in (start.line.0..=end.line.0).map(Line::from) {
-            let start_col = if line == start.line {
-                start.column
-            } else {
-                Column(0)
-            };
-            let end_col = if line == end.line {
-                end.column
-            } else {
-                self.last_column()
-            };
-
-            res +=
-                &self.line_to_string_mode(line, start_col..end_col, line == end.line, trim_padding);
-        }
+        self.lines_to_strings(
+            start.line..=end.line,
+            |line| {
+                let start_col = if line == start.line {
+                    start.column
+                } else {
+                    Column(0)
+                };
+                let end_col = if line == end.line {
+                    end.column
+                } else {
+                    last_column
+                };
+                (start_col..end_col, line == end.line)
+            },
+            trim_padding,
+            |_, text| res += &text,
+        );
 
         res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
     }
 
-    /// Convert a single line in the grid to a String.
-    fn line_to_string_mode(
+    /// Pass the text of each line of `lines` to `emit`, in order. `columns`
+    /// gives a line's columns and whether its text takes the wide character
+    /// that a leading spacer at its end moved to the next row.
+    ///
+    /// The rows are visited once, from the top. A line's text that ends with
+    /// such a character waits for the next row before it is emitted.
+    fn lines_to_strings(
         &self,
+        lines: RangeInclusive<Line>,
+        mut columns: impl FnMut(Line) -> (Range<Column>, bool),
+        trim_padding: Option<bool>,
+        mut emit: impl FnMut(Line, String),
+    ) {
+        let (first, last) = lines.into_inner();
+        let mut pending: Option<(Line, String)> = None;
+        let _ = self.grid.visit_rows(first..=last + 1, |line, row| {
+            if let Some((pending_line, mut text)) = pending.take() {
+                push_cell_text(&mut text, &row[Column(0)]);
+                emit(pending_line, text);
+            }
+            if line > last {
+                return ControlFlow::Break(());
+            }
+
+            let (cols, include_wrapped_wide) = columns(line);
+            let (text, takes_next) =
+                self.row_to_string_mode(row, line, cols, include_wrapped_wide, trim_padding);
+            if takes_next {
+                pending = Some((line, text));
+            } else {
+                emit(line, text);
+            }
+            ControlFlow::Continue(())
+        });
+
+        // A line takes the next row's character only above the last line of
+        // the grid, so the visit reached that row.
+        debug_assert!(pending.is_none(), "a wrapped wide character was not read");
+        if let Some((line, text)) = pending {
+            emit(line, text);
+        }
+    }
+
+    /// Convert a single row of the grid to a String.
+    ///
+    /// Also returns whether the text takes the wide character that a
+    /// leading spacer at the row's end moved to the next row, which the
+    /// caller appends.
+    fn row_to_string_mode(
+        &self,
+        row: &Row<Cell>,
         line: Line,
         mut cols: Range<Column>,
         include_wrapped_wide: bool,
         trim_padding: Option<bool>,
-    ) -> String {
+    ) -> (String, bool) {
         let mut text = String::new();
 
-        let grid_line = &self.grid[line];
         let occupied = match trim_padding {
-            None => grid_line.line_length(),
+            None => row.line_length(),
             Some(false) => Column(self.columns()),
             Some(true) => {
-                let printed = grid_line
+                let printed = row
                     .into_iter()
                     .rposition(|cell| cell.flags.contains(Flags::DRAWN))
                     .map_or(Column(0), |column| Column(column + 1));
-                cmp::max(grid_line.line_length(), printed)
+                cmp::max(row.line_length(), printed)
             }
         };
         let line_length = cmp::min(occupied, cols.end + 1);
 
         // Include wide char when trailing spacer is selected.
-        if grid_line[cols.start]
-            .flags
-            .contains(Flags::WIDE_CHAR_SPACER)
-        {
+        if row[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
             cols.start -= 1;
         }
 
         let mut tab_mode = false;
         for column in (cols.start.0..line_length.0).map(Column::from) {
-            let cell = &grid_line[column];
+            let cell = &row[column];
 
             // Skip over cells until next tab-stop once a tab was found.
             if tab_mode {
@@ -1146,31 +1239,21 @@ impl<T> Term<T> {
         }
 
         if cols.end >= self.columns() - 1
-            && (line_length.0 == 0
-                || !self.grid[line][line_length - 1]
-                    .flags
-                    .contains(Flags::WRAPLINE))
+            && (line_length.0 == 0 || !row[line_length - 1].flags.contains(Flags::WRAPLINE))
         {
             text.push('\n');
         }
 
         // If wide char is not part of the selection, but leading spacer is, include it.
-        if line_length == self.columns()
+        let takes_next = line_length == self.columns()
             && line_length.0 >= 2
-            && grid_line[line_length - 1]
+            && row[line_length - 1]
                 .flags
                 .contains(Flags::LEADING_WIDE_CHAR_SPACER)
             && include_wrapped_wide
-            && line < self.bottommost_line()
-        {
-            let cell = &self.grid[line + 1i32][Column(0)];
-            text.push(cell.c);
-            for c in cell.zerowidth().into_iter().flatten() {
-                text.push(*c);
-            }
-        }
+            && line < self.bottommost_line();
 
-        text
+        (text, takes_next)
     }
 
     /// Terminal content required for rendering.
@@ -1180,6 +1263,18 @@ impl<T> Term<T> {
         T: EventListener,
     {
         RenderableContent::new(self)
+    }
+
+    /// Both grids, the active one first, and the cells outside them that
+    /// can hold a link: for tests that account for every link charge.
+    #[cfg(test)]
+    pub(crate) fn link_holders(&self) -> ([&Grid<Cell>; 2], Vec<&Cell>) {
+        let mut cells = vec![&self.grapheme_template];
+        for grid in [&self.grid, &self.inactive_grid] {
+            cells.push(&grid.cursor.template);
+            cells.push(&grid.saved_cursor.template);
+        }
+        ([&self.grid, &self.inactive_grid], cells)
     }
 
     /// Primary screen, including history, even while an alternate screen is active.
@@ -1234,14 +1329,22 @@ impl<T> Term<T> {
         let history_size = self.history_size();
         let mut delta = num_lines as i32 - old_lines as i32;
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
-        delta = cmp::min(cmp::max(delta, min_delta), cmp::min(history_size, history_pull) as i32);
+        delta = cmp::min(
+            cmp::max(delta, min_delta),
+            cmp::min(history_size, history_pull) as i32,
+        );
         self.vi_mode_cursor.point.line += delta;
 
         let is_alt = self.mode.contains(TermMode::ALT_SCREEN);
-        let (active_pull, inactive_pull) =
-            if is_alt { (usize::MAX, history_pull) } else { (history_pull, usize::MAX) };
-        self.grid.resize_pulling_history(!is_alt, num_lines, num_cols, active_pull);
-        self.inactive_grid.resize_pulling_history(is_alt, num_lines, num_cols, inactive_pull);
+        let (active_pull, inactive_pull) = if is_alt {
+            (usize::MAX, history_pull)
+        } else {
+            (history_pull, usize::MAX)
+        };
+        self.grid
+            .resize_pulling_history(!is_alt, num_lines, num_cols, active_pull);
+        self.inactive_grid
+            .resize_pulling_history(is_alt, num_lines, num_cols, inactive_pull);
 
         // Invalidate selection and tabs only when necessary.
         if old_cols != num_cols {
@@ -1277,6 +1380,12 @@ impl<T> Term<T> {
     /// Hard resets invalidate unfinished controls in independent input streams.
     pub fn input_reset_generation(&self) -> u64 {
         self.input_reset_generation
+    }
+
+    /// Monotonic counter incremented when scrolling inside a partial vertical or
+    /// horizontal margin region, where screen rows need not move uniformly with history.
+    pub fn partial_scroll_generation(&self) -> u64 {
+        self.partial_scroll_generation
     }
 
     /// ANSI mode 2 inhibits keyboard-originated input.
@@ -1428,6 +1537,21 @@ impl<T> Term<T> {
         })
     }
 
+    fn record_partial_scroll_if_needed(&mut self, origin: Line, lines: usize) {
+        let effective_lines = lines.min((self.scroll_region.end - origin).0.max(0) as usize);
+        if effective_lines == 0 {
+            return;
+        }
+        let columns = self.horizontal_region();
+        let partial_region = origin != Line(0)
+            || self.scroll_region.end != Line(self.screen_lines() as i32)
+            || columns.start != 0
+            || columns.end != self.columns();
+        if partial_region {
+            self.partial_scroll_generation = self.partial_scroll_generation.wrapping_add(1);
+        }
+    }
+
     /// Partial-width scrolls cannot rotate rows into history or rotate a whole-line selection.
     fn scroll_partial_region(&mut self, origin: Line, lines: usize, down: bool) -> bool {
         let columns = self.horizontal_region();
@@ -1516,6 +1640,7 @@ impl<T> Term<T> {
         if lines == 0 {
             return;
         }
+        self.record_partial_scroll_if_needed(origin, lines);
 
         if lines > 0 && self.scroll_partial_region(origin, lines, true) {
             return;
@@ -1569,6 +1694,7 @@ impl<T> Term<T> {
             lines,
             (self.scroll_region.end - self.scroll_region.start).0 as usize,
         );
+        self.record_partial_scroll_if_needed(origin, lines);
 
         if lines > 0 && self.scroll_partial_region(origin, lines, false) {
             return;
@@ -1745,7 +1871,7 @@ impl<T> Term<T> {
 
     /// Jump to the end of a wide cell.
     pub fn expand_wide(&self, mut point: Point, direction: Direction) -> Point {
-        let flags = self.grid[point.line][point.column].flags;
+        let flags = self.cell_flags(point);
 
         match direction {
             Direction::Right if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) => {
@@ -1761,8 +1887,8 @@ impl<T> Term<T> {
                 }
 
                 let prev = point.sub(self, Boundary::Grid, 1);
-                if self.grid[prev]
-                    .flags
+                if self
+                    .cell_flags(prev)
                     .contains(Flags::LEADING_WIDE_CHAR_SPACER)
                 {
                     point = prev;
@@ -1774,13 +1900,54 @@ impl<T> Term<T> {
         point
     }
 
+    /// Flags of the cell at `point`, which may be in history.
+    #[inline]
+    pub(crate) fn cell_flags(&self, point: Point) -> Flags {
+        self.grid
+            .with_row(point.line, |row| row[point.column].flags)
+    }
+
     #[inline]
     pub fn semantic_escape_chars(&self) -> &str {
         &self.config.semantic_escape_chars
     }
 
+    /// What this terminal's OSC 8 links hold and may hold. Its limit can be
+    /// changed in place; [`Term::set_options`] sets it from
+    /// [`Config::hyperlink_bytes`].
+    #[inline]
+    pub fn hyperlink_budget(&self) -> &HyperlinkBudget {
+        &self.hyperlink_budget
+    }
+
+    /// Current window title, if set.
+    #[inline]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Number of saved entries currently on the title stack.
+    #[inline]
+    pub fn title_stack_len(&self) -> usize {
+        self.title_stack.len()
+    }
+
+    /// Total byte length of distinct title strings retained in the active title
+    /// and title stack (shared `Arc<str>` entries are counted once).
+    pub fn title_stack_unique_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0usize;
+        for entry in self.title.iter().chain(self.title_stack.iter().flatten()) {
+            if seen.insert(Arc::as_ptr(entry) as *const u8 as usize) {
+                total += entry.len();
+            }
+        }
+        total
+    }
+
     #[cfg(test)]
     pub(crate) fn set_semantic_escape_chars(&mut self, semantic_escape_chars: &str) {
+        self.grid.mark_changed();
         self.config.semantic_escape_chars = semantic_escape_chars.into();
     }
 
@@ -1924,7 +2091,12 @@ impl<T> Term<T> {
             ansi::LineClearMode::All => (Column(0), Column(self.columns())),
         };
 
-        self.erase_protected_cells(point.line, left, right, selective);
+        let erased = self.erase_protected_cells(point.line, left, right, selective);
+        // xterm's ClearRight resets pending wrap unconditionally; ClearLeft and
+        // ClearLine reset it in ClearInLine2 once an unprotected cell is erased.
+        if erased || matches!(mode, ansi::LineClearMode::Right) {
+            self.grid.cursor.input_needs_wrap = false;
+        }
 
         let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
         self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
@@ -1943,10 +2115,14 @@ impl<T> Term<T> {
             ansi::ClearMode::All => (Line(0), bottom, Column(0), columns),
             ansi::ClearMode::Saved => return,
         };
+        let mut erased = false;
         for line in first.0..=last.0 {
             let start = if line == first.0 { left } else { Column(0) };
             let end = if line == last.0 { right } else { columns };
-            self.erase_protected_cells(Line(line), start, end, selective);
+            erased |= self.erase_protected_cells(Line(line), start, end, selective);
+        }
+        if erased || matches!(mode, ansi::ClearMode::Below) {
+            self.grid.cursor.input_needs_wrap = false;
         }
         self.selection = self
             .selection
@@ -1964,12 +2140,12 @@ impl<T> Term<T> {
         mut start: Column,
         mut end: Column,
         selective: bool,
-    ) {
+    ) -> bool {
         let respect = self.protection_mode == ProtectionMode::Iso
             || (selective && self.protection_mode == ProtectionMode::Dec);
         let drawn = end < self.columns();
         if start >= end {
-            return;
+            return false;
         }
         let columns = self.columns();
         if start > 0
@@ -1989,11 +2165,12 @@ impl<T> Term<T> {
                     cell.flags.insert(Flags::DRAWN);
                 }
             }
-            return;
+            return true;
         }
         let bg = self.grid.cursor.template.bg;
         let row = &mut self.grid[line];
         self.damage.damage_line(line.0 as usize, start.0, end.0 - 1);
+        let mut erased = false;
         for col in start.0..end.0 {
             let flags = row[Column(col)].flags;
             let protected = flags.contains(Flags::PROTECTED)
@@ -2006,8 +2183,88 @@ impl<T> Term<T> {
             if !protected {
                 row[Column(col)] = bg.into();
                 row[Column(col)].flags.set(Flags::DRAWN, drawn);
+                erased = true;
             }
         }
+        erased
+    }
+
+    pub(super) fn insert_blank_cells(&mut self, count: usize) {
+        if !self.cursor_in_horizontal_region() {
+            return;
+        }
+        let columns = self.horizontal_region().end.0;
+        let cursor = &self.grid.cursor;
+        let bg = cursor.template.bg;
+
+        // Ensure inserting within terminal bounds
+        let count = cmp::min(count, columns - cursor.point.column.0);
+
+        let source = cursor.point.column;
+        let destination = cursor.point.column.0 + count;
+        let num_cells = columns - destination;
+
+        let line = cursor.point.line;
+        if count == 0 {
+            return;
+        }
+        self.clear_wide_boundary(line, source);
+        self.clear_wide_boundary(line, Column(columns - count));
+        self.clear_wide_boundary(line, Column(columns));
+        self.damage
+            .damage_line(line.0 as usize, 0, self.columns() - 1);
+
+        let row = &mut self.grid[line][..];
+
+        for offset in (0..num_cells).rev() {
+            row.swap(destination + offset, source.0 + offset);
+        }
+
+        // Cells were just moved out toward the end of the line;
+        // fill in between source and dest with blanks.
+        for cell in &mut row[source.0..destination] {
+            *cell = bg.into();
+        }
+        self.repair_wide_cells(line);
+    }
+
+    pub(super) fn delete_char_cells(&mut self, count: usize) {
+        if !self.cursor_in_horizontal_region() {
+            return;
+        }
+        let columns = self.horizontal_region().end.0;
+        let cursor = &self.grid.cursor;
+        let bg = cursor.template.bg;
+
+        // Delete at most the cells from the cursor to the end of the line, so
+        // the cleared tail never reaches back before the cursor.
+        let start = cursor.point.column.0;
+        let count = cmp::min(count, columns - start);
+        let end = start + count;
+        let num_cells = columns - end;
+
+        let line = cursor.point.line;
+        if count == 0 {
+            return;
+        }
+        self.clear_wide_boundary(line, Column(start));
+        self.clear_wide_boundary(line, Column(end));
+        self.clear_wide_boundary(line, Column(columns));
+        self.damage
+            .damage_line(line.0 as usize, 0, self.columns() - 1);
+        let row = &mut self.grid[line][..];
+
+        for offset in 0..num_cells {
+            row.swap(start + offset, end + offset);
+        }
+
+        // Clear last `count` cells in the row. If deleting 1 char, need to delete
+        // 1 cell.
+        let end = columns - count;
+        for cell in &mut row[end..columns] {
+            *cell = bg.into();
+        }
+        self.repair_wide_cells(line);
     }
 
     fn erase_cells(&mut self, line: Line, mut start: Column, mut end: Column) -> Range<Column> {
@@ -2267,7 +2524,21 @@ impl<T: EventListener> Term<T> {
 
         // Move cursor to next line.
         if self.grid.cursor.input_needs_wrap {
+            self.grid.cursor.input_needs_wrap = false;
             self.wrapline();
+        }
+
+        // No row of a one-column grid has room for a wide glyph, wrapped or
+        // not. A blank in the current attributes takes its cell, as in
+        // Ghostty, and the cursor moves on as after any other character.
+        // There is no cluster cell for later scalars to join.
+        if width > 1 && self.columns() == 1 {
+            if self.mode.contains(TermMode::INSERT) {
+                self.insert_blank(1);
+            }
+            self.write_at_cursor(' ');
+            self.grid.cursor.input_needs_wrap = true;
+            return None;
         }
 
         // Wrap a wide glyph before reserving insertion space on its destination row.
@@ -2371,6 +2642,7 @@ impl<T: EventListener> Term<T> {
         // Insertion and bottom-margin wrapping can clear the previous cluster.
         self.grapheme_state = grapheme::GraphemeState::after_ascii();
         self.grapheme_width = grapheme::GraphemeWidth::after_ascii(c);
+        self.grapheme_base_seen = true;
         self.grapheme_anchor = point.map(|point| {
             self.grid[point].flags.insert(Flags::GRAPHEME);
             GraphemeAnchor {
@@ -2407,26 +2679,66 @@ impl<T: EventListener> Term<T> {
             return 0;
         }
         let taken = run.len().min(right - start.column.0);
-        let template = &self.grid.cursor.template;
-        let (fg, bg, extra) = (template.fg, template.bg, template.extra.clone());
-        let mut flags = template.flags | Flags::DRAWN;
-        if self.grapheme_clustering {
-            flags |= Flags::GRAPHEME;
-        }
+        let (fg, bg, flags, extra) = {
+            let template = &self.grid.cursor.template;
+            let mut flags = template.flags | Flags::DRAWN;
+            if self.grapheme_clustering {
+                flags |= Flags::GRAPHEME;
+            }
+            (
+                template.fg,
+                template.bg,
+                flags,
+                template.extra.as_ref().map(Arc::clone),
+            )
+        };
         let row = &mut self.grid[start.line];
+        // Sample `row.occ` and the untouched tail sentinel before `IndexMut` raises `row.occ`.
+        let tail_clean = start.column.0 >= row.occ
+            && row.last().is_some_and(|cell| {
+                !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+                    && cell.extra.is_none()
+            });
         let cells = &mut row[start.column..start.column + taken];
-        if cells
-            .iter()
-            .any(|cell| cell.flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER))
+        if !tail_clean
+            && cells.iter().any(|cell| {
+                cell.flags
+                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+            })
         {
             return 0;
         }
-        for (cell, &byte) in cells.iter_mut().zip(run) {
-            cell.c = byte as char;
-            cell.fg = fg;
-            cell.bg = bg;
-            cell.flags = flags;
-            cell.extra.clone_from(&extra);
+        match extra {
+            Some(extra) => {
+                for (cell, &byte) in cells.iter_mut().zip(run) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                    cell.extra = Some(Arc::clone(&extra));
+                }
+            }
+            None if tail_clean => {
+                for (cell, &byte) in cells.iter_mut().zip(run) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                }
+            }
+            None => {
+                for (cell, &byte) in cells.iter_mut().zip(run) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                    if cell.extra.is_some() {
+                        cell.extra = None;
+                    }
+                }
+            }
         }
         let last = Point::new(start.line, start.column + (taken - 1));
         if start.column.0 + taken < right {
@@ -2439,9 +2751,17 @@ impl<T: EventListener> Term<T> {
             let c = run[taken - 1] as char;
             self.grapheme_state = grapheme::GraphemeState::after_ascii();
             self.grapheme_width = grapheme::GraphemeWidth::after_ascii(c);
+            self.grapheme_base_seen = true;
             self.last_grapheme.clear();
             self.last_grapheme.push(c);
-            self.grapheme_template = self.grid.cursor.template.clone();
+            if self.grapheme_template.extra.is_none() && self.grid.cursor.template.extra.is_none() {
+                self.grapheme_template.c = self.grid.cursor.template.c;
+                self.grapheme_template.fg = self.grid.cursor.template.fg;
+                self.grapheme_template.bg = self.grid.cursor.template.bg;
+                self.grapheme_template.flags = self.grid.cursor.template.flags;
+            } else {
+                self.grapheme_template = self.grid.cursor.template.clone();
+            }
             self.grapheme_anchor = Some(GraphemeAnchor {
                 point: last,
                 after: self.grid.cursor.point,
@@ -2471,7 +2791,9 @@ impl<T: EventListener> Term<T> {
         }
         let boundary = state.advance(c) && !self.grapheme_width.joins_sinhala(c);
         let mut width_state = self.grapheme_width;
-        if boundary || self.grapheme_anchor.is_none() {
+        let starts_cluster = boundary || self.grapheme_anchor.is_none();
+        let base_seen = (!starts_cluster && self.grapheme_base_seen) || grapheme::is_base(c);
+        if starts_cluster {
             width_state = Default::default();
             let cluster_width = width_state.advance(c);
             self.last_grapheme.clear();
@@ -2491,7 +2813,14 @@ impl<T: EventListener> Term<T> {
         } else {
             let anchor = self.grapheme_anchor.unwrap();
             let cluster_width = width_state.advance(c);
-            let full = self.last_grapheme.len() > cell::MAX_ZEROWIDTH_PER_CELL;
+            // Before the first shaping base, reserve its slot plus two tail
+            // slots. The base then stays before every later tail replacement.
+            let capacity = if base_seen {
+                cell::MAX_ZEROWIDTH_PER_CELL + 1
+            } else {
+                cell::MAX_ZEROWIDTH_PER_CELL - 2
+            };
+            let full = self.last_grapheme.len() >= capacity;
             let retained_tail = if !full {
                 self.last_grapheme.push(c);
                 1
@@ -2536,13 +2865,15 @@ impl<T: EventListener> Term<T> {
         }
         self.grapheme_state = state;
         self.grapheme_width = width_state;
+        self.grapheme_base_seen = base_seen;
     }
 
     fn widen_grapheme(&mut self, anchor: GraphemeAnchor) {
         let fits = anchor.point.column + 1 < self.input_right_edge();
-        if !fits && !self.mode.contains(TermMode::LINE_WRAP) {
+        if !fits && (!self.mode.contains(TermMode::LINE_WRAP) || self.columns() == 1) {
             // The retained text is already updated. Keep the narrow cell when
-            // there is no room for its spacer, for emoji and script clusters alike.
+            // there is no room for its spacer, for emoji and script clusters
+            // alike. A one-column grid has none on any row.
             return;
         }
         self.grid.cursor.point = anchor.point;
@@ -2617,18 +2948,13 @@ impl<T: EventListener> Handler for Term<T> {
             self.input_grapheme(c, 1);
             return;
         }
-        let Some(mut width) = c.width() else {
-            if self.grapheme_clustering {
+        if self.grapheme_clustering {
+            if let Some(width) = grapheme::scalar_width(c) {
+                self.input_grapheme(c, width);
+            } else {
                 self.stop_grapheme();
             }
-            return;
-        };
-        if self.grapheme_clustering {
-            if grapheme::emoji_presentation(c) {
-                width = 2;
-            }
-            self.input_grapheme(c, width);
-        } else {
+        } else if let Some(width) = c.width() {
             self.input_char(c, width);
         }
     }
@@ -2727,42 +3053,9 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn insert_blank(&mut self, count: usize) {
         self.stop_grapheme();
-        if !self.cursor_in_horizontal_region() {
-            return;
-        }
-        let columns = self.horizontal_region().end.0;
-        let cursor = &self.grid.cursor;
-        let bg = cursor.template.bg;
-
-        // Ensure inserting within terminal bounds
-        let count = cmp::min(count, columns - cursor.point.column.0);
-
-        let source = cursor.point.column;
-        let destination = cursor.point.column.0 + count;
-        let num_cells = columns - destination;
-
-        let line = cursor.point.line;
-        if count == 0 {
-            return;
-        }
-        self.clear_wide_boundary(line, source);
-        self.clear_wide_boundary(line, Column(columns - count));
-        self.clear_wide_boundary(line, Column(columns));
-        self.damage
-            .damage_line(line.0 as usize, 0, self.columns() - 1);
-
-        let row = &mut self.grid[line][..];
-
-        for offset in (0..num_cells).rev() {
-            row.swap(destination + offset, source.0 + offset);
-        }
-
-        // Cells were just moved out toward the end of the line;
-        // fill in between source and dest with blanks.
-        for cell in &mut row[source.0..destination] {
-            *cell = bg.into();
-        }
-        self.repair_wide_cells(line);
+        // xterm's InsertChar clears pending wrap even outside left/right margins.
+        self.grid.cursor.input_needs_wrap = false;
+        self.insert_blank_cells(count);
     }
 
     fn insert_columns(&mut self, count: usize) {
@@ -3193,11 +3486,11 @@ impl<T: EventListener> Handler for Term<T> {
 
         let col = self.grid.cursor.point.column;
         let left = self.horizontal_region().start;
+        self.grid.cursor.input_needs_wrap = false;
         if col > Column(0) && col != left {
             let line = self.grid.cursor.point.line.0 as usize;
             let column = self.grid.cursor.point.column.0;
             self.grid.cursor.point.column -= 1;
-            self.grid.cursor.input_needs_wrap = false;
             self.damage.damage_line(line, column - 1, column);
         }
     }
@@ -3236,6 +3529,8 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.line += 1;
             self.damage_cursor();
         }
+        // xterm's xtermIndex clears pending wrap via CursorDown on every path.
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     /// Set current position as a tabstop.
@@ -3340,6 +3635,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         let line = cursor.point.line;
         self.erase_protected_cells(line, start, end, false);
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
@@ -3348,39 +3644,8 @@ impl<T: EventListener> Handler for Term<T> {
         if !self.cursor_in_horizontal_region() {
             return;
         }
-        let columns = self.horizontal_region().end.0;
-        let cursor = &self.grid.cursor;
-        let bg = cursor.template.bg;
-
-        // Delete at most the cells from the cursor to the end of the line, so
-        // the cleared tail never reaches back before the cursor.
-        let start = cursor.point.column.0;
-        let count = cmp::min(count, columns - start);
-        let end = start + count;
-        let num_cells = columns - end;
-
-        let line = cursor.point.line;
-        if count == 0 {
-            return;
-        }
-        self.clear_wide_boundary(line, Column(start));
-        self.clear_wide_boundary(line, Column(end));
-        self.clear_wide_boundary(line, Column(columns));
-        self.damage
-            .damage_line(line.0 as usize, 0, self.columns() - 1);
-        let row = &mut self.grid[line][..];
-
-        for offset in 0..num_cells {
-            row.swap(start + offset, end + offset);
-        }
-
-        // Clear last `count` cells in the row. If deleting 1 char, need to delete
-        // 1 cell.
-        let end = columns - count;
-        for cell in &mut row[end..columns] {
-            *cell = bg.into();
-        }
-        self.repair_wide_cells(line);
+        self.grid.cursor.input_needs_wrap = false;
+        self.delete_char_cells(count);
     }
 
     #[inline]
@@ -3596,6 +3861,11 @@ impl<T: EventListener> Handler for Term<T> {
             _ => return,
         };
 
+        if base64.len() > MAX_OSC52_BASE64_BYTES {
+            debug!("Denied oversized osc52 store ({} bytes)", base64.len());
+            return;
+        }
+
         if let Ok(bytes) = Base64.decode(base64) {
             if let Ok(text) = String::from_utf8(bytes) {
                 self.event_proxy
@@ -3655,6 +3925,7 @@ impl<T: EventListener> Handler for Term<T> {
                 // Clear up to the current column in the current line.
                 let end = cmp::min(cursor.column + 1, Column(self.columns()));
                 self.erase_protected_cells(cursor.line, Column(0), end, false);
+                self.grid.cursor.input_needs_wrap = false;
 
                 let range = Line(0)..=cursor.line;
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
@@ -3663,6 +3934,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.drop_restore_clear_guard("erase below");
                 let cursor = self.grid.cursor.point;
                 self.erase_cells(cursor.line, cursor.column, Column(self.columns()));
+                self.grid.cursor.input_needs_wrap = false;
 
                 if (cursor.line.0 as usize) < screen_lines - 1 {
                     self.grid.reset_region((cursor.line + 1)..);
@@ -3687,6 +3959,7 @@ impl<T: EventListener> Handler for Term<T> {
                     self.vi_mode_cursor.point.line =
                         (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
                 }
+                self.grid.cursor.input_needs_wrap = false;
 
                 self.selection = None;
             }
@@ -3854,15 +4127,14 @@ impl<T: EventListener> Handler for Term<T> {
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
             self.damage_cursor();
         }
+        self.grid.cursor.input_needs_wrap = false;
     }
 
     #[inline]
     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
         trace!("Setting hyperlink: {hyperlink:?}");
-        self.grid
-            .cursor
-            .template
-            .set_hyperlink(hyperlink.map(|e| e.into()));
+        let hyperlink = hyperlink.map(|link| self.hyperlink_budget.admit(link.id, link.uri));
+        self.grid.cursor.template.set_hyperlink(hyperlink);
     }
 
     /// Set a terminal attribute.
@@ -4389,7 +4661,12 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_title(&mut self, title: Option<String>) {
         trace!("Setting title to '{title:?}'");
 
-        self.title.clone_from(&title);
+        let title = title.map(|mut title| {
+            truncate_title(&mut title);
+            title
+        });
+
+        self.title = title.as_deref().map(Arc::from);
 
         let title_event = match title {
             Some(title) => Event::Title(title),
@@ -4419,7 +4696,12 @@ impl<T: EventListener> Handler for Term<T> {
 
         if let Some(popped) = self.title_stack.pop() {
             trace!("Title '{popped:?}' popped from stack");
-            self.set_title(popped);
+            let title_event = match &popped {
+                Some(title) => Event::Title(title.to_string()),
+                None => Event::ResetTitle,
+            };
+            self.title = popped;
+            self.event_proxy.send_event(title_event);
         }
     }
 
@@ -4463,6 +4745,15 @@ impl From<bool> for ModeState {
 
 /// The most capability names one XTGETTCAP request is answered for.
 const TERMCAP_NAMES_MAX: usize = 32;
+
+/// Push a cell's character and its combining marks, as copying writes them.
+#[inline]
+fn push_cell_text(text: &mut String, cell: &Cell) {
+    text.push(cell.c);
+    for c in cell.zerowidth().into_iter().flatten() {
+        text.push(*c);
+    }
+}
 
 /// The SGR parameters that rebuild `cell`'s attributes from a reset, in the
 /// DECRQSS form: `0`, then each attribute, `;`-separated, with colour and
@@ -5980,7 +6271,70 @@ mod tests {
                     }
                 );
                 assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(3)));
+                assert!(!term.grid.cursor.input_needs_wrap);
             }
+        }
+    }
+
+    #[test]
+    fn pending_wrap_clearing_for_erases_edits_and_linefeed_matches_xterm() {
+        let cleared: &[&[u8]] = &[
+            b"abc\x1b[K",
+            b"abc\x1b[1K",
+            b"abc\x1b[2K",
+            b"abc\x1b[J",
+            b"abc\x1b[1J",
+            b"abc\x1b[2J",
+            b"abc\x1b[1X",
+            b"abc\x1b[1@",
+            b"abc\x1b[1P",
+            b"abc\x1b[?0K",
+            b"abc\x1b[?1K",
+            b"abc\x1b[?2K",
+            b"abc\x1b[?0J",
+            b"abc\x1b[?1J",
+            b"abc\x1b[?2J",
+            b"abc\n",
+            b"\x1b[3;1Habc\n",
+            b"abc\x1bD",
+            b"ab\x1b[1\"qc\x1b[?0K",
+            b"ab\x1b[1\"qc\x1b[?1K",
+            b"\x1bVabc\x1bW\x1b[K",
+            b"\x1bVabc\x1bW\x1b[1X",
+            b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1@",
+            b"\x1b[?69h\x1b[1;2s\x1b[3;3Hc\n",
+        ];
+        for &seq in cleared {
+            let size = TermSize::new(3, 3);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, seq);
+            assert!(
+                !term.grid.cursor.input_needs_wrap,
+                "expected pending wrap cleared for {}",
+                seq.escape_ascii()
+            );
+        }
+
+        let kept: &[&[u8]] = &[
+            b"abc\x1b[3J",
+            b"\x1b[1\"qabc\x1b[?1K",
+            b"\x1b[1\"qabc\x1b[?2K",
+            b"\x1bVabc\x1bW\x1b[1K",
+            b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1P",
+            b"\x1b[?69habc\x1b[1'}",
+            b"\x1b[?69habc\x1b[1'~",
+        ];
+        for &seq in kept {
+            let size = TermSize::new(3, 3);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, seq);
+            assert!(
+                term.grid.cursor.input_needs_wrap,
+                "expected pending wrap kept for {}",
+                seq.escape_ascii()
+            );
         }
     }
 
@@ -6443,6 +6797,147 @@ mod tests {
             ),
             "    ",
         );
+    }
+
+    /// No row of a one-column grid has room for a wide glyph. A blank in the
+    /// current attributes takes its cell, as in Ghostty, and the cursor moves
+    /// on as after any other character. Printing used to write the glyph's
+    /// second half one column past the end of the row and panic.
+    #[test]
+    fn a_wide_glyph_in_a_one_column_grid_prints_a_blank() {
+        for (label, setup) in [
+            ("autowrap", ""),
+            ("no autowrap", "\x1b[?7l"),
+            ("insert mode", "\x1b[4h"),
+            ("grapheme clusters", "\x1b[?2027h"),
+        ] {
+            let size = TermSize::new(1, 3);
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, setup.as_bytes());
+            parser.advance(&mut term, "\x1b[41m\u{754c}".as_bytes());
+            let cell = &term.grid[Line(0)][Column(0)];
+            assert_eq!(cell.c, ' ', "{label}");
+            assert_eq!(cell.bg, Color::Named(NamedColor::Red), "{label}");
+            assert!(
+                !cell.flags.intersects(
+                    Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER
+                ),
+                "{label}: {:?}",
+                cell.flags
+            );
+            assert_eq!(term.grid.cursor.point, Point::new(Line(0), Column(0)));
+            assert!(term.grid.cursor.input_needs_wrap, "{label}");
+
+            // More wide text, a repeat, an emoji sequence and an accent all
+            // print without a panic and leave no wide cell behind.
+            parser.advance(
+                &mut term,
+                "\u{1f44d}x\u{754c}\x1b[3b\u{1f469}\u{200d}\u{1f4bb}e\u{301}".as_bytes(),
+            );
+            for line in term.grid.topmost_line().0..=term.grid.bottommost_line().0 {
+                let flags = term.grid[Line(line)][Column(0)].flags;
+                assert!(
+                    !flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER),
+                    "{label}: line {line}: {flags:?}"
+                );
+            }
+        }
+
+        // The next character goes to the next row, as after a narrow one.
+        let size = TermSize::new(1, 3);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "\u{754c}a".as_bytes());
+        assert!(
+            term.grid[Line(0)][Column(0)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        );
+        assert_eq!(term.grid[Line(1)][Column(0)].c, 'a');
+    }
+
+    /// A cluster that a selector would widen keeps its narrow cell in a
+    /// one-column grid, where its spacer has nowhere to go.
+    #[test]
+    fn a_widening_cluster_keeps_its_narrow_cell_in_a_one_column_grid() {
+        let size = TermSize::new(1, 3);
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "\x1b[?2027h\u{2764}\u{fe0f}".as_bytes());
+        let cell = &term.grid[Line(0)][Column(0)];
+        assert_eq!(cell.c, '\u{2764}');
+        assert_eq!(cell.zerowidth(), Some(&['\u{fe0f}'][..]));
+        assert!(!cell.flags.contains(Flags::WIDE_CHAR));
+        assert!(term.grid.cursor.input_needs_wrap);
+    }
+
+    /// Narrowing the grid to one column blanks each wide glyph in place and
+    /// drops its spacer. The reflow used to move the glyph to the next row,
+    /// leave a leading spacer behind, and meet the same glyph again on every
+    /// pass, adding rows until memory ran out.
+    #[test]
+    fn narrowing_to_one_column_blanks_wide_glyphs() {
+        let config = Config {
+            scrolling_history: 100,
+            ..Config::default()
+        };
+        let size = TermSize::new(12, 3);
+        let mut term = Term::new(config.clone(), &size, VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, "ab\u{754c}cd\r\nshort\r\n".as_bytes());
+        term.resize(TermSize::new(1, 3));
+
+        let grid = &term.grid;
+        let column: String = (grid.topmost_line().0..=grid.bottommost_line().0)
+            .map(|line| grid[Line(line)][Column(0)].c)
+            .collect();
+        assert_eq!(column.trim_end(), "ab cdshort");
+        for line in grid.topmost_line().0..=grid.bottommost_line().0 {
+            let flags = grid[Line(line)][Column(0)].flags;
+            assert!(
+                !flags.intersects(
+                    Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER
+                ),
+                "line {line}: {flags:?}"
+            );
+        }
+        // "ab cd" is one line again at full width.
+        term.resize(TermSize::new(12, 3));
+        let grid = &term.grid;
+        let first: String = grid[grid.topmost_line()][..]
+            .iter()
+            .map(|cell| cell.c)
+            .collect();
+        assert_eq!(first.trim_end(), "ab cd");
+
+        // A wide glyph at the end of a soft-wrapped row, with its leading
+        // spacer, and a wide glyph under the cursor, on both screens.
+        for alternate in [false, true] {
+            let mut term = Term::new(config.clone(), &TermSize::new(5, 3), VoidListener);
+            if alternate {
+                parser.advance(&mut term, b"\x1b[?1049h");
+            }
+            parser.advance(
+                &mut term,
+                "abcd\u{754c}e\r\n\u{1f44d}\x1b[D\x1b[D".as_bytes(),
+            );
+            term.resize(TermSize::new(1, 3));
+            let grid = &term.grid;
+            for line in grid.topmost_line().0..=grid.bottommost_line().0 {
+                let flags = grid[Line(line)][Column(0)].flags;
+                assert!(
+                    !flags.intersects(
+                        Flags::WIDE_CHAR
+                            | Flags::WIDE_CHAR_SPACER
+                            | Flags::LEADING_WIDE_CHAR_SPACER
+                    ),
+                    "alternate {alternate}: line {line}: {flags:?}"
+                );
+            }
+            assert_eq!(grid.cursor.point.column, Column(0));
+            parser.advance(&mut term, "\u{754c}z".as_bytes());
+        }
     }
 
     #[test]
@@ -7577,6 +8072,56 @@ mod tests {
         term.title = Some("Test".into());
         term.set_title(None);
         assert_eq!(term.title, None);
+
+        // Oversized titles are truncated on a UTF-8 boundary and share one Arc
+        // allocation when pushed onto the title stack.
+        let mut long = String::from("a");
+        for _ in 0..MAX_TITLE_BYTES {
+            long.push('é');
+        }
+        term.set_title(Some(long));
+        let kept = term.title.as_ref().expect("title kept").clone();
+        assert_eq!(kept.len(), MAX_TITLE_BYTES - 1);
+        for _ in 0..TITLE_STACK_MAX_DEPTH {
+            term.push_title();
+        }
+        assert_eq!(term.title_stack_len(), TITLE_STACK_MAX_DEPTH);
+        assert_eq!(term.title_stack_unique_bytes(), kept.len());
+        assert!(
+            term.title_stack
+                .iter()
+                .all(|entry| entry.as_ref().is_some_and(|arc| Arc::ptr_eq(arc, &kept)))
+        );
+    }
+
+    #[test]
+    fn osc52_clipboard_store_rejects_oversized_base64() {
+        #[derive(Default)]
+        struct CaptureEvents(std::sync::Mutex<Vec<Event>>);
+        impl EventListener for &CaptureEvents {
+            fn send_event(&self, event: Event) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        let events = CaptureEvents::default();
+        let config = Config {
+            osc52: Osc52::OnlyCopy,
+            ..Config::default()
+        };
+        let mut term = Term::new(config, &TermSize::new(10, 4), &events);
+
+        let oversized = vec![b'A'; MAX_OSC52_BASE64_BYTES + 4];
+        term.clipboard_store(b'c', &oversized);
+        assert!(events.0.lock().unwrap().is_empty());
+
+        term.clipboard_store(b'c', b"aGVsbG8=");
+        let recorded = events.0.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(matches!(
+            &recorded[0],
+            Event::ClipboardStore(ClipboardType::Clipboard, text) if text == "hello"
+        ));
     }
 
     #[test]

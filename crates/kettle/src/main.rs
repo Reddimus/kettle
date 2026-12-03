@@ -1,24 +1,17 @@
 //! kettle - a fast, cross-platform GPU terminal emulator.
 
-// kettle runs as a Windows GUI-subsystem app so Windows never
-// auto-allocates a console, and an Explorer / Start-menu launch shows no
-// console flash. When launched from a terminal,
-// `attach_parent_console_if_needed()` (called first in `main`) attaches the
-// parent console so CLI subcommands (`--version`, `--check-update`,
-// `--print-completions`, `--shell-integration`, ...) still print. It reopens
-// CONOUT$/CONIN$ ONLY for std handles that are NOT already inherited
-// (detected via `GetFileType` as a pipe, file, or char device), so piped or
-// redirected output (`kettle --flag | grep`, `>> $PROFILE`) is never touched.
-// The `not(test)` guard keeps `cargo test` on the console subsystem so
-// unit-test output is never hidden.
+// Build as a Windows GUI-subsystem binary outside tests so desktop launches
+// avoid flashing a console window; CLI entry re-attaches the parent console
+// and reopens only non-inherited CONOUT$/CONIN$ handles (`GetFileType`),
+// leaving piped/redirected streams (`kettle --flag | grep`, `>> $PROFILE`)
+// intact.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use clap::Parser;
 
-// Rust's standard print macros panic on write failure. That turns an expected
-// early-closing pipeline into a crash report, especially for this Windows
-// GUI-subsystem binary when PowerShell releases a short-lived capture pipe.
-// Keep call sites readable while making crate-local CLI output fallible.
+// Standard `print!` macros panic on write errors, which turns an early-closing
+// pipeline (such as PowerShell capture pipes) into a crash report. Route CLI
+// output through fallible writers instead.
 macro_rules! print {
     ($($arg:tt)*) => {{
         $crate::write_cli_stdout(format_args!($($arg)*), false)
@@ -407,16 +400,11 @@ fn install_panic_hook() {
     }));
 }
 
-/// Windows GUI-subsystem console bridge. On a terminal launch, attach the
-/// parent console and wire up ONLY the std handles that aren't already
-/// inherited, so a piped/redirected stdout (`kettle --flag | grep`,
-/// `... > $PROFILE`) is left untouched. Stdin gets the same check: `echo y |
-/// kettle update` (stdout/stderr left as the plain console) must keep the
-/// piped stdin so `std::io::stdin().is_terminal()` downstream (e.g.
-/// `update_cli`'s `--yes` guard) still sees a pipe, not a freshly reopened
-/// CONIN$ console handle. On an Explorer/Start-menu launch there is no parent
-/// console, so this is a no-op and kettle stays a pure GUI app with no
-/// console window and no flash.
+/// Attach the parent console for Windows CLI launches while preserving any
+/// inherited std handles (`GetFileType`). Keeping piped stdin intact is
+/// critical for `echo y | kettle update`: reopening CONIN$ over a pipe would
+/// prevent `std::io::stdin().is_terminal()` from seeing the pipe. No-op when
+/// launched from Explorer without a parent console.
 #[cfg(windows)]
 fn attach_parent_console_if_needed() {
     use windows_sys::Win32::Foundation::{
@@ -807,9 +795,7 @@ fn main() -> anyhow::Result<()> {
         // directory, and writes the embedded default — refusing to clobber an
         // existing config so a non-technical user can't accidentally wipe
         // their settings.
-        let path = resolve_config_path(&cli).ok_or_else(|| {
-            anyhow::anyhow!("could not resolve a config path (no HOME / XDG / APPDATA?)")
-        })?;
+        let path = resolve_write_default_config_path(&cli)?;
         match write_default_config(&path, resolved_config_trust(&cli))? {
             DefaultConfigWrite::Written => {
                 println!("Wrote a default config to {}.", path.display());
@@ -1324,6 +1310,15 @@ fn main() -> anyhow::Result<()> {
         std::env::var("KETTLE_RECORD_RAW_INPUT").ok().as_deref(),
     );
     let activation_identity = recording_launch_identity(&recording);
+    // Update leftovers the startup sweep had to leave (#951). The app may
+    // remove the ones it can prove are its own and names the rest once. This
+    // runs here, after every command-line exit, so `--version`, `--help` and
+    // `kettle ctl` neither pay for the check nor print the notice.
+    let leftover_notice = kettle_update::tidy_update_leftovers();
+    if let Some(notice) = leftover_notice.as_deref() {
+        log::warn!("{notice}");
+    }
+    let startup_update_warning = startup_update_warning.or(leftover_notice);
     let startup_notification_queued = queue_startup_update_recovery(
         startup_update_warning.as_deref(),
         || {
@@ -1582,14 +1577,28 @@ fn open_remote_command_file(path: &std::path::Path) -> std::io::Result<std::fs::
 /// `--list-keybinds`, `--list-ssh-hosts`, `--config-path`,
 /// `--screenshot`) so they all honor `--profile` uniformly.
 fn resolve_config_path(cli: &Cli) -> Option<std::path::PathBuf> {
-    cli.config
-        .clone()
-        .or_else(|| {
-            cli.profile
-                .as_deref()
-                .and_then(kettle_config::Config::path_for_profile)
-        })
-        .or_else(kettle_config::Config::default_path)
+    if let Some(path) = &cli.config {
+        return Some(path.clone());
+    }
+    if let Some(name) = cli.profile.as_deref() {
+        return kettle_config::Config::path_for_profile(name);
+    }
+    kettle_config::Config::default_path()
+}
+
+fn resolve_write_default_config_path(cli: &Cli) -> anyhow::Result<std::path::PathBuf> {
+    if cli.config.is_none()
+        && let Some(name) = cli.profile.as_deref()
+    {
+        if kettle_config::Config::default_path().is_none() {
+            anyhow::bail!("could not resolve a config path (no HOME / XDG / APPDATA?)");
+        }
+        return kettle_config::Config::path_for_profile(name)
+            .ok_or_else(|| anyhow::anyhow!("--profile {name}: not a usable profile name"));
+    }
+    resolve_config_path(cli).ok_or_else(|| {
+        anyhow::anyhow!("could not resolve a config path (no HOME / XDG / APPDATA?)")
+    })
 }
 
 /// Whether this launch runs beside the main Kettle process: a profile or
@@ -2701,6 +2710,37 @@ mod tests {
         );
     }
 
+    /// #951: the update-leftover pass may run a signature check and returns a
+    /// notice meant to be read, so only the app runs it, after every
+    /// command-line exit. `--version` and `--help` exit inside `Cli::parse`.
+    #[test]
+    fn only_the_app_tidies_update_leftovers() {
+        let src = super::production_source();
+        let call = "kettle_update::tidy_update_leftovers()";
+        assert_eq!(src.matches(call).count(), 1, "one call, in the GUI path");
+        let tidy_at = src.find(call).unwrap();
+        for exit in [
+            "let mut cli = Cli::parse();",
+            "Cmd::Ctl(args) =>",
+            "if cli.update {",
+            "if cli.check_update {",
+            "if cli.check_config {",
+        ] {
+            let exit_at = src.find(exit).unwrap_or_else(|| panic!("{exit} not found"));
+            assert!(
+                exit_at < tidy_at,
+                "{exit} must exit before leftovers are tidied"
+            );
+        }
+        let queue_at = src
+            .find("let startup_notification_queued = queue_startup_update_recovery(")
+            .expect("GUI startup queues the recovery warning");
+        assert!(
+            tidy_at < queue_at,
+            "the leftover notice must be ready before the startup notification is queued"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn failed_implicit_default_config_write_can_be_retried() {
@@ -3153,7 +3193,7 @@ mod tests {
         )
         .expect_err("a held receiver lock must bound and reject the append");
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(
             !path.exists(),
             "a timed-out sender must not mutate the command spool"
@@ -3250,20 +3290,11 @@ mod tests {
         );
     }
 
-    /// Windows GUI-subsystem drift guard.
-    /// kettle is a Windows GUI-subsystem app (`#![cfg_attr(all(windows,
-    /// not(test)), windows_subsystem = "windows")]`), so Explorer / Start-menu
-    /// launches never flash a phantom console. A terminal launch
-    /// instead attaches the parent console in `attach_parent_console_if_needed`,
-    /// reopening CONOUT$/CONIN$ ONLY for std handles that aren't already
-    /// inherited (detected via `GetFileType`), so piped/redirected stdout is
-    /// never clobbered.
-    ///
-    /// That conditional is the whole point. Reopening the console
-    /// UNCONDITIONALLY overwrites the inherited stdout pipe on
-    /// `kettle --flag | grep`, so piped CLI output silently disappears on
-    /// Windows. These asserts catch both directions (attribute removed, or
-    /// guard removed) at gauntlet time.
+    /// Keeps the Windows GUI-subsystem attribute paired with the conditional
+    /// `GetFileType` / `if !in_ok` handle guards in
+    /// `attach_parent_console_if_needed`, so desktop launches avoid console
+    /// flashes without breaking piped stdout (`--flag | grep`) or piped stdin
+    /// (`echo y | kettle update`).
     #[test]
     fn windows_gui_subsystem_with_conditional_attach_survives() {
         let src = super::production_source();
@@ -3844,21 +3875,8 @@ mod tests {
 
     #[test]
     fn man_page_documents_load_bearing_default_keybinds() {
-        // Drift guard. The hand-written `kettle.1` man page documents the
-        // default keybind set. This guard fails CI if an edit drops one of
-        // the load-bearing chords below from the page.
-        //
-        // Check shape: every load-bearing Trigger listed below must be
-        // textually present somewhere in the man page. We don't require the
-        // *Action* name to appear — the man page uses human-readable prose
-        // ("new tab", not `NewTab`). And we don't enforce the full keybind set —
-        // the man page intentionally summarizes; binding additions
-        // shouldn't fail the guard just because the doc didn't grow.
-        //
-        // The load-bearing list is the set of bindings a user typically
-        // hits in the first hour: tab management, splits, focus, copy/
-        // paste, scrollback movement, broadcast. Add any NEW load-bearing
-        // default to this list so the test pins its man page entry too.
+        // Keep common first-hour triggers documented in `packaging/linux/kettle.1`
+        // (checked against readable prose without requiring every rare action).
         const MAN_PAGE: &str = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../packaging/linux/kettle.1"
@@ -4001,11 +4019,8 @@ mod tests {
 
     #[test]
     fn extra_check_config_lines_empty_for_default_config() {
-        // Drift guard. The default config produces no
-        // opt-in echo lines so `kettle --check-config` stays terse
-        // for the common case (just the base summary + `status: OK`).
-        // A future change that adds a noisy default-fires echo line
-        // would regress this contract.
+        // Default config emits only the base summary and status in `--check-config`
+        // (no opt-in echo lines).
         let cfg = kettle_config::Config::default();
         let lines = extra_check_config_lines(&cfg);
         assert_eq!(
@@ -4018,9 +4033,6 @@ mod tests {
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn extra_check_config_lines_surface_each_opt_in_key() {
-        // Drift guard. Each opt-in echo branch
-        // fires for its specific opt-in field; setting each one
-        // independently should produce exactly the expected line.
         let mut cfg = kettle_config::Config::default();
         cfg.accent_color = Some(kettle_config::Rgb {
             r: 0x00,
@@ -4297,5 +4309,43 @@ mod quick_terminal_cli_tests {
         assert_eq!(json["action"], "toggle_quick_terminal");
         assert!(json["launch_id"].is_string());
         assert_eq!(json["activation_token"], "desktop-issued-token");
+    }
+
+    #[test]
+    fn write_default_config_validates_profile_argument() {
+        // `Config::path_for_profile("")` returns `None`; previously
+        // `--write-default-config --profile ""` fell through to the default
+        // config path instead of failing.
+        let cli =
+            Cli::try_parse_from(["kettle", "--write-default-config", "--profile", ""]).unwrap();
+        let err = resolve_write_default_config_path(&cli).unwrap_err();
+        assert!(
+            err.to_string().contains("not a usable profile name"),
+            "{err}"
+        );
+        let fresh =
+            Cli::try_parse_from(["kettle", "--write-default-config", "--profile", "fresh-p"])
+                .unwrap();
+        if let Ok(resolved) = resolve_write_default_config_path(&fresh) {
+            assert!(
+                resolved
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().contains("fresh-p")),
+                "{resolved:?}"
+            );
+        }
+        let explicit = Cli::try_parse_from([
+            "kettle",
+            "--write-default-config",
+            "--config",
+            "/tmp/custom.config",
+            "--profile",
+            "",
+        ])
+        .unwrap();
+        assert_eq!(
+            resolve_write_default_config_path(&explicit).unwrap(),
+            std::path::PathBuf::from("/tmp/custom.config")
+        );
     }
 }

@@ -165,8 +165,7 @@ def check_video(app, native, binary, path, out):
     assert viewer()["image"] == opened["image"], "starting playback moved the picture"
     assert viewer()["transport"] == opened["transport"], "starting playback moved the controls"
     first = frame("video-playing-first.png")
-    time.sleep(0.4)
-    assert first != frame("video-playing-next.png"), "playing video pixels did not change"
+    wait_for(lambda: frame("video-playing-next.png") != first)
     picture_click()
     paused = wait_for(lambda: playback("paused"))
     time.sleep(0.8)

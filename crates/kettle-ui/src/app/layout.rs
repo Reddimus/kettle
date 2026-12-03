@@ -75,6 +75,55 @@ pub(super) fn font_size_chip(
     ws.accessibility_pending = true;
 }
 
+/// Whether the window is fullscreen or, outside macOS, maximized: a size the
+/// window manager sets in one step. macOS leaves zoom out because winit
+/// answers `is_maximized` there by briefly restyling a borderless window.
+pub(super) fn window_snapped(window: &winit::window::Window) -> bool {
+    window.fullscreen().is_some() || (!cfg!(target_os = "macos") && window.is_maximized())
+}
+
+/// After a window resize committed at `size` with the grid `(cols, rows)`,
+/// show the size chip or end one that is up. `snapped` is whether the window
+/// is now fullscreen or maximized (`window_snapped`). `after-first` shows the
+/// chip while someone resizes the window, not for its first placement and not
+/// when it enters or leaves fullscreen or maximized: those land in one step,
+/// so the chip would only outlast the change. A chip still up from an earlier
+/// resize or font change would name a grid the window no longer has, so it
+/// goes too. A commit at the size the window already had changes nothing: a
+/// native fullscreen exit can commit its restored size twice.
+pub(super) fn window_resize_chip(
+    ws: &mut WindowState,
+    mode: kettle_config::ResizeOverlayMode,
+    size: (u32, u32),
+    (cols, rows): (usize, usize),
+    snapped: bool,
+    now: std::time::Instant,
+) {
+    use kettle_config::ResizeOverlayMode as Mode;
+    let was_snapped = std::mem::replace(&mut ws.resize_snapped, snapped);
+    if ws.resized_to.replace(size) == Some(size) {
+        return;
+    }
+    let shown = match mode {
+        Mode::Never => false,
+        Mode::Always => true,
+        Mode::AfterFirst => {
+            ws.seen_first_resize
+                && now.saturating_duration_since(ws.spawned_at)
+                    > std::time::Duration::from_millis(1500)
+                && !was_snapped
+                && !snapped
+        }
+    };
+    ws.seen_first_resize = true;
+    if shown {
+        ws.resize_overlay = Some((cols as u16, rows as u16, now));
+        ws.resize_overlay_label = None;
+    } else if ws.resize_overlay.take().is_some() && ws.resize_overlay_label.take().is_some() {
+        ws.accessibility_pending = true;
+    }
+}
+
 /// The tab bar's band: where it draws and where a dragged tab docks. A bottom
 /// bar sits above the search bar and a bottom status bar. A side strip excludes
 /// search and status bands, so the docking target matches what is painted.
@@ -501,9 +550,23 @@ impl App {
             .cfg
             .show_titlebar
             .then(|| ws.renderer.as_ref().map(|r| r.cell_h + 6.0).unwrap_or(20.0));
+        // A lane keeps the room its header's buttons need to be full
+        // pointer targets, measured as the lane lays them out.
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |window| window.scale_factor() as f32);
+        let lane_header = kettle_render::media_lane_header_room(
+            (
+                self.overlay_text_cell_width(ws),
+                self.overlay_text_line_height(ws),
+            ),
+            scale,
+        );
         LayoutStyle::new(cell, padding, titlebar, self.cfg.title_at_bottom)
             .or_else(|| LayoutStyle::new((8.0, 16.0), padding, titlebar, self.cfg.title_at_bottom))
             .unwrap_or_else(LayoutStyle::fallback)
+            .with_lane_header(lane_header)
     }
 
     /// The active tab's panes laid out over `area`, each divided between its
@@ -591,6 +654,9 @@ impl App {
                 id,
                 p.term.history_rows_pushed_by_last_resize(),
             );
+            if p.term.history_rows_pushed_by_last_resize().is_none() {
+                ws.prompt_jump_highlights.remove(&id);
+            }
             if let Err(error) = resized {
                 native_resize_failed = true;
                 log::warn!(
@@ -605,12 +671,39 @@ impl App {
         self.lanes_moved(ws);
     }
 
+    /// Reconfigure only the presentation surface without reflowing PTY grids.
+    /// Used while macOS native fullscreen exit holds terminal reflow so Metal
+    /// draws at the live view size instead of stretching the last fullscreen
+    /// frame across the transition.
+    pub(super) fn resize_surface_only(&mut self, ws: &mut WindowState, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        if self.window_gpu_lost(ws) || ws.frame_recovery.renderer_rebuild_pending() {
+            return;
+        }
+        if ws
+            .renderer
+            .as_ref()
+            .is_none_or(|r| r.surface_size() == (width, height))
+        {
+            return;
+        }
+        Self::hide_cursor_layer(ws);
+        if let Some(r) = ws.renderer.as_mut() {
+            r.resize(width, height);
+        }
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
+
     pub(super) fn apply_window_resize(&mut self, ws: &mut WindowState, width: u32, height: u32) {
         // Never reconfigure a dead surface. A Resized event after a GPU device
         // loss would otherwise drive a surface configure on the lost device. The
         // grid resize below still runs so the layout is correct if the user
         // reopens.
-        let gpu_lost = self.gpu.as_ref().is_some_and(|g| g.is_lost());
+        let gpu_lost = self.window_gpu_lost(ws);
         if !gpu_lost
             && !ws.frame_recovery.renderer_rebuild_pending()
             && let Some(r) = ws.renderer.as_mut()
@@ -619,20 +712,18 @@ impl App {
         }
         self.reclamp_context_menu(ws, (width as f32, height as f32));
         self.resize_all(ws);
-        let show_chip = match self.cfg.resize_overlay {
-            kettle_config::ResizeOverlayMode::Never => false,
-            kettle_config::ResizeOverlayMode::Always => true,
-            kettle_config::ResizeOverlayMode::AfterFirst => {
-                ws.seen_first_resize
-                    && ws.spawned_at.elapsed() > std::time::Duration::from_millis(1500)
-            }
-        };
-        ws.seen_first_resize = true;
-        if show_chip {
-            let (cols, rows) = self.grid_of(ws, self.area(ws));
-            ws.resize_overlay = Some((cols as u16, rows as u16, std::time::Instant::now()));
-            ws.resize_overlay_label = None;
-        }
+        // The reflow can move the line a keyboard-opened menu sits beside.
+        self.follow_line_menu(ws);
+        let grid = self.grid_of(ws, self.area(ws));
+        let snapped = ws.window.as_deref().is_some_and(window_snapped);
+        window_resize_chip(
+            ws,
+            self.cfg.resize_overlay,
+            (width, height),
+            grid,
+            snapped,
+            std::time::Instant::now(),
+        );
     }
 
     /// After a font-size change the user asked for, from a key, a menu or
@@ -667,7 +758,7 @@ impl App {
 
     pub(super) fn dpi_resize_renderer_ready(&self, ws: &WindowState) -> bool {
         ws.renderer.is_some()
-            && !self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost())
+            && !self.window_gpu_lost(ws)
             && !ws.frame_recovery.renderer_rebuild_pending()
     }
 

@@ -29,7 +29,7 @@ fn software_recovery_title_notice_is_translated() {
 fn gpu_lost_quiesces_and_schedules_recovery() {
     let src = production_source();
     let guard = src
-        .find("if self.gpu.as_ref().is_some_and(|g| g.is_lost()) {")
+        .find("if self.window_gpu_lost(ws) {\n            let title")
         .expect("gpu_lost redraw guard present");
     let body = &src[guard..guard + 1400];
     assert!(
@@ -82,9 +82,15 @@ fn live_gpu_context_uses_event_loop_owned_display_handle() {
             && recovery_body.contains("event_loop.owned_display_handle()"),
         "GPU recovery must rebuild with the event-loop display connection"
     );
+    let stash = src
+        .split("fn stash_gpu_windows_for_recovery(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("stash_gpu_windows_for_recovery");
     assert!(
-        recovery_body.contains("Self::stash_renderer_for_gpu_recovery(ws)")
-            && recovery_body.contains("Self::stash_renderer_for_gpu_recovery(other)")
+        recovery_body.contains("Self::stash_gpu_windows_for_recovery(ws, &mut self.windows)")
+            && stash.contains("Self::stash_renderer_for_gpu_recovery(ws)")
+            && stash.contains("Self::stash_renderer_for_gpu_recovery(other)")
             && recovery_body.matches("restore_gpu_renderer_state(").count() == 2
             && recovery_body
                 .matches("finish_gpu_renderer_recovery(")
@@ -228,11 +234,11 @@ fn a_fresh_window_starts_its_first_pane_before_the_window_and_gpu() {
 }
 
 /// Drift guard. The GPU device-picker branch writes THREE keys
-/// (vendor/device/name) and must check every `persist_pref` result.
-/// Setting `settings_restart_pending = true` when none of the writes landed
-/// on disk tells the user a restart will apply a pin that silently reverts
-/// to auto. A behavioral test needs a live Settings overlay + a failing
-/// config write; pin the checked-result shape at the source.
+/// (vendor/device/name) and must check every `persist_pref` result, and say
+/// when the pin did not reach disk. The restart note follows the reloaded
+/// config (`settings::pending_apply`), so a pin that never landed never
+/// promises a restart. A behavioral test needs a live Settings overlay + a
+/// failing config write; pin the checked-result shape at the source.
 #[test]
 fn gpu_picker_checks_persist_results_before_flagging_restart() {
     let src = production_source();
@@ -250,12 +256,30 @@ fn gpu_picker_checks_persist_results_before_flagging_restart() {
         "the auto branch must fold all three persist_pref results together"
     );
     assert!(
-        arm.contains("if saved {")
-            && arm.contains("ws.settings_restart_pending = true;")
-            && arm.contains("fire_notify("),
-        "settings_restart_pending must only be set when the writes actually succeeded, \
-             and a failure must be surfaced via fire_notify"
+        arm.contains("if !saved {") && arm.contains("fire_notify("),
+        "a failed write must be surfaced via fire_notify"
     );
+}
+
+/// A full GPU recovery builds the new device from the reloaded config, so
+/// Settings' restart note compares the saved graphics settings with what
+/// the recovery applied, not with the launch's.
+#[test]
+fn gpu_recovery_updates_the_running_graphics() {
+    let src = production_source();
+    let recover = src
+        .split("fn try_recover_gpu(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("try_recover_gpu");
+    let flat: String = recover.split_whitespace().collect();
+    let installed = flat.find("self.gpu=Some(new_gpu);").expect("installs the device");
+    let updated = flat
+        .find(
+            "self.running_graphics=Some(running.after_gpu_rebuild(&cfg,&adapter,self.gpu_software_fallback));",
+        )
+        .expect("updates the running graphics");
+    assert!(installed < updated);
 }
 
 #[test]
@@ -289,9 +313,7 @@ fn command_deadlines_are_maintained_before_gpu_recovery() {
     let maintenance = scheduler
         .find("self.check_pending_run_deadlines(ws);")
         .unwrap();
-    let recovery = scheduler
-        .find("if self.gpu.as_ref().is_some_and(|g| g.is_lost())")
-        .unwrap();
+    let recovery = scheduler.find("if self.window_gpu_lost(ws) {").unwrap();
     assert!(
         maintenance < recovery,
         "GPU recovery waits must not bypass command timeout maintenance"
@@ -337,5 +359,124 @@ fn recovery_initialization_arms_and_disarms_the_shared_watchdog() {
     assert!(
         done.load(Ordering::Acquire),
         "every returning error path must disarm the watchdog"
+    );
+}
+
+fn cpu_window_for_gpu_recovery_test(seq: u64) -> WindowState {
+    let cfg = kettle_config::Config::default();
+    let mut ws = WindowState::new(seq, Mux::new());
+    ws.renderer = Some(
+        kettle_render::Renderer::new_cpu_offscreen(64, 32, 1.0, &cfg, None).expect("CPU renderer"),
+    );
+    ws
+}
+
+/// A Linux window whose CPU presenter fails moves to the shared GPU while
+/// the other windows stay on the CPU, so a device loss must stop only the
+/// windows on the device. A unit test has no device: a window with no
+/// renderer stands for a GPU window whose renderer recovery stashed.
+#[test]
+fn a_lost_gpu_stops_only_the_windows_on_it() {
+    let cpu = cpu_window_for_gpu_recovery_test(1);
+    let gpu = WindowState::new(2, Mux::new());
+    assert!(super::window_draws_on_cpu(&cpu));
+    assert!(!super::window_draws_on_cpu(&gpu));
+    assert!(
+        !super::window_waits_on_lost_gpu(true, &cpu),
+        "a CPU window keeps presenting while the GPU is lost"
+    );
+    assert!(super::window_waits_on_lost_gpu(true, &gpu));
+    assert!(!super::window_waits_on_lost_gpu(false, &gpu));
+}
+
+/// Recovery stashes and rebuilds only the windows on the lost device. CPU
+/// windows keep their presenters through the stash, so a failed rebuild
+/// after it leaves them drawing, and the next attempt skips them again.
+#[test]
+fn gpu_recovery_keeps_cpu_presenters_through_a_failed_rebuild() {
+    let mut primary = WindowState::new(1, Mux::new());
+    let mut others = std::collections::BTreeMap::new();
+    others.insert(2, cpu_window_for_gpu_recovery_test(2));
+    others.insert(3, WindowState::new(3, Mux::new()));
+    others.insert(4, cpu_window_for_gpu_recovery_test(4));
+    for attempt in 1..=2 {
+        assert_eq!(
+            App::stash_gpu_windows_for_recovery(&mut primary, &mut others),
+            [3],
+            "attempt {attempt} rebuilds only the other GPU window"
+        );
+        assert!(primary.renderer.is_none());
+        assert!(super::window_draws_on_cpu(&others[&2]));
+        assert!(super::window_draws_on_cpu(&others[&4]));
+    }
+    let mut cpu_primary = cpu_window_for_gpu_recovery_test(5);
+    App::stash_gpu_windows_for_recovery(&mut cpu_primary, &mut others);
+    assert!(
+        super::window_draws_on_cpu(&cpu_primary),
+        "a CPU window is never stashed"
+    );
+}
+
+/// A lost device that no window draws on is released: the windows, all on
+/// the CPU, have nothing to rebuild, and later windows open on the CPU again.
+#[test]
+fn a_lost_gpu_with_no_window_on_it_is_released() {
+    let cpu = [
+        cpu_window_for_gpu_recovery_test(1),
+        cpu_window_for_gpu_recovery_test(2),
+    ];
+    assert!(super::lost_gpu_unused(true, cpu.iter()));
+    assert!(
+        !super::lost_gpu_unused(false, cpu.iter()),
+        "a healthy device stays"
+    );
+    let mixed = [
+        cpu_window_for_gpu_recovery_test(1),
+        WindowState::new(2, Mux::new()),
+    ];
+    assert!(
+        !super::lost_gpu_unused(true, mixed.iter()),
+        "a window on the device still needs its recovery"
+    );
+
+    let src = production_source();
+    let release = src
+        .split("fn release_unused_lost_gpu(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("release_unused_lost_gpu");
+    let flat: String = release.split_whitespace().collect();
+    for reset in [
+        "self.gpu=None;",
+        "self.cpu_only=true;",
+        "self.gpu_recovery.recovered();",
+    ] {
+        assert!(flat.contains(reset), "the release runs {reset}");
+    }
+    let tick = src
+        .split_once("fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {")
+        .expect("about_to_wait")
+        .1;
+    let released = tick
+        .find("self.release_unused_lost_gpu();")
+        .expect("about_to_wait releases an unused lost device");
+    let window_loop = tick
+        .find("let Some(mut ws) = self.windows.remove(&seq)")
+        .expect("the window loop");
+    assert!(
+        released < window_loop,
+        "every window is in the map when the release checks them"
+    );
+}
+
+/// The paint, resize, output and recovery paths of a window ask
+/// `window_gpu_lost`, which a CPU window passes, rather than the device.
+#[test]
+fn window_paths_check_their_own_backend_for_gpu_loss() {
+    let src = production_source();
+    assert_eq!(
+        src.matches("is_lost()").count(),
+        2,
+        "only App::gpu_lost and the GPU branch of try_recover_window_renderer read the device"
     );
 }

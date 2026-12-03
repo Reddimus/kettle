@@ -153,9 +153,19 @@ pub(super) fn osc52_notice_program(
 }
 
 impl crate::mux::Osc52NoticeState {
-    fn show(&mut self, message: String) {
+    fn show(&mut self, message: String, copy_deadline: Option<std::time::Instant>) {
         self.message = Some(message);
+        self.copy_deadline = copy_deadline;
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(super) fn dismiss(&mut self) -> bool {
+        self.copy_deadline = None;
+        self.message.take().is_some()
+    }
+
+    pub(super) fn dismiss_copy(&mut self) -> bool {
+        self.copy_deadline.is_some() && self.dismiss()
     }
 
     /// `program` names who copied; it is asked only when the notice shows.
@@ -173,10 +183,11 @@ impl crate::mux::Osc52NoticeState {
             })
         {
             self.last_copy = Some(now);
-            self.show(match program() {
+            let message = match program() {
                 Some(program) => tr.osc52_copied_by(&program, count as u64),
                 None => tr.osc52_copied(count as u64),
-            });
+            };
+            self.show(message, Some(now + crate::update_toast::LIFETIME));
         }
     }
 
@@ -199,12 +210,13 @@ impl crate::mux::Osc52NoticeState {
             // shows, in the running language.
             let setting = tr.text(kettle_i18n::Text::SettingsFieldOsc52);
             let category = tr.text(kettle_i18n::Text::SettingsCategoryBehavior);
-            self.show(match (program(), read) {
+            let message = match (program(), read) {
                 (Some(program), true) => tr.osc52_blocked_read_by(&program, setting, category),
                 (Some(program), false) => tr.osc52_blocked_write_by(&program, setting, category),
                 (None, true) => tr.osc52_blocked_read(setting, category),
                 (None, false) => tr.osc52_blocked_write(setting, category),
-            });
+            };
+            self.show(message, None);
         }
     }
 }

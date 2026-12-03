@@ -35,6 +35,7 @@ const SOURCE_COLUMNS: usize = 24;
 const TEXT_ROWS: usize = 3;
 
 pub(crate) struct NotificationToast {
+    pub created: Instant,
     pub source: Source,
     pub label: Option<String>,
     pub message: Message,
@@ -49,6 +50,7 @@ pub(crate) struct NotificationToast {
 impl NotificationToast {
     pub(crate) fn new(delivery: Delivery, now: Instant) -> Self {
         Self {
+            created: now,
             source: delivery.source,
             label: delivery.label,
             message: delivery.message,

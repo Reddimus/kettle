@@ -338,14 +338,14 @@ mod tests {
 
     #[test]
     fn portal_wayland_dimensions_ignore_position_and_unmaximize_below_100() {
-        use crate::quick_terminal::{Rect, session_geometry, session_maximized};
+        use crate::quick_terminal::{Rect, Screen, session_geometry, session_maximized};
         use kettle_config::QuickTerminalPosition as Position;
-        let screen = Rect {
+        let screen = Screen::whole(Rect {
             x: -100,
             y: 0,
             width: 2000,
             height: 1000,
-        };
+        });
         for position in [
             Position::Top,
             Position::Bottom,
@@ -411,6 +411,7 @@ mod tests {
                     blur: Default::default(),
                     quick: Some(status.clone()),
                     gnome: true,
+                    gpu_discovery_skipped: false,
                 };
                 let note = settings::row_description(hotkey, context.clone(), &cfg, &tr);
                 assert!(

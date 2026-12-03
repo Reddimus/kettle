@@ -23,7 +23,6 @@ context = "crates/kettle-ui/src/app/menus.rs open_about_panel: About panel row."
 [messages.about_open_release]
 context = "crates/kettle-ui/src/app/menus.rs open_about_panel: About panel row. The page of an available update's release."
 
-
 [messages.about_update_unknown]
 context = "crates/kettle-ui/src/app/menus.rs open_about_panel: About panel row. No update check has finished."
 
@@ -59,6 +58,12 @@ context = "crates/kettle-ui/src/app.rs: Destructive button that closes the focus
 
 [messages.confirm_button_close_tab]
 context = "crates/kettle-ui/src/app.rs: Destructive button that closes the focused tab."
+
+[messages.confirm_title_close_other_tabs]
+context = "crates/kettle-ui/src/app/modals.rs confirm_close: Heading of confirmation before Close Other Tabs, from a tab's right-click menu, closes every tab of the window but that one."
+
+[messages.confirm_button_close_other_tabs]
+context = "crates/kettle-ui/src/app/modals.rs confirm_close: Destructive button that closes every tab of the window but the one whose menu was opened."
 
 [messages.confirm_button_close_window]
 context = "crates/kettle-ui/src/app.rs: Destructive button that closes the window."
@@ -114,8 +119,8 @@ plural = "count"
 [messages.confirm_button_cancel]
 context = "crates/kettle-ui/src/app.rs: Confirmation button that closes the dialog and does nothing."
 
-[messages.confirm_button_close]
-context = "crates/kettle-ui/src/app.rs: Destructive confirmation button for closing panes."
+[messages.confirm_dont_ask_again]
+context = "crates/kettle-ui/src/app/modals.rs: Checkbox in close confirmation dialogs to set ask-before-closing = never when closing."
 
 [messages.confirm_button_reassign]
 context = "crates/kettle-ui/src/app.rs: Confirmation button for moving a key combination to another action."
@@ -125,9 +130,6 @@ context = "crates/kettle-ui/src/app/pickers.rs ssh_remove_dialog: destructive co
 
 [messages.confirm_button_replace]
 context = "crates/kettle-ui/src/app/pickers.rs ssh_replace_dialog: confirmation button that saves a new target under an existing SSH host name. Cancel is the default."
-
-[messages.confirm_close_pane]
-context = "crates/kettle-ui/src/app.rs: confirmation before closing the focused pane."
 
 [messages.confirm_close_tab]
 context = "crates/kettle-ui/src/app.rs: confirmation before closing a tab. count is the number of panes in that tab."
@@ -194,6 +196,9 @@ context = "crates/kettle-ui/src/app/accessibility.rs mark_context_submenu_row: s
 [messages.menu_a11y_terminal]
 context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the right-click menu."
 
+[messages.menu_a11y_tab]
+context = "crates/kettle-ui/src/app/menus.rs open_tab_menu: screen-reader name of the menu a right-click on a tab in the tab bar opens, which acts on that tab."
+
 [messages.menu_about]
 context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click menu row. Row of the new-tab dropdown. kettle is the product name."
 
@@ -201,7 +206,22 @@ context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click men
 context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click menu row."
 
 [messages.menu_close_tab]
-context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click menu row."
+context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click menu row. Also a row of the menu a right-click on a tab opens (tab_menu_items), where it closes that tab."
+
+[messages.menu_rename_tab]
+context = "crates/kettle-ui/src/app/menus.rs tab_menu_items: row of the menu a right-click on a tab in the tab bar opens. Opens the inline editor for that tab's title; the ellipsis says an editor opens."
+
+[messages.menu_duplicate_tab]
+context = "crates/kettle-ui/src/app/menus.rs tab_menu_items: row of the menu a right-click on a tab opens. Opens a new tab like that one (same directory and program)."
+
+[messages.menu_move_tab_left]
+context = "crates/kettle-ui/src/app/menus.rs tab_menu_items: row of the menu a right-click on a tab opens. Moves that tab one place left in the tab bar, wrapping from the first to the last."
+
+[messages.menu_close_other_tabs]
+context = "crates/kettle-ui/src/app/menus.rs tab_menu_items: row of the menu a right-click on a tab opens. Closes every other tab of the window, keeping this one; asks first when programs would stop."
+
+[messages.menu_move_tab_right]
+context = "crates/kettle-ui/src/app/menus.rs tab_menu_items: row of the menu a right-click on a tab opens. Moves that tab one place right in the tab bar, wrapping from the last to the first."
 
 [messages.menu_close_window]
 context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click menu row."
@@ -209,10 +229,8 @@ context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click men
 [messages.menu_command_palette]
 context = "crates/kettle-ui/src/app/menus.rs context_menu_items: right-click menu row. Row of the new-tab dropdown."
 
-
 [messages.menu_keyboard_shortcuts]
 context = "crates/kettle-ui/src/app/menus.rs new_tab_menu_with_profiles: row of the new-tab dropdown that opens the searchable list of every command with a keyboard shortcut."
-
 
 [messages.menu_help]
 context = "crates/kettle-ui/src/app/menus.rs new_tab_menu_with_profiles: row of the new-tab dropdown that opens Kettle's README in the web browser."
@@ -422,8 +440,11 @@ context = "crates/kettle-ui/src/app/menus.rs append_preferences_submenu_items: P
 [messages.menu_pref_confirm_always]
 context = "crates/kettle-ui/src/app/menus.rs append_preferences_submenu_items: Preferences submenu row, after a ● ○ or ✓ marker. Ask before every close that would end a running program, from any gesture, including the window's titlebar close button."
 
+[messages.menu_pref_confirm_busy]
+context = "crates/kettle-ui/src/app/menus.rs append_preferences_submenu_items: Preferences submenu row, after a ● ○ or ✓ marker. The default: ask before closing when a program is running in any pane being closed."
+
 [messages.menu_pref_confirm_busy_or_multiple]
-context = "crates/kettle-ui/src/app/menus.rs append_preferences_submenu_items: Preferences submenu row, after a ● ○ or ✓ marker. The default: ask before closing a single pane when a program is running in it, either one the shell started or the pane's own program when that is not an interactive shell (a pane started as vim or ssh), or when several panes would close."
+context = "crates/kettle-ui/src/app/menus.rs append_preferences_submenu_items: Preferences submenu row, after a ● ○ or ✓ marker. Not the default: ask before closing when a program is running in any pane being closed, either one the shell started or the pane's own program when that is not an interactive shell (a pane started as vim or ssh), or when several panes would close."
 
 [messages.menu_pref_confirm_multiple]
 context = "crates/kettle-ui/src/app/menus.rs append_preferences_submenu_items: Preferences submenu row, after a ● ○ or ✓ marker. Ask only when several panes would close."
@@ -672,30 +693,6 @@ context = "crates/kettle-ui/src/app.rs: desktop notification body."
 [messages.notify_body_session_log_stop_failed]
 context = "crates/kettle-ui/src/app.rs: desktop notification body."
 
-[messages.notify_body_update_available]
-context = "crates/kettle-ui/src/app.rs: desktop notification body. tag is a release tag such as v5.0.0."
-args = [{ name = "tag", type = "str" }]
-
-[messages.notify_body_update_failed]
-context = "crates/kettle-ui/src/app.rs: desktop notification body after automatic installs of a release failed several times. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
-[messages.notify_body_update_installed]
-context = "crates/kettle-ui/src/app.rs: desktop notification body. tag is a release tag; 'versión' is feminine."
-args = [{ name = "tag", type = "str" }]
-
-[messages.notify_body_update_installed_first]
-context = "crates/kettle-ui/src/app.rs: desktop notification body. The first automatic update. Keep `update-policy = off` exactly."
-args = [{ name = "tag", type = "str" }]
-
-[messages.notify_body_update_staged]
-context = "crates/kettle-ui/src/app.rs: desktop notification body. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
-[messages.notify_body_update_staged_first]
-context = "crates/kettle-ui/src/app.rs: desktop notification body. The first automatic update. Keep `update-policy = off` exactly; it is a config line."
-args = [{ name = "tag", type = "str" }]
-
 [messages.notify_title_command_finished]
 context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
 
@@ -765,6 +762,12 @@ context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is th
 [messages.notify_title_session_log_stopped]
 context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
 
+[messages.notify_title_setting_not_durable]
+context = "crates/kettle-ui/src/app/modals.rs settings_reset: desktop notification title when a Settings Reset was saved to the config file and applies, but the system could not confirm the change reached the disk. Starts with the product name like the other notification titles."
+
+[messages.notify_body_setting_not_durable]
+context = "crates/kettle-ui/src/app/modals.rs settings_reset: body of notify_title_setting_not_durable. The reset applies now; a sudden power loss or crash of the computer could undo it."
+
 [messages.notify_title_setting_not_saved]
 context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
 
@@ -774,20 +777,8 @@ context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is th
 [messages.notify_title_theme_not_saved]
 context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
 
-[messages.notify_title_update_available]
-context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
-
-[messages.notify_title_update_failed]
-context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
-
-[messages.notify_title_update_installed]
-context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
-
 [messages.notify_title_update_recovery]
-context = "crates/kettle/src/main.rs queue_startup_update_recovery: desktop notification title at startup when an interrupted update was recovered. The body comes from the updater."
-
-[messages.notify_title_update_staged]
-context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
+context = "crates/kettle/src/main.rs queue_startup_update_recovery: desktop notification title at startup when an interrupted update was recovered, or when earlier updates left folders beside the macOS app that kettle will not delete itself. The body comes from the updater."
 
 [messages.palette_about]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the About action."
@@ -897,9 +888,6 @@ context = "crates/kettle-config/src/palette.rs commands(): command palette entry
 [messages.palette_next_theme]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the NextTheme action."
 
-[messages.palette_open_layout_picker]
-context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the OpenLayoutPicker action."
-
 [messages.palette_open_settings]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the OpenSettings action."
 
@@ -984,6 +972,9 @@ context = "crates/kettle-config/src/palette.rs commands(): command palette entry
 [messages.palette_set_ask_before_closing_always]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the SetAskBeforeClosingAlways action."
 
+[messages.palette_set_ask_before_closing_busy]
+context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the SetAskBeforeClosingBusy action."
+
 [messages.palette_set_ask_before_closing_busy_or_multiple]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the SetAskBeforeClosingBusyOrMultiple action."
 
@@ -1016,7 +1007,6 @@ context = "crates/kettle-config/src/palette.rs commands(): command palette entry
 
 [messages.palette_show_help]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the ShowHelp action."
-
 
 [messages.palette_show_keybinds]
 context = "crates/kettle-config/src/palette.rs commands(): command palette entry for the ShowKeybinds action, which reopens the palette listing only the commands that have a keyboard shortcut."
@@ -1127,6 +1117,10 @@ context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-re
 context = "crates/kettle-ui/src/app.rs push_picker_accessibility: screen-reader name of a picker's result list. label is the picker's translated name, such as Theme picker."
 args = [{ name = "label", type = "str" }]
 
+[messages.picker_a11y_choose]
+context = "crates/kettle-ui/src/app/accessibility.rs push_picker_accessibility: screen-reader name of the button beside a picker's results (command palette, theme, layout or SSH picker) that acts on the highlighted result, as Enter does: runs the command, applies the theme, opens the layout, connects, or opens the SSH launcher's save or remove step. item is that result's name as the list shows it. Never painted. Needs screen-reader second pass."
+args = [{ name = "item", type = "str" }]
+
 [messages.picker_a11y_ssh]
 context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the ssh launcher dialog."
 
@@ -1180,7 +1174,6 @@ context = "crates/kettle-ui/src/app.rs: Layout picker row when no layout is save
 
 [messages.picker_placeholder_command]
 context = "crates/kettle-ui/src/app/modals.rs: Grey placeholder in the command palette's empty search field, saying what to type. Replaced by the query as soon as anything is typed; left out in a window too narrow for all of it."
-
 
 [messages.picker_placeholder_shortcuts]
 context = "crates/kettle-ui/src/app/modals.rs: Grey placeholder in the empty search field of the keyboard-shortcuts list (the command palette showing only commands with a shortcut). Replaced by the query once anything is typed; left out in a window too narrow for all of it."
@@ -1371,6 +1364,10 @@ args = [{ name = "name", type = "str" }, { name = "kind", type = "str" }, { name
 [messages.settings_active_gpu_initializing]
 context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: Graphics note before the GPU is ready."
 
+[messages.settings_active_renderer_cpu]
+context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: Graphics note when windows are drawn on the CPU (Linux) and no GPU is in use. presenter is the window-system path, verbatim and untranslated, such as 'wl_shm (Wayland)' or 'softbuffer (X11 SHM)'."
+args = [{ name = "presenter", type = "str" }]
+
 [messages.settings_category_agents]
 context = "crates/kettle-ui/src/settings.rs categories(): Settings category tab name. Settings for AI agents that use Kettle."
 
@@ -1457,6 +1454,9 @@ context = "crates/kettle-ui/src/settings.rs categories(): Settings row label. Gr
 
 [messages.settings_field_gpu_device]
 context = "crates/kettle-ui/src/settings.rs categories(): Settings row label."
+
+[messages.settings_field_renderer]
+context = "crates/kettle-ui/src/settings.rs categories(): Settings row label for the `renderer` key: whether frames are drawn by the CPU or the GPU. Values are Automatic, CPU and GPU."
 
 [messages.settings_field_gpu_force_software]
 context = "crates/kettle-ui/src/settings.rs categories(): Settings row label."
@@ -1558,8 +1558,17 @@ context = "crates/kettle-ui/src/app.rs settings_hints: footer key hint, after g/
 [messages.settings_hint_field]
 context = "crates/kettle-ui/src/app.rs settings_hints: footer key hint, after ↑↓: move between rows. Lowercase, one or two words."
 
+[messages.settings_keybind_clear_scrollback]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `clear_scrollback` action."
+
 [messages.settings_keybind_close_pane]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `close_pane` action."
+
+[messages.settings_keybind_close_tab]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `close_tab` action."
+
+[messages.settings_keybind_close_window]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `close_window` action."
 
 [messages.settings_keybind_command_palette]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `command_palette` action."
@@ -1567,8 +1576,44 @@ context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `
 [messages.settings_keybind_copy]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `copy` action."
 
+[messages.settings_keybind_decrease_font_size]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `decrease_font_size` action."
+
+[messages.settings_keybind_equalize_splits]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `equalize_splits` action."
+
+[messages.settings_keybind_focus_down]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:down` action."
+
+[messages.settings_keybind_focus_left]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:left` action."
+
+[messages.settings_keybind_focus_right]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:right` action."
+
+[messages.settings_keybind_focus_up]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `goto_split:up` action."
+
+[messages.settings_keybind_hint_mode]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `hint_mode` action."
+
+[messages.settings_keybind_increase_font_size]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `increase_font_size` action."
+
+[messages.settings_keybind_jump_next_prompt]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `jump_to_prompt_next` action."
+
+[messages.settings_keybind_jump_prev_prompt]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `jump_to_prompt_prev` action."
+
+[messages.settings_keybind_new_ssh]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `new_ssh` action."
+
 [messages.settings_keybind_new_tab]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `new_tab` action."
+
+[messages.settings_keybind_new_window]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `new_window` action."
 
 [messages.settings_keybind_next_tab]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `next_tab` action."
@@ -1576,11 +1621,23 @@ context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `
 [messages.settings_keybind_open_settings]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `open_settings` action."
 
+[messages.settings_keybind_open_theme_picker]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `open_theme_picker` action."
+
 [messages.settings_keybind_paste]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `paste` action."
 
 [messages.settings_keybind_previous_tab]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `previous_tab` action."
+
+[messages.settings_keybind_reload_config]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `reload_config` action."
+
+[messages.settings_keybind_reset_font_size]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `reset_font_size` action."
+
+[messages.settings_keybind_select_all]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `select_all` action."
 
 [messages.settings_keybind_split_down]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `split_down` action."
@@ -1590,6 +1647,9 @@ context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `
 
 [messages.settings_keybind_start_search]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `start_search` action."
+
+[messages.settings_keybind_toggle_vi_mode]
+context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `toggle_vi_mode` action."
 
 [messages.settings_keybind_toggle_zoom]
 context = "crates/kettle-ui/src/settings.rs categories(): Keybinds row for the `toggle_zoom` action."
@@ -1649,20 +1709,29 @@ context = "crates/kettle-ui/src/app.rs codex_note: Settings footer under the Cod
 [messages.settings_note_codex_unsupported]
 context = "crates/kettle-ui/src/app.rs codex_note: Settings footer under the Codex previews row on a system where the integration cannot run."
 
-[messages.settings_note_language]
-context = "crates/kettle-ui/src/app.rs settings_footer_note: footer note while the Language row is focused. A new window keeps the current language; only a restart changes it."
-
 [messages.settings_note_language_pending]
 context = "crates/kettle-ui/src/app.rs settings_footer_note: footer note after the saved language differs from the one Kettle is running in. Infinitive in Spanish, like the other notes."
 
 [messages.settings_note_new_shells]
 context = "crates/kettle-ui/src/app.rs settings_footer_note: shown on the Completion overlay row."
 
+[messages.settings_note_graphics_restart]
+context = "Settings footer after saving a renderer or GPU policy change that applies on the next launch."
+
+[messages.settings_note_gpu_discovery_skipped]
+context = "GPU device row description when the CPU renderer is active and adapter discovery was skipped."
+
+[messages.settings_note_keybind_actions]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: footer hint shown when a Keybinds row has focus."
+
 [messages.settings_note_restart]
 context = "crates/kettle-ui/src/app.rs settings_footer_note: a change needs a new renderer."
 
 [messages.settings_press_chord]
 context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: shown in a Keybinds row while it waits for a key combination. Keep Esc."
+
+[messages.settings_capture_needs_modifier]
+context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: replaces settings_press_chord in a Keybinds or global hotkey row after a key pressed without Ctrl, Alt, Shift or Cmd was refused; the row still waits for a combination. A modifier is a key held with another, such as Ctrl. Keep Esc. Fits about 38 columns."
 
 [messages.settings_value_always]
 context = "crates/kettle-ui/src/settings.rs read(): Settings value."
@@ -1762,6 +1831,10 @@ context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: the R
 context = "crates/kettle-ui/src/app/accessibility.rs: screen-reader name of the Reset button for the selected Settings row. setting is the row's label, value the default it would restore, as the row shows values (for example 14 px, Off). The button is marked unavailable while the row already holds that default."
 args = [{ name = "setting", type = "str" }, { name = "value", type = "str" }]
 
+[messages.settings_a11y_change]
+context = "crates/kettle-ui/src/app/accessibility.rs: screen-reader name of the button over the selected Settings row's value control that changes it as a left-click on the row does: turns a switch on or off, moves a choice to its next value, steps a number up, or opens the row's editor, theme picker or shortcut capture. setting is the row's label. Needs screen-reader second pass."
+args = [{ name = "setting", type = "str" }]
+
 [messages.settings_value_right]
 context = "crates/kettle-ui/src/settings.rs read(): Settings value. Tab bar position set in the config file."
 
@@ -1808,17 +1881,6 @@ context = "crates/kettle-ui/src/settings.rs read(): Settings value."
 context = "crates/kettle-ui/src/mux.rs tab_labels: tab bar label of a tab with no title and no known directory. number counts tabs from 1. Lowercase, like the English."
 args = [{ name = "number", type = "u64" }]
 
-[messages.update_chip_available]
-context = "crates/kettle-ui/src/app/chrome.rs update_chip_label: the update chip in the tab bar, a new release. Keep it short. tag is a release tag such as v5.2.0."
-args = [{ name = "tag", type = "str" }]
-
-[messages.update_chip_restart]
-context = "crates/kettle-ui/src/app/chrome.rs update_chip_label: the update chip when a newer version is installed than this window runs. Keep it short. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
-[messages.update_chip_failed]
-context = "crates/kettle-ui/src/app/chrome.rs update_chip_label: the update chip after automatic installs failed. Keep it short."
-
 [messages.update_fact_available]
 context = "crates/kettle-ui/src/update_notice.rs fact_rows: menu and About row. tag is a release tag; 'versión' is feminine."
 args = [{ name = "tag", type = "str" }]
@@ -1846,14 +1908,6 @@ args = [{ name = "tag", type = "str" }]
 context = "crates/kettle-ui/src/update_notice.rs fact_rows: after the installed-version row, Linux and Windows. tag is a release tag."
 args = [{ name = "tag", type = "str" }]
 
-[messages.update_restart_quit_macos]
-context = "crates/kettle-ui/src/update_notice.rs fact_rows: after the installed-version row on macOS, where a Dock click returns to the running app. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
-[messages.update_menu_whats_new]
-context = "crates/kettle-ui/src/app/menus.rs open_update_menu: menu row that opens the release page. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
 [messages.update_menu_dismiss]
 context = "crates/kettle-ui/src/app/menus.rs open_update_menu: menu row that hides the update notice."
 
@@ -1866,22 +1920,6 @@ args = [{ name = "tag", type = "str" }]
 
 [messages.palette_dismiss_update]
 context = "crates/kettle-ui/src/app.rs palette_entries: command palette row while an update notice is active."
-
-[messages.update_a11y_restart]
-context = "crates/kettle-ui/src/app/accessibility.rs: screen-reader name of the update chip when a newer version is installed. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
-[messages.update_a11y_failed]
-context = "crates/kettle-ui/src/app/accessibility.rs: screen-reader name of the update chip after automatic installs failed. tag is a release tag."
-args = [{ name = "tag", type = "str" }]
-
-[messages.menu_a11y_update]
-context = "crates/kettle-ui/src/app.rs: screen-reader name of the update chip's menu."
-
-[messages.update_a11y_available]
-context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the update banner. tag is a version such as v5.0.0."
-args = [{ name = "tag", type = "str" }]
-
 
 [messages.window_title_gpu_lost]
 context = "crates/kettle-ui/src/app.rs redraw: window title while Kettle recovers from a lost GPU device (a driver reset). kettle is the product name, kept lowercase; keep the hyphen separators."
@@ -2143,9 +2181,6 @@ context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane
 [messages.media_lane_notice_rendering]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer while a diagram is rendered again for the background the user chose; the old picture stays until then."
 
-[messages.media_lane_a11y_play_preview]
-context = "crates/kettle-ui/src/app.rs: screen-reader name and tooltip of a preview lane's button that starts a silent preview of a video: eight frames from across it, shown in turn. No sound plays."
-
 [messages.media_lane_a11y_stop_preview]
 context = "crates/kettle-ui/src/app.rs: screen-reader name and tooltip of the same button while the preview plays; pressing it shows the poster again."
 
@@ -2384,6 +2419,9 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_field_gpu_device]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_field_renderer]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under the Renderer label; English budget 70 characters. Ellipsized in narrow panels. The change applies when Kettle next starts."
+
 [messages.settings_description_field_gpu_force_software]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
@@ -2450,7 +2488,16 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_field_window_padding]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_clear_scrollback]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_close_pane]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_close_tab]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_close_window]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_command_palette]
@@ -2459,7 +2506,43 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_keybind_copy]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_decrease_font_size]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_equalize_splits]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_down]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_left]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_right]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_focus_up]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_hint_mode]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_increase_font_size]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_jump_next_prompt]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_jump_prev_prompt]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_new_ssh]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_new_tab]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_new_window]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_next_tab]
@@ -2468,10 +2551,22 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_keybind_open_settings]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_open_theme_picker]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_paste]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_previous_tab]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_reload_config]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_reset_font_size]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_keybind_select_all]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_keybind_split_down]
@@ -2483,15 +2578,20 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 [messages.settings_description_keybind_start_search]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
 
+[messages.settings_description_keybind_toggle_vi_mode]
+context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
 [messages.settings_description_keybind_toggle_zoom]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_search_results]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_title: the Settings panel's title while the search field holds a query, in place of the open category's name; the results below come from every category. A heading."
 
 [messages.settings_search_placeholder]
 context = "crates/kettle-ui/src/settings.rs: Settings search input placeholder and accessible name."
 
 [messages.settings_no_matches]
 context = "crates/kettle-ui/src/settings.rs: Settings search empty result."
-
 
 [messages.settings_a11y_search]
 context = "crates/kettle-ui/src/app/accessibility.rs: Settings search TextInput name, read without the screen."
@@ -2559,51 +2659,38 @@ context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar Window menu comman
 [messages.macos_menu_move_tab_to_new_window]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar Window menu command that moves the active tab, with its running programs, into a new window."
 
-
 [messages.macos_menu_help]
 context = "crates/kettle-ui/src/macos_menu.rs: title of the macOS menu bar's Help menu, the last menu. macOS adds its menu search field to it."
-
 
 [messages.macos_menu_kettle_help]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Help menu command that opens Kettle's README in the web browser. Kettle is the product name."
 
-
 [messages.macos_menu_keyboard_shortcuts]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Help menu command that opens the searchable list of every command with a keyboard shortcut. macOS title case in English; Spanish macOS menus use sentence case."
-
 
 [messages.macos_menu_ssh_launcher]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Shell menu command that opens the SSH host picker. macOS title case in English; Spanish macOS menus use sentence case."
 
-
 [messages.macos_menu_quick_select]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Edit menu command that labels the links, paths and hashes on screen so one can be picked by typing its label. macOS title case in English."
-
 
 [messages.macos_menu_quick_terminal]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS View menu command that shows or hides the drop-down quick terminal. macOS title case in English."
 
-
 [messages.macos_menu_minimize]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Window menu command that minimizes the front window to the Dock, the system's standard item."
-
 
 [messages.macos_menu_zoom_window]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Window menu command that toggles the front window between its size and filling the screen, the system's standard item (as the green title-bar button does with Option held). Not the pane zoom."
 
-
 [messages.macos_menu_bring_all_to_front]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS Window menu command that brings all of Kettle's windows in front of other apps, the system's standard item."
-
 
 [messages.macos_menu_exit_fullscreen]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS View menu title of the full-screen command while the front window is full screen; the other state reads macos_menu_fullscreen."
 
 [messages.confirm_paste_heading]
 context = "Terminal paste confirmation or terminal context-menu category in kettle-ui. Preview is bounded and controls are escaped."
-[messages.confirm_paste_body]
-context = "Terminal paste confirmation or terminal context-menu category in kettle-ui. Preview is bounded and controls are escaped."
-args = [{ name = "lines", type = "str" }, { name = "escapes", type = "str" }, { name = "controls", type = "str" }, { name = "preview", type = "str" }]
 [messages.confirm_paste_one_line]
 context = "Terminal paste confirmation or terminal context-menu category in kettle-ui. Preview is bounded and controls are escaped."
 [messages.menu_select_all]
@@ -2735,7 +2822,7 @@ context = "crates/kettle-ui: Settings position description."
 context = "crates/kettle-ui: Settings size description."
 
 [messages.quick_terminal_animation_description]
-context = "crates/kettle-ui: Settings animation description."
+context = "crates/kettle-ui: Settings > Quick terminal > Animation row description. Motion is reduced by the reduce-motion setting or, by default, the system's Reduce Motion."
 
 [messages.quick_terminal_autohide_description]
 context = "crates/kettle-ui: Settings autohide description."
@@ -2766,6 +2853,18 @@ context = "crates/kettle-ui/src/settings.rs: description of Automatic, On and Of
 
 [messages.tab_new_options]
 context = "Tab-strip dropdown tooltip. Opens shell choices and tab options."
+
+[messages.tab_scroll_previous]
+context = "crates/kettle-ui/src/app/chrome.rs strip_tooltip: tooltip of the tab strip's back overflow arrow (a chevron at the start of a top or bottom strip, above the rows of a side strip). A press selects the previous tab, which scrolls the strip. Followed by the shortcut when one is bound."
+
+[messages.tab_scroll_next]
+context = "crates/kettle-ui/src/app/chrome.rs strip_tooltip: tooltip of the tab strip's forward overflow arrow. A press selects the next tab, which scrolls the strip. Followed by the shortcut when one is bound."
+
+[messages.tab_scroll_left]
+context = "crates/kettle-ui/src/app/chrome.rs strip_tooltip: tooltip of the macOS title-bar tab strip's left overflow arrow. A press scrolls the strip one tab toward its start and leaves the selected tab as it is."
+
+[messages.tab_scroll_right]
+context = "crates/kettle-ui/src/app/chrome.rs strip_tooltip: tooltip of the macOS title-bar tab strip's right overflow arrow. A press scrolls the strip one tab toward its end and leaves the selected tab as it is."
 
 [messages.menu_new_window_profile]
 context = "crates/kettle-ui/src/app/menus.rs and macos_menu.rs: Profile submenu title in the new-tab dropdown and the macOS Shell menu. Each profile opens a new window in a separate process, never a tab, so the title says window."
@@ -2907,7 +3006,10 @@ plural = "count"
 context = "crates/kettle-ui/src/app/hints.rs or links.rs: Opening gesture in hovered link status, link-single-click enabled."
 
 [messages.mouse_override_hint]
-context = "crates/kettle-ui/src/app/notices.rs and menus.rs: brief pane notice after a right-click went to a program that uses the mouse (a full-screen editor, htop, tmux), and the first row of the menu Shift+right-click opens over such a program. Shift is the keyboard key. Also names a screen-reader live region. Never name the product."
+context = "crates/kettle-ui/src/app/notices.rs: brief pane notice after a right-click went to a program that uses the mouse (a full-screen editor, htop, tmux). Shift is the keyboard key. Also names a screen-reader live region. Never name the product."
+
+[messages.mouse_override_menu_hint]
+context = "crates/kettle-ui/src/app/menus.rs: short reminder at the top of the menu opened with Shift+right-click when the terminal program has mouse reporting enabled. Name both gestures and their results. Keep Shift as the key name. A screen reader reads the entire reminder as one item."
 
 [messages.font_size_chip]
 context = "crates/kettle-ui/src/app/layout.rs font_size_chip_label: the chip shown in the middle of the window for a moment after the font is made larger, smaller or reset, and the screen-reader live region that announces it. size is the new font size in points, a number such as 14 or 13.5 (no unit), already written with the language's decimal separator (13,5 in Spanish); cols and rows are the terminal's new width in columns and height in rows. Use the same words as the Font size setting."
@@ -2942,6 +3044,9 @@ args = [{ name = "plain", type = "str" }, { name = "alternate", type = "str" }]
 [messages.hint_legend_plain]
 context = "crates/kettle-ui/src/app/hints.rs or links.rs: Hint-mode instructions when Shift does not change the action."
 args = [{ name = "plain", type = "str" }]
+
+[messages.hint_none]
+context = "crates/kettle-ui/src/app/hints.rs no_hints_status: brief pane status, shown for three seconds along the bottom of the pane, when quick select (palette_hint_mode) found nothing on screen to label: no URL, path, git hash or IP address. The hints are the labels quick select puts on those (etiquetas in Spanish, as in palette_hint_mode). Also a polite screen-reader Status."
 
 [messages.settings_category_sessions]
 context = "crates/kettle-ui/src/settings.rs, session_content.rs: Settings category for saved workspace and terminal output."
@@ -3101,8 +3206,20 @@ plural = "count"
 [messages.a11y_main_menu]
 context = "crates/kettle-ui/src/app/accessibility.rs and chrome.rs: name and tooltip of the ≡ button in Kettle's GNOME header bar, the window's primary menu (new tabs, profiles, layouts, Settings, About)."
 
+[messages.menu_profiles_pending]
+context = "crates/kettle-ui/src/app/profiles.rs and macos_menu.rs: Non-action profile status, also used in the pinned command-palette status band independently of the query. Discovery had not completed when this surface opened; it keeps that snapshot until reopened. Do not imply that the completed list is empty."
+
+[messages.picker_profiles_pending]
+context = "crates/kettle-ui/src/app/profiles.rs: Compact past-tense command-palette header status outside ranked actions, shown alongside keyboard guidance. Discovery had not completed when this palette opened. Keep it short; reopening takes the latest completed snapshot."
+
+[messages.notify_profile_launch_busy]
+context = "crates/kettle-ui/src/app/profiles.rs: Notification body when another launch validation already holds this App's admission permit. The user can retry once the scan/spawn completes; an already running child does not occupy admission."
+
 [messages.a11y_header_find]
 context = "crates/kettle-ui/src/app/accessibility.rs and chrome.rs: name and tooltip of the magnifier button in Kettle's GNOME header bar, beside the ≡ main menu. It opens Find (search in the terminal's output and history) and closes it again; screen readers also report it pressed while Find is open. The tooltip adds the bound shortcut after it. Needs screen-reader second pass."
+
+[messages.a11y_tab_toolbar]
+context = "crates/kettle-ui/src/app/accessibility.rs: screen-reader name of the toolbar beside the tab list that holds the tab strip's own buttons: New tab, the new-tab menu, the macOS Settings gear, and in Kettle's GNOME header bar Find, the main menu and the window buttons. Never painted. Needs screen-reader second pass."
 
 [messages.notification_toast_sourced]
 context = "crates/kettle-ui/src/app/notification_toast.rs: the first line of the in-window notification toast a program raised (OSC 9, OSC 777 or kettle.notify). source is the title of the tab it came from, message the program's own text, both shown verbatim. Keep the punctuation that separates them."
@@ -3398,6 +3515,21 @@ context = "crates/kettle-ui/src/settings.rs: Settings row in Behavior for the os
 [messages.settings_description_field_osc52]
 context = "crates/kettle-ui/src/settings.rs: Settings description; English budget 70 characters. Keep OSC 52."
 
+[messages.settings_field_ask_before_closing]
+context = "crates/kettle-ui/src/settings.rs: Settings row in Behavior for the ask-before-closing key."
+
+[messages.settings_description_field_ask_before_closing]
+context = "crates/kettle-ui/src/settings.rs: Settings description; English budget 70 characters."
+
+[messages.settings_value_when_running]
+context = "crates/kettle-ui/src/settings.rs: Ask before closing value when ask-before-closing = busy."
+
+[messages.settings_value_running_or_multiple]
+context = "crates/kettle-ui/src/settings.rs: Ask before closing value when ask-before-closing = busy-or-multiple."
+
+[messages.settings_value_multiple_terminals]
+context = "crates/kettle-ui/src/settings.rs: Ask before closing value when ask-before-closing = multiple-terminals."
+
 [messages.settings_value_copy_only]
 context = "crates/kettle-ui/src/settings.rs: value of Clipboard access by programs: programs may set the clipboard and may not read it (osc52 = copy)."
 
@@ -3480,6 +3612,9 @@ plural = "count"
 [messages.scrollback_a11y_viewing]
 context = "crates/kettle-ui/src/app/accessibility.rs scrollback_accessibility_nodes: polite status a screen reader speaks once when the focused pane is scrolled back into its history, away from live output. It carries no line count on purpose, so further scrolling is not announced again."
 
+[messages.vi_mode_chip]
+context = "crates/kettle-render/src/scrollback.rs vi_mode_chip: small chip at the top right of a pane (or its bottom right) while vi mode is on, the keyboard mode that moves a cursor through the pane's text and history to select it (the palette's palette_toggle_vi_mode). It shows only where the cells under it are blank. vi is the name of the text editor whose keys the mode uses; keep it lowercase. Not read by screen readers."
+
 [messages.quick_portal_unset]
 context = "crates/kettle-ui/src/quick_terminal/portal.rs: Wayland shortcut status, value or platform note in Settings. Enter and Delete name keys; kettle quick-terminal is a literal command."
 
@@ -3553,4 +3688,7 @@ context = "Settings section heading; not a focusable field or search term."
 context = "Settings section heading; not a focusable field or search term."
 
 [messages.settings_group_tools]
+context = "Settings section heading; not a focusable field or search term."
+
+[messages.settings_group_text_size]
 context = "Settings section heading; not a focusable field or search term."

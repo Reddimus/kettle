@@ -79,6 +79,98 @@ pub(crate) fn set_chrome_text<'a>(
     }
 }
 
+#[cfg(test)]
+mod scalar_grapheme_classification_tests {
+    use super::emoji_text;
+    use crate::headless_tests::snapshot_of;
+    use crate::{PaneSnapshot, Rgb, ShapedRow};
+    use alacritty_terminal::term::cell::Flags;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn scalar_row(input: &str) -> (PaneSnapshot, String) {
+        let snap = snapshot_of(8, 1, input.as_bytes());
+        assert!(!snap.has_graphemes());
+        assert!(!snap.has_rtl());
+        let mut text = String::new();
+        // These default-style cells share the run that build_pane concatenates.
+        for cell in snap.cells.iter().filter(|cell| cell.line == 0) {
+            assert_eq!(cell.fg, snap.cells[0].fg);
+            assert!(!cell.flags.intersects(Flags::BOLD | Flags::ITALIC));
+            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                text.push(cell.c);
+                text.extend(cell.zerowidth());
+            }
+        }
+        let runs = [(text, Rgb::new(255, 255, 255), false, false)];
+        let shaped = ShapedRow::of(&runs);
+        assert_eq!(shaped.runs, 1);
+        let text = shaped.text(0, &runs[0].0).to_owned();
+        (snap, text)
+    }
+
+    #[test]
+    fn scalar_snapshot_caret_selector_before_thai_keeps_text_classification() {
+        let input = "A\u{600}\u{a8fa}\u{fe0f}\u{e33}";
+        let (snap, text) = scalar_row(input);
+        assert!(snap.has_emoji(), "the row reaches the custom glyph emitter");
+        assert_eq!(text, input);
+        let groups: Vec<_> = text.graphemes(true).collect();
+        assert_eq!(groups, ["A", "\u{600}\u{a8fa}\u{fe0f}\u{e33}"]);
+        assert!(
+            !emoji_text(groups[1]),
+            "the scalar Thai group must not request emoji fitting"
+        );
+        assert_eq!(alacritty_terminal::term::grapheme_base_offset(groups[1]), 8);
+    }
+
+    #[test]
+    fn scalar_snapshot_retained_caret_before_modifier_keeps_emoji_classification() {
+        let input = "A\u{a8fa}\u{1f3fb}";
+        let (snap, text) = scalar_row(input);
+        assert!(snap.has_emoji());
+        assert_eq!(text, input);
+        let groups: Vec<_> = text.graphemes(true).collect();
+        assert_eq!(groups, ["A", "\u{a8fa}\u{1f3fb}"]);
+        assert!(
+            emoji_text(groups[1]),
+            "the scalar modifier group must retain emoji fitting"
+        );
+        assert_eq!(alacritty_terminal::term::grapheme_base_offset(groups[1]), 3);
+    }
+
+    #[test]
+    fn scalar_snapshot_fresh_cursor_modifier_overwrites_unattached_caret() {
+        let (snap, text) = scalar_row("\u{a8fa}\u{1f3fb}");
+        assert_eq!(snap.cursor.point.column.0, 2);
+        assert_eq!(snap.cells[0].c, '\u{1f3fb}');
+        assert!(snap.cells[0].zerowidth().is_empty());
+        assert_eq!(text, "\u{1f3fb}");
+        assert!(emoji_text(&text));
+    }
+
+    #[test]
+    fn owned_snapshot_caret_stays_the_shaping_anchor_after_mode_is_disabled() {
+        let snap = snapshot_of(
+            8,
+            1,
+            "\x1b[?2027h\u{600}\u{a8fa}\u{fe0f}\u{e33}\x1b[?2027lX".as_bytes(),
+        );
+        let cell = &snap.cells[0];
+        assert!(cell.flags.contains(Flags::GRAPHEME));
+        assert!(cell.flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(snap.cells[2].c, 'X');
+        let text: String = std::iter::once(cell.c)
+            .chain(cell.zerowidth().iter().copied())
+            .collect();
+        assert_eq!(text, "\u{600}\u{a8fa}\u{fe0f}\u{e33}");
+        assert_eq!(
+            alacritty_terminal::term::grapheme_shaping_base_offset(&text),
+            2
+        );
+        assert_eq!(alacritty_terminal::term::grapheme_base_offset(&text), 8);
+    }
+}
+
 /// Preserve aspect ratio and center ink inside the grid-owned rectangle.
 pub(crate) fn fit_emoji((x, y, w, h): super::Rect4, ink: (f32, f32)) -> super::Rect4 {
     let scale = (w / ink.0).min(h / ink.1);
@@ -128,6 +220,78 @@ pub(crate) fn fit_emoji_pixels(area: super::Rect4, ink: (f32, f32)) -> Option<[i
     Some([
         (left + ((room_w - width) / 2.0).floor()) as i32,
         (top + ((room_h - height) / 2.0).floor()) as i32,
+        width as i32,
+        height as i32,
+    ])
+}
+
+/// Whether `ch` is a one-column symbol: looked for in the symbol faces when
+/// the configured font lacks it ([`GraphemeTextCache::symbol_face`]), and
+/// fitted to its cell when its face draws it wider ([`fit_symbol_pixels`]).
+///
+/// These are the symbol blocks (arrows, mathematical, technical, geometric,
+/// miscellaneous symbols, dingbats and the like), which usually come from a
+/// fallback face drawn at its own advance: STIX Two Math's U+26A0 is two and a
+/// half columns. A script's letters and digits are not, nor is ASCII, so
+/// italic and script overhangs keep their ink. Nor are box drawing, blocks,
+/// braille and legacy computing, which tile their cells, or the Private Use
+/// Area, whose Nerd Font icons are drawn wider than their cell on purpose.
+pub(crate) fn fitted_symbol(ch: char) -> bool {
+    use unicode_width::UnicodeWidthChar;
+    matches!(
+        u32::from(ch),
+        0x2010..=0x24FF | 0x25A0..=0x27FF | 0x2900..=0x2BFF | 0x2E00..=0x2E7F | 0x1F000..=0x1FAFF
+    ) && ch.width() == Some(1)
+}
+
+/// How the grid draws a [`fitted_symbol`] glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SymbolFit {
+    /// As shaped: its ink keeps to its column.
+    Natural,
+    /// As shaped, moved to `x`: centred in its column.
+    Moved(i32),
+    /// Scaled to `[x, y, width, height]`: centred in its column.
+    Scaled([i32; 4]),
+}
+
+/// Where a [`fitted_symbol`] glyph whose shaped-size image the grid would
+/// draw at `ink` (`[x, y, width, height]`, whole pixels) goes in its
+/// one-column `cell` (`x, y, column width, row height`).
+///
+/// Ink within an eighth of a column (at least a pixel) of the column's edges
+/// is the font's own: antialiasing, or a symbol drawn edge to edge. Wider ink
+/// is centred in the column, scaled down at its aspect ratio when it does not
+/// fit, so it never reaches the next cell. A scaled image keeps its vertical
+/// middle, where its font put it on the line, inside the cell's
+/// [`emoji_box`].
+pub(crate) fn fit_symbol_pixels(cell: super::Rect4, ink: [f32; 4]) -> SymbolFit {
+    const SLACK: f32 = 1e-3;
+    let (x, _, w, _) = cell;
+    let (left, right) = ((x - SLACK).ceil(), (x + w + SLACK).floor());
+    let [ix, iy, iw, ih] = ink;
+    let overhang = (w / 8.0).max(1.0);
+    let room_w = right - left;
+    if (ix >= left - overhang && ix + iw <= right + overhang)
+        || !(room_w >= 1.0 && iw > 0.0 && ih > 0.0)
+    {
+        return SymbolFit::Natural;
+    }
+    if iw <= room_w {
+        return SymbolFit::Moved((left + ((room_w - iw) / 2.0).floor()) as i32);
+    }
+    let (_, y, _, h) = emoji_box(cell);
+    let (top, bottom) = ((y - SLACK).ceil(), (y + h + SLACK).floor());
+    let room_h = (bottom - top).max(1.0);
+    let scale = (room_w / iw).min(room_h / ih);
+    let width = (iw * scale).round().clamp(1.0, room_w);
+    let height = (ih * scale).round().clamp(1.0, room_h);
+    let y = (iy + (ih - height) / 2.0)
+        .round()
+        .clamp(top, (top + room_h - height).max(top));
+    SymbolFit::Scaled([
+        (left + ((room_w - width) / 2.0).floor()) as i32,
+        y as i32,
         width as i32,
         height as i32,
     ])
@@ -186,9 +350,14 @@ pub(crate) fn emoji_cursor_transform(
 ///
 /// A colour-emoji face is deliberately absent: it is what these steer away
 /// from. Only a family the system actually has is used, so an unusual install
-/// keeps its existing fallback cascade rather than tofu-boxing anything.
+/// keeps its existing fallback cascade rather than tofu-boxing anything. A
+/// cell tries its own font and [`MONO_SYMBOL_FAMILIES`] first.
+///
+/// On macOS, Apple Symbols' glyphs are sized for a line of text, while STIX
+/// Two Math, the only one with U+23FA, draws many symbols over two columns
+/// wide (U+26A0 is two and a half), so it comes last.
 #[cfg(target_os = "macos")]
-const TEXT_SYMBOL_FAMILIES: &[&str] = &["STIX Two Math", "Apple Symbols"];
+const TEXT_SYMBOL_FAMILIES: &[&str] = &["Apple Symbols", "STIX Two Math"];
 
 #[cfg(target_os = "windows")]
 const TEXT_SYMBOL_FAMILIES: &[&str] = &["Segoe UI Symbol"];
@@ -200,6 +369,20 @@ const TEXT_SYMBOL_FAMILIES: &[&str] = &[
     "Symbola",
     "DejaVu Sans",
 ];
+
+/// The system's stock monospaced faces, tried for a symbol the configured
+/// font lacks before any other face: their symbols are drawn for a terminal
+/// cell. cosmic-text's own cascade tries proportional faces first (`.SF NS`
+/// on macOS, Noto Sans and DejaVu Sans elsewhere), while Core Text, which
+/// macOS terminals use, falls back to Menlo first.
+#[cfg(target_os = "macos")]
+pub(crate) const MONO_SYMBOL_FAMILIES: &[&str] = &["Menlo"];
+
+#[cfg(target_os = "windows")]
+pub(crate) const MONO_SYMBOL_FAMILIES: &[&str] = &["Consolas"];
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) const MONO_SYMBOL_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Noto Sans Mono"];
 
 /// The codepoint the candidate faces are probed with.
 ///
@@ -276,16 +459,49 @@ fn first_family_with(
 }
 
 /// VS15 may request a text glyph even for default emoji. Use a verified
-/// monochrome face that covers the cluster's spacing scalars; otherwise the
-/// caller can draw a replacement without changing the stored grid text.
+/// monochrome face that covers the cluster's spacing scalars: the cell's own,
+/// a [`MONO_SYMBOL_FAMILIES`] one, then a [`TEXT_SYMBOL_FAMILIES`] one.
+/// Otherwise the caller can draw a replacement without changing the stored
+/// grid text.
 pub(crate) fn grapheme_text_family(
     font_system: &mut FontSystem,
     primary: &str,
     base: char,
     marks: &[char],
 ) -> Option<String> {
+    first_monochrome_family(
+        font_system,
+        std::iter::once(primary)
+            .chain(MONO_SYMBOL_FAMILIES.iter().copied())
+            .chain(TEXT_SYMBOL_FAMILIES.iter().copied()),
+        base,
+        marks,
+    )
+}
+
+/// The first of `primary` and [`MONO_SYMBOL_FAMILIES`] with a monochrome face
+/// that has `ch`.
+fn monospaced_symbol_family(
+    font_system: &mut FontSystem,
+    primary: &str,
+    ch: char,
+) -> Option<String> {
+    first_monochrome_family(
+        font_system,
+        std::iter::once(primary).chain(MONO_SYMBOL_FAMILIES.iter().copied()),
+        ch,
+        &[],
+    )
+}
+
+fn first_monochrome_family<'a>(
+    font_system: &mut FontSystem,
+    families: impl IntoIterator<Item = &'a str>,
+    base: char,
+    marks: &[char],
+) -> Option<String> {
     use unicode_width::UnicodeWidthChar;
-    for family in std::iter::once(primary).chain(TEXT_SYMBOL_FAMILIES.iter().copied()) {
+    for family in families {
         let ids: Vec<_> = font_system
             .db()
             .faces()
@@ -369,6 +585,46 @@ impl GraphemeTextCache {
         self.resolve_with(primary, base, marks, || {
             grapheme_text_family(fonts, primary, base, marks).map(Arc::from)
         })
+    }
+
+    /// The family a cell set in `primary` asks for to draw its one-column
+    /// `ch`, or `None` to leave `ch` to `primary` and the cascade. `qualified`
+    /// is a U+FE0F after it, which asks for the emoji face instead.
+    ///
+    /// The configured font's own symbol is sized for its cells, so it comes
+    /// first. A text-presentation codepoint
+    /// ([`single_column_text_presentation`]) is looked up as with U+FE0E,
+    /// which is what it means, and `text_face`, the face
+    /// [`resolve_text_symbol_family`] chose, is asked for when no face has it,
+    /// which keeps it off the colour-emoji face. Any other [`fitted_symbol`],
+    /// or any symbol on a system without that face, goes only to a
+    /// [`MONO_SYMBOL_FAMILIES`] face, or to the cascade when none has it.
+    pub(crate) fn symbol_face(
+        &mut self,
+        fonts: &mut FontSystem,
+        primary: &str,
+        ch: char,
+        qualified: bool,
+        text_face: Option<&str>,
+    ) -> Option<Arc<str>> {
+        if qualified || ch.is_ascii() {
+            return None;
+        }
+        let presentation = single_column_text_presentation(ch);
+        let family = match text_face {
+            Some(fallback) if presentation => self
+                .resolve(fonts, primary, ch, &['\u{FE0E}'])
+                .or_else(|| Some(Arc::from(fallback))),
+            _ if presentation || fitted_symbol(ch) => {
+                // VS15 graphemes always carry their selector, so this key is
+                // the monospaced lookup's alone.
+                self.resolve_with(primary, ch, &[], || {
+                    monospaced_symbol_family(fonts, primary, ch).map(Arc::from)
+                })
+            }
+            _ => None,
+        };
+        family.filter(|family| **family != *primary)
     }
 
     fn clear(&mut self) {
@@ -506,8 +762,9 @@ impl Renderer {
         self.font_size
     }
 
-    /// The face this renderer requests for codepoints Unicode renders as text,
-    /// or `None` when the system has no candidate that carries them.
+    /// The face this renderer requests for codepoints Unicode renders as text
+    /// when neither the configured font nor a monospaced system face has
+    /// them, or `None` when the system has no candidate that carries them.
     ///
     /// Surfaced through `ui_geometry` because the answer depends entirely on
     /// which fonts the host has. A verification scenario that asserts the
@@ -537,6 +794,9 @@ impl Renderer {
         self.scale = s;
         self.metrics = metrics_for(self.font_size, s);
         self.remeasure_cell();
+        // A CPU window's buffer extent depends on the scale (an integer
+        // scale rounds it up to a multiple), even at an unchanged size.
+        self.resize_cpu_surface();
     }
 
     /// Update the primary font family and re-measure the cell. Called by

@@ -18,6 +18,127 @@ pub(super) const ECHO_SETTLE_ENABLED: bool = cfg!(target_os = "macos");
 
 /// Pure (drift-tested in `typed_echo_bypasses_the_output_coalescer`): is
 /// `now` inside the typing-echo window after the last keystroke?
+pub(super) fn collect_search_match_ticks(
+    count_spans: Option<&[kettle_core::SearchSpan]>,
+    count_complete: bool,
+    visible_spans: &[kettle_core::SearchSpan],
+    focused: Option<kettle_core::SearchSpan>,
+    history_origin: u64,
+    history_size: usize,
+) -> Vec<kettle_render::SearchMatchTick> {
+    let complete_count = count_complete.then_some(count_spans).flatten();
+    let use_complete_count = complete_count.is_some_and(|spans| !spans.is_empty());
+    let span_count = if use_complete_count {
+        complete_count.map_or(0, <[kettle_core::SearchSpan]>::len)
+    } else {
+        count_spans.map_or(0, <[kettle_core::SearchSpan]>::len) + visible_spans.len()
+    };
+    if span_count == 0 && focused.is_none() {
+        return Vec::new();
+    }
+    let Ok(history_i64) = i64::try_from(history_size) else {
+        return Vec::new();
+    };
+    let to_row = |line: i32| -> Option<u64> {
+        let rel = i64::from(line).checked_add(history_i64)?;
+        (rel >= 0).then(|| history_origin.saturating_add(rel as u64))
+    };
+    let focused_row = focused.and_then(|span| to_row(span.start.line));
+    let mut rows: Vec<(u64, bool)> =
+        Vec::with_capacity(span_count + usize::from(focused_row.is_some()));
+    if use_complete_count {
+        if let Some(spans) = complete_count {
+            for span in spans {
+                if let Some(row) = to_row(span.start.line) {
+                    rows.push((row, focused == Some(*span) || focused_row == Some(row)));
+                }
+            }
+        }
+    } else {
+        for span in count_spans
+            .into_iter()
+            .flatten()
+            .chain(visible_spans.iter())
+        {
+            if let Some(row) = to_row(span.start.line) {
+                rows.push((row, focused == Some(*span) || focused_row == Some(row)));
+            }
+        }
+    }
+    if let Some(row) = focused_row {
+        rows.push((row, true));
+    }
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    rows.sort_unstable_by_key(|(row, _)| *row);
+    let mut deduped: Vec<kettle_render::SearchMatchTick> = Vec::with_capacity(rows.len());
+    for (row, is_focused) in rows {
+        if let Some(last) = deduped.last_mut()
+            && last.row == row
+        {
+            last.focused |= is_focused;
+        } else {
+            deduped.push(kettle_render::SearchMatchTick {
+                row,
+                focused: is_focused,
+            });
+        }
+    }
+    let limit = kettle_render::MAX_SEARCH_MATCH_TICKS;
+    if deduped.len() <= limit {
+        return deduped;
+    }
+    let n = deduped.len();
+    let mut indices: Vec<usize> = (0..limit).map(|i| (i * (n - 1)) / (limit - 1)).collect();
+    if let Some(focused_idx) = deduped.iter().position(|t| t.focused)
+        && indices.binary_search(&focused_idx).is_err()
+        && let Some((slot, _)) = indices
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, idx)| idx.abs_diff(focused_idx))
+    {
+        indices[slot] = focused_idx;
+        indices.sort_unstable();
+    }
+    indices.into_iter().map(|i| deduped[i]).collect()
+}
+
+pub(super) fn collect_search_match_ticks_cached(
+    s: &crate::search_input::SearchState,
+    history_origin: u64,
+    history_size: usize,
+) -> Vec<kettle_render::SearchMatchTick> {
+    let key = crate::search_input::SearchTickCacheKey {
+        count_token: s.count_scan.as_ref().map(|scan| scan.token),
+        count_complete: s.count_scan.as_ref().is_some_and(|scan| scan.complete),
+        count_len: s.count_scan.as_ref().map_or(0, |scan| scan.spans.len()),
+        visible_key: s.visible_key,
+        visible_len: s.visible.len(),
+        focused: s.focused,
+        history_origin,
+        history_size,
+    };
+    if let Some(cached) = s.tick_cache.borrow().as_ref()
+        && cached.key == key
+    {
+        return cached.ticks.clone();
+    }
+    let ticks = collect_search_match_ticks(
+        s.count_scan.as_ref().map(|scan| scan.spans.as_slice()),
+        key.count_complete,
+        &s.visible,
+        s.focused,
+        history_origin,
+        history_size,
+    );
+    *s.tick_cache.borrow_mut() = Some(crate::search_input::SearchTickCache {
+        key,
+        ticks: ticks.clone(),
+    });
+    ticks
+}
+
 pub(super) fn typed_recently(
     now: std::time::Instant,
     last_typed: Option<std::time::Instant>,
@@ -87,6 +208,140 @@ pub(super) fn context_menu_snapshot_reuse_safe(ws: &WindowState) -> bool {
         && ws.drag_press.is_none()
         && ws.pane_drag.is_none()
         && matches!(&ws.detach_drag, crate::detach::DragState::Idle)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct MediaOverlayInteraction {
+    pub(super) viewer_rect: Option<Rect>,
+    pub(super) pointer: Option<(f32, f32)>,
+    pub(super) scrubbing: bool,
+}
+
+pub(super) fn split_divider_highlight_rect(
+    seam: &crate::mux::SplitSeam,
+    bw: f32,
+    scale: f32,
+    dragging: bool,
+) -> Rect {
+    let thickness = ((if dragging { 3.0 } else { 2.0 }) * scale).max(bw).round();
+    let half = (thickness * 0.5).floor();
+    match seam.dir {
+        crate::mux::Dir::Horizontal => (seam.pos - half, seam.rect.1, thickness, seam.rect.3),
+        crate::mux::Dir::Vertical => (seam.rect.0, seam.pos - half, seam.rect.2, thickness),
+    }
+}
+
+pub(super) fn terminal_pane_status(
+    pane: Rect,
+    cell: (f32, f32),
+    selection_hint: Option<kettle_render::PaneStatus>,
+    hovered_link: Option<&kettle_core::Link>,
+    gesture: &str,
+    hovered_bounds: impl FnOnce(usize) -> Vec<Rect>,
+) -> Option<kettle_render::PaneStatus> {
+    if let Some(mut status) = selection_hint {
+        if hovered_link.is_some() {
+            status.append_selection_link_gesture(cell.0, gesture);
+        }
+        return Some(status);
+    }
+    let link = hovered_link?;
+    kettle_render::link_status_layout(
+        pane,
+        cell,
+        &link_status_target(&link.uri),
+        gesture,
+        &hovered_bounds(link.group),
+    )
+}
+
+pub(super) fn media_overlay_interaction(
+    ws: &WindowState,
+    media_lanes: &[kettle_render::MediaLanePanel],
+) -> MediaOverlayInteraction {
+    let viewer_rect = ws.preview_overlay.and_then(|open| {
+        media_lanes
+            .iter()
+            .find(|lane| lane.pane == open.pane)
+            .map(|lane| lane.rect)
+    });
+    let pointer = (!non_search_modal(ws))
+        .then_some(ws.native_pointer)
+        .flatten()
+        .map(|p| (p.x as f32, p.y as f32));
+    MediaOverlayInteraction {
+        viewer_rect,
+        pointer,
+        scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub),
+    }
+}
+
+pub(super) fn sync_scrollbar_ease_with(
+    ws: &mut WindowState,
+    scrollbar: kettle_config::ScrollbarMode,
+    motion_allowed: bool,
+    now: std::time::Instant,
+) {
+    if scrollbar == kettle_config::ScrollbarMode::Never {
+        ws.last_scrollbar_targets.clear();
+        ws.scrollbar_ease.clear();
+        return;
+    }
+    let active_focus = ws.mux.active_focus();
+    let hover = ws.scrollbar_hover;
+    let dragging = ws.scrollbar_drag_offset.is_some();
+    let visible_panes: Vec<u64> = ws
+        .mux
+        .leaves(ws.mux.active, (0.0, 0.0, 1.0, 1.0))
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    ws.last_scrollbar_targets
+        .retain(|pane_id, _| visible_panes.contains(pane_id));
+    ws.scrollbar_ease
+        .retain(|pane_id, _| visible_panes.contains(pane_id));
+    for id in visible_panes {
+        let Some(pane) = ws.mux.panes.get(&id) else {
+            continue;
+        };
+        let Ok(term) = pane.term.term.try_lock() else {
+            continue;
+        };
+        let alt_screen = term.mode().contains(kettle_core::TermMode::ALT_SCREEN);
+        let scrollable = !alt_screen && term.grid().history_size() > 0;
+        let off = term.grid().display_offset();
+        drop(term);
+        if !scrollable {
+            ws.scrollbar_ease.remove(&id);
+            ws.last_scrollbar_targets.remove(&id);
+            continue;
+        }
+        let interacting = hover == Some(id) || (active_focus == Some(id) && dragging);
+        let target = off > 0 || interacting;
+        if !motion_allowed {
+            ws.scrollbar_ease.remove(&id);
+            ws.last_scrollbar_targets.insert(id, target);
+            continue;
+        }
+        if let Some(prev) = ws.last_scrollbar_targets.insert(id, target)
+            && prev != target
+        {
+            let from = ws
+                .scrollbar_ease
+                .get(&id)
+                .and_then(|ease| ease.value_at(now))
+                .unwrap_or(if prev { 1.0 } else { 0.0 });
+            let to = if target { 1.0 } else { 0.0 };
+            ws.scrollbar_ease.insert(
+                id,
+                crate::window_state::ScrollbarEase {
+                    from,
+                    to,
+                    started: now,
+                },
+            );
+        }
+    }
 }
 
 impl App {
@@ -208,43 +463,47 @@ impl App {
                     kettle_render::avoid_hint_labels(&mut status, pane, &hint_bounds);
                     pane_statuses.push(status);
                 }
-            } else if let Some(status) =
-                self.selection_hint_status(ws, pane, status_cell, std::time::Instant::now())
-            {
+            } else if let Some(status) = no_hints_status(
+                &ws.no_hints_notice,
+                ws.mux.active_focus(),
+                pane,
+                status_cell,
+                std::time::Instant::now(),
+                tr,
+            ) {
                 pane_statuses.push(status);
-            } else if let Some(link) = self.hovered_link_at_cursor(ws) {
-                let (cw, ch) = ws
-                    .renderer
-                    .as_ref()
-                    .map_or((8.0, 16.0), |r| (r.cell_w, r.cell_h));
-                let padding = (self.cfg.padding_x, self.cfg.padding_y);
-                let origin = kettle_render::pane_grid_origin(pane, padding);
-                let hovered: Vec<_> = ws
-                    .links
-                    .iter()
-                    .filter(|l| l.group == link.group)
-                    .map(|l| {
-                        (
-                            origin.0 + l.start_col as f32 * cw,
-                            origin.1 + l.row as f32 * ch,
-                            (l.end_col + 1 - l.start_col) as f32 * cw,
-                            ch,
-                        )
-                    })
-                    .collect();
-                if let Some(status) = kettle_render::link_status_layout(
+            } else {
+                pane_statuses.extend(terminal_pane_status(
                     pane,
                     status_cell,
-                    &link_status_target(&link.uri),
+                    self.selection_hint_status(ws, pane, status_cell, std::time::Instant::now()),
+                    self.hovered_link_at_cursor(ws),
                     link_open_gesture(
                         &self.ui_text,
                         self.cfg.link_single_click,
                         cfg!(target_os = "macos"),
                     ),
-                    &hovered,
-                ) {
-                    pane_statuses.push(status);
-                }
+                    |group| {
+                        let (cw, ch) = ws
+                            .renderer
+                            .as_ref()
+                            .map_or((8.0, 16.0), |r| (r.cell_w, r.cell_h));
+                        let padding = (self.cfg.padding_x, self.cfg.padding_y);
+                        let origin = kettle_render::pane_grid_origin(pane, padding);
+                        ws.links
+                            .iter()
+                            .filter(|l| l.group == group)
+                            .map(|l| {
+                                (
+                                    origin.0 + l.start_col as f32 * cw,
+                                    origin.1 + l.row as f32 * ch,
+                                    (l.end_col + 1 - l.start_col) as f32 * cw,
+                                    ch,
+                                )
+                            })
+                            .collect()
+                    },
+                ));
             }
         }
         let terminal_surface = terminal_surface_available(ws);
@@ -257,12 +516,7 @@ impl App {
         // Lanes stay drawn under every modal, which paints over them; their
         // room in the pane stays carved either way.
         let media_lanes = self.preview_lane_projections(ws);
-        let media_viewer_rect = ws.preview_overlay.and_then(|open| {
-            media_lanes
-                .iter()
-                .find(|lane| lane.pane == open.pane)
-                .map(|lane| lane.rect)
-        });
+        let media_interaction = media_overlay_interaction(ws, &media_lanes);
         let ime_preedit = preedit.filter(|_| terminal_surface).and_then(|text| {
             let (row, col) = self.terminal_cursor_cell(ws)?;
             Some(ImePreedit {
@@ -335,9 +589,12 @@ impl App {
             let mut overlay = confirm_dialog_overlay(dialog, tr);
             if let Some(layout) = self.confirmation_layout(ws) {
                 let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                overlay.hover_idx = ws
-                    .native_pointer
-                    .and_then(|_| confirm_dialog_button_hit(&layout, x, y));
+                let hover = ws.native_pointer.map_or(ws.confirm_hover, |pointer| {
+                    confirm_dialog_button_hit(&layout, pointer.x as f32, pointer.y as f32)
+                });
+                overlay.hover_idx = hover.filter(|&index| index < overlay.buttons.len());
+                overlay.dont_ask_again_hovered = hover.is_some() && hover == layout.checkbox_stop();
+                overlay.link_hovered = hover.is_some() && hover == layout.link_stop();
                 if overlay.pressed_idx.is_none() {
                     overlay.pressed_idx = confirm_release_target(dialog.armed_press, &layout, x, y);
                 }
@@ -347,7 +604,10 @@ impl App {
         // Project the settings overlay (independent of search, like
         // the confirm dialog). Values are read from the live Config so the
         // panel reflects the current state (incl. external reloads).
-        let settings_overlay = self.settings_overlay_projection(ws);
+        let settings_overlay = self.settings_overlay_projection(ws).map(|mut set| {
+            set.hover = self.settings_hover(ws, &set);
+            set
+        });
         // Terminator parity: only a LIVE drag with a latched target paints a
         // hint. An armed-but-unmoved press is still a click, and a live drag
         // over a seam has no target to preview.
@@ -357,7 +617,36 @@ impl App {
             .filter(|drag| drag.live)
             .and_then(|drag| drag.target)
             .map(|(_, rect, dir, before)| crate::mux::pane_drop_preview(rect, dir, before));
+        let active_split_divider = self.active_split_divider_rect(ws);
+        let picker_scrollbar_active =
+            ws.picker_scrollbar_hover || ws.picker_scrollbar_drag.is_some();
         let card_hover = ws.card_hover;
+        let micro_now = std::time::Instant::now();
+        let motion_allowed = self.motion_allowed();
+        let prompt_jump_highlights: Vec<kettle_render::PromptJumpHighlightOverlay> = ws
+            .prompt_jump_highlights
+            .iter()
+            .filter_map(|(&pane, &highlight)| {
+                let alpha = crate::window_state::prompt_jump_alpha_at(
+                    highlight,
+                    motion_allowed,
+                    micro_now,
+                )?;
+                Some(kettle_render::PromptJumpHighlightOverlay {
+                    pane,
+                    row: highlight.row,
+                    alpha,
+                })
+            })
+            .collect();
+        let scrollbar_ease: Vec<(u64, f32)> = if motion_allowed {
+            ws.scrollbar_ease
+                .iter()
+                .filter_map(|(&pane, &ease)| Some((pane, ease.value_at(micro_now)?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let s = &ws.search;
         // Both literals list every field: a defaulted overlay would paint
         // English and drop state such as the pane drop hint.
@@ -385,12 +674,9 @@ impl App {
                 completion,
                 media_paste_receipt,
                 media_lanes,
-                media_viewer_rect,
-                media_pointer: (!self.non_search_modal_open(ws))
-                    .then_some(ws.native_pointer)
-                    .flatten()
-                    .map(|p| (p.x as f32, p.y as f32)),
-                media_scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub),
+                media_viewer_rect: media_interaction.viewer_rect,
+                media_pointer: media_interaction.pointer,
+                media_scrubbing: media_interaction.scrubbing,
                 card_hover,
                 window_focused,
                 window_opaque,
@@ -415,10 +701,15 @@ impl App {
                 context_menu_parents: self.context_menu_parent_overlays(ws),
                 confirm_dialog: confirm_dialog_early,
                 settings: settings_overlay,
+                prompt_jump_highlights,
+                scrollbar_ease,
                 pane_drop_hint,
+                active_split_divider,
+                picker_scrollbar_active,
             };
         }
         let mut highlights = Vec::new();
+        let mut tick_grid_state = None;
         if let Some(pane_id) = s.target_pane
             && let Some(pane) = ws.mux.panes.get(&pane_id)
             && let Ok(term) = pane.term.term.lock()
@@ -427,6 +718,7 @@ impl App {
             let display_offset = term.grid().display_offset();
             let screen_lines = term.screen_lines();
             let last_column = term.last_column().0;
+            tick_grid_state = Some((term.grid().history_origin(), term.grid().history_size()));
             let offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
             let visible_top = -offset;
             let visible_bottom = i32::try_from(screen_lines.saturating_sub(1))
@@ -466,6 +758,11 @@ impl App {
                 }
             }
         }
+        let match_ticks = if let Some((history_origin, history_size)) = tick_grid_state {
+            collect_search_match_ticks_cached(s, history_origin, history_size)
+        } else {
+            Vec::new()
+        };
         let confirm_dialog = confirm_dialog_early;
         let mut search_query = s.query().to_string();
         let mut search_cursor = s.editor.cursor();
@@ -527,6 +824,7 @@ impl App {
                 focused: s.focused_control,
                 hovered: s.hovered_control,
                 pressed: s.pressed_control,
+                match_ticks,
             }),
             highlights,
             links,
@@ -547,9 +845,9 @@ impl App {
             completion: None,
             media_paste_receipt: None,
             media_lanes,
-            media_viewer_rect: None,
-            media_pointer: None,
-            media_scrubbing: false,
+            media_viewer_rect: media_interaction.viewer_rect,
+            media_pointer: media_interaction.pointer,
+            media_scrubbing: media_interaction.scrubbing,
             card_hover,
             window_focused,
             window_opaque,
@@ -574,8 +872,40 @@ impl App {
             context_menu_parents: self.context_menu_parent_overlays(ws),
             confirm_dialog,
             settings: settings_overlay,
+            prompt_jump_highlights,
+            scrollbar_ease,
             pane_drop_hint,
+            active_split_divider,
+            picker_scrollbar_active,
         }
+    }
+
+    fn active_split_divider_rect(&self, ws: &WindowState) -> Option<(Rect, bool)> {
+        if self.pointer_modal_open(ws) || ws.context_menu.is_some() {
+            return None;
+        }
+        let (path, dragging) = if let Some(drag) = ws.dragging_split.as_ref() {
+            (drag.path.as_slice(), true)
+        } else {
+            let path = ws.hovered_split_seam.as_deref()?;
+            (path, false)
+        };
+        let area = self.area(ws);
+        let seams = ws.mux.split_seams(ws.mux.active, area);
+        let seam = seams.iter().find(|seam| seam.path.as_slice() == path)?;
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let bw = self.cfg.handle_size as f32;
+        Some((
+            split_divider_highlight_rect(seam, bw, scale, dragging),
+            dragging,
+        ))
+    }
+
+    pub(super) fn sync_scrollbar_ease(&self, ws: &mut WindowState, now: std::time::Instant) {
+        sync_scrollbar_ease_with(ws, self.cfg.scrollbar, self.motion_allowed(), now);
     }
 
     pub(super) fn redraw(&mut self, ws: &mut WindowState) {
@@ -591,6 +921,7 @@ impl App {
             None
         };
         Self::materialize_layer_blink(ws, std::time::Instant::now());
+        self.sync_scrollbar_ease(ws, std::time::Instant::now());
         // This callback answers any settled-echo request, even if it returns
         // before drawing.
         ws.typed_echo.redraw_started();
@@ -631,10 +962,11 @@ impl App {
         // error (VRAM exhaustion under memory pressure), rendering against it
         // cannot succeed. The wgpu error handlers installed by
         // `kettle_render::install_gpu_error_handlers` turn the fault into a
-        // logged event and this flag instead of a `panic=abort` crash. Stop
-        // painting so the surface-reconfigure loop does not spin;
-        // about_to_wait_inner drives renderer recovery on a bounded backoff.
-        if self.gpu.as_ref().is_some_and(|g| g.is_lost()) {
+        // logged event and this flag instead of a `panic=abort` crash. A
+        // window on that device stops painting so the surface-reconfigure
+        // loop does not spin; about_to_wait_inner drives renderer recovery on
+        // a bounded backoff. A CPU window never used the device and paints on.
+        if self.window_gpu_lost(ws) {
             let title = self.ui_text.text(kettle_i18n::Text::WindowTitleGpuLost);
             if ws.last_title != title {
                 if let Some(w) = &ws.window {
@@ -770,17 +1102,23 @@ impl App {
                                 ws.selection_dragged,
                             )
                         };
-                        if lines != 0
-                            && let Some(p) = ws.mux.panes.get(&pane_id)
-                            && let Ok(mut t) = p.term.term.lock()
-                        {
-                            t.scroll_display(Scroll::Delta(lines));
-                        }
                         if lines != 0 {
-                            // Re-anchor the selection's end at the (now-moved)
-                            // cursor row so the highlight grows in step with the
-                            // scroll, not stuck on the original click-time row.
-                            self.update_selection(ws, area);
+                            if take_autoscroll_step(
+                                std::time::Instant::now(),
+                                &mut ws.last_autoscroll_tick,
+                            ) {
+                                if let Some(p) = ws.mux.panes.get(&pane_id)
+                                    && let Ok(mut t) = p.term.term.lock()
+                                {
+                                    t.scroll_display(Scroll::Delta(lines));
+                                }
+                                // Re-anchor the selection's end at the (now-moved)
+                                // cursor row so the highlight grows in step with the
+                                // scroll, not stuck on the original click-time row.
+                                self.update_selection(ws, area);
+                            }
+                        } else {
+                            ws.last_autoscroll_tick = None;
                         }
                     } else {
                         // The owner may still exist in an inactive tab. Preserve
@@ -802,6 +1140,7 @@ impl App {
             return;
         }
         let overlay = self.overlay(ws, reuse_pane_snapshots);
+        remember_picker_scroll(ws, overlay.context_menu.as_ref());
         // Search and completion state are semantic accessibility state. Reuse
         // the exact projection this frame will draw instead of rebuilding the
         // full overlay twice for the accessibility key and tree. Snapshot reuse
@@ -809,7 +1148,9 @@ impl App {
         // must not be stranded by a run of context-menu hover frames.
         self.publish_accessibility_if_due(ws, &overlay);
         let area = self.area(ws);
-        let tabbar = self.tab_bar(ws);
+        let mut tabbar = self.tab_bar(ws);
+        self.attach_lane_tooltip(ws, &mut tabbar);
+        self.attach_search_tooltip(ws, &mut tabbar);
         // Build status bar BEFORE the &mut renderer borrow
         // since `build_status_bar` reads ws.mux / self.cfg
         // immutably.
@@ -865,6 +1206,12 @@ impl App {
         // frame outcome so the flood detector advances only after
         // presentation (see `effective_output_budget`).
         let was_coalescing_paint = ws.output_pacer.begin_frame();
+        // Whether some pane's parser is behind its output: chunks read from
+        // the PTY that it has not parsed yet. Only then does painting less
+        // often help the flood, by leaving the reader the `Term` lock and the
+        // cores; output that comes in time, such as a full-screen redraw 60
+        // times a second, paints at the monitor's rate.
+        let parser_behind = output_parser_behind(ws);
 
         // Capture each visible pane's renderable state into a pooled snapshot
         // under the Term lock, then drop the guard at once (a microsecond-scale
@@ -1045,6 +1392,7 @@ impl App {
             live_decorated,
             live_fullscreen,
         ));
+        self.sync_background_motion(renderer, std::time::Instant::now());
         // Any frame while the window server blinks the cursor ends that blink.
         // The frame presents in one Core Animation transaction with hiding the
         // layer, so the screen never shows new content under a stale cursor,
@@ -1110,6 +1458,12 @@ impl App {
                     let _ = proxy.send_event(UserEvent::CardsTipClaimed(claimed));
                 },
             );
+        }
+        // The Settings hover the window shows, for the next pointer move to
+        // compare with (`track_settings_hover`). A frame the gate held back,
+        // or one that did not present, leaves the one still on screen.
+        if presented {
+            ws.settings_hover = overlay.settings.as_ref().and_then(|set| set.hover);
         }
         // C1 records only a presented scene. Reuse that scene immediately,
         // before any renderer setter can invalidate it, and with the same cfg.
@@ -1181,10 +1535,11 @@ impl App {
                             ws.output_frame_budget,
                         );
                         // Track sustained-flood depth. A frame that flushed
-                        // coalesced output bumps the counter; any other paint
-                        // resets it. Failed presentation does neither because
-                        // no output was actually flushed to the display.
-                        ws.flood_paints = if was_coalescing_paint {
+                        // coalesced output while a parser was behind bumps the
+                        // counter; any other paint resets it. Failed
+                        // presentation does neither because no output was
+                        // actually flushed to the display.
+                        ws.flood_paints = if was_coalescing_paint && parser_behind {
                             ws.flood_paints.saturating_add(1)
                         } else {
                             0
@@ -1215,6 +1570,14 @@ impl App {
                         // the next acquire.
                         ws.frame_recovery
                             .schedule_transient_retry(std::time::Instant::now());
+                    }
+                    FrameOutcome::Paced => {
+                        debug_assert!(!presented);
+                        // A CPU window's compositor still shows the last
+                        // frame, so nothing was drawn and the damage stays.
+                        // The presenter tick asks for the redraw once the
+                        // frame callback comes (`tick_cpu_presenter`).
+                        ws.output_pacer.paced();
                     }
                     FrameOutcome::Occluded => {
                         debug_assert!(!presented);
@@ -1248,7 +1611,7 @@ impl App {
                 // strand terminal damage. Rebuild the affected renderer on a
                 // bounded schedule unless the device callback already routed
                 // this failure into process-wide recovery.
-                if !self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()) {
+                if !self.window_gpu_lost(ws) {
                     ws.frame_recovery
                         .schedule_renderer_rebuild(std::time::Instant::now());
                 }

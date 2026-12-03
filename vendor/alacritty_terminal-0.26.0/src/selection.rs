@@ -6,14 +6,25 @@
 //! also be cleared if the user clicks off of the selection.
 
 use std::cmp::min;
-use std::mem;
 use std::ops::{Bound, Range, RangeBounds};
+use std::{fmt, mem};
 
 use crate::grid::{Dimensions, GridCell, Indexed};
 use crate::index::{Boundary, Column, Line, Point, Side};
 use crate::term::Term;
 use crate::term::cell::{Cell, Flags};
 use crate::vte::ansi::CursorShape;
+
+/// The most cells each walk of a semantic (double-click) selection inspects:
+/// the search for a matching bracket, and the search for each end of the
+/// word. A bracket whose partner is farther away is treated as unmatched,
+/// and a word runs at most this far from the click in each direction.
+///
+/// The selection is resolved again after every change to the grid, so
+/// during output this walk runs once per frame, under the terminal lock.
+/// 2^18 cells (1,310 rows of 200 columns) is about a millisecond, and the
+/// same bound as one regex haystack in Kettle's search.
+pub const MAX_SEMANTIC_EXPANSION_CELLS: usize = 1 << 18;
 
 /// A Point and side within that point.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -123,6 +134,45 @@ pub enum SelectionType {
 pub struct Selection {
     pub ty: SelectionType,
     region: Range<Anchor>,
+    semantic: SemanticCache,
+}
+
+/// A semantic selection's range and what it was resolved from.
+#[derive(Clone, Copy, Debug)]
+struct ResolvedSemantic {
+    revision: u64,
+    start: Point,
+    end: Point,
+    range: SelectionRange,
+}
+
+/// The last range a semantic selection resolved to. Resolving walks the
+/// grid, and [`Selection::to_range`] runs on every frame, so the range is
+/// kept until the grid's revision or the selection's ends change. It takes no
+/// part in comparing selections.
+#[derive(Clone, Default)]
+struct SemanticCache(std::cell::Cell<Option<ResolvedSemantic>>);
+
+impl PartialEq for SemanticCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SemanticCache {}
+
+impl fmt::Debug for SemanticCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SemanticCache")
+            .field(&self.0.get().map(|resolved| resolved.range))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread resolved a semantic selection by walking.
+    static SEMANTIC_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Selection {
@@ -133,6 +183,7 @@ impl Selection {
                 end: Anchor::new(location, side),
             },
             ty,
+            semantic: SemanticCache::default(),
         }
     }
 
@@ -297,14 +348,37 @@ impl Selection {
         match self.ty {
             SelectionType::Simple => self.range_simple(start, end, columns),
             SelectionType::Block => self.range_block(start, end),
-            SelectionType::Semantic => Some(Self::range_semantic(term, start.point, end.point)),
+            SelectionType::Semantic => Some(self.semantic_range(term, start.point, end.point)),
             SelectionType::Lines => Some(Self::range_lines(term, start.point, end.point)),
         }
     }
 
+    /// [`Selection::range_semantic`], reusing the last result while the grid
+    /// and the selection's ends are unchanged.
+    fn semantic_range<T>(&self, term: &Term<T>, start: Point, end: Point) -> SelectionRange {
+        let revision = term.grid().revision();
+        let cached = self.semantic.0.get().filter(|resolved| {
+            resolved.revision == revision && resolved.start == start && resolved.end == end
+        });
+        if let Some(resolved) = cached {
+            return resolved.range;
+        }
+        #[cfg(test)]
+        SEMANTIC_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+        let range = Self::range_semantic(term, start, end);
+        self.semantic.0.set(Some(ResolvedSemantic {
+            revision,
+            start,
+            end,
+            range,
+        }));
+        range
+    }
+
     fn range_semantic<T>(term: &Term<T>, mut start: Point, mut end: Point) -> SelectionRange {
         if start == end {
-            if let Some(matching) = term.bracket_search(start) {
+            if let Some(matching) = term.bracket_search_within(start, MAX_SEMANTIC_EXPANSION_CELLS)
+            {
                 if (matching.line == start.line && matching.column < start.column)
                     || (matching.line < start.line)
                 {
@@ -321,8 +395,8 @@ impl Selection {
             }
         }
 
-        let start = term.semantic_search_left(start);
-        let end = term.semantic_search_right(end);
+        let start = term.semantic_search_left_within(start, MAX_SEMANTIC_EXPANSION_CELLS);
+        let end = term.semantic_search_right_within(end, MAX_SEMANTIC_EXPANSION_CELLS);
 
         SelectionRange {
             start,
@@ -790,5 +864,147 @@ mod tests {
 
         assert!(!selection.intersects_range(..=Line(2)));
         assert!(!selection.intersects_range(Line(7)..=Line(8)));
+    }
+
+    fn fed(
+        width: usize,
+        height: usize,
+        history: usize,
+        bytes: &[u8],
+    ) -> Term<crate::event::VoidListener> {
+        let config = Config {
+            scrolling_history: history,
+            ..Config::default()
+        };
+        let mut term = Term::new(
+            config,
+            &TermSize::new(width, height),
+            crate::event::VoidListener,
+        );
+        let mut parser: crate::vte::ansi::Processor = crate::vte::ansi::Processor::new();
+        parser.advance(&mut term, bytes);
+        term
+    }
+
+    fn resolutions() -> usize {
+        super::SEMANTIC_RESOLUTIONS.with(|count| count.get())
+    }
+
+    /// Every frame asks for the selection's range. A double-click on an
+    /// unmatched bracket walks the whole history, so the range is resolved
+    /// once and reused until the grid or the selection changes.
+    #[test]
+    fn a_semantic_selection_resolves_once_per_grid_change() {
+        let mut bytes = b"(open\r\n".to_vec();
+        for line in 0..2_000 {
+            bytes.extend_from_slice(format!("line {line} of plain output\r\n").as_bytes());
+        }
+        let mut term = fed(40, 10, 3_000, &bytes);
+        let top = Point::new(term.topmost_line(), Column(0));
+        assert_eq!(term.grid()[top].c, '(');
+        term.selection = Some(Selection::new(SelectionType::Semantic, top, Side::Left));
+
+        let before = resolutions();
+        let range = term.selection.as_ref().unwrap().to_range(&term).unwrap();
+        assert_eq!(range, Selection::range_semantic(&term, top, top));
+        assert_eq!(range.start, top);
+        for _ in 0..100 {
+            assert_eq!(
+                term.selection.as_ref().unwrap().to_range(&term),
+                Some(range)
+            );
+        }
+        assert_eq!(resolutions() - before, 1, "one walk for 101 frames");
+
+        // Scrolling the view changes no cell.
+        term.scroll_display(crate::grid::Scroll::Delta(5));
+        assert_eq!(
+            term.selection.as_ref().unwrap().to_range(&term),
+            Some(range)
+        );
+        assert_eq!(resolutions() - before, 1);
+
+        // Output that closes the bracket: the range is resolved again.
+        let mut parser: crate::vte::ansi::Processor = crate::vte::ansi::Processor::new();
+        parser.advance(&mut term, b"close)");
+        let closed = term.selection.as_ref().unwrap().to_range(&term).unwrap();
+        assert_eq!(resolutions() - before, 2);
+        assert_eq!(closed.start, top);
+        assert_eq!(term.grid()[closed.end].c, ')');
+        assert_eq!(
+            term.selection.as_ref().unwrap().to_range(&term),
+            Some(closed)
+        );
+        assert_eq!(resolutions() - before, 2);
+
+        // New escape characters change the word, so they count as a change.
+        let word = Point::new(top.line + 1, Column(1));
+        let columns = |term: &Term<_>| {
+            let range = term.selection.as_ref().unwrap().to_range(term).unwrap();
+            (range.start.column.0, range.end.column.0)
+        };
+        term.selection = Some(Selection::new(SelectionType::Semantic, word, Side::Left));
+        assert_eq!(columns(&term), (0, 3), "`line`");
+        term.set_semantic_escape_chars(" n");
+        assert_eq!(columns(&term), (0, 1), "`li`");
+    }
+
+    /// A clone of a grid is a different grid: a range resolved on one is not
+    /// reused on the other, even before either changes.
+    #[test]
+    fn grids_never_share_a_revision() {
+        let term = fed(10, 3, 10, b"word");
+        let copy = term.grid().clone();
+        assert_ne!(copy.revision(), term.grid().revision());
+    }
+
+    /// A bracket whose partner is past the walk's limit is treated as
+    /// unmatched, which selects the bracket alone; nearer, the whole block.
+    #[test]
+    fn a_bracket_partner_past_the_limit_is_unmatched() {
+        let columns = 200;
+        let rows = MAX_SEMANTIC_EXPANSION_CELLS / columns;
+        for (filler, matched) in [(rows - 10, true), (rows + 10, false)] {
+            let mut bytes = b"{".to_vec();
+            bytes.extend_from_slice("\r\n".repeat(filler).as_bytes());
+            bytes.push(b'}');
+            let term = fed(columns, 10, filler + 10, &bytes);
+            let open = Point::new(term.topmost_line(), Column(0));
+            assert_eq!(term.grid()[open].c, '{');
+            let selection = Selection::new(SelectionType::Semantic, open, Side::Left);
+            let range = selection.to_range(&term).unwrap();
+            assert_eq!(range.start, open);
+            if matched {
+                assert_eq!(term.grid()[range.end].c, '}');
+                assert_eq!(term.bracket_search(open), Some(range.end));
+            } else {
+                assert_eq!(range.end, open);
+                // Vi mode's bracket motion still goes all the way.
+                assert!(term.bracket_search(open).is_some());
+            }
+        }
+    }
+
+    /// A word longer than the limit stops that many cells from the click on
+    /// each side.
+    #[test]
+    fn a_word_stops_at_the_limit() {
+        let columns = 100;
+        let cells = 3 * MAX_SEMANTIC_EXPANSION_CELLS;
+        let rows = cells / columns;
+        let term = fed(columns, 10, rows + 10, &vec![b'x'; cells]);
+        let click = Point::new(term.topmost_line() + rows as i32 / 2, Column(50));
+        let selection = Selection::new(SelectionType::Semantic, click, Side::Left);
+        let range = selection.to_range(&term).unwrap();
+        let offset =
+            |point: Point| point.line.0 as isize * columns as isize + point.column.0 as isize;
+        let limit = MAX_SEMANTIC_EXPANSION_CELLS as isize;
+        assert_eq!(offset(click) - offset(range.start), limit);
+        assert_eq!(offset(range.end) - offset(click), limit);
+        // Unbounded, as vi motions use it, the word is the whole run.
+        assert_eq!(
+            term.semantic_search_left(click),
+            Point::new(term.topmost_line(), Column(0))
+        );
     }
 }

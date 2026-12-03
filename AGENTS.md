@@ -8,8 +8,9 @@ These instructions apply to the whole repository.
   existing crate boundaries and shared helpers over duplicate implementations.
 - Keep changes scoped. Do not discard or rewrite unrelated work in a dirty
   tree, and do not reformat files outside the task.
-- Use ASCII unless a file already needs Unicode. Add comments only for
-  non-obvious invariants or platform behavior.
+- Use ASCII unless a file already needs Unicode. Keep comments concise and
+  focused on non-obvious invariants or platform behavior; omit PR history and
+  step-by-step narration.
 - Treat terminal input, escape-sequence parsing, local IPC, persistence, update
   archives, and installer paths as security boundaries. Enforce explicit size,
   permission, validation, and failure semantics.
@@ -46,10 +47,17 @@ actually run. Record skipped checks and the reason.
 
 ## Documentation
 
-Keep user-visible flags and behavior synchronized across clap help, README,
-`docs/`, installer scripts, desktop/man-page assets, and tests. Architecture
-changes belong in `docs/ARCHITECTURE.md`; verification changes belong in
-`docs/TESTING.md`.
+- Keep guides short, clear, and easy to scan; link to the owning reference
+  instead of duplicating detail. Keep user-visible flags and behavior
+  synchronized across clap help, README, `docs/`, installer scripts,
+  desktop/man-page assets, and tests. Architecture changes belong in
+  `docs/ARCHITECTURE.md`; verification changes belong in `docs/TESTING.md`.
+- Write PRs, documents, and comments from a first-time reader's perspective as
+  concisely as possible without sacrificing quality, omitting local-only
+  context (machine names, scratch paths, personal workflows, or prior session
+  state) unless directly relevant.
+- Include videos, GIFs, images, or Mermaid diagrams whenever they serve as
+  helpful visual aids.
 
 ## Code Review Rules
 

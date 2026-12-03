@@ -51,7 +51,12 @@ pub(super) fn titlebar_band_metrics(
 pub(super) fn inset_titlebar_band(band: Rect, titlebar: Option<TitlebarBand>) -> Rect {
     titlebar.map_or(band, |t| {
         let left = t.left.min(band.2);
-        (band.0 + left, band.1, (band.2 - left).max(0.0), t.height)
+        (
+            band.0 + left,
+            band.1,
+            (band.2 - left).max(0.0),
+            band.3.max(t.height),
+        )
     })
 }
 
@@ -61,14 +66,14 @@ pub(super) fn empty_titlebar_space(bar: &TabBar, x: f32, y: f32) -> bool {
         && !bar.segments.iter().any(|s| rect_contains(s.rect, x, y))
 }
 
-/// Whether `(x, y)` is on one of the strip's buttons: a window button, the
-/// gear, `▾` or `≡`, `+`, Find, or an overflow arrow.
+/// Whether `(x, y)` is on one of the strip's buttons: a window button,
+/// `▾` or `≡`, `+`, Find, or an overflow arrow.
 pub(super) fn titlebar_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
     window_control_at(bar, x, y).is_some()
         || [
             bar.new_tab,
+            bar.linux_new_tab_split_menu,
             bar.new_tab_menu,
-            bar.settings,
             bar.search,
             bar.scroll_left,
             bar.scroll_right,
@@ -78,7 +83,7 @@ pub(super) fn titlebar_button_at(bar: &TabBar, x: f32, y: f32) -> bool {
 }
 
 /// Whether `(x, y)` is on something in the title-bar strip that a press acts
-/// on: the gear, `▾`, `+`, an overflow arrow, a tab's close button, or a tab
+/// on: `▾`, `+`, an overflow arrow, a tab's close button, or a tab
 /// when there are several. A lone tab stands for the window's title, so like
 /// empty strip space and the traffic lights' corner it moves the window.
 pub(super) fn titlebar_control_at(bar: &TabBar, x: f32, y: f32) -> bool {
@@ -315,6 +320,24 @@ impl App {
     }
 
     pub(super) fn tab_strip_height(&self, ws: &WindowState) -> f32 {
+        if ws.linux_titlebar {
+            let scale = ws
+                .window
+                .as_ref()
+                .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+            let header_h = LINUX_HEADER_HEIGHT * scale;
+            return if linux_two_row_tabs(
+                true,
+                ws.mux.tabs.len(),
+                ws.editing_title.is_some(),
+                self.cfg.tab_bar,
+                self.cfg.tab_bar_pos,
+            ) {
+                header_h + LINUX_TAB_ROW_HEIGHT * scale
+            } else {
+                header_h
+            };
+        }
         Self::macos_titlebar_band(ws).map_or_else(
             || {
                 let scale = ws.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
@@ -332,27 +355,6 @@ impl App {
             },
             |band| band.height,
         )
-    }
-
-    /// Arm the title bar's Settings gear when Settings is open and the
-    /// press is on it; see `settings_gear_takes_press_over_settings`.
-    pub(super) fn press_settings_gear_over_settings(
-        &self,
-        ws: &mut WindowState,
-        bcode: u8,
-    ) -> bool {
-        // Only open Settings can take the press; skip laying out the strip.
-        if ws.settings_nav.is_none() {
-            return false;
-        }
-        let bar = self.tab_bar(ws);
-        if !arm_settings_gear_over_settings(ws, &bar, bcode) {
-            return false;
-        }
-        if let Some(window) = &ws.window {
-            window.request_redraw();
-        }
-        true
     }
 
     /// A primary press on the title bar itself: empty strip space, or the
@@ -616,16 +618,19 @@ mod tests {
                 let lane = (left, 0.0, width - left, h);
                 let g = horizontal_tab_geometry(lane, scale, (false, true), (1, 0), &cfg);
                 let layout = &g.layout;
-                let rect = (left + layout.xs[0].unwrap(), 0.0, layout.width, h);
-                assert_eq!(rect.0, left, "the lone tab starts the lane");
+                let rect = (left + g.lead + layout.xs[0].unwrap(), 0.0, layout.width, h);
+                assert!(rect.0 >= left, "the lone tab clears traffic lights");
+                assert!(
+                    (rect.0 + rect.2 * 0.5 - width * 0.5).abs() < 0.01,
+                    "the lone tab stays centered"
+                );
                 for hovered in [false, true] {
-                    let content = kettle_render::horizontal_tab_content_layout(
+                    let content = kettle_render::hover_close_tab_content_layout(
                         rect,
                         hovered,
                         true,
                         0.0,
                         "shell",
-                        None,
                         8.0 * scale,
                     );
                     assert!(content.title.0 >= left);
@@ -634,7 +639,9 @@ mod tests {
                     assert_eq!(content.close.3 > 0.0, hovered);
                 }
                 assert!(
-                    rect.0 + rect.2 + TITLEBAR_DRAG_LANE * scale <= left + g.strip + 0.01,
+                    g.plus_rect.0 - (rect.0 + rect.2) >= TITLEBAR_DRAG_LANE_SIDE * scale - 0.01
+                        && (rect.0 - left) + (g.plus_rect.0 - (rect.0 + rect.2))
+                            >= TITLEBAR_DRAG_LANE * scale - 0.01,
                     "room remains for native window drag"
                 );
                 for target in [g.arrow_rect, g.plus_rect] {
@@ -658,7 +665,6 @@ mod tests {
         let mut bar = TabBar::hidden();
         bar.height = 28.0;
         bar.band = (78.0, 0.0, 722.0, 28.0);
-        bar.settings = (708.0, 0.0, 28.0, 28.0);
         bar.new_tab_menu = (744.0, 0.0, 28.0, 28.0);
         bar.new_tab = (772.0, 0.0, 28.0, 28.0);
         for idx in 0..tabs {
@@ -695,8 +701,8 @@ mod tests {
     #[test]
     fn titlebar_control_press_dragged_off_and_released_never_moves_the_window() {
         let bar = titlebar_strip(1);
-        // The gear, the new-tab menu arrow, `+`, and the lone tab's close button.
-        for (x, y) in [(720.0, 14.0), (758.0, 14.0), (786.0, 14.0), (420.0, 14.0)] {
+        // The new-tab menu arrow, `+`, and the lone tab's close button.
+        for (x, y) in [(758.0, 14.0), (786.0, 14.0), (420.0, 14.0)] {
             assert!(titlebar_control_at(&bar, x, y), "x={x}");
             let hover = after(&bar, FREE, TitlebarPointer::Move(x, y));
             assert!(!hover.movable, "hovering x={x} holds the window");

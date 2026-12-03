@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - name: Linux build dependencies
@@ -67,7 +67,7 @@ jobs:
         run: |
           scripts/install-ci-linux-deps.sh libfontconfig1 libfreetype6 libx11-6 \
             libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libxcb1 \
-            mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core xclip x11-utils libxtst6 dbus-daemon
+            mesa-vulkan-drivers libvulkan1 xvfb xauth fonts-dejavu-core xclip x11-utils xdotool libxtst6 dbus-daemon
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ui-qualification-binary
@@ -103,7 +103,7 @@ jobs:
         with:
           pattern: ui-qualification-shard-*
           path: target/qualification-results
-      - name: Require all six scenarios to qualify
+      - name: Require all seven scenarios to qualify
         if: always()
         run: |
           python3 scripts/qualify-live-ui.py summarize \

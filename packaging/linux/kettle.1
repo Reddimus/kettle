@@ -1,16 +1,18 @@
 .\" kettle.1 - manual page for kettle terminal emulator
 .\" Format: man-pages macros. Render preview: `man -l packaging/linux/kettle.1`
 .\" Render to text: `groff -man -Tutf8 packaging/linux/kettle.1 | less`
-.TH KETTLE 1 "2026-07-26" "kettle" "User Commands"
+.TH KETTLE 1 "2026-12-02" "kettle" "User Commands"
 .
 .SH NAME
-kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
+kettle \- fast terminal emulator for Linux and macOS
 .
 .SH SYNOPSIS
 .B kettle
 .RI [ OPTIONS ]
-.RI [ \-e
+.RI [ \-e | \-\-exec
 .IR PROGRAM " [" ARGS... ]]
+.br
+.B kettle quick\-terminal
 .br
 .B kettle exec
 .RI [ OPTIONS ]
@@ -51,9 +53,10 @@ kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
 .IR PIXELS ]
 .br
 .B kettle agent\-setup
-.RB ( \-\-print " [" \-\-shell
-.IR SHELL "] [" \-\-form
-.IR FORM "] | " \-\-status " | " \-\-uninstall )
+\fR[\fB\-\-agent codex\fR|\fBclaude\fR] (\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-uninstall\fR)
+.br
+.B kettle agent\-setup \-\-agent agy
+\fR(\fB\-\-install\fR | \fB\-\-print\fR | \fB\-\-status\fR | \fB\-\-uninstall\fR)
 .br
 .B kettle agent\-setup
 .RB ( \-\-launch\-codex " | " \-\-launch\-claude )
@@ -65,7 +68,10 @@ kettle \- fast GPU-accelerated terminal emulator for Linux and macOS
 .
 .SH DESCRIPTION
 .B kettle
-is a fast GPU terminal workspace for Linux and macOS.
+is a fast terminal workspace for Linux and macOS. It draws on the CPU by
+default on Linux and on the GPU on macOS; the
+.B renderer
+setting chooses.
 .PP
 Features include split panes,
 multiple tabs with drag-to-reorder, live tear-off into a new
@@ -83,11 +89,13 @@ launches a windowed session running the user's default shell.
 .SH OPTIONS
 .SS Launch
 .TP
-.BI \-e \ "PROGRAM \fR[\fIARGS...\fR]"
+.BR \-e ", " \-\-exec \ " \fIPROGRAM\fP \fR[\fIARGS...\fR]"
 Run
 .I PROGRAM
 instead of the default shell. Everything after
 .B \-e
+/
+.B \-\-exec
 is treated as the command and its arguments.
 .TP
 .BI \-\-working-directory \ "DIR" \fR,\fP\fB\ \-d\ \fIDIR
@@ -107,7 +115,12 @@ becomes its primary. Every launch carrying other arguments is already isolated.
 .BI \-\-config \ FILE
 Load configuration from
 .I FILE
-instead of the auto-detected path. Hard-fails if the path doesn't exist.
+instead of the auto-detected path. Hard-fails if the path doesn't exist,
+except with
+.BR \-\-write\-default\-config ,
+where
+.I FILE
+names the file to create.
 Supplying this flag explicitly trusts the selected regular file; the
 auto-detected config instead requires trusted directory, link, and target
 provenance before kettle reads or live-reloads it.
@@ -135,11 +148,15 @@ Uncomment only the settings to override. Useful as a starting point for
 .IR ~/.config/kettle/config .
 .TP
 .B \-\-gpu-info
-Print the
+Print the configured
+.B renderer
+preference and the renderer a window would prefer, then the
 .B wgpu
-adapter / backend / driver / texture-limit details kettle would
-use on this machine. Useful for "blank window" / "no GPU adapter"
-bug reports.
+adapter / backend / driver / texture-limit details a headless probe
+selects. On Linux under
+.BR "renderer = auto" ,
+windows draw on the CPU through shared memory even when the probe finds an
+adapter. Useful for "blank window" / "no GPU adapter" bug reports.
 .TP
 .B \-\-list-themes
 Print every bundled theme name.
@@ -467,6 +484,15 @@ caption \(em not a per-cell annotation.
 .B \-\-write\-default\-config
 Write the embedded default configuration to the resolved config path, creating
 the parent directory, then exit. Refuses to overwrite an existing file. The
+target is
+.B \-\-config
+.I FILE
+when given (it wins over
+.BR \-\-profile ),
+else the
+.B \-\-profile
+.I NAME
+file (an unusable profile name is an error), else the default path. The
 preferred way to bootstrap a config without relying on shell redirect
 semantics.
 .TP
@@ -480,6 +506,12 @@ Interactive convenience alias for
 .BR "kettle update" .
 .
 .SH SUBCOMMANDS
+The bare
+.B kettle
+command starts the GUI. The quick-terminal subcommand can also start the GUI.
+Other subcommands run without opening a window. See
+.B docs/AGENT.md
+for the full reference and threat model.
 .TP
 .B kettle quick-terminal
 Toggle the dedicated quick terminal in the running instance, or start Kettle.
@@ -492,18 +524,10 @@ opens shortcut configuration on version-2 backends. GNOME 50 users change it in
 Settings > Apps > Kettle > Global Shortcuts. Delete disables registration.
 Without portal support, or when desktop focus policy prevents summoning, bind
 this command in desktop shortcut settings. Windows uses that command fallback.
-On Wayland, size applies to both dimensions independently of position; 100 percent
-requests maximization. Kettle adds no slide there. System Reduce Motion disables
-Kettle's slide on other platforms.
-.PP
-The bare
-.B kettle
-command (above) is the GUI launcher. These subcommands are the
-non-interactive / agent control surface, apart from quick-terminal, which
-starts the GUI when no instance is running. Other subcommands return before
-any window or GPU work. See
-.B docs/AGENT.md
-for the full reference and threat model.
+On Wayland, size applies to both dimensions independently of position.
+A size of 100 percent requests maximization. Kettle adds no slide there. On other platforms the
+reduce-motion setting holds the slide back, by default when the system reduces
+motion.
 .TP
 .B kettle exec \fR[\fIOPTIONS\fR] \fB\-\- \fICMD\fR...
 Run
@@ -592,7 +616,7 @@ continue with JSON
 .BR cursor / snapshot
 parameters. Requests are capped at 1 MiB and responses at 768 KiB.
 .TP
-.B kettle mcp \fR[\fB\-\-self\-test\fR]
+.B kettle mcp \fR[\fB\-\-self\-test\fR | \fB\-\-display\fR]
 Run a Model Context Protocol server over stdio, exposing kettle as native agent
 tools (run a command, drive a running kettle). Supports MCP 2025-11-25 and
 2025-06-18 with bounded concurrent tool execution and cancellation. Register
@@ -613,7 +637,8 @@ kettle pane the
 server runs in and needs agent previews, never full control.
 .TP
 .B kettle show \fR[\fIPATH\fR|\fB\-\fR] [\fB\-\-mermaid\fR] [\fB\-\-title \fITITLE\fR] [\fB\-\-key \fIKEY\fR] [\fB\-\-inline\fR] [\fB\-\-page \fIN\fR]
-Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF), SVG, Mermaid diagram,
+Send a local image (PNG, JPEG, WebP, BMP, GIF or TIFF; plus HEIF and AVIF
+stills via AVFoundation/ImageIO on macOS or user ffmpeg on Linux), SVG, Mermaid diagram,
 Markdown diagram gallery (the Mermaid diagrams of a Markdown file, paged in the
 preview lane), PDF or video
 (shown as its poster, with its length; it plays only after the user starts
@@ -692,8 +717,8 @@ change is refused unless it is sticky. Exits 0 once it is
 written, 1 otherwise. Showing media to the user is
 .BR "kettle show" .
 .TP
-.B kettle agent\-setup \fR(\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-uninstall\fR)
-Print per-launch agent setup without editing agent or shell settings.
+.B kettle agent\-setup \fR[\fB\-\-agent codex\fR|\fBclaude\fR] (\fB\-\-print\fR [\fB\-\-shell \fISHELL\fR] [\fB\-\-form \fIFORM\fR] | \fB\-\-status\fR | \fB\-\-uninstall\fR)
+Print per-launch agent setup.
 .B \-\-print
 prints a
 .B codex
@@ -743,6 +768,22 @@ a policy managed remotely is not visible to kettle).
 .B \-\-uninstall
 prints how to remove the function. Both say that Codex and Claude Code still
 write their usual history and session files.
+.TP
+.B kettle agent\-setup \-\-agent agy \fR(\fB\-\-install\fR | \fB\-\-print\fR | \fB\-\-status\fR | \fB\-\-uninstall\fR)
+Set up Kettle's native agy plugin instead of a shell function, so
+.B \-\-shell
+and
+.B \-\-form
+are rejected.
+.B \-\-install
+stages the plugin in Kettle's private cache and runs agy's installer;
+.B \-\-print
+prints that install command instead.
+.B \-\-status
+reports whether agy previews are available and how to set them up, and
+.B \-\-uninstall
+prints how to remove the plugin. See
+.BR "AGENT PREVIEW ADAPTERS" .
 .TP
 .B kettle update \fR[\fB\-\-yes\fR]
 Download and install the latest authenticated stable release. Supported for
@@ -801,10 +842,37 @@ toggle fullscreen
 .B Menu
 open the right-click menu at the text cursor
 .PP
+.B ask\-before\-closing
+decides when closing a pane, tab or window asks first.
+.B busy
+(the default) asks only while a program other than an idle shell runs in a
+pane being closed; idle shells close at once.
+.B busy\-or\-multiple
+also asks when two or more panes would close (except when every pane is a
+wholly idle shell-integrated pane);
+.BR multiple\-terminals ,
+.B always
+and
+.B never
+are the other values. The titlebar close button and Alt+F4 follow
+.B busy
+and
+.BR always ,
+ask under
+.B busy\-or\-multiple
+only for a one-pane window, and never ask under
+.BR multiple\-terminals .
+The dialog's Don't ask again box sets
+.B never
+when you confirm.
+.PP
 Close confirmations appear in a centered dialog with Cancel focused.
 Enter activates the focused button; Space activates on release; Esc cancels.
-Tab, Shift+Tab, Left and Right move focus. Clicking outside leaves the question
-open. Short dialogs scroll with the wheel, Up/Down, Page Up/Page Down or Home/End.
+Tab, Shift+Tab, Left and Right move focus through the Don't ask again box and
+the buttons; Up moves from a button to the box and Down returns to Cancel.
+Enter or Space on the box toggles it. Clicking outside leaves the question
+open. Short dialogs scroll with the wheel, Page Up/Page Down or Home/End; a
+confirmation with only a row of buttons also scrolls with Up/Down.
 .PP
 The new-tab button's dropdown lists detected shells plus Settings, Command
 palette, Keyboard shortcuts, Help and About rows; it is always visible.
@@ -846,8 +914,8 @@ auto-split (longest axis)
 focus pane up / down / left / right when a visible split exists in that
 direction; at an outer edge, send the chord to the terminal program
 instead. A zoomed pane hides its siblings, so it passes every Alt+arrow
-through, as does a one-pane tab (Linux; macOS uses
-Ctrl+Cmd+arrow for pane focus)
+through, as does a one-pane tab. On macOS use Cmd+Opt+Arrow or
+Ctrl+Cmd+Arrow for pane focus.
 .TP
 .B Ctrl+Shift+N
 focus next pane (DFS order)
@@ -878,16 +946,18 @@ config entry if you want a hotkey).
 command palette (fuzzy actions)
 .TP
 .B Ctrl+Shift+F
-open the scrollback search bar. Patterns use strict Rust regex
-syntax and are capped at 4096 UTF-8 bytes. The bar provides Previous, Next,
-Wrap, Case (Smart / Match / Ignore), Invert, and Close. Enter / Shift+Enter
-search in the default / opposite direction; F3 / Shift+F3 and Ctrl+G /
-Ctrl+Shift+G always search next / previous. Ctrl+Z / Ctrl+Shift+Z undo and
+open the scrollback search bar. Patterns use Rust regex syntax and are
+capped at 4096 UTF-8 bytes. The bar provides Previous, Next, Wrap, Case
+(Smart / Match / Ignore), Regex, Invert, and Close. Click Regex or press
+Alt+R (Cmd+Alt+R on macOS) to switch between regex and literal matching.
+Enter and Shift+Enter search in the default and opposite directions.
+F3 and Shift+F3 always search next and previous, as do Ctrl+G and
+Ctrl+Shift+G (Cmd+G and Shift+Cmd+G on macOS). Ctrl+Z / Ctrl+Shift+Z undo and
 redo an edit to the query, and Kettle's other shortcuts keep working while the
-bar is open. A pattern that fails to parse is searched as literal text. The
-status
-does not precompute a global match count. Valid patterns that exceed the
-512-KiB NFA ceiling report
+bar is open. A pattern that fails to parse is searched as literal text.
+After a typing pause, the status counts global matches in the background and
+reports the current match number when it can compute an exact total.
+Valid patterns that exceed the 512-KiB NFA ceiling report
 .BR Pattern " " too " " complex ;
 the engine also caps one-pass state and the hybrid cache at 256 KiB each and
 DFA state at 40 KiB, retaining only the implicit whole-match capture. It reports
@@ -948,14 +1018,26 @@ jump to line start
 .B $
 jump to line end
 .TP
-.B g H
+.B H
 jump to top of viewport
 .TP
-.B G L
+.B L
 jump to bottom of viewport
+.TP
+.B g
+jump to top of scrollback
+.TP
+.B G
+jump to bottom of scrollback
 .TP
 .B M
 jump to middle of viewport
+.TP
+.B ^U ^D
+scroll half a screen up / down, the vi cursor with it
+.TP
+.B ^B ^F
+scroll a screen up / down (also Page Up / Page Down)
 .TP
 .B v
 toggle char-visual selection (anchor at cursor)
@@ -1015,15 +1097,21 @@ scroll one page up / down through scrollback
 .TQ
 .B Shift+End
 extend the selection to the top / bottom of scrollback
+.PP
+.B scroll\-multiplier
+scales Kettle's own scrollback and alternate-scroll wheel movement while
+leaving mouse-reporting programs at one wheel report per notch.
 .SS Right-click
 A right click anywhere in a pane opens a context menu with:
 Copy / Paste / Split Auto, Right, Left, Down and Up / Zoom / Close Pane /
 New Tab / Close Tab / New Window / Close Window / Set Window, Tab and Pane
 Title / Reset Terminal / Read only, then the group rows, the Theme and
 Profile submenus, Settings and Preferences.
-The Menu key opens the same menu at the text cursor. Up and Down move
-through it, Enter picks a row and Escape closes it; while it is open no key
-reaches the program in the pane.
+The Menu key opens the same menu at the text cursor. Up and Down (or Tab
+and Shift+Tab) move through it, Home, End, Page Up and Page Down jump, Enter
+picks a row and Escape closes it; while it is open no key reaches the program
+in the pane. With vim-menu-nav, j/k, g/G and Ctrl+d/Ctrl+u move as well, and
+h and l go back and drill in.
 .B keybind = menu=unbind
 gives the key back to the program.
 .
@@ -1060,13 +1148,18 @@ for the full reference.
 Search behavior is configured with
 .BR search\-wrap ,
 .BR search\-case\-sensitive
-(`smart`, `always`, or `never`; displayed as Smart, Match, Ignore), and
+(\fBsmart\fP, \fBalways\fP, or \fBnever\fP,
+displayed as Smart, Match, Ignore), and
 .BR invert\-search .
 The same controls are available under Settings > Search and persist
 immediately. Search input is Kettle-owned UI chrome and is never forwarded to
 the active PTY.
 .
 .SS Pasting
+.B paste\-max\-bytes
+sets the largest text paste Kettle accepts (64 MiB by default, 1 KiB to
+256 MiB); a larger clipboard payload is refused with a notice and never cut
+short.
 With
 .B paste\-protection = auto
 Kettle confirms line breaks and controls before an unbracketed paste.

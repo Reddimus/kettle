@@ -1,5 +1,5 @@
 {
-  description = "kettle — a fast, cross-platform, GPU-accelerated terminal emulator written in Rust";
+  description = "kettle — a fast, cross-platform terminal emulator written in Rust";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -105,6 +105,11 @@
 
             if ${pkgs.xdotool}/bin/xdotool search \
               --onlyvisible --pid "$kettle_pid" >/dev/null 2>&1; then
+              if ! grep -q 'renderer: CPU, presenting with ' "$log"; then
+                cat "$log" >&2
+                echo "kettle did not use the default Linux CPU renderer" >&2
+                exit 1
+              fi
               exit 0
             fi
 
@@ -121,7 +126,7 @@
           pname = "kettle";
           # Keep in lockstep with `Cargo.toml`'s workspace `version`.
           # Bump in the same PR that bumps the release tag.
-          version = "5.9.0";
+          version = "6.0.0";
           src = ./.;
 
           cargoLock = {
@@ -242,7 +247,7 @@
           ];
 
           meta = with pkgs.lib; {
-            description = "Fast cross-platform GPU-accelerated terminal emulator";
+            description = "Fast cross-platform terminal emulator";
             homepage = "https://github.com/Reddimus/kettle";
             license = licenses.mit;
             mainProgram = "kettle";
@@ -365,7 +370,8 @@
             export XDG_RUNTIME_DIR="$TMPDIR/runtime"
             export SHELL="${pkgs.bash}/bin/bash"
             export KETTLE_SMOKE_CONFIG="$TMPDIR/kettle.config"
-            unset LD_LIBRARY_PATH WAYLAND_DISPLAY
+            export RUST_LOG=info
+            unset LD_LIBRARY_PATH WAYLAND_DISPLAY WAYLAND_SOCKET
 
             mkdir -p \
               "$HOME" \
@@ -375,19 +381,8 @@
               "$XDG_RUNTIME_DIR"
             chmod 0700 "$XDG_RUNTIME_DIR"
 
-            # Wgpu's GL backend cannot create an EGL surface on every Xvfb
-            # build. Use Mesa's CPU Vulkan implementation so this remains a
-            # deterministic no-GPU launch while still exercising a real wgpu
-            # surface. Nix names the ICD for the package architecture.
-            set -- "${pkgs.mesa}"/share/vulkan/icd.d/lvp_icd.*.json
-            test "$#" -eq 1
-            test -f "$1"
-            export VK_DRIVER_FILES="$1"
-
             printf '%s\n' \
               "shell = ${pkgs.bash}/bin/bash" \
-              "gpu-backend = vulkan" \
-              "gpu-force-software = true" \
               "restore-session = false" \
               "update-policy = off" \
               "window-title-format = kettle-nix-runtime-smoke" \

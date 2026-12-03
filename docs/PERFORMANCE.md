@@ -1,11 +1,284 @@
 # Performance
 
-Windows measurements on this page are historical. Kettle 3.3.0 is the final
-Windows-supported release, and the PowerShell benchmark suite is available in
-the [`v3.3.0` source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
-Kettle 4.0 keeps the macOS and Linux comparators in the current checkout.
+Benchmark numbers below record their Kettle version, host hardware, and run
+conditions. See **Reproducing** and **Methodology** below to run local
+comparisons; Kettle 4.0+ maintains macOS and Linux comparators in-tree, while
+Windows results remain archival from the
+[v3.3.0 source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
 
-## Unreleased — first-window GPU init on Linux (NVIDIA)
+## v6.0.0 — cold scrollback storage and lazy reflow (Linux)
+
+History older than the bounded hot ring (`max(4 * lines, 256)` rows, 256 rows
+for the 51-row benchmark pane) moves into LZ4-compressed immutable blocks, and
+column changes recount regular cold lines from block layout metadata without
+decoding cell arrays (see
+[Scrollback row storage](ARCHITECTURE.md#scrollback-row-storage) and
+[scrollback-compaction.md](design/scrollback-compaction.md)).
+
+Measured on 2026-12-02 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
+50.1, RTX 2080) with isolated release builds of `04ae39bb5` (before, compact
+history rows only) and `55deaf462` (after, cold scrollback storage and lazy
+reflow), each run in a fresh private headless GNOME Shell session at 1600x1000
+maximized (51 rows of 187 columns) with `scrollback = 2000000` and
+`scrollback-bytes = 0`.
+Each run started below 1-minute load 2.0 and 0.7 busy cores; every measured
+phase saw under 0.32 cores of foreign CPU (three runs over the 0.5-core gate
+were rejected and re-run). The two builds ran interleaved in seeded shuffled
+order, six accepted runs per workload (36 runs total). Medians (min..max):
+
+### End-to-end scrollback workload (10k, 100k, and 1M lines)
+
+| Workload | Build | Print (s) | Memory (MiB, delta, B/line) | Memory after (MiB) | Shrink reflow (ms) | Grow reflow (ms) | Search from key (ms) |
+|---|---|---:|---|---:|---:|---:|---:|
+| 10,000 lines | before | 0.0188 (0.0174..0.0201) | 63.4 (+28.1, 2945.4 B/l) | 66.1 | 29.6 (29.0..30.2) | 61.2 (59.4..64.2) | **42.4** (41.8..43.4) |
+| 10,000 lines | after | **0.0128** (0.0116..0.0186) | **43.4** (+7.9, 827.3 B/l) | **46.1** | **18.5** (17.5..19.2) | **38.5** (36.7..39.5) | 63.2 (63.1..63.7) |
+| 100,000 lines | before | 0.1477 (0.1410..0.1657) | 276.7 (+241.2, 2529.4 B/l) | 413.5 | 142.4 (140.6..145.6) | 306.6 (298.0..319.1) | **223.4** (220.1..234.1) |
+| 100,000 lines | after | **0.0755** (0.0734..0.0956) | **43.8** (+8.3, 86.6 B/l) | **46.8** | **19.1** (18.3..19.2) | **44.2** (43.6..46.6) | 329.4 (324.7..342.3) |
+| 1,000,000 lines | before | 1.4701 (1.4136..1.5661) | 2402.5 (+2366.9, 2481.9 B/l) | 4088.8 | 1226.9 (1213.9..1253.1) | 2630.1 (2614.2..2685.6) | **2105.2** (2094.2..2180.6) |
+| 1,000,000 lines | after | **0.6918** (0.6767..0.7156) | **50.6** (+15.0, 15.8 B/l) | **57.6** | **24.6** (23.9..25.2) | **115.2** (113.0..117.3) | 3247.1 (3210.4..3344.0) |
+
+All 6/6 runs in both arms found the top marker in post-resize search. Against
+the same harness's five-terminal panel at 1,000,000 lines (medians from an
+earlier round on the same host):
+
+| Terminal | Print (s) | Memory (MiB, delta, B/line) | Shrink reflow (ms) | Grow reflow (ms) | Search found |
+|---|---:|---|---:|---:|---|
+| **Kettle (after)** | **0.6918** | **50.6 (+15.0, 15.8 B/l)** | **24.6** | 115.2 | **6/6 (3247.1 ms)** |
+| Ghostty | 0.7627 | 215.8 (+45.8, 48.1 B/l) | 591.8 | 398.7 | 0/5 |
+| Ptyxis | 1.1706 | 174.5 (+18.7, 19.6 B/l) | 82.2 | **73.3** | 0/4 |
+| Terminator | 1.2269 | 64.1 (+20.4, 21.4 B/l) | 162.6 | 115.7 | 0/4 |
+| GNOME Terminal | 1.2302 | 42.4 (+20.4, 21.4 B/l) | 162.4 | 116.2 | 0/4 |
+| Konsole | 3.1673 | 1686.3 (+1598.9, 1676.6 B/l) | 227.2 | 217.4 | 0/4 |
+
+- **Memory and throughput.** At 1M lines, process memory growth drops from
+  +2,366.9 MiB (2,481.9 B/line) to +15.0 MiB (15.8 B/line), and post-resize
+  resident memory drops from 4,088.8 MiB to 57.6 MiB. Printing is 2.13x faster
+  because evicted rows compress into blocks instead of churning hundreds of
+  megabytes of row buffers.
+- **Resize.** Narrowing 1M lines drops from 1,226.9 ms to 24.6 ms (50x faster),
+  and widening back drops from 2,630.1 ms to 115.2 ms (22.8x faster).
+- **Search.** Post-resize search scans cold history sequentially through the
+  block decoder (3,247.1 ms vs 2,105.2 ms on uncompressed rows at 1M lines).
+  Off-lock search over cold text frames is tracked as later follow-up work in
+  [scrollback-compaction.md](design/scrollback-compaction.md).
+
+### In-process scaling, corpus compression, and cold-pass ceilings
+
+Run on the same host in release mode (`-- --ignored --nocapture`, see
+[Testing](TESTING.md)):
+
+- **10k / 100k / 1M scaling (`scrollback_scaling_10k_100k_1m`).** Print:
+  5.70 ms / 55.57 ms / 555.40 ms (exponents 0.994 and 1.000); total history
+  memory (cold + 630,784 B hot ring): 704,574 B / 1,419,009 B / 8,134,115 B
+  (7.50 B/line cold at 1M; exponents 0.531 and 0.758); search: 16.97 ms /
+  168.20 ms / 1,713.28 ms (exponents 1.002 and 1.008). Every exponent stays
+  below the 1.1 ceiling.
+- **Small history (`history_never_costs_more_than_without_the_store`).** Across
+  1 to `H + 200` lines of `seq` and 100-character lines at 190 columns, excess
+  above an unstored grid is 0 bytes (920 B fixed store footprint, allocated
+  lazily on first cold row).
+- **20-corpus compression (`bench_corpus_bytes_per_line_ceilings`, 100k lines,
+  120 columns).** All 20 corpora from
+  [scrollback-compaction.md](design/scrollback-compaction.md) section 7.2 pass
+  their `+20%` ceilings (with a 5.0 B/line floor for `combining` at 4.14 B/line
+  due to fixed per-block metadata across 367 blocks): e.g. `c31` 7.53,
+  `source` 14.95, `compiler` 9.36, `log100` 33.20, `truecolor` 22.95,
+  `ls_color` 69.14, `cjk` 121.75, `emojiseq` 148.56, `links_repeat` 46.45,
+  `readline_dch` 10.48 B/line.
+- **1M and 10M cold-pass recount (`bench_cold_pass_1m_and_10m`, 120 to 77
+  columns, 10 distinct physical copies for 10M, 0/0 ordinary decodes):**
+
+| Corpus | Blocks (1M) | 1M cold pass (ms) | 10M cold pass (ms) | Ceiling (1M / 10M) |
+|---|---:|---:|---:|---|
+| `c31` | 1541 | 5.19 | 54.64 | <= 50 / 500 ms |
+| `log100` | 1504 | 5.21 | 54.19 | <= 50 / 500 ms |
+| `source` | 452 | 4.43 | 44.11 | <= 50 / 500 ms |
+| `cjk` | 2755 | 9.98 | 100.65 | <= 50 / 500 ms |
+| `deccara_wide` | 2681 | 20.41 | 206.00 | <= 50 / 500 ms |
+| `emojiseq` | 7937 | 119.19 | 1196.99 | <= 300 / 3000 ms |
+
+- **Full-grid 1M width change.** `bench_filler_1m_grid_width_change`:
+  120 to 77 in 17.96 ms, 77 to 120 in 7.42 ms, 0 ordinary cold decodes.
+  `bench_1m_grid_width_change_decode_causes`: 17.40 ms narrow / 12.10 ms widen
+  with 0 ordinary decodes, carry decodes equal to overlapped blocks (`1 == 1`),
+  irregular decodes limited to the irregular run plus its following line
+  (`1 block, 3 rows`), and widening promotion bounded to 170 rows (`<= 280`).
+- **What this does not say.** The end-to-end table measures one ASCII workload
+  on Linux under headless GNOME Shell; macOS and Windows UI timings and
+  resident-byte `scrollback-bytes` accounting were not measured here.
+
+## v6.0.0 — large pastes and full-screen redraw (Linux)
+
+Measured on 2026-12-01 on an i9-10900K (31 GB, Ubuntu 26.04.1, GNOME Shell
+50.1) with release builds of `c1f769789` (before) and `ac3e88e2b` (after,
+`paste-max-bytes` and redraw/shaping improvements), each run in a fresh private
+headless GNOME Shell session at
+1600x1000 with the window maximized (51 rows of 187 columns). Each run
+started at a 1-minute load under 2 with under 0.7 busy cores, and every
+measured phase saw under 0.5 cores of other CPU. The two builds ran
+interleaved in a seeded shuffled order, three runs each; values are
+medians. The other terminals' figures come from the same harness in an
+earlier panel round; Ghostty 1.4.0, run again in this session as a check,
+came within about 10% of its figures there.
+
+### Pasting into a raw bracketed-paste reader
+
+Time from the paste key to the reader seeing the end marker, end to end:
+the clipboard read, Kettle's checks and encoding, and the program reading.
+
+| Size | Before | After | MiB/s before → after | Ghostty (this session) | Other terminals |
+|---|---:|---:|---:|---:|---:|
+| 64 KiB | 4.2 ms | **3.1 ms** | 15 → 20 | 3.3 ms | 3.0–3.8 ms |
+| 1 MiB | 28.8 ms | **13.5 ms** | 35 → 74 | 26.8 ms | 15.2–24.3 ms |
+| 4 MiB | 106.8 ms | **51.1 ms** | 37 → 78 | 95.4 ms | not measured |
+| 16 MiB | refused (over 4 MiB) | **209.7 ms** | — → 76 | 389.7 ms | 395–436 ms |
+
+The other terminals are GNOME Terminal, Ptyxis, Terminator and Ghostty;
+Konsole asks before every paste, so its times are not comparable.
+
+- **Encoding.** Before, Kettle spent about 15 ms per MiB on the UI thread
+  encoding the paste, pushing every byte and checking it against the
+  bracketed-paste markers. Copying plain runs whole makes it about 1.5 ms per
+  MiB, with byte-for-byte the same output. After the change, the first byte
+  of a 16 MiB paste arrives in 124 ms, against 144 ms for Ghostty; most of
+  that is the clipboard owner sending the text.
+- **Memory.** Peak resident memory during the paste, above the proportional
+  memory before it, in MiB. About 7 MiB of it is the difference between the
+  two measures, as the 64 KiB paste shows. A 16 MiB paste holds the clipboard
+  text, its encoded copy and, briefly, the copy into the input queue. The
+  proportional memory after each paste was back within 4 MiB of where it
+  started.
+
+  | Size | Before | After |
+  |---|---:|---:|
+  | 64 KiB | 7.1 | 6.8 |
+  | 1 MiB | 9.7 | 8.8 |
+  | 4 MiB | 21.8 | 18.5 |
+  | 16 MiB | 10.7 (read 4 MiB, then refused) | 55.1 |
+
+- **Limit.** `paste-max-bytes` (64 MiB by default, at most 256 MiB) bounds
+  that memory whatever owns the clipboard.
+
+### A full-screen redraw 60 times a second
+
+Frames the compositor showed while a program rewrote all 51 rows 60 times a
+second for 5 s (300 updates), counted on a screen cast.
+
+| Renderer | Before | After | Other terminals |
+|---|---:|---:|---:|
+| CPU (`wl_shm`, the default) | 111 frames (107–117) | **224** (210–228) | Ghostty 203.5 (this session) |
+| CPU, at 1, 10 and 50 tabs | 115, 113, 107 | **229, 243, 239** | 186–204 at 50 tabs |
+| GPU (`renderer = gpu`, NVIDIA Vulkan) | 109 (107–113) | **211** (205–215) | |
+
+The median interval between frames fell from 40.5 ms to 21.0 ms on the CPU
+renderer.
+
+Where the frame time went, from `perf` on a build with symbols:
+
+1. **Output pacing.** Sustained output stretched the paint budget to about 30,
+   then 20 frames a second, to give the PTY reader the `Term` lock during a
+   flood. A program redrawing the screen counted as a flood, even though
+   Kettle parsed each update as it came. The pacing now backs off only while
+   a parser is behind its output.
+2. **Shaping.** With grapheme clustering (mode 2027, on by default) every
+   printed cell carries its grid position into the shaper, so every row was
+   shaped cell by cell. Building those spans and shaping took about half of
+   the UI thread's time. A row of single ASCII scalars is now shaped as a
+   whole on the grid renderer, which draws it the same. Rows whose content
+   another row had last frame, or an earlier row has this frame, reuse that
+   row's shaped line. This redraw shapes 7 rows a frame instead of 51.
+3. **Rasterization and presentation** were not the limit: 1.3–1.6 ms to draw
+   a nearly full frame and 0.4 ms to compute its damage. After the change,
+   rasterizing glyphs is the largest cost (about a third of the frame's CPU),
+   and a frame takes 6–7 ms of CPU across threads.
+
+The 16 MiB print at 1, 10 and 50 tabs (0.12–0.14 s), the 32 MiB prints at
+line lengths from 80 B to 1 MB and new-tab latency were unchanged within their
+run-to-run variation. Memory at 1, 10 and 50 tabs rose by 1–2 MiB (34.6, 44.3
+and 70.6 MiB before; 36.6, 44.8 and 72.4 MiB after).
+
+## v6.0.0 — 2026-11-29 candidate checks
+
+Measured on release build `68fa3888129a` (`kettle 6.0.0`, post-`#978`–`#983`).
+
+### Release artifact sizes
+
+| Platform | Binary | Size (bytes) |
+|---|---|---:|
+| macOS arm64 | `kettle` (`--release`) | 31,217,808 |
+| macOS arm64 | `kettle-media-worker` (`--profile media-worker`) | 31,376,432 |
+| Linux x86_64 | `kettle` (`--release`) | 43,529,544 |
+| Linux x86_64 | `kettle-media-worker` (`--profile media-worker`) | 38,063,920 |
+
+### VT extractor throughput (`cargo bench --locked -p kettle-vt --bench extract`)
+
+Criterion medians (100 samples, 64 KiB chunks):
+
+| Benchmark | Apple M5 Max (`macOS 27.3`, `load1 9.46`) | Intel i9-10900K (`Linux 7.0.0`, `load1 2.81`) |
+|---|---|---|
+| `extractor_feed/plain_flood` | 24.107 µs (40.510 GiB/s) | 36.947 µs (26.432 GiB/s) |
+| `extractor_feed/sgr_heavy` | 1.0687 ms (935.71 MiB/s) | 1.4236 ms (702.45 MiB/s) |
+| `extractor_feed/osc_spam` | 24.039 ms (41.599 MiB/s) | 7.7056 ms (129.78 MiB/s) |
+| `extractor_feed/non_ascii_flood` | 23.530 µs (41.505 GiB/s) | 36.002 µs (27.127 GiB/s) |
+| `kitty_delete/max_depth_relative_chain` | 26.868 µs | 43.165 µs |
+
+### macOS peer comparison (loaded host, non-countable)
+
+Measured with `scripts/perf/macos-standing.py --wait-quiet 0 --allow-noisy`
+using an isolated ad-hoc signed bundle copy on `Mac17,6` (Apple M5 Max, macOS
+27.3 `26C5047e`, 120×36 grid, default configs, fd soft limit 256; 5 startup
+rounds, 3 idle/flood-memory/vtebench rounds). Because the host was under active
+load (`load_start` 15.09, limit 2.0, with `rustc` and `swift-frontend` active),
+this run is marked **`countable: false`** (not a quiet-load standing).
+
+- **Startup (5 rounds):** `window_ms` median **181.81 ms** (`179.92–194.78`,
+  1/5: Alacritty 198.58, WezTerm 206.99, Ghostty 233.99, kitty 320.28; lower in
+  5/5); `child_ms` median **90.03 ms** (`84.50–91.68`, 1/5: WezTerm 130.05,
+  Ghostty 156.09, Alacritty 185.03, kitty 299.60; lower in 5/5).
+- **Idle (3 rounds):** Windows were not activated frontmost (`frontmost: 0/3`
+  for all five terminals), so standing idle metrics report `-`. Unfocused raw
+  medians: Kettle `0.0067%` CPU, `0.70/s` wakeups, `39.49 MiB` footprint
+  (`39.41–39.58`; Alacritty `38.59`, WezTerm `48.88`, kitty `63.95`, Ghostty
+  `234.92`).
+- **32 MiB flood memory (3 rounds):** Kettle peaked at `396.42 MiB` mid-flood
+  (WezTerm 262.33, kitty 286.99, Ghostty 290.30, Alacritty 371.88), then
+  settled to **77.55 MiB** at +3 s (1/5 median: Alacritty 79.00, WezTerm 81.83,
+  Ghostty 242.25, kitty 286.91; lower in 2/3) and **70.69 MiB** at +20 s
+  (1/5 in 3/3 rounds: Alacritty 71.78, WezTerm 74.95, kitty 82.02, Ghostty
+  238.74).
+- **vtebench (3 rounds, loaded host):** Geometric mean Kettle **17.3 ms** (3/5:
+  Ghostty 11.3, Alacritty 14.3, Kettle 17.3, kitty 21.4, WezTerm 44.0).
+- **Skipped on macOS:** Countable quiet-load standing (`load >= 2.0`),
+  `just macos-avsync`, and `--workloads latency` (Screen Recording was
+  unavailable).
+
+### Linux headless Wayland comparison (quiet load, Ubuntu 26.04)
+
+Measured on an i9-10900K desktop (RTX 2080 driver `595.99.02`, Ubuntu Linux
+`7.0.0-44-generic`):
+
+- **`scripts/bench.sh` (`load1 2.18`):** `--version` × 5: `0.00 s` (`8.2–8.7 MB`
+  peak RSS); `--screenshot` × 5: `0.19, 0.07, 0.07, 0.07, 0.07 s`
+  (`18.3–18.8 MB` peak RSS); `--screenshot-menu` × 5: `0.07 s × 5`
+  (`18.8–19.1 MB` peak RSS).
+- **Private headless GNOME Wayland (`1600x1000`, 5 interleaved rounds, `load1 0.79 -> 1.11`):**
+  comparing `renderer = auto` (`CPU, presenting with wl_shm`) vs
+  `renderer = gpu` (Vulkan RTX 2080), medians with min–max range:
+
+| Metric | `renderer = auto` (CPU/`wl_shm`) | `renderer = gpu` (NVIDIA Vulkan) |
+|---|---:|---:|
+| `ctl` ready (`ctl_ms`) | **643.6 ms** (602.1–667.0) | 980.5 ms (959.9–984.6) |
+| First frame (`first_frame_ms`) | **652.7 ms** (609.5–674.6) | 977.8 ms (957.3–982.0) |
+| Shell prompt ready (`ready_ms`) | **645.6 ms** (604.2–669.2) | 982.6 ms (962.2–986.9) |
+| Idle PSS 3 s after launch | **35.77 MiB** (35.66–35.98) | 147.19 MiB (146.81–147.67) |
+| PSS 4 s after `seq 1 100000` | **39.22 MiB** (38.68–39.62) | 151.12 MiB (150.68–151.71) |
+| Growth from `seq` | **+3.56 MiB** (2.91–3.69) | +3.93 MiB (3.88–4.04) |
+| 50 MiB ASCII `cat` end-to-end | 0.510 s (0.509–0.511) | 0.510 s (0.410–0.511) |
+
+- **Skipped on Linux:** `scripts/perf/linux-compare.sh` (`hyperfine` and
+  `ghostty` are not installed on the Linux host).
+
+## v6.0.0 — first-window GPU init on Linux (NVIDIA)
 
 Measured on 2026-11-18 on an Ubuntu 26.04.1 host with GNOME Shell 50.1, an
 NVIDIA RTX 2080 (driver 595.99.02) and an i9-10900K. Each run was a cold
@@ -67,15 +340,15 @@ on `main`, and the setup after the device 43.8 against 77.1 ms. A screenshot
   caches, macOS and Windows were not measured. Adapter and device setup is
   still 214 ms of the 314.
 
-## Unreleased — compact scrollback rows (Linux)
+## v6.0.0 — compact scrollback rows (Linux)
 
 History rows stop storing the blank cells that end them (see
 [Scrollback row storage](ARCHITECTURE.md#scrollback-row-storage)). Measured
-2026-11-18 on the Linux panel host (Ubuntu 26.04, GNOME Shell 50.1, RTX 2080,
-i9-10900K) with the panel protocol: a fresh private headless GNOME Shell per
-run, the window maximized to 1600x1000, PSS of Kettle's own processes 3 s
-after launch and 4 s after `seq 1 100000`, and a bash-timed `cat` of two
-50 MiB files: the panel's 69-character lines, and lines of 5 to 150
+2026-11-18 on an Ubuntu 26.04 host (GNOME Shell 50.1, RTX 2080, i9-10900K)
+in a fresh private headless GNOME Shell per run: the window maximized to
+1600x1000, PSS of Kettle's own processes 3 s after launch and 4 s after
+`seq 1 100000`, and a bash-timed `cat` of two 50 MiB files: 69-character
+lines, and lines of 5 to 150
 characters. Release builds of `1415a82b` (base) and the branch (new), nine
 rounds interleaved, every run under 0.05 cores of foreign CPU. Medians:
 
@@ -108,7 +381,7 @@ rounds interleaved, every run under 0.05 cores of foreign CPU. Medians:
 
 Measured on the release candidate (`1fec1dd4`, the 5.0.0 code before its
 version bump), built with the release profile for arm64, on an M5 Max that
-was running its owner's usual long jobs. No quiet window was available, as
+was running other long jobs. No quiet window was available, as
 for 4.9.0 (decided 2026-10-02), so these are checks against budgets, not
 standings, and the plan's launch-timing and text-latency A/B were skipped.
 
@@ -140,12 +413,12 @@ One display and one output device were measured, and Bluetooth output was
 not. On Linux, ffmpeg plays the picture alone, so there is no sync to
 measure there.
 
-### D13: size and idle memory
+### Size and idle memory
 
 - `kettle`: 27,195,120 bytes, against 25,665,936 for the arm64 slice of the
   installed 4.9.0. That is +1.53 MB, inside the 10 MB budget.
 - `kettle-media-worker` (`--profile media-worker`): 24,890,304 bytes,
-  packaged beside `kettle` and reported apart from it (D13 option 1).
+  packaged beside `kettle` and reported apart from it.
 - Idle memory 10 s after launch, two rounds alternating with 4.9.0: 4.9.0
   had 103.2 and 103.5 MB resident and 5.0 had 104.3 and 104.0 MB; both had a
   physical footprint of 49 MB, the figure Activity Monitor shows. No worker

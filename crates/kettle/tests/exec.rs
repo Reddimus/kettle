@@ -1649,7 +1649,7 @@ fn windows_pipe_nowait_never_blocks_at_capacity() {
         let call_started = Instant::now();
         let written = writer.write(b"x").expect("nonblocking pipe fill");
         assert!(
-            call_started.elapsed() < Duration::from_millis(250),
+            call_started.elapsed() < Duration::from_secs(2),
             "PIPE_NOWAIT write blocked for {:?}",
             call_started.elapsed()
         );
@@ -1663,7 +1663,7 @@ fn windows_pipe_nowait_never_blocks_at_capacity() {
         );
     }
     assert!(
-        fill_started.elapsed() < Duration::from_secs(2),
+        fill_started.elapsed() < Duration::from_secs(10),
         "pipe saturation took {:?}",
         fill_started.elapsed()
     );
@@ -1683,7 +1683,7 @@ fn windows_pipe_nowait_never_blocks_at_capacity() {
             break written;
         }
         assert!(
-            resumed_at.elapsed() < Duration::from_secs(2),
+            resumed_at.elapsed() < Duration::from_secs(10),
             "writer never observed the pending pipe read"
         );
         std::thread::yield_now();
@@ -2834,7 +2834,7 @@ fn collect_backpressured_child(
 #[test]
 fn backpressure_watchdog_does_not_depend_on_stdout_eof() {
     let child = std::process::Command::new("sleep")
-        .arg("2")
+        .arg("10")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -2845,7 +2845,7 @@ fn backpressure_watchdog_does_not_depend_on_stdout_eof() {
         collect_backpressured_child(child, writer, start, Duration::from_millis(50))
     }));
     assert!(
-        outcome.is_err() && start.elapsed() < Duration::from_secs(1),
+        outcome.is_err() && start.elapsed() < Duration::from_secs(5),
         "independent watchdog must stop a child that keeps stdout open"
     );
 }

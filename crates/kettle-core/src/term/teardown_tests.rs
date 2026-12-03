@@ -466,6 +466,51 @@ fn output_after_widening_reapplies_the_scrollback_byte_budget() {
     }
 }
 
+/// OSC 8 addresses get an allowance as large as `scrollback-bytes`, at spawn
+/// and after an edit, even one that leaves the line cap where it was.
+#[cfg(unix)]
+#[test]
+fn the_scrollback_byte_budget_sets_the_link_allowance() {
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut terminal = Terminal::new_with_env(
+        &["/bin/sh".into(), "-c".into(), "read ready".into()],
+        None,
+        1000,
+        5_000_000,
+        20,
+        24,
+        8,
+        16,
+        false,
+        CursorShape::Block,
+        None,
+        "xterm-256color",
+        "truecolor",
+        false,
+        tx,
+        Arc::new(|| {}),
+    )
+    .expect("link allowance fixture");
+    let limit = |terminal: &Terminal| terminal.term.lock().unwrap().hyperlink_budget().limit();
+    assert_eq!(limit(&terminal), 5_000_000);
+
+    assert!(!terminal.set_scrollback_limits(1000, 64_000_000));
+    assert_eq!(limit(&terminal), 64_000_000);
+
+    let bytes = scrollback_line_bytes(20) * 100;
+    assert!(terminal.set_scrollback_limits(1000, bytes));
+    assert_eq!(limit(&terminal), bytes);
+    // A resize re-applies the engine options; the allowance stays.
+    terminal
+        .try_resize_geometry(PtyGeometry::new(30, 24, 240, 384))
+        .unwrap();
+    assert_eq!(limit(&terminal), bytes);
+
+    // No byte budget: no limit beyond each address's own cap.
+    assert!(terminal.set_scrollback_limits(1000, 0));
+    assert_eq!(limit(&terminal), 0);
+}
+
 #[test]
 fn scrollback_byte_budget_derives_history_lines() {
     let line_bytes = scrollback_line_bytes(100);
@@ -1085,7 +1130,7 @@ fn retransmission_releases_old_owners_through_a_real_pty() {
         let start = if synchronized { r"\033[?2026h" } else { "" };
         let end = if synchronized { r"\033[?2026l" } else { "" };
         let script = format!(
-            r"printf '\033_Ga=T,i=41,p=1,f=32,s=1,v=1;AQID/w==\033\\\033_Ga=p,i=41,p=2,U=1,c=1,r=1\033\\\033_Ga=p,i=41,p=3,P=41,Q=1,H=1,V=1\033\\\033_Ga=f,i=41,f=32,s=1,v=1,z=37;CQgH/w==\033\\\r\nUPLOAD_READY'; read first; printf '{start}\033_Ga=t,i=41,f=32,s=1,v=1,m=1;BQYH\033\\{end}\r\nUPLOAD_RETIRED'; read second; printf '\033_Gm=0;/w==\033\\\033_Ga=p,i=41,p=4\033\\\r\nUPLOAD_COMPLETE'"
+            r"printf '\033_Ga=T,i=41,p=1,f=32,s=1,v=1;AQID/w==\033\\\033_Ga=p,i=41,p=2,U=1,c=1,r=1\033\\\033_Ga=p,i=41,p=3,P=41,Q=1,H=1,V=1\033\\\033_Ga=f,i=41,f=32,s=1,v=1,z=37;CQgH/w==\033\\\r\nUPLOAD_READY'; read first; printf '\033_Ga=t,i=41,f=32,s=1,v=1,m=1;BQYH\033\\\r\nUPLOAD_STARTED'; read second; printf '{start}\033_Gm=0;/w==\033\\{end}\r\nUPLOAD_RETIRED'; read third; printf '\033_Ga=p,i=41,p=4\033\\\r\nUPLOAD_COMPLETE'"
         );
         let (tx, _rx) = crossbeam_channel::unbounded();
         let terminal = Terminal::new(
@@ -1123,6 +1168,16 @@ fn retransmission_releases_old_owners_through_a_real_pty() {
         wait_for("UPLOAD_READY");
         let root = Arc::downgrade(&terminal.images.lock().unwrap()[0].img.rgba);
         let frame = Arc::downgrade(&terminal.anims.lock().unwrap()[&41].imgs[1].rgba);
+        terminal.write(b"continue\n");
+        wait_for("UPLOAD_STARTED");
+        // The first chunk retires nothing: the old image stays in place
+        // until the replacement decodes.
+        assert_eq!(terminal.images.lock().unwrap().len(), 1);
+        assert_eq!(terminal.virtuals.lock().unwrap().len(), 1);
+        assert_eq!(terminal.relatives.lock().unwrap().len(), 1);
+        assert!(terminal.anims.lock().unwrap().contains_key(&41));
+        assert!(root.upgrade().is_some());
+        assert!(frame.upgrade().is_some());
         terminal.write(b"continue\n");
         wait_for("UPLOAD_RETIRED");
         assert!(terminal.images.lock().unwrap().is_empty());
@@ -1700,8 +1755,9 @@ fn pty_recycle_keeps_the_full_read_buffer_length() {
     let source = super::production_source();
     assert!(!source.contains("buffer.truncate(n)"));
     assert!(source.contains("private_output_filter.feed(&buffer[..n], tap_raw)"));
+    assert!(source.contains("private_output_filter.observe(&buffer[..n]"));
     assert!(source.contains("if from_child { &buffer[..n] } else { &[] }"));
-    assert!(source.contains("extractor.feed_with(child_bytes"));
+    assert!(source.contains("extractor.feed_with_slices(child_bytes"));
 }
 
 /// Regression guard (runtime). Dropping a `Terminal` whose
@@ -2440,9 +2496,12 @@ fn the_pty_reader_knows_the_hostname_the_shell_starts_with() {
 }
 
 /// Pin the construction order and the Unix ownership handoff that close the
-/// short-child output race. Readiness alone is insufficient: a pump can be
-/// descheduled immediately after sending it, so the parent slave must stay
-/// alive until the pump owns it.
+/// short-child output race, and when the pump lets go of the slave.
+/// Readiness alone is insufficient: a pump can be descheduled immediately
+/// after sending it, so the parent slave must stay alive until the pump owns
+/// it. The pump then keeps it until the direct child has exited and the
+/// master is empty: on macOS the last close of a slave can discard output
+/// still unread, so neither a read nor the child's exit may release it.
 #[test]
 fn the_pty_reader_owns_the_startup_slave_before_the_parent_releases_it() {
     let src = super::production_source();
@@ -2456,20 +2515,14 @@ fn the_pty_reader_owns_the_startup_slave_before_the_parent_releases_it() {
         .find("SpawnedChildGuard::arm(child.clone_killer())")
         .expect("spawn guard armed");
     let handoff = src
-        .find(".send((pair.slave, lifecycle_watcher))")
-        .expect("Unix startup slave is handed to the pump");
+        .find("Some(pair.slave);")
+        .expect("Unix startup slave goes into the slot the pump and teardown share");
+    let watcher = src
+        .find(".send(lifecycle_watcher)")
+        .expect("the pump gets the child's lifecycle watcher");
     let receive = src
         .find("match startup_slave_rx.recv()")
-        .expect("pump receives the Unix startup slave");
-    let combined = src
-        .find("Ok(Some(UnixStartupWake::OutputAndChildExit)) => {")
-        .expect("combined output/exit arm");
-    let read = src
-        .find("match reader.read(&mut buffer) {")
-        .expect("pump read");
-    let release_after_read = src
-            .find("Ok(n) => {\n                                            #[cfg(unix)]\n                                            startup_slave_guard.take();")
-            .expect("pump releases the Unix startup slave after reading");
+        .expect("pump receives the watcher");
     let disarm = src.find("spawned.disarm();").expect("spawn guard disarmed");
     let construct = src
         .find("\n        Ok(Terminal {")
@@ -2480,30 +2533,93 @@ fn the_pty_reader_owns_the_startup_slave_before_the_parent_releases_it() {
             && ready < spawn
             && spawn < arm
             && arm < handoff
-            && handoff < disarm
+            && handoff < watcher
+            && watcher < disarm
             && disarm < construct,
         "the pump must be ready to receive the slave before child spawn; \
              the child and slave ownership guards stay live through handoff"
     );
     assert!(
-        receive < release_after_read,
-        "the pump must retain the startup slave until a read returns"
-    );
-    let combined_arm = &src[combined
-        ..src[combined..]
-            .find("Ok(Some(UnixStartupWake::ChildExit))")
-            .map(|offset| combined + offset)
-            .expect("child-only exit arm")];
-    assert!(
-        combined < read
-            && read < release_after_read
-            && !combined_arm.contains("startup_slave_guard.take()"),
-        "simultaneous output/exit must record exit but keep the slave through the read"
-    );
-    assert!(
         !src[arm..disarm].contains("return Ok("),
         "a success path that returns without disarming would kill a live \
              terminal's child"
+    );
+
+    let flat = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("const RETAIN_SLAVE_UNTIL_DRAINED: bool = cfg!(target_os = \"macos\");"),
+        "macOS keeps the slave until the exited child's output is read"
+    );
+    let pump = &flat[flat
+        .find("match startup_slave_rx.recv()")
+        .expect("pump receives the slave")..];
+    let pump = &pump[..pump
+        .find("failed to spawn PTY pump thread")
+        .expect("end of the pump")];
+    assert!(
+        pump.contains(
+            "if child_exit_deadline.is_some() && !master_readable_now(reader_poll_fd) \
+             { release_slave(&retained_slave); }"
+        ),
+        "after the exit the pump releases the slave once the master is empty"
+    );
+    assert!(
+        pump.contains(
+            "Ok(Some(UnixStartupWake::ChildExit)) => { record_child_exit(); \
+             if !RETAIN_SLAVE_UNTIL_DRAINED { release_slave(&retained_slave); } continue; }"
+        ),
+        "a bare child exit releases the slave only where it is not retained"
+    );
+    assert!(
+        pump.contains(
+            "Ok(n) => { #[cfg(unix)] if !RETAIN_SLAVE_UNTIL_DRAINED \
+             { release_slave(&retained_slave); }"
+        ),
+        "a read releases the slave only where it is not retained"
+    );
+    assert_eq!(
+        pump.matches("release_slave(&retained_slave)").count(),
+        7,
+        "drained, bare exit, EOF timeout, watcher failure, EOF, read failure \
+         and first read are the only releases in the pump"
+    );
+    for (arm, status) in [
+        (
+            "Ok(0) => {",
+            "pump_progress.set_status(PtyReadStatus::Eof);",
+        ),
+        (
+            "Err(error) => { #[cfg(unix)] release_slave(&retained_slave); let status",
+            "pump_progress.set_status(status);",
+        ),
+        ("Ok(None) => {", "set_status(PtyReadStatus::EofTimeout);"),
+    ] {
+        let arm = pump.find(arm).unwrap_or_else(|| panic!("pump arm {arm}"));
+        let release = arm + pump[arm..].find("release_slave(&retained_slave)").unwrap();
+        let status = arm + pump[arm..].find(status).unwrap();
+        assert!(
+            release < status,
+            "the slave goes before the pump publishes its end"
+        );
+    }
+    assert!(
+        pump.contains(
+            "impl Drop for ReleaseOnExit { fn drop(&mut self) { release_slave(&self.0); } }"
+        ) && pump.contains("let _release_on_exit = ReleaseOnExit(Arc::clone(&retained_slave));"),
+        "however the pump ends, it releases the shared slot"
+    );
+    let drop = &flat[flat
+        .find("impl Drop for Terminal {")
+        .expect("Terminal drop")..];
+    let reaper_release = drop
+        .find("release_slave(&reaper_slave);")
+        .expect("the reaper releases the slave");
+    let terminate = drop
+        .find("terminate_unreaped_child(child.as_mut())")
+        .expect("the reaper terminates the child");
+    assert!(
+        reaper_release < terminate,
+        "pane teardown closes the slave before ending the child, off the UI thread"
     );
 }
 
@@ -2557,6 +2673,7 @@ fn local_column_reflow_invalidates_active_and_finished_capture_without_a_shell()
             &geometry,
             None,
             Some(&correlation),
+            None,
             PtyGeometry::new(80, 25, 640, 400),
             Some(TermConfig::default()),
             usize::MAX,
@@ -2567,6 +2684,7 @@ fn local_column_reflow_invalidates_active_and_finished_capture_without_a_shell()
             &geometry,
             None,
             Some(&correlation),
+            None,
             PtyGeometry::new(40, 25, 320, 400),
             Some(TermConfig::default()),
             usize::MAX,

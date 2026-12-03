@@ -26,10 +26,17 @@ pub enum ThemeFollow {
 }
 
 /// The appearance whose theme a pick replaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ThemeSlot {
     Dark,
     Light,
+}
+
+/// Clickable target in the theme picker footer currently hovered by the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FooterHover {
+    Contrast,
+    Slot(ThemeSlot),
 }
 
 /// What the theme picker shows under its list. The UI fills it in from the
@@ -61,6 +68,8 @@ pub struct ThemePickerFooter {
     /// Columns the card's lines and the status lines need, from
     /// [`theme_footer_min_columns`] in the UI's words.
     pub min_columns: (usize, usize),
+    /// Footer control hovered by the pointer (`None` when not hovered).
+    pub hovered: Option<FooterHover>,
 }
 
 impl ThemePickerFooter {
@@ -237,7 +246,7 @@ const SLOT_MARK_COLS: usize = 2;
 const SLOT_GAP_COLS: usize = 3;
 /// The mode label is cut to fit beside the contrast button, to no fewer
 /// columns than this. "Contraste: Desactivado" beside "Seguir el sistema"
-/// is wider than the narrowest picker (360 px at 1x, and every picker at 2x).
+/// is wider than the narrowest picker (360 logical points).
 pub(crate) const FOLLOW_MIN_COLS: usize = 12;
 
 fn line_pitch(cell_h: f32) -> f32 {
@@ -842,12 +851,32 @@ pub(crate) fn footer_surfaces(
         out.push(dot(rect, fc.mark));
     }
     if let Some((x, y, w, h)) = layout.contrast_button {
+        let hover_fill = if footer.hovered == Some(FooterHover::Contrast) {
+            rgba(fc.panel_edge, 0.16)
+        } else {
+            [0.0; 4]
+        };
         out.push(RoundedSurface {
             pos: [x, y],
             size: [w, h],
-            fill: [0.0; 4],
+            fill: hover_fill,
             stroke: rgba(fc.panel_edge, 1.0),
             params: [(4.0 * scale).min(h * 0.5), 1.0, 0.0, 0.0],
+        });
+    }
+    if let Some(FooterHover::Slot(hovered_slot)) = footer.hovered
+        && let Some(&((x, y, w, h), _)) = layout
+            .slot_chips
+            .iter()
+            .find(|&&(_, slot)| slot == hovered_slot)
+    {
+        let pad = 2.0 * scale;
+        out.push(RoundedSurface {
+            pos: [x - pad, y],
+            size: [w + pad * 2.0, h],
+            fill: rgba(fc.panel_edge, 0.14),
+            stroke: [0.0; 4],
+            params: [(3.0 * scale).min(h * 0.5), 0.0, 0.0, 0.0],
         });
     }
     out.truncate(FOOTER_SURFACES);

@@ -1,19 +1,12 @@
-//! Kettle's configuration: Ghostty-compatible `key = value` files, the bundled
-//! Ghostty theme set with TokyoNight Night as the default, the embedded Nerd
-//! Font, and Terminator-compatible keybindings.
+//! Ghostty-compatible configuration and bundled themes (TokyoNight Night by
+//! default), the embedded Nerd Font, and Terminator-compatible keybindings.
 //!
-//! Each module documents itself. Two things are worth knowing first, because
-//! neither is visible from inside a single module.
-//!
-//! `theme_filter` is private, and `build.rs` pulls in the same
-//! `src/theme_filter.rs` through `include!` rather than keeping its own copy.
-//! The build script bakes the theme set in at compile time, so it and this
-//! crate must agree on which files under `assets/themes/` are themes. Sharing
-//! one file enforces that agreement instead of leaving it to convention.
-//!
-//! [`fuzzy`] has no dependencies and two callers that look unrelated: the
-//! command palette (Ctrl+Shift+K) and the SSH launcher (Ctrl+Shift+S). A
-//! change to its scoring moves the ranking in both.
+//! Cross-module invariants:
+//! - `theme_filter.rs` is shared with `build.rs` via `include!` so compile-time
+//!   theme bundling and runtime discovery always recognize the same files under
+//!   `assets/themes/`.
+//! - [`fuzzy`] is shared by both the command palette (`Ctrl+Shift+K`) and the
+//!   SSH launcher (`Ctrl+Shift+S`), so ranking changes affect both.
 
 pub mod color;
 pub mod font;
@@ -58,6 +51,13 @@ pub const MIN_RECORD_BYTES: u64 = 1024;
 pub const MIN_RECORD_DIRECTORY_BYTES: u64 = 1024 * 1024;
 /// Largest accepted per-pane scrollback byte budget.
 pub const MAX_SCROLLBACK_BYTES: usize = 1 << 40;
+/// Largest text paste, by default (`paste-max-bytes`).
+pub const PASTE_MAX_BYTES_DEFAULT: usize = 64 << 20;
+/// `paste-max-bytes` accepts `PASTE_MAX_BYTES_MIN..=PASTE_MAX_BYTES_LIMIT`.
+/// The ceiling bounds the memory one paste can take whatever the config
+/// says: the clipboard read, the text and its encoded copy.
+pub const PASTE_MAX_BYTES_MIN: usize = 1 << 10;
+pub const PASTE_MAX_BYTES_LIMIT: usize = 256 << 20;
 const NEAR_OPAQUE_BACKGROUND_OPACITY: f32 = 0.99;
 const NATIVE_MATERIAL_BACKGROUND_OPACITY: f32 = 0.86;
 
@@ -110,6 +110,11 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
         "false" | "no" | "off" | "0" | "disabled" | "disable" | "n" => Some(false),
         _ => None,
     }
+}
+
+/// A `paste-max-bytes` value, or `None` outside its range.
+fn parse_paste_max_bytes(s: &str) -> Option<usize> {
+    parse_byte_size(s).filter(|n| (PASTE_MAX_BYTES_MIN..=PASTE_MAX_BYTES_LIMIT).contains(n))
 }
 
 pub(crate) fn parse_byte_size(s: &str) -> Option<usize> {
@@ -632,7 +637,8 @@ pub enum TextRenderer {
 /// Ghostty's custom GLSL shaders — which pin the GPU to a high frame rate even
 /// when idle — kettle advances on the media's own timestamps (or the starfield's
 /// ~10 fps cap) and freezes when the window is minimized or fully occluded, so a
-/// hidden window costs nothing. A still image ignores this entirely.
+/// hidden window costs nothing. `reduce-motion` holds `Always` and
+/// `WhenFocused` on their current frame. A still image ignores this entirely.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundAnimation {
     /// Always animate, even when the window is unfocused, because a wallpaper
@@ -779,6 +785,45 @@ pub enum GpuPowerPreference {
     Auto,
 }
 
+/// `renderer`: what draws Kettle's frames.
+///
+/// `Auto` draws on the CPU on Linux, presenting through shared memory with no
+/// GPU driver loaded, and on the GPU elsewhere. `Cpu` asks for the CPU
+/// renderer, which exists on Linux only; on macOS and Windows it is logged
+/// and the GPU is used. `Gpu` always uses wgpu. A renderer that cannot start
+/// falls back to the other one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RendererPreference {
+    /// The CPU on Linux, the GPU elsewhere.
+    #[default]
+    Auto,
+    /// Software rendering into shared memory (Linux).
+    Cpu,
+    /// wgpu, on the adapter the `gpu-*` keys select.
+    Gpu,
+}
+
+impl RendererPreference {
+    /// The config value: `auto`, `cpu` or `gpu`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+
+    /// Parse a config value; `None` for anything else.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" | "automatic" => Some(Self::Auto),
+            "cpu" | "software" => Some(Self::Cpu),
+            "gpu" | "wgpu" => Some(Self::Gpu),
+            _ => None,
+        }
+    }
+}
+
 /// `gpu-backend`: which wgpu graphics backend to request. `Auto`
 /// uses Kettle's deterministic native order (DX12 on Windows, Metal on macOS,
 /// Vulkan elsewhere). An explicit backend applies independently of a physical
@@ -867,20 +912,16 @@ pub use kettle_ctl::AgentServer;
 /// `ask_before_closing`): when to show the close-confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AskBeforeClosing {
-    /// Always show the dialog, even with one pane (Terminator's
-    /// most-cautious mode).
+    /// Always show the dialog, even with one idle pane.
     Always,
-    /// `busy-or-multiple`, the default: everything `MultipleTerminals` asks,
-    /// and also a close of a single pane while a program is running in it:
-    /// a job its shell started, such as `sleep` or an editor (Terminal.app
-    /// and iTerm2 ask there too), or the pane's own program when that is not
-    /// an idle interactive shell, such as a pane started as `vim` or `ssh`.
-    /// It is a mode of its own so that an explicit `multiple-terminals` keeps
-    /// meaning exactly what it did.
+    /// `busy` (the default): ask when a running foreground command or non-shell
+    /// job is active in any pane being closed; idle shells close immediately.
     #[default]
+    Busy,
+    /// `busy-or-multiple`: ask when multiple non-idle panes would close or a
+    /// command is running in a closed pane.
     BusyOrMultiple,
-    /// Show the dialog only when ≥2 panes/tabs would be killed.
-    /// Terminator's default, and Kettle's before `BusyOrMultiple`.
+    /// Show the dialog only when >=2 non-idle panes would be closed.
     MultipleTerminals,
     /// Never show the dialog. Close immediately.
     Never,
@@ -1156,21 +1197,11 @@ pub fn resolve_theme_for_mode(
 }
 
 impl AskBeforeClosing {
-    /// Evaluate the scope-count portion of close-confirmation policy; the UI separately
-    /// handles idle scopes.
-    ///
-    /// Matrix:
-    ///   - `Never`              → never prompt
-    ///   - `Always`             → always prompt
-    ///   - `MultipleTerminals`  → prompt iff scope_count > 1
-    ///   - `BusyOrMultiple`     → prompt iff scope_count > 1; a single pane
-    ///     is decided by [`asks_for_busy_single_pane`](Self::asks_for_busy_single_pane)
-    ///
-    /// kettle-ui's `confirm_close` uses this to decide whether a close
-    /// action prompts.
+    /// Scope-count part of the close-confirmation policy; active command checks
+    /// run in `kettle-ui` via [`asks_for_busy`](Self::asks_for_busy).
     pub fn should_prompt(self, scope_count: usize) -> bool {
         match self {
-            AskBeforeClosing::Never => false,
+            AskBeforeClosing::Never | AskBeforeClosing::Busy => false,
             AskBeforeClosing::Always => true,
             AskBeforeClosing::MultipleTerminals | AskBeforeClosing::BusyOrMultiple => {
                 scope_count > 1
@@ -1178,12 +1209,12 @@ impl AskBeforeClosing {
         }
     }
 
-    /// Whether closing exactly one pane asks while a program is running in
-    /// it: a job its shell started, or the pane's own program when that is
-    /// not an idle interactive shell. kettle-ui decides that from the PTY at
-    /// close time; only `BusyOrMultiple` asks it.
-    pub fn asks_for_busy_single_pane(self) -> bool {
-        self == AskBeforeClosing::BusyOrMultiple
+    /// Whether closing should check for an active non-shell foreground command.
+    pub fn asks_for_busy(self) -> bool {
+        matches!(
+            self,
+            AskBeforeClosing::Busy | AskBeforeClosing::BusyOrMultiple
+        )
     }
 }
 
@@ -1244,12 +1275,14 @@ impl LinkUnderline {
 
 /// Whether Kettle avoids motion it would start on its own (`reduce-motion`):
 /// a video's preview looping while the pointer rests on its lane, the
-/// visual-bell flash and the notification toast's fade. A preview the user
-/// starts plays either way, and the bell mark on the tab shows either way.
+/// visual-bell flash, the toasts' fade, the quick terminal's slide and an
+/// animated background, which holds its frame. A preview the user starts
+/// plays either way, and the bell mark on the tab shows either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReduceMotion {
-    /// Follow macOS Reduce Motion or the Linux Settings portal. If the
-    /// system preference is unavailable, motion is avoided.
+    /// Follow macOS Reduce Motion, or the Linux Settings portal and, where
+    /// it has no preference, GNOME's `enable-animations`. If the desktop says
+    /// neither, motion is allowed.
     #[default]
     Auto,
     /// Always avoid it.
@@ -1334,7 +1367,8 @@ pub enum ResizeOverlayMode {
     Always,
     Never,
     /// Every resize EXCEPT the first one after window creation (the
-    /// initial placement isn't a user action) — Ghostty's default.
+    /// initial placement isn't a user action) and those that enter or leave
+    /// fullscreen or maximized, which the window manager makes in one step.
     AfterFirst,
 }
 
@@ -1518,6 +1552,9 @@ pub struct Config {
     pub paste_files: PasteFiles,
     /// Confirm unsafe or multi-line terminal pastes (default: auto).
     pub paste_protection: PasteProtection,
+    /// Largest text paste in bytes; a larger one is refused, never cut
+    /// short (default [`PASTE_MAX_BYTES_DEFAULT`]).
+    pub paste_max_bytes: usize,
     /// Paste a clipboard BITMAP (screenshot) as a temporary-PNG path.
     pub paste_images: PasteImages,
     /// Show a short-lived thumbnail receipt after the initiating pane queues a
@@ -1841,6 +1878,9 @@ pub struct Config {
     /// `window-position-y` / `window_position_y`: initial window y position in
     /// physical pixels. Negative coordinates are valid on multi-monitor setups.
     pub window_position_y: Option<i32>,
+    /// `renderer`: CPU or GPU rendering (see [`RendererPreference`]). New
+    /// windows pick it up; the first window's renderer needs a restart.
+    pub renderer: RendererPreference,
     /// `gpu-power-preference`: which adapter wgpu requests at startup.
     /// Defaults to `Auto`: let wgpu / the platform choose unless the user pins
     /// a specific GPU below or explicitly asks for low/high power preference.
@@ -1861,7 +1901,8 @@ pub struct Config {
     /// longer enumerates (e.g. eGPU unplugged, driver swap). Empty = unset.
     pub gpu_name: String,
     /// `gpu-force-software`: force wgpu's software/fallback adapter
-    /// (`force_fallback_adapter`). Slow; for debugging GPU-driver issues.
+    /// (`force_fallback_adapter`). Slow; for debugging GPU-driver issues. On
+    /// Linux it selects the CPU renderer instead, which needs no driver.
     pub gpu_force_software: bool,
     /// Terminator parity (terminatorlib/config.py:75
     /// `geometry_hinting`): resize in font-step increments.
@@ -2070,7 +2111,9 @@ pub struct Config {
     /// empty Tab completion -- a non-event -- hence a barely-there default
     /// and a knob rather than a hard-coded constant.
     pub bell_flash_intensity: f32,
-    /// Mouse-wheel scroll speed multiplier (1.0 = ~3 lines per notch).
+    /// Mouse-wheel scroll speed multiplier (1.0 = ~3 lines per notch) for
+    /// Kettle's scrollback and alternate-scroll arrow keys. Wheel reports to
+    /// a mouse-reporting program stay one per notch.
     pub scroll_multiplier: f32,
     /// WCAG minimum contrast ratio (text vs background); `0.0` = off.
     pub minimum_contrast: f32,
@@ -2091,7 +2134,8 @@ pub struct Config {
     pub scrollbar_width: f32,
     /// Ghostty parity: when to show the transient `cols×rows`
     /// chip during a live window resize. Default `after-first` (every
-    /// resize except the initial window placement).
+    /// resize except the initial window placement and entering or leaving
+    /// fullscreen or maximized).
     pub resize_overlay: ResizeOverlayMode,
     /// Explicit split-divider/border color for *inactive* panes (else
     /// theme `palette[8]`, the dim color).
@@ -2703,6 +2747,215 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
     edit.commit(&out)
 }
 
+/// Reset a setting to its default in one atomic edit: what a Settings row's
+/// Reset does. Every line that sets one of `keys` goes; lines match as they
+/// do for [`persist_config_toggle`], in the sections Kettle reads, and
+/// `without_config_keys` says what else stays. Where the rest of the file
+/// still does not give the default (`restores` judges the candidate as
+/// Kettle reads it), each `fallback` line is added as
+/// [`persist_config_toggle`] adds a key it does not find; each line added
+/// must be a valid value by itself, and lines not needed are not checked.
+/// The candidate must then restore the default and add no malformed value,
+/// and it is
+/// committed once, under the edit's lock: on an error the file keeps its
+/// bytes, and its value. Returns what was saved, or `None` when the file
+/// already gave the default and nothing was written. A saved file whose
+/// directory could not be synced is saved, with
+/// [`ConfigSaved::not_durable`] set.
+pub fn reset_config_setting(
+    path: &Path,
+    keys: &[&str],
+    fallback: &[(&str, &str)],
+    restores: impl Fn(&Config) -> bool,
+) -> std::io::Result<Option<ConfigSaved>> {
+    reset_config_setting_with(
+        path,
+        keys,
+        fallback,
+        restores,
+        kettle_state::atomic_replace_reporting,
+    )
+}
+
+/// A config edit that reached the file.
+#[derive(Debug)]
+pub struct ConfigSaved {
+    /// The first-write backup of the file.
+    pub backup: PathBuf,
+    /// Set when the new file is in place, so every read sees it, but its
+    /// directory could not be synced: a power loss could bring back the old
+    /// file.
+    pub not_durable: Option<std::io::Error>,
+}
+
+/// How a config edit replaces the file: `kettle_state::atomic_replace_reporting`.
+type ReplaceFile =
+    fn(&Path, &[u8], kettle_state::AtomicWriteOptions) -> std::io::Result<kettle_state::Replaced>;
+
+fn reset_config_setting_with(
+    path: &Path,
+    keys: &[&str],
+    fallback: &[(&str, &str)],
+    restores: impl Fn(&Config) -> bool,
+    replace: ReplaceFile,
+) -> std::io::Result<Option<ConfigSaved>> {
+    for key in keys {
+        validate_single_line("config key", key)?;
+    }
+    let edit = ConfigEdit::begin(path)?;
+    let existing = &edit.document.text;
+    let mut out = without_config_keys(existing, keys).unwrap_or_else(|| existing.clone());
+    if !restores(&Config::parse_text(&out)) {
+        // Each line Reset adds must be valid by itself, as each line
+        // `persist_config_toggle` writes is: a count of diagnostics alone
+        // would let a new one take the place of an old one the removal
+        // clears. Lines a removal alone makes unneeded are not checked.
+        for (key, value) in fallback {
+            validate_single_line("config key", key)?;
+            validate_single_line("config value", value)?;
+        }
+        let added: String = fallback
+            .iter()
+            .map(|(key, value)| format!("{key} = {value}\n"))
+            .collect();
+        if !Config::detect_malformed_values(&added).is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "refusing to reset {keys:?}: a default it would add is not a valid config value"
+                ),
+            ));
+        }
+        let line_ending = preferred_line_ending(existing);
+        for (key, value) in fallback {
+            append_config_line(&mut out, key, value, line_ending);
+        }
+        if !restores(&Config::parse_text(&out)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("resetting {keys:?} would not restore its default"),
+            ));
+        }
+    }
+    if out == *existing {
+        return Ok(None);
+    }
+    if Config::detect_malformed_values(&out).len() > Config::detect_malformed_values(existing).len()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("refusing to reset {keys:?}: it would introduce a malformed config value"),
+        ));
+    }
+    edit.commit_with(&out, replace).map(Some)
+}
+
+/// The keys besides `key` whose lines also decide its value: an older
+/// name for it, or a Terminator key folded into it. Spellings in the alias
+/// table (`KEY_ALIASES`) and `-`/`_` or case variants already match `key`
+/// itself. A Reset of `key` removes these too. Keys that also carry other
+/// settings are not listed, `font` (the family as well as the size) and
+/// `theme` (the theme as well as a fixed mode): a Reset keeps them and adds
+/// the default after them instead.
+pub fn compatibility_keys(key: &str) -> &'static [&'static str] {
+    match normalize_key(key).as_str() {
+        "bell" => &["visible-bell", "urgent-bell", "force-no-bell"],
+        "osc52" => &["clipboard"],
+        "update_policy" => &["update-check", "check-for-updates"],
+        "scrollback" => &["scrollback-infinite"],
+        _ => &[],
+    }
+}
+
+/// Add `key = value` where Kettle reads it, as [`persist_config_toggle`]
+/// adds a key it does not find: after a blank line at the end of the file,
+/// or at its top when the file ends in a section Kettle does not read.
+fn append_config_line(out: &mut String, key: &str, value: &str, line_ending: &str) {
+    let mut section = parse::Section::default();
+    for segment in out.split_inclusive('\n') {
+        let line = segment.trim();
+        if line.starts_with('[') {
+            section.enter(parse::section_header(line));
+        }
+    }
+    if section.applies() {
+        ensure_blank_line_before_append(out, line_ending);
+        out.push_str(&format!("{key} = {value}{line_ending}"));
+    } else {
+        out.insert_str(0, &format!("{key} = {value}{line_ending}"));
+    }
+}
+
+/// `text` without the lines that set one of `keys` in the sections Kettle
+/// reads, or `None` when no line does. Every other line keeps its bytes,
+/// line ending included, but one: the empty line [`persist_config_toggle`]
+/// leaves before a key it appends goes with that key, when the key ends the
+/// file. A line of spaces or tabs is the user's, as are further empty lines
+/// and those the file ends with after other content.
+fn without_config_keys(text: &str, keys: &[&str]) -> Option<String> {
+    let needles: Vec<String> = keys.iter().map(|key| normalize_key(key)).collect();
+    without_config_lines(text, |line| {
+        parse_line_key(line).is_some_and(|key| needles.contains(&normalize_key(key)))
+    })
+}
+
+fn without_config_lines(text: &str, mut remove: impl FnMut(&str) -> bool) -> Option<String> {
+    without_config_lines_in_sections(text, |line, _| remove(line))
+}
+
+fn without_config_lines_in_sections(
+    text: &str,
+    mut remove: impl FnMut(&str, bool) -> bool,
+) -> Option<String> {
+    #[derive(PartialEq)]
+    enum Line {
+        Kept,
+        Empty,
+        Removed,
+    }
+    let mut section = parse::Section::default();
+    let mut lines: Vec<(&str, Line)> = text
+        .split_inclusive('\n')
+        .map(|segment| {
+            let (line, _) = split_line_ending(segment);
+            let kind = if line.trim().starts_with('[') {
+                section.enter(parse::section_header(line.trim()));
+                Line::Kept
+            } else if section.applies() && remove(line, section.in_keybindings()) {
+                Line::Removed
+            } else if line.is_empty() {
+                Line::Empty
+            } else {
+                Line::Kept
+            };
+            (segment, kind)
+        })
+        .collect();
+    if !lines.iter().any(|(_, kind)| *kind == Line::Removed) {
+        return None;
+    }
+    // From the end: a removed key takes the one empty line just before it.
+    let mut after_removed = false;
+    for (_, kind) in lines.iter_mut().rev() {
+        match kind {
+            Line::Removed => after_removed = true,
+            Line::Empty if after_removed => {
+                *kind = Line::Removed;
+                after_removed = false;
+            }
+            Line::Empty => {}
+            Line::Kept => break,
+        }
+    }
+    Some(
+        lines
+            .into_iter()
+            .filter(|(_, kind)| *kind != Line::Removed)
+            .map(|(segment, _)| segment)
+            .collect(),
+    )
+}
+
 /// Append a `keybind = <trigger>=<action>` line to the user's config
 /// file, atomically and with the same first-write `.bak` backup as
 /// `persist_config_toggle`. `keybind` is *repeatable* (unlike the single-valued
@@ -2719,18 +2972,159 @@ pub fn append_keybind(path: &Path, trigger: &str, action: &str) -> std::io::Resu
 /// Bind `trigger` to `action` and unbind each `stale` chord in one atomic
 /// edit, so the file never keeps the unbinds without the new binding, for
 /// example when the new binding would take it past the size cap.
+fn prepare_rebind_keybind(
+    path: &Path,
+    stale: &[String],
+    trigger: &str,
+    action: &str,
+) -> std::io::Result<(ConfigEdit, String)> {
+    let edit = ConfigEdit::begin(path)?;
+    let mut bindings: Vec<(&str, &str)> =
+        stale.iter().map(|old| (old.as_str(), "unbind")).collect();
+    bindings.push((trigger, action));
+    let out = with_keybinds(&edit.document.text, &bindings)?;
+    Ok((edit, out))
+}
+
 pub fn rebind_keybind(
     path: &Path,
     stale: &[String],
     trigger: &str,
     action: &str,
 ) -> std::io::Result<PathBuf> {
-    let edit = ConfigEdit::begin(path)?;
-    let mut bindings: Vec<(&str, &str)> =
-        stale.iter().map(|old| (old.as_str(), "unbind")).collect();
-    bindings.push((trigger, action));
-    let out = with_keybinds(&edit.document.text, &bindings)?;
+    let (edit, out) = prepare_rebind_keybind(path, stale, trigger, action)?;
     edit.commit(&out)
+}
+
+/// Like [`rebind_keybind`], reporting whether durability directory sync succeeded.
+pub fn rebind_keybind_reporting(
+    path: &Path,
+    stale: &[String],
+    trigger: &str,
+    action: &str,
+) -> std::io::Result<ConfigSaved> {
+    let (edit, out) = prepare_rebind_keybind(path, stale, trigger, action)?;
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+}
+
+/// Unbind each chord in `stale` in one atomic edit.
+pub fn unbind_keybinds(path: &Path, stale: &[String]) -> std::io::Result<Option<ConfigSaved>> {
+    if stale.is_empty() {
+        return Ok(None);
+    }
+    let edit = ConfigEdit::begin(path)?;
+    let bindings: Vec<(&str, &str)> = stale.iter().map(|old| (old.as_str(), "unbind")).collect();
+    let out = with_keybinds(&edit.document.text, &bindings)?;
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+        .map(Some)
+}
+
+/// Restore the default keybindings for `action_name` in one atomic edit.
+/// Removes explicit bindings for the action (and unbinds for its default
+/// chords) from active config sections, then appends minimal unbinds or
+/// default bindings only if remaining config lines still leave the action away
+/// from its defaults. Returns `None` when the file already yields the defaults.
+pub fn reset_keybind(path: &Path, action_name: &str) -> std::io::Result<Option<ConfigSaved>> {
+    validate_single_line("keybind action", action_name)?;
+    let Some(act) = keybinds::Action::from_name(action_name) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unknown keybind action: {action_name}"),
+        ));
+    };
+    let defaults = keybinds::defaults();
+    let default_triggers: HashSet<keybinds::Trigger> = defaults
+        .iter()
+        .filter(|(_, value)| **value == act)
+        .map(|(trigger, _)| *trigger)
+        .collect();
+    let edit = ConfigEdit::begin(path)?;
+    let existing = &edit.document.text;
+    let stripped = without_config_lines_in_sections(existing, |line, in_keybindings| {
+        let Some(key) = parse_line_key(line) else {
+            return false;
+        };
+        let Some((_, raw_value)) = line.split_once('=') else {
+            return false;
+        };
+        if normalize_key(key) == "keybind" {
+            let value = parse::unquote(raw_value.trim());
+            value.rsplit_once('=').is_some_and(|(trigger, action)| {
+                let rhs = action.trim();
+                keybinds::Action::from_name(rhs).as_ref() == Some(&act)
+                    || (keybinds::is_unbind_token(rhs)
+                        && keybinds::parse_trigger(trigger.trim())
+                            .is_some_and(|t| default_triggers.contains(&t)))
+            })
+        } else {
+            bare_action_binding(key, parse::unquote(raw_value.trim()), in_keybindings).as_ref()
+                == Some(&act)
+        }
+    })
+    .unwrap_or_else(|| existing.clone());
+
+    let parsed = Config::parse_text(&stripped);
+    let current_triggers: HashSet<keybinds::Trigger> = parsed
+        .keybinds
+        .iter()
+        .filter(|(_, value)| **value == act)
+        .map(|(trigger, _)| *trigger)
+        .collect();
+    let out = if current_triggers == default_triggers {
+        stripped
+    } else {
+        let mut stale: Vec<String> = current_triggers
+            .difference(&default_triggers)
+            .map(|t| t.label())
+            .collect();
+        stale.sort();
+        let mut restore: Vec<String> = default_triggers
+            .difference(&current_triggers)
+            .map(|t| t.label())
+            .collect();
+        restore.sort();
+        let mut bindings: Vec<(&str, &str)> = stale
+            .iter()
+            .map(|label| (label.as_str(), "unbind"))
+            .collect();
+        bindings.extend(restore.iter().map(|label| (label.as_str(), action_name)));
+        with_keybinds(&stripped, &bindings)?
+    };
+    if out == *existing {
+        return Ok(None);
+    }
+    if Config::detect_malformed_values(&out).len() > Config::detect_malformed_values(existing).len()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "refusing to reset keybind {action_name}: it would introduce a malformed config value"
+            ),
+        ));
+    }
+    edit.commit_with(&out, kettle_state::atomic_replace_reporting)
+        .map(Some)
+}
+
+/// The action a Terminator-style `action = accelerator` line binds, wherever
+/// [`Config::parse_collect`] reads one: in any section it applies, when the
+/// key names an action rather than a setting and the value is a trigger or
+/// empty (Terminator's "disabled"). `full_screen` is a setting outside
+/// `[keybindings]` and `palette` is one everywhere; the parser matches those
+/// keys before it tries action names.
+fn bare_action_binding(key: &str, value: &str, in_keybindings: bool) -> Option<keybinds::Action> {
+    let key = key.trim().to_ascii_lowercase().replace('_', "-");
+    match key.as_str() {
+        "palette" => return None,
+        "full-screen" if !in_keybindings => return None,
+        _ => {}
+    }
+    let value = value.trim();
+    if value.is_empty() || keybinds::parse_trigger(value).is_some() {
+        keybinds::Action::from_name(&key)
+    } else {
+        None
+    }
 }
 
 /// `existing` with the bindings added and any earlier bindings of the same
@@ -2783,7 +3177,7 @@ fn with_keybinds(existing: &str, bindings: &[(&str, &str)]) -> std::io::Result<S
             && parse_line_key(line).is_some_and(|k| normalize_key(k) == "keybind")
             && line
                 .split_once('=')
-                .and_then(|(_, v)| v.rsplit_once('='))
+                .and_then(|(_, v)| parse::unquote(v.trim()).rsplit_once('='))
                 .and_then(|(t, _)| keybinds::parse_trigger(t.trim()))
                 .is_some_and(|trigger| wanted.contains(&trigger));
         if !drop {
@@ -3100,6 +3494,16 @@ impl ConfigEdit {
     }
 
     fn commit(self, text: &str) -> std::io::Result<PathBuf> {
+        let saved = self.commit_with(text, kettle_state::atomic_replace_reporting)?;
+        match saved.not_durable {
+            None => Ok(saved.backup),
+            Some(error) => Err(error),
+        }
+    }
+
+    /// Commit `text` through `replace`. An error leaves the file as it was;
+    /// a replacement in place whose directory could not be synced is saved.
+    fn commit_with(self, text: &str, replace: ReplaceFile) -> std::io::Result<ConfigSaved> {
         // Editors outside Kettle do not honor our advisory lock. Refuse to
         // overwrite a change made since this edit began.
         let current = match read_config_bytes(&self.path) {
@@ -3125,12 +3529,18 @@ impl ConfigEdit {
             &self.document.bytes,
             kettle_state::AtomicWriteOptions::PRIVATE,
         )?;
-        kettle_state::atomic_replace(
+        let replaced = replace(
             &self.path,
             &encoded,
             kettle_state::AtomicWriteOptions::PRESERVE_PERMISSIONS,
         )?;
-        Ok(self.backup)
+        Ok(ConfigSaved {
+            backup: self.backup,
+            not_durable: match replaced {
+                kettle_state::Replaced::Durable => None,
+                kettle_state::Replaced::NotDurable(error) => Some(error),
+            },
+        })
     }
 }
 
@@ -3431,6 +3841,7 @@ impl Default for Config {
             keybind_yield: KeybindYield::Auto,
             paste_files: PasteFiles::On,
             paste_protection: PasteProtection::Auto,
+            paste_max_bytes: PASTE_MAX_BYTES_DEFAULT,
             paste_images: PasteImages::On,
             paste_image_preview: true,
             paste_video_preview: true,
@@ -3476,7 +3887,7 @@ impl Default for Config {
             add_kettle_to_path: AddKettleToPath::Auto,
             preview_lane_side: PreviewLaneSide::Bottom,
             media_open_mode: MediaOpenMode::Overlay,
-            ask_before_closing: AskBeforeClosing::BusyOrMultiple,
+            ask_before_closing: AskBeforeClosing::Busy,
             close_button_on_tab: true,
             new_tab_after_current_tab: false,
             title_at_bottom: false,
@@ -3510,6 +3921,7 @@ impl Default for Config {
             window_position_y: None,
             gpu_power_preference: GpuPowerPreference::default(),
             gpu_backend: GpuBackend::default(),
+            renderer: RendererPreference::default(),
             gpu_vendor_id: 0,
             gpu_device_id: 0,
             gpu_name: String::new(),
@@ -3684,18 +4096,9 @@ fn peacock_accent(theme: &Theme, seed: u64) -> crate::color::Rgb {
     candidates[(seed % candidates.len() as u64) as usize]
 }
 
-/// Order profile names the way `Action::NextProfile` / `PrevProfile` cycle
-/// them: case-insensitively, with the exact bytes as the tie-break.
-///
-/// The order has to be total and stable, or the cycle follows the filesystem's
-/// enumeration order and the same keypresses land somewhere different on
-/// another machine or after adding an unrelated profile. Case-insensitive
-/// because a bytewise sort puts `Work` before `home` but `work` after it, which
-/// reads as a bug. The bytewise tie-break makes the order total, which
-/// case-insensitive comparison alone is not.
-///
-/// Pure, and separate from [`Config::list_profiles`], which can only read the
-/// real config directory — so the rule above is checkable without one.
+/// Sort profile names for `Action::NextProfile` / `PrevProfile` cycling
+/// (case-insensitively with exact-byte tie-breaking) so filesystem enumeration
+/// order never alters cycle order across machines. Kept pure for unit testing.
 fn sort_profile_names(names: &mut [String]) {
     names.sort_by(|a, b| {
         a.to_lowercase()
@@ -3825,36 +4228,56 @@ impl Config {
     ///   - the `profiles/` subdir doesn't exist
     ///   - the directory exists but has no `*.config` files
     ///
-    /// In all three cases, `Action::NextProfile` / `PrevProfile`
-    /// will no-op rather than panic.
+    /// Other scan failures also return an empty Vec for CLI compatibility.
+    /// Use [`Config::try_list_profiles`] when readiness or failure matters.
     ///
     /// Profiles always live at `<default config dir>/profiles/`, the same
     /// place [`Config::path_for_profile`] loads them from. `--config FILE`
     /// does not relocate them, so listing does not follow it either; that
     /// would put the listing out of step with the loader.
     pub fn list_profiles() -> Vec<String> {
-        let Some(default_p) = Self::default_path() else {
-            return Vec::new();
-        };
-        let Some(parent) = default_p.parent() else {
-            return Vec::new();
-        };
-        let profiles_dir = parent.join("profiles");
-        let Ok(rd) = std::fs::read_dir(&profiles_dir) else {
-            return Vec::new();
+        Self::try_list_profiles().unwrap_or_else(|error| {
+            log::warn!("profile listing unavailable: {error}");
+            Vec::new()
+        })
+    }
+
+    /// List profiles without conflating an unavailable scan with an empty directory.
+    /// Uses the same validation, bounds and ordering as [`Config::list_profiles`].
+    pub fn try_list_profiles() -> std::io::Result<Vec<String>> {
+        let default_p = Self::default_path().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "config root unavailable")
+        })?;
+        let parent = default_p.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "config parent unavailable")
+        })?;
+        Self::try_list_profiles_in(&parent.join("profiles"))
+    }
+
+    fn try_list_profiles_in(profiles_dir: &std::path::Path) -> std::io::Result<Vec<String>> {
+        let rd = match std::fs::read_dir(profiles_dir) {
+            Ok(rd) => rd,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Only a genuinely absent directory establishes an empty result.
+                // A dangling directory symlink still represents an unavailable scan.
+                match std::fs::symlink_metadata(profiles_dir) {
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Vec::new());
+                    }
+                    _ => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
         };
         let mut names = Vec::new();
         for (scanned, entry) in rd.enumerate() {
             if scanned == MAX_PROFILE_ENTRIES {
-                log::warn!(
+                return Err(std::io::Error::other(format!(
                     "profile listing refused: {} exceeds the {MAX_PROFILE_ENTRIES}-entry scan cap",
                     profiles_dir.display()
-                );
-                return Vec::new();
+                )));
             }
-            let Ok(entry) = entry else {
-                continue;
-            };
+            let entry = entry?;
             let file_name = entry.file_name();
             let Some(stem) = file_name
                 .to_str()
@@ -3868,20 +4291,20 @@ impl Config {
             else {
                 continue;
             };
-            if !entry.path().is_file() {
+            // Follow links as before; metadata failures must not confirm absence.
+            if !std::fs::metadata(entry.path())?.is_file() {
                 continue;
             }
             if names.len() == MAX_PROFILES {
-                log::warn!(
+                return Err(std::io::Error::other(format!(
                     "profile listing refused: {} exceeds the {MAX_PROFILES}-profile cap",
                     profiles_dir.display()
-                );
-                return Vec::new();
+                )));
             }
             names.push(stem.to_string());
         }
         sort_profile_names(&mut names);
-        names
+        Ok(names)
     }
 
     /// Companion to `path_for_profile`: extract the profile
@@ -4476,6 +4899,10 @@ impl Config {
                 "ask-before-closing" | "ask_before_closing" => matches!(
                     v.to_ascii_lowercase().as_str(),
                     "always"
+                        | "busy"
+                        | "running"
+                        | "when-running"
+                        | "when_running"
                         | "never"
                         | "multiple"
                         | "multiple-terminals"
@@ -4630,6 +5057,7 @@ impl Config {
                     matches!(v.to_ascii_lowercase().as_str(), "auto" | "off")
                 }
                 "paste-protection" => matches!(v.to_ascii_lowercase().as_str(), "auto" | "always" | "off"),
+                "paste-max-bytes" => parse_paste_max_bytes(v).is_some(),
                 "paste-files" | "paste-images" | "paste-image" => {
                     parse_paste_policy(v).is_some()
                 }
@@ -4684,6 +5112,7 @@ impl Config {
                         | "automatic"
                         | "none"
                 ),
+                "renderer" => RendererPreference::parse(v).is_some(),
                 "gpu-backend" | "gpu_backend" => matches!(
                     v.to_ascii_lowercase().as_str(),
                     "auto" | "dx12" | "d3d12" | "directx12" | "vulkan" | "vk" | "metal" | "gl"
@@ -5262,6 +5691,11 @@ impl Config {
                         _ => PasteProtection::Auto,
                     };
                 }
+                "paste-max-bytes" | "paste_max_bytes" => {
+                    if let Some(n) = parse_paste_max_bytes(&e.value) {
+                        cfg.paste_max_bytes = n;
+                    }
+                }
                 "paste-files" => {
                     cfg.paste_files = if parse_paste_policy(&e.value) == Some(false) {
                         PasteFiles::Off
@@ -5549,6 +5983,9 @@ impl Config {
                 "ask-before-closing" | "ask_before_closing" => {
                     cfg.ask_before_closing = match e.value.to_ascii_lowercase().as_str() {
                         "always" => AskBeforeClosing::Always,
+                        "busy" | "running" | "when-running" | "when_running" => {
+                            AskBeforeClosing::Busy
+                        }
                         "never" => AskBeforeClosing::Never,
                         // Explicit so `--check-config` can tell a real value from
                         // a typo instead of silently mapping
@@ -5559,7 +5996,7 @@ impl Config {
                         "busy-or-multiple" | "busy_or_multiple" => AskBeforeClosing::BusyOrMultiple,
                         // A typo gets the default, as an absent key does;
                         // `--check-config` reports it.
-                        _ => AskBeforeClosing::BusyOrMultiple,
+                        _ => AskBeforeClosing::Busy,
                     };
                 }
                 "close-button-on-tab" | "close_button_on_tab" => {
@@ -5745,6 +6182,9 @@ impl Config {
                         "auto" | "automatic" | "none" => GpuPowerPreference::Auto,
                         _ => GpuPowerPreference::Auto,
                     };
+                }
+                "renderer" => {
+                    cfg.renderer = RendererPreference::parse(&e.value).unwrap_or_default();
                 }
                 "gpu-backend" | "gpu_backend" => {
                     cfg.gpu_backend = match e.value.to_ascii_lowercase().as_str() {
@@ -8815,16 +9255,8 @@ cell-height = 1.2\n";
         );
     }
 
-    /// Drift guard: `cursor_color_default`, `use_system_font`,
-    /// `use_theme_colors`, `extra_styling`, and `http_proxy` are parsed,
-    /// validated, and stored on `Config` but never read outside this file's
-    /// parse/default/test code. The "Extended key status" section of
-    /// `docs/CONFIG.md` records why each one is inert (a permanent by-design
-    /// divergence or forward-compat future work); read it before wiring one
-    /// up or deleting one. This test cannot check runtime behavior. It pins
-    /// the "why this is a no-op" doc comment above each field's declaration,
-    /// so an edit cannot drop the disclosure and leave the field looking like
-    /// a live, wired setting.
+    /// Pin doc comments on un-wired Terminator compatibility fields so they
+    /// stay clearly marked inert (`docs/CONFIG.md` records their status).
     #[test]
     fn dead_terminator_stub_fields_document_their_own_inertness() {
         let src = super::production_source();
@@ -9073,6 +9505,28 @@ cell-height = 1.2\n";
     }
 
     #[test]
+    fn renderer_key_parses_and_defaults_to_auto() {
+        assert_eq!(Config::default().renderer, RendererPreference::Auto);
+        assert_eq!(Config::parse_text("").renderer, RendererPreference::Auto);
+        for (text, want) in [
+            ("renderer = cpu", RendererPreference::Cpu),
+            ("renderer = GPU", RendererPreference::Gpu),
+            ("renderer = auto", RendererPreference::Auto),
+            ("renderer = software", RendererPreference::Cpu),
+            ("renderer = bogus", RendererPreference::Auto),
+        ] {
+            assert_eq!(Config::parse_text(text).renderer, want, "{text}");
+        }
+        for value in ["auto", "cpu", "gpu"] {
+            let parsed = RendererPreference::parse(value).expect("documented value");
+            assert_eq!(parsed.as_str(), value);
+            assert!(Config::detect_malformed_values(&format!("renderer = {value}")).is_empty());
+        }
+        assert!(!Config::detect_malformed_values("renderer = vulkan").is_empty());
+        assert_eq!(registered_config_key("renderer"), Some("renderer"));
+    }
+
+    #[test]
     fn gpu_selection_parse_and_backward_compat() {
         // An older config with NO gpu pin (only gpu-power-preference) leaves
         // the pin fields at their unset defaults, so resolve_adapter falls
@@ -9214,7 +9668,7 @@ cell-height = 1.2\n";
         let d = Config::default();
         assert!(!d.login_shell);
         assert_eq!(d.exit_action, ExitAction::CloseOnSuccess);
-        assert_eq!(d.ask_before_closing, AskBeforeClosing::BusyOrMultiple);
+        assert_eq!(d.ask_before_closing, AskBeforeClosing::Busy);
         assert!(Config::parse_text("login-shell = true").login_shell);
         assert!(Config::parse_text("login_shell = true").login_shell);
         // The boolean field retains legacy spellings and adds auto.
@@ -11064,6 +11518,40 @@ split_horiz = <Control><Shift>j
     }
 
     #[test]
+    fn paste_max_bytes_parses_within_its_range() {
+        assert_eq!(Config::default().paste_max_bytes, 64 << 20);
+        for (text, bytes) in [
+            ("paste-max-bytes = 16MiB", 16 << 20),
+            ("paste_max_bytes = 256MiB", 256 << 20),
+            ("paste-max-bytes = 1KiB", 1 << 10),
+            ("paste-max-bytes = 100M", 100_000_000),
+        ] {
+            assert_eq!(Config::parse_text(text).paste_max_bytes, bytes, "{text}");
+            assert!(Config::detect_malformed_values(text).is_empty(), "{text}");
+        }
+        // Zero, a value past the ceiling and junk keep the default and are
+        // flagged: a paste is refused past the limit, never cut short.
+        for text in [
+            "paste-max-bytes = 0",
+            "paste-max-bytes = 512",
+            "paste-max-bytes = 257MiB",
+            "paste-max-bytes = 1GiB",
+            "paste-max-bytes = lots",
+        ] {
+            assert_eq!(
+                Config::parse_text(text).paste_max_bytes,
+                PASTE_MAX_BYTES_DEFAULT,
+                "{text}"
+            );
+            assert_eq!(
+                Config::detect_malformed_values(text).len(),
+                1,
+                "{text} is flagged"
+            );
+        }
+    }
+
+    #[test]
     fn scrollback_clamps_at_infinite_and_flags_above() {
         // Unclamped, `scrollback = 100000000` (100 M lines) would make
         // alacritty_terminal reserve rows for a ~250 GB history buffer on
@@ -12266,13 +12754,17 @@ split_horiz = <Control><Shift>j
         assert!(!MultipleTerminals.should_prompt(1));
         assert!(MultipleTerminals.should_prompt(2));
         assert!(MultipleTerminals.should_prompt(100));
-        assert!(!MultipleTerminals.asks_for_busy_single_pane());
-        assert!(!Always.asks_for_busy_single_pane());
-        assert!(!Never.asks_for_busy_single_pane());
-        // BusyOrMultiple: the same count rule, plus the busy single pane.
+        assert!(!MultipleTerminals.asks_for_busy());
+        assert!(!Always.asks_for_busy());
+        assert!(!Never.asks_for_busy());
+        // Busy: never prompts for scope alone, asks iff a closed pane runs a command.
+        assert!(!Busy.should_prompt(1));
+        assert!(!Busy.should_prompt(2));
+        assert!(Busy.asks_for_busy());
+        // BusyOrMultiple: the same count rule as MultipleTerminals, plus busy panes.
         assert!(!BusyOrMultiple.should_prompt(1));
         assert!(BusyOrMultiple.should_prompt(2));
-        assert!(BusyOrMultiple.asks_for_busy_single_pane());
+        assert!(BusyOrMultiple.asks_for_busy());
     }
 
     /// Drift guard. Terminator's `tab_position` is kettle's
@@ -12508,47 +13000,70 @@ split_horiz = <Control><Shift>j
 
     #[test]
     fn listed_profiles_rejects_oversized_directories() {
-        const CHILD: &str = "KETTLE_TEST_PROFILE_BOUNDS_CHILD";
-        if let Some(expected) = std::env::var_os(CHILD) {
-            let expected: usize = expected.to_str().unwrap().parse().unwrap();
-            assert_eq!(
-                Config::list_profiles().len(),
-                expected,
-                "profile listing must reject overflow instead of returning a partial list"
-            );
-            return;
-        }
         for (entries, profile_files, expected) in [(1024, true, 1024), (4096, false, 1)] {
             let dir = tempdir_for("profile-listing-bounds");
-            let profiles = dir.join("kettle").join("profiles");
-            std::fs::create_dir_all(&profiles).unwrap();
+            let profiles = dir.join("profiles");
+            std::fs::create_dir(&profiles).unwrap();
             std::fs::write(profiles.join("work.config"), "").unwrap();
             let extension = if profile_files { "config" } else { "txt" };
             for i in 1..entries {
                 std::fs::write(profiles.join(format!("p{i}.{extension}")), "").unwrap();
             }
-            for (overflow, expected) in [(false, expected), (true, 0)] {
-                if overflow {
-                    std::fs::write(profiles.join(format!("overflow.{extension}")), "").unwrap();
-                }
-                let output = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "config_tests::listed_profiles_rejects_oversized_directories",
-                        "--nocapture",
-                    ])
-                    .env(CHILD, expected.to_string())
-                    .env("XDG_CONFIG_HOME", dir.path())
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{}\n{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
+            assert_eq!(
+                Config::try_list_profiles_in(&profiles).unwrap().len(),
+                expected
+            );
+            std::fs::write(profiles.join(format!("overflow.{extension}")), "").unwrap();
+            assert!(
+                Config::try_list_profiles_in(&profiles).is_err(),
+                "overflow must refuse the whole scan"
+            );
         }
+    }
+
+    #[test]
+    fn fallible_profile_listing_distinguishes_missing_empty_and_unavailable() {
+        let dir = tempdir_for("fallible-profile-listing");
+        let profiles = dir.join("profiles");
+        assert!(Config::try_list_profiles_in(&profiles).unwrap().is_empty());
+        std::fs::create_dir(&profiles).unwrap();
+        assert!(Config::try_list_profiles_in(&profiles).unwrap().is_empty());
+        for name in [
+            "work.config",
+            "Home.config",
+            "alpha.config",
+            "bad name.config",
+            ".config",
+            "ignored.CONFIG",
+        ] {
+            std::fs::write(profiles.join(name), "").unwrap();
+        }
+        std::fs::create_dir(profiles.join("directory.config")).unwrap();
+        assert_eq!(
+            Config::try_list_profiles_in(&profiles).unwrap(),
+            ["alpha", "Home", "work"]
+        );
+        let file = dir.join("not-a-directory");
+        std::fs::write(&file, "").unwrap();
+        assert!(Config::try_list_profiles_in(&file).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallible_profile_listing_follows_links_and_reports_metadata_failure() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir_for("fallible-profile-links");
+        let profiles = dir.join("profiles");
+        std::fs::create_dir(&profiles).unwrap();
+        let target = dir.join("target");
+        std::fs::write(&target, "").unwrap();
+        symlink(&target, profiles.join("work.config")).unwrap();
+        assert_eq!(Config::try_list_profiles_in(&profiles).unwrap(), ["work"]);
+        std::fs::remove_file(&target).unwrap();
+        assert!(Config::try_list_profiles_in(&profiles).is_err());
+        let missing_link = dir.join("missing-profiles");
+        symlink(dir.join("absent"), &missing_link).unwrap();
+        assert!(Config::try_list_profiles_in(&missing_link).is_err());
     }
 
     #[test]
@@ -12763,6 +13278,14 @@ split_horiz = <Control><Shift>j
     }
 
     // Drift guards for `persist_config_toggle`.
+
+    /// Remove `keys` as a Reset with nothing to add does.
+    fn remove(
+        path: &std::path::Path,
+        keys: &[&str],
+    ) -> std::io::Result<Option<super::ConfigSaved>> {
+        super::reset_config_setting(path, keys, &[], |_| true)
+    }
 
     fn tempdir_for(test_name: &str) -> kettle_test_support::PrivateTempDir {
         kettle_test_support::private_tempdir(&format!("kettle-cfg-{test_name}-"))
@@ -13029,6 +13552,293 @@ split_horiz = <Control><Shift>j
                 assert!(text.ends_with("[[work]]\nscrollback_infinite = True\n"));
             }
         }
+    }
+
+    /// Reset removes a key's lines, aliases spelled with underscores or a
+    /// different case included, from the sections Kettle reads, and leaves
+    /// the rest of the file as it was: no explicit default, and no blank
+    /// line left behind from the append that added it.
+    #[test]
+    fn remove_config_keys_drops_the_lines_and_nothing_else() {
+        let dir = tempdir_for("remove-keys");
+        let path = dir.join("config");
+        let original =
+            "# my config\nfont-size = 18\ntheme = Dracula\n\n# padding\nwindow_padding_x = 9\n";
+        write_private_fixture(&path, original);
+        super::persist_config_toggle(&path, "tab-bar-position", "bottom").unwrap();
+        super::persist_config_toggle(&path, "window-padding-y", "9").unwrap();
+        assert!(
+            remove(
+                &path,
+                &["tab-bar-position", "Window-Padding-X", "window-padding-y"]
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# my config\nfont-size = 18\ntheme = Dracula\n\n# padding\n"
+        );
+        remove(&path, &["font-size"]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "# my config\ntheme = Dracula\n\n# padding\n");
+        assert_eq!(
+            Config::parse_text(&text).font_size,
+            Config::default().font_size
+        );
+        // Nothing to remove: the file is not written.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(remove(&path, &["font-size"]).unwrap().is_none());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+        // A profile Kettle does not read keeps its line.
+        let profiles =
+            "font-size = 18\n[profiles]\n[[default]]\nfont-size = 16\n[[work]]\nfont-size = 20\n";
+        write_private_fixture(&path, profiles);
+        remove(&path, &["font-size"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[profiles]\n[[default]]\n[[work]]\nfont-size = 20\n"
+        );
+        assert!(remove(&path, &["bad\nkey"]).is_err());
+    }
+
+    /// Removing a key leaves every unrelated byte as it was: blank lines the
+    /// file ends with after a comment, and each line's own ending in a file
+    /// that mixes them. Only the gap an appended key took before it goes.
+    #[test]
+    fn remove_config_keys_keeps_unrelated_bytes() {
+        let dir = tempdir_for("remove-keys-bytes");
+        let path = dir.join("config");
+        for (original, expected) in [
+            ("font-size = 18\n# EOF comment\n\n\n", "# EOF comment\n\n\n"),
+            ("a = 1\r\nfont-size = 18\nb = 2\r\n", "a = 1\r\nb = 2\r\n"),
+            ("a = 1\r\nb = 2\nfont-size = 18\r\n", "a = 1\r\nb = 2\n"),
+            ("font-size = 18\na = 1", "a = 1"),
+            ("a = 1\n\nfont-size = 18\n", "a = 1\n"),
+            ("a = 1\n\nfont-size = 18\n\n", "a = 1\n\n"),
+            // A line of spaces and tabs is the user's; so is a second
+            // empty line, which the writer never adds.
+            ("# owned\r\n \t\r\nfont-size = 18\r\n", "# owned\r\n \t\r\n"),
+            ("a = 1\n\n\nfont-size = 18\n", "a = 1\n\n"),
+            ("a = 1\n\nb = 2\n\nfont-size = 18\n", "a = 1\n\nb = 2\n"),
+        ] {
+            write_private_fixture(&path, original);
+            remove(&path, &["font-size"]).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                expected,
+                "{original:?}"
+            );
+        }
+    }
+
+    /// A Reset is one edit. Where removing the setting's lines does not give
+    /// the default (another line still sets it), the default is added in the
+    /// same edit, after a line such as `theme` that it must not drop. When
+    /// that candidate cannot be saved, here because it would pass the size
+    /// cap, the file keeps its bytes and its value: the old two-step Reset
+    /// had already committed the removal, leaving `clipboard = both` in force.
+    #[test]
+    fn reset_config_setting_commits_once_or_not_at_all() {
+        let dir = tempdir_for("reset-setting");
+        let path = dir.join("config");
+        let copy = |cfg: &Config| cfg.osc52 == Osc52::Copy;
+        let tail = "clipboard = both\nosc52=off\n";
+        let padding = super::MAX_CONFIG_BYTES as usize - 1 - tail.len() - 2;
+        let original = format!("#{}\n{tail}", "x".repeat(padding));
+        assert_eq!(original.len() as u64, super::MAX_CONFIG_BYTES - 1);
+        write_private_fixture(&path, &original);
+        assert_eq!(Config::parse_text(&original).osc52, Osc52::Off);
+        assert!(
+            super::reset_config_setting(&path, &["osc52"], &[("osc52", "copy")], copy).is_err()
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after == original,
+            "a failed Reset changed the file: {} bytes, ending {:?}",
+            after.len(),
+            &after[after.len().saturating_sub(40)..]
+        );
+        assert_eq!(Config::load_from(&path).osc52, Osc52::Off);
+        // The same Reset in a small file adds the default after the line
+        // that still sets the value.
+        write_private_fixture(&path, tail);
+        assert!(
+            super::reset_config_setting(&path, &["osc52"], &[("osc52", "copy")], copy)
+                .unwrap()
+                .is_some()
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "clipboard = both\n\nosc52 = copy\n");
+        assert_eq!(Config::parse_text(&text).osc52, Osc52::Copy);
+        // A theme fixes the mode where `theme-mode` is gone: the default
+        // mode is written after it, and the theme stays.
+        let auto = |cfg: &Config| cfg.theme_mode == ThemeMode::Auto;
+        write_private_fixture(&path, "theme = Dracula\ntheme-mode = dark\n");
+        super::reset_config_setting(&path, &["theme-mode"], &[("theme-mode", "auto")], auto)
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "theme = Dracula\n\ntheme-mode = auto\n");
+        // Run again, the Reset finds the default in place and writes nothing.
+        assert!(
+            super::reset_config_setting(&path, &["theme-mode"], &[("theme-mode", "auto")], auto)
+                .unwrap()
+                .is_none()
+        );
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(before, "theme = Dracula\n\ntheme-mode = auto\n");
+        assert!(
+            super::reset_config_setting(&path, &["font-size"], &[("font-size", "14")], |_| true)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // A default line that is not a valid value is refused, even where
+        // the line it would replace was malformed too, the file untouched.
+        let malformed = "font = Mono 18\nfont-size = garbage\n";
+        write_private_fixture(&path, malformed);
+        let size = DEFAULT_FONT_SIZE.to_string();
+        assert!(
+            super::reset_config_setting(
+                &path,
+                &["font-size"],
+                &[("font-size", size.as_str()), ("cursor-blink", "invalid")],
+                |cfg| cfg.font_size == DEFAULT_FONT_SIZE,
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+        // The same lines, unneeded once removal alone restores the default,
+        // are not checked: the reset goes ahead.
+        write_private_fixture(&path, "font-size = 18\n");
+        assert!(
+            super::reset_config_setting(
+                &path,
+                &["font-size"],
+                &[("font-size", size.as_str()), ("cursor-blink", "invalid")],
+                |cfg| cfg.font_size == DEFAULT_FONT_SIZE,
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        write_private_fixture(&path, &before);
+        // A default that cannot be reached is refused, the file untouched.
+        assert!(super::reset_config_setting(&path, &["theme-mode"], &[], |_| false).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// An older name or a Terminator key that still sets a value goes with
+    /// it on Reset, so removal alone restores the default and nothing is
+    /// pinned: `update-check` for `update-policy`, `clipboard` for `osc52`,
+    /// Terminator's bell pair and `force_no_bell` for `bell`, and
+    /// `scrollback_infinite` for the line count. A Reset of Clipboard
+    /// access then fits a file at the size cap.
+    #[test]
+    fn reset_clears_a_settings_compatibility_keys() {
+        let dir = tempdir_for("reset-compat");
+        let path = dir.join("config");
+        let defaults = Config::default();
+        type Same = fn(&Config, &Config) -> bool;
+        let cases: [(&str, &str, Same); 5] = [
+            (
+                "update-policy",
+                "update-check = false\nupdate-policy = notify\ncheck-for-updates = no\n",
+                |a, b| a.update_policy == b.update_policy,
+            ),
+            ("osc52", "clipboard = both\nosc52 = paste\n", |a, b| {
+                a.osc52 == b.osc52
+            }),
+            (
+                "bell",
+                "[global_config]\nvisible_bell = True\nurgent_bell = False\n",
+                |a, b| a.bell == b.bell,
+            ),
+            ("bell", "bell = both\nforce_no_bell = True\n", |a, b| {
+                a.bell == b.bell && a.force_no_bell == b.force_no_bell
+            }),
+            (
+                "scrollback",
+                "scrollback_infinite = True\nscrollback_lines = 100\n",
+                |a, b| a.scrollback == b.scrollback,
+            ),
+        ];
+        for (key, original, same) in cases {
+            write_private_fixture(&path, original);
+            assert!(
+                !same(&Config::parse_text(original), &defaults),
+                "{original:?}"
+            );
+            let mut keys = vec![key];
+            keys.extend(super::compatibility_keys(key));
+            super::reset_config_setting(&path, &keys, &[], |cfg| same(cfg, &defaults))
+                .unwrap_or_else(|error| panic!("{key}: {error}"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                same(&Config::parse_text(&text), &defaults),
+                "{key}: {text:?}"
+            );
+        }
+        assert!(super::compatibility_keys("font-size").is_empty());
+        assert!(super::compatibility_keys("theme-mode").is_empty());
+        let tail = "clipboard = both\nosc52=off\n";
+        let original = format!(
+            "#{}\n{tail}",
+            "x".repeat(super::MAX_CONFIG_BYTES as usize - 1 - tail.len() - 2)
+        );
+        write_private_fixture(&path, &original);
+        let mut keys = vec!["osc52"];
+        keys.extend(super::compatibility_keys("osc52"));
+        super::reset_config_setting(&path, &keys, &[("osc52", "copy")], |cfg| {
+            cfg.osc52 == Osc52::Copy
+        })
+        .unwrap();
+        assert_eq!(Config::load_from(&path).osc52, Osc52::Copy);
+    }
+
+    /// Once the reset file is in place, failing to sync its directory does
+    /// not make the Reset a failure: it reports the file saved, warned that
+    /// it may not survive a power loss, so Settings reloads it. A failure
+    /// before the file is in place is an error, the file as it was.
+    #[test]
+    fn reset_config_setting_reports_a_saved_file_it_could_not_sync() {
+        let dir = tempdir_for("reset-not-durable");
+        let path = dir.join("config");
+        write_private_fixture(&path, "font-size = 18\n");
+        let saved = super::reset_config_setting_with(
+            &path,
+            &["font-size"],
+            &[],
+            |_| true,
+            |path, bytes, options| {
+                kettle_state::atomic_replace(path, bytes, options)?;
+                Ok(kettle_state::Replaced::NotDurable(std::io::Error::other(
+                    "injected EIO",
+                )))
+            },
+        )
+        .unwrap()
+        .expect("the file changed");
+        assert_eq!(
+            saved.not_durable.map(|error| error.to_string()).as_deref(),
+            Some("injected EIO")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        write_private_fixture(&path, "font-size = 18\n");
+        assert!(
+            super::reset_config_setting_with(
+                &path,
+                &["font-size"],
+                &[],
+                |_| true,
+                |_, _, _| { Err(std::io::Error::other("rename failed")) }
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "font-size = 18\n");
     }
 
     /// Writing a new key into an empty config appends it.
@@ -13747,6 +14557,302 @@ split_horiz = <Control><Shift>j
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn unbind_keybinds_and_reset_keybind_restore_clean_defaults() {
+        let dir = tempdir_for("keybind-unbind-reset");
+        let path = dir.join("config");
+        let base = "font-size = 15\n";
+        write_private_fixture(&path, base);
+
+        let default_chords: Vec<String> = keybinds::defaults()
+            .iter()
+            .filter(|(_, a)| **a == Action::ToggleZoom)
+            .map(|(t, _)| t.label())
+            .collect();
+        super::rebind_keybind(&path, &default_chords, "Ctrl+Alt+Z", "toggle_zoom").unwrap();
+        let after_rebind = Config::load_from(&path);
+        assert!(after_rebind.keybinds.values().all(|a| {
+            *a != Action::ToggleZoom
+                || after_rebind
+                    .keybinds
+                    .get(&keybinds::parse_trigger("Ctrl+Alt+Z").unwrap())
+                    == Some(a)
+        }));
+
+        let current_chords: Vec<String> = after_rebind
+            .keybinds
+            .iter()
+            .filter(|(_, a)| **a == Action::ToggleZoom)
+            .map(|(t, _)| t.label())
+            .collect();
+        super::unbind_keybinds(&path, &current_chords).unwrap();
+        let after_unbind = Config::load_from(&path);
+        assert!(
+            after_unbind
+                .keybinds
+                .values()
+                .all(|a| *a != Action::ToggleZoom)
+        );
+
+        // Reset after rebinding restores defaults cleanly and strips temporary lines.
+        let path_clean = dir.join("config-clean");
+        write_private_fixture(&path_clean, base);
+        super::rebind_keybind(&path_clean, &default_chords, "Ctrl+Alt+Z", "toggle_zoom").unwrap();
+        assert!(
+            super::reset_keybind(&path_clean, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(std::fs::read_to_string(&path_clean).unwrap(), base);
+        assert!(
+            super::reset_keybind(&path_clean, "toggle_zoom")
+                .unwrap()
+                .is_none()
+        );
+
+        // Reset after unbind restores default bindings too.
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let after_reset = Config::load_from(&path);
+        assert_eq!(
+            after_reset
+                .keybinds
+                .iter()
+                .filter(|(_, a)| **a == Action::ToggleZoom)
+                .map(|(t, _)| *t)
+                .collect::<std::collections::HashSet<_>>(),
+            keybinds::defaults()
+                .into_iter()
+                .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+                .collect::<std::collections::HashSet<_>>()
+        );
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_none()
+        );
+
+        // Under `keybind = clear`, reset explicitly restores defaults without disturbing `clear`.
+        let cleared = "keybind = clear\nkeybind = Ctrl+Alt+Z=toggle_zoom\n";
+        write_private_fixture(&path, cleared);
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let restored = Config::load_from(&path);
+        let default_set: std::collections::HashSet<_> = keybinds::defaults()
+            .into_iter()
+            .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+            .collect();
+        let actual_set: std::collections::HashSet<_> = restored
+            .keybinds
+            .into_iter()
+            .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+            .collect();
+        assert_eq!(actual_set, default_set);
+
+        // Quoted keybinds, unbind aliases (`none`/`ignore`/empty), and Terminator
+        // `[keybindings]` lines targeting the action must all clear cleanly, while
+        // `[global_config]\nfull_screen = ...` outside `[keybindings]` stays intact.
+        let mixed = concat!(
+            "full_screen = true\n",
+            "keybind = \"Ctrl+Alt+Z=toggle_zoom\"\n",
+            "keybind = \"Ctrl+Shift+X=none\"\n",
+            "[keybindings]\n",
+            "toggle_zoom = \"<Control><Alt>m\"\n",
+            "full_screen = \"\"\n",
+        );
+        write_private_fixture(&path, mixed);
+        assert!(
+            super::reset_keybind(&path, "toggle_zoom")
+                .unwrap()
+                .is_some()
+        );
+        let after_zoom = std::fs::read_to_string(&path).unwrap();
+        assert!(after_zoom.contains("full_screen = true\n"));
+        assert!(after_zoom.contains("full_screen = \"\"\n"));
+        assert!(!after_zoom.contains("Ctrl+Alt+Z"));
+        assert!(!after_zoom.contains("toggle_zoom"));
+        assert!(!after_zoom.contains("Ctrl+Shift+X=none"));
+
+        assert!(
+            super::reset_keybind(&path, "toggle_fullscreen")
+                .unwrap()
+                .is_some()
+        );
+        let after_fs = std::fs::read_to_string(&path).unwrap();
+        assert!(after_fs.contains("full_screen = true\n"));
+        assert!(!after_fs.contains("full_screen = \"\"\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The parser reads Terminator's `action = accelerator` line in every
+    /// section it applies, flat files included, so Reset must remove it there
+    /// too. Left in place, it made Reset append an unbind and an explicit
+    /// default instead: the row stayed customized, a second Reset did
+    /// nothing, and the chord no longer followed the defaults.
+    #[test]
+    fn reset_keybind_removes_bare_action_lines_wherever_the_parser_reads_them() {
+        let dir = tempdir_for("keybind-reset-bare-action");
+        let path = dir.join("config");
+        let holds_default = |cfg: &Config| {
+            let actual: HashSet<_> = cfg
+                .keybinds
+                .iter()
+                .filter_map(|(t, a)| (*a == Action::ToggleZoom).then_some(*t))
+                .collect();
+            let default: HashSet<_> = keybinds::defaults()
+                .into_iter()
+                .filter_map(|(t, a)| (a == Action::ToggleZoom).then_some(t))
+                .collect();
+            actual == default && default.iter().all(|t| !cfg.keybinds_declared.contains(t))
+        };
+        for (text, want) in [
+            ("toggle_zoom = <Control><Alt>m\n", ""),
+            (
+                "# mine\nfont-size = 15\n\ntoggle-zoom = \"<Control><Alt>m\"\n",
+                "# mine\nfont-size = 15\n",
+            ),
+            // Terminator's "disabled": an empty accelerator unbinds the action.
+            ("font-size = 15\ntoggle_zoom =\n", "font-size = 15\n"),
+            (
+                "[global_config]\ntoggle_zoom = <Control><Alt>m\n",
+                "[global_config]\n",
+            ),
+            (
+                "[profiles]\n  [[default]]\n    toggle_zoom = <Control><Alt>m\n",
+                "[profiles]\n  [[default]]\n",
+            ),
+        ] {
+            write_private_fixture(&path, text);
+            assert!(!holds_default(&Config::load_from(&path)), "{text:?}");
+            assert!(
+                super::reset_keybind(&path, "toggle_zoom")
+                    .unwrap()
+                    .is_some(),
+                "{text:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "{text:?}");
+            assert!(holds_default(&Config::load_from(&path)), "{text:?}");
+            assert!(
+                super::reset_keybind(&path, "toggle_zoom")
+                    .unwrap()
+                    .is_none(),
+                "{text:?}"
+            );
+        }
+
+        // Lines the parser reads as settings, or not at all, are not
+        // overrides: a top-level `full_screen` is the start-fullscreen
+        // setting, `palette` is the colour setting in every section, and a
+        // profile other than the default one is never applied.
+        for (text, action) in [
+            (
+                "full_screen = true\nfull_screen =\nfull_screen = <F11>\n",
+                "toggle_fullscreen",
+            ),
+            (
+                "[global_config]\nfull_screen = <F11>\n",
+                "toggle_fullscreen",
+            ),
+            (
+                "[keybindings]\npalette = <Control><Shift>p\n",
+                "command_palette",
+            ),
+            (
+                "[profiles]\n[[work]]\ntoggle_zoom = <Control><Alt>m\n",
+                "toggle_zoom",
+            ),
+        ] {
+            write_private_fixture(&path, text);
+            assert!(
+                super::reset_keybind(&path, action).unwrap().is_none(),
+                "{text:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Drift guard: `bare_action_binding` names a line as a binding exactly
+    /// when the parser binds it, for every action name and section, so Reset
+    /// removes what the parser reads as a shortcut and nothing it reads as a
+    /// setting.
+    #[test]
+    fn bare_action_binding_agrees_with_the_parser() {
+        let chord = "<Control><Alt><Shift>F12";
+        let trigger = keybinds::parse_trigger(chord).expect("chord parses");
+        let defaults = keybinds::defaults();
+        assert!(
+            !defaults.contains_key(&trigger),
+            "the probe chord must be unbound"
+        );
+        let mut settings = Vec::new();
+        for name in keybinds::action_names() {
+            let act = Action::from_name(name).expect("listed actions resolve");
+            let has_default = defaults.values().any(|a| *a == act);
+            for (header, in_keybindings) in [
+                ("", false),
+                ("[global_config]\n", false),
+                ("[keybindings]\n", true),
+            ] {
+                let bound = Config::parse_text(&format!("{header}{name} = {chord}\n"))
+                    .keybinds
+                    .get(&trigger)
+                    == Some(&act);
+                assert_eq!(
+                    super::bare_action_binding(name, chord, in_keybindings),
+                    bound.then(|| act.clone()),
+                    "{header:?} {name}"
+                );
+                if !bound {
+                    settings.push(format!("{header}{name}"));
+                }
+                if has_default {
+                    let unbound = !Config::parse_text(&format!("{header}{name} =\n"))
+                        .keybinds
+                        .values()
+                        .any(|a| *a == act);
+                    assert_eq!(
+                        super::bare_action_binding(name, "", in_keybindings).is_some(),
+                        unbound,
+                        "{header:?} {name} ="
+                    );
+                }
+            }
+        }
+        settings.sort();
+        assert_eq!(
+            settings,
+            [
+                "[global_config]\nfull_screen",
+                "[global_config]\npalette",
+                "[keybindings]\npalette",
+                "full_screen",
+                "palette",
+            ],
+            "action names the parser reads as settings"
+        );
+    }
+
+    #[test]
+    fn unbind_keybinds_at_size_cap_is_atomic() {
+        let dir = tempdir_for("keybind-unbind-size-cap");
+        let path = dir.join("config");
+        let mut original = String::from("keybind = Ctrl+Alt+R=copy\n#");
+        original.push_str(&"x".repeat(1024 * 1024 - original.len() - 1));
+        original.push('\n');
+        write_private_fixture(&path, &original);
+        assert!(super::unbind_keybinds(&path, &["Ctrl+Alt+R".into()]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -51,6 +51,12 @@ const LANGUAGE_LABELS: &[Label] = &[
 ];
 
 /// Graphics API names are proper names.
+const RENDERER_LABELS: &[Label] = &[
+    Label::Text(Text::SettingsValueAutomatic),
+    name("CPU"),
+    name("GPU"),
+];
+
 const GPU_BACKEND_LABELS: &[Label] = &[
     Label::Text(Text::SettingsValueAutomatic),
     name("DirectX 12"),
@@ -62,7 +68,8 @@ const GPU_BACKEND_LABELS: &[Label] = &[
 /// How a setting is edited. The overlay maps ←/→ (or Space/Enter) onto these.
 #[derive(Debug, Clone)]
 pub enum FieldKind {
-    /// A boolean. Left/Right/Space flip it. Persisted as `true` / `false`.
+    /// A boolean. Space, Enter and a click flip it; Left turns it off and
+    /// Right on. Persisted as `true` / `false`.
     Toggle,
     /// One of a fixed set of choices. Left/Right cycle. `values[i]` is what's
     /// written to config; `labels[i]` is shown to the user. `None` labels mean
@@ -113,7 +120,11 @@ pub enum FieldKind {
 pub(crate) enum HotkeyCapture {
     Cancel,
     Value(Option<kettle_config::keybinds::Trigger>),
+    /// Still waiting: a modifier on its own.
     Pending,
+    /// Still waiting, after a key without a modifier, which a global
+    /// shortcut cannot be.
+    Refused,
 }
 
 pub(crate) fn capture_hotkey(
@@ -125,7 +136,8 @@ pub(crate) fn capture_hotkey(
         Some(Key::Escape) if mods.is_empty() => HotkeyCapture::Cancel,
         Some(Key::Backspace | Key::Delete) if mods.is_empty() => HotkeyCapture::Value(None),
         Some(key) if !mods.is_empty() => HotkeyCapture::Value(Some(Trigger { mods, key })),
-        _ => HotkeyCapture::Pending,
+        Some(_) => HotkeyCapture::Refused,
+        None => HotkeyCapture::Pending,
     }
 }
 
@@ -176,6 +188,7 @@ pub fn description(field: &Field) -> Text {
         Text::SettingsFieldCopyOnSelect => Text::SettingsDescriptionFieldCopyOnSelect,
         Text::SettingsFieldPasteProtection => Text::SettingsDescriptionFieldPasteProtection,
         Text::SettingsFieldOsc52 => Text::SettingsDescriptionFieldOsc52,
+        Text::SettingsFieldAskBeforeClosing => Text::SettingsDescriptionFieldAskBeforeClosing,
         Text::SettingsFieldCursorBlink => Text::SettingsDescriptionFieldCursorBlink,
         Text::SettingsFieldCursorBlinkTimeout => Text::SettingsDescriptionFieldCursorBlinkTimeout,
         Text::SettingsFieldCursorShape => Text::SettingsDescriptionFieldCursorShape,
@@ -185,6 +198,7 @@ pub fn description(field: &Field) -> Text {
         Text::SettingsFieldBuiltinBoxDrawing => Text::SettingsDescriptionFieldBuiltinBoxDrawing,
         Text::SettingsFieldFontSize => Text::SettingsDescriptionFieldFontSize,
         Text::SettingsFieldGpuBackend => Text::SettingsDescriptionFieldGpuBackend,
+        Text::SettingsFieldRenderer => Text::SettingsDescriptionFieldRenderer,
         Text::SettingsFieldGpuDevice => Text::SettingsDescriptionFieldGpuDevice,
         Text::SettingsFieldGpuForceSoftware => Text::SettingsDescriptionFieldGpuForceSoftware,
         Text::SettingsFieldGpuPowerPreference => Text::SettingsDescriptionFieldGpuPowerPreference,
@@ -219,17 +233,37 @@ pub fn description(field: &Field) -> Text {
         Text::SettingsFieldVimMenuNav => Text::SettingsDescriptionFieldVimMenuNav,
         Text::SettingsFieldWindowBlur => Text::SettingsDescriptionFieldWindowBlur,
         Text::SettingsFieldWindowPadding => Text::SettingsDescriptionFieldWindowPadding,
+        Text::SettingsKeybindClearScrollback => Text::SettingsDescriptionKeybindClearScrollback,
         Text::SettingsKeybindClosePane => Text::SettingsDescriptionKeybindClosePane,
+        Text::SettingsKeybindCloseTab => Text::SettingsDescriptionKeybindCloseTab,
+        Text::SettingsKeybindCloseWindow => Text::SettingsDescriptionKeybindCloseWindow,
         Text::SettingsKeybindCommandPalette => Text::SettingsDescriptionKeybindCommandPalette,
         Text::SettingsKeybindCopy => Text::SettingsDescriptionKeybindCopy,
+        Text::SettingsKeybindDecreaseFontSize => Text::SettingsDescriptionKeybindDecreaseFontSize,
+        Text::SettingsKeybindEqualizeSplits => Text::SettingsDescriptionKeybindEqualizeSplits,
+        Text::SettingsKeybindFocusDown => Text::SettingsDescriptionKeybindFocusDown,
+        Text::SettingsKeybindFocusLeft => Text::SettingsDescriptionKeybindFocusLeft,
+        Text::SettingsKeybindFocusRight => Text::SettingsDescriptionKeybindFocusRight,
+        Text::SettingsKeybindFocusUp => Text::SettingsDescriptionKeybindFocusUp,
+        Text::SettingsKeybindHintMode => Text::SettingsDescriptionKeybindHintMode,
+        Text::SettingsKeybindIncreaseFontSize => Text::SettingsDescriptionKeybindIncreaseFontSize,
+        Text::SettingsKeybindJumpNextPrompt => Text::SettingsDescriptionKeybindJumpNextPrompt,
+        Text::SettingsKeybindJumpPrevPrompt => Text::SettingsDescriptionKeybindJumpPrevPrompt,
+        Text::SettingsKeybindNewSsh => Text::SettingsDescriptionKeybindNewSsh,
         Text::SettingsKeybindNewTab => Text::SettingsDescriptionKeybindNewTab,
+        Text::SettingsKeybindNewWindow => Text::SettingsDescriptionKeybindNewWindow,
         Text::SettingsKeybindNextTab => Text::SettingsDescriptionKeybindNextTab,
         Text::SettingsKeybindOpenSettings => Text::SettingsDescriptionKeybindOpenSettings,
+        Text::SettingsKeybindOpenThemePicker => Text::SettingsDescriptionKeybindOpenThemePicker,
         Text::SettingsKeybindPaste => Text::SettingsDescriptionKeybindPaste,
         Text::SettingsKeybindPreviousTab => Text::SettingsDescriptionKeybindPreviousTab,
+        Text::SettingsKeybindReloadConfig => Text::SettingsDescriptionKeybindReloadConfig,
+        Text::SettingsKeybindResetFontSize => Text::SettingsDescriptionKeybindResetFontSize,
+        Text::SettingsKeybindSelectAll => Text::SettingsDescriptionKeybindSelectAll,
         Text::SettingsKeybindSplitDown => Text::SettingsDescriptionKeybindSplitDown,
         Text::SettingsKeybindSplitRight => Text::SettingsDescriptionKeybindSplitRight,
         Text::SettingsKeybindStartSearch => Text::SettingsDescriptionKeybindStartSearch,
+        Text::SettingsKeybindToggleViMode => Text::SettingsDescriptionKeybindToggleViMode,
         Text::SettingsKeybindToggleZoom => Text::SettingsDescriptionKeybindToggleZoom,
         _ => unreachable!("settings field lacks a description"),
     }
@@ -250,6 +284,97 @@ pub enum BlurState {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsApply {
+    #[default]
+    None,
+    NewWindow,
+    Restart,
+}
+
+/// The settings a renderer is built from, which apply only when Kettle
+/// starts: the renderer and the GPU policy, in the tokens Settings writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GraphicsSettings([String; 5]);
+
+impl GraphicsSettings {
+    pub(crate) fn of(cfg: &Config) -> Self {
+        Self([
+            read_choice(cfg, "renderer"),
+            read_choice(cfg, "gpu-power-preference"),
+            read_choice(cfg, "gpu-backend"),
+            read_choice(cfg, "gpu"),
+            cfg.gpu_force_software.to_string(),
+        ])
+    }
+
+    /// What runs after a GPU recovery rebuilt the device from `cfg` on
+    /// `adapter` (`software` when it is a CPU adapter). The recovery tiers
+    /// pass over the saved pin, backend and power preference, and can
+    /// escalate to software, so a saved GPU setting counts as applied only
+    /// where the adapter it got honours it; any other keeps what ran
+    /// before, and a change to it stays pending. The renderer stays the one
+    /// Kettle started with.
+    pub(crate) fn after_gpu_rebuild(
+        &self,
+        cfg: &Config,
+        adapter: &kettle_render::GpuAdapterInfo,
+        software: bool,
+    ) -> Self {
+        use kettle_config::{GpuBackend, GpuPowerPreference};
+        let saved = Self::of(cfg);
+        let honoured = [
+            false,
+            match cfg.gpu_power_preference {
+                GpuPowerPreference::Auto => true,
+                GpuPowerPreference::Low => adapter.kind == "Integrated",
+                GpuPowerPreference::High => adapter.kind == "Discrete",
+            },
+            match cfg.gpu_backend {
+                GpuBackend::Auto => true,
+                GpuBackend::Dx12 => adapter.backend == "DX12",
+                GpuBackend::Vulkan => adapter.backend == "Vulkan",
+                GpuBackend::Metal => adapter.backend == "Metal",
+                GpuBackend::Gl => adapter.backend == "GL",
+            },
+            read_choice(cfg, "gpu") == "auto"
+                || kettle_render::pin_match_rank_fields(
+                    adapter.vendor,
+                    adapter.device,
+                    &adapter.name,
+                    cfg,
+                ) != u8::MAX,
+            software == cfg.gpu_force_software,
+        ];
+        Self(std::array::from_fn(|index| {
+            if honoured[index] {
+                saved.0[index].clone()
+            } else {
+                self.0[index].clone()
+            }
+        }))
+    }
+}
+
+/// What the saved settings still wait for in a window: a restart while the
+/// graphics settings differ from the ones Kettle `running` started with, or
+/// a new window while the window lacks a surface `cfg` needs. It is worked
+/// out from the values themselves, so it holds however the change was made
+/// and for as long as it is pending, and it goes once a change is undone.
+pub(crate) fn pending_apply(
+    running: Option<&GraphicsSettings>,
+    cfg: &Config,
+    surface_lacks: bool,
+) -> SettingsApply {
+    if running.is_some_and(|running| *running != GraphicsSettings::of(cfg)) {
+        SettingsApply::Restart
+    } else if surface_lacks {
+        SettingsApply::NewWindow
+    } else {
+        SettingsApply::None
+    }
+}
+
 /// What a row shows under its label. While the window system cannot blur
 /// (`BlurState::Unavailable`), the Window blur row says so, and names the
 /// saved setting, instead of describing an effect the window will not show.
@@ -259,6 +384,7 @@ pub(crate) struct RowContext {
     pub blur: BlurState,
     pub quick: Option<crate::quick_terminal::portal::Status>,
     pub gnome: bool,
+    pub gpu_discovery_skipped: bool,
 }
 impl RowContext {
     pub(crate) fn unavailable(&self, field: &Field) -> bool {
@@ -281,6 +407,7 @@ impl From<BlurState> for RowContext {
             blur,
             quick: None,
             gnome: false,
+            gpu_discovery_skipped: false,
         }
     }
 }
@@ -291,7 +418,12 @@ pub fn row_description(
     cfg: &Config,
     tr: &Translator,
 ) -> String {
-    let RowContext { blur, quick, gnome } = context.into();
+    let RowContext {
+        blur,
+        quick,
+        gnome,
+        gpu_discovery_skipped,
+    } = context.into();
     if let Some(status) = &quick {
         match field.key {
             "quick-terminal-hotkey" => return status.note(tr, gnome),
@@ -302,6 +434,9 @@ pub fn row_description(
         }
     }
     match field.key {
+        "gpu" if gpu_discovery_skipped => {
+            tr.text(Text::SettingsNoteGpuDiscoverySkipped).to_string()
+        }
         "window-blur" if blur == BlurState::Unavailable => {
             tr.settings_note_blur_unavailable(&read(cfg, field, tr))
         }
@@ -318,11 +453,19 @@ pub fn row_value(
     cfg: &Config,
     tr: &Translator,
 ) -> String {
-    let RowContext { blur, quick, .. } = context.into();
+    let RowContext {
+        blur,
+        quick,
+        gpu_discovery_skipped,
+        ..
+    } = context.into();
     if field.key == "quick-terminal-hotkey"
         && let Some(status) = quick
     {
         return status.value(cfg, tr);
+    }
+    if field.key == "gpu" && gpu_discovery_skipped && read_choice(cfg, "gpu") != "auto" {
+        return gpu_pin_identity(cfg);
     }
     match (field.key, blur) {
         ("window-blur", BlurState::Unavailable) => {
@@ -333,19 +476,25 @@ pub fn row_value(
     }
 }
 
+/// Whether Reset covers `field` (`false` for the theme, GPU pin,
+/// quick-terminal hotkey, and free text).
+pub fn supports_reset(field: &Field) -> bool {
+    default_value(field).is_some() || matches!(field.kind, FieldKind::Keybind { .. })
+}
+
 /// Whether Reset covers `field` (`None` where it does not: the theme, the
-/// GPU pin, shortcuts, free text, and a row that does not apply now), and if
-/// so whether it would change anything.
+/// GPU pin, the quick-terminal hotkey, free text, and a row that does not
+/// apply now), and if so whether it would change anything.
 pub fn reset_state(cfg: &Config, field: &Field) -> Option<bool> {
     if field_disabled(cfg, field.key) {
         return None;
     }
-    default_value(field).map(|_| !holds_default(cfg, field))
+    supports_reset(field).then(|| !holds_default(cfg, field))
 }
 
 /// The value a row's Reset restores, as the row shows values.
 pub fn default_display(field: &Field, tr: &Translator) -> Option<String> {
-    default_value(field).map(|_| read(&Config::default(), field, tr))
+    supports_reset(field).then(|| read(&Config::default(), field, tr))
 }
 
 /// What a pointer event on a row's Reset chip does. Only a primary click
@@ -377,8 +526,22 @@ pub struct SettingsNav {
     /// user to press a chord to bind. The next non-modifier key press is
     /// captured as the new binding; Esc cancels.
     pub capturing: bool,
+    /// This capture refused a key pressed without a modifier; the row says
+    /// to add one until the capture ends.
+    pub capture_refused: bool,
     pub(crate) query: crate::text_editor::TextEditor,
     pub search_focused: bool,
+    /// Query kept in the editor while a category is open. An edit resumes filtering.
+    pub(crate) paused_query: Option<String>,
+    /// The row focused when the query was first typed. A search left from
+    /// its field without moving into a result puts the focus back here.
+    pub(crate) search_origin: Option<(usize, usize)>,
+    /// How many rows the panel shows, as its layout last placed them: the
+    /// page keys move by that, less one for context. `0` before Settings
+    /// has a layout.
+    pub(crate) visible_rows: usize,
+    /// Wheel scroll offset (`first_row`); `None` keeps `field` in view.
+    pub(crate) scroll_offset: Option<usize>,
 }
 
 /// Fold Spanish precomposed and decomposed accents without changing stored text.
@@ -417,11 +580,12 @@ impl SettingsNav {
         }) else {
             return false;
         };
-        self.query = Default::default();
+        self.clear_query();
         self.search_focused = false;
         self.capturing = false;
         self.category = category;
         self.field = field;
+        self.scroll_offset = None;
         true
     }
 
@@ -434,15 +598,16 @@ impl SettingsNav {
     ) -> Option<(usize, usize)> {
         match hit {
             kettle_render::SettingsHit::Search => {
-                self.search_focused = true;
+                self.focus_search();
                 self.capturing = false;
             }
             kettle_render::SettingsHit::Category(index) if index < cats.len() => {
-                self.query = Default::default();
+                self.clear_query();
                 self.search_focused = false;
                 self.category = index;
-                self.field = self.field.min(cats[index].fields.len().saturating_sub(1));
+                self.field = nearest_enabled_field(cfg, &cats[index].fields, self.field, -1);
                 self.capturing = false;
+                self.scroll_offset = None;
             }
             kettle_render::SettingsHit::Field(index) | kettle_render::SettingsHit::Reset(index) => {
                 return self.focus_result(cats, cfg, tr, index);
@@ -472,7 +637,13 @@ impl SettingsNav {
         };
         let find = matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("f"))
             && shortcut
-            && !mods.alt_key();
+            && !mods.alt_key()
+            && !mods.shift_key()
+            && if macos {
+                !mods.control_key()
+            } else {
+                !mods.super_key()
+            };
         let slash = cfg.vim_menu_nav
             && !self.search_focused
             && !mods.intersects(
@@ -482,34 +653,67 @@ impl SettingsNav {
             )
             && matches!(key, Key::Character(s) if s == "/");
         if find || slash {
-            self.search_focused = true;
+            self.focus_search();
             return SearchRoute::Handled;
         }
         if matches!(key, Key::Named(NamedKey::Escape)) {
             if !self.query.is_empty() {
                 self.query = Default::default();
+                self.scroll_offset = None;
                 self.reconcile(cats, cfg, tr);
                 return SearchRoute::Handled;
             }
             return SearchRoute::Pass;
         }
+        if self.search_focused
+            && let Some(next) = category_page_direction(key, mods)
+        {
+            self.move_category(cats, cfg, next);
+            self.search_origin = Some((self.category, self.field));
+            self.paused_query = (!self.query.is_empty()).then(|| self.query.text().to_owned());
+            return SearchRoute::Handled;
+        }
         if self.search_focused {
-            if matches!(
-                key,
-                Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
-            ) {
+            if matches!(key, Key::Named(NamedKey::Tab)) && mods.shift_key() {
+                self.query = Default::default();
+                self.paused_query = None;
+                self.scroll_offset = None;
                 self.reconcile(cats, cfg, tr);
-                if !self.visible_fields(cats, tr).is_empty() {
+                self.search_focused = false;
+                return SearchRoute::Pass;
+            }
+            // Ctrl+J or Ctrl+N (`vim-menu-nav`) go down into the results as
+            // the Down arrow does; the field keeps every letter.
+            let down = crate::list_keys::text_list_move(key, mods, cfg.vim_menu_nav)
+                == Some(crate::list_keys::ListMove::Next);
+            if down
+                || matches!(
+                    key,
+                    Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::Tab)
+                )
+            {
+                self.paused_query = None;
+                self.scroll_offset = None;
+                self.reconcile(cats, cfg, tr);
+                if !self.visible_fields_for(cats, cfg, tr).is_empty() {
                     self.search_focused = false;
+                } else if matches!(key, Key::Named(NamedKey::Tab)) {
+                    // No result to move into: Tab leaves the search for the
+                    // next category after the row the search began on.
+                    self.query = Default::default();
+                    self.scroll_offset = None;
+                    self.reconcile(cats, cfg, tr);
+                    self.search_focused = false;
+                    return SearchRoute::Pass;
                 }
                 return SearchRoute::Handled;
             }
             return SearchRoute::Edit;
         }
-        if self.query.is_empty() {
+        if self.filter_query().is_empty() {
             return SearchRoute::Pass;
         }
-        let count = self.visible_fields(cats, tr).len();
+        let count = self.visible_fields_for(cats, cfg, tr).len();
         if count == 0 {
             return if matches!(key, Key::Named(NamedKey::Tab)) {
                 SearchRoute::Pass
@@ -517,46 +721,58 @@ impl SettingsNav {
                 SearchRoute::Handled
             };
         }
-        let delta = match key {
-            Key::Named(NamedKey::ArrowDown) => Some(1),
-            Key::Named(NamedKey::ArrowUp) => Some(-1),
-            Key::Character(s) if cfg.vim_menu_nav && !mods.alt_key() && !mods.super_key() => {
-                match (s.to_ascii_lowercase().as_str(), mods.control_key()) {
-                    ("j", false) => Some(1),
-                    ("k", false) => Some(-1),
-                    ("d", true) => Some((count / 2).max(1) as isize),
-                    ("u", true) => Some(-((count / 2).max(1) as isize)),
-                    ("g", false) => {
-                        let enabled: Vec<_> = self
-                            .visible_fields(cats, tr)
-                            .into_iter()
-                            .filter(|&(c, f)| !field_disabled(cfg, cats[c].fields[f].key))
-                            .collect();
-                        if let Some(&(cat, field)) = if mods.shift_key() {
-                            enabled.last()
-                        } else {
-                            enabled.first()
-                        } {
-                            (self.category, self.field) = (cat, field);
-                        }
-                        return SearchRoute::Handled;
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
+        let (page, half) = self.page_steps(count);
+        let (page, half) = (page as isize, half as isize);
+        // Arrows wrap; page moves and jumps stop at the first and last
+        // results, as they do on a category's rows. Ctrl+Page Down and
+        // Ctrl+Page Up switch category, leaving the search.
+        if mods.control_key() && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp)) {
+            return SearchRoute::Pass;
+        }
+        use crate::list_keys::ListMove;
+        let (delta, wrap) = match crate::list_keys::list_move(key, mods, cfg.vim_menu_nav) {
+            Some(ListMove::Next) => (1, true),
+            Some(ListMove::Previous) => (-1, true),
+            Some(ListMove::PageDown) => (page, false),
+            Some(ListMove::PageUp) => (-page, false),
+            Some(ListMove::Last) => (isize::MAX, false),
+            Some(ListMove::First) => (isize::MIN, false),
+            Some(ListMove::HalfDown) => (half, false),
+            Some(ListMove::HalfUp) => (-half, false),
+            None => return SearchRoute::Pass,
         };
-        if let Some(delta) = delta {
+        if wrap {
             self.move_result(cats, cfg, tr, delta);
-            SearchRoute::Handled
         } else {
-            SearchRoute::Pass
+            self.page_result(cats, cfg, tr, delta);
+        }
+        SearchRoute::Handled
+    }
+
+    pub(crate) fn filter_query(&self) -> &str {
+        let query = self.query.text();
+        if self.paused_query.as_deref() == Some(query) {
+            ""
+        } else {
+            query
         }
     }
 
-    /// Stable catalogue identities, grouped in catalogue order during search.
+    /// Test convenience wrapper over [`Self::visible_fields_for`] using default config.
+    #[cfg(test)]
     pub fn visible_fields(&self, cats: &[Category], tr: &Translator) -> Vec<(usize, usize)> {
-        let query = search_fold(self.query.text());
+        self.visible_fields_for(cats, &Config::default(), tr)
+    }
+
+    /// Stable catalogue identities, grouped in catalogue order during search,
+    /// including matching bound chords and `"Unbound"` states against `cfg`.
+    pub fn visible_fields_for(
+        &self,
+        cats: &[Category],
+        cfg: &Config,
+        tr: &Translator,
+    ) -> Vec<(usize, usize)> {
+        let query = search_fold(self.filter_query());
         cats.iter()
             .enumerate()
             .flat_map(|(cat, category)| {
@@ -569,7 +785,7 @@ impl SettingsNav {
                         let matched = if query.is_empty() {
                             cat == self.category
                         } else {
-                            [
+                            let base = [
                                 tr.text(value.label),
                                 tr.text(description(value)),
                                 value.key,
@@ -580,7 +796,27 @@ impl SettingsNav {
                                 },
                             ]
                             .iter()
-                            .any(|text| search_fold(text).contains(query))
+                            .any(|text| search_fold(text).contains(query));
+                            base || (is_keybind(value)
+                                && (search_fold(&read(cfg, value, tr)).contains(query)
+                                    || match &value.kind {
+                                        FieldKind::Keybind { action } => {
+                                            kettle_config::Action::from_name(action).is_some_and(
+                                                |act| {
+                                                    cfg.keybinds.iter().any(|(trig, bound)| {
+                                                        *bound == act
+                                                            && (search_fold(&trig.label())
+                                                                .contains(query)
+                                                                || search_fold(&trig.ui_label(
+                                                                    cfg!(target_os = "macos"),
+                                                                ))
+                                                                .contains(query))
+                                                    })
+                                                },
+                                            )
+                                        }
+                                        _ => false,
+                                    }))
                         };
                         matched.then_some((cat, field))
                     })
@@ -589,7 +825,26 @@ impl SettingsNav {
     }
 
     pub fn reconcile(&mut self, cats: &[Category], cfg: &Config, tr: &Translator) {
-        let fields = self.visible_fields(cats, tr);
+        if self.paused_query.as_deref() != Some(self.query.text()) {
+            self.paused_query = None;
+        }
+        let before = (self.category, self.field);
+        if self.query.is_empty() {
+            // Cleared from its field, the search chose nothing: the focus
+            // goes back to where it began, not to a match of a query
+            // typed on the way.
+            if let Some((category, field)) = self.search_origin.take()
+                && self.search_focused
+                && cats
+                    .get(category)
+                    .is_some_and(|cat| field < cat.fields.len())
+            {
+                (self.category, self.field) = (category, field);
+            }
+        } else if self.search_origin.is_none() {
+            self.search_origin = Some((self.category, self.field));
+        }
+        let fields = self.visible_fields_for(cats, cfg, tr);
         if !fields.contains(&(self.category, self.field))
             && let Some(&(category, field)) = fields
                 .iter()
@@ -598,6 +853,11 @@ impl SettingsNav {
         {
             self.category = category;
             self.field = field;
+        }
+        if (self.category, self.field) != before || !fields.contains(&(self.category, self.field)) {
+            self.capturing = false;
+            self.capture_refused = false;
+            self.scroll_offset = None;
         }
     }
 
@@ -609,7 +869,7 @@ impl SettingsNav {
         tr: &Translator,
         index: usize,
     ) -> Option<(usize, usize)> {
-        let (category, field) = *self.visible_fields(cats, tr).get(index)?;
+        let (category, field) = *self.visible_fields_for(cats, cfg, tr).get(index)?;
         if field_disabled(cfg, cats[category].fields[field].key) {
             return None;
         }
@@ -622,7 +882,7 @@ impl SettingsNav {
 
     pub fn move_result(&mut self, cats: &[Category], cfg: &Config, tr: &Translator, delta: isize) {
         let fields: Vec<_> = self
-            .visible_fields(cats, tr)
+            .visible_fields_for(cats, cfg, tr)
             .into_iter()
             .filter(|&(c, f)| !field_disabled(cfg, cats[c].fields[f].key))
             .collect();
@@ -635,6 +895,231 @@ impl SettingsNav {
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(fields.len() as isize) as usize;
         (self.category, self.field) = fields[next];
+        self.scroll_offset = None;
+    }
+
+    /// Move `delta` results in painted order, as the page in view counts
+    /// them, stopping at the first and the last and landing on a result
+    /// that applies (see [`page_target`]).
+    pub fn page_result(&mut self, cats: &[Category], cfg: &Config, tr: &Translator, delta: isize) {
+        let fields = self.visible_fields_for(cats, cfg, tr);
+        let applies: Vec<bool> = fields
+            .iter()
+            .map(|&(c, f)| !field_disabled(cfg, cats[c].fields[f].key))
+            .collect();
+        let Some(current) = fields
+            .iter()
+            .position(|pair| *pair == (self.category, self.field))
+            .or_else(|| applies.iter().position(|&applies| applies))
+        else {
+            return;
+        };
+        let next = page_target(&applies, current, delta);
+        if applies[next] {
+            (self.category, self.field) = fields[next];
+            self.scroll_offset = None;
+        }
+    }
+
+    /// Move the focused row within its category.
+    pub(crate) fn move_focus(&mut self, cats: &[Category], cfg: &Config, to: RowMove) {
+        let Some(fields) = cats.get(self.category).map(|cat| &cat.fields[..]) else {
+            return;
+        };
+        let count = fields.len();
+        if count == 0 {
+            return;
+        }
+        let field = self.field.min(count - 1);
+        let (page_rows, half) = self.page_steps(count);
+        let applies: Vec<bool> = fields.iter().map(|f| !field_disabled(cfg, f.key)).collect();
+        let page = |delta: usize, down: bool| {
+            let delta = delta as isize;
+            page_target(&applies, field, if down { delta } else { -delta })
+        };
+        self.field = match to {
+            RowMove::Next => next_enabled_field(cfg, fields, field, 1),
+            RowMove::Previous => next_enabled_field(cfg, fields, field, -1),
+            // Jumps land on the nearest row that applies, back toward the
+            // row they start from, as ↑/↓ skip the others.
+            RowMove::First => nearest_enabled_field(cfg, fields, 0, 1),
+            RowMove::Last => nearest_enabled_field(cfg, fields, count - 1, -1),
+            RowMove::PageDown => page(page_rows, true),
+            RowMove::PageUp => page(page_rows, false),
+            RowMove::HalfDown => page(half, true),
+            RowMove::HalfUp => page(half, false),
+        };
+        self.scroll_offset = None;
+    }
+
+    /// The rows Page Up/Page Down move through `count` rows or results: a
+    /// page as the panel shows it, less one row kept for context, as list
+    /// views move; and the half page vim's Ctrl+D/Ctrl+U move. Before the
+    /// panel has a layout, half the list for both.
+    fn page_steps(&self, count: usize) -> (usize, usize) {
+        match self.visible_rows {
+            0 => {
+                let half = (count / 2).max(1);
+                (half, half)
+            }
+            rows => crate::list_keys::page_rows(rows),
+        }
+    }
+
+    /// Focus the search field. Gaining focus, it notes the row focused now,
+    /// a result chosen earlier included, as the one a search cleared from
+    /// the field goes back to.
+    pub(crate) fn focus_search(&mut self) {
+        if !self.search_focused {
+            self.search_origin = Some((self.category, self.field));
+        }
+        self.search_focused = true;
+    }
+
+    /// Drop the query, and the row the search began on with it.
+    pub(crate) fn clear_query(&mut self) {
+        self.query = Default::default();
+        self.paused_query = None;
+        self.search_origin = None;
+        self.scroll_offset = None;
+    }
+
+    /// Open the next (or previous) category on its first row, leaving any
+    /// search.
+    pub(crate) fn switch_category(&mut self, cats: &[Category], cfg: &Config, next: bool) {
+        if cats.is_empty() {
+            return;
+        }
+        self.clear_query();
+        self.move_category(cats, cfg, next);
+    }
+
+    fn move_category(&mut self, cats: &[Category], cfg: &Config, next: bool) {
+        if cats.is_empty() {
+            return;
+        }
+        self.category = crate::list_keys::wrap_step(self.category, cats.len(), next);
+        self.field = nearest_enabled_field(cfg, &cats[self.category].fields, 0, 1);
+        self.scroll_offset = None;
+    }
+}
+
+/// Where a row key moves the focused Settings row: the move every Kettle
+/// list shares.
+pub(crate) use crate::list_keys::ListMove as RowMove;
+
+/// A value key on the focused Settings row: ←/→ (and vim `h`/`l`), or
+/// Space/Enter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueKey {
+    /// `-1` for ←, `+1` for →; with Shift, a number takes
+    /// [`COARSE_STEPS`] steps at once.
+    Step {
+        dir: i32,
+        coarse: bool,
+    },
+    Activate,
+}
+
+/// How many of its steps a number takes for Shift+←/→.
+pub(crate) const COARSE_STEPS: i32 = 10;
+
+/// What a key does on Settings' rows once chord capture and search have
+/// passed it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowCommand {
+    Close,
+    Move(RowMove),
+    /// `true` for the next category.
+    Category(bool),
+    Value(ValueKey),
+    Reset,
+}
+
+fn category_page_direction(
+    key: &winit::keyboard::Key,
+    mods: winit::keyboard::ModifiersState,
+) -> Option<bool> {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    if mods != ModifiersState::CONTROL {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::PageDown) => Some(true),
+        Key::Named(NamedKey::PageUp) => Some(false),
+        _ => None,
+    }
+}
+
+/// The row command for `key`. The rows move as every Kettle list does
+/// ([`crate::list_keys::list_move`]). Tab and Shift+Tab, or Ctrl+Page Down
+/// and Ctrl+Page Up as in a tabbed dialog, switch category. With `vim`
+/// (`vim-menu-nav`), `h`/`l` change the value and `q` closes.
+pub(crate) fn row_command(
+    key: &winit::keyboard::Key,
+    mods: winit::keyboard::ModifiersState,
+    vim: bool,
+) -> Option<RowCommand> {
+    use winit::keyboard::{Key, NamedKey};
+    if let Some(next) = category_page_direction(key, mods) {
+        return Some(RowCommand::Category(next));
+    }
+    if let Some(to) = crate::list_keys::list_move(key, mods, vim) {
+        return Some(RowCommand::Move(to));
+    }
+    if crate::list_keys::vim_quit(key, mods, vim) {
+        return Some(RowCommand::Close);
+    }
+    Some(match key {
+        Key::Named(NamedKey::Escape) => RowCommand::Close,
+        Key::Named(NamedKey::Tab) => RowCommand::Category(!mods.shift_key()),
+        Key::Named(NamedKey::Space | NamedKey::Enter) => RowCommand::Value(ValueKey::Activate),
+        Key::Named(NamedKey::ArrowRight) => RowCommand::Value(ValueKey::Step {
+            dir: 1,
+            coarse: mods.shift_key(),
+        }),
+        Key::Named(NamedKey::ArrowLeft) => RowCommand::Value(ValueKey::Step {
+            dir: -1,
+            coarse: mods.shift_key(),
+        }),
+        Key::Named(NamedKey::Delete | NamedKey::Backspace) => RowCommand::Reset,
+        // Case-fold so CapsLock can't kill the nav layer.
+        Key::Character(text)
+            if vim && !mods.alt_key() && !mods.super_key() && !mods.control_key() =>
+        {
+            match text.to_ascii_lowercase().as_str() {
+                "h" => RowCommand::Value(ValueKey::Step {
+                    dir: -1,
+                    coarse: mods.shift_key(),
+                }),
+                "l" => RowCommand::Value(ValueKey::Step {
+                    dir: 1,
+                    coarse: mods.shift_key(),
+                }),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// The direction `settings_adjust` takes for a value key on `field`: the
+/// number of steps for a number, which Shift multiplies. `None` where the
+/// key leaves the row as it is.
+pub(crate) fn value_key_dir(cfg: &Config, field: &Field, key: ValueKey) -> Option<i32> {
+    match (&field.kind, key) {
+        // ← turns a switch off and → turns it on, the way its knob moves.
+        (FieldKind::Toggle, ValueKey::Step { dir, .. }) => {
+            (read_bool(cfg, field.key) != (dir > 0)).then_some(dir.signum())
+        }
+        // Space and Enter would step a number one way only; the arrows
+        // change it.
+        (FieldKind::Number { .. }, ValueKey::Activate) => None,
+        (FieldKind::Number { .. }, ValueKey::Step { dir, coarse: true }) => {
+            Some(dir * COARSE_STEPS)
+        }
+        (_, ValueKey::Step { dir, .. }) => Some(dir),
+        (_, ValueKey::Activate) => Some(0),
     }
 }
 
@@ -969,6 +1454,24 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                             1,
                             "h",
                         ),
+                        choice(
+                            T::SettingsFieldAskBeforeClosing,
+                            "ask-before-closing",
+                            &[
+                                "busy",
+                                "busy-or-multiple",
+                                "multiple-terminals",
+                                "always",
+                                "never",
+                            ],
+                            &[
+                                Label::Text(T::SettingsValueWhenRunning),
+                                Label::Text(T::SettingsValueRunningOrMultiple),
+                                Label::Text(T::SettingsValueMultipleTerminals),
+                                Label::Text(T::SettingsValueAlways),
+                                Label::Text(T::SettingsValueNever),
+                            ],
+                        ),
                     ],
                 ),
                 (
@@ -1125,6 +1628,14 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
             groups: Vec::new(),
             name: T::SettingsCategoryGraphics,
             fields: vec![
+                // CPU or GPU drawing (`renderer`): the CPU on Linux by
+                // default. Applies on restart, like the GPU rows below.
+                choice(
+                    T::SettingsFieldRenderer,
+                    "renderer",
+                    &["auto", "cpu", "gpu"],
+                    RENDERER_LABELS,
+                ),
                 // Tier A: the power-preference policy (integrated vs discrete).
                 // Applies on restart — the renderer/device graph can't hot-swap.
                 choice(
@@ -1183,14 +1694,22 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                         keybind(T::SettingsKeybindSplitDown, "split_down"),
                         keybind(T::SettingsKeybindClosePane, "close_pane"),
                         keybind(T::SettingsKeybindToggleZoom, "toggle_zoom"),
+                        keybind(T::SettingsKeybindFocusLeft, "goto_split:left"),
+                        keybind(T::SettingsKeybindFocusRight, "goto_split:right"),
+                        keybind(T::SettingsKeybindFocusUp, "goto_split:up"),
+                        keybind(T::SettingsKeybindFocusDown, "goto_split:down"),
+                        keybind(T::SettingsKeybindEqualizeSplits, "equalize_splits"),
                     ],
                 ),
                 (
                     T::SettingsGroupTabs,
                     vec![
                         keybind(T::SettingsKeybindNewTab, "new_tab"),
+                        keybind(T::SettingsKeybindCloseTab, "close_tab"),
                         keybind(T::SettingsKeybindNextTab, "next_tab"),
                         keybind(T::SettingsKeybindPreviousTab, "previous_tab"),
+                        keybind(T::SettingsKeybindNewWindow, "new_window"),
+                        keybind(T::SettingsKeybindCloseWindow, "close_window"),
                     ],
                 ),
                 (
@@ -1199,6 +1718,27 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                         keybind(T::SettingsKeybindStartSearch, "start_search"),
                         keybind(T::SettingsKeybindCommandPalette, "command_palette"),
                         keybind(T::SettingsKeybindOpenSettings, "open_settings"),
+                        keybind(T::SettingsKeybindOpenThemePicker, "open_theme_picker"),
+                        keybind(T::SettingsKeybindNewSsh, "new_ssh"),
+                        keybind(T::SettingsKeybindHintMode, "hint_mode"),
+                        keybind(T::SettingsKeybindToggleViMode, "toggle_vi_mode"),
+                        keybind(T::SettingsKeybindReloadConfig, "reload_config"),
+                    ],
+                ),
+                (
+                    T::SettingsGroupScrolling,
+                    vec![
+                        keybind(T::SettingsKeybindJumpPrevPrompt, "jump_to_prompt_prev"),
+                        keybind(T::SettingsKeybindJumpNextPrompt, "jump_to_prompt_next"),
+                        keybind(T::SettingsKeybindClearScrollback, "clear_scrollback"),
+                    ],
+                ),
+                (
+                    T::SettingsGroupTextSize,
+                    vec![
+                        keybind(T::SettingsKeybindIncreaseFontSize, "increase_font_size"),
+                        keybind(T::SettingsKeybindDecreaseFontSize, "decrease_font_size"),
+                        keybind(T::SettingsKeybindResetFontSize, "reset_font_size"),
                     ],
                 ),
                 (
@@ -1206,6 +1746,7 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                     vec![
                         keybind(T::SettingsKeybindCopy, "copy"),
                         keybind(T::SettingsKeybindPaste, "paste"),
+                        keybind(T::SettingsKeybindSelectAll, "select_all"),
                     ],
                 ),
             ],
@@ -1286,6 +1827,14 @@ fn owned_choice_index(cfg: &Config, key: &str, values: &[String]) -> Option<usiz
         .map(|(_, index)| index)
 }
 
+fn gpu_pin_identity(cfg: &Config) -> String {
+    if cfg.gpu_name.trim().is_empty() {
+        format!("{:04x}:{:04x}", cfg.gpu_vendor_id, cfg.gpu_device_id)
+    } else {
+        cfg.gpu_name.clone()
+    }
+}
+
 /// Read a field's current value from `cfg`, formatted for display next to its
 /// label (e.g. `"14 px"`, `"Automatic"`, `"On"`) in `tr`'s language. Returns a
 /// best-effort string; an unknown key (catalogue/Config drift) yields a
@@ -1332,12 +1881,7 @@ pub fn read(cfg: &Config, field: &Field, tr: &Translator) -> String {
                 if read_choice(cfg, field.key) == "auto" {
                     tr.text(T::SettingsValueAutomatic).to_string()
                 } else {
-                    let identity = if cfg.gpu_name.trim().is_empty() {
-                        format!("{:04x}:{:04x}", cfg.gpu_vendor_id, cfg.gpu_device_id)
-                    } else {
-                        cfg.gpu_name.clone()
-                    };
-                    tr.settings_value_not_detected(&identity)
+                    tr.settings_value_not_detected(&gpu_pin_identity(cfg))
                 }
             }),
         FieldKind::Number { suffix, .. } => {
@@ -1368,7 +1912,8 @@ pub fn read(cfg: &Config, field: &Field, tr: &Translator) -> String {
             // keymap's order changes between launches, so a first match would
             // not be stable for an action with several chords.
             match kettle_config::Action::from_name(action) {
-                Some(a) => kettle_config::keybinds::hint_label(&cfg.keybinds, &a)
+                Some(a) => keybind_row_trigger(&cfg.keybinds, &a, cfg!(target_os = "macos"))
+                    .map(|trigger| trigger.label())
                     .unwrap_or_else(|| tr.text(T::SettingsValueUnbound).to_string()),
                 None => "—".to_string(),
             }
@@ -1382,6 +1927,17 @@ pub fn read(cfg: &Config, field: &Field, tr: &Translator) -> String {
             }
         }
     }
+}
+
+/// The chord a Keybinds row shows for `action`: the one the palette and the
+/// menus show, so on macOS a Cmd chord comes first, and every row of the
+/// page shows the macOS form beside Cmd chords.
+pub(crate) fn keybind_row_trigger(
+    bindings: &kettle_config::keybinds::Bindings,
+    action: &kettle_config::Action,
+    macos: bool,
+) -> Option<kettle_config::keybinds::Trigger> {
+    kettle_config::keybinds::hint_trigger(bindings, action, macos)
 }
 
 /// A number and its unit symbol. Symbols are not translated, and both
@@ -1399,7 +1955,8 @@ fn format_number(value: i64, suffix: &str) -> String {
 pub fn column_widths(cfg: &Config, cats: &[Category], tr: &Translator) -> (usize, usize) {
     use kettle_render::display_width as width;
     let mut label_cols = 0;
-    let mut value_cols = width(tr.text(Text::SettingsPressChord));
+    let mut value_cols = width(tr.text(Text::SettingsPressChord))
+        .max(width(tr.text(Text::SettingsCaptureNeedsModifier)));
     for field in cats.iter().flat_map(|cat| &cat.fields) {
         label_cols = label_cols.max(width(tr.text(field.label)));
         value_cols = value_cols.max(field_value_cols(cfg, field, tr));
@@ -1413,6 +1970,26 @@ pub fn column_widths(cfg: &Config, cats: &[Category], tr: &Translator) -> (usize
 /// while the value changes; it measures with the renderer's own
 /// `display_width`.
 pub fn field_value_cols(cfg: &Config, field: &Field, tr: &Translator) -> usize {
+    field_value_cols_on(cfg, field, tr, std::env::consts::OS)
+}
+
+/// The states a Window blur switch can show on `os` (`std::env::consts::OS`):
+/// only Wayland asks its compositor, so only Linux checks, and macOS always
+/// blurs.
+pub(crate) fn blur_states(os: &str) -> &'static [BlurState] {
+    match os {
+        "macos" => &[BlurState::Available],
+        "windows" => &[BlurState::Available, BlurState::Unavailable],
+        _ => &[
+            BlurState::Available,
+            BlurState::Checking,
+            BlurState::Unavailable,
+        ],
+    }
+}
+
+/// [`field_value_cols`] on `os`, which decides the Window blur states.
+pub(crate) fn field_value_cols_on(cfg: &Config, field: &Field, tr: &Translator, os: &str) -> usize {
     use kettle_render::display_width as width;
     let mut cols = width(&read(cfg, field, tr));
     match &field.kind {
@@ -1421,9 +1998,15 @@ pub fn field_value_cols(cfg: &Config, field: &Field, tr: &Translator) -> usize {
                 cols = cols.max(width(tr.text(value)));
             }
             // The words `row_value` shows instead while this session cannot
-            // blur, or is still asking whether it can.
+            // blur, or is still asking whether it can, where it can show them.
+            // Elsewhere the switch keeps every other switch's width.
             if field.key == "window-blur" {
-                for value in [Text::SettingsValueChecking, Text::SettingsValueUnavailable] {
+                for state in blur_states(os) {
+                    let value = match state {
+                        BlurState::Available => continue,
+                        BlurState::Checking => Text::SettingsValueChecking,
+                        BlurState::Unavailable => Text::SettingsValueUnavailable,
+                    };
                     cols = cols.max(width(tr.text(value)));
                 }
             }
@@ -1473,7 +2056,9 @@ pub fn field_value_cols(cfg: &Config, field: &Field, tr: &Translator) -> usize {
 pub fn next_value(cfg: &Config, field: &Field, dir: i32) -> String {
     match &field.kind {
         FieldKind::Toggle => {
-            // Any direction flips a toggle (Space, Left, Right all toggle).
+            // Any direction flips a toggle: a click, the wheel, Space. The
+            // arrow keys reach here only to move the knob their way
+            // (`value_key_dir`).
             (!read_bool(cfg, field.key)).to_string()
         }
         // The theme row steps through the popular themes of the current
@@ -1564,6 +2149,28 @@ pub fn default_value(field: &Field) -> Option<String> {
     }
 }
 
+/// The config keys a Reset of `field` removes: the uniform Window padding
+/// row writes both axes.
+pub(crate) fn reset_keys(field: &Field) -> Vec<&'static str> {
+    let mut keys = match field.key {
+        "window-padding-x" => vec!["window-padding-x", "window-padding-y"],
+        key => vec![key],
+    };
+    // An older name or a Terminator key that sets the same value goes too.
+    keys.extend(kettle_config::compatibility_keys(field.key));
+    keys
+}
+
+/// The lines a Reset of `field` adds where removing [`reset_keys`] alone
+/// does not give its default `value`: both padding axes for Window padding.
+pub(crate) fn reset_fallback(field: &Field, value: &str) -> Vec<(&'static str, String)> {
+    let keys: &[&'static str] = match field.key {
+        "window-padding-x" => &["window-padding-x", "window-padding-y"],
+        _ => std::slice::from_ref(&field.key),
+    };
+    keys.iter().map(|key| (*key, value.to_string())).collect()
+}
+
 /// Whether `field` already holds its [`default_value`] in `cfg`.
 pub fn holds_default(cfg: &Config, field: &Field) -> bool {
     match &field.kind {
@@ -1571,10 +2178,47 @@ pub fn holds_default(cfg: &Config, field: &Field) -> bool {
         FieldKind::Choice { .. } => {
             read_choice(cfg, field.key) == read_choice(&Config::default(), field.key)
         }
+        // Unrounded: a 13.4 px font from a `font` line shows as 13 px but is
+        // not the 13 px default.
         FieldKind::Number { .. } => {
-            read_number(cfg, field.key) == read_number(&Config::default(), field.key)
+            let defaults = Config::default();
+            exact_number(cfg, field.key) == exact_number(&defaults, field.key)
+                && (field.key != "window-padding-x" || cfg.padding_y == defaults.padding_y)
+        }
+        FieldKind::Keybind { action } => {
+            kettle_config::Action::from_name(action).is_some_and(|act| {
+                let actual: std::collections::HashSet<_> = cfg
+                    .keybinds
+                    .iter()
+                    .filter(|(_, v)| **v == act)
+                    .map(|(t, _)| *t)
+                    .collect();
+                let default: std::collections::HashSet<_> = kettle_config::keybinds::defaults()
+                    .into_iter()
+                    .filter_map(|(t, v)| (v == act).then_some(t))
+                    .collect();
+                actual == default
+                    && default
+                        .iter()
+                        .all(|trig| !cfg.keybinds_declared.contains(trig))
+            })
         }
         _ => true,
+    }
+}
+
+/// A number row's value as the config holds it, before [`read_number`]
+/// rounds it for display.
+fn exact_number(cfg: &Config, key: &str) -> f64 {
+    match key {
+        "font-size" => f64::from(cfg.font_size),
+        "background-opacity" => f64::from(cfg.background_opacity),
+        "window-padding-x" => f64::from(cfg.padding_x),
+        "tab-min-width" => f64::from(cfg.tab_min_width),
+        "scrollbar-width" => f64::from(cfg.scrollbar_width),
+        "scrollback" => cfg.scrollback as f64,
+        "scrollback-bytes" => cfg.scrollback_bytes as f64,
+        key => read_number(cfg, key) as f64,
     }
 }
 
@@ -1593,6 +2237,45 @@ pub fn keybind_action(field: &Field) -> Option<&'static str> {
     }
 }
 
+/// Whether `key` belongs to one of the configurable rows in Settings > Keybinds.
+pub(crate) fn is_keybind_action_key(key: &str) -> bool {
+    matches!(
+        key,
+        "split_right"
+            | "split_down"
+            | "close_pane"
+            | "toggle_zoom"
+            | "goto_split:left"
+            | "goto_split:right"
+            | "goto_split:up"
+            | "goto_split:down"
+            | "equalize_splits"
+            | "new_tab"
+            | "close_tab"
+            | "next_tab"
+            | "previous_tab"
+            | "new_window"
+            | "close_window"
+            | "start_search"
+            | "command_palette"
+            | "open_settings"
+            | "open_theme_picker"
+            | "new_ssh"
+            | "hint_mode"
+            | "toggle_vi_mode"
+            | "reload_config"
+            | "jump_to_prompt_prev"
+            | "jump_to_prompt_next"
+            | "clear_scrollback"
+            | "increase_font_size"
+            | "decrease_font_size"
+            | "reset_font_size"
+            | "copy"
+            | "paste"
+            | "select_all"
+    )
+}
+
 /// A safe localized label for confirmation copy. Payloads and raw action names
 /// must never enter a prompt through the debug or CLI action formatter.
 pub(crate) fn confirmation_action_label(action: &kettle_config::Action, tr: &Translator) -> String {
@@ -1601,18 +2284,35 @@ pub(crate) fn confirmation_action_label(action: &kettle_config::Action, tr: &Tra
         Action::SplitRight => Text::SettingsKeybindSplitRight,
         Action::SplitDown => Text::SettingsKeybindSplitDown,
         Action::ClosePane => Text::SettingsKeybindClosePane,
+        Action::ToggleZoom => Text::SettingsKeybindToggleZoom,
+        Action::FocusLeft => Text::SettingsKeybindFocusLeft,
+        Action::FocusRight => Text::SettingsKeybindFocusRight,
+        Action::FocusUp => Text::SettingsKeybindFocusUp,
+        Action::FocusDown => Text::SettingsKeybindFocusDown,
+        Action::EqualizeSplits => Text::SettingsKeybindEqualizeSplits,
         Action::NewTab => Text::SettingsKeybindNewTab,
+        Action::CloseTab => Text::SettingsKeybindCloseTab,
         Action::NextTab => Text::SettingsKeybindNextTab,
         Action::PrevTab => Text::SettingsKeybindPreviousTab,
+        Action::NewWindow => Text::SettingsKeybindNewWindow,
+        Action::CloseWindow => Text::SettingsKeybindCloseWindow,
         Action::StartSearch => Text::SettingsKeybindStartSearch,
         Action::CommandPalette => Text::SettingsKeybindCommandPalette,
         Action::OpenSettings => Text::SettingsKeybindOpenSettings,
-        Action::ToggleZoom => Text::SettingsKeybindToggleZoom,
+        Action::OpenThemePicker => Text::SettingsKeybindOpenThemePicker,
+        Action::OpenSsh => Text::SettingsKeybindNewSsh,
+        Action::HintMode => Text::SettingsKeybindHintMode,
+        Action::ToggleViMode => Text::SettingsKeybindToggleViMode,
+        Action::ReloadConfig => Text::SettingsKeybindReloadConfig,
+        Action::JumpPrevPrompt => Text::SettingsKeybindJumpPrevPrompt,
+        Action::JumpNextPrompt => Text::SettingsKeybindJumpNextPrompt,
+        Action::ClearHistory => Text::SettingsKeybindClearScrollback,
+        Action::IncreaseFontSize => Text::SettingsKeybindIncreaseFontSize,
+        Action::DecreaseFontSize => Text::SettingsKeybindDecreaseFontSize,
+        Action::ResetFontSize => Text::SettingsKeybindResetFontSize,
         Action::Copy => Text::SettingsKeybindCopy,
         Action::Paste => Text::SettingsKeybindPaste,
-        Action::CloseTab => Text::PaletteCloseTab,
-        Action::CloseWindow => Text::PaletteCloseWindow,
-        Action::NewWindow => Text::PaletteNewWindow,
+        Action::SelectAll => Text::SettingsKeybindSelectAll,
         Action::SendText(_) => Text::ConfirmActionSendText,
         _ => Text::ConfirmActionCustom,
     };
@@ -1662,6 +2362,27 @@ pub fn next_enabled_field(cfg: &Config, fields: &[Field], start: usize, step: i3
         }
     }
     start.min(n - 1)
+}
+
+pub(crate) use crate::list_keys::page_target;
+
+/// The row nearest `target` that is not [`field_disabled`], looking first
+/// toward `toward` (`+1` down, `-1` up) and then the other way, without
+/// wrapping. `target` (clamped) when no row applies.
+pub fn nearest_enabled_field(cfg: &Config, fields: &[Field], target: usize, toward: i32) -> usize {
+    let Some(last) = fields.len().checked_sub(1) else {
+        return 0;
+    };
+    let target = target.min(last);
+    let enabled = |index: &usize| !field_disabled(cfg, fields[*index].key);
+    let after = (target..=last).find(enabled);
+    let before = (0..=target).rev().find(enabled);
+    let (first, second) = if toward >= 0 {
+        (after, before)
+    } else {
+        (before, after)
+    };
+    first.or(second).unwrap_or(target)
 }
 
 // ---- Config readers (string-keyed; the one place catalogue keys meet Config).
@@ -1716,6 +2437,14 @@ fn read_choice(cfg: &Config, key: &str) -> String {
             kettle_config::Osc52::Copy => "copy",
             kettle_config::Osc52::Paste => "paste",
             kettle_config::Osc52::Both => "both",
+        }
+        .to_string(),
+        "ask-before-closing" => match cfg.ask_before_closing {
+            kettle_config::AskBeforeClosing::Always => "always",
+            kettle_config::AskBeforeClosing::Busy => "busy",
+            kettle_config::AskBeforeClosing::BusyOrMultiple => "busy-or-multiple",
+            kettle_config::AskBeforeClosing::MultipleTerminals => "multiple-terminals",
+            kettle_config::AskBeforeClosing::Never => "never",
         }
         .to_string(),
         "update-policy" => match cfg.update_policy {
@@ -1801,6 +2530,7 @@ fn read_choice(cfg: &Config, key: &str) -> String {
         }
         .to_string(),
         // Graphics.
+        "renderer" => cfg.renderer.as_str().to_string(),
         "gpu-power-preference" => match cfg.gpu_power_preference {
             kettle_config::GpuPowerPreference::Low => "low",
             kettle_config::GpuPowerPreference::High => "high",
@@ -2147,6 +2877,115 @@ mod tests {
         assert_eq!(default_value(&theme), None);
     }
 
+    /// Reset takes a row's lines out of the config, both padding axes for
+    /// the uniform Window padding row, rather than writing the default the
+    /// running build has, so a reset row follows the platform's and later
+    /// releases' defaults (13 px fonts on macOS, 14 px on Linux).
+    #[test]
+    fn reset_removes_each_rows_keys() {
+        let cats = categories(&[]);
+        let field = |key: &str| {
+            cats.iter()
+                .flat_map(|cat| &cat.fields)
+                .find(|field| field.key == key)
+                .unwrap()
+        };
+        assert_eq!(
+            reset_keys(field("window-padding-x")),
+            ["window-padding-x", "window-padding-y"]
+        );
+        for key in [
+            "font-size",
+            "theme-mode",
+            "tab-bar-position",
+            "cursor-blink",
+        ] {
+            assert_eq!(reset_keys(field(key)), [key]);
+        }
+        // Their older names and Terminator keys go with them.
+        assert_eq!(reset_keys(field("osc52")), ["osc52", "clipboard"]);
+        assert_eq!(
+            reset_keys(field("update-policy")),
+            ["update-policy", "update-check", "check-for-updates"]
+        );
+        assert_eq!(
+            reset_keys(field("bell")),
+            ["bell", "visible-bell", "urgent-bell", "force-no-bell"]
+        );
+        assert_eq!(
+            reset_keys(field("scrollback")),
+            ["scrollback", "scrollback-infinite"]
+        );
+        let dir = kettle_test_support::private_tempdir("kettle-settings-reset-");
+        let path = dir.join("config");
+        std::fs::write(
+            &path,
+            "font-size = 20\nwindow-padding-x = 8\nwindow-padding-y = 8\n",
+        )
+        .unwrap();
+        for key in ["font-size", "window-padding-x"] {
+            kettle_config::reset_config_setting(&path, &reset_keys(field(key)), &[], |_| true)
+                .unwrap();
+        }
+        let padding = field("window-padding-x");
+        assert_eq!(
+            reset_fallback(padding, "4"),
+            [
+                ("window-padding-x", "4".to_string()),
+                ("window-padding-y", "4".to_string())
+            ]
+        );
+        assert_eq!(
+            reset_fallback(field("font-size"), "13"),
+            [("font-size", "13".to_string())]
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "");
+        let cfg = Config::parse_text(&text);
+        assert!(holds_default(&cfg, field("font-size")));
+        assert!(holds_default(&cfg, field("window-padding-x")));
+    }
+
+    /// A number holds its default only at full precision. A `font = Mono
+    /// 13.4` line beside `font-size = 18` leaves 13.4 px once Reset removes
+    /// the size line; rounded, that read as the 13 px default and Reset
+    /// stopped there. Reset now adds the real default after the `font` line,
+    /// which keeps its family.
+    #[test]
+    fn reset_reaches_a_numbers_exact_default() {
+        let cats = categories(&[]);
+        let field = cats
+            .iter()
+            .flat_map(|cat| &cat.fields)
+            .find(|field| field.key == "font-size")
+            .unwrap();
+        let near = kettle_config::DEFAULT_FONT_SIZE + 0.4;
+        let font = format!("font = Mono {near}\n");
+        assert_eq!(
+            read(&Config::parse_text(&font), field, &EN),
+            read(&Config::default(), field, &EN)
+        );
+        assert!(!holds_default(&Config::parse_text(&font), field));
+        let dir = kettle_test_support::private_tempdir("kettle-settings-reset-exact-");
+        let path = dir.join("config");
+        std::fs::write(&path, format!("{font}font-size = 18\n")).unwrap();
+        let value = default_value(field).unwrap();
+        let fallback = reset_fallback(field, &value);
+        let fallback: Vec<(&str, &str)> = fallback
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        kettle_config::reset_config_setting(&path, &reset_keys(field), &fallback, |cfg| {
+            holds_default(cfg, field)
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let cfg = Config::parse_text(&text);
+        assert_eq!(cfg.font_size, kettle_config::DEFAULT_FONT_SIZE, "{text:?}");
+        assert_eq!(cfg.font_family, "Mono");
+        assert!(text.starts_with(&font));
+    }
+
     #[test]
     fn default_scrollback_memory_is_64_mb() {
         let cfg = Config::default();
@@ -2199,7 +3038,12 @@ mod tests {
         );
         assert_eq!(
             capture_hotkey(Some(Key::Char('x')), Mods::empty()),
-            HotkeyCapture::Pending
+            HotkeyCapture::Refused,
+            "the row says a key without a modifier was refused"
+        );
+        assert_eq!(
+            capture_hotkey(Some(Key::F(5)), Mods::empty()),
+            HotkeyCapture::Refused
         );
         assert_eq!(capture_hotkey(None, Mods::CTRL), HotkeyCapture::Pending);
         assert_eq!(
@@ -2837,18 +3681,67 @@ mod tests {
             }
             let label = read(&cfg, &row, &EN);
             assert_eq!(
-                Some(&label),
-                kettle_config::keybinds::hint_label(&cfg.keybinds, &close).as_ref()
+                Some(label.clone()),
+                kettle_config::keybinds::hint_trigger(
+                    &cfg.keybinds,
+                    &close,
+                    cfg!(target_os = "macos")
+                )
+                .map(|trigger| trigger.label())
             );
             shown.insert(label);
         }
-        // The shortest label wins: macOS spells Super as Cmd.
+        // On macOS the Cmd chord wins, as in the menus; elsewhere the
+        // shortest label. macOS spells Super as Cmd.
         let stable = if cfg!(target_os = "macos") {
             "Shift+Cmd+D"
         } else {
             "Ctrl+Shift+W"
         };
         assert_eq!(shown.into_iter().collect::<Vec<_>>(), [stable]);
+    }
+
+    /// On macOS the Keybinds page shows the Cmd chord the menus show for an
+    /// action that also has a Ctrl chord: Previous tab read `Ctrl+PageUp`
+    /// beside Next tab's `Shift+Cmd+]`. Elsewhere the shortest label wins.
+    #[test]
+    fn a_keybind_row_prefers_the_command_chord_on_macos() {
+        use kettle_config::keybinds::{Bindings, Mods, parse_trigger};
+        let previous = kettle_config::Action::from_name("prev_tab").unwrap();
+        let mut bindings = Bindings::new();
+        for chord in ["ctrl+pageup", "super+shift+["] {
+            bindings.insert(parse_trigger(chord).unwrap(), previous.clone());
+        }
+        let macos = keybind_row_trigger(&bindings, &previous, true).unwrap();
+        assert!(macos.mods.contains(Mods::SUPER), "{macos:?}");
+        let other = keybind_row_trigger(&bindings, &previous, false).unwrap();
+        assert_eq!(other, parse_trigger("ctrl+pageup").unwrap());
+    }
+
+    /// SETTINGS.md names the shortcut each platform opens Settings with:
+    /// it said Ctrl+, alone, which on macOS is not bound.
+    #[test]
+    fn the_settings_guide_names_each_platforms_shortcut() {
+        let guide = include_str!("../../../docs/SETTINGS.md");
+        let opening = guide.split("\n\n").nth(1).unwrap().replace('\n', " ");
+        assert!(
+            opening.contains("**Cmd+,** on macOS or **Ctrl+,** elsewhere"),
+            "{opening}"
+        );
+        let open = kettle_config::Action::OpenSettings;
+        let bound = kettle_config::keybinds::hint_trigger(
+            &Config::default().keybinds,
+            &open,
+            cfg!(target_os = "macos"),
+        )
+        .unwrap();
+        let shortcut = if cfg!(target_os = "macos") {
+            kettle_config::keybinds::Mods::SUPER
+        } else {
+            kettle_config::keybinds::Mods::CTRL
+        };
+        assert_eq!(bound.mods, shortcut);
+        assert_eq!(bound.key, kettle_config::keybinds::Key::Char(','));
     }
 
     #[test]
@@ -3222,6 +4115,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "settings_nav_tests.rs"]
+mod nav_tests;
+
+#[cfg(test)]
 mod search_tests {
     use super::*;
     use kettle_i18n::Language;
@@ -3303,6 +4200,47 @@ mod search_tests {
                 .iter()
                 .all(|(cat, _)| *cat == 4)
         );
+    }
+
+    #[test]
+    fn settings_search_category_shortcuts_preserve_focused_query() {
+        let cats = categories(&[]);
+        let cfg = Config::default();
+        let mut nav = SettingsNav::default();
+        nav.focus_search();
+        nav.query = "font".into();
+        nav.reconcile(&cats, &cfg, &EN);
+        assert_eq!(nav.category, 0);
+
+        for (key, category) in [(NamedKey::PageDown, 1), (NamedKey::PageUp, 0)] {
+            let key = Key::Named(key);
+            for mods in [Mods::empty(), Mods::CONTROL | Mods::SHIFT] {
+                assert_eq!(
+                    nav.search_key(&cats, &cfg, &EN, &key, mods, true),
+                    SearchRoute::Edit
+                );
+            }
+            assert_eq!(
+                nav.search_key(&cats, &cfg, &EN, &key, Mods::CONTROL, true),
+                SearchRoute::Handled
+            );
+            assert!(nav.search_focused);
+            assert_eq!(nav.query.text(), "font");
+            assert_eq!(nav.category, category);
+            assert_eq!(
+                nav.visible_fields_for(&cats, &cfg, &EN),
+                (0..cats[category].fields.len())
+                    .map(|field| (category, field))
+                    .collect::<Vec<_>>()
+            );
+        }
+        nav.query.insert("-size", 64);
+        nav.reconcile(&cats, &cfg, &EN);
+        assert_eq!(nav.query.text(), "font-size");
+        let fields = nav.visible_fields_for(&cats, &cfg, &EN);
+        assert_eq!(fields.len(), 1);
+        let (category, field) = fields[0];
+        assert_eq!(cats[category].fields[field].key, "font-size");
     }
 
     #[test]
@@ -3715,9 +4653,12 @@ mod control_size_tests {
         let (cw, line) = (8.4_f32, 17.5_f32);
         for language in [Language::En, Language::Es] {
             let tr = Translator::new(language);
-            let prompt = tr.text(Text::SettingsPressChord);
-            assert!(prompt.contains("Esc"), "{language:?}: {prompt}");
-            for surface in [(1280.0_f32, 820.0_f32), (640.0, 820.0)] {
+            for (prompt, surface) in [Text::SettingsPressChord, Text::SettingsCaptureNeedsModifier]
+                .into_iter()
+                .flat_map(|prompt| [(1280.0_f32, 820.0_f32), (640.0, 820.0)].map(|s| (prompt, s)))
+            {
+                let prompt = tr.text(prompt);
+                assert!(prompt.contains("Esc"), "{language:?}: {prompt}");
                 for field in cats
                     .iter()
                     .flat_map(|cat| &cat.fields)
@@ -3784,10 +4725,41 @@ mod control_size_tests {
             .collect()
     }
 
+    /// Where blur is always available (macOS), the Window blur switch is as
+    /// wide as every other switch, rather than sized for an Unavailable it
+    /// cannot show. Elsewhere it keeps room for every state it can show.
+    #[test]
+    fn window_blur_is_sized_for_the_states_its_platform_shows() {
+        let cats = categories(&[]);
+        let field = |key: &str| {
+            cats.iter()
+                .flat_map(|c| &c.fields)
+                .find(|f| f.key == key)
+                .unwrap()
+        };
+        let cfg = Config::default();
+        for language in [Language::En, Language::Es] {
+            let tr = Translator::new(language);
+            let switch = field_value_cols_on(&cfg, field("cursor-blink"), &tr, "macos");
+            assert_eq!(
+                field_value_cols_on(&cfg, field("window-blur"), &tr, "macos"),
+                switch,
+                "{language:?}"
+            );
+            for os in ["linux", "windows"] {
+                assert!(
+                    field_value_cols_on(&cfg, field("window-blur"), &tr, os)
+                        >= kettle_render::display_width(tr.text(Text::SettingsValueUnavailable)),
+                    "{language:?} {os}"
+                );
+            }
+        }
+    }
+
     /// The Window blur switch keeps one width through every state it can
-    /// show (On, Off, Checking…, Unavailable) in English and Spanish, so a
-    /// Wayland probe or an unavailable session never moves its edge or the
-    /// Reset chip beside it.
+    /// show here (On, Off, and where they occur Checking… and Unavailable)
+    /// in English and Spanish, so a Wayland probe or an unavailable session
+    /// never moves its edge or the Reset chip beside it.
     #[test]
     fn window_blur_keeps_one_width_through_its_states() {
         let cats = categories(&[]);
@@ -3805,11 +4777,7 @@ mod control_size_tests {
                         window_blur: saved,
                         ..Config::default()
                     };
-                    for state in [
-                        BlurState::Available,
-                        BlurState::Checking,
-                        BlurState::Unavailable,
-                    ] {
+                    for &state in blur_states(std::env::consts::OS) {
                         let set = kettle_render::SettingsOverlay {
                             rows: vec![kettle_render::SettingsRow {
                                 label: tr.text(blur.label).into(),
@@ -3842,8 +4810,9 @@ mod control_size_tests {
     /// Every row's widest value, in English and Spanish, shows whole in the
     /// default window (1280x820 at the 14 px font's 8.4x17.5 cell). In the
     /// narrow one (640x820) it does wherever it fits beside the whole label,
-    /// and elsewhere keeps about half the row. Every changed row keeps a
-    /// Reset chip in both, its word or its icon.
+    /// and elsewhere keeps about half the row. Switches hold no words and
+    /// keep their one fixed track. Every changed row keeps a Reset chip in
+    /// both, its word or its icon.
     #[test]
     fn longest_values_stay_whole_where_they_fit() {
         let cfg = Config::default();
@@ -3860,28 +4829,31 @@ mod control_size_tests {
                     let layout = kettle_render::settings_layout(&set, (cw, line), surface, cw, 1.0);
                     let geometry = &layout.rows[0];
                     let chip = geometry.chip_rect;
-                    let knob = match row.control {
-                        kettle_render::SettingsControl::Toggle(_) => {
-                            kettle_render::settings_control_height(line) - 4.0
-                        }
-                        _ => 0.0,
-                    };
+                    let context = format!("{language:?} {surface:?} {key}");
+                    assert!(geometry.reset.is_some(), "{context}: no Reset");
+                    if let kettle_render::SettingsControl::Toggle(_) = row.control {
+                        // A switch shows symbols, not its words: every one is
+                        // the same fixed track, whatever its widest value.
+                        let (w, h) = kettle_render::settings_switch_size(
+                            kettle_render::settings_control_height(line),
+                        );
+                        assert_eq!((chip.2, chip.3), (w, h), "{context}");
+                        continue;
+                    }
                     let arrows = if row.control == kettle_render::SettingsControl::Choice {
                         4
                     } else {
                         0
                     };
                     let need = (row.value_cols + arrows) as f32 * cw;
-                    let fits = need <= chip.2 - 8.0 - knob + 0.01;
+                    let fits = need <= chip.2 - 8.0 + 0.01;
                     let inner = geometry.rect.2;
                     let label = kettle_render::display_width(&row.label) as f32 * cw;
-                    let context = format!("{language:?} {surface:?} {key}");
-                    if all_fit || label + 18.0 + need + 20.0 + knob <= inner {
+                    if all_fit || label + 18.0 + need + 20.0 <= inner {
                         assert!(fits, "{context}: {need} in {chip:?}");
                     } else {
                         assert!(chip.2 >= inner * 0.48 - 0.01, "{context}");
                     }
-                    assert!(geometry.reset.is_some(), "{context}: no Reset");
                 }
             }
         }
@@ -3973,13 +4945,14 @@ mod hierarchy_tests {
             ),
             (
                 Text::SettingsCategoryBehavior,
-                vec![0, 5, 8, 12],
+                vec![0, 6, 9, 13],
                 vec![
                     "language",
                     "bell",
                     "completion-overlay",
                     "update-policy",
                     "update-check-interval-hours",
+                    "ask-before-closing",
                     "focus",
                     "mouse-hide-while-typing",
                     "vim-menu-nav",
@@ -3995,20 +4968,40 @@ mod hierarchy_tests {
             ),
             (
                 Text::SettingsCategoryKeybinds,
-                vec![0, 4, 7, 10],
+                vec![0, 9, 15, 23, 26, 29],
                 vec![
                     "split_right",
                     "split_down",
                     "close_pane",
                     "toggle_zoom",
+                    "goto_split:left",
+                    "goto_split:right",
+                    "goto_split:up",
+                    "goto_split:down",
+                    "equalize_splits",
                     "new_tab",
+                    "close_tab",
                     "next_tab",
                     "previous_tab",
+                    "new_window",
+                    "close_window",
                     "start_search",
                     "command_palette",
                     "open_settings",
+                    "open_theme_picker",
+                    "new_ssh",
+                    "hint_mode",
+                    "toggle_vi_mode",
+                    "reload_config",
+                    "jump_to_prompt_prev",
+                    "jump_to_prompt_next",
+                    "clear_scrollback",
+                    "increase_font_size",
+                    "decrease_font_size",
+                    "reset_font_size",
                     "copy",
                     "paste",
+                    "select_all",
                 ],
             ),
         ] {
@@ -4184,7 +5177,13 @@ mod hierarchy_geometry_tests {
             } else {
                 assert!(is_keybind(field));
                 assert_eq!(keybind_action(field), Some("toggle_zoom"));
-                assert_eq!(reset_state(&cfg, field), None);
+                assert_eq!(reset_state(&cfg, field), Some(false));
+                let rebound = Config::parse_text(
+                    "keybind = ctrl+shift+x=unbind\nkeybind = ctrl+alt+z=toggle_zoom",
+                );
+                assert_eq!(reset_state(&rebound, field), Some(true));
+                let unbound = Config::parse_text("keybind = ctrl+shift+x=unbind");
+                assert_eq!(reset_state(&unbound, field), Some(true));
             }
             nav.query = if key == "show-titlebar" {
                 "show-titlebar"
@@ -4193,8 +5192,172 @@ mod hierarchy_geometry_tests {
             }
             .into();
             nav.reconcile(&cats, &cfg, &tr);
-            assert_eq!(nav.visible_fields(&cats, &tr), vec![focused]);
+            assert_eq!(nav.visible_fields_for(&cats, &cfg, &tr), vec![focused]);
             assert_eq!(nav.focus_result(&cats, &cfg, &tr, 0), Some(focused));
         }
+    }
+
+    #[test]
+    fn keybinds_search_matches_bound_chords_and_unbound_labels() {
+        let cats = categories(&[]);
+        let mut nav = SettingsNav::default();
+        let default_cfg = Config::default();
+
+        // Default bound chord searches find their action row in EN and ES.
+        nav.query = "ctrl+shift+x".into();
+        let tr_en = Translator::new(Language::En);
+        let hits = nav.visible_fields_for(&cats, &default_cfg, &tr_en);
+        assert!(
+            hits.iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom"),
+            "searching by Ctrl+Shift+X should match toggle_zoom"
+        );
+
+        // Custom rebound chord and Unbound label both match live config state.
+        let custom_cfg = Config::parse_text(
+            "keybind = ctrl+shift+x=unbind\nkeybind = ctrl+alt+z=toggle_zoom\nkeybind = f11=unbind",
+        );
+        nav.query = if cfg!(target_os = "macos") {
+            "ctrl+opt+z"
+        } else {
+            "ctrl+alt+z"
+        }
+        .into();
+        let custom_hits = nav.visible_fields_for(&cats, &custom_cfg, &tr_en);
+        assert!(
+            custom_hits
+                .iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom")
+        );
+
+        let unbound_cfg = Config::parse_text("keybind = ctrl+shift+x=unbind");
+        nav.query = "unbound".into();
+        let unbound_en = nav.visible_fields_for(&cats, &unbound_cfg, &tr_en);
+        assert!(
+            unbound_en
+                .iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom")
+        );
+
+        let tr_es = Translator::new(Language::Es);
+        nav.query = "sin asignar".into();
+        let unbound_es = nav.visible_fields_for(&cats, &unbound_cfg, &tr_es);
+        assert!(
+            unbound_es
+                .iter()
+                .any(|&(c, f)| cats[c].fields[f].key == "toggle_zoom")
+        );
+    }
+}
+
+#[cfg(test)]
+mod cpu_gpu_pin_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_settings_show_the_saved_pin_without_claiming_that_detection_failed() {
+        let cfg = Config {
+            gpu_name: "Mesa test adapter".to_string(),
+            ..Config::default()
+        };
+        let categories = categories(&[]);
+        let field = categories
+            .iter()
+            .flat_map(|c| &c.fields)
+            .find(|f| f.key == "gpu")
+            .unwrap();
+        let context = RowContext {
+            gpu_discovery_skipped: true,
+            ..RowContext::from(BlurState::Available)
+        };
+        let en = Translator::new(kettle_i18n::Language::En);
+        let es = Translator::new(kettle_i18n::Language::Es);
+        for (tr, note) in [
+            (
+                &en,
+                "GPU discovery was skipped because the CPU renderer is active.",
+            ),
+            (
+                &es,
+                "Se omitió la detección de GPU porque el renderizador por CPU está activo.",
+            ),
+        ] {
+            assert_eq!(
+                row_value(field, context.clone(), &cfg, tr),
+                "Mesa test adapter"
+            );
+            assert_eq!(row_description(field, context.clone(), &cfg, tr), note);
+        }
+        assert_eq!(read(&cfg, field, &en), "Mesa test adapter (not detected)");
+    }
+}
+
+#[cfg(test)]
+mod keybind_action_key_tests {
+    use super::*;
+
+    #[test]
+    fn is_keybind_action_key_matches_exactly_keybind_fields_in_catalogue() {
+        for cat in categories(&[]) {
+            for field in &cat.fields {
+                assert_eq!(
+                    is_keybind_action_key(field.key),
+                    matches!(field.kind, FieldKind::Keybind { .. }),
+                    "mismatch for field {:?}",
+                    field.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn redeclared_default_keybind_marks_dirty_and_resets_cleanly() {
+        let cats = categories(&[]);
+        let field = cats
+            .iter()
+            .flat_map(|cat| &cat.fields)
+            .find(|field| field.key == "goto_split:left")
+            .expect("goto_split:left field in Settings");
+        let target =
+            kettle_config::Action::from_name("goto_split:left").expect("goto_split:left resolves");
+        let default_trigger = kettle_config::keybinds::defaults()
+            .into_iter()
+            .find_map(|(trig, act)| (act == target).then_some(trig))
+            .expect("default goto_split:left trigger");
+
+        let explicit = format!("keybind = {}=goto_split:left\n", default_trigger.label());
+        let cfg = Config::parse_text(&explicit);
+        assert!(cfg.keybinds_declared.contains(&default_trigger));
+        assert!(!holds_default(&cfg, field));
+        assert_eq!(reset_state(&cfg, field), Some(true));
+
+        let dir = kettle_test_support::private_tempdir("kettle-settings-reset-declared-");
+        let path = dir.path().join("config");
+        std::fs::write(&path, &explicit).unwrap();
+        kettle_config::reset_keybind(&path, "goto_split:left").unwrap();
+        let reloaded = Config::parse_text(&std::fs::read_to_string(&path).unwrap());
+        assert!(holds_default(&reloaded, field));
+        assert_eq!(reset_state(&reloaded, field), Some(false));
+    }
+
+    #[test]
+    fn ask_before_closing_lives_in_behavior_general_group() {
+        let cats = categories(&[]);
+        let behavior = cats
+            .iter()
+            .find(|cat| cat.name == Text::SettingsCategoryBehavior)
+            .expect("behavior category");
+        let idx = behavior
+            .fields
+            .iter()
+            .position(|field| field.key == "ask-before-closing")
+            .expect("ask-before-closing field in behavior");
+        let group = behavior
+            .groups
+            .iter()
+            .rev()
+            .find(|&&(_, start)| start <= idx)
+            .map(|&(name, _)| name);
+        assert_eq!(group, Some(Text::SettingsGroupGeneral));
     }
 }

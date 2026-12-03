@@ -12,7 +12,7 @@ Keep the crate boundaries intact:
 |---|---|
 | `kettle-vt` | VT and ANSI escape parsing |
 | `kettle-core` | terminal state: grid, scrollback, selection, search |
-| `kettle-render` | GPU rendering |
+| `kettle-render` | CPU and GPU rendering |
 | `kettle-ui` | window, mux, and modal state |
 | `kettle-config` | config files, keybinds, themes |
 | `kettle-i18n` | Kettle-owned UI text, typed, in English and Spanish |
@@ -21,7 +21,7 @@ Keep the crate boundaries intact:
 | `kettle-media-render` | what the worker renders: source loading, raster and SVG |
 | `kettle-media-native` | the worker's native video code: trusted external decoders, run contained |
 | `kettle-ctl` | control IPC |
-| `kettle-remote` | the remote command spool |
+| `kettle-remote` | SSH, Docker, Podman, kubectl, and LXC session detection |
 | `kettle-state` | durable writes and advisory locking |
 | `kettle-update` | signed release feed and self-update |
 | `kettle` | the CLI and process entry point |

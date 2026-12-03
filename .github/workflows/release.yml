@@ -98,15 +98,14 @@ jobs:
             fi
           fi
           echo "tag, Cargo.toml, flake.nix, and CHANGELOG.md all agree on version $TAG_VER"
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
       - name: Linux deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev \
+          scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb
+            libxcb1-dev mesa-vulkan-drivers libvulkan1 xvfb dbus-daemon fonts-dejavu-core
       - run: cargo test --locked --workspace --no-fail-fast
       - name: No shipped binary enables a fuzzing feature
         run: scripts/check-no-fuzzing-feature.sh
@@ -158,14 +157,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.97.1
+          toolchain: 1.100.1
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev \
+          scripts/install-ci-linux-deps.sh pkg-config libfontconfig1-dev libfreetype6-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev
       # The root workspace excludes patched upstream crates. Exercise their
       # package-owned tests on every native release OS so a directly tagged
@@ -219,7 +217,7 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+          scripts/install-ci-linux-deps.sh gcc-aarch64-linux-gnu
           rustup target add aarch64-unknown-linux-gnu
           cargo build --locked --release --target aarch64-unknown-linux-gnu -p kettle
           cargo build --locked --profile media-worker --target aarch64-unknown-linux-gnu -p kettle-media-worker

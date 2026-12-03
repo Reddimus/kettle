@@ -38,7 +38,7 @@ pub(super) fn title_edit_caret_cols(
 ///
 /// Under a VERTICAL tab bar this must span the full window width, not the tab
 /// strip. The renderer composes
-/// `"  ✎ {label} {input}_   (Enter apply · Esc cancel)"` into
+/// `"  ▸ {label} {input}_   (Enter apply · Esc cancel)"` into
 /// `overlay_label_cols(rect.2, cw)`; a strip is `tab-bar-width` wide (default
 /// 180px, ~22 columns) and the trailing hint alone is 30 columns, so the budget
 /// cannot hold even the prefix. The input would render zero columns (no text,

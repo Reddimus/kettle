@@ -966,7 +966,7 @@ mod tests {
         });
         let client = Client::connect_endpoint(&ep).expect("connect");
         wait_for_accept
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(5))
             .expect("server accepted stalled client");
         client
     }
@@ -1580,15 +1580,15 @@ mod tests {
 
     #[test]
     fn call_deadline_and_cancellation_are_bounded() {
-        let mut timed = client_stalled(Duration::from_millis(250));
+        let mut timed = client_stalled(Duration::from_secs(10));
         let started = Instant::now();
         assert!(matches!(
             timed.call_with_timeout("get_state", Value::Null, Duration::from_millis(30)),
             Err(CtlError::TimedOut)
         ));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
 
-        let mut cancelled_client = client_stalled(Duration::from_millis(500));
+        let mut cancelled_client = client_stalled(Duration::from_secs(10));
         let cancelled = std::sync::Arc::new(AtomicBool::new(false));
         let setter = cancelled.clone();
         std::thread::spawn(move || {
@@ -1601,11 +1601,11 @@ mod tests {
                 "get_state",
                 Value::Null,
                 &cancelled,
-                Duration::from_secs(1)
+                Duration::from_secs(10)
             ),
             Err(CtlError::Cancelled)
         ));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

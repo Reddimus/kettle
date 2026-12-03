@@ -53,16 +53,18 @@ fn confirm_dialog_is_tracked_as_a_modal() {
              another overlay"
     );
     // `any_modal_open` and `pointer_modal_open` both derive from the one
-    // `non_search_modal_open` list, so the confirm dialog only needs to be
+    // `non_search_modal` list, so the confirm dialog only needs to be
     // counted there to gate keyboard and pointer input alike.
     assert!(
-        body("non_search_modal_open").contains("ws.confirm_dialog.is_some()"),
-        "non_search_modal_open must count the confirm dialog so input doesn't fall \
+        body("non_search_modal").contains("ws.confirm_dialog.is_some()"),
+        "non_search_modal must count the confirm dialog so input doesn't fall \
              through to the terminal behind it"
     );
     assert!(
         body("any_modal_open").contains("self.pointer_modal_open(ws)")
-            && body("pointer_modal_open").contains("self.non_search_modal_open(ws)"),
+            && body("pointer_modal_open").contains("modal_owns_pointer(ws)")
+            && body("modal_owns_pointer").contains("non_search_modal(ws)")
+            && body("non_search_modal_open").contains("non_search_modal(ws)"),
         "both modal predicates must derive from the shared non-search list"
     );
 }
@@ -93,9 +95,9 @@ fn every_close_gesture_asks_before_closing() {
 
     // The titlebar ✕ and Alt+F4 are the ONE exception, and it is
     // deliberate: they are OS window-destroy requests rather than Kettle
-    // commands, so a window of several panes closes without asking unless
-    // `ask-before-closing = always`. A one-pane window under the default
-    // `busy-or-multiple` still asks when the PTY shows a running program.
+    // commands, so under the count modes a window of several panes closes
+    // without asking. `always` asks, the default `busy` asks when a running
+    // program would die, and `busy-or-multiple` does for a one-pane window.
     // `titlebar_close_consults_policy` holds that rule (its truth table is
     // tested in modals_tests.rs); pinning the gate here is what stops the
     // exception from silently widening into "the ✕ never asks, whatever you
@@ -116,32 +118,43 @@ fn every_close_gesture_asks_before_closing() {
         "the ✕ close must route through the shared confirm_close gate \
              rather than raising its own dialog"
     );
-    // Both tab-bar close gestures (the ✕ hit and middle-click) funnel
-    // through one hit test, written once for real mouse input and once for
-    // the ctl/agent path. Neither may skip the prompt. The needle is
-    // assembled at runtime so this test does not match its own source.
-    let needle = ["let close = bcode", " == 1 ||"].concat();
-    let close_sites: Vec<_> = src.match_indices(needle.as_str()).collect();
+    // Both tab-bar close gestures (the ✕ and a middle-click) arm on press
+    // through one hit test and close on release through one helper, which
+    // real mouse input and the ctl/agent path share. Neither may skip the
+    // prompt. The needles are assembled at runtime so this test does not
+    // match its own source.
+    let target = ["fn tab_close_target", "("].concat();
     assert_eq!(
-        close_sites.len(),
+        src.matches(target.as_str()).count(),
+        1,
+        "one close hit test"
+    );
+    let helper = ["fn close_tab_with_pointer", "("].concat();
+    assert_eq!(src.matches(helper.as_str()).count(), 1, "one close helper");
+    let calls = ["self.close_tab_with_pointer", "(ws, idx, &bar)"].concat();
+    assert_eq!(
+        src.matches(calls.as_str()).count(),
         2,
-        "expected exactly two tab-close hit tests (GUI + ctl); a new one \
+        "expected exactly two tab-close releases (GUI + ctl); a new one \
              must be gated too"
     );
-    for (at, _) in close_sites {
-        // Wide enough to reach each hit test's confirm_close call.
-        let body: String = src[at..].chars().take(1400).collect();
-        assert!(
-            body.contains("self.confirm_close("),
-            "a tab ✕ / middle-click close must ask before closing"
-        );
-        assert!(
-            body.contains("ConfirmAction::CloseTabHolding("),
-            "the ✕ can target a tab that is not the focused one, so the \
-                 prompt must name that tab by a pane it holds — CloseTab would \
-                 close the focused tab instead"
-        );
-    }
+    let body: String = src[src.find(helper.as_str()).unwrap()..]
+        .chars()
+        .take(1400)
+        .collect();
+    let asked = body
+        .find("self.confirm_close(")
+        .expect("a tab ✕ / middle-click close must ask before closing");
+    let closed = body
+        .find("ws.mux.close_tab_at(")
+        .expect("the helper closes the tab");
+    assert!(asked < closed, "the question comes before the close");
+    assert!(
+        body.contains("ConfirmAction::CloseTabHolding("),
+        "the ✕ can target a tab that is not the focused one, so the \
+             prompt must name that tab by a pane it holds — CloseTab would \
+             close the focused tab instead"
+    );
 }
 
 /// Drift guard. The confirm-dialog dispatch must honor

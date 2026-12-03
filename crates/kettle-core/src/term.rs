@@ -3,7 +3,7 @@
 
 mod command_correlation;
 mod command_marks;
-pub use command_marks::CommandMark;
+pub use command_marks::{CommandMark, CommandOutput};
 mod local_echo;
 pub use command_correlation::CommandCorrelationCapability;
 pub use local_echo::LocalEcho;
@@ -11,6 +11,7 @@ use local_echo::LocalPayload;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,8 +31,8 @@ use anyhow::{Context, Result};
 use kettle_vt::kitty::{Delete as KittyDelete, DeleteTarget as KittyDeleteTarget, PlacementKey};
 use kettle_vt::placeholder::{self, CellDiacritics, RawCell};
 use kettle_vt::{
-    Chunk, CompletionList, CompletionUpdate, DeferredGraphics, Extractor, PrivateOutputFilter,
-    Progress, PromptKind,
+    Chunk, ChunkRef, CompletionList, CompletionUpdate, DeferredGraphics, Extractor,
+    PrivateOutputFilter, Progress, PromptKind,
 };
 use portable_pty::{CommandBuilder, PtySize};
 
@@ -49,6 +50,12 @@ pub(crate) mod fuzzing;
 
 const PTY_READ_BUFFER_BYTES: usize = 64 * 1024;
 const PTY_PUMP_QUEUE_DEPTH: usize = 4;
+#[cfg(unix)]
+const PTY_COALESCE_TRIGGER_BYTES: usize = 1024;
+#[cfg(unix)]
+const PTY_COALESCE_WAIT_NS: libc::c_long = 200_000;
+#[cfg(unix)]
+const PTY_COALESCE_MAX_READS: usize = 64;
 #[cfg(test)]
 mod test_input {
     pub(super) type Sender = crossbeam_channel::Sender<Option<(u64, Vec<u8>, usize)>>;
@@ -80,10 +87,57 @@ mod test_input {
         INPUT.with_borrow_mut(Option::take)
     }
 }
+
+/// A test's hold on the PTY pump: before each read of the master, the pump
+/// waits for one token from the gate, and once the test drops its sender
+/// it reads freely. This holds the reader back behind a child that writes
+/// and exits, without depending on how busy the machine is.
+#[cfg(test)]
+mod test_pump_gate {
+    pub(super) type Gate = crossbeam_channel::Receiver<()>;
+
+    std::thread_local! {
+        static GATE: std::cell::RefCell<Option<Gate>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn with_gate<T>(gate: Option<Gate>, create: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                GATE.with_borrow_mut(Option::take);
+            }
+        }
+        GATE.with_borrow_mut(|slot| {
+            assert!(slot.is_none(), "nested test pump gate");
+            *slot = gate;
+        });
+        let _reset = Reset;
+        create()
+    }
+
+    pub(super) fn take() -> Option<Gate> {
+        GATE.with_borrow_mut(Option::take)
+    }
+
+    /// Wait for the test's token, or for it to let go of the gate.
+    pub(super) fn pass(gate: &Option<Gate>) {
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
+    }
+}
 /// Pending [`Terminal::apply_local_output`] requests per pane.
 const LOCAL_OUTPUT_QUEUE_DEPTH: usize = 4;
-/// One bounded user input, including bracketed-paste framing.
-pub const MAX_LOCAL_ECHO_BYTES: usize = 4 * 1024 * 1024 + 64;
+/// One bounded user input, including bracketed-paste framing: the largest
+/// paste the UI may queue (256 MiB, the ceiling of `paste-max-bytes`). Other
+/// input is held to smaller limits before it gets here.
+pub const MAX_LOCAL_ECHO_BYTES: usize = 256 * 1024 * 1024 + 64;
+/// Most local output or echo the PTY reader parses under one hold of the
+/// graphics gate and `term`: one PTY read's worth. An echo can be as large as
+/// [`MAX_LOCAL_ECHO_BYTES`]; parsed whole, it would keep redraws and new input
+/// waiting on `term` until it was done.
+const LOCAL_PARSE_PIECE_BYTES: usize = PTY_READ_BUFFER_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyboardInputError {
@@ -581,6 +635,8 @@ fn production_source() -> String {
 
 #[cfg(test)]
 mod pty_eof_tests;
+#[cfg(test)]
+mod pty_tail_tests;
 
 /// Delivery policy for the optional raw PTY-output side channel.
 ///
@@ -722,10 +778,10 @@ fn pty_read_error_status(error: &io::Error) -> PtyReadStatus {
 
 /// Observe a direct Unix child without consuming its wait status.
 ///
-/// The PTY startup guard uses this while it temporarily retains Kettle's
-/// slave descriptor: a silent child must be allowed to close the master, but a
-/// child whose output has not reached the reader yet must keep that output
-/// anchored. `WNOWAIT` leaves the actual reap to the existing child owner.
+/// The PTY pump uses this while it retains Kettle's slave descriptor: a
+/// silent child must be allowed to close the master, but a child whose output
+/// has not reached the reader yet must keep that output anchored. `WNOWAIT`
+/// leaves the actual reap to the existing child owner.
 #[cfg(unix)]
 fn unix_child_exit_code_unreaped(pid: u32) -> io::Result<Option<u32>> {
     let pid = libc::pid_t::try_from(pid)
@@ -787,11 +843,11 @@ enum UnixStartupWake {
 ///
 /// Linux exposes child exit as a pollable pidfd; macOS exposes it through
 /// EVFILT_PROC. Both can wait alongside master readability without a timer.
-/// The same watcher first protects Kettle's retained startup slave, then stays
-/// with the pump so a descendant cannot retain its slave forever after the
-/// direct child exits. Other Unix targets retain a bounded, exponentially
-/// backed-off fallback so portability does not turn a quiet pane into a 20 Hz
-/// wakeup loop.
+/// The same watcher tells the pump when the direct child has exited, so it
+/// can release Kettle's retained slave once the master is drained, and then
+/// bounds a descendant that keeps its own slave open. Other Unix targets
+/// retain a bounded, exponentially backed-off fallback so portability does not
+/// turn a quiet pane into a 20 Hz wakeup loop.
 #[cfg(unix)]
 struct UnixPtyWatcher {
     pid: u32,
@@ -1006,6 +1062,111 @@ impl UnixPtyWatcher {
         self.wait_fallback(master_fd, deadline)
     }
 
+    /// Briefly wait for additional immediate PTY bytes to coalesce 1 KiB kernel
+    /// reads without delaying interactive small writes or child teardown.
+    fn wait_coalesce(&self, _master_fd: RawFd) -> io::Result<Option<UnixStartupWake>> {
+        #[cfg(target_os = "linux")]
+        if let Some(pidfd) = &self.pidfd {
+            let mut fds = [
+                libc::pollfd {
+                    fd: _master_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: pidfd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let timeout = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: PTY_COALESCE_WAIT_NS as _,
+            };
+            // SAFETY: fds is exclusively writable for fds.len() pollfd entries
+            // and timeout is valid through ppoll.
+            let result = unsafe {
+                libc::ppoll(fds.as_mut_ptr(), fds.len() as _, &timeout, std::ptr::null())
+            };
+            if result == 0 {
+                return Ok(None);
+            }
+            if result < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+            let output = fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
+            let child_exit = fds[1].revents != 0;
+            return Ok(match (output, child_exit) {
+                (true, true) => Some(UnixStartupWake::OutputAndChildExit),
+                (true, false) => Some(UnixStartupWake::Output),
+                (false, true) => Some(UnixStartupWake::ChildExit),
+                (false, false) => None,
+            });
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(queue) = &self.kqueue {
+            // SAFETY: kevent contains integer and raw-pointer fields; zero is a
+            // valid initial value for each.
+            let mut events: [libc::kevent; 2] = unsafe { std::mem::zeroed() };
+            let timeout = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: PTY_COALESCE_WAIT_NS as _,
+            };
+            // SAFETY: queue is owned; events has room for two records and timeout
+            // lives through the call.
+            let count = unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as i32,
+                    &timeout,
+                )
+            };
+            if count == 0 {
+                return Ok(None);
+            }
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+            let mut output = false;
+            let mut child_exit = false;
+            for event in events.iter().take(count as usize) {
+                let flags = event.flags;
+                let data = event.data;
+                if flags & libc::EV_ERROR != 0 && data != 0 {
+                    return Err(io::Error::from_raw_os_error(data as i32));
+                }
+                let filter = event.filter;
+                if filter == libc::EVFILT_READ {
+                    output = true;
+                }
+                if filter == libc::EVFILT_PROC {
+                    let fflags = event.fflags;
+                    child_exit |= fflags & libc::NOTE_EXIT != 0;
+                }
+            }
+            return Ok(match (output, child_exit) {
+                (true, true) => Some(UnixStartupWake::OutputAndChildExit),
+                (true, false) => Some(UnixStartupWake::Output),
+                (false, true) => Some(UnixStartupWake::ChildExit),
+                (false, false) => None,
+            });
+        }
+
+        Ok(None)
+    }
+
     fn wait_fallback(
         &mut self,
         master_fd: RawFd,
@@ -1069,6 +1230,90 @@ fn poll_timeout_ms_until(deadline: std::time::Instant) -> i32 {
         .as_millis()
         .saturating_add(1)
         .min(i32::MAX as u128) as i32
+}
+
+#[cfg(unix)]
+fn record_unix_child_exit(
+    reader_child_exit_at: &Mutex<Option<std::time::Instant>>,
+    child_exit_deadline: &mut Option<std::time::Instant>,
+) {
+    // The direct child is gone, but a daemonized descendant may still own the
+    // slave. Record the bounded drain window without consuming the wait
+    // status. The retained slave is released at the top of the loop, once the
+    // master is empty, so the child's tail is read before any last close.
+    let observed = std::time::Instant::now();
+    if let Ok(mut slot) = reader_child_exit_at.lock()
+        && slot.is_none()
+    {
+        *slot = Some(observed);
+    }
+    child_exit_deadline.get_or_insert(observed + PTY_CHILD_EXIT_EOF_TIMEOUT);
+}
+
+/// Kettle's own descriptor for a pane's PTY slave, shared by the pump and the
+/// pane's teardown so either can close it.
+#[cfg(unix)]
+type RetainedSlave = Arc<Mutex<Option<Box<dyn portable_pty::SlavePty + Send>>>>;
+
+/// Whether the pump keeps its slave descriptor past its first read, until
+/// the direct child has exited and the master is empty. On macOS the last
+/// close of a slave can discard output still unread on the master: an
+/// exiting child waits about half a second for the reader, then its tail is
+/// gone. Keeping a descriptor open means the child's own close is never the
+/// last one. Linux keeps unread output across the last close, and there the
+/// descriptor goes at the first read so that a child closing its terminal
+/// still hangs the master up.
+#[cfg(unix)]
+const RETAIN_SLAVE_UNTIL_DRAINED: bool = cfg!(target_os = "macos");
+
+/// Close Kettle's slave descriptor, if it still holds one.
+#[cfg(unix)]
+fn release_slave(slave: &RetainedSlave) {
+    let released = slave
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    drop(released);
+}
+
+/// Restart terminal output that XOFF or `tcflow` stopped, from the master
+/// side. On macOS an exiting session leader drains its unread output before
+/// it can finish, with no limit and no signal able to end that wait, and a
+/// stopped queue never drains. Releasing Kettle's slave is not enough when a
+/// descendant still holds one, so teardown restarts output first; the pump,
+/// draining, then takes it, and the exit completes at once rather than after
+/// the last close's drain timeout.
+#[cfg(unix)]
+fn resume_stopped_output(master_fd: Option<RawFd>) {
+    #[cfg(target_os = "macos")]
+    if let Some(fd) = master_fd {
+        // SAFETY: tcflow takes a descriptor and an action; the master is open
+        // for as long as its owner holds it.
+        unsafe { libc::tcflow(fd, libc::TCOON) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = master_fd;
+}
+
+/// Whether the master has output to read right now. A failed poll counts as
+/// none, so a broken descriptor cannot keep the retained slave open.
+#[cfg(unix)]
+fn master_readable_now(master_fd: RawFd) -> bool {
+    let mut fd = libc::pollfd {
+        fd: master_fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: fd is a live, exclusively writable pollfd and the count is one.
+        let result = unsafe { libc::poll(&mut fd, 1, 0) };
+        if result >= 0 {
+            return result > 0 && fd.revents & libc::POLLIN != 0;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1333,10 +1578,9 @@ impl PtyGeometry {
     ///
     /// Columns clamp to [`MIN_COLUMNS`], not to 1. The engine declares that
     /// minimum and then never enforces it, and a one-column grid is not merely
-    /// cramped: writing any double-width character to it indexes past the end
-    /// of the row and panics on the PTY reader thread. The release profile sets
-    /// `panic = "abort"`, so that takes down every pane in every window, and a
-    /// CJK filename in `ls` output is enough to trigger it.
+    /// cramped: no row there has room for a double-width character, so the
+    /// engine prints a blank in its place, and a CJK filename in `ls` output
+    /// comes out empty.
     ///
     /// `kettle exec --cols 1`, a split narrow enough to leave one cell after
     /// padding, and the `(1, 1, 1, 1)` fallbacks for an unresolved geometry all
@@ -1623,7 +1867,7 @@ struct ImageHistoryPruner {
 }
 
 impl ImageHistoryPruner {
-    fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) {
+    fn prune_if_changed(&mut self, term: &SharedTerm, images: &Images) -> bool {
         let key = {
             let term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             (
@@ -1632,11 +1876,16 @@ impl ImageHistoryPruner {
                 term.grid().history_origin(),
             )
         };
+        self.prune_if_changed_with_key(key, images).unwrap_or(true)
+    }
+
+    fn prune_if_changed_with_key(&mut self, key: (bool, u64), images: &Images) -> Option<bool> {
         if self.last_key == Some(key) {
-            return;
+            return None;
         }
-        prune(images, key.1);
+        let non_empty = crate::images::prune_and_report_non_empty(images, key.1);
         self.last_key = Some(key);
+        Some(non_empty)
     }
 }
 
@@ -2215,6 +2464,7 @@ fn send_graphics_reply(proxy: &EventProxy, reply: kettle_vt::kitty::GraphicsRepl
     proxy.send_event(TermEvent::PtyWrite(reply.encode()));
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn chunk_needs_graphics_gate(chunk: &Chunk) -> bool {
     // Pass bytes are not graphics-free: LF, CSI scrolling/erase, alternate
     // screen switches, and RIS can all commit GraphicsEvents. Hold the gate
@@ -2233,6 +2483,14 @@ fn chunk_needs_graphics_gate(chunk: &Chunk) -> bool {
             | Chunk::DeferredGraphics(_)
             | Chunk::Prompt(_)
     )
+}
+
+fn chunk_ref_needs_graphics_gate(chunk: &ChunkRef<'_>) -> bool {
+    match chunk {
+        ChunkRef::Pass(_) | ChunkRef::Terminal(_) => true,
+        ChunkRef::Raw(_) => false,
+        ChunkRef::Other(chunk) => chunk_needs_graphics_gate(chunk),
+    }
 }
 
 /// How long a completion list stays on screen after a keystroke that is about
@@ -2953,6 +3211,46 @@ fn finish_deferred_sync(context: &mut SyncGraphicsContext<'_>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn publish_raw_output(
+    mut raw_output: Vec<u8>,
+    logging: bool,
+    log_active: &AtomicBool,
+    log_generation: &AtomicU64,
+    session_log_filter: &mut SessionLogFilter,
+    log_strip_ansi: &Mutex<bool>,
+    session_log: &Mutex<Option<AsyncFileWriter>>,
+    output_tx: Option<&PtyOutputSender>,
+) {
+    let stripped = session_log_filter.strip_if(&raw_output, logging);
+    // Publish at most once per PTY read. OSC-heavy output can produce thousands
+    // of parser chunks, while the logger and recorder queues are intentionally
+    // bounded in read-sized messages. Kettle's private completion OSC is the
+    // only data removed by `PrivateOutputFilter`.
+    if logging
+        && let Ok(mut guard) = session_log.lock()
+        && let Some(writer) = guard.as_mut()
+    {
+        let strip = log_strip_ansi.lock().map(|value| *value).unwrap_or(false);
+        let filtered = if strip {
+            stripped.unwrap_or_default()
+        } else if output_tx.is_some() {
+            raw_output.clone()
+        } else {
+            std::mem::take(&mut raw_output)
+        };
+        if writer.try_write(filtered).is_err() {
+            log_generation.fetch_add(1, Ordering::AcqRel);
+            log_active.store(false, Ordering::Release);
+        }
+    }
+    if let Some(tx) = output_tx
+        && !raw_output.is_empty()
+    {
+        tx.send(raw_output);
+    }
+}
+
 /// Parse a session-restore seed into a fresh terminal, then arm the restore
 /// clear guard at the row below the divider so a shell's startup `clear` does
 /// not push the restored rows out of view. Windows stays unarmed: ConPTY
@@ -2978,6 +3276,12 @@ fn disarm_restore_guard_at_prompt(boundary: &command_marks::Boundary, term: &mut
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdvanceOutcome {
+    pruner_key: (bool, u64),
+    graphics_touched: bool,
+}
+
 /// Advance terminal bytes and replay deferred graphics at their exact
 /// synchronized-output byte offsets.
 fn advance_terminal_bytes(
@@ -2985,8 +3289,8 @@ fn advance_terminal_bytes(
     term: &SharedTerm,
     bytes: &[u8],
     context: &mut SyncGraphicsContext<'_>,
-) {
-    advance_terminal_bytes_with_commit_hook(processor, term, bytes, context, |_| {});
+) -> AdvanceOutcome {
+    advance_terminal_bytes_with_commit_hook(processor, term, bytes, context, |_| {})
 }
 
 /// Testable form of [`advance_terminal_bytes`] exposing the real boundary
@@ -2998,8 +3302,8 @@ fn advance_terminal_bytes_with_commit_hook(
     bytes: &[u8],
     context: &mut SyncGraphicsContext<'_>,
     after_text_commit: impl FnOnce(&GraphicsEventBatch),
-) {
-    let batch = {
+) -> AdvanceOutcome {
+    let (batch, pruner_key) = {
         let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
@@ -3015,9 +3319,17 @@ fn advance_terminal_bytes_with_commit_hook(
                 context.extractor,
             );
         });
-        term.take_graphics_events()
+        let key = (
+            term.mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
+            term.grid().history_origin(),
+        );
+        (term.take_graphics_events(), key)
     };
     after_text_commit(&batch);
+    let graphics_touched = batch.overflowed
+        || !batch.events.is_empty()
+        || batch.alternate_screen != *context.active_alternate;
     let sync_pending = processor.sync_timeout().sync_timeout().is_some();
     apply_sync_dispatch(SyncGraphicsDispatch::Batch(batch), context);
     if sync_pending {
@@ -3025,6 +3337,49 @@ fn advance_terminal_bytes_with_commit_hook(
     } else {
         finish_deferred_sync(context);
     }
+    AdvanceOutcome {
+        pruner_key,
+        graphics_touched,
+    }
+}
+
+/// Parse local output or an echo the way the PTY reader parses child output:
+/// in pieces of at most [`LOCAL_PARSE_PIECE_BYTES`], each under its own hold
+/// of `graphics_gate` and then `term`, so a redraw, a resize or new input
+/// waits for one piece at most. The pieces are one stream to `processor`, so
+/// a UTF-8 sequence or control split between two parses as it would whole.
+///
+/// `under_gate` runs before each piece with the gate held: the reader drops
+/// placements a reflow invalidated there. `between` runs before every piece
+/// after the first with neither lock held; returning `false` stops the parse.
+fn advance_local_bytes(
+    processor: &mut Processor,
+    (term, graphics_gate): (&SharedTerm, &Mutex<()>),
+    bytes: &[u8],
+    context: &mut SyncGraphicsContext<'_>,
+    mut under_gate: impl FnMut(&mut SyncGraphicsContext<'_>),
+    mut between: impl FnMut(&Processor) -> bool,
+) -> AdvanceOutcome {
+    let mut pieces = bytes.chunks(LOCAL_PARSE_PIECE_BYTES);
+    // Empty output is still one parse, as it always was.
+    let first = pieces.next().unwrap_or(bytes);
+    let mut outcome: Option<AdvanceOutcome> = None;
+    for piece in std::iter::once(first).chain(pieces) {
+        if outcome.is_some() && !between(processor) {
+            break;
+        }
+        let _graphics_guard = graphics_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        under_gate(context);
+        let advanced = advance_terminal_bytes(processor, term, piece, context);
+        outcome = Some(AdvanceOutcome {
+            pruner_key: advanced.pruner_key,
+            graphics_touched: advanced.graphics_touched
+                || outcome.is_some_and(|outcome| outcome.graphics_touched),
+        });
+    }
+    outcome.expect("one piece at least")
 }
 
 /// Borrowed state for [`force_sync_update_flush`], which force-applies a
@@ -3114,6 +3469,22 @@ fn forward_pty_buffer_or_drain(
     read_len: usize,
     child_exit_deadline: &mut Option<std::time::Instant>,
 ) -> PtyPumpSend {
+    if drain_output.load(Ordering::Acquire) {
+        return PtyPumpSend::Drain(buffer);
+    }
+    match raw_tx.try_send(Some((generation, buffer, read_len))) {
+        Ok(()) => return PtyPumpSend::Forwarded,
+        Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+            return PtyPumpSend::Disconnected;
+        }
+        Err(crossbeam_channel::TrySendError::Full(Some((_, returned, _)))) => {
+            buffer = returned;
+        }
+        Err(crossbeam_channel::TrySendError::Full(None)) => {
+            unreachable!("PTY pump only forwards populated chunks");
+        }
+    }
+
     let delivery_started = std::time::Instant::now();
     let result = loop {
         if drain_output.load(Ordering::Acquire) {
@@ -3180,8 +3551,10 @@ fn receive_parser_input(
 
     loop {
         let deadline = processor.sync_timeout().sync_timeout();
-        let now = std::time::Instant::now();
-        if deadline.is_some_and(|deadline| now >= deadline) {
+        let now = deadline.map(|_| std::time::Instant::now());
+        if let (Some(deadline), Some(now)) = (deadline, now)
+            && now >= deadline
+        {
             force_sync_update_flush(processor, context);
             continue;
         }
@@ -3223,7 +3596,7 @@ fn receive_parser_input(
             (None, Some(deadline)) => crossbeam_channel::select! {
                 recv(raw_rx) -> chunk => Received::Pty(chunk),
                 recv(local_source) -> request => Received::Local(request),
-                default(deadline.saturating_duration_since(now)) => Received::Timeout,
+                default(deadline.saturating_duration_since(now.expect("checked when deadline is Some"))) => Received::Timeout,
             },
             (None, None) => crossbeam_channel::select! {
                 recv(raw_rx) -> chunk => Received::Pty(chunk),
@@ -3333,7 +3706,7 @@ pub struct TermSize {
 impl TermSize {
     /// Build a size the engine can actually represent.
     ///
-    /// The second guard on the one-column crash. [`PtyGeometry::new`] clamps
+    /// The second guard against a one-column grid. [`PtyGeometry::new`] clamps
     /// too, but its fields are public and the type is re-exported, so a caller
     /// can build `PtyGeometry { columns: 1, .. }` and never pass through it.
     /// The engine consumes this type directly, so clamping here holds however
@@ -3370,20 +3743,29 @@ fn commit_local_geometry(
         geometry,
         None,
         None,
+        None,
         desired,
         grid_options,
         usize::MAX,
     );
 }
 
+/// Whether the row above the cursor's soft-wraps into it.
+fn row_above_cursor_wraps(grid: &alacritty_terminal::grid::Grid<Cell>) -> bool {
+    let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
+    preceding >= grid.topmost_line() && grid.row_end(preceding).wraps
+}
+
 /// Returns how many rows the resize pushed off the primary screen into its
 /// history, measured under the `Term` lock so no output is counted, or `None`
 /// when the columns changed and reflow makes the rows incomparable.
+#[allow(clippy::too_many_arguments)]
 fn commit_local_geometry_inner(
     term: &SharedTerm,
     geometry: &Arc<Mutex<VersionedPtyGeometry>>,
     prompts: Option<&Mutex<std::collections::VecDeque<u64>>>,
     correlation: Option<&Mutex<command_correlation::CommandCorrelation>>,
+    excluded_output_end: Option<&mut Option<u64>>,
     desired: PtyGeometry,
     grid_options: Option<TermConfig>,
     history_pull: usize,
@@ -3392,14 +3774,7 @@ fn commit_local_geometry_inner(
     // snapshots: Term first, geometry second.
     let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let old_columns = term.columns();
-    let preceding_row_wrapped = {
-        let grid = term.grid();
-        let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
-        preceding >= grid.topmost_line()
-            && grid[preceding][alacritty_terminal::index::Column(old_columns - 1)]
-                .flags
-                .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
-    };
+    let preceding_row_wrapped = row_above_cursor_wraps(term.grid());
     let old_cursor = {
         let grid = term.grid();
         stable_grid_line_id(
@@ -3414,9 +3789,18 @@ fn commit_local_geometry_inner(
         stable_grid_line_id(grid.history_origin(), grid.history_size(), 0)
     };
     let top_before = primary_top(&term);
+    let columns_reflow = grid_options.is_some() && old_columns != desired.columns;
+    // A reflow renumbers the rows; carry the boundary across by lines.
+    let excluded = excluded_output_end.and_then(|end| {
+        let before = (*end).filter(|_| columns_reflow)?;
+        Some((end, crate::restore::boundary_before_reflow(&term, before)))
+    });
     if let Some(options) = grid_options {
         term.set_options_preserving_history(options);
         term.resize_pulling_history(TermSize::new(desired.columns, desired.rows), history_pull);
+    }
+    if let Some((end, before)) = excluded {
+        *end = Some(crate::restore::reflowed_boundary(&term, before));
     }
     let history_pushed = (old_columns == desired.columns).then(|| {
         usize::try_from(primary_top(&term).saturating_sub(top_before)).unwrap_or(usize::MAX)
@@ -3621,6 +4005,10 @@ pub struct Terminal {
     // moving a non-`Option` field out of `&mut self`. Always `Some` during
     // normal operation; only `None` transiently inside `Drop`.
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    /// Kettle's own slave descriptor while the pump retains it, closed by
+    /// pane teardown as well as by the pump.
+    #[cfg(unix)]
+    retained_slave: RetainedSlave,
     #[cfg(unix)]
     startup_geometry: Option<crate::startup_geometry::Trace>,
     /// State shared with an asynchronous ConPTY close. Once the master moves
@@ -3792,6 +4180,9 @@ pub struct Terminal {
     /// What the last resize pushed off the primary screen into its history;
     /// see [`Terminal::history_rows_pushed_by_last_resize`].
     history_pushed_by_last_resize: Option<usize>,
+    /// See [`Terminal::excluded_output_end`]. Changed only on this thread, by
+    /// [`Terminal::exclude_output_so_far`] and by a column reflow.
+    excluded_output_end: Option<u64>,
     /// Per-pane output wake publication gate. Paint scheduling stays quiescent
     /// while a window is hidden/minimized, but the UI deliberately leaves this
     /// transport wake enabled when a recorder or Lua output sidechannel must
@@ -4150,6 +4541,35 @@ mod local_output_tests {
             .contains("READYECHOCHILD")));
         echo_ready(&terminal, b"\x1b[?2026hDEADLINE");
         assert!(wait_for(&terminal, &events, |_, text| text.contains("DEADLINE")));
+    }
+
+    /// An echo parsed in pieces is acknowledged once, after its last piece,
+    /// so the child still answers after all of it.
+    #[test]
+    fn an_echo_of_many_pieces_is_whole_before_the_child_answers() {
+        let argv = [
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            r"stty raw -echo; printf '\033[12lREADY\r\n'; dd bs=1 count=1 >/dev/null 2>&1; printf 'CHILD'; exec sleep 10".to_string(),
+        ];
+        let (terminal, events) = spawn_terminal(&argv).expect("test PTY");
+        assert!(wait_for(&terminal, &events, |_, text| text.contains("READY")));
+        let lines = 4 * LOCAL_PARSE_PIECE_BYTES / 13;
+        let mut echo = b"\x1b[200~".to_vec();
+        for line in 0..lines {
+            echo.extend_from_slice(format!("line {line:06}\r\n").as_bytes());
+        }
+        echo.extend_from_slice(b"tail\x1b[201~");
+        assert!(echo.len() > 4 * LOCAL_PARSE_PIECE_BYTES);
+        echo_ready(&terminal, &echo);
+        let screen = terminal.screen_text(0).unwrap().text;
+        assert!(
+            screen.contains(&format!("line {:06}", lines - 1)),
+            "{screen}"
+        );
+        assert!(screen.contains("tail"), "{screen}");
+        terminal.write(b"x");
+        assert!(wait_for(&terminal, &events, |_, text| text.contains("tailCHILD")));
     }
 
     #[test]
@@ -5304,6 +5724,7 @@ fn rebase_prompt_marks_after_column_reflow(
 
 /// Prune marks that have left the retained grid, then find the display offset
 /// of the adjacent prompt (see [`prompt_navigation_target`]).
+#[cfg(test)]
 fn prompt_navigation_offset(
     ring: &mut std::collections::VecDeque<u64>,
     history_origin: u64,
@@ -5312,11 +5733,30 @@ fn prompt_navigation_offset(
     display_offset: usize,
     previous: bool,
 ) -> Option<usize> {
+    prompt_navigation_offset_with_row(
+        ring,
+        history_origin,
+        history_size,
+        screen_lines,
+        display_offset,
+        previous,
+    )
+    .map(|(_, offset)| offset)
+}
+
+fn prompt_navigation_offset_with_row(
+    ring: &mut std::collections::VecDeque<u64>,
+    history_origin: u64,
+    history_size: usize,
+    screen_lines: usize,
+    display_offset: usize,
+    previous: bool,
+) -> Option<(u64, usize)> {
     let retained_end = history_origin
         .saturating_add(history_size as u64)
         .saturating_add(screen_lines as u64);
     ring.retain(|mark| *mark >= history_origin && *mark < retained_end);
-    prompt_navigation_target(
+    prompt_navigation_target_with_row(
         ring,
         history_origin,
         history_size,
@@ -5338,6 +5778,25 @@ fn prompt_navigation_target(
     display_offset: usize,
     previous: bool,
 ) -> Option<usize> {
+    prompt_navigation_target_with_row(
+        ring,
+        history_origin,
+        history_size,
+        screen_lines,
+        display_offset,
+        previous,
+    )
+    .map(|(_, offset)| offset)
+}
+
+fn prompt_navigation_target_with_row(
+    ring: &std::collections::VecDeque<u64>,
+    history_origin: u64,
+    history_size: usize,
+    screen_lines: usize,
+    display_offset: usize,
+    previous: bool,
+) -> Option<(u64, usize)> {
     let screen_top = history_origin.saturating_add(history_size as u64);
     let retained_end = screen_top.saturating_add(screen_lines as u64);
     let retained = ring
@@ -5353,7 +5812,7 @@ fn prompt_navigation_target(
     }?;
 
     let offset = screen_top.saturating_sub(target).min(history_size as u64);
-    Some(usize::try_from(offset).unwrap_or(history_size))
+    Some((target, usize::try_from(offset).unwrap_or(history_size)))
 }
 
 #[derive(Clone, Copy)]
@@ -5511,10 +5970,12 @@ const fn libc_esrch() -> i32 {
 /// evaluation, on the PTY reader's path.
 ///
 /// That is sound only because the dynamic part is separately bounded.
-/// Combining marks are capped per cell (`MAX_ZEROWIDTH_PER_CELL`), and
-/// hyperlink storage is shared behind an `Arc` across the cells of one link.
-/// So the estimate understates by a bounded factor, as `docs/CONFIG.md` tells
-/// users.
+/// Combining marks are capped per cell (`MAX_ZEROWIDTH_PER_CELL`). OSC 8
+/// links are shared behind an `Arc` across the cells of one link, keep at
+/// most `MAX_HYPERLINK_URI_BYTES` of address, and are counted by the engine's
+/// `HyperlinkBudget`, which the pane gives an allowance as large as this
+/// budget. So the estimate understates by a bounded factor, as
+/// `docs/CONFIG.md` tells users.
 fn scrollback_line_bytes(columns: usize) -> usize {
     const ROW_OVERHEAD_BYTES: usize = 64;
     let columns = columns.max(1);
@@ -5987,6 +6448,9 @@ impl Terminal {
             default_cursor_style,
             xtversion: Some(xtversion()),
             color_scheme_dark: capabilities.color_scheme_dark,
+            // OSC 8 addresses get an allowance of their own, as large as the
+            // scrollback budget; with no byte budget they have no limit.
+            hyperlink_bytes: scrollback_bytes,
             ..TermConfig::default()
         };
         // Word delimiters drive double-click word selection (and the
@@ -6090,23 +6554,28 @@ impl Terminal {
         // spawned reader thread gets its first timeslice. Most PTY backends
         // retain that tail, but macOS discards it if no read is pending. The
         // readiness channel alone cannot prove that a thread was not
-        // descheduled between its send and its first read, so Unix also hands
-        // Kettle's slave descriptor to the pump after spawning. The pump keeps
-        // that descriptor alive until it reads the first bytes, or observes a
-        // silent direct child exit, making the tail durable across that gap.
+        // descheduled between its send and its first read, so on Unix Kettle's
+        // slave descriptor goes into a slot the pump and the Terminal share
+        // once the child is spawned, and the pump gets the child's lifecycle
+        // watcher. On macOS the pump keeps the descriptor until the child has
+        // exited and the master is empty; elsewhere until its first read or a
+        // silent direct child exit (see `RETAIN_SLAVE_UNTIL_DRAINED`).
         let (reader_ready_tx, reader_ready_rx) =
             crossbeam_channel::bounded::<Result<(), String>>(1);
         #[cfg(unix)]
-        let (startup_slave_tx, startup_slave_rx) = crossbeam_channel::bounded::<(
-            Box<dyn portable_pty::SlavePty + Send>,
-            UnixPtyWatcher,
-        )>(1);
+        let (startup_slave_tx, startup_slave_rx) = crossbeam_channel::bounded::<UnixPtyWatcher>(1);
+        #[cfg(unix)]
+        let retained_slave: RetainedSlave = Arc::default();
+        #[cfg(unix)]
+        let reader_retained_slave = Arc::clone(&retained_slave);
 
         let (local_output, local_output_rx) =
             crossbeam_channel::bounded::<LocalOutput>(LOCAL_OUTPUT_QUEUE_DEPTH);
 
         #[cfg(test)]
         let test_input = test_input::take();
+        #[cfg(test)]
+        let pump_gate = test_pump_gate::take();
         let reader_thread = {
             let term = term.clone();
             let images = images.clone();
@@ -6182,22 +6651,39 @@ impl Terminal {
                             .name("kettle-pty-pump".into())
                             .spawn(move || {
                                 // This proves the worker can receive the Unix
-                                // startup guard. It deliberately does not claim
-                                // a read is pending: the guard below is what
-                                // preserves output across that scheduling gap.
+                                // lifecycle watcher. It deliberately does not
+                                // claim a read is pending: the retained slave
+                                // is what preserves output across that
+                                // scheduling gap.
                                 if pump_ready_tx.send(Ok(())).is_err() {
                                     return;
                                 }
+                                // Kettle's own slave descriptor: see
+                                // `RETAIN_SLAVE_UNTIL_DRAINED` for how long the
+                                // pump keeps it. Pane teardown can close it too.
                                 #[cfg(unix)]
-                                let (mut startup_slave_guard, mut lifecycle_watcher) =
-                                    match startup_slave_rx.recv() {
-                                        Ok((slave, watcher)) => (Some(slave), watcher),
-                                        // `spawn_command` failed, so there is
-                                        // no child and the constructor dropped
-                                        // its channel without handing us a
-                                        // descriptor to service.
-                                        Err(_) => return,
-                                    };
+                                let retained_slave = reader_retained_slave;
+                                #[cfg(unix)]
+                                let mut lifecycle_watcher = match startup_slave_rx.recv() {
+                                    Ok(watcher) => watcher,
+                                    // `spawn_command` failed, so there is no
+                                    // child and the constructor dropped its
+                                    // channel without a watcher to service.
+                                    Err(_) => return,
+                                };
+                                // However the pump ends, it holds the slave no
+                                // longer: the Terminal shares the slot and would
+                                // otherwise keep it until it is dropped.
+                                #[cfg(unix)]
+                                struct ReleaseOnExit(RetainedSlave);
+                                #[cfg(unix)]
+                                impl Drop for ReleaseOnExit {
+                                    fn drop(&mut self) {
+                                        release_slave(&self.0);
+                                    }
+                                }
+                                #[cfg(unix)]
+                                let _release_on_exit = ReleaseOnExit(Arc::clone(&retained_slave));
                                 let mut child_exit_deadline = None;
                                 let mut drain_buffer = None;
                                 loop {
@@ -6206,6 +6692,16 @@ impl Terminal {
                                     }
                                     #[cfg(unix)]
                                     {
+                                        // The direct child is gone. Once nothing
+                                        // it wrote is left on the master, let go
+                                        // of the slave so EOF can arrive; a
+                                        // descendant still holding it is bounded
+                                        // by the deadline below.
+                                        if child_exit_deadline.is_some()
+                                            && !master_readable_now(reader_poll_fd)
+                                        {
+                                            release_slave(&retained_slave);
+                                        }
                                         let lifecycle_wake =
                                             if let Some(deadline) = child_exit_deadline {
                                                 wait_for_master_until(reader_poll_fd, deadline).map(
@@ -6217,36 +6713,21 @@ impl Terminal {
                                                 lifecycle_watcher.wait(reader_poll_fd, None)
                                             };
                                         let mut record_child_exit = || {
-                                            // The direct child is gone, but a
-                                            // daemonized descendant may still
-                                            // own the slave. Record the bounded
-                                            // drain window without consuming
-                                            // the wait status. The caller owns
-                                            // when Kettle's retained startup
-                                            // slave is released: a simultaneous
-                                            // readable event must be read first
-                                            // or macOS discards that final tail.
-                                            let observed = std::time::Instant::now();
-                                            if let Ok(mut slot) = reader_child_exit_at.lock()
-                                                && slot.is_none()
-                                            {
-                                                *slot = Some(observed);
-                                            }
-                                            child_exit_deadline
-                                                .get_or_insert(observed + PTY_CHILD_EXIT_EOF_TIMEOUT);
+                                            record_unix_child_exit(
+                                                &reader_child_exit_at,
+                                                &mut child_exit_deadline,
+                                            );
                                         };
                                         match lifecycle_wake {
                                             Ok(Some(UnixStartupWake::Output)) => {}
                                             Ok(Some(UnixStartupWake::OutputAndChildExit)) => {
-                                                // Record the process event, but
-                                                // keep the retained slave until
-                                                // the readable bytes below have
-                                                // actually been consumed.
                                                 record_child_exit();
                                             }
                                             Ok(Some(UnixStartupWake::ChildExit)) => {
                                                 record_child_exit();
-                                                startup_slave_guard.take();
+                                                if !RETAIN_SLAVE_UNTIL_DRAINED {
+                                                    release_slave(&retained_slave);
+                                                }
                                                 continue;
                                             }
                                             Ok(None) => {
@@ -6257,6 +6738,7 @@ impl Terminal {
                                                 // ahead of the marker; stop
                                                 // waiting on an out-of-scope
                                                 // slave holder.
+                                                release_slave(&retained_slave);
                                                 pump_progress
                                                     .set_status(PtyReadStatus::EofTimeout);
                                                 if !pump_drain_output.load(Ordering::Acquire) {
@@ -6274,7 +6756,7 @@ impl Terminal {
                                                 log::error!(
                                                     "PTY lifecycle watcher failed: {error}"
                                                 );
-                                                startup_slave_guard.take();
+                                                release_slave(&retained_slave);
                                                 pump_progress.set_status(PtyReadStatus::Failed);
                                                 if !pump_drain_output.load(Ordering::Acquire) {
                                                     let _ = raw_tx.send(None);
@@ -6288,6 +6770,8 @@ impl Terminal {
                                         .or_else(|| recycle_rx.try_recv().ok())
                                         .unwrap_or_else(|| vec![0; PTY_READ_BUFFER_BYTES]);
                                     buffer.resize(PTY_READ_BUFFER_BYTES, 0);
+                                    #[cfg(test)]
+                                    test_pump_gate::pass(&pump_gate);
                                     match reader.read(&mut buffer) {
                                         Err(error)
                                             if error.kind() == std::io::ErrorKind::WouldBlock =>
@@ -6320,6 +6804,8 @@ impl Terminal {
                                             continue;
                                         }
                                         Ok(0) => {
+                                            #[cfg(unix)]
+                                            release_slave(&retained_slave);
                                             pump_progress.set_status(PtyReadStatus::Eof);
                                             if !pump_drain_output.load(Ordering::Acquire) {
                                                 let _ = raw_tx.send(None);
@@ -6327,6 +6813,8 @@ impl Terminal {
                                             break;
                                         }
                                         Err(error) => {
+                                            #[cfg(unix)]
+                                            release_slave(&retained_slave);
                                             let status = pty_read_error_status(&error);
                                             if status == PtyReadStatus::Failed {
                                                 log::error!("PTY output read failed: {error}");
@@ -6339,18 +6827,78 @@ impl Terminal {
                                         }
                                         Ok(n) => {
                                             #[cfg(unix)]
-                                            startup_slave_guard.take();
-                                            // Publish activity before this chunk can block behind
-                                            // either the parser queue or a lossless raw-output
-                                            // subscriber. ConPTY completion must not treat that
-                                            // hidden work as a quiet transport.
+                                            if !RETAIN_SLAVE_UNTIL_DRAINED {
+                                                release_slave(&retained_slave);
+                                            }
+                                            // Publish activity before coalescing waits so local
+                                            // requests (Reset/echo) sample a generation ahead of
+                                            // these already-read bytes and cannot overtake them.
                                             let read_generation = pump_progress.mark_chunk_read();
+                                            #[cfg(unix)]
+                                            let total = {
+                                                let mut total = n;
+                                                let coalesce = child_exit_deadline.is_none()
+                                                    && n >= PTY_COALESCE_TRIGGER_BYTES;
+                                                #[cfg(test)]
+                                                let coalesce = coalesce && pump_gate.is_none();
+                                                if coalesce {
+                                                    let mut reads = 1usize;
+                                                    while total < buffer.len()
+                                                        && reads < PTY_COALESCE_MAX_READS
+                                                        && !pump_stop.load(Ordering::Relaxed)
+                                                        && !pump_drain_output.load(Ordering::Acquire)
+                                                    {
+                                                        let exiting = match lifecycle_watcher
+                                                            .wait_coalesce(reader_poll_fd)
+                                                        {
+                                                            Ok(Some(UnixStartupWake::Output)) => {
+                                                                false
+                                                            }
+                                                            Ok(Some(
+                                                                UnixStartupWake::OutputAndChildExit,
+                                                            )) => {
+                                                                record_unix_child_exit(
+                                                                    &reader_child_exit_at,
+                                                                    &mut child_exit_deadline,
+                                                                );
+                                                                true
+                                                            }
+                                                            Ok(Some(
+                                                                UnixStartupWake::ChildExit,
+                                                            )) => {
+                                                                record_unix_child_exit(
+                                                                    &reader_child_exit_at,
+                                                                    &mut child_exit_deadline,
+                                                                );
+                                                                break;
+                                                            }
+                                                            Ok(None) | Err(_) => break,
+                                                        };
+                                                        match reader.read(&mut buffer[total..]) {
+                                                            Ok(more) if more > 0 => {
+                                                                total += more;
+                                                                reads += 1;
+                                                                if exiting
+                                                                    || more
+                                                                        < PTY_COALESCE_TRIGGER_BYTES
+                                                                {
+                                                                    break;
+                                                                }
+                                                            }
+                                                            Ok(_) | Err(_) => break,
+                                                        }
+                                                    }
+                                                }
+                                                total
+                                            };
+                                            #[cfg(not(unix))]
+                                            let total = n;
                                             match forward_pty_buffer_or_drain(
                                                 &raw_tx,
                                                 &pump_drain_output,
                                                 read_generation,
                                                 buffer,
-                                                n,
+                                                total,
                                                 &mut child_exit_deadline,
                                             ) {
                                                 PtyPumpSend::Forwarded => {}
@@ -6382,6 +6930,7 @@ impl Terminal {
                         drop(reader_ready_tx);
                     }
                     let mut image_pruner = ImageHistoryPruner::default();
+                    let mut images_may_exist = false;
                     let mut deferred_graphics = DeferredGraphicsJournal::new();
                     deferred_graphics.command_marks = Some(command_marks.clone());
                     let mut local_output_rx = local_output_rx;
@@ -6396,6 +6945,7 @@ impl Terminal {
                         let received = {
                             let mut apply_sync_graphics =
                                 |dispatch: SyncGraphicsDispatch<'_>| {
+                                images_may_exist = true;
                                 let finishes_sync =
                                     matches!(&dispatch, SyncGraphicsDispatch::Batch(_));
                                 let generation = graphics_reflow_generation
@@ -6477,31 +7027,20 @@ impl Terminal {
                         };
                         match received {
                             None => {
-                                let final_raw = private_output_filter.finish(true);
+                                let logging = log_active.load(Ordering::Relaxed);
+                                let tap_raw = logging || output_tx.is_some();
+                                let final_raw = private_output_filter.finish(tap_raw);
                                 if !final_raw.is_empty() {
-                                    let logging = log_active.load(Ordering::Relaxed);
-                                    let stripped = session_log_filter.strip_if(&final_raw, logging);
-                                    if logging
-                                        && let Ok(mut guard) = session_log.lock()
-                                        && let Some(writer) = guard.as_mut()
-                                    {
-                                        let strip = log_strip_ansi
-                                            .lock()
-                                            .map(|value| *value)
-                                            .unwrap_or(false);
-                                        let filtered = if strip {
-                                            stripped.unwrap_or_default()
-                                        } else {
-                                            final_raw.clone()
-                                        };
-                                        if writer.try_write(filtered).is_err() {
-                                            log_generation.fetch_add(1, Ordering::AcqRel);
-                                            log_active.store(false, Ordering::Release);
-                                        }
-                                    }
-                                    if let Some(tx) = &output_tx {
-                                        tx.send(final_raw);
-                                    }
+                                    publish_raw_output(
+                                        final_raw,
+                                        logging,
+                                        &log_active,
+                                        &log_generation,
+                                        &mut session_log_filter,
+                                        &log_strip_ansi,
+                                        &session_log,
+                                        output_tx.as_ref(),
+                                    );
                                 }
                                 proxy.send_event_exit();
                                 break;
@@ -6511,6 +7050,9 @@ impl Terminal {
                                     break;
                                 }
                                 let mut echo_ack = None;
+                                // An echo is parsed from the input's own
+                                // allocation, which may hold a whole paste.
+                                let mut echo_bytes = None;
                                 let (read_generation, buffer, n, from_child) = match input {
                                     ParserInput::Pty(generation, buffer, n) => {
                                         handled_generation = generation;
@@ -6522,47 +7064,35 @@ impl Terminal {
                                     }
                                     ParserInput::Echo(bytes, ack) => {
                                         echo_ack = Some(ack);
-                                        let n = bytes.len();
-                                        (reader_progress.load().generation, bytes.to_vec(), n, false)
+                                        echo_bytes = Some(bytes);
+                                        (reader_progress.load().generation, Vec::new(), 0, false)
                                     }
                                 };
                                 // Track control state even without a writer, so enabling
                                 // stripped logging mid-sequence cannot expose its payload.
                                 // Local output never reaches the log or recorder.
-                                let tap_raw = true;
-                                let raw_output = if from_child {
-                                    private_output_filter.feed(&buffer[..n], tap_raw)
-                                } else {
-                                    Vec::new()
-                                };
-                                if !raw_output.is_empty() {
-                                    let logging = log_active.load(Ordering::Relaxed);
-                                    let stripped = session_log_filter.strip_if(&raw_output, logging);
-                                    // Publish at most once per PTY read. OSC-heavy output can
-                                    // produce thousands of parser chunks, while the logger and
-                                    // recorder queues are intentionally bounded in read-sized
-                                    // messages. Kettle's private completion OSC is the only data
-                                    // removed by `PrivateOutputFilter`.
-                                    if logging
-                                        && let Ok(mut guard) = session_log.lock()
-                                        && let Some(writer) = guard.as_mut()
-                                    {
-                                        let strip = log_strip_ansi
-                                            .lock()
-                                            .map(|value| *value)
-                                            .unwrap_or(false);
-                                        let filtered = if strip {
-                                            stripped.unwrap_or_default()
-                                        } else {
-                                            raw_output.clone()
-                                        };
-                                        if writer.try_write(filtered).is_err() {
-                                            log_generation.fetch_add(1, Ordering::AcqRel);
-                                            log_active.store(false, Ordering::Release);
+                                let logging = log_active.load(Ordering::Relaxed);
+                                let tap_raw = logging || output_tx.is_some();
+                                if from_child {
+                                    if tap_raw {
+                                        let raw_output =
+                                            private_output_filter.feed(&buffer[..n], tap_raw);
+                                        if !raw_output.is_empty() {
+                                            publish_raw_output(
+                                                raw_output,
+                                                logging,
+                                                &log_active,
+                                                &log_generation,
+                                                &mut session_log_filter,
+                                                &log_strip_ansi,
+                                                &session_log,
+                                                output_tx.as_ref(),
+                                            );
                                         }
-                                    }
-                                    if let Some(tx) = &output_tx {
-                                        tx.send(raw_output);
+                                    } else {
+                                        private_output_filter.observe(&buffer[..n], |slice| {
+                                            let _ = session_log_filter.strip_if(slice, false);
+                                        });
                                     }
                                 }
                                 // Raw consumers are handled once above; parser chunks now serve
@@ -6570,13 +7100,13 @@ impl Terminal {
                                 // Local output skips the extractor; see below.
                                 let child_bytes: &[u8] =
                                     if from_child { &buffer[..n] } else { &[] };
+                                let mut pruner_key: Option<(bool, u64)> = None;
                                 extractor.set_raw_tap(false);
-                                extractor.feed_with(child_bytes, |extractor, chunk| {
-                                    let chunk = match chunk {
-                                        Chunk::Raw(_) => return,
-                                        chunk => chunk,
-                                    };
-                                    let graphics_related = chunk_needs_graphics_gate(&chunk);
+                                extractor.feed_with_slices(child_bytes, |extractor, chunk| {
+                                    if matches!(chunk, ChunkRef::Raw(_)) {
+                                        return;
+                                    }
+                                    let graphics_related = chunk_ref_needs_graphics_gate(&chunk);
                                     let _graphics_guard = graphics_related.then(|| {
                                         graphics_gate
                                             .lock()
@@ -6595,9 +7125,9 @@ impl Terminal {
                                             observed_reflow_generation = generation;
                                         }
                                     }
-                                    match chunk {
-                                        Chunk::GraphicsReply(reply) => send_graphics_reply(&proxy, reply),
-                                        Chunk::Pass(bytes) | Chunk::Terminal(bytes) => {
+                                    let chunk = match chunk {
+                                        ChunkRef::Raw(_) => return,
+                                        ChunkRef::Pass(bytes) | ChunkRef::Terminal(bytes) => {
                                             let mut sync_graphics = SyncGraphicsContext {
                                                 active_alternate: &mut active_alternate,
                                                 deferred: &mut deferred_graphics,
@@ -6619,17 +7149,31 @@ impl Terminal {
                                                 },
                                                 extractor,
                                             };
-                                            advance_terminal_bytes(
+                                            let outcome = advance_terminal_bytes(
                                                 &mut processor,
                                                 &term,
-                                                &bytes,
+                                                bytes,
                                                 &mut sync_graphics,
                                             );
+                                            pruner_key = Some(outcome.pruner_key);
+                                            if outcome.graphics_touched {
+                                                images_may_exist = true;
+                                            }
+                                            return;
+                                        }
+                                        ChunkRef::Other(chunk) => *chunk,
+                                    };
+                                    match chunk {
+                                        Chunk::GraphicsReply(reply) => send_graphics_reply(&proxy, reply),
+                                        Chunk::Pass(_) | Chunk::Terminal(_) => {
+                                            unreachable!("handled by slice arm above");
                                         }
                                         Chunk::DeferredGraphics(graphics) => {
+                                            images_may_exist = true;
                                             deferred_graphics.defer(&mut processor, graphics);
                                         }
                                         Chunk::ImageQuota(request) => {
+                                            images_may_exist = true;
                                             apply_image_quota(
                                                 request,
                                                 GraphicsActionContext {
@@ -6645,6 +7189,8 @@ impl Terminal {
                                             );
                                         }
                                         Chunk::Image(mut placed) => {
+                                            images_may_exist = true;
+                                            pruner_key = None;
                                             let key = placed.id.map(|id| (id, placed.placement_id));
                                             let completion = placed.completion.take();
                                             let result = place_image(&term, &images, &relatives, &shared_geometry, &mut processor, placed, extractor);
@@ -6924,6 +7470,8 @@ impl Terminal {
                                             );
                                         }
                                         chunk @ (Chunk::RelativePlacement { .. } | Chunk::VirtualImage { .. }) => {
+                                            images_may_exist = true;
+                                            pruner_key = None;
                                             let mut current = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                                             apply_graphics_chunk_at(
                                                 &mut current,
@@ -7157,22 +7705,11 @@ impl Terminal {
                                 // bytes. The VT parser never sees a string the
                                 // extractor holds, so parsing local output there
                                 // applies it at once and leaves the child's
-                                // string captured.
+                                // string captured. A large echo is parsed in
+                                // pieces, each published, and the window can
+                                // take `term` between them.
+                                let mut local_stopped = false;
                                 if !from_child {
-                                    let _graphics_guard = graphics_gate
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    let generation = graphics_reflow_generation
-                                        .load(std::sync::atomic::Ordering::Acquire);
-                                    if generation != observed_reflow_generation {
-                                        clear_reflowed_regular_placements(
-                                            &images,
-                                            &relatives,
-                                            &inactive_graphics,
-                                        );
-                                        extractor.clear_reflowed_regular_placements();
-                                        observed_reflow_generation = generation;
-                                    }
                                     let mut sync_graphics = SyncGraphicsContext {
                                         active_alternate: &mut active_alternate,
                                         deferred: &mut deferred_graphics,
@@ -7194,12 +7731,45 @@ impl Terminal {
                                         },
                                         extractor: &mut extractor,
                                     };
-                                    advance_terminal_bytes(
+                                    let outcome = advance_local_bytes(
                                         &mut processor,
-                                        &term,
-                                        &buffer[..n],
+                                        (&term, &graphics_gate),
+                                        echo_bytes.as_deref().unwrap_or(&buffer[..n]),
                                         &mut sync_graphics,
+                                        |context| {
+                                            let generation = graphics_reflow_generation
+                                                .load(std::sync::atomic::Ordering::Acquire);
+                                            if generation != observed_reflow_generation {
+                                                clear_reflowed_regular_placements(
+                                                    context.registries.images,
+                                                    context.registries.relatives,
+                                                    context.registries.inactive,
+                                                );
+                                                context.extractor.clear_reflowed_regular_placements();
+                                                observed_reflow_generation = generation;
+                                            }
+                                        },
+                                        |processor| {
+                                            local_stopped = stop.load(Ordering::Relaxed);
+                                            if !local_stopped {
+                                                publish_output_if_ready(
+                                                    processor,
+                                                    &out_gen_reader,
+                                                    &output_wake,
+                                                );
+                                            }
+                                            !local_stopped
+                                        },
                                     );
+                                    pruner_key = Some(outcome.pruner_key);
+                                    if outcome.graphics_touched {
+                                        images_may_exist = true;
+                                    }
+                                }
+                                // A pane closing mid-echo never acknowledges
+                                // it, so the input worker writes none of it.
+                                if local_stopped {
+                                    break;
                                 }
                                 if other_processor.is_some() {
                                     let reset = term.lock()
@@ -7210,7 +7780,17 @@ impl Terminal {
                                         observed_input_reset = reset;
                                     }
                                 }
-                                image_pruner.prune_if_changed(&term, &images);
+                                if images_may_exist
+                                    && let Some(non_empty) = match pruner_key {
+                                        Some(key) => {
+                                            image_pruner.prune_if_changed_with_key(key, &images)
+                                        }
+                                        None => Some(image_pruner.prune_if_changed(&term, &images)),
+                                    }
+                                    && !non_empty
+                                {
+                                    images_may_exist = false;
+                                }
                                 // Local buffers are not the pump's 64 KiB read
                                 // buffers and were never counted as reads.
                                 if from_child {
@@ -7261,9 +7841,14 @@ impl Terminal {
         {
             let child_pid =
                 child_pid.context("Unix PTY child has no process id for startup guarding")?;
+            // The shared slot holds Kettle's slave from here on, so pane
+            // teardown can close it even before the pump runs.
+            *retained_slave
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pair.slave);
             let lifecycle_watcher = UnixPtyWatcher::new(child_pid, reader_poll_fd);
             startup_slave_tx
-                .send((pair.slave, lifecycle_watcher))
+                .send(lifecycle_watcher)
                 .map_err(|_| anyhow::anyhow!("PTY pump stopped before accepting startup guard"))?;
         }
         #[cfg(not(unix))]
@@ -7289,6 +7874,8 @@ impl Terminal {
             scrollback_line_limit: scrollback,
             scrollback_byte_limit: scrollback_bytes,
             master: Some(pair.master),
+            #[cfg(unix)]
+            retained_slave,
             #[cfg(unix)]
             startup_geometry,
             #[cfg(windows)]
@@ -7342,6 +7929,7 @@ impl Terminal {
             geometry: shared_geometry,
             applied_pty_geometry: geometry,
             history_pushed_by_last_resize: Some(0),
+            excluded_output_end: None,
             output_wake,
             latched,
             osc52_copy_allowed,
@@ -8158,11 +8746,12 @@ impl Terminal {
     }
 
     /// Stable row ids `start..end` of one completed command's output (the
-    /// rows from its OSC 133 C to its D): the newest command whose output holds row
-    /// `at`, or with `None`, the newest command. `None` when that command
-    /// printed nothing, its rows are gone, or the alternate screen is up.
-    /// Locks as [`Self::command_marks`] does.
-    pub fn command_output_rows(&self, at: Option<u64>) -> Option<(u64, u64)> {
+    /// rows from its OSC 133 C to its D), and the column its last row's
+    /// output stops at when the next prompt shares that row: the newest
+    /// command whose output holds row `at`, or with `None`, the newest
+    /// command. `None` when that command printed nothing, its rows are gone,
+    /// or the alternate screen is up. Locks as [`Self::command_marks`] does.
+    pub fn command_output_rows(&self, at: Option<u64>) -> Option<CommandOutput> {
         let _graphics_guard = self
             .graphics_gate
             .lock()
@@ -8208,39 +8797,40 @@ impl Terminal {
         (cursor_row < screen_lines && prompt_row <= cursor_row).then_some((prompt_row, cursor_row))
     }
 
-    /// Scroll to the adjacent retained OSC 133 prompt.
+    /// Scroll to the adjacent retained OSC 133 prompt, returning `true` when
+    /// a destination prompt existed.
+    pub fn jump_to_prompt(&self, previous: bool) -> bool {
+        self.jump_to_prompt_row(previous).is_some()
+    }
+
+    /// Scroll to the adjacent retained OSC 133 prompt, returning the target
+    /// monotonic prompt row when a destination existed.
     ///
     /// The term and prompt ring are locked in the same order as the reader
     /// thread (`Term` then prompt ring), giving the navigation decision a
     /// consistent history-origin snapshot without a deadlock inversion.
-    pub fn jump_to_prompt(&self, previous: bool) -> bool {
-        let Ok(mut term) = self.term.lock() else {
-            return false;
-        };
+    pub fn jump_to_prompt_row(&self, previous: bool) -> Option<u64> {
+        let mut term = self.term.lock().ok()?;
         if term
             .mode()
             .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
         {
-            return false;
+            return None;
         }
         let grid = term.grid();
         let history_origin = grid.history_origin();
         let history_size = grid.history_size();
         let screen_lines = grid.screen_lines();
         let display_offset = grid.display_offset();
-        let Ok(mut marks) = self.prompts.lock() else {
-            return false;
-        };
-        let Some(new_offset) = prompt_navigation_offset(
+        let mut marks = self.prompts.lock().ok()?;
+        let (target_row, new_offset) = prompt_navigation_offset_with_row(
             &mut marks,
             history_origin,
             history_size,
             screen_lines,
             display_offset,
             previous,
-        ) else {
-            return false;
-        };
+        )?;
         drop(marks);
 
         let delta = if new_offset >= display_offset {
@@ -8251,7 +8841,7 @@ impl Terminal {
         if delta != 0 {
             term.scroll_display(alacritty_terminal::grid::Scroll::Delta(delta));
         }
-        true
+        Some(target_row)
     }
 
     fn resolve_animation_frames<'a>(
@@ -8657,7 +9247,8 @@ impl Terminal {
     }
 
     /// Apply an edited `scrollback` / `scrollback-bytes` budget to a pane that
-    /// is already running. Returns whether the effective cap moved.
+    /// is already running. Returns whether the effective cap moved. The
+    /// allowance for OSC 8 link addresses follows `bytes` either way.
     ///
     /// Unlike resize, an edited budget may discard old history immediately.
     /// Resize defers a lower limit until the next history-producing scroll.
@@ -8680,16 +9271,19 @@ impl Terminal {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .geometry;
         let history = effective_scrollback_lines(lines, bytes, geometry.columns, geometry.rows);
-        if history == self.term_config.scrolling_history {
-            return false;
-        }
+        let history_changed = history != self.term_config.scrolling_history;
         self.term_config.scrolling_history = history;
-        let options = self.term_config.clone();
-        self.term
+        self.term_config.hyperlink_bytes = bytes;
+        let mut term = self
+            .term
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_options(options);
-        true
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if history_changed {
+            term.set_options(self.term_config.clone());
+        } else {
+            term.hyperlink_budget().set_limit(bytes);
+        }
+        history_changed
     }
 
     /// Resize to exact geometry, preserving retry state when the native PTY
@@ -8705,6 +9299,30 @@ impl Terminal {
     /// when the native PTY resize failed.
     pub fn history_rows_pushed_by_last_resize(&self) -> Option<usize> {
         self.history_pushed_by_last_resize
+    }
+
+    /// Keep everything the primary grid holds now out of saved output: what
+    /// a remote session wrote before it ended, for one. See
+    /// [`Terminal::excluded_output_end`].
+    pub fn exclude_output_so_far(&mut self) {
+        let end = crate::restore::primary_end_row(
+            &self
+                .term
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        self.excluded_output_end =
+            Some(self.excluded_output_end.map_or(end, |known| known.max(end)));
+    }
+
+    /// The document row (see [`crate::restore::primary_end_row`]) before
+    /// which the primary grid may still hold output kept out of saved output,
+    /// from [`Terminal::exclude_output_so_far`]. It never moves back over that
+    /// output. A width change rewraps rows, and the resize moves the boundary
+    /// with them: by whole lines when it is above the cursor's line,
+    /// otherwise to the end of the grid. Read it without the terminal lock.
+    pub fn excluded_output_end(&self) -> Option<u64> {
+        self.excluded_output_end
     }
 
     /// Resize as [`Terminal::try_resize_geometry`] does, except that rows
@@ -8755,6 +9373,7 @@ impl Terminal {
             &self.geometry,
             Some(&self.prompts),
             Some(&self.command_correlation),
+            Some(&mut self.excluded_output_end),
             desired,
             grid_options,
             history_pull,
@@ -8947,6 +9566,20 @@ impl Terminal {
             .is_some()
     }
 
+    /// Restart any stopped output, then close Kettle's own descriptor for the
+    /// PTY slave, which on macOS the pump keeps until the child's output is
+    /// read. Callers tearing a child down use this first: an exiting child
+    /// whose output is stopped (XOFF or `tcflow`) otherwise waits in its exit,
+    /// and no signal ends that wait. The close can wait briefly for the
+    /// kernel's own drain, so it belongs off the UI thread.
+    pub fn release_retained_slave(&self) {
+        #[cfg(unix)]
+        {
+            resume_stopped_output(self.master.as_ref().and_then(|master| master.as_raw_fd()));
+            release_slave(&self.retained_slave);
+        }
+    }
+
     /// Kill the child immediately.
     /// Used by `kettle exec --timeout` when the deadline fires. The reader
     /// thread sees EOF when the master closes on drop, so no extra teardown is
@@ -9101,45 +9734,60 @@ fn cells_within(
     range: &alacritty_terminal::selection::SelectionRange,
     cap: usize,
 ) -> Result<(), SelectionTextTooLarge> {
-    use alacritty_terminal::index::{Column, Line, Point};
     let columns = term.columns();
     if columns == 0 {
         return Err(SelectionTextTooLarge);
     }
     let mut bytes = 0usize;
-    let mut add = |more: usize| {
-        bytes = bytes.saturating_add(more);
-        if bytes > cap {
-            Err(SelectionTextTooLarge)
-        } else {
-            Ok(())
-        }
-    };
-    for line in range.start.line.0..=range.end.line.0 {
-        // A line break, and what a wrapped wide character adds.
-        add(8)?;
-        let first = if range.is_block || line == range.start.line.0 {
-            range.start.column.0
-        } else {
-            0
-        }
-        .saturating_sub(1)
-        .min(columns - 1);
-        let last = if range.is_block || line == range.end.line.0 {
-            range.end.column.0
-        } else {
-            columns - 1
-        }
-        .min(columns - 1);
-        for column in first..=last {
-            let cell = &term.grid()[Point::new(Line(line), Column(column))];
-            add(cell.c.len_utf8())?;
-            for mark in cell.zerowidth().into_iter().flatten() {
-                add(mark.len_utf8())?;
+    let counted = term
+        .grid()
+        .visit_rows(range.start.line..=range.end.line, |line, row| {
+            // A line break, and what a wrapped wide character adds.
+            bytes = bytes.saturating_add(8);
+            if bytes > cap {
+                return ControlFlow::Break(());
             }
-        }
+            // From the cell before the start: the engine copies the whole
+            // wide character a selection starts on the spacer of.
+            let first = if range.is_block || line == range.start.line {
+                range.start.column.0
+            } else {
+                0
+            }
+            .saturating_sub(1)
+            .min(columns - 1);
+            let last = if range.is_block || line == range.end.line {
+                range.end.column.0
+            } else {
+                columns - 1
+            }
+            .min(columns - 1);
+            for cell in row.into_iter().take(last + 1).skip(first) {
+                bytes = bytes.saturating_add(cell.c.len_utf8());
+                for mark in cell.zerowidth().into_iter().flatten() {
+                    bytes = bytes.saturating_add(mark.len_utf8());
+                }
+                if bytes > cap {
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+    if counted.is_break() {
+        Err(SelectionTextTooLarge)
+    } else {
+        Ok(())
     }
-    Ok(())
+}
+
+/// Whether the text of `range`'s cells is sure to fit in `cap` bytes; see
+/// [`selection_text_bounded`], which counts the same way.
+pub fn selection_range_fits(
+    term: &Term<EventProxy>,
+    range: &alacritty_terminal::selection::SelectionRange,
+    cap: usize,
+) -> bool {
+    cells_within(term, range, cap).is_ok()
 }
 
 /// The Mermaid sources in the selection, or `None` with nothing selected,
@@ -9189,27 +9837,76 @@ pub fn selected_diagram_sources(
     crate::diagram_sources(&text, Some(term.columns())).map(Some)
 }
 
+/// Most history rows [`screen_text_of`] returns.
+const MAX_SCREEN_TEXT_SCROLLBACK_LINES: usize = 10_000;
+
+/// The grid lines [`screen_text_of`] reads: up to `scrollback_lines` of the
+/// newest history rows and the screen, or the viewport without history.
+fn screen_text_lines(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    scrollback_lines: usize,
+) -> std::ops::Range<alacritty_terminal::index::Line> {
+    use alacritty_terminal::index::Line;
+    let take = scrollback_lines
+        .min(grid.history_size())
+        .min(MAX_SCREEN_TEXT_SCROLLBACK_LINES);
+    let display_adjust = if take == 0 {
+        grid.display_offset() as i32
+    } else {
+        0
+    };
+    Line(-(take as i32) - display_adjust)..Line(grid.screen_lines() as i32 - display_adjust)
+}
+
+/// Whether [`screen_text_of`]'s text for `scrollback_lines` is sure to fit
+/// in `cap` bytes, by a count of a line break per row and each cell's
+/// character and combining marks. The count stops at the cap, so it reads
+/// at most `cap` cells.
+pub fn screen_text_fits(t: &Term<EventProxy>, scrollback_lines: usize, cap: usize) -> bool {
+    use alacritty_terminal::index::Column;
+    let grid = t.grid();
+    let columns = grid.columns();
+    if columns == 0 {
+        return false;
+    }
+    let mut bytes = 0usize;
+    grid.visit_rows(screen_text_lines(grid, scrollback_lines), |_, row| {
+        bytes = bytes.saturating_add(1);
+        for column in 0..columns {
+            let cell = &row[Column(column)];
+            bytes = bytes.saturating_add(cell.c.len_utf8());
+            for mark in cell.zerowidth().into_iter().flatten() {
+                bytes = bytes.saturating_add(mark.len_utf8());
+            }
+            if bytes > cap {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    })
+    .is_continue()
+}
+
 /// Pure body of [`Terminal::screen_text`], factored on a raw `Term` so the
 /// no-PTY conformance harness can exercise it without spawning a child.
 pub fn screen_text_of(t: &Term<EventProxy>, scrollback_lines: usize) -> ScreenText {
-    const MAX_SCROLLBACK_LINES: usize = 10_000;
     let grid = t.grid();
     let cols = grid.columns();
     let rows = grid.screen_lines();
     let history_size = grid.history_size();
     let display_offset = grid.display_offset();
-    let take = scrollback_lines.min(history_size).min(MAX_SCROLLBACK_LINES);
-    let mut text = String::with_capacity((take + rows) * (cols + 1));
+    let lines = screen_text_lines(grid, scrollback_lines);
+    let mut text = String::with_capacity((lines.end.0 - lines.start.0) as usize * (cols + 1));
     let mut line = String::with_capacity(cols);
-    let display_adjust = if take == 0 { display_offset as i32 } else { 0 };
-    for r in -(take as i32)..rows as i32 {
+    let _ = grid.visit_rows(lines, |_, row| {
         line.clear();
         // Spacer-aware so the agent screen-scrape doesn't inject a space after
         // every wide (CJK/emoji) glyph.
-        crate::grid_text::append_row_text(grid, r - display_adjust, cols, &mut line);
+        crate::grid_text::append_row_cells(row, cols, &mut line, &mut |_| {});
         text.push_str(line.trim_end());
         text.push('\n');
-    }
+        ControlFlow::<()>::Continue(())
+    });
     let cur = grid.cursor.point;
     ScreenText {
         text,
@@ -9323,6 +10020,8 @@ impl Drop for Terminal {
         let teardown = Arc::new(Mutex::new(Some((self.child.clone(), self.master.take()))));
         let teardown_worker = Arc::clone(&teardown);
         let reaper_stop = Arc::clone(&self.stop);
+        #[cfg(unix)]
+        let reaper_slave = Arc::clone(&self.retained_slave);
         if let Err(error) = std::thread::Builder::new()
             .name("kettle-pty-reaper".into())
             .spawn(move || {
@@ -9333,6 +10032,17 @@ impl Drop for Terminal {
                 let Some((child, master)) = teardown else {
                     return;
                 };
+                // An exiting child waits for its unread output, which never
+                // drains while its output is stopped (XOFF or `tcflow`), and a
+                // descendant may hold the slave too. The pane is going: restart
+                // output, which the pump in drain mode takes, and close
+                // Kettle's slave. Doing this here, not in Drop, keeps any wait
+                // inside that close off the UI thread.
+                #[cfg(unix)]
+                {
+                    resume_stopped_output(master.as_ref().and_then(|master| master.as_raw_fd()));
+                    release_slave(&reaper_slave);
+                }
                 if let Ok(mut child) = child.lock() {
                     #[cfg(unix)]
                     let result = terminate_unreaped_child(child.as_mut());
@@ -9725,6 +10435,39 @@ struct PendingPtyEof {
 }
 
 impl PtyStdin {
+    /// Wait up to `timeout` for the PTY to take more input. A hangup or poll
+    /// error is returned to the caller, even if the master can still accept bytes.
+    ///
+    /// A writer whose [`Self::try_write`] returned `Ok(0)` waits here instead
+    /// of sleeping a fixed time, so input moves as fast as the program reads
+    /// it rather than one kernel buffer per sleep. Without Unix readiness this
+    /// returns at once.
+    pub fn wait_writable(&self, timeout: std::time::Duration) -> Result<()> {
+        #[cfg(unix)]
+        {
+            let mut fd = libc::pollfd {
+                fd: self.lease.fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let timeout_ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+            // SAFETY: fd is a live, exclusively writable pollfd and the count is one.
+            let result = unsafe { libc::poll(&mut fd, 1, timeout_ms) };
+            if result < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error).context("cannot poll PTY input for writability");
+                }
+            }
+            if fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                anyhow::bail!("PTY input is unavailable (poll events: {:#x})", fd.revents);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = timeout;
+        Ok(())
+    }
+
     /// Try one exact write without waiting for Unix PTY capacity. `Ok(0)`
     /// means the nonblocking Unix descriptor would block.
     pub fn try_write(&mut self, bytes: &[u8]) -> Result<usize> {
@@ -10978,6 +11721,9 @@ mod home_dir_tests;
 mod conformance;
 
 #[cfg(test)]
+mod legacy_readers;
+
+#[cfg(test)]
 mod teardown_tests;
 
 #[cfg(test)]
@@ -11116,6 +11862,9 @@ mod atomic_geometry_tests;
 
 #[cfg(test)]
 mod output_publish_guard;
+
+#[cfg(test)]
+mod local_parse_tests;
 
 #[cfg(test)]
 mod output_sender_tests;

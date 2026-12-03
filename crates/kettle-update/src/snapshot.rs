@@ -209,5 +209,21 @@ mod tests {
         }
         let elsewhere = InstallSnapshot::bundle_at(&root.path().join("kettle"));
         assert_eq!(elsewhere.kind(), InstallKind::Unmanaged);
+
+        #[cfg(unix)]
+        {
+            let link_dir = root.path().join("bin");
+            std::fs::create_dir_all(&link_dir).unwrap();
+            let symlink = link_dir.join("kettle");
+            std::os::unix::fs::symlink(contents.join("MacOS/kettle"), &symlink).unwrap();
+            let via_symlink = InstallSnapshot::bundle_at(&symlink);
+            if cfg!(target_os = "macos") {
+                assert_eq!(via_symlink.kind(), InstallKind::Managed);
+                assert_eq!(
+                    via_symlink.local_state().installed,
+                    InstalledVersion::Known(semver::Version::new(99, 0, 0))
+                );
+            }
+        }
     }
 }

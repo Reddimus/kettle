@@ -47,6 +47,27 @@ pub(super) fn cancel_modal_pointer_composition(
     }
 }
 
+pub(super) fn cancel_active_ime_composition(ws: &mut WindowState) {
+    if ws.ime_preedit.is_some() {
+        let window = ws.window.clone();
+        cancel_modal_pointer_composition(
+            ws,
+            |allowed| {
+                if let Some(window) = &window {
+                    window.set_ime_allowed(allowed);
+                }
+            },
+            || {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = &window {
+                    discard_native_marked_text(window);
+                }
+            },
+        );
+        ws.ime_preedit = None;
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn discard_native_marked_text(window: &winit::window::Window) {
     use objc2_app_kit::NSView;
@@ -93,14 +114,23 @@ pub(super) fn edit_modal_text(
     crate::modal_input::edit_key(editor, key, mods, read, write)
 }
 
+pub(super) fn place_picker_header(
+    field: &mut kettle_render::TextFieldOverlay,
+    menu: &ContextMenu,
+    pending_palette: bool,
+) {
+    field.rect = menu.header_rect();
+    if pending_palette && menu.status.is_none() {
+        // The smallest restored windows have room for input and one action
+        // only. Keep Escape visible beside long queries; accessibility still
+        // exposes the complete pending explanation.
+        field.prefix = " Esc ".to_string();
+    }
+}
+
 impl App {
     /// Shared native/control press dispatch. Returning true owns the entire click.
     pub(super) fn dismiss_modal_outside(&mut self, ws: &mut WindowState, button: u8) -> bool {
-        // The title bar's Settings gear is outside the Settings panel, but a
-        // press there arms the gear rather than closing Settings.
-        if self.press_settings_gear_over_settings(ws, button) {
-            return true;
-        }
         let Some((kind, inside)) = self.modal_press_target(ws) else {
             return false;
         };
@@ -188,7 +218,8 @@ impl App {
             field_hit
                 || self
                     .picker_menu(ws)
-                    // The whole card, the theme picker's footer included.
+                    // The whole card: the query header, any pinned status band
+                    // and the theme picker's footer included.
                     .is_some_and(|menu| rect_contains(menu.card_rect(), x, y))
         };
         Some((kind, inside))
@@ -256,10 +287,7 @@ impl App {
             );
             String::new()
         } else if ws.layout_picker_input.is_some() {
-            format!(
-                "  \u{25a4} {} ",
-                self.ui_text.text(kettle_i18n::Text::PickerLayoutPrompt)
-            )
+            kettle_render::layout_picker_prefix(&self.ui_text)
         } else if ws.ssh_input.is_some() {
             "  ssh \u{276f} ".to_string()
         } else {
@@ -271,10 +299,12 @@ impl App {
             || ws.theme_picker_input.is_some()
             || ws.layout_picker_input.is_some()
             || ws.ssh_input.is_some();
-        if picker {
-            // The header of the card the frame paints, from the same layout.
-            rect = self.picker_menu(ws)?.picker_header_rect();
-        }
+        // The header of the card the frame paints, from the same layout.
+        let picker_menu = if picker {
+            Some(self.picker_menu(ws)?)
+        } else {
+            None
+        };
         if ws.settings_text_edit.is_none()
             && !ws
                 .settings_nav
@@ -330,6 +360,13 @@ impl App {
                 5
             },
         };
+        if let Some(menu) = &picker_menu {
+            place_picker_header(
+                &mut field,
+                menu,
+                ws.palette_input.is_some() && ws.palette_profiles.is_none(),
+            );
+        }
         let cw = self.modal_field_cell_width(ws, &field);
         // The theme picker's Tab hint is the first part to go in a narrow header.
         if ws.theme_picker_input.is_some() && !field.hint.is_empty() {
@@ -374,6 +411,16 @@ impl App {
         }
     }
 
+    /// Where a press reaches the open modal text field to place its caret
+    /// (`modal_text_pointer`), the rect that takes the I-beam.
+    pub(super) fn modal_text_press_rect(&self, ws: &WindowState) -> Option<Rect> {
+        let field = self.modal_text_projection(ws)?;
+        Some(text_field_press_rect(
+            &field,
+            self.modal_field_cell_width(ws, &field),
+        ))
+    }
+
     pub(super) fn modal_text_pointer(&self, ws: &mut WindowState, press: bool) -> bool {
         if !press && !ws.dragging_modal_editor {
             return false;
@@ -383,19 +430,8 @@ impl App {
             return false;
         };
         let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-        let slot =
-            kettle_render::text_field_rects(&field, self.modal_field_cell_width(ws, &field))[1];
-        if press
-            && !rect_contains(
-                if field.picker_header {
-                    field.rect
-                } else {
-                    slot
-                },
-                x,
-                y,
-            )
-        {
+        let reach = text_field_press_rect(&field, self.modal_field_cell_width(ws, &field));
+        if press && !rect_contains(reach, x, y) {
             return false;
         }
         if ws.ime_preedit.is_some() {
@@ -525,6 +561,28 @@ impl App {
         })
     }
 
+    pub(super) fn track_confirm_hover(&mut self, ws: &mut WindowState) {
+        self.track_confirm_hover_at(ws, ws.native_pointer);
+    }
+
+    pub(super) fn track_confirm_hover_at(
+        &mut self,
+        ws: &mut WindowState,
+        pointer: Option<winit::dpi::PhysicalPosition<f64>>,
+    ) {
+        let hover = pointer.and_then(|pointer| {
+            self.confirmation_layout(ws).and_then(|layout| {
+                confirm_dialog_button_hit(&layout, pointer.x as f32, pointer.y as f32)
+            })
+        });
+        if hover != ws.confirm_hover {
+            ws.confirm_hover = hover;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     pub(super) fn confirm_mouse_press(
         &mut self,
         ws: &mut WindowState,
@@ -583,13 +641,32 @@ impl App {
     }
 
     pub(super) fn resolve_confirm_button(&mut self, ws: &mut WindowState, index: usize) {
+        if toggle_confirm_checkbox(ws, index) {
+            ws.wheel.reset();
+            ws.lane_wheel.reset();
+            ws.accessibility_pending = true;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+            return;
+        }
+        let persist_never = ws
+            .confirm_dialog
+            .as_ref()
+            .is_some_and(|d| d.dont_ask_again == Some(true));
         match answer_confirm_stop(ws, index) {
             None => {}
             Some(ConfirmFollowUp::Settings(key)) => {
                 self.open_settings(ws);
                 self.focus_settings_key(ws, key);
             }
-            Some(ConfirmFollowUp::Dispatch(action)) => self.dispatch_confirm_action(ws, action),
+            Some(ConfirmFollowUp::Dispatch(action)) => {
+                if should_persist_never_on_confirm(&action, persist_never) {
+                    self.cfg.ask_before_closing = kettle_config::AskBeforeClosing::Never;
+                    let _ = self.persist_pref("ask-before-closing", "never");
+                }
+                self.dispatch_confirm_action(ws, action);
+            }
         }
         ws.wheel.reset();
         ws.lane_wheel.reset();
@@ -648,6 +725,8 @@ impl App {
         self.finish_selection_gesture(ws);
         ws.card_press = None;
         ws.scrollback_pill_press = None;
+        ws.cancel_button_presses();
+        ws.tab_hint_peek.suppress();
         ws.dragging_split = None;
         ws.pane_drag = None;
         // The press that opens a question also owns its later release.
@@ -662,6 +741,8 @@ impl App {
         self.exit_preview_focus(ws);
         ws.wheel.reset();
         ws.lane_wheel.reset();
+        cancel_active_ime_composition(ws);
+        ws.confirm_hover = None;
         ws.confirm_dialog = Some(dialog);
         ws.accessibility_pending = true;
     }
@@ -745,15 +826,17 @@ impl App {
                     col
                 } else {
                     hint_label_column(col, end, label.len(), cols, |column| {
-                        let cell = &g[Point::new(Line(lines[row]), Column(column))];
-                        cell.c == ' '
-                            && !occupied.contains(&(row, column))
-                            && !cards.iter().any(|((top, left), (bottom, right), _)| {
-                                (*top..=*bottom).contains(&row)
-                                    && (*left..=*right).contains(&column)
-                            })
-                            && cell.hyperlink().is_none()
-                            && !cell.flags.contains(kettle_core::Flags::WIDE_CHAR_SPACER)
+                        g.with_row(Line(lines[row]), |cells| {
+                            let cell = &cells[Column(column)];
+                            cell.c == ' '
+                                && !occupied.contains(&(row, column))
+                                && !cards.iter().any(|((top, left), (bottom, right), _)| {
+                                    (*top..=*bottom).contains(&row)
+                                        && (*left..=*right).contains(&column)
+                                })
+                                && cell.hyperlink().is_none()
+                                && !cell.flags.contains(kettle_core::Flags::WIDE_CHAR_SPACER)
+                        })
                     })
                 };
                 for column in label_col..label_col.saturating_add(label.len()).min(cols) {
@@ -808,6 +891,7 @@ impl App {
         let context = crate::settings::RowContext {
             blur,
             quick: self.quick_portal_status(),
+            gpu_discovery_skipped: self.cpu_only,
             gnome: std::env::var("XDG_CURRENT_DESKTOP")
                 .unwrap_or_default()
                 .to_ascii_lowercase()
@@ -820,13 +904,15 @@ impl App {
             active_category: cat,
             background_page: active.name == kettle_i18n::Text::SettingsCategoryBackground,
             search_query: nav.query.text().to_string(),
+            search_paused: nav.filter_query().is_empty() && !nav.query.is_empty(),
             search_focused: nav.search_focused,
             search_placeholder: tr
                 .text(kettle_i18n::Text::SettingsSearchPlaceholder)
                 .to_string(),
             no_matches: tr.text(kettle_i18n::Text::SettingsNoMatches).to_string(),
+            scroll_offset: nav.scroll_offset,
             rows: nav
-                .visible_fields(&cats, tr)
+                .visible_fields_for(&cats, &self.cfg, tr)
                 .iter()
                 .map(|&(category, i)| {
                     let f = &cats[category].fields[i];
@@ -842,8 +928,14 @@ impl App {
                     } else if editing {
                         String::new()
                     } else if category == cat && i == fld && nav.capturing {
-                        // Capture prompt on the focused keybind row.
-                        tr.text(kettle_i18n::Text::SettingsPressChord).to_string()
+                        // Capture prompt on the focused keybind row, or why
+                        // its last key was refused.
+                        tr.text(if nav.capture_refused {
+                            kettle_i18n::Text::SettingsCaptureNeedsModifier
+                        } else {
+                            kettle_i18n::Text::SettingsPressChord
+                        })
+                        .to_string()
                     } else {
                         crate::settings::row_value(f, context.clone(), &self.cfg, tr)
                     };
@@ -887,17 +979,34 @@ impl App {
                         } else {
                             crate::settings::field_value_cols(&self.cfg, f, tr)
                         },
+                        toggle_progress: if self.motion_allowed()
+                            && matches!(f.kind, crate::settings::FieldKind::Toggle)
+                            && !context.unavailable(f)
+                        {
+                            let now = std::time::Instant::now();
+                            ws.settings_toggle_anims
+                                .get(f.key)
+                                .and_then(|&(from, to, started)| {
+                                    crate::window_state::settings_toggle_value_at(
+                                        from, to, started, now,
+                                    )
+                                })
+                        } else {
+                            None
+                        },
                     }
                 })
                 .collect(),
             focused_row: nav
-                .visible_fields(&cats, tr)
+                .visible_fields_for(&cats, &self.cfg, tr)
                 .iter()
                 .position(|&identity| identity == (cat, fld))
                 .unwrap_or(0),
-            title: tr.text(active.name).to_string(),
+            title: settings_title(tr, active.name, nav.filter_query()),
             hints: settings_hints(tr, self.cfg.vim_menu_nav),
             reset_label: tr.text(kettle_i18n::Text::SettingsResetButton).to_string(),
+            // Only the painter shows hover (`settings_hover`).
+            hover: None,
             reset_name: active
                 .fields
                 .get(fld)
@@ -909,7 +1018,14 @@ impl App {
                 .unwrap_or_default(),
             footer_note: {
                 let graphics = active.name == kettle_i18n::Text::SettingsCategoryGraphics;
+                let cpu_presenter = ws
+                    .renderer
+                    .as_ref()
+                    .and_then(kettle_render::Renderer::cpu_presenter_name);
                 let active_gpu = graphics.then(|| {
+                    if let Some(presenter) = cpu_presenter {
+                        return tr.settings_active_renderer_cpu(presenter);
+                    }
                     self.gpu
                         .as_ref()
                         .map(|g| {
@@ -931,7 +1047,12 @@ impl App {
                     active_gpu.as_deref(),
                     active.fields.get(fld).map(|f| f.key),
                     blur_unavailable,
-                    ws.settings_restart_pending,
+                    crate::settings::pending_apply(
+                        self.running_graphics.as_ref(),
+                        &self.cfg,
+                        ws.surface_caps
+                            .lacks_for(&self.cfg, blur != crate::settings::BlurState::Unavailable),
+                    ),
                     self.language_change_pending(),
                     match active.fields.get(fld).map(|f| f.key) {
                         Some("agent-display-claude-code") => Some(claude_code_note(
@@ -949,12 +1070,101 @@ impl App {
         })
     }
 
+    /// The Settings layout this window paints and hit-tests.
+    fn settings_layout_for(
+        &self,
+        ws: &WindowState,
+        set: &kettle_render::SettingsOverlay,
+    ) -> kettle_render::SettingsLayout {
+        let (cw, _) = self.menu_cell(ws);
+        let (sw, sh) = ws
+            .renderer
+            .as_ref()
+            .map(|r| {
+                let (w, h) = r.surface_size();
+                (w as f32, h as f32)
+            })
+            .unwrap_or((800.0, 600.0));
+        kettle_render::settings_layout(
+            set,
+            (cw, self.overlay_text_line_height(ws)),
+            (sw, sh),
+            self.overlay_text_cell_width(ws),
+            ws.window
+                .as_ref()
+                .map_or(1.0, |window| window.scale_factor() as f32),
+        )
+    }
+
+    /// What the window's own pointer is over in Settings, for its hover
+    /// feedback alone: the keyboard focus never follows it. `None` while
+    /// [`settings_hover_shows`] says no, and for a pointer outside the
+    /// window or one a control client moves.
+    pub(super) fn settings_hover(
+        &self,
+        ws: &WindowState,
+        set: &kettle_render::SettingsOverlay,
+    ) -> Option<kettle_render::SettingsHover> {
+        if ws.settings_scrollbar_drag.is_some() {
+            return Some(kettle_render::SettingsHover::Scrollbar);
+        }
+        let pointer = ws.native_pointer.filter(|_| settings_hover_shows(ws))?;
+        self.settings_layout_for(ws, set)
+            .hover_at(set, (pointer.x as f32, pointer.y as f32))
+    }
+
+    /// Repaint Settings when the pointer moves onto or off a row, choice,
+    /// Reset or category, compared with the hover last painted, which a
+    /// redraw for a key or a scroll under a still pointer also sets. Only
+    /// the paint changes.
+    pub(super) fn track_settings_hover(&mut self, ws: &mut WindowState) {
+        let hover = self
+            .settings_overlay_projection(ws)
+            .and_then(|set| self.settings_hover(ws, &set));
+        if hover != ws.settings_hover
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
+    }
+
     /// Handle a mouse interaction with the settings overlay. `dir` is
     /// the adjust direction for a field (left-click `+1`, right-click `-1`,
     /// wheel `±1`); a category-tab hit switches category. `is_click` (vs a wheel)
     /// makes a hit OUTSIDE the panel close settings and makes inert hits consume
     /// the event; a wheel outside/inert is left for the modal swallow so a stray
     /// scroll can't dismiss the panel. Returns `true` if the event was consumed.
+    pub(super) fn drag_settings_scrollbar(&mut self, ws: &mut WindowState) -> bool {
+        let Some(grab_offset) = ws.settings_scrollbar_drag else {
+            return false;
+        };
+        if ws.settings_nav.is_none() {
+            ws.settings_scrollbar_drag = None;
+            return false;
+        }
+        let Some(set) = self.settings_overlay_projection(ws) else {
+            return true;
+        };
+        let layout = self.settings_layout_for(ws, &set);
+        if let Some(sb) = kettle_render::settings_scrollbar_geometry(&layout, set.rows.len()) {
+            let next = kettle_render::settings_scrollbar_offset_for_y(
+                &sb,
+                ws.cursor.y as f32,
+                grab_offset,
+            );
+            if let Some(nav) = ws.settings_nav.as_mut()
+                && nav.scroll_offset != Some(next)
+            {
+                nav.scroll_offset = Some(next);
+                ws.accessibility_pending = true;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
+            }
+        }
+        true
+    }
+
     pub(super) fn settings_mouse(
         &mut self,
         ws: &mut WindowState,
@@ -967,6 +1177,15 @@ impl App {
         if ws.settings_text_edit.is_some()
             || ws.settings_nav.as_ref().is_some_and(|nav| nav.capturing)
         {
+            if is_click {
+                ws.settings_text_edit = None;
+                if let Some(nav) = ws.settings_nav.as_mut() {
+                    nav.capturing = false;
+                    nav.capture_refused = false;
+                }
+                end_modal_composition(ws);
+                ws.accessibility_pending = true;
+            }
             if let Some(w) = &ws.window {
                 w.request_redraw();
             }
@@ -975,25 +1194,48 @@ impl App {
         let Some(set) = self.settings_overlay_projection(ws) else {
             return false;
         };
-        let (cw, _) = self.menu_cell(ws);
-        let (sw, sh) = ws
-            .renderer
-            .as_ref()
-            .map(|r| {
-                let (w, h) = r.surface_size();
-                (w as f32, h as f32)
-            })
-            .unwrap_or((800.0, 600.0));
         let (mx, my) = (ws.cursor.x as f32, ws.cursor.y as f32);
-        let layout = kettle_render::settings_layout(
-            &set,
-            (cw, self.overlay_text_line_height(ws)),
-            (sw, sh),
-            self.overlay_text_cell_width(ws),
-            ws.window
-                .as_ref()
-                .map_or(1.0, |window| window.scale_factor() as f32),
-        );
+        let layout = self.settings_layout_for(ws, &set);
+        if is_click
+            && dir > 0
+            && let Some(sb) = kettle_render::settings_scrollbar_geometry(&layout, set.rows.len())
+            && rect_contains(sb.hit_track, mx, my)
+        {
+            let on_thumb = my >= sb.thumb.1 && my <= sb.thumb.1 + sb.thumb.3;
+            let grab_offset = if on_thumb {
+                my - sb.thumb.1
+            } else {
+                sb.thumb.3 * 0.5
+            };
+            ws.settings_scrollbar_drag = Some(grab_offset);
+            if !on_thumb {
+                let next = kettle_render::settings_scrollbar_offset_for_y(&sb, my, grab_offset);
+                if let Some(nav) = ws.settings_nav.as_mut() {
+                    nav.scroll_offset = Some(next);
+                    ws.accessibility_pending = true;
+                }
+            }
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+            return true;
+        }
+        if !is_click && rect_contains(layout.content_rect, mx, my) && layout.max_first > 0 {
+            if let Some(nav) = ws.settings_nav.as_mut() {
+                let cur = nav.scroll_offset.unwrap_or(layout.first_row);
+                let next = cur
+                    .saturating_add_signed(-(dir.signum() as isize))
+                    .min(layout.max_first);
+                if next != cur || nav.scroll_offset != Some(next) {
+                    nav.scroll_offset = Some(next);
+                    ws.accessibility_pending = true;
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
         // Off a primary click, the Reset chip is part of its row.
         let hit = match layout.pointer_hit((mx, my), (!is_click).then_some(dir)) {
             kettle_render::SettingsHit::Reset(index)
@@ -1069,14 +1311,24 @@ impl App {
                     self.settings_reset(ws, &cats, cat, f);
                 }
             }
-            kettle_render::SettingsHit::Field(f) => {
+            kettle_render::SettingsHit::Field(visible_idx) => {
+                let choice_dir = if is_click && dir == 1 {
+                    layout.choice_click_direction(&set, visible_idx, (mx, my))
+                } else {
+                    None
+                };
+                let chip_hit = layout
+                    .rows
+                    .iter()
+                    .find(|row| row.index == visible_idx)
+                    .is_some_and(|row| rect_contains(row.chip_rect, mx, my));
                 let cats = crate::settings::categories(&self.gpu_choices);
                 let identity = ws.settings_nav.as_mut().and_then(|nav| {
                     nav.apply_hit(
                         &cats,
                         &self.cfg,
                         &self.ui_text,
-                        kettle_render::SettingsHit::Field(f),
+                        kettle_render::SettingsHit::Field(visible_idx),
                     )
                 });
                 if let Some((cat, f)) = identity {
@@ -1092,7 +1344,7 @@ impl App {
                         // Keybind + text rows ACTIVATE on click (dir 0 — capture /
                         // open prompt); a wheel just focuses them. A click on the
                         // Theme row opens the theme picker, and a wheel steps it.
-                        // Other value rows cycle.
+                        // Choice chevron clicks step left (-1) or right (+1).
                         let field = &cats[cat].fields[f];
                         let activate =
                             crate::settings::is_keybind(field) || crate::settings::is_text(field);
@@ -1102,8 +1354,14 @@ impl App {
                             }
                         } else if is_click && crate::settings::opens_theme_picker(field) {
                             self.settings_adjust(ws, &cats, cat, f, 0);
+                        } else if !is_click
+                            && (matches!(field.kind, crate::settings::FieldKind::Toggle)
+                                || !chip_hit)
+                        {
+                            // Never flip switches on wheel, and only step non-toggle
+                            // values when the wheel lands directly inside their chip.
                         } else {
-                            self.settings_adjust(ws, &cats, cat, f, dir);
+                            self.settings_adjust(ws, &cats, cat, f, choice_dir.unwrap_or(dir));
                         }
                     }
                 }
@@ -1128,7 +1386,8 @@ impl App {
     /// The titlebar ✕ and Alt+F4 are the exception. They are OS window-destroy
     /// requests rather than Kettle commands, so `WindowEvent::CloseRequested`
     /// reaches this only when [`titlebar_close_consults_policy`] allows it:
-    /// under `always`, or for a one-pane window under `busy-or-multiple`.
+    /// under `always` or the default `busy`, or for a one-pane window under
+    /// `busy-or-multiple`.
     pub(super) fn confirm_close(
         &mut self,
         ws: &mut WindowState,
@@ -1136,21 +1395,17 @@ impl App {
         busy: usize,
         on_confirm: ConfirmAction,
     ) -> bool {
-        let lone_pane = lone_pane_in_scope(ws, scope, &on_confirm);
+        let panes = panes_in_close_scope(ws, &on_confirm);
         let configured_shell = self.cfg.shell.as_deref();
-        // One PTY sample decides whether to ask and names what would stop.
+        // Lazy PTY sample across all closed panes; short-circuits on the first busy pane.
         let sample = std::cell::OnceCell::new();
-        let sample_job = || {
+        let sample_job = || -> (LonePaneJob, Option<u32>) {
             *sample.get_or_init(|| {
-                lone_pane.and_then(|id| ws.mux.panes.get(&id)).map_or(
-                    (LonePaneJob::Unknown, None),
-                    |pane| {
-                        if pane.held {
-                            (LonePaneJob::Idle, None)
-                        } else {
-                            sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell)
-                        }
-                    },
+                close_scope_job(
+                    panes.iter().map(|id| ws.mux.panes.get(id)),
+                    |pane| pane.held,
+                    |pane| sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell),
+                    |pane| pane.term.shell_idle(),
                 )
             })
         };
@@ -1159,9 +1414,7 @@ impl App {
         if !prompt {
             return false;
         }
-        // The busy program's name only, never its arguments. It is private:
-        // neither it nor the body is logged, and ctl diagnostics carry only
-        // the dialog's rectangles and button labels.
+        // Program name only (never args, never logged).
         #[cfg(unix)]
         let program = if scope == 1 {
             sample_job().1.and_then(|pid| {
@@ -1187,10 +1440,15 @@ impl App {
             ConfirmAction::CloseTabHolding(_) => {
                 (Text::ConfirmTitleCloseTab, Text::ConfirmButtonCloseTab)
             }
+            ConfirmAction::CloseOtherTabs { .. } => (
+                Text::ConfirmTitleCloseOtherTabs,
+                Text::ConfirmButtonCloseOtherTabs,
+            ),
             ConfirmAction::ClosePane(_) => {
                 (Text::ConfirmTitleClosePane, Text::ConfirmButtonClosePane)
             }
             ConfirmAction::RebindKeybind { .. }
+            | ConfirmAction::ResetKeybind { .. }
             | ConfirmAction::Paste { .. }
             | ConfirmAction::ReplaceSshHost { .. }
             | ConfirmAction::RemoveSshHost { .. } => return false,
@@ -1214,6 +1472,7 @@ impl App {
                 armed_press: None,
                 space_pressed: None,
                 paste: None,
+                dont_ask_again: Some(false),
             },
         );
         if let Some(w) = &ws.window {
@@ -1281,6 +1540,9 @@ impl App {
                     w.request_redraw();
                 }
             }
+            ConfirmAction::CloseOtherTabs { keep, panes } => {
+                self.close_other_tabs_now(ws, &keep, &panes);
+            }
             ConfirmAction::ClosePane(target) => {
                 // Close the pane the PROMPT was about, not whatever happens to
                 // be focused now. While the prompt was up the target's own
@@ -1329,6 +1591,14 @@ impl App {
                 action_name,
             } => {
                 self.apply_keybind_rebind(trig, act, action_name);
+                self.reconcile_settings_nav(ws);
+                ws.accessibility_pending = true;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
+            }
+            ConfirmAction::ResetKeybind { action_name } => {
+                self.perform_reset_keybind(ws, action_name);
             }
             action @ (ConfirmAction::ReplaceSshHost { .. }
             | ConfirmAction::RemoveSshHost { .. }) => {
@@ -1384,6 +1654,7 @@ impl App {
                 let delta = match scroll {
                     ConfirmScroll::Lines(lines) => lines,
                     ConfirmScroll::Pages(pages) => pages.saturating_mul(page),
+                    ConfirmScroll::HalfPages(halves) => halves.saturating_mul((page / 2).max(1)),
                     ConfirmScroll::Start => isize::MIN,
                     ConfirmScroll::End => isize::MAX,
                 };
@@ -1511,6 +1782,17 @@ impl App {
             return;
         }
 
+        {
+            use kettle_core::Dimensions as _;
+            if let Some(lines) = vi_scroll_lines(key, ws.mods, term.screen_lines()) {
+                // The cursor keeps its place on screen as the view scrolls,
+                // as in vim and Alacritty.
+                let cursor = term.vi_mode_cursor.scroll(&*term, lines);
+                term.vi_mode_cursor = cursor;
+                term.scroll_display(kettle_core::Scroll::Delta(lines));
+                return;
+            }
+        }
         let ch = crate::modal_input::accept_text(text, ws.mods)
             .and_then(|s| s.chars().next())
             .unwrap_or('\0');
@@ -1740,17 +2022,22 @@ impl App {
         text: Option<&str>,
         event_loop: &ActiveEventLoop,
     ) {
+        note_picker_keys(ws);
         if self.modal_editor_key(ws, key) {
             return;
         }
         let cmds = palette_view_entries(
             self.update_notice().as_ref(),
             &self.ui_text,
-            &ws.palette_profiles,
+            ws.palette_profiles.as_deref(),
             self.cfg.broadcast_default,
             &self.cfg.keybinds,
             ws.palette_bound_only,
         );
+        // ↑/↓ and the page keys, and with `vim-menu-nav` Ctrl+J/K (or the
+        // telescope/fzf Ctrl+N/P), move the selection while bare letters
+        // keep typing into the query.
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
         let Some((q, sel)) = ws.palette_input.as_mut() else {
             return;
         };
@@ -1763,16 +2050,18 @@ impl App {
                 crate::modal_input::backspace(q);
                 *sel = 0;
             }
-            Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::Tab) => {
+            // Tab and Shift+Tab step as ↓ and ↑ do.
+            Key::Named(NamedKey::Tab) => {
                 let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
-                if n > 0 {
-                    *sel = (*sel + 1) % n;
-                }
+                *sel = crate::list_keys::wrap_step(*sel, n, !ws.mods.shift_key());
             }
-            Key::Named(NamedKey::ArrowUp) => {
-                let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
-                if n > 0 {
-                    *sel = (*sel + n - 1) % n;
+            _ if list.is_some() => {
+                use crate::list_keys::ListMove;
+                if let Some(page @ (ListMove::PageDown | ListMove::PageUp)) = list {
+                    self.page_picker(ws, page == ListMove::PageDown);
+                } else {
+                    let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
+                    *sel = crate::list_keys::wrap_step(*sel, n, list == Some(ListMove::Next));
                 }
             }
             Key::Named(NamedKey::Enter) => {
@@ -1780,24 +2069,6 @@ impl App {
                 ws.palette_input = None;
                 if let Some(a) = action {
                     self.handle_action(ws, a, event_loop);
-                }
-            }
-            // `vim-menu-nav`: Ctrl+j/Ctrl+k (plus the telescope/fzf
-            // Ctrl+n/Ctrl+p idiom) move the selection, while bare letters keep
-            // typing into the query. Other Ctrl-chords fall through to the
-            // catch-all unchanged.
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
-                let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
-                if n > 0 {
-                    *sel = match s.as_str() {
-                        "j" | "n" => (*sel + 1) % n,
-                        _ => (*sel + n - 1) % n,
-                    };
                 }
             }
             Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
@@ -1839,37 +2110,50 @@ impl App {
         act: Action,
         action_name: &str,
     ) -> bool {
-        let label = trig.label();
-        let stale: Vec<String> = self
-            .cfg
-            .keybinds
-            .iter()
-            .filter(|(t, v)| **v == act && **t != trig)
-            .map(|(t, _)| t.label())
-            .collect();
-        self.cfg.keybinds.retain(|_, v| *v != act);
-        self.cfg.keybinds.insert(trig, act);
-        // The saved line makes this the user's chord on the next reload; mark
-        // it now so `keybind-yield` treats it the same way this session.
-        self.cfg.keybinds_declared.insert(trig);
-        // Persist: unbind the old chord(s), then bind the new one. This
-        // also naturally covers stealing a chord from another action —
-        // appending `trig=action_name` after any earlier `trig=<other>`
-        // line means the last-one-wins reload resolves `trig` to the new
-        // action, matching the live HashMap `insert` above.
         let path = self
             .config_path
             .clone()
             .or_else(kettle_config::Config::default_path);
-        let saved = persist_keybind_rebind(path.as_deref(), &stale, &label, action_name);
-        if !saved {
-            fire_notify(
-                self.ui_text
-                    .text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
-                self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-            );
+        let applied = apply_keybind_rebind_with(
+            &mut self.cfg,
+            path.as_deref(),
+            &self.ui_text,
+            trig,
+            act,
+            action_name,
+        );
+        if applied {
+            self.sync_macos_menu(None);
         }
-        saved
+        applied
+    }
+
+    pub(super) fn apply_keybind_unbind(&mut self, act: Action) -> bool {
+        let path = self
+            .config_path
+            .clone()
+            .or_else(kettle_config::Config::default_path);
+        let applied = apply_keybind_unbind_with(&mut self.cfg, path.as_deref(), &self.ui_text, act);
+        if applied {
+            self.sync_macos_menu(None);
+        }
+        applied
+    }
+
+    pub(super) fn reconcile_settings_nav(&mut self, ws: &mut WindowState) {
+        let cats = crate::settings::categories(&self.gpu_choices);
+        if let Some(nav) = ws.settings_nav.as_mut() {
+            nav.reconcile(&cats, &self.cfg, &self.ui_text);
+        }
+        for other in self.windows.values_mut() {
+            if let Some(nav) = other.settings_nav.as_mut() {
+                nav.reconcile(&cats, &self.cfg, &self.ui_text);
+                other.accessibility_pending = true;
+                if let Some(window) = &other.window {
+                    window.request_redraw();
+                }
+            }
+        }
     }
 
     /// Keyboard routing while the settings overlay is open.
@@ -1911,6 +2195,10 @@ impl App {
             use crate::settings::HotkeyCapture;
             match capture_global_hotkey(key, unmodified_key, held_modifiers(ws), ws.mods) {
                 HotkeyCapture::Pending => return,
+                HotkeyCapture::Refused => {
+                    self.refuse_settings_chord(ws);
+                    return;
+                }
                 HotkeyCapture::Cancel => {}
                 HotkeyCapture::Value(trigger) => {
                     let value =
@@ -1933,6 +2221,25 @@ impl App {
                 }
                 return;
             }
+            if matches!(key, Key::Named(NamedKey::Backspace | NamedKey::Delete))
+                && to_mods(ws.mods).is_empty()
+            {
+                if let Some(action) = crate::settings::keybind_action(&cats[cat].fields[fld])
+                    && let Some(act) = Action::from_name(action)
+                {
+                    self.apply_keybind_unbind(act);
+                }
+                if let Some(n) = ws.settings_nav.as_mut() {
+                    n.capturing = false;
+                    n.capture_refused = false;
+                }
+                self.reconcile_settings_nav(ws);
+                ws.accessibility_pending = true;
+                if let Some(window) = &ws.window {
+                    window.request_redraw();
+                }
+                return;
+            }
             if let Some(kk) = to_kkey(key) {
                 let mods = to_mods(ws.mods);
                 // Refuse a modifier-less binding to a
@@ -1940,14 +2247,10 @@ impl App {
                 // everywhere, persisted, with no in-overlay unbind. Stay in
                 // capture mode and tell the user instead of soft-bricking.
                 if !keybind_chord_is_safe(mods, kk) {
-                    fire_notify(
-                        self.ui_text
-                            .text(kettle_i18n::Text::NotifyTitleKeybindNeedsModifier),
-                        self.ui_text
-                            .text(kettle_i18n::Text::NotifyBodyKeybindModifier),
-                    );
+                    self.refuse_settings_chord(ws);
                     return;
                 }
+                let mut direct_rebind = false;
                 if let Some(action) = crate::settings::keybind_action(&cats[cat].fields[fld])
                     && let Some(act) = Action::from_name(action)
                 {
@@ -1960,51 +2263,35 @@ impl App {
                     if let Some(stolen_from) =
                         self.cfg.keybinds.get(&trig).filter(|v| **v != act).cloned()
                     {
-                        let chord_label = trig.label();
-                        let stolen_name =
-                            crate::settings::confirmation_action_label(&stolen_from, &self.ui_text);
-                        let new_name =
-                            crate::settings::confirmation_action_label(&act, &self.ui_text);
-                        let body = if stolen_name == new_name {
-                            self.ui_text
-                                .text(kettle_i18n::Text::ConfirmRebindGeneric)
-                                .to_string()
-                        } else {
-                            self.ui_text.confirm_rebind_body(&stolen_name, &new_name)
-                        };
+                        let target = act.clone();
                         self.install_confirm_dialog(
                             ws,
-                            ConfirmDialogState {
-                                heading: self.ui_text.confirm_rebind_title(&chord_label),
-                                body,
-                                buttons: vec![
-                                    ConfirmButton::Cancel,
-                                    ConfirmButton::Confirm {
-                                        label: self
-                                            .ui_text
-                                            .text(kettle_i18n::Text::ConfirmButtonReassign)
-                                            .to_string(),
-                                        destructive: false,
-                                    },
-                                ],
-                                focus_idx: 0,
-                                scroll: 0,
-                                armed_press: None,
-                                space_pressed: None,
-                                paste: None,
-                                on_confirm: ConfirmAction::RebindKeybind {
+                            keybind_conflict_dialog(
+                                &trig.label(),
+                                &stolen_from,
+                                &target,
+                                &self.ui_text,
+                                ConfirmAction::RebindKeybind {
                                     trig,
                                     act,
                                     action_name: action,
                                 },
-                            },
+                            ),
                         );
                     } else {
                         self.apply_keybind_rebind(trig, act, action);
+                        direct_rebind = true;
                     }
                 }
                 if let Some(n) = ws.settings_nav.as_mut() {
                     n.capturing = false;
+                }
+                if direct_rebind {
+                    self.reconcile_settings_nav(ws);
+                    ws.accessibility_pending = true;
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
                 }
             }
             return;
@@ -2014,94 +2301,64 @@ impl App {
             return;
         }
 
-        match key {
-            Key::Named(NamedKey::Escape) => {
+        // Chord-capture mode (handled above) already consumed the key, so
+        // capturing a chord like bare `j` (refused anyway) or `Ctrl+d` still
+        // reaches the capture branch. Search may have moved the row.
+        let Some(nav) = ws.settings_nav.as_mut() else {
+            return;
+        };
+        cat = nav.category.min(cats.len() - 1);
+        fld = nav.field.min(cats[cat].fields.len().saturating_sub(1));
+        (nav.category, nav.field) = (cat, fld);
+        let row_visible = nav.filter_query().is_empty()
+            || nav
+                .visible_fields_for(&cats, &self.cfg, &self.ui_text)
+                .contains(&(cat, fld));
+        use crate::settings::RowCommand;
+        // `dispatch_ui_key` sends Space as a character.
+        let command = if confirmation_space_key(key) {
+            Some(RowCommand::Value(crate::settings::ValueKey::Activate))
+        } else {
+            crate::settings::row_command(key, ws.mods, self.cfg.vim_menu_nav)
+        };
+        match command {
+            Some(RowCommand::Close) => {
                 ws.settings_nav = None;
                 self.reset_blink_phase(ws);
-                return;
             }
-            Key::Named(NamedKey::ArrowDown) => {
-                fld = crate::settings::next_enabled_field(&self.cfg, &cats[cat].fields, fld, 1)
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                fld = crate::settings::next_enabled_field(&self.cfg, &cats[cat].fields, fld, -1)
-            }
-            Key::Named(NamedKey::Tab) => {
-                if let Some(nav) = ws.settings_nav.as_mut() {
-                    nav.query = Default::default();
-                }
-                let n = cats.len();
-                cat = if ws.mods.shift_key() {
-                    (cat + n - 1) % n
-                } else {
-                    (cat + 1) % n
-                };
-                fld = 0;
-            }
-            key if confirmation_space_key(key)
-                || matches!(
-                    key,
-                    Key::Named(NamedKey::ArrowRight | NamedKey::ArrowLeft | NamedKey::Enter)
-                ) =>
-            {
-                let dir = match key {
-                    Key::Named(NamedKey::ArrowRight) => 1,
-                    Key::Named(NamedKey::ArrowLeft) => -1,
-                    _ => 0, // Space / Enter = activate (cycle forward / toggle)
-                };
-                self.settings_adjust(ws, &cats, cat, fld, dir);
-            }
-            Key::Named(NamedKey::Delete | NamedKey::Backspace) => {
-                self.settings_reset(ws, &cats, cat, fld);
-            }
-            // `vim-menu-nav`: j/k mirror ↓/↑, h/l mirror ←/→, g/G jump to the
-            // first/last field, Ctrl+d / Ctrl+u move half a page. Chord-capture
-            // mode (handled before this match) already consumed the key, so
-            // capturing a chord like bare `j` (refused anyway) or `Ctrl+d`
-            // still reaches the capture branch.
-            Key::Character(s)
-                if self.cfg.vim_menu_nav && !ws.mods.alt_key() && !ws.mods.super_key() =>
-            {
-                let half = (field_count / 2).max(1);
-                // Case-fold so CapsLock can't kill the nav layer; g-vs-G
-                // derives from the physical Shift state.
-                let folded = s.to_ascii_lowercase();
-                match (folded.as_str(), ws.mods.control_key()) {
-                    ("j", false) => {
-                        fld = crate::settings::next_enabled_field(
-                            &self.cfg,
-                            &cats[cat].fields,
-                            fld,
-                            1,
-                        )
-                    }
-                    ("k", false) => {
-                        fld = crate::settings::next_enabled_field(
-                            &self.cfg,
-                            &cats[cat].fields,
-                            fld,
-                            -1,
-                        )
-                    }
-                    ("g", false) => {
-                        fld = if ws.mods.shift_key() {
-                            field_count - 1
-                        } else {
-                            0
-                        };
-                    }
-                    ("h", false) => self.settings_adjust(ws, &cats, cat, fld, -1),
-                    ("l", false) => self.settings_adjust(ws, &cats, cat, fld, 1),
-                    ("d", true) => fld = (fld + half).min(field_count - 1),
-                    ("u", true) => fld = fld.saturating_sub(half),
-                    _ => {}
+            Some(RowCommand::Move(to)) => nav.move_focus(&cats, &self.cfg, to),
+            Some(RowCommand::Category(next)) => nav.switch_category(&cats, &self.cfg, next),
+            Some(RowCommand::Value(value)) if row_visible => {
+                if let Some(dir) =
+                    crate::settings::value_key_dir(&self.cfg, &cats[cat].fields[fld], value)
+                {
+                    self.settings_adjust(ws, &cats, cat, fld, dir);
                 }
             }
-            _ => {}
+            Some(RowCommand::Reset) if row_visible => self.settings_reset(ws, &cats, cat, fld),
+            Some(RowCommand::Value(_) | RowCommand::Reset) | None => {}
         }
-        if let Some(n) = ws.settings_nav.as_mut() {
-            n.category = cat;
-            n.field = fld;
+    }
+
+    /// A chord capture refused a key without a modifier and goes on
+    /// waiting. The row says so, and assistive technology reads it from the
+    /// row's value; a window not in front, where nobody sees the row, also
+    /// gets a desktop notification.
+    fn refuse_settings_chord(&mut self, ws: &mut WindowState) {
+        if let Some(nav) = ws.settings_nav.as_mut() {
+            nav.capture_refused = true;
+        }
+        if !ws.window_focused {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleKeybindNeedsModifier),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodyKeybindModifier),
+            );
+        }
+        ws.accessibility_pending = true;
+        if let Some(window) = &ws.window {
+            window.request_redraw();
         }
     }
 
@@ -2115,9 +2372,14 @@ impl App {
         if ws.settings_text_edit.is_some() {
             return false;
         }
+        // The page keys move by the rows the panel shows now.
+        let visible_rows = self
+            .settings_overlay_projection(ws)
+            .map_or(0, |set| self.settings_layout_for(ws, &set).rows.len());
         let Some(nav) = ws.settings_nav.as_mut() else {
             return false;
         };
+        nav.visible_rows = visible_rows;
         let cats = crate::settings::categories(&self.gpu_choices);
         match nav.search_key(
             &cats,
@@ -2183,6 +2445,7 @@ impl App {
                 n.category = cat;
                 n.field = fld;
                 n.capturing = true;
+                n.capture_refused = false;
             }
             return;
         }
@@ -2203,6 +2466,8 @@ impl App {
             return;
         }
         // Scope the cfg borrow so reload_config (&mut self) is free.
+        let toggle_key = matches!(field.kind, crate::settings::FieldKind::Toggle)
+            .then(|| (field.key, crate::settings::read_bool(&self.cfg, field.key)));
         let (key_str, new_val) = {
             (
                 if field.key == "theme" {
@@ -2214,6 +2479,38 @@ impl App {
             )
         };
         self.settings_store(ws, key_str, new_val);
+        if let Some((key, prev_on)) = toggle_key {
+            let next_on = crate::settings::read_bool(&self.cfg, key);
+            if next_on != prev_on {
+                self.record_settings_toggle_anim(ws, key, prev_on, next_on);
+            }
+        }
+    }
+
+    pub(super) fn record_settings_toggle_anim(
+        &self,
+        ws: &mut WindowState,
+        key: &'static str,
+        prev_on: bool,
+        next_on: bool,
+    ) {
+        if !self.motion_allowed() {
+            ws.settings_toggle_anims.remove(key);
+            return;
+        }
+        let now = std::time::Instant::now();
+        let start = ws
+            .settings_toggle_anims
+            .get(key)
+            .and_then(|&(from, to, started)| {
+                crate::window_state::settings_toggle_value_at(from, to, started, now)
+            })
+            .unwrap_or(if prev_on { 1.0 } else { 0.0 });
+        let target = if next_on { 1.0 } else { 0.0 };
+        ws.settings_toggle_anims.insert(key, (start, target, now));
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
     }
 
     fn quick_portal_action(&mut self, ws: &mut WindowState, clear: bool) -> bool {
@@ -2257,7 +2554,11 @@ impl App {
     }
 
     /// Reset the focused Settings row to the value a config that does not set
-    /// it would give, through the same write and reload as a change.
+    /// it would give: its lines leave the config file, so the row follows the
+    /// default from then on, as it changes between releases and platforms.
+    /// Where another line still decides the value, the default is written
+    /// after it in the same edit. One atomic edit, then a reload: a failed
+    /// save leaves the file and the value as they were.
     pub(super) fn settings_reset(
         &mut self,
         ws: &mut WindowState,
@@ -2274,8 +2575,95 @@ impl App {
         {
             return;
         }
-        if let Some(value) = crate::settings::default_value(field) {
-            self.settings_store(ws, field.key, value);
+        if let Some(action) = crate::settings::keybind_action(field) {
+            self.reset_keybind_field(ws, action);
+            return;
+        }
+        let Some(value) = crate::settings::default_value(field) else {
+            return;
+        };
+        let fallback = crate::settings::reset_fallback(field, &value);
+        let fallback: Vec<(&str, &str)> = fallback
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        let toggle_key = matches!(field.kind, crate::settings::FieldKind::Toggle)
+            .then(|| (field.key, crate::settings::read_bool(&self.cfg, field.key)));
+        match self.reset_pref(&crate::settings::reset_keys(field), &fallback, |cfg| {
+            crate::settings::holds_default(cfg, field)
+        }) {
+            Ok(ResetSaved::Unchanged) => {}
+            // The file changed, so the reset applies, whether or not its
+            // directory could be synced.
+            Ok(saved) => {
+                self.reload_config(ws);
+                if saved == ResetSaved::NotDurable {
+                    fire_notify(
+                        self.ui_text
+                            .text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+                        self.ui_text
+                            .text(kettle_i18n::Text::NotifyBodySettingNotDurable),
+                    );
+                }
+            }
+            Err(()) => fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            ),
+        }
+        if let Some((key, prev_on)) = toggle_key {
+            let next_on = crate::settings::read_bool(&self.cfg, key);
+            if next_on != prev_on {
+                self.record_settings_toggle_anim(ws, key, prev_on, next_on);
+            }
+        }
+    }
+
+    fn reset_keybind_field(&mut self, ws: &mut WindowState, action_name: &'static str) {
+        if let Some(dialog) =
+            keybind_reset_conflict_dialog(&self.cfg.keybinds, &self.ui_text, action_name)
+        {
+            self.install_confirm_dialog(ws, dialog);
+            return;
+        }
+        self.perform_reset_keybind(ws, action_name);
+    }
+
+    fn perform_reset_keybind(&mut self, ws: &mut WindowState, action_name: &'static str) {
+        let Some(path) = self
+            .config_path
+            .clone()
+            .or_else(kettle_config::Config::default_path)
+        else {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            );
+            return;
+        };
+        match kettle_config::reset_keybind(&path, action_name) {
+            Ok(None) => {}
+            Ok(Some(saved)) => {
+                self.reload_config(ws);
+                if saved.not_durable.is_some() {
+                    fire_notify(
+                        self.ui_text
+                            .text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+                        self.ui_text
+                            .text(kettle_i18n::Text::NotifyBodySettingNotDurable),
+                    );
+                }
+            }
+            Err(_) => fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            ),
         }
     }
 
@@ -2283,11 +2671,11 @@ impl App {
     /// button in the accessibility tree does. Nothing while search, a chord
     /// capture or an inline edit holds the keyboard, as for Delete.
     pub(super) fn settings_reset_selected(&mut self, ws: &mut WindowState) {
-        let Some((cat, fld)) = ws
+        let Some((cat, fld, query_empty)) = ws
             .settings_nav
             .as_ref()
             .filter(|nav| !nav.search_focused && !nav.capturing)
-            .map(|nav| (nav.category, nav.field))
+            .map(|nav| (nav.category, nav.field, nav.filter_query().is_empty()))
         else {
             return;
         };
@@ -2295,9 +2683,15 @@ impl App {
             return;
         }
         let cats = crate::settings::categories(&self.gpu_choices);
-        if cats
-            .get(cat)
-            .is_some_and(|category| fld < category.fields.len())
+        let visible = query_empty
+            || ws.settings_nav.as_ref().is_some_and(|nav| {
+                nav.visible_fields_for(&cats, &self.cfg, &self.ui_text)
+                    .contains(&(cat, fld))
+            });
+        if visible
+            && cats
+                .get(cat)
+                .is_some_and(|category| fld < category.fields.len())
         {
             self.settings_reset(ws, &cats, cat, fld);
         }
@@ -2321,6 +2715,8 @@ impl App {
             return;
         };
         if switch_theme_picker_slot(state, &self.cfg, active, slot, &self.ui_text) {
+            // The list changed: what a hover selected before is gone.
+            note_picker_keys(ws);
             self.sync_theme_preview(ws);
             ws.accessibility_pending = true;
             if let Some(window) = &ws.window {
@@ -2365,8 +2761,9 @@ impl App {
         // The GPU device picker is one row but persists THREE keys
         // (vendor/device/name). "auto" clears the pin; "<vendor>:<device>:<name>"
         // sets it. GPU changes apply on the NEXT launch (the wgpu device/surface
-        // graph can't hot-swap and every window shares one adapter), so we flag
-        // a restart affordance instead of rebuilding the renderer live.
+        // graph can't hot-swap and every window shares one adapter), so the
+        // footer asks for a restart (`settings::pending_apply`) instead of the
+        // renderer being rebuilt live.
         if key_str == "gpu" {
             // Fold all three `persist_pref` results together (false on an
             // unexpected `new_val` shape). A partial or total write failure
@@ -2388,9 +2785,7 @@ impl App {
             } else {
                 false
             };
-            if saved {
-                ws.settings_restart_pending = true;
-            } else {
+            if !saved {
                 fire_notify(
                     self.ui_text
                         .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
@@ -2427,28 +2822,14 @@ impl App {
                     .text(kettle_i18n::Text::NotifyBodyPaddingPartial),
             );
         }
-        // The remaining GPU policy keys (power preference / backend /
-        // force-software) also only take effect on restart.
-        if saved
-            && matches!(
-                key_str,
-                "gpu-power-preference" | "gpu-backend" | "gpu-force-software"
-            )
-        {
-            ws.settings_restart_pending = true;
-        }
-        let surface_setting = matches!(
-            key_str,
-            "background-opacity" | "background-type" | "window-blur"
-        );
+        // The renderer and the remaining GPU policy keys (power preference /
+        // backend / force-software) also only take effect on restart. Winit's
+        // alpha-capable window attribute is fixed at creation: renderer colors
+        // and the surface's alpha mode reload immediately, so only a change
+        // this window was not created able to show (an opaque window turning
+        // translucent, or blur turned on) needs a new window. The footer works
+        // both out from the reloaded config (`settings::pending_apply`).
         self.reload_config(ws);
-        // Winit's alpha-capable window attribute is fixed at creation.
-        // Renderer colors and the surface's alpha mode reload immediately, so
-        // only a change this window was not created able to show (an opaque
-        // window turning translucent, or blur turned on) needs a new window.
-        if saved && surface_setting && ws.surface_caps.lacks_for(&self.cfg) {
-            ws.settings_restart_pending = true;
-        }
         // A theme pick needs no `save_session()`. `persist_pref` above durably
         // writes the config `theme =` line, the single source of truth on restart.
     }
@@ -2542,7 +2923,19 @@ impl App {
         key: &Key,
         text: Option<&str>,
     ) {
+        note_picker_keys(ws);
         if self.modal_editor_key(ws, key) {
+            return;
+        }
+        // As in the palette: ↑/↓, the page keys and, with `vim-menu-nav`,
+        // Ctrl+J/K/N/P move the selection; bare letters keep typing into
+        // the filter.
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
+        if let Some(
+            page @ (crate::list_keys::ListMove::PageDown | crate::list_keys::ListMove::PageUp),
+        ) = list
+        {
+            self.page_picker(ws, page == crate::list_keys::ListMove::PageDown);
             return;
         }
         let layouts = &ws.layout_picker_entries;
@@ -2558,33 +2951,18 @@ impl App {
                 crate::modal_input::backspace(q);
                 *sel = 0;
             }
-            Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::Tab) => {
+            // Tab and Shift+Tab step as ↓ and ↑ do.
+            Key::Named(NamedKey::Tab) => {
                 let n = rank_layouts(q, layouts).len();
-                if n > 0 {
-                    *sel = (*sel + 1) % n;
-                }
+                *sel = crate::list_keys::wrap_step(*sel, n, !ws.mods.shift_key());
             }
-            Key::Named(NamedKey::ArrowUp) => {
+            _ if list.is_some() => {
                 let n = rank_layouts(q, layouts).len();
-                if n > 0 {
-                    *sel = (*sel + n - 1) % n;
-                }
-            }
-            // `vim-menu-nav`: Ctrl+j/k (+ Ctrl+n/p) move the selection; bare
-            // letters keep typing into the filter.
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
-                let n = rank_layouts(q, layouts).len();
-                if n > 0 {
-                    *sel = match s.as_str() {
-                        "j" | "n" => (*sel + 1) % n,
-                        _ => (*sel + n - 1) % n,
-                    };
-                }
+                *sel = crate::list_keys::wrap_step(
+                    *sel,
+                    n,
+                    list == Some(crate::list_keys::ListMove::Next),
+                );
             }
             Key::Named(NamedKey::Enter) => {
                 let ranked = rank_layouts(q, layouts);
@@ -2668,10 +3046,21 @@ impl App {
     /// `sync_theme_preview`); Enter keeps it and Esc restores the theme the
     /// picker opened on.
     pub(super) fn theme_picker_key(&mut self, ws: &mut WindowState, key: &Key, text: Option<&str>) {
+        note_picker_keys(ws);
         if self.modal_editor_key(ws, key) {
             return;
         }
         let save_key = self.theme_picker_key_for(ws);
+        // ↑/↓, the page keys and, with `vim-menu-nav`, Ctrl+J/K/N/P move
+        // the selection; bare letters keep typing into the filter.
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
+        if let Some(
+            page @ (crate::list_keys::ListMove::PageDown | crate::list_keys::ListMove::PageUp),
+        ) = list
+        {
+            self.page_picker(ws, page == crate::list_keys::ListMove::PageDown);
+            return;
+        }
         let Some(state) = ws.theme_picker_input.as_mut() else {
             return;
         };
@@ -2696,14 +3085,6 @@ impl App {
                 crate::modal_input::backspace(&mut state.query);
                 state.selected = 0;
             }
-            Key::Named(NamedKey::ArrowDown) => {
-                let n = count(state);
-                step(state, true, n);
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                let n = count(state);
-                step(state, false, n);
-            }
             // Tab switches sides when the picker has them (see `theme_picker_tab`).
             Key::Named(NamedKey::Tab) => match theme_picker_tab(save_key, ws.mods.shift_key()) {
                 ThemePickerTab::Side(slot) => self.switch_theme_slot(ws, slot),
@@ -2712,14 +3093,9 @@ impl App {
                     step(state, forward, n);
                 }
             },
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
+            _ if list.is_some() => {
                 let n = count(state);
-                step(state, matches!(s.as_str(), "j" | "n"), n);
+                step(state, list == Some(crate::list_keys::ListMove::Next), n);
             }
             Key::Named(NamedKey::Enter) => {
                 let pick = theme_picker_selection(state, &self.ui_text);
@@ -2782,6 +3158,7 @@ impl App {
     }
 
     pub(super) fn ssh_key(&mut self, ws: &mut WindowState, key: &Key, text: Option<&str>) {
+        note_picker_keys(ws);
         if self.modal_editor_key(ws, key) {
             return;
         }
@@ -2792,6 +3169,20 @@ impl App {
                 *selected = ssh_step_selection(&rows, *selected, down);
             }
         };
+        // ↑/↓ and, with `vim-menu-nav`, Ctrl+J/K/N/P step; the page keys
+        // jump among the hosts. Bare letters keep typing the target.
+        match crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav) {
+            Some(crate::list_keys::ListMove::PageDown) => return self.page_picker(ws, true),
+            Some(crate::list_keys::ListMove::PageUp) => return self.page_picker(ws, false),
+            Some(to) => {
+                return step(
+                    ws,
+                    &self.cfg.ssh_hosts,
+                    to == crate::list_keys::ListMove::Next,
+                );
+            }
+            None => {}
+        }
         match key {
             Key::Named(NamedKey::Escape) => {
                 ws.ssh_input = None;
@@ -2803,8 +3194,6 @@ impl App {
                     *selected = 0;
                 }
             }
-            Key::Named(NamedKey::ArrowDown) => step(ws, &self.cfg.ssh_hosts, true),
-            Key::Named(NamedKey::ArrowUp) => step(ws, &self.cfg.ssh_hosts, false),
             Key::Named(NamedKey::Tab) => {
                 // Complete to the highlighted host or alias, not merely the
                 // first fuzzy result, so keyboard navigation and the input line
@@ -2840,14 +3229,6 @@ impl App {
                 // that explains it; an empty launcher has closed.
                 Some(SshEnter::Invalid) | None => {}
             },
-            Key::Character(s)
-                if self.cfg.vim_menu_nav
-                    && ws.mods.control_key()
-                    && !ws.mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
-            {
-                step(ws, &self.cfg.ssh_hosts, matches!(s.as_str(), "j" | "n"));
-            }
             Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
                 if let Some(pasted) = self.modal_clipboard_text(ws)
                     && let Some((query, selected)) = ws.ssh_input.as_mut()
@@ -2909,6 +3290,17 @@ pub enum ConfirmKeyResult {
     Ignore,
 }
 
+/// Whether the pointer's hover shows in Settings: not while a chord capture
+/// or an inline edit holds the input, where a click does nothing, nor under
+/// a dialog, a menu or the theme picker.
+pub(super) fn settings_hover_shows(ws: &WindowState) -> bool {
+    ws.settings_nav.as_ref().is_some_and(|nav| !nav.capturing)
+        && ws.settings_text_edit.is_none()
+        && ws.confirm_dialog.is_none()
+        && ws.context_menu.is_none()
+        && ws.theme_picker_input.is_none()
+}
+
 /// How much a close of the tab at `idx` would take: `(panes, busy)`.
 ///
 /// `busy` counts only panes that are NOT sitting idle at an integrated-shell
@@ -2934,6 +3326,27 @@ pub(super) fn tab_close_scope(ws: &WindowState, idx: usize) -> (usize, usize) {
     (ids.len(), busy)
 }
 
+/// The panes of every tab but `keep`: what Close Other Tabs asks about, and
+/// all it may close.
+pub(super) fn other_tabs_panes(ws: &WindowState, keep: usize) -> Vec<u64> {
+    ws.mux
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|&(idx, _)| idx != keep)
+        .flat_map(|(_, tab)| tab.root.leaf_ids())
+        .collect()
+}
+
+/// How much closing every tab but `keep` would take: `(panes, busy)` across
+/// the others, as [`tab_close_scope`] counts each.
+pub(super) fn other_tabs_close_scope(ws: &WindowState, keep: usize) -> (usize, usize) {
+    (0..ws.mux.tabs.len())
+        .filter(|&idx| idx != keep)
+        .map(|idx| tab_close_scope(ws, idx))
+        .fold((0, 0), |(panes, busy), (p, b)| (panes + p, busy + b))
+}
+
 /// How much closing this whole window would take: `(panes, busy)` across
 /// every tab. Same idle rule as [`tab_close_scope`].
 pub(super) fn window_close_scope(ws: &WindowState) -> (usize, usize) {
@@ -2949,49 +3362,42 @@ pub(super) fn window_close_scope(ws: &WindowState) -> (usize, usize) {
 
 /// Whether a close raises the `ask-before-closing` question.
 ///
-/// The first two questions are deliberately separate. `busy == 0` is the
-/// all-idle skip: nothing is running, so there is nothing to lose and no
-/// reason to interrupt. The single-vs-multiple decision then uses the TOTAL
-/// scope, not the busy count, so a 3-pane tab with one busy pane still
-/// prompts under `multiple-terminals` instead of silently taking all three.
+/// The count rule comes first. `busy == 0` is the all-idle skip: nothing is
+/// running, so there is nothing to lose. The single-vs-multiple decision then
+/// uses the TOTAL scope, not the busy count, so a 3-pane tab with one busy
+/// pane still prompts under `multiple-terminals` instead of silently taking
+/// all three.
 ///
 /// `busy` comes from OSC 133, which counts every shell without integration as
-/// busy, so it cannot tell a lone `sleep 600` from a lone idle prompt. Under
-/// `busy-or-multiple` a close of exactly one pane therefore asks the PTY
-/// instead, through `lone_job`, which is called only then: the other modes
-/// keep their behaviour exactly, and the syscalls run only when they matter.
+/// busy, so it cannot tell a `sleep 600` from an idle prompt. `busy` and
+/// `busy-or-multiple` therefore also ask [`close_scope_job`] through
+/// `any_job`, called only for them, so the syscalls run only when they
+/// matter.
 pub(super) fn close_needs_prompt(
     policy: kettle_config::AskBeforeClosing,
     scope: usize,
     busy: usize,
-    lone_job: impl FnOnce() -> LonePaneJob,
+    any_job: impl FnOnce() -> LonePaneJob,
 ) -> bool {
     if busy > 0 && policy.should_prompt(scope) {
         return true;
     }
-    scope == 1 && policy.asks_for_busy_single_pane() && lone_job() == LonePaneJob::Busy
+    policy.asks_for_busy() && any_job() == LonePaneJob::Busy
 }
 
-/// Whether the titlebar ✕ or Alt+F4 consults `ask-before-closing` at all.
-///
-/// Those gestures are OS window-destroy requests, not Kettle commands. A
-/// window of several panes closes without asking unless the policy is
-/// `always`, because the OSC 133 busy count calls every shell without
-/// integration busy and would put a question on nearly every such window.
-/// A one-pane window under `busy-or-multiple` is decided by the PTY in
-/// [`close_needs_prompt`], which has no such false positive, so the gesture
-/// asks exactly when a program would die: a job the pane's shell started, or
-/// the pane's own program when that is not an interactive shell (a pane
-/// started as `vim` or `ssh`).
+/// Whether the titlebar ✕ or Alt+F4 consults `ask-before-closing`.
+/// `Busy` (default) samples actual PTY foreground jobs across all panes in
+/// `confirm_close`, so idle multi-pane windows close immediately.
 pub(super) fn titlebar_close_consults_policy(
     policy: kettle_config::AskBeforeClosing,
     scope: usize,
 ) -> bool {
-    policy == kettle_config::AskBeforeClosing::Always
-        || (scope == 1 && policy.asks_for_busy_single_pane())
+    use kettle_config::AskBeforeClosing;
+    matches!(policy, AskBeforeClosing::Always | AskBeforeClosing::Busy)
+        || (scope == 1 && policy == AskBeforeClosing::BusyOrMultiple)
 }
 
-/// What the PTY says about the one pane a close would take.
+/// What the PTY says about a pane a close would take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LonePaneJob {
     /// A program other than an idle interactive shell owns the terminal: a
@@ -3001,10 +3407,55 @@ pub(super) enum LonePaneJob {
     /// An interactive shell owns it at its prompt, or the pane's program has
     /// already exited.
     Idle,
-    /// The PTY could not say (or this is Windows). Treated as idle, which is
-    /// what every single-pane close did before `busy-or-multiple`, so a pane
-    /// that cannot be read never gains a question it cannot justify.
+    /// The PTY could not say: always on Windows (ConPTY has no foreground
+    /// process group), and on Unix when the PTY or the child cannot be
+    /// queried, as once the child is gone. [`close_pane_job`] then decides
+    /// from OSC 133.
     Unknown,
+}
+
+/// One pane's answer for a close: the PTY's verdict, or, when the PTY cannot
+/// say, OSC 133's. Such a pane counts as running unless integration shows its
+/// shell idle at a prompt, the rule the `busy` count applies to every pane,
+/// so `busy` never closes a pane silently unless something shows it idle.
+pub(super) fn close_pane_job(
+    sampled: LonePaneJob,
+    shell_idle: impl FnOnce() -> bool,
+) -> LonePaneJob {
+    match sampled {
+        LonePaneJob::Unknown if shell_idle() => LonePaneJob::Idle,
+        LonePaneJob::Unknown => LonePaneJob::Busy,
+        known => known,
+    }
+}
+
+/// What the panes a close would take say together, with the pid behind the
+/// first busy verdict. `Busy` as soon as one pane is ([`close_pane_job`]),
+/// sampling no further; `Idle` when every pane is idle or held; `Unknown`
+/// when the scope holds no live pane, so nothing would be lost. `None` is a
+/// pane id the window no longer has.
+pub(super) fn close_scope_job<P>(
+    panes: impl IntoIterator<Item = Option<P>>,
+    held: impl Fn(&P) -> bool,
+    mut sample: impl FnMut(&P) -> (LonePaneJob, Option<u32>),
+    shell_idle: impl Fn(&P) -> bool,
+) -> (LonePaneJob, Option<u32>) {
+    let mut live = false;
+    for pane in panes.into_iter().flatten() {
+        live = true;
+        if held(&pane) {
+            continue;
+        }
+        let (job, pid) = sample(&pane);
+        if close_pane_job(job, || shell_idle(&pane)) == LonePaneJob::Busy {
+            return (LonePaneJob::Busy, pid);
+        }
+    }
+    if live {
+        (LonePaneJob::Idle, None)
+    } else {
+        (LonePaneJob::Unknown, None)
+    }
 }
 
 /// The close question's body. When one pane would close and the program it
@@ -3151,6 +3602,7 @@ pub(super) fn busy_job_pid(
 
 /// The pane a one-pane close would take, named by the confirm action so it is
 /// the pane the gesture pointed at.
+#[cfg(test)]
 pub(super) fn lone_pane_in_scope(
     ws: &WindowState,
     scope: usize,
@@ -3159,20 +3611,30 @@ pub(super) fn lone_pane_in_scope(
     if scope != 1 {
         return None;
     }
+    let panes = panes_in_close_scope(ws, on_confirm);
+    match panes.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    }
+}
+
+/// Panes that `on_confirm` would close.
+pub(super) fn panes_in_close_scope(ws: &WindowState, on_confirm: &ConfirmAction) -> Vec<u64> {
     match on_confirm {
-        ConfirmAction::ClosePane(id) => Some(*id),
-        ConfirmAction::CloseTabHolding(anchor) => match anchor.as_slice() {
-            [id] => Some(*id),
-            _ => None,
-        },
-        ConfirmAction::CloseWindow { .. } => match ws.mux.panes.keys().collect::<Vec<_>>()[..] {
-            [id] => Some(*id),
-            _ => None,
-        },
+        ConfirmAction::ClosePane(id) => vec![*id],
+        ConfirmAction::CloseTabHolding(anchor) => ws
+            .mux
+            .tab_index_of_any_pane(anchor)
+            .and_then(|idx| ws.mux.tabs.get(idx))
+            .map(|tab| tab.root.leaf_ids())
+            .unwrap_or_else(|| anchor.clone()),
+        ConfirmAction::CloseOtherTabs { panes, .. } => panes.clone(),
+        ConfirmAction::CloseWindow { .. } => ws.mux.panes.keys().copied().collect(),
         ConfirmAction::RebindKeybind { .. }
+        | ConfirmAction::ResetKeybind { .. }
         | ConfirmAction::Paste { .. }
         | ConfirmAction::ReplaceSshHost { .. }
-        | ConfirmAction::RemoveSshHost { .. } => None,
+        | ConfirmAction::RemoveSshHost { .. } => Vec::new(),
     }
 }
 
@@ -3334,6 +3796,9 @@ pub(super) struct ConfirmStops {
     /// A link sits above the buttons. Its stop is `buttons`, and it comes
     /// first in focus order, as it does on screen.
     pub link: bool,
+    /// A "Don't ask again" checkbox sits between the link and the buttons.
+    /// Its stop is the one after the link's (`buttons + link`).
+    pub checkbox: bool,
     /// The buttons are stacked in one column instead of sharing a row.
     pub stacked: bool,
 }
@@ -3354,6 +3819,7 @@ pub(super) fn confirm_dialog_keypress(
         ConfirmStops {
             buttons: num_buttons,
             link: false,
+            checkbox: false,
             stacked: false,
         },
         key,
@@ -3362,12 +3828,14 @@ pub(super) fn confirm_dialog_keypress(
 
 /// [`confirm_dialog_keypress`] for any arrangement of stops.
 ///
-/// Focus order is what is on screen: the link, then the buttons. Tab and
-/// Shift+Tab walk it and wrap. Left and Right walk it and stop at the ends.
-/// Up and Down do the same wherever something sits above or below: always in
-/// a stack of buttons, and between the link and the row under it. Only a
-/// plain row of buttons has nothing vertical to reach, so there Up and Down
-/// scroll the body, as PageUp, PageDown, Home and End do in every dialog.
+/// Focus order is what is on screen: the link, the checkbox, then the
+/// buttons. Tab and Shift+Tab walk it and wrap. Left and Right walk it and
+/// stop at the ends. Up and Down do the same wherever something sits above or
+/// below: always in a stack of buttons, and between the link, the checkbox
+/// and the row under them. Only a plain row of buttons has nothing vertical
+/// to reach, so there Up and Down scroll the body, as PageUp, PageDown, Home
+/// and End do in every dialog. Enter on the checkbox activates it, which
+/// toggles it.
 pub(super) fn confirm_stop_keypress(
     current_focus: usize,
     stops: ConfirmStops,
@@ -3377,17 +3845,23 @@ pub(super) fn confirm_stop_keypress(
     if num_buttons == 0 {
         return ConfirmKeyResult::Cancel;
     }
-    let count = num_buttons + usize::from(stops.link);
+    // The stops above the buttons, in focus order: the link, the checkbox.
+    let lead = usize::from(stops.link) + usize::from(stops.checkbox);
+    let count = num_buttons + lead;
+    let checkbox_stop = num_buttons + usize::from(stops.link);
     // Position in focus order, and the stop at a position.
-    let lead = usize::from(stops.link);
     let position = if stops.link && current_focus == num_buttons {
         0
+    } else if stops.checkbox && current_focus == checkbox_stop {
+        usize::from(stops.link)
     } else {
         current_focus.min(num_buttons - 1) + lead
     };
     let stop_at = |position: usize| {
         if stops.link && position == 0 {
             num_buttons
+        } else if stops.checkbox && position == usize::from(stops.link) {
+            checkbox_stop
         } else {
             position - lead
         }
@@ -3426,18 +3900,19 @@ pub(super) fn confirm_stop_keypress(
                 next()
             }
         }
-        // A row under a link: Up reaches the link from any button, and Down
-        // returns to the first button, the safe one.
-        ConfirmKey::Up if stops.link => {
+        // A row under a link or checkbox: Up climbs to the stop just above
+        // it from any button, and Down from the last stop above returns to
+        // the first button, the safe one.
+        ConfirmKey::Up if lead > 0 => {
             if position == 0 {
                 ConfirmKeyResult::Ignore
             } else {
-                ConfirmKeyResult::Move(num_buttons)
+                ConfirmKeyResult::Move(stop_at(position.min(lead) - 1))
             }
         }
-        ConfirmKey::Down if stops.link => {
-            if position == 0 {
-                ConfirmKeyResult::Move(0)
+        ConfirmKey::Down if lead > 0 => {
+            if position < lead {
+                ConfirmKeyResult::Move(stop_at(position + 1))
             } else {
                 ConfirmKeyResult::Ignore
             }
@@ -3458,6 +3933,8 @@ pub(super) enum ConfirmScroll {
     Lines(isize),
     /// Whole pages of the visible body; the handler knows the page size.
     Pages(isize),
+    /// Half pages, as vim's Ctrl+D and Ctrl+U move.
+    HalfPages(isize),
     Start,
     End,
 }
@@ -3488,9 +3965,10 @@ pub(super) struct ConfirmKeyContext {
 /// logical key and the modifiers.
 ///
 /// A bare letter never sends a raw paste. Access keys need Alt. Under
-/// `vim-menu-nav`, `n` cancels, `h` and `l` move focus, and `y` answers yes
-/// only where yes cannot be the unfiltered text: see
-/// [`ConfirmDialogState::yes_button`].
+/// `vim-menu-nav`, `n` and `q` cancel, `h` and `l` move focus, `j` and `k`
+/// act as Down and Up, `g`/`G` and Ctrl+U/Ctrl+D scroll the body to its
+/// ends and by half pages, and `y` answers yes only where yes cannot be the
+/// unfiltered text: see [`ConfirmDialogState::yes_button`].
 pub(super) fn confirm_key_outcome(
     dialog: &ConfirmDialogState,
     key: &Key,
@@ -3529,17 +4007,37 @@ pub(super) fn confirm_key_outcome(
         Key::Character(letter) if context.vim_menu_nav && !chorded => {
             match letter.to_ascii_lowercase().as_str() {
                 "y" => ConfirmKey::Yes,
-                "n" => ConfirmKey::No,
+                "n" | "q" => ConfirmKey::No,
                 "h" => ConfirmKey::Left,
                 "l" => ConfirmKey::Right,
+                "j" => ConfirmKey::Down,
+                "k" => ConfirmKey::Up,
+                "g" if mods.shift_key() => return ConfirmKeyOutcome::Scroll(ConfirmScroll::End),
+                "g" => return ConfirmKeyOutcome::Scroll(ConfirmScroll::Start),
                 _ => return ConfirmKeyOutcome::Ignore,
             }
+        }
+        Key::Character(letter)
+            if context.vim_menu_nav
+                && mods.control_key()
+                && !mods.alt_key()
+                && !mods.super_key()
+                && !mods.shift_key() =>
+        {
+            return match letter.to_ascii_lowercase().as_str() {
+                "d" => ConfirmKeyOutcome::Scroll(ConfirmScroll::HalfPages(1)),
+                "u" => ConfirmKeyOutcome::Scroll(ConfirmScroll::HalfPages(-1)),
+                "f" => ConfirmKeyOutcome::Scroll(ConfirmScroll::Pages(1)),
+                "b" => ConfirmKeyOutcome::Scroll(ConfirmScroll::Pages(-1)),
+                _ => ConfirmKeyOutcome::Ignore,
+            };
         }
         _ => return ConfirmKeyOutcome::Ignore,
     };
     let stops = ConfirmStops {
         buttons: dialog.buttons.len(),
         link: dialog.link_stop().is_some(),
+        checkbox: dialog.checkbox_stop().is_some(),
         stacked: context.stacked,
     };
     match confirm_stop_keypress(dialog.focus_idx, stops, key) {
@@ -3583,6 +4081,36 @@ pub(super) fn confirm_stop_action(
     }
 }
 
+/// Toggles the optional "Don't ask again" checkbox when `index` targets it.
+pub(super) fn toggle_confirm_checkbox(ws: &mut WindowState, index: usize) -> bool {
+    let Some(dialog) = ws
+        .confirm_dialog
+        .as_mut()
+        .filter(|d| d.checkbox_stop() == Some(index))
+    else {
+        return false;
+    };
+    dialog.dont_ask_again = Some(!dialog.dont_ask_again.unwrap_or(false));
+    dialog.armed_press = None;
+    dialog.space_pressed = None;
+    true
+}
+
+/// Whether confirming `action` should persist `ask-before-closing = never`.
+pub(super) fn should_persist_never_on_confirm(
+    action: &ConfirmAction,
+    dont_ask_checked: bool,
+) -> bool {
+    dont_ask_checked
+        && matches!(
+            action,
+            ConfirmAction::CloseWindow { .. }
+                | ConfirmAction::CloseTabHolding(_)
+                | ConfirmAction::CloseOtherTabs { .. }
+                | ConfirmAction::ClosePane(_)
+        )
+}
+
 /// What the app still does after a stop has answered the question.
 #[derive(Debug)]
 pub(super) enum ConfirmFollowUp {
@@ -3618,6 +4146,7 @@ pub(super) fn answer_confirm_stop(ws: &mut WindowState, index: usize) -> Option<
 /// delivered or refused on its own terms afterwards.
 pub(super) fn cancel_confirm_dialog_in(ws: &mut WindowState) {
     ws.confirm_dialog = None;
+    ws.confirm_hover = None;
     ws.wheel.reset();
     ws.lane_wheel.reset();
     ws.accessibility_pending = true;
@@ -3724,11 +4253,17 @@ pub(super) fn confirm_dialog_overlay(
         pressed_idx: dialog.space_pressed,
         scroll: dialog.scroll,
         detail: paste.map(|paste| paste.detail.clone()),
+        dont_ask_again: dialog.dont_ask_again,
+        dont_ask_again_label: dialog
+            .dont_ask_again
+            .map(|_| tr.text(kettle_i18n::Text::ConfirmDontAskAgain).to_string()),
+        dont_ask_again_hovered: false,
+        link_hovered: false,
     }
 }
 
-/// The focus stop under the pointer: a button, or the link at
-/// `ConfirmDialogLayout::link_stop`.
+/// The focus stop under the pointer: a button, the link at
+/// `ConfirmDialogLayout::link_stop`, or the checkbox at `checkbox_stop`.
 pub(super) fn confirm_dialog_button_hit(
     layout: &kettle_render::ConfirmDialogLayout,
     px: f32,
@@ -3741,6 +4276,10 @@ pub(super) fn confirm_dialog_button_hit(
         .or_else(|| {
             let link = layout.link_stop()?;
             rect_contains(layout.stop_rect(link)?, px, py).then_some(link)
+        })
+        .or_else(|| {
+            let checkbox = layout.checkbox_stop()?;
+            rect_contains(layout.stop_rect(checkbox)?, px, py).then_some(checkbox)
         })
 }
 
@@ -3762,10 +4301,10 @@ pub(super) fn confirm_release_target(
     px: f32,
     py: f32,
 ) -> Option<usize> {
-    let (index, original_rect) = armed?;
-    (layout.stop_rect(index) == Some(original_rect)
-        && confirm_dialog_button_hit(layout, px, py) == Some(index))
-    .then_some(index)
+    let armed = armed?;
+    let reached = confirm_dialog_button_hit(layout, px, py)
+        .and_then(|index| layout.stop_rect(index).map(|rect| (index, rect)));
+    release_button_target(Some(armed), reached).map(|(index, _)| index)
 }
 
 /// Vi-mode UI ownership. Cursor, viewport following, and selection coordinates
@@ -3821,6 +4360,11 @@ pub enum ConfirmAction {
     /// went up. Naming the tab by the panes it held is stable across that; an
     /// empty resolution means the tab is already gone.
     CloseTabHolding(Vec<u64>),
+    /// Close Other Tabs, from the menu of the tab holding any of the panes
+    /// `keep`: close `panes`, the other tabs' panes the question was about,
+    /// and nothing that opened while it was on screen, a tab or a split. Both
+    /// are named by pane ids for the same reason as `CloseTabHolding`.
+    CloseOtherTabs { keep: Vec<u64>, panes: Vec<u64> },
     /// Close this specific pane.
     ///
     /// Carries the id for the same reason: while the prompt is up, the
@@ -3837,6 +4381,9 @@ pub enum ConfirmAction {
         act: Action,
         action_name: &'static str,
     },
+    /// Finish a Settings keybind reset that would reclaim a default chord
+    /// currently bound to a different action.
+    ResetKeybind { action_name: &'static str },
     /// Save `new_target` under the existing SSH host `name`, which the
     /// launcher showed connecting to `old_target`. The write refuses if the
     /// file no longer holds `old_target` for the name.
@@ -3906,6 +4453,8 @@ pub struct ConfirmDialogState {
     /// What only a paste question has: its preview, findings, policy link,
     /// access keys and recommended choice.
     pub paste: Option<Box<PasteQuestion>>,
+    /// Close confirmations show a "Don't ask again" checkbox (`Some(checked)`).
+    pub dont_ask_again: Option<bool>,
 }
 
 /// The parts of a Confirm paste dialog beyond a heading, a body and buttons.
@@ -3932,9 +4481,17 @@ impl ConfirmDialogState {
             .map(|_| self.buttons.len())
     }
 
-    /// Buttons plus the link.
+    /// Focus stop of the optional "Don't ask again" checkbox.
+    pub(super) fn checkbox_stop(&self) -> Option<usize> {
+        self.dont_ask_again
+            .map(|_| self.buttons.len() + usize::from(self.link_stop().is_some()))
+    }
+
+    /// Buttons, link, and optional checkbox.
     pub(super) fn stop_count(&self) -> usize {
-        self.buttons.len() + usize::from(self.link_stop().is_some())
+        self.buttons.len()
+            + usize::from(self.link_stop().is_some())
+            + usize::from(self.dont_ask_again.is_some())
     }
 
     /// The button a bare `y` (`vim-menu-nav`) answers with, if any.
@@ -4099,6 +4656,51 @@ pub(super) fn picker_placeholder(ws: &WindowState, tr: &kettle_i18n::Translator)
     }
 }
 
+/// Where a press reaches `field` to place its caret: anywhere on a picker's
+/// header, else only the editor slot between its prefix and its hint. `cw` is
+/// the field's own cell width (`text_field_cell_width`).
+pub(super) fn text_field_press_rect(field: &kettle_render::TextFieldOverlay, cw: f32) -> Rect {
+    if field.picker_header {
+        field.rect
+    } else {
+        kettle_render::text_field_rects(field, cw)[1]
+    }
+}
+
+#[cfg(test)]
+mod text_field_press_tests {
+    use super::text_field_press_rect;
+
+    /// A picker's whole header places the caret; title edit and a Settings
+    /// value take a press only between their prefix and hint.
+    #[test]
+    fn a_press_reaches_a_picker_header_whole_and_a_field_between_its_labels() {
+        let mut field = kettle_render::TextFieldOverlay {
+            picker_header: false,
+            placeholder: String::new(),
+            text: "query".into(),
+            cursor_byte: 0,
+            selection: None,
+            horizontal_scroll: 0,
+            rect: (100.0, 20.0, 400.0, 24.0),
+            prefix: "Tab: ".into(),
+            hint: "Esc".into(),
+            accent_palette: 3,
+        };
+        assert_eq!(
+            text_field_press_rect(&field, 10.0),
+            kettle_render::text_field_rects(&field, 10.0)[1]
+        );
+        // The hint keeps a two-column gap at the field's right edge.
+        assert_eq!(
+            text_field_press_rect(&field, 10.0),
+            (150.0, 20.0, 300.0, 24.0)
+        );
+        field.picker_header = true;
+        assert_eq!(text_field_press_rect(&field, 10.0), field.rect);
+    }
+}
+
 pub(super) fn modal_editor(ws: &WindowState) -> Option<&crate::text_editor::TextEditor> {
     if ws.confirm_dialog.is_some() || ws.context_menu.is_some() {
         return None;
@@ -4158,30 +4760,287 @@ pub(super) fn reset_modal_results(ws: &mut WindowState) {
     }
 }
 
+fn keybind_save_outcome(
+    result: std::io::Result<Option<kettle_config::ConfigSaved>>,
+    op: &str,
+) -> KeybindSaveOutcome {
+    match result {
+        Ok(Some(saved)) if saved.not_durable.is_some() => KeybindSaveOutcome::NotDurable,
+        Ok(_) => KeybindSaveOutcome::Saved,
+        Err(e) => {
+            log::warn!("{op} failed: {e}");
+            KeybindSaveOutcome::Failed
+        }
+    }
+}
+
+pub(super) fn persist_keybind_rebind_outcome(
+    path: Option<&std::path::Path>,
+    stale: &[String],
+    label: &str,
+    action_name: &str,
+) -> KeybindSaveOutcome {
+    let Some(path) = path else {
+        log::warn!(
+            "apply_keybind_rebind: no config path resolved \
+             (set $XDG_CONFIG_HOME or pass --config)"
+        );
+        return KeybindSaveOutcome::Failed;
+    };
+
+    keybind_save_outcome(
+        kettle_config::rebind_keybind_reporting(path, stale, label, action_name).map(Some),
+        &format!("rebind_keybind({label}={action_name})"),
+    )
+}
+
+#[cfg(test)]
 pub(super) fn persist_keybind_rebind(
     path: Option<&std::path::Path>,
     stale: &[String],
     label: &str,
     action_name: &str,
 ) -> bool {
+    matches!(
+        persist_keybind_rebind_outcome(path, stale, label, action_name),
+        KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeybindSaveOutcome {
+    Saved,
+    NotDurable,
+    Failed,
+}
+
+pub(super) fn persist_keybind_unbind_outcome(
+    path: Option<&std::path::Path>,
+    stale: &[String],
+) -> KeybindSaveOutcome {
     let Some(path) = path else {
         log::warn!(
-            "apply_keybind_rebind: no config path resolved \
+            "apply_keybind_unbind: no config path resolved \
              (set $XDG_CONFIG_HOME or pass --config)"
         );
-        return false;
+        return KeybindSaveOutcome::Failed;
     };
 
-    match kettle_config::rebind_keybind(path, stale, label, action_name) {
-        Ok(_) => true,
-        Err(e) => {
-            log::warn!("rebind_keybind({label}={action_name}) failed: {e}");
+    keybind_save_outcome(
+        kettle_config::unbind_keybinds(path, stale),
+        &format!("unbind_keybinds({stale:?})"),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn persist_keybind_unbind(path: Option<&std::path::Path>, stale: &[String]) -> bool {
+    matches!(
+        persist_keybind_unbind_outcome(path, stale),
+        KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable
+    )
+}
+
+fn finish_keybind_save(
+    ui_text: &kettle_i18n::Translator,
+    outcome: KeybindSaveOutcome,
+    apply_live: impl FnOnce(),
+) -> bool {
+    match outcome {
+        KeybindSaveOutcome::Failed => {
+            fire_notify(
+                ui_text.text(kettle_i18n::Text::NotifyTitleKeybindNotSaved),
+                ui_text.text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            );
             false
+        }
+        KeybindSaveOutcome::Saved | KeybindSaveOutcome::NotDurable => {
+            apply_live();
+            if outcome == KeybindSaveOutcome::NotDurable {
+                fire_notify(
+                    ui_text.text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+                    ui_text.text(kettle_i18n::Text::NotifyBodySettingNotDurable),
+                );
+            }
+            true
         }
     }
 }
 
-/// The modal text fields `dispatch_ui_key` can drive, in the precedence the
+pub(super) fn apply_keybind_rebind_outcome(
+    cfg: &mut kettle_config::Config,
+    ui_text: &kettle_i18n::Translator,
+    outcome: KeybindSaveOutcome,
+    trig: Trigger,
+    act: Action,
+) -> bool {
+    finish_keybind_save(ui_text, outcome, || {
+        cfg.keybinds.retain(|_, v| *v != act);
+        cfg.keybinds.insert(trig, act);
+        cfg.keybinds_declared.insert(trig);
+    })
+}
+
+pub(super) fn apply_keybind_rebind_with(
+    cfg: &mut kettle_config::Config,
+    path: Option<&std::path::Path>,
+    ui_text: &kettle_i18n::Translator,
+    trig: Trigger,
+    act: Action,
+    action_name: &str,
+) -> bool {
+    let label = trig.label();
+    let stale: Vec<String> = cfg
+        .keybinds
+        .iter()
+        .filter(|(t, v)| **v == act && **t != trig)
+        .map(|(t, _)| t.label())
+        .collect();
+    // Persist first so live keybinds and the macOS menu bar never drift ahead
+    // of disk when the config write fails or is rejected.
+    let outcome = persist_keybind_rebind_outcome(path, &stale, &label, action_name);
+    apply_keybind_rebind_outcome(cfg, ui_text, outcome, trig, act)
+}
+
+pub(super) fn apply_keybind_unbind_with(
+    cfg: &mut kettle_config::Config,
+    path: Option<&std::path::Path>,
+    ui_text: &kettle_i18n::Translator,
+    act: Action,
+) -> bool {
+    let mut stale: Vec<String> = cfg
+        .keybinds
+        .iter()
+        .filter(|(_, v)| **v == act)
+        .map(|(t, _)| t.label())
+        .collect();
+    stale.sort();
+    if stale.is_empty() {
+        return true;
+    }
+    let outcome = persist_keybind_unbind_outcome(path, &stale);
+    finish_keybind_save(ui_text, outcome, || {
+        cfg.keybinds.retain(|t, v| {
+            if *v == act {
+                cfg.keybinds_declared.insert(*t);
+                false
+            } else {
+                true
+            }
+        });
+    })
+}
+
+fn keybind_conflict_dialog(
+    chord_label: &str,
+    stolen_from: &Action,
+    target: &Action,
+    ui_text: &kettle_i18n::Translator,
+    on_confirm: ConfirmAction,
+) -> ConfirmDialogState {
+    let stolen_name = crate::settings::confirmation_action_label(stolen_from, ui_text);
+    let new_name = crate::settings::confirmation_action_label(target, ui_text);
+    let body = if stolen_name == new_name {
+        ui_text
+            .text(kettle_i18n::Text::ConfirmRebindGeneric)
+            .to_string()
+    } else {
+        ui_text.confirm_rebind_body(&stolen_name, &new_name)
+    };
+    ConfirmDialogState {
+        heading: ui_text.confirm_rebind_title(chord_label),
+        body,
+        buttons: vec![
+            ConfirmButton::Cancel,
+            ConfirmButton::Confirm {
+                label: ui_text
+                    .text(kettle_i18n::Text::ConfirmButtonReassign)
+                    .to_string(),
+                destructive: false,
+            },
+        ],
+        focus_idx: 0,
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+        on_confirm,
+    }
+}
+
+pub(super) fn keybind_reset_conflict_dialog(
+    keybinds: &kettle_config::Bindings,
+    ui_text: &kettle_i18n::Translator,
+    action_name: &'static str,
+) -> Option<ConfirmDialogState> {
+    let act = Action::from_name(action_name)?;
+    let mut conflicts: Vec<(String, Action)> = kettle_config::keybinds::defaults()
+        .into_iter()
+        .filter(|(_, default_act)| *default_act == act)
+        .filter_map(|(trig, _)| {
+            keybinds
+                .get(&trig)
+                .filter(|bound| **bound != act)
+                .map(|bound| (trig.label(), bound.clone()))
+        })
+        .collect();
+    conflicts.sort_by(|a, b| a.0.cmp(&b.0));
+    if conflicts.is_empty() {
+        return None;
+    }
+    if conflicts.len() == 1 {
+        let (chord_label, stolen_from) = conflicts.into_iter().next()?;
+        return Some(keybind_conflict_dialog(
+            &chord_label,
+            &stolen_from,
+            &act,
+            ui_text,
+            ConfirmAction::ResetKeybind { action_name },
+        ));
+    }
+    let chords = conflicts
+        .iter()
+        .map(|(label, _)| label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let new_name = crate::settings::confirmation_action_label(&act, ui_text);
+    let lines: Vec<String> = conflicts
+        .iter()
+        .map(|(chord_label, stolen_from)| {
+            let stolen_name = crate::settings::confirmation_action_label(stolen_from, ui_text);
+            if stolen_name == new_name {
+                format!(
+                    "{chord_label}: {}",
+                    ui_text.text(kettle_i18n::Text::ConfirmRebindGeneric)
+                )
+            } else {
+                ui_text.confirm_rebind(chord_label, &stolen_name, &new_name)
+            }
+        })
+        .collect();
+    Some(ConfirmDialogState {
+        heading: ui_text.confirm_rebind_title(&chords),
+        body: lines.join("\n"),
+        buttons: vec![
+            ConfirmButton::Cancel,
+            ConfirmButton::Confirm {
+                label: ui_text
+                    .text(kettle_i18n::Text::ConfirmButtonReassign)
+                    .to_string(),
+                destructive: false,
+            },
+        ],
+        focus_idx: 0,
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+        on_confirm: ConfirmAction::ResetKeybind { action_name },
+    })
+}
+
+/// The modal surfaces `dispatch_ui_key` can drive, in the precedence the
 /// real `KeyboardInput` arm applies.
 ///
 /// An enum rather than strings so the dispatch `match` is exhaustive: adding a
@@ -4192,6 +5051,7 @@ pub(super) fn persist_keybind_rebind(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextModal {
     Confirm,
+    ContextMenu,
     Hint,
     Palette,
     ThemePicker,
@@ -4209,6 +5069,7 @@ impl TextModal {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Confirm => "confirm",
+            Self::ContextMenu => "context_menu",
             Self::Hint => "hint_mode",
             Self::Palette => "palette",
             Self::ThemePicker => "theme_picker",
@@ -4223,11 +5084,12 @@ impl TextModal {
     }
 }
 
-/// The supported text surface owned by the same modal as a real key event.
+/// The supported surface owned by the same modal as a real key event.
 pub(super) fn open_text_modal(ws: &WindowState) -> Option<TextModal> {
     Some(match top_modal(ws)? {
         KeyModal::ConfirmDialog => TextModal::Confirm,
-        KeyModal::ContextMenu | KeyModal::ViMode => return None,
+        KeyModal::ContextMenu => TextModal::ContextMenu,
+        KeyModal::ViMode => return None,
         KeyModal::Hint => TextModal::Hint,
         KeyModal::Palette => TextModal::Palette,
         KeyModal::ThemePicker => TextModal::ThemePicker,
@@ -4298,10 +5160,11 @@ impl App {
         // selection drag here so later motion cannot keep extending or
         // autoscrolling behind Command Palette, Settings, SSH, or title edit.
         self.finish_selection_gesture(ws);
-        // A card held under a modal that opened is not clicked, even if the
-        // modal is gone by the release.
+        // Cancel presses under the modal even if it closes before the release.
         ws.card_press = None;
         ws.scrollback_pill_press = None;
+        ws.cancel_button_presses();
+        ws.tab_hint_peek.suppress();
         ws.dragging_split = None;
         ws.pane_drag = None;
         // The modal that opens takes the keyboard from a preview lane, even
@@ -4347,7 +5210,7 @@ impl App {
     /// routing, focus-follows-mouse, and file drops keep using
     /// `any_modal_open`, because search does own the keyboard.
     pub(super) fn pointer_modal_open(&self, ws: &WindowState) -> bool {
-        self.non_search_modal_open(ws) || ws.preview_overlay.is_some()
+        modal_owns_pointer(ws)
     }
 
     /// Every modal that owns the keyboard and more: the search bar as well
@@ -4362,21 +5225,31 @@ impl App {
     /// `any_modal_open` and `pointer_modal_open` derive from, so the two
     /// cannot drift apart on anything but search.
     pub(super) fn non_search_modal_open(&self, ws: &WindowState) -> bool {
-        ws.palette_input.is_some()
-            || ws.settings_nav.is_some()
-            || ws.layout_picker_input.is_some()
-            || ws.theme_picker_input.is_some()
-            || ws.hint_state.is_some()
-            || ws.ssh_input.is_some()
-            || ws.context_menu.is_some()
-            || ws.editing_title.is_some()
-            || ws.vi_mode.is_some()
-            // The confirm dialog is a modal too. Its keys have a dedicated
-            // priority branch, but mouse, scroll, and cursor gating read this
-            // list. Without it, clicks fall through to the terminal behind a
-            // "Quit?" / "Close pane?" prompt.
-            || ws.confirm_dialog.is_some()
+        non_search_modal(ws)
     }
+}
+
+/// `App::pointer_modal_open`, for code that has only the window.
+pub(super) fn modal_owns_pointer(ws: &WindowState) -> bool {
+    non_search_modal(ws) || ws.preview_overlay.is_some()
+}
+
+/// `App::non_search_modal_open`, for code that has only the window.
+pub(super) fn non_search_modal(ws: &WindowState) -> bool {
+    ws.palette_input.is_some()
+        || ws.settings_nav.is_some()
+        || ws.layout_picker_input.is_some()
+        || ws.theme_picker_input.is_some()
+        || ws.hint_state.is_some()
+        || ws.ssh_input.is_some()
+        || ws.context_menu.is_some()
+        || ws.editing_title.is_some()
+        || ws.vi_mode.is_some()
+        // The confirm dialog is a modal too. Its keys have a dedicated
+        // priority branch, but mouse, scroll, and cursor gating read this
+        // list. Without it, clicks fall through to the terminal behind a
+        // "Quit?" / "Close pane?" prompt.
+        || ws.confirm_dialog.is_some()
 }
 
 pub(super) fn confirmation_button_action(
@@ -4424,6 +5297,37 @@ pub(super) fn vi_visual_kind(
         && !mods.super_key()
         && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("v") || c == "\u{16}");
     ctrl_v.then_some(SelectionType::Block)
+}
+
+/// How many lines a vi-mode scroll key moves the view and the vi cursor
+/// together, counted up as `Scroll::Delta` counts them: Ctrl+U and Ctrl+D
+/// half a screen of `screen_lines`, Ctrl+B or Page Up and Ctrl+F or Page
+/// Down a whole one, as in vim. `None` for any other key.
+pub(super) fn vi_scroll_lines(
+    key: &Key,
+    mods: winit::keyboard::ModifiersState,
+    screen_lines: usize,
+) -> Option<i32> {
+    let screen = i32::try_from(screen_lines).unwrap_or(i32::MAX).max(1);
+    let half = (screen / 2).max(1);
+    if mods.alt_key() || mods.super_key() {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::PageUp) if !mods.control_key() => Some(screen),
+        Key::Named(NamedKey::PageDown) if !mods.control_key() => Some(-screen),
+        // Some platforms report a Control chord as its C0 character.
+        Key::Character(c) if mods.control_key() && !mods.shift_key() => {
+            match c.to_ascii_lowercase().as_str() {
+                "u" | "\u{15}" => Some(half),
+                "d" | "\u{4}" => Some(-half),
+                "b" | "\u{2}" => Some(screen),
+                "f" | "\u{6}" => Some(-screen),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Start, switch or end vi mode's visual selection at the vi `cursor`, and

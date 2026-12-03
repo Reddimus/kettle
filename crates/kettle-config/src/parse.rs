@@ -43,7 +43,7 @@ pub struct Entry {
 ///   * only the outermost pair is removed, so `""` becomes an intentionally
 ///     empty value, and inner quotes survive verbatim in values that need
 ///     them, such as a shell command.
-fn unquote(value: &str) -> &str {
+pub(crate) fn unquote(value: &str) -> &str {
     let bytes = value.as_bytes();
     if bytes.len() >= 2 {
         let first = bytes[0];
@@ -150,6 +150,14 @@ impl Section {
             // here.
             _ => false,
         }
+    }
+
+    pub(crate) fn in_keybindings(&self) -> bool {
+        !self.unknown
+            && self
+                .path
+                .as_ref()
+                .is_some_and(|path| path.first().is_some_and(|name| name == "keybindings"))
     }
 }
 

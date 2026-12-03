@@ -4,7 +4,9 @@
 
 `kettle-media` is a leaf crate whose only dependency is `sha2`. It opens no files and starts no process
 itself: its client reaches the filesystem and the worker only through a platform its caller supplies.
-The public model uses eight job kinds. Input limits apply when validating or encoding a job
+The public model uses nine job kinds (`Auto`, `Mermaid`, `Svg`, `Raster`,
+`MarkdownDiagrams`, `VideoProbe`, `VideoStills`, `CachedThumbnail`, and
+`PdfPage`). Input limits apply when validating or encoding a job
 and when decoding its frame. For paths, the worker later checks the opened object's size and
 permissions using the job kind's input cap. External attestations are declarations from the
 caller, not proof established by this crate.
@@ -17,8 +19,8 @@ frame kind to an external request makes decoding fail.
 The worker answers Ready only after setup. `check_ready` compares version, source hash and
 protocol version, requiring the local protocol too. It returns RestartRequired on mismatch.
 `check_peer_failure(UnknownMethod)` returns ReverseSkew with the older-GUI wording. Neither
-helper retries. State sequencing and verification of which spawned worker supplied a reply
-belong to P2.
+helper retries. The GUI's worker launcher owns setup sequencing and
+verification of which spawned worker supplied a reply.
 
 Callers outside the GUI never speak this protocol. `kettle show` and
 `kettle_show` send the control method `show` (inline `mermaid` text, or a
@@ -167,8 +169,9 @@ owned storage. That pass checks trailing bytes too. The second pass measures eac
 byte copy and list capacity. The per-direction budgets include list element storage, rather
 than treating serialized length as the only allocation bound. Allocation statistics do not
 measure allocator rounding, caller-owned input or simultaneous stream buffering. Stream
-readers buffer at most one capped frame and then invoke the same decoder. P2 must include
-both that buffer and the owned result in footprint accounting.
+readers buffer at most one capped frame and then invoke the same decoder; the
+worker process counts both that buffer and the owned result toward its
+footprint accounting.
 
 ## Digest
 
@@ -185,19 +188,19 @@ if present: dev, ino, size, mtime seconds, mtime nanoseconds
 
 The four first identity fields are eight bytes each, nanoseconds four bytes. This prevents
 identical bytes read from different file versions from sharing a path cache key. The caller
-supplies metadata from the held source descriptor. P2 must prove unchanged identity and
-content while reading. SHA-256 here does not establish file authorization or worker identity.
+supplies metadata from the held source descriptor and proves unchanged identity
+and content while reading. SHA-256 here does not establish file authorization or worker identity.
 
-## Fixed failures and unspecified bounds
+## Fixed failures and bounds
 
 Failure bytes 0 through 27 are pinned in `FailureCode` and round-trip tests. `code`, `reason`
 and `model_message` map applicable cases to the model-facing error contract. Failures carry
 no source, path, parser diagnostic or other input. WorkerUnavailable is the added fixed
 reason for a missing or unverifiable worker. SandboxUnavailable (27) is `backend_unavailable`
 with reason `sandbox`: the worker could not confine itself, so it decodes no video and draws no PDF, HEIF or AVIF still. Codec/backend identities and platform package
-hints are future bounded provider data, not free-form strings accepted in P1 failures.
+hints stay out of failure strings, and free-form failure payloads are refused.
 
-The plan leaves some small metadata bounds unspecified. P1 chooses 64 bytes each for version
+The wire protocol caps string/list metadata at 64 bytes each for version
 and source hash hex, 32 uncovered script names of 64 UTF-8 bytes, and at most 16 warnings from four
 fixed variants. Native path length is a byte limit on both supported encodings. Empty build
 names and hashes are refused; hex letter case is preserved, and exact build equality is
@@ -1050,7 +1053,7 @@ ratio, then, without a crop, within 1024 pixels a side and 1,048,576 pixels
 (`MAX_SVG_RENDERED_EDGE`, `MAX_SVG_RENDERED_PIXELS`); the result may be
 smaller than the box. A crop selects target-box pixels around the centered
 image at the full fitted size, and must itself fit those limits, or it is
-`BadParams`. Before the canvas is allocated, the following resvg 0.49.0
+`BadParams`. Before the canvas is allocated, the following resvg 0.50.0
 surfaces are counted, each time they are used, against 4,194,304 pixels
 (`MAX_SVG_LAYER_PIXELS`):
 
@@ -1152,18 +1155,17 @@ Explicit font reads, per-job setup and shaping are inside the job deadline.
 The digest still identifies source content and identity, not the pixels,
 theme or fallback font bytes; a future render cache must also key those inputs.
 
-## P2 boundary and separate worker decision
+## Separate worker process boundary
 
 Production uses a separate O3 `kettle-media-worker` executable. The parent resolves it only
 from its installation and verifies it as above, and validates build equality after startup.
 No search through PATH or cwd, and no re-exec of the terminal for the new worker.
 
-P2 adds the spawn/deadline/footprint/reap client, the heavy safe renderer and the actual worker
-binary. It owns setup sequencing, one startup-only retry, no retry after Ready, fd sweep and
-non-dumpable setup, minimal environment, neutral cwd, null stderr, process groups, rlimits,
-self-sandbox, bounded pipe progress, aggregate child/decoder footprint monitoring and bounded
-reaping/abandonment. It must enforce decoded-raster caps before codec allocation, device and
-preview-account caps before upload, SVG amplification caps, source identity and no-write
-policy. It also measures the separate worker's size, spawn-ready time and hostile footprint,
-and verifies atomic two-binary packaging/update behavior. Renderer/platform acceptance,
-installation identity and those resource budgets are not proved by P1's fixture.
+`kettle-media-worker` and the GUI client own the spawn/deadline/footprint/reap lifecycle,
+safe decoding (`kettle-media-render`), and contained video/still decoding (`kettle-media-native`):
+setup sequencing, one startup-only retry, no retry after Ready, fd sweep and non-dumpable setup,
+minimal environment, neutral cwd, null stderr, process groups, rlimits, self-sandbox, bounded pipe
+progress, aggregate child/decoder footprint monitoring, and bounded reaping/abandonment. They enforce
+decoded-raster caps before codec allocation, device and preview-account caps before upload, SVG
+amplification caps, source identity revalidation, and a no-write policy, alongside atomic two-binary
+packaging and update checks.

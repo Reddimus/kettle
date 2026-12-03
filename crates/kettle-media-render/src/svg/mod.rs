@@ -275,7 +275,11 @@ pub(crate) fn render_label(text: &str, size: u32) -> Result<(u32, u32, Vec<u8>),
         usvg::Tree::from_str(&text_svg(size * 16, ""), &options)
             .map_err(|_| FailureCode::RenderParse)
     })?;
-    let right = probe.root().abs_bounding_box().right();
+    let right = probe
+        .root()
+        .abs_bounding_box()
+        .ok_or(FailureCode::RenderParse)?
+        .right();
     if !right.is_finite() || right <= 0.0 {
         return Err(FailureCode::RenderParse);
     }

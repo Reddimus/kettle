@@ -70,6 +70,28 @@ updates:
       - dependency-name: "objc2-foundation"
       - dependency-name: "block2"
 
+  # Standalone fuzzing workspace at /fuzz (`fuzz/Cargo.lock`). Keeps fuzzed
+  # parsers aligned with current patches and out of stale advisories.
+  - package-ecosystem: cargo
+    directory: "/fuzz"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - rust
+    commit-message:
+      prefix: "deps"
+      include: scope
+    groups:
+      cargo-patch-and-minor:
+        update-types:
+          - patch
+          - minor
+
   # GitHub Actions used across the workflow set. Same weekly cadence so the
   # review surface lands together; version comments keep SHA pins updateable.
   - package-ecosystem: github-actions

@@ -15,7 +15,7 @@ pub const MAX_IMAGE_DIM: u32 = 8192;
 /// pathological shapes; the byte cap limits any one retained image to 64 MiB.
 pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DecodeError {
     InvalidImage,
     NoSpace,

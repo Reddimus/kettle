@@ -809,7 +809,7 @@ fn reopened_search_selects_the_remembered_query() {
 }
 
 #[test]
-fn non_text_modals_block_control_plane_typing_into_search() {
+fn vi_mode_and_context_menu_take_control_plane_keys_before_search() {
     use super::{ContextMenuState, TextModal, ViState, open_text_modal};
 
     let mut ws = WindowState::new(1, Mux::new());
@@ -837,13 +837,13 @@ fn non_text_modals_block_control_plane_typing_into_search() {
     });
     assert_eq!(
         open_text_modal(&ws),
-        None,
+        Some(TextModal::ContextMenu),
         "the menu owns the keyboard above vi"
     );
     ws.vi_mode = None;
     assert_eq!(
         open_text_modal(&ws),
-        None,
+        Some(TextModal::ContextMenu),
         "the menu also blocks search alone"
     );
     ws.context_menu = None;
@@ -1176,20 +1176,29 @@ fn assert_scrollback_search_survives_continuous_output(wrapped: bool) {
         let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
         term.resize(kettle_core::term::TermSize::new(20, 24));
         term.grid_mut().update_history(10_000);
-        parser.advance(&mut *term, "plain\r\n".repeat(6_000).as_bytes());
-        assert!(term.topmost_line().0 < -5_500);
-        // Short soft-wrapped groups let the nearby range finish in one work slice.
-        for line in term.topmost_line().0..term.bottommost_line().0 {
-            if line % 5 != 0 {
-                term.grid_mut()[Line(line)][Column(19)]
+        // Six thousand rows of "plain", each edited while it is still on
+        // screen: older history rows are stored apart and are not written
+        // in place. Once all are printed, row `i` is `Line(i - 5_977)`.
+        // Short soft-wrapped groups let the nearby range finish in one work
+        // slice, and one row holds the needle.
+        let target: i32 = if wrapped { -5_500 } else { -500 };
+        for i in 0..6_000i32 {
+            parser.advance(&mut *term, b"plain\r\n");
+            let row = Line(term.grid().cursor.point.line.0 - 1);
+            let line = i - 5_977;
+            if line % 5 != 0 && line < 23 {
+                term.grid_mut()[row][Column(19)]
                     .flags
                     .insert(kettle_core::Flags::WRAPLINE);
             }
+            if line == target {
+                for (column, ch) in "needle".chars().enumerate() {
+                    term.grid_mut()[row][Column(column)].c = ch;
+                }
+            }
         }
-        let target = if wrapped { -5_500 } else { -500 };
-        for (column, ch) in "needle".chars().enumerate() {
-            term.grid_mut()[Line(target)][Column(column)].c = ch;
-        }
+        assert!(term.topmost_line().0 < -5_500);
+        assert!(term.grid().row_end(Line(target - 1)).wraps);
         term.scroll_display(kettle_core::Scroll::Delta(4_000));
     }
     ws.search.open = true;
@@ -1244,8 +1253,26 @@ fn return_to_live_only_scrolls_the_clicked_pane() {
         assert!(term.grid().display_offset() > 0);
     }
     App::return_pane_to_live(&mut ws, panes[0]);
-    assert_eq!(ws.mux.panes[&panes[0]].term.term.lock().unwrap().grid().display_offset(), 0);
-    assert!(ws.mux.panes[&panes[1]].term.term.lock().unwrap().grid().display_offset() > 0);
+    assert_eq!(
+        ws.mux.panes[&panes[0]]
+            .term
+            .term
+            .lock()
+            .unwrap()
+            .grid()
+            .display_offset(),
+        0
+    );
+    assert!(
+        ws.mux.panes[&panes[1]]
+            .term
+            .term
+            .lock()
+            .unwrap()
+            .grid()
+            .display_offset()
+            > 0
+    );
     assert!(ws.accessibility_pending);
 }
 
@@ -1385,12 +1412,16 @@ fn review_regression_regex_default_filters_text_and_preserves_altgr() {
 #[test]
 fn review_regression_regex_shortcut_leaves_terminal_input_alone_when_search_is_closed() {
     let source = production_source();
-    let body = source.split("fn chord_falls_through(").nth(1)
+    let body = source
+        .split("fn chord_falls_through(")
+        .nth(1)
         .and_then(|rest| rest.split("\n    }\n").next())
         .expect("shared native/control keyboard routing");
     let compact = body.split_whitespace().collect::<String>();
-    assert!(compact.contains("!ws.search.open&&matches!(action,Action::ToggleSearchRegex)"),
-        "the search-only shortcut must fall through before global dispatch");
+    assert!(
+        compact.contains("!ws.search.open&&matches!(action,Action::ToggleSearchRegex)"),
+        "the search-only shortcut must fall through before global dispatch"
+    );
 }
 
 /// Closing the search lane gives each pane back only the rows resizes pushed
@@ -1422,7 +1453,10 @@ fn closing_search_takes_back_only_what_the_lane_pushed() {
     assert_eq!(records, HashMap::from([(1, 3), (2, 2), (3, 0)]));
 
     let pushed = HashMap::from([(1, 2), (2, 0)]);
-    assert_eq!(search_lane_history_pulls(pushed.clone(), Some(1), None), pushed);
+    assert_eq!(
+        search_lane_history_pulls(pushed.clone(), Some(1), None),
+        pushed
+    );
     for (offset, pull) in [(0, 0), (1, 1), (2, 2), (9, 2)] {
         assert_eq!(
             search_lane_history_pulls(pushed.clone(), Some(1), Some(offset)),
@@ -1466,4 +1500,299 @@ fn closing_search_takes_back_only_what_the_lane_pushed() {
         close.contains("(!term.mode().contains(kettle_core::TermMode::ALT_SCREEN))"),
         "a result on the alternate screen must not limit the primary screen's rows"
     );
+}
+
+#[test]
+fn non_reflow_output_anchors_focused_match_and_clears_on_eviction_overwrite_or_alt_screen() {
+    use alacritty_terminal::{
+        index::{Column, Line},
+        vte::ansi::Processor,
+    };
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    let mut parser: Processor = Default::default();
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(24, 10));
+        term.grid_mut().update_history(50);
+        parser.advance(&mut *term, "alpha\r\n".repeat(4).as_bytes());
+        parser.advance(&mut *term, b"target_one\r\n");
+        parser.advance(&mut *term, "omega\r\n".repeat(4).as_bytes());
+        parser.advance(&mut *term, b"target_one\r\n");
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("target_one", 1024);
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+
+    App::update_search_for_pane(&mut ws, pane, 1);
+    let initial = ws.search.focused.expect("initial focused match");
+    assert_eq!(ws.search.revealed_focus, Some(initial));
+
+    // Appending non-reflow lines pushes history up and shifts the match row negatively
+    // while keeping focused and revealed_focus anchored without restarting the scan.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, "trailing\r\n".repeat(3).as_bytes());
+    }
+    App::update_search_for_pane(&mut ws, pane, 2);
+    let anchored = ws.search.focused.expect("anchored match after output");
+    assert_eq!(anchored.start.line, initial.start.line - 3);
+    assert_eq!(anchored.end.line, initial.end.line - 3);
+    assert_eq!(ws.search.revealed_focus, Some(anchored));
+
+    // Stepping during new live output continues from the anchored match.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"more\r\n");
+    }
+    App::search_step_match_in(&mut ws, false);
+    if ws.search.background.is_some() {
+        App::update_search_for_pane(&mut ws, pane, 3);
+    }
+    let stepped = ws.search.focused.expect("stepped match");
+    assert_ne!(stepped, anchored);
+
+    // Overwriting the matched cells clears the stale anchor.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        for (idx, ch) in "xxxxxxxxxx".chars().enumerate() {
+            term.grid_mut()[Line(stepped.start.line)][Column(idx)].c = ch;
+        }
+    }
+    App::update_search_for_pane(&mut ws, pane, 4);
+    assert_ne!(ws.search.focused, Some(stepped));
+
+    // Entering alt-screen discards primary-grid anchors.
+    App::update_search_for_pane(&mut ws, pane, 5);
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"alt_needle\r\n");
+    }
+    ws.search.editor = crate::search_input::SearchEditor::default();
+    ws.search.editor.insert("alt_needle", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 6);
+    assert!(ws.search.focused.is_some());
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"\x1b[?1049h\x1b[H");
+    }
+    App::update_search_for_pane(&mut ws, pane, 7);
+    assert!(ws.search.focused.is_none());
+
+    // Scrollback eviction clears the evicted primary-screen anchor.
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"\x1b[?1049l");
+        parser.advance(&mut *term, b"evict_me\r\n");
+    }
+    ws.search.editor = crate::search_input::SearchEditor::default();
+    ws.search.editor.insert("evict_me", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 8);
+    assert!(ws.search.focused.is_some());
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, "flood\r\n".repeat(80).as_bytes());
+    }
+    App::update_search_for_pane(&mut ws, pane, 9);
+    assert!(ws.search.focused.is_none());
+}
+
+#[test]
+fn collect_search_match_ticks_bounds_dedups_and_keeps_focused() {
+    let mut spans = Vec::new();
+    for line in -500..150 {
+        spans.push(kettle_core::SearchSpan::new(
+            kettle_core::SearchPoint::new(line, 0),
+            kettle_core::SearchPoint::new(line, 3),
+        ));
+        // Duplicate same-row match should collapse into a single tick.
+        if line % 7 == 0 {
+            spans.push(kettle_core::SearchSpan::new(
+                kettle_core::SearchPoint::new(line, 6),
+                kettle_core::SearchPoint::new(line, 9),
+            ));
+        }
+    }
+    let focused = kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(-37, 6),
+        kettle_core::SearchPoint::new(-37, 9),
+    );
+    let ticks = super::redraw::collect_search_match_ticks(
+        Some(&spans),
+        true,
+        &[],
+        Some(focused),
+        1_000,
+        500,
+    );
+    assert_eq!(ticks.len(), kettle_render::MAX_SEARCH_MATCH_TICKS);
+    assert!(ticks.windows(2).all(|w| w[0].row < w[1].row));
+    assert!(
+        ticks.contains(&kettle_render::SearchMatchTick {
+            row: 1_000 + 500 - 37,
+            focused: true,
+        }),
+        "focused match row must always survive bounded stride sampling"
+    );
+    assert_eq!(ticks.iter().filter(|t| t.focused).count(), 1);
+
+    // Partial background count scans must preserve visible viewport match ticks.
+    let old_scrollback = vec![kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(-200, 0),
+        kettle_core::SearchPoint::new(-200, 3),
+    )];
+    let viewport_hit = vec![kettle_core::SearchSpan::new(
+        kettle_core::SearchPoint::new(2, 0),
+        kettle_core::SearchPoint::new(2, 3),
+    )];
+    let merged = super::redraw::collect_search_match_ticks(
+        Some(&old_scrollback),
+        false,
+        &viewport_hit,
+        None,
+        1_000,
+        500,
+    );
+    assert_eq!(merged.len(), 2);
+    assert!(merged.iter().any(|t| t.row == 1_502));
+}
+
+#[test]
+fn search_step_match_in_anchored_fast_path_clears_stale_visible_and_preserves_focus() {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    let mut parser: Processor = Default::default();
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(24, 10));
+        term.grid_mut().update_history(50);
+        parser.advance(&mut *term, b"hit_one\r\nalpha\r\nhit_one\r\n");
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("hit_one", 1024);
+    ws.search.unlimited_retry_at = Some(std::time::Instant::now());
+    App::update_search_for_pane(&mut ws, pane, 1);
+    App::update_search_for_pane(&mut ws, pane, 1);
+    ws.search.background = None;
+    let first_focus = ws.search.focused.expect("initial focus");
+    assert!(!ws.search.visible.is_empty());
+    assert!(ws.search.visible_key.is_some());
+
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        parser.advance(&mut *term, b"more\r\nmore\r\n");
+    }
+    App::search_step_match_in(&mut ws, false);
+    assert!(ws.search.visible_key.is_none());
+    assert!(ws.search.visible.is_empty());
+    while ws.search.background.is_some() {
+        App::update_search_for_pane(&mut ws, pane, 2);
+    }
+    let next_focus = ws.search.focused.expect("stepped focus");
+    assert_ne!(next_focus, first_focus);
+}
+
+/// A pane whose oldest line holds `needle`, under `lines` filler lines, and a
+/// find bar that has searched for it and then asked for an older match
+/// (Shift+Return), as C31's history search does.
+fn deep_search_fixture(lines: usize) -> (WindowState, u64) {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    let (mux, panes) = title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    {
+        let mut term = ws.mux.panes[&pane].term.term.lock().unwrap();
+        term.resize(kettle_core::term::TermSize::new(80, 24));
+        term.grid_mut().update_history(lines + 100);
+        let mut parser: Processor = Default::default();
+        parser.advance(&mut *term, b"needle\r\n");
+        parser.advance(&mut *term, "plain filler line\r\n".repeat(lines).as_bytes());
+    }
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.editor.insert("needle", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    App::update_search_for_pane_within(&mut ws, pane, 0, std::time::Duration::ZERO);
+    App::search_step_match_in(&mut ws, true);
+    (ws, pane)
+}
+
+/// Turns until the search focuses the oldest line, each given `budget`.
+fn turns_to_oldest_line(ws: &mut WindowState, pane: u64, budget: std::time::Duration) -> usize {
+    use kettle_core::Dimensions as _;
+
+    for turn in 1..=10_000 {
+        App::update_search_for_pane_within(ws, pane, 0, budget);
+        let top = ws.mux.panes[&pane]
+            .term
+            .term
+            .lock()
+            .unwrap()
+            .topmost_line()
+            .0;
+        if ws.search.focused.is_some_and(|span| span.start.line == top) {
+            return turn;
+        }
+    }
+    panic!("the search never reached the oldest line");
+}
+
+/// A turn scans history chunk after chunk until its budget is spent, instead
+/// of one 1,000-line chunk per turn: with no budget it still scans one, so
+/// the search always advances, and with an ample one it finishes at once.
+#[test]
+fn a_history_search_turn_scans_until_its_budget() {
+    use std::time::Duration;
+
+    let lines = 20_000;
+    let (mut ws, pane) = deep_search_fixture(lines);
+    let one_chunk_per_turn = turns_to_oldest_line(&mut ws, pane, Duration::ZERO);
+    assert!(
+        one_chunk_per_turn >= lines / 1_000,
+        "{one_chunk_per_turn} turns"
+    );
+
+    let (mut ws, pane) = deep_search_fixture(lines);
+    // One turn shows the viewport's highlights first; the next scans.
+    assert!(turns_to_oldest_line(&mut ws, pane, Duration::from_secs(60)) <= 2);
+
+    // The exact count, once typing pauses, gets a share of the same budget.
+    let (mut ws, pane) = deep_search_fixture(lines);
+    ws.search.typing_pause_until = None;
+    App::update_search_for_pane_within(&mut ws, pane, 0, Duration::ZERO);
+    let scan = ws.search.count_scan.as_ref().unwrap();
+    assert!(!scan.complete, "one count step per turn without a budget");
+    App::update_search_for_pane_within(&mut ws, pane, 0, Duration::from_secs(60));
+    let scan = ws.search.count_scan.as_ref().unwrap();
+    assert!(scan.complete && !scan.limited);
+    assert_eq!(scan.spans.len(), 1);
+}
+
+/// With more history than a turn's budget covers, each turn returns soon
+/// after the budget and leaves the rest of the search for later turns.
+#[test]
+fn a_history_search_turn_stops_at_its_budget() {
+    use std::time::{Duration, Instant};
+
+    let (mut ws, pane) = deep_search_fixture(300_000);
+    for _ in 0..3 {
+        let start = Instant::now();
+        App::update_search_for_pane_within(&mut ws, pane, 0, super::SEARCH_TURN_BUDGET);
+        let spent = start.elapsed();
+        assert!(spent < Duration::from_millis(250), "{spent:?}");
+    }
+    assert!(ws.search.background.is_some(), "the search continues");
+    assert!(ws.search.focused.is_none());
 }

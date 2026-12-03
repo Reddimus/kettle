@@ -93,10 +93,33 @@ impl ControlParser {
         if self.state != State::Ground || self.utf8_continuation != 0 {
             return 0;
         }
-        let run = input
+        const LO: u64 = 0x0101_0101_0101_0101;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        const ESC: u64 = 0x1b * LO;
+        const CAN: u64 = 0x18 * LO;
+        const SUB: u64 = 0x1a * LO;
+        #[inline]
+        fn has_zero(x: u64) -> bool {
+            x.wrapping_sub(LO) & !x & HI != 0
+        }
+
+        let mut index = 0usize;
+        for &chunk in input.as_chunks::<8>().0 {
+            let word = u64::from_ne_bytes(chunk);
+            if (word & HI) != 0
+                || has_zero(word ^ ESC)
+                || has_zero(word ^ CAN)
+                || has_zero(word ^ SUB)
+            {
+                break;
+            }
+            index += 8;
+        }
+        let tail = input[index..]
             .iter()
             .position(|&byte| byte >= 0x80 || matches!(byte, 0x1b | 0x18 | 0x1a))
-            .unwrap_or(input.len());
+            .unwrap_or(input.len() - index);
+        let run = index + tail;
         if run > 0 {
             self.utf8_kind = None;
         }

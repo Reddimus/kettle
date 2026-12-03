@@ -12,12 +12,13 @@ preparation, the release commit sets `Cargo.toml`, `flake.nix`, and the
 changelog before `tag-release.sh` creates the matching tag. Git tags and GitHub
 releases remain authoritative for what has actually shipped.
 
-- Latest version in this tree: `v5.9.0`, with matching source version,
-  changelog heading, and Git tag.
-- Current workspace version: `5.9.0`
-- Release headings inspected: 197 across the root `CHANGELOG.md` and
-  `docs/changelog/` archives. That count comprises `[Unreleased]` and 196 dated
-  versions from `v0.1.0` through `v5.9.0`.
+- Latest version in this tree: `v6.0.0`, with matching source version,
+  changelog heading and workspace dependency versions. These source records
+  describe the prepared version; Git tags and releases establish what shipped.
+- Current workspace version: `6.0.0`
+- Release headings inspected: 198 across the root `CHANGELOG.md` and
+  `docs/changelog/` archives. That count comprises `[Unreleased]` and 197 dated
+  versions from `v0.1.0` through `v6.0.0`.
   During release preparation, the newest dated heading has no tag yet;
   `scripts/tag-release.sh` creates it after the release commit merges.
 - Version-bearing source files that must stay in lockstep: workspace
@@ -25,12 +26,12 @@ releases remain authoritative for what has actually shipped.
   formula and Arch `PKGBUILD` from verified archives so their checksums cannot
   refer to a different version.
 
-## Planned platform transition
+## Platform transition
 
-- `v3.3.0` is the final Windows-supported release. It retains the Windows
-  archive, installer, and signed update target and teaches installed clients to
+- `v3.3.0` was the final Windows-supported release. It retained the Windows
+  archive, installer, and signed update target and taught installed clients to
   explain the later missing target.
-- `v4.0.0` removes Windows distribution support. Retained Windows CI is compile
+- `v4.0.0` removed Windows distribution support. Retained Windows CI is compile
   and regression coverage for conditional code, not a package or support claim.
 
 ## Release eras
@@ -54,6 +55,17 @@ releases remain authoritative for what has actually shipped.
   keyboard text selection, package-template lockstep, bounded/private recording
   retention, graphics-resource accounting, hardened control/MCP and durable
   state boundaries, and restartable installer-owned updates.
+- `v4.0.0` to `v4.9.0` (2026-08-24 to 2026-10-02): Unix-first transition,
+  Wayland clipboard and primary-selection hardening, macOS native titlebar and
+  material support, Lua sandbox hardening, scrollback search, and `kettle ctl`/`mcp`.
+- `v5.0.0` to `v5.9.0` (2026-10-11 to 2026-11-03): multilingual UI (`en`/`es`),
+  Settings panel, sandboxed `kettle-media-worker` (Mermaid, SVG, raster, PDF,
+  video preview/sound), shell completion cards, and GNOME client header bars.
+- `v6.0.0` (2026-12-02): Linux CPU shared-memory default renderer, quick
+  terminal with Wayland GlobalShortcuts portal, macOS centered titlebar tabs and
+  two-row GNOME header tabs, compressed cold scrollback storage and lazy
+  column-change reflow, configurable large pastes (`paste-max-bytes`),
+  micro-animations, and expanded keybind/theme/navigation UX.
 
 ## Maintainer checks
 

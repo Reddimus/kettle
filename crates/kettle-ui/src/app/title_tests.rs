@@ -808,7 +808,7 @@ fn get_state_reports_desired_window_title() {
 ///
 /// Under a vertical tab bar, the first tab SEGMENT's rect is only
 /// `tab-bar-width` wide (default 180px). The renderer fits
-/// `"  ✎ {label} {input}_   (Enter apply · Esc cancel)"` into
+/// `"  ▸ {label} {input}_   (Enter apply · Esc cancel)"` into
 /// `overlay_label_cols(width, cw)`; at 180px and an 8px cell that is 21
 /// columns, and the trailing hint alone is 30. An overlay placed in that
 /// rect shows zero input columns, no caret, and no horizontal scroll, yet

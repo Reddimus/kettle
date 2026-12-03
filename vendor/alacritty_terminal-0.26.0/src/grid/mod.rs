@@ -3,24 +3,70 @@
 use std::cmp::{max, min};
 use std::mem;
 use std::ops::{Bound, Deref, Index, IndexMut, Range, RangeBounds};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::index::{Column, Line, Point};
-use crate::term::cell::{Flags, ResetDiscriminant};
+use crate::term::cell::{Cell, Flags, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
+pub mod cold;
+#[cfg(test)]
+mod cold_store_tests;
+#[cfg(test)]
+mod cold_tests;
 #[cfg(test)]
 mod compact_tests;
 pub mod resize;
 mod row;
+mod rows;
+#[cfg(test)]
+mod rows_tests;
 mod storage;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub use self::cold::store::unbounded_cold_reads;
 pub use self::row::{Row, RowIter};
+pub use self::rows::{RowEnd, RowEnds};
 use self::storage::Storage;
+#[cfg(any(test, feature = "fuzzing"))]
+pub use self::storage::{ColdConfig, with_cold_config};
+
+/// Where the next grid's revisions start. Each grid counts from its own
+/// start, 2^40 past the previous one, so two grids never share a revision.
+static NEXT_REVISION_START: AtomicU64 = AtomicU64::new(0);
+
+/// A grid's revision: see [`Grid::revision`]. A clone counts from a new
+/// start, since it changes apart from the grid it was copied from.
+#[derive(Debug)]
+struct Revision(u64);
+
+impl Revision {
+    fn new() -> Self {
+        Self(NEXT_REVISION_START.fetch_add(1 << 40, Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn bump(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
+
+impl Default for Revision {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for Revision {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
 
 pub trait GridCell: Sized {
     /// Check if the cell contains any content.
@@ -50,6 +96,52 @@ pub trait GridCell: Sized {
     #[inline]
     fn clear_cells(cells: &mut Vec<Self>) {
         cells.clear();
+    }
+
+    /// Turn the first half of a wide character into a single-width blank
+    /// that keeps its attributes. Narrowing the grid to one column does this,
+    /// since no row can hold the character there.
+    #[inline]
+    fn clear_wide_char(&mut self) {
+        self.flags_mut().remove(Flags::WIDE_CHAR);
+    }
+
+    /// Whether grids of this cell keep history past the hot ring in a cold
+    /// store ([`cold::store::ColdStore`]); only [`Cell`] does, and the
+    /// three conversions below are identities for it.
+    #[doc(hidden)]
+    const COLD: bool = false;
+
+    /// `row` as a row of this cell type, if it is [`Cell`].
+    #[doc(hidden)]
+    #[inline]
+    fn cold_row_ref(row: &Row<Cell>) -> Option<&Row<Self>> {
+        let _ = row;
+        None
+    }
+
+    /// `row` as a row of this cell type, if it is [`Cell`].
+    #[doc(hidden)]
+    #[inline]
+    fn from_cold_row(row: Row<Cell>) -> Option<Row<Self>> {
+        let _ = row;
+        None
+    }
+
+    /// `cells` as [`Cell`]s, if they are.
+    #[doc(hidden)]
+    #[inline]
+    fn cold_cells(cells: &[Self]) -> Option<&[Cell]> {
+        let _ = cells;
+        None
+    }
+
+    /// `cells` as this cell type, if it is [`Cell`].
+    #[doc(hidden)]
+    #[inline]
+    fn from_cold_cells(cells: Vec<Cell>) -> Option<Vec<Self>> {
+        let _ = cells;
+        None
     }
 }
 
@@ -183,12 +275,18 @@ pub struct Grid<T> {
     /// scroll into history after them.
     #[cfg_attr(feature = "serde", serde(skip))]
     spare_rows: Vec<Vec<T>>,
+
+    /// Changes with every change to the cells, the size or the history.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    revision: Revision,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub fn new(lines: usize, columns: usize, max_scroll_limit: usize) -> Grid<T> {
+        let mut raw = Storage::with_capacity(lines, columns);
+        raw.enable_cold(columns);
         Grid {
-            raw: Storage::with_capacity(lines, columns),
+            raw,
             max_scroll_limit,
             history_limit_on_growth: None,
             display_offset: 0,
@@ -199,7 +297,27 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             columns,
             history_origin: 0,
             spare_rows: Vec::new(),
+            revision: Revision::new(),
         }
+    }
+
+    /// A value that changes whenever the cells, the size or the history may
+    /// have changed: every mutable access to a row or cell, and every scroll,
+    /// resize, reset and history change. A result derived from the cells,
+    /// such as a resolved selection, is current while this is unchanged.
+    /// Scrolling the view (`scroll_display`) leaves it alone. Two grids never
+    /// share a value, so a result from one is never taken for the other's.
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision.0
+    }
+
+    /// Change [`Grid::revision`] without changing the cells, for a change
+    /// that alters what they mean to its readers, such as new semantic
+    /// escape characters.
+    #[inline]
+    pub fn mark_changed(&mut self) {
+        self.revision.bump();
     }
 
     /// Record that `count` of the oldest document rows are gone for good.
@@ -210,25 +328,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// occupies the same `Line`; a discard that skips it makes those anchors
     /// quietly wrong instead of visibly stale.
     #[inline]
-    fn forget_oldest_rows(&mut self, count: usize) {
-        self.history_origin = self.history_origin.saturating_add(count as u64);
+    fn forget_oldest_rows(&mut self, count: u64) {
+        self.history_origin = self.history_origin.saturating_add(count);
     }
 
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
+        self.revision.bump();
         self.history_limit_on_growth = None;
         let current_history_size = self.history_size();
         if current_history_size > history_size {
             let removed = current_history_size - history_size;
-            self.raw.shrink_lines(removed);
+            self.remove_oldest_rows(removed);
             self.history_origin = self.history_origin.saturating_add(removed as u64);
         }
         self.display_offset = min(self.display_offset, history_size);
         self.max_scroll_limit = history_size;
+        self.raw.update_view(self.display_offset);
+    }
+
+    /// Remove the `count` oldest history rows: cold rows first, then the
+    /// ring's.
+    fn remove_oldest_rows(&mut self, count: usize) {
+        let cold = self
+            .raw
+            .cold_mut()
+            .map_or(0, |store| store.evict_front(count as u64) as usize);
+        let hot = count - cold;
+        if hot > 0 {
+            self.raw.shrink_lines(hot);
+            // Drop removed ring rows immediately so hidden slots do not retain
+            // cleared hyperlink charges or cell extras.
+            self.raw.truncate();
+        }
     }
 
     /// Preserve history through resize, then apply the limit on new output.
     pub fn update_history_on_growth(&mut self, history_size: usize) {
+        self.revision.bump();
         self.max_scroll_limit = max(self.max_scroll_limit, history_size);
         self.history_limit_on_growth = Some(history_size);
     }
@@ -244,12 +381,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Scroll::Top => self.history_size(),
             Scroll::Bottom => 0,
         };
+        self.raw.update_view(self.display_offset);
     }
 
     fn increase_scroll_limit(&mut self, count: usize) {
         let count = min(count, self.max_scroll_limit - self.history_size());
         if count != 0 {
-            self.raw.initialize(count, self.columns);
+            let max_len = self.max_scroll_limit.saturating_add(self.lines);
+            self.raw.initialize_history(count, self.columns, max_len);
         }
     }
 
@@ -267,6 +406,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -331,12 +471,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
                 self.raw[i].reset(&self.cursor.template);
             }
 
+            return;
+        }
+
+        // The hot ring takes at most a region's rows per scroll; callers
+        // never scroll by more, and a longer scroll is the same as several.
+        let step = max(region.end.0, 1) as usize;
+        if self.raw.is_cold() && region.start == 0 && positions > step {
+            let mut left = positions;
+            while left > 0 {
+                let count = min(left, step);
+                self.scroll_up(region, count);
+                left -= count;
+            }
             return;
         }
 
@@ -351,7 +505,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         if region.start == 0 {
             // Create scrollback for the new lines.
             let history_before = self.history_size();
-            self.increase_scroll_limit(positions);
+            if self.raw.is_cold() {
+                self.raw
+                    .prepare_scroll_cold(positions, self.max_scroll_limit, self.columns);
+            } else {
+                self.increase_scroll_limit(positions);
+            }
 
             // Keep a scrolled-back viewport on the same rows. Only this branch
             // adds history, so a partial region leaves the offset alone, and
@@ -405,6 +564,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.raw[i].reset(&self.cursor.template);
         }
         self.debug_assert_screen_full();
+        if region.start == 0 {
+            self.raw.update_view(self.display_offset);
+        }
     }
 
     /// Compact the rows a scroll just moved into history.
@@ -414,7 +576,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// rows it evicts store the next ones (see [`Row::recycle`]).
     #[inline(never)]
     fn compact_new_history(&mut self, end: Line, positions: usize) {
-        let retained = min(positions, self.history_size());
+        // Only rows in the ring; with a cold store a scroll can move rows
+        // straight past a tiny hot ring.
+        let retained = min(positions, self.raw.hot_rows());
         for i in 0..retained as i32 {
             let cleared = end - positions + i;
             // A scroll by more than its region also clears history rows.
@@ -434,9 +598,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         for line in (0..self.lines as i32).map(Line::from) {
             self.raw[line].make_full();
         }
-        for line in (self.topmost_line().0..0).map(Line::from) {
+        // Cold rows are stored apart; only the ring's are compacted.
+        for line in (self.raw.ring_top()..0).map(Line::from) {
             self.raw[line].compact();
         }
+        self.raw.settle_hot(self.columns);
     }
 
     /// Rows on screen must store every cell: code that slices a row relies
@@ -457,6 +623,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         // Determine how many lines to scroll up by: through the last visible
         // line holding content. Without history the backward walk ends on the
         // top line rather than above it, so count only a line where content
@@ -491,6 +658,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.revision.bump();
         self.clear_history();
         // Every visible row is reset below, so advance beyond their identifiers
         // as well. This lets retained semantic anchors fail closed after RIS
@@ -517,6 +685,7 @@ impl<T> Grid<T> {
         T: ResetDiscriminant<D> + GridCell + Default,
         D: PartialEq,
     {
+        self.revision.bump();
         let start = match bounds.start_bound() {
             Bound::Included(line) => *line,
             Bound::Excluded(line) => *line + 1,
@@ -539,9 +708,16 @@ impl<T> Grid<T> {
 
     #[inline]
     pub fn clear_history(&mut self) {
+        self.revision.bump();
         // Explicitly purge all lines from history.
         let removed = self.history_size();
-        self.raw.shrink_lines(removed);
+        let cold = self.raw.cold_rows();
+        self.raw.drop_cold_store();
+        self.raw.shrink_lines(removed - cold);
+        // Drop hidden ring rows immediately so cleared scrollback releases its
+        // hyperlink charges and cell extras even when the ring is under
+        // `MAX_CACHE_SIZE`.
+        self.raw.truncate();
         // Keep the first active-screen row's document identifier stable:
         // before the purge it was `origin + removed`, afterwards history is
         // empty and `origin` must therefore advance by the same amount.
@@ -549,6 +725,64 @@ impl<T> Grid<T> {
 
         // Reset display offset.
         self.display_offset = 0;
+        self.raw.update_view(0);
+    }
+
+    /// The cold store, if this grid keeps one: history rows older than
+    /// the hot ring.
+    #[inline]
+    pub fn cold_store(&self) -> Option<&cold::store::ColdStore> {
+        self.raw.cold()
+    }
+
+    /// Reads of cold rows outside the view window through `Index<Line>`:
+    /// the readers in `rows.rs` never make one.
+    #[inline]
+    pub fn cold_fallback_reads(&self) -> u64 {
+        self.raw
+            .cold()
+            .map_or(0, cold::store::ColdStore::fallback_reads)
+    }
+
+    /// Whether this grid keeps history past its hot ring in a cold store.
+    #[inline]
+    pub fn keeps_cold_history(&self) -> bool {
+        self.raw.is_cold()
+    }
+
+    /// What this grid's cold stores have done, for tests and measurements.
+    pub fn cold_stats(&self) -> cold::store::Stats {
+        self.raw.cold_stats()
+    }
+
+    /// History rows in the hot ring.
+    #[inline]
+    pub fn hot_history_rows(&self) -> usize {
+        self.raw.hot_rows()
+    }
+
+    /// Every row the ring buffer holds, hidden ones included.
+    #[cfg(test)]
+    pub(crate) fn buffer_rows(&self) -> &[Row<T>] {
+        self.raw.buffer_rows()
+    }
+
+    /// The topmost line in the ring; lines above it are cold. It is
+    /// [`Dimensions::topmost_line`] when the grid keeps no cold rows.
+    #[inline]
+    pub fn ring_top_line(&self) -> Line {
+        Line(self.raw.ring_top())
+    }
+
+    /// Clear `PARTIAL_WRAPLINE` on every cold row (design section 5.5,
+    /// step 2): rows written before this read back without it.
+    pub fn clear_cold_partial_wraps(&mut self) {
+        if let Some(store) = self.raw.cold_mut()
+            && !store.is_empty()
+        {
+            store.clear_partial_wraps();
+            self.revision.bump();
+        }
     }
 
     /// This is used only for initializing after loading ref-tests.
@@ -568,6 +802,7 @@ impl<T> Grid<T> {
     /// This is used only for truncating before saving ref-tests.
     #[inline]
     pub fn truncate(&mut self) {
+        self.revision.bump();
         self.raw.truncate();
     }
 
@@ -644,6 +879,7 @@ impl<T> Index<Line> for Grid<T> {
 impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
+        self.revision.bump();
         &mut self.raw[index]
     }
 }

@@ -130,7 +130,7 @@ fn every_modal_branch_records_its_closing_key() {
              preview lane holding the keyboard"
     );
     for gate in [
-        "ModalRepeat::ConfirmDialog,",
+        "ModalRepeat::ConfirmDialog {",
         "ModalRepeat::ContextMenu {",
         "ModalRepeat::ViMode,",
         "ModalRepeat::Hint,",

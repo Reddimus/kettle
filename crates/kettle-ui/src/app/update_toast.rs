@@ -119,8 +119,10 @@ impl App {
         if !self.toast_visible(ws) || toast.remaining().is_zero() || expired_claim {
             return None;
         }
+        let geometry = self.update_toast_geometry(ws)?;
+        let hovered = self.toast_control_hover(ws, &geometry, false);
         Some(kettle_render::UpdateToastOverlay {
-            geometry: self.update_toast_geometry(ws)?,
+            geometry,
             message: self.update_toast_message(&toast.claim.notice),
             details: self
                 .ui_text
@@ -132,6 +134,8 @@ impl App {
                 Some(ACCESSIBILITY_UPDATE_DISMISS_ID) => Some(2),
                 _ => None,
             },
+            hovered: self.toast_control_hover(ws, &geometry, false),
+            pressed: self.toast_control_pressed(ws, &geometry, hovered),
             opacity: toast.opacity(self.motion_allowed()),
         })
     }
@@ -240,6 +244,7 @@ impl App {
             if !visible {
                 self.update_toast_focus = None;
             }
+            let drawn = toast.opacity(motion);
             toast.tick(now, visible, hovered || self.update_toast_focus.is_some());
             let expired = toast.remaining().is_zero()
                 || (!toast.acknowledged
@@ -264,10 +269,7 @@ impl App {
             } else {
                 let wake = toast.wake_after(motion);
                 if visible
-                    && !hovered
-                    && self.update_toast_focus.is_none()
-                    && motion
-                    && toast.remaining() <= std::time::Duration::from_millis(150)
+                    && toast.clock.needs_frame(drawn, motion)
                     && let Some(w) = &ws.window
                 {
                     w.request_redraw();
@@ -331,40 +333,6 @@ impl App {
             }
             self.update_toast_focus = None;
         }
-    }
-
-    pub(super) fn press_update_toast(
-        &mut self,
-        ws: &mut WindowState,
-        x: f32,
-        y: f32,
-        button: u8,
-    ) -> bool {
-        let Some(toast) = self.update_toast_projection(ws) else {
-            return false;
-        };
-        let Some(hit) = toast.geometry.hit_test(x, y) else {
-            if self.update_toast_focus.take().is_some() {
-                ws.accessibility_pending = true;
-                if let Some(window) = &ws.window {
-                    window.request_redraw();
-                }
-            }
-            return false;
-        };
-        if button == 0 {
-            match hit {
-                kettle_render::UpdateToastHit::Close => {
-                    self.dismiss_update_toast(ws);
-                }
-                kettle_render::UpdateToastHit::Details => {
-                    self.dismiss_update_toast(ws);
-                    self.open_about_panel(ws);
-                }
-                kettle_render::UpdateToastHit::Body => {}
-            }
-        }
-        true
     }
 }
 

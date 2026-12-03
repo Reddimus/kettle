@@ -40,17 +40,15 @@ fn harness_latched(
     (term, Processor::new(), rx, latched)
 }
 
-/// A one-column grid aborts the whole process on any wide character, and
+/// A one-column grid has no room for any wide character, and
 /// `kettle exec --cols 1`, a narrow enough split, and the `(1, 1, 1, 1)`
 /// geometry fallbacks can all request one.
 ///
 /// The engine declares `MIN_COLUMNS = 2` and then never enforces it. On a
-/// single-cell row the line-wrap path writes a leading spacer at column 0,
-/// wraps, writes the wide char at column 0 of the next row, and then indexes
-/// column 1 for the trailing spacer. `Row`'s `Index` is unchecked, so that
-/// panics on the PTY reader thread, and `panic = "abort"` in the release
-/// profile turns one bad cell into a dead application. A CJK filename in
-/// `ls` output is enough.
+/// single-cell row it prints a blank in place of each wide character, so a
+/// CJK filename in `ls` output would come out empty. Before the engine did
+/// that, the write indexed past the end of the row and panicked on the PTY
+/// reader thread, which `panic = "abort"` turned into a dead application.
 #[test]
 fn a_single_column_request_is_widened_to_what_the_engine_can_represent() {
     let geometry = PtyGeometry::new(1, 1, 1, 1);
@@ -73,7 +71,7 @@ fn a_single_column_request_is_widened_to_what_the_engine_can_represent() {
         MIN_COLUMNS
     );
 
-    // Drive the real thing. Without the clamp, these writes panic.
+    // Drive the real thing. Without the clamp, these print blanks.
     let (mut term, mut processor) = harness(geometry.columns, geometry.rows);
     feed(&mut term, &mut processor, "\u{754c}".as_bytes());
     feed(&mut term, &mut processor, "\u{1f680}".as_bytes());
@@ -936,6 +934,120 @@ fn save_restore_cursor_and_autowrap() {
     feed(&mut t2, &mut p2, b"abcd");
     assert_eq!(row_text(&t2, 0), "abc");
     assert_eq!(row_text(&t2, 1), "d");
+}
+
+/// Backward moves from a pending wrap, as xterm does them (checked against
+/// xterm 407 in a 3x3 window; tmux differs). CBT keeps the wrap pending, so
+/// the next character still wraps. CUB and BS move from the last column. The
+/// reverse-wrap modes 45 and 1045 spend the first step on the wrap instead.
+#[test]
+fn backward_moves_from_a_pending_wrap_follow_xterm() {
+    let cases: &[(&[u8], &str, &str)] = &[
+        (b"abc\x1b[ZX", "abc", "X"),
+        (b"a\x1bHbc\x1b[ZX", "abc", "X"),
+        (b"abc\x1b[2ZX", "abc", "X"),
+        (b"abc\x1b[Z\x1b[1CX", "aXc", ""),
+        (b"abc\x08X", "aXc", ""),
+        (b"abc\x1b[1DX", "aXc", ""),
+        (b"abc\x1b[2DX", "Xbc", ""),
+        (b"abc\x1b[1CX", "abX", ""),
+        (b"\x1b[?45habc\x1b[1DX", "abX", ""),
+        (b"\x1b[?45habc\x08X", "abX", ""),
+        (b"\x1b[?1045habc\x1b[1DX", "abX", ""),
+        (b"\x1b[?45habc\x1b[ZX", "abc", "X"),
+    ];
+    for &(input, first, second) in cases {
+        let (mut t, mut p) = harness(3, 3);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            (row_text(&t, 0), row_text(&t, 1)),
+            (first.to_string(), second.to_string()),
+            "{}",
+            input.escape_ascii()
+        );
+    }
+}
+
+/// Erases, character edits, vertical addressing and linefeeds from a pending
+/// wrap, as xterm does them (checked against xterm 407 in a 3x3 window).
+/// EL 0/1/2, ED 0/1/2, ECH, ICH, DCH, VPA, CUP, HVP, CHA, LF and IND act at
+/// the stored cursor and clear the pending wrap, so the next character prints
+/// in place rather than wrapping. ED 3 only clears scrollback and leaves the
+/// wrap pending. ICH clears the wrap even outside left/right margins; DCH
+/// ignores calls outside margins, and DECIC/DECDC leave the wrap pending.
+#[test]
+fn erases_edits_and_vertical_moves_from_a_pending_wrap_follow_xterm() {
+    let cases: &[(&[u8], &str, &str, &str)] = &[
+        // Forward erase, insert and delete at the right edge erase/shift the
+        // last cell and clear the pending wrap (ClearRight, InsertChar, DeleteChar).
+        (b"abc\x1b[KX", "abX", "", ""),
+        (b"abc\x1b[JX", "abX", "", ""),
+        (b"abc\x1b[1XX", "abX", "", ""),
+        (b"abc\x1b[2XX", "abX", "", ""),
+        (b"abc\x1b[1@X", "abX", "", ""),
+        (b"abc\x1b[2@X", "abX", "", ""),
+        (b"abc\x1b[1PX", "abX", "", ""),
+        (b"abc\x1b[2PX", "abX", "", ""),
+        // Printing X at the last column re-arms the wrap for the next character.
+        (b"abc\x1b[KXY", "abX", "Y", ""),
+        (b"abc\x1b[1@XY", "abX", "Y", ""),
+        (b"abc\x1b[1PXY", "abX", "Y", ""),
+        // VPA routes through CursorSet and clears the pending wrap.
+        (b"abc\x1b[1dX", "abX", "", ""),
+        (b"abc\x1b[2dX", "abc", "  X", ""),
+        (b"abc\x1b[3dX", "abc", "", "  X"),
+        // Other erase modes: EL 1/2 and ED 1/2 clear the wrap; ED 3 keeps it.
+        (b"abc\x1b[1KX", "  X", "", ""),
+        (b"abc\x1b[2KX", "  X", "", ""),
+        (b"abc\x1b[1JX", "  X", "", ""),
+        (b"abc\x1b[2JX", "  X", "", ""),
+        (b"abc\x1b[3JX", "abc", "X", ""),
+        (b"123456789\x1b[1;1Habc\x1b[JX", "abX", "", ""),
+        (b"123\r\n456\r\n789\x1b[2;1Habc\x1b[1JX", "", "  X", "789"),
+        // Absolute positioning controls.
+        (b"abc\x1b[1;1HX", "Xbc", "", ""),
+        (b"abc\x1b[2;3HX", "abc", "  X", ""),
+        (b"abc\x1b[1;1fX", "Xbc", "", ""),
+        (b"abc\x1b[2;3fX", "abc", "  X", ""),
+        (b"abc\x1b[1GX", "Xbc", "", ""),
+        (b"abc\x1b[3GX", "abX", "", ""),
+        // Raw LF and IND clear the wrap via CursorDown, including at the bottom margin.
+        (b"abc\nX", "abc", "  X", ""),
+        (b"\x1b[3;1Habc\nX", "", "abc", "  X"),
+        (b"abc\x1bDX", "abc", "  X", ""),
+        // Without a pending wrap.
+        (b"ab\x1b[KX", "abX", "", ""),
+        (b"ab\x1b[2dX", "ab", "  X", ""),
+        // Selective erase and protection.
+        (b"abc\x1b[?0KX", "abX", "", ""),
+        (b"abc\x1b[?1KX", "  X", "", ""),
+        (b"abc\x1b[?2KX", "  X", "", ""),
+        (b"abc\x1b[?0JX", "abX", "", ""),
+        (b"abc\x1b[?1JX", "  X", "", ""),
+        (b"abc\x1b[?2JX", "  X", "", ""),
+        (b"ab\x1b[1\"qc\x1b[?0KX", "abX", "", ""),
+        (b"\x1b[1\"qabc\x1b[?1KX", "abc", "X", ""),
+        (b"ab\x1b[1\"qc\x1b[?1KX", "  X", "", ""),
+        (b"\x1bVabc\x1bW\x1b[KX", "abX", "", ""),
+        (b"\x1bVabc\x1bW\x1b[1XX", "abX", "", ""),
+        (b"\x1bVabc\x1bW\x1b[1KX", "abc", "X", ""),
+        // Left/right margins: ICH and LF reset wrap outside margins; DCH and DECIC/DECDC keep it.
+        (b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1@X", "  X", "", ""),
+        (b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1b[1PX", "  c", "X", ""),
+        (b"\x1b[?69h\x1b[1;2s\x1b[3;3Hc\nX", "", "", "  X"),
+        (b"\x1b[?69habc\x1b[1'}X", "ab", "X", ""),
+        (b"\x1b[?69habc\x1b[1'~X", "ab", "X", ""),
+    ];
+    for &(input, r0, r1, r2) in cases {
+        let (mut t, mut p) = harness(3, 3);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            (row_text(&t, 0), row_text(&t, 1), row_text(&t, 2)),
+            (r0.to_string(), r1.to_string(), r2.to_string()),
+            "{}",
+            input.escape_ascii()
+        );
+    }
 }
 
 #[test]
@@ -2802,9 +2914,13 @@ fn grapheme_copy_search_and_reflow_preserve_the_complete_cluster() {
     feed(&mut term, &mut parser, b"BCDE");
     let matches = crate::search::search(&term, cluster);
     assert_eq!(matches.len(), 1);
+    // The wide cluster's match ends on its spacer cell, as the find bar's does.
     assert_eq!(
-        (matches[0].line, matches[0].start_col, matches[0].end_col),
-        (0, 1, 1)
+        (matches[0].start, matches[0].end),
+        (
+            crate::search::SearchPoint::new(0, 1),
+            crate::search::SearchPoint::new(0, 2)
+        )
     );
     let mut selection = Selection::new(
         SelectionType::Simple,
@@ -2825,7 +2941,7 @@ fn grapheme_copy_search_and_reflow_preserve_the_complete_cluster() {
     });
     let matches = crate::search::search(&term, cluster);
     assert_eq!(matches.len(), 1);
-    let cell = &term.grid()[Line(matches[0].line)][Column(matches[0].start_col)];
+    let cell = &term.grid()[Line(matches[0].start.line)][Column(matches[0].start.column)];
     assert_eq!(cell.c, '\u{1f469}');
     assert!(cell.flags.contains(Flags::WIDE_CHAR | Flags::GRAPHEME));
     assert_eq!(cell.zerowidth(), Some(&['\u{200d}', '\u{1f4bb}'][..]));
@@ -2901,7 +3017,16 @@ fn grapheme_full_cells_still_apply_variation_selectors() {
     assert_eq!(term.grid().cursor.point.column, Column(2));
     let cell = &term.grid()[Line(0)][Column(0)];
     assert!(cell.flags.contains(Flags::WIDE_CHAR));
-    assert_eq!(cell.zerowidth().unwrap().len(), 30);
+    assert!(cell.zerowidth().unwrap().len() <= 30);
+    assert_eq!(cell.semantic_char(), '\u{231a}');
+    assert_eq!(
+        cell.zerowidth()
+            .unwrap()
+            .iter()
+            .filter(|&&c| c == '\u{231a}')
+            .count(),
+        1
+    );
     assert_eq!(cell.zerowidth().unwrap().last(), Some(&'\u{fe0e}'));
     assert!(
         term.grid()[Line(0)][Column(1)]
@@ -2922,8 +3047,17 @@ fn grapheme_full_zero_width_prefix_still_retains_first_spacing_scalar() {
     feed(&mut term, &mut parser, "\u{915}".as_bytes());
     assert_eq!(term.grid().cursor.point.column, Column(1));
     let cell = &term.grid()[Line(0)][Column(0)];
-    assert_eq!(cell.zerowidth().unwrap().len(), 30);
-    assert_eq!(cell.zerowidth().unwrap().last(), Some(&'\u{915}'));
+    let retained = cell.zerowidth().unwrap();
+    assert!(retained.len() <= 30);
+    assert!(
+        retained[..retained.len() - 1]
+            .iter()
+            .all(|&c| c == '\u{94d}')
+    );
+    assert_eq!(retained.last(), Some(&'\u{915}'));
+    assert_eq!(cell.semantic_char(), '\u{915}');
+    feed(&mut term, &mut parser, "\u{fe0f}\u{fe0e}".as_bytes());
+    assert_eq!(term.grid()[Line(0)][Column(0)].semantic_char(), '\u{915}');
 }
 
 #[test]
@@ -3298,6 +3432,12 @@ fn grapheme_resized_script_and_vs15_cells_keep_copy_search_and_reflow_columns() 
         ("*\u{301}\u{fe0f}", 1),
         ("*\u{200d}\u{fe0f}", 1),
         ("\u{600}\u{231a}\u{fe0e}", 2),
+        ("\u{a98f}\u{a9c0}", 1),
+        ("\u{11315}\u{1134d}", 1),
+        ("\u{a8fa}", 1),
+        ("\u{17a4}", 1),
+        ("\u{17d8}", 1),
+        ("\u{d4e}A", 2),
     ] {
         let (mut term, mut parser) = harness(12, 3);
         feed(
@@ -3309,7 +3449,7 @@ fn grapheme_resized_script_and_vs15_cells_keep_copy_search_and_reflow_columns() 
         assert_eq!(term.grid()[Line(0)][Column(following)].c, 'B');
         let matches = crate::search::search(&term, "B");
         assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].start_col, following);
+        assert_eq!(matches[0].start.column, following);
         let mut selection = Selection::new(
             SelectionType::Simple,
             Point::new(Line(0), Column(1)),
@@ -3330,10 +3470,11 @@ fn grapheme_resized_script_and_vs15_cells_keep_copy_search_and_reflow_columns() 
         });
         let matches = crate::search::search(&term, cluster);
         assert_eq!(matches.len(), 1);
-        let cell = &term.grid()[Line(matches[0].line)][Column(matches[0].start_col)];
+        let cell = &term.grid()[Line(matches[0].start.line)][Column(matches[0].start.column)];
         assert_eq!(cell.flags.contains(Flags::WIDE_CHAR), width == 2);
         assert!(cell.flags.contains(Flags::GRAPHEME));
-        let next = &term.grid()[Line(matches[0].line)][Column(matches[0].start_col + width)];
+        let next =
+            &term.grid()[Line(matches[0].start.line)][Column(matches[0].start.column + width)];
         assert_eq!(next.c, 'B');
     }
 }
@@ -3530,4 +3671,207 @@ fn cursor_default_edits_apply_live_without_unhiding_or_resetting_on_noop() {
     );
     feed(&mut term, &mut parser, b"\x1bc");
     assert_eq!(term.cursor_style(), style, "RIS uses the edited default");
+}
+
+#[test]
+fn grapheme_saturated_positive_prefix_keeps_base_selection_search_and_resets() {
+    for prefix in ['\u{600}', '\u{d4e}'] {
+        let (mut term, mut parser) = harness(12, 3);
+        feed(&mut term, &mut parser, b"\x1b[?2027h");
+        feed(
+            &mut term,
+            &mut parser,
+            prefix.to_string().repeat(100).as_bytes(),
+        );
+        feed(&mut term, &mut parser, b"(");
+        feed(
+            &mut term,
+            &mut parser,
+            "\u{fe0e}\u{fe0f}".repeat(100).as_bytes(),
+        );
+        feed(&mut term, &mut parser, b"X)");
+        assert_eq!(term.grid()[Line(0)][Column(0)].semantic_char(), '(');
+        assert_eq!(
+            term.bracket_search(Point::new(Line(0), Column(0))),
+            Some(Point::new(Line(0), Column(3)))
+        );
+        let matches = crate::search::search(&term, "(");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].start.column, 0);
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(Line(0), Column(0)),
+            Side::Left,
+        );
+        selection.update(Point::new(Line(0), Column(1)), Side::Right);
+        term.selection = Some(selection);
+        let retained = term.selection_to_string().unwrap();
+        assert_eq!(retained.chars().filter(|&c| c == '(').count(), 1);
+        assert!(retained.starts_with(prefix));
+        term.selection = None;
+        term.resize(TermSize {
+            columns: 4,
+            screen_lines: 3,
+        });
+        term.resize(TermSize {
+            columns: 12,
+            screen_lines: 3,
+        });
+        let matches = crate::search::search(&term, "(");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(
+            term.grid()[Line(matches[0].start.line)][Column(matches[0].start.column)]
+                .semantic_char(),
+            '('
+        );
+        // A cursor action commits the old cluster; bulk ASCII must reset the base state.
+        feed(&mut term, &mut parser, b"\x1b[2;1Habc\r\x1b[2;5H");
+        feed(
+            &mut term,
+            &mut parser,
+            prefix.to_string().repeat(100).as_bytes(),
+        );
+        feed(&mut term, &mut parser, b"A");
+        feed(&mut term, &mut parser, "\u{fe0e}".repeat(100).as_bytes());
+        assert_eq!(term.grid()[Line(1)][Column(4)].semantic_char(), 'A');
+    }
+}
+
+#[test]
+fn linefeed_index_vertical_tab_formfeed_and_reverse_index_clear_pending_wrap() {
+    let cases: &[(&[u8], &str, &str, &str)] = &[
+        // LF, VT, FF, IND moving down from pending wrap.
+        (b"abc\nX", "abc", "  X", ""),
+        (b"abc\x0bX", "abc", "  X", ""),
+        (b"abc\x0cX", "abc", "  X", ""),
+        (b"abc\x1bDX", "abc", "  X", ""),
+        // LF, VT, FF, IND scrolling at the bottom margin from pending wrap.
+        (b"\x1b[3;1Habc\nX", "", "abc", "  X"),
+        (b"\x1b[3;1Habc\x0bX", "", "abc", "  X"),
+        (b"\x1b[3;1Habc\x0cX", "", "abc", "  X"),
+        (b"\x1b[3;1Habc\x1bDX", "", "abc", "  X"),
+        // RI moving up from pending wrap.
+        (b"\x1b[2;1Habc\x1bMX", "  X", "abc", ""),
+        // RI scrolling down at the top margin from pending wrap.
+        (b"abc\x1bMX", "  X", "abc", ""),
+        // RI at the top margin outside left/right margins still clears pending wrap.
+        (b"\x1b[?69h\x1b[1;2s\x1b[1;3Hc\x1bMX", "  X", "", ""),
+    ];
+    for &(input, r0, r1, r2) in cases {
+        let (mut t, mut p) = harness(3, 3);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            (row_text(&t, 0), row_text(&t, 1), row_text(&t, 2)),
+            (r0.to_string(), r1.to_string(), r2.to_string()),
+            "{}",
+            input.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn decawm_off_preserves_right_edge_wrap_and_clears_after_cbt() {
+    // Case A: at the right edge with DECAWM off, printing overwrites the last
+    // cell and preserves pending wrap if DECAWM is turned back on.
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[?7lX");
+    assert_eq!(row_text(&t, 0), "abX");
+    assert!(t.grid().cursor.input_needs_wrap);
+    feed(&mut t, &mut p, b"\x1b[?7hY");
+    assert_eq!(row_text(&t, 0), "abX");
+    assert_eq!(row_text(&t, 1), "Y");
+
+    // Case B: after CBT moves away from the right edge while keeping pending
+    // wrap, printing with DECAWM off clears pending wrap rather than carrying
+    // it forward to column 1.
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[Z\x1b[?7lX");
+    assert_eq!(row_text(&t, 0), "Xbc");
+    assert_eq!(t.grid().cursor.point, Point::new(Line(0), Column(1)));
+    assert!(!t.grid().cursor.input_needs_wrap);
+    feed(&mut t, &mut p, b"\x1b[?7hY");
+    assert_eq!(row_text(&t, 0), "XYc");
+    assert_eq!(row_text(&t, 1), "");
+
+    // Combining marks on a pending-wrap cell still attach before wrapping.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, "abc\u{0301}X".as_bytes());
+    assert_eq!(t.grid()[Line(0)][Column(2)].c, 'c');
+    assert_eq!(
+        t.grid()[Line(0)][Column(2)].zerowidth(),
+        Some(&['\u{0301}'][..])
+    );
+    assert_eq!(row_text(&t, 1), "X");
+
+    // Wide glyphs on a 1-column grid still arm pending wrap.
+    let (mut t, mut p) = harness(1, 2);
+    feed(&mut t, &mut p, "\u{754c}".as_bytes());
+    assert_eq!(t.grid()[Line(0)][Column(0)].c, ' ');
+    assert!(t.grid().cursor.input_needs_wrap);
+    feed(&mut t, &mut p, b"X");
+    assert_eq!(row_text(&t, 1), "X");
+}
+
+#[test]
+fn backspace_clears_pending_wrap_at_col_zero_and_left_margin() {
+    // 1-column grid: col 0 has pending wrap after printing 'a'; BS clears it.
+    let (mut t, mut p) = harness(1, 2);
+    feed(&mut t, &mut p, b"a\x08X");
+    assert_eq!(row_text(&t, 0), "X");
+    assert_eq!(row_text(&t, 1), "");
+
+    // 3-column grid: CBT lands at col 0 keeping pending wrap; BS clears it.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"abc\x1b[Z\x08X");
+    assert_eq!(row_text(&t, 0), "Xbc");
+    assert_eq!(row_text(&t, 1), "");
+
+    // DECSLRM + DECOM: CBT lands at the left margin (col 1) keeping pending
+    // wrap; BS at the left margin clears pending wrap without crossing left.
+    let (mut t, mut p) = harness(4, 2);
+    feed(&mut t, &mut p, b"\x1b[?69h\x1b[2;4s\x1b[?6habc\x1b[Z\x08X");
+    assert_eq!(row_text(&t, 0), " Xbc");
+    assert_eq!(row_text(&t, 1), "");
+}
+
+#[test]
+fn decrc_and_scorc_restore_pending_wrap_state() {
+    // DECSC/DECRC restore pending wrap set.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"abc\x1b7\x1b[1;1H\x1b8X");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "X");
+
+    // SCOSC/SCORC restore pending wrap set.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"abc\x1b[s\x1b[1;1H\x1b[uX");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "X");
+
+    // DECSC/DECRC restore pending wrap cleared when saved before the edge.
+    let (mut t, mut p) = harness(3, 2);
+    feed(&mut t, &mut p, b"ab\x1b7c\x1b8X");
+    assert_eq!(row_text(&t, 0), "abX");
+    assert_eq!(row_text(&t, 1), "");
+}
+
+#[test]
+fn rep_wraps_from_pending_wrap_under_decawm() {
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[1b");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "c");
+
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[4b");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "ccc");
+    assert_eq!(row_text(&t, 2), "c");
+
+    // With DECAWM off, REP at pending wrap stays at the right edge.
+    let (mut t, mut p) = harness(3, 3);
+    feed(&mut t, &mut p, b"abc\x1b[?7l\x1b[2b");
+    assert_eq!(row_text(&t, 0), "abc");
+    assert_eq!(row_text(&t, 1), "");
+    assert!(t.grid().cursor.input_needs_wrap);
 }

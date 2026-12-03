@@ -229,7 +229,9 @@ pub(crate) fn load_text<O: Offered>(
                 .text
                 .ok_or_else(|| Error::new(ErrorKind::NotFound, "the selection has no text"))?;
             let bytes = transfer.receive(&offer, mime, max)?;
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            // Valid UTF-8, the usual case, becomes the text without a copy.
+            Ok(String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
         }
         Held::Empty => Err(Error::new(ErrorKind::NotFound, "the selection is empty")),
     }

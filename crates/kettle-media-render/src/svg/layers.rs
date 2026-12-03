@@ -1,7 +1,7 @@
 //! Layer admission: the pixels resvg will allocate while rendering a tree,
 //! counted on the tree before any pixmap exists.
 //!
-//! The walk follows resvg 0.49.0's own traversal (`render.rs`, `clip.rs`,
+//! The walk follows resvg 0.50.0's own traversal (`render.rs`, `clip.rs`,
 //! `mask.rs`, `path.rs`, `filter/mod.rs`) and charges the following surfaces,
 //! each time they are used:
 //!
@@ -324,7 +324,10 @@ fn isolate<'a>(
     };
     let transform = finite(inverse.pre_concat(transform))?;
     // Where resvg finds no layer, it draws nothing and allocates nothing.
-    let Some(bbox) = group.layer_bounding_box().transform(transform) else {
+    let Some(bbox) = group
+        .layer_bounding_box()
+        .and_then(|bbox| bbox.transform(transform))
+    else {
         return Ok(());
     };
     // The same float-to-integer conversions resvg makes, saturating included.
@@ -488,6 +491,8 @@ fn patterns<'a>(
             continue;
         }
         budget.charge(width, height)?;
+        let sx = width as f32 / rect.width();
+        let sy = height as f32 / rect.height();
         tasks.push(Task::Children {
             group: pattern.root(),
             transform: finite(Transform::from_scale(sx, sy))?,
@@ -643,5 +648,29 @@ mod tests {
             FailureCode::RenderResource
         );
         assert!(admit(&patterned(200), Transform::identity(), 64, 64).is_ok());
+    }
+
+    #[test]
+    fn nested_subpixel_patterns_use_rounded_pixmap_scale() {
+        let nested = tree(
+            r#"
+            <defs>
+              <pattern id="p3" patternUnits="userSpaceOnUse" width="5000" height="5000">
+                <rect width="5000" height="5000" fill="red"/>
+              </pattern>
+              <pattern id="p2" patternUnits="userSpaceOnUse" width="0.26" height="0.26">
+                <rect width="1" height="1" fill="url(#p3)"/>
+              </pattern>
+              <pattern id="p1" patternUnits="userSpaceOnUse" width="0.51" height="0.51">
+                <rect width="1" height="1" fill="url(#p2)"/>
+              </pattern>
+            </defs>
+            <rect width="64" height="64" fill="url(#p1)"/>
+            "#,
+        );
+        assert_eq!(
+            admit(&nested, Transform::identity(), 64, 64).unwrap_err(),
+            FailureCode::RenderResource
+        );
     }
 }

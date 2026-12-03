@@ -1,22 +1,113 @@
 # macOS appearance gate
 
-The unreleased default macOS chrome uses tabs in the titlebar. Historical native
-caption captures below cover `macos-titlebar-style = native`. Acceptance for the
-new default must check both styles: light/dark and custom chrome backgrounds,
-traffic-light clearance, a one-tab window whose tab starts the strip and fills
-it up to the 48 pt drag lane with `tab-bar = auto` (dragging and
-double-clicking that tab act on the window), several tabs splitting the strip
-evenly, an overflowing strip scrolling between `‹ ›` with the drag lane kept,
+The default macOS chrome uses tabs in the titlebar (`macos-titlebar-style = tabs`).
+Historical native caption captures below cover `macos-titlebar-style = native`.
+Acceptance checks both styles: light/dark and custom chrome backgrounds,
+traffic-light clearance, a one-tab window whose centered tab sits between
+symmetric end reserves and split drag lanes with `tab-bar = auto` (dragging and
+double-clicking that tab act on the window), several tabs centered and
+splitting their lane evenly, an overflowing strip scrolling between `‹ ›` with
+the side drag lanes kept,
 the held widths after closing tabs with the pointer, resize, fullscreen,
 empty-space dragging and the system double-click preference, then tab reorder,
-tear-off and re-dock. No live acceptance for the new style is
-recorded here yet.
+tear-off and re-dock.
 
 
 [`RELEASING.md`](RELEASING.md#macos-appearance-gate) requires a native run
 before the release-cut pull request merges. Unit and image tests can prove the
 material policy; they cannot prove what AppKit actually draws. This file records
 each run, including what did not run and why.
+
+## 6.0.0 candidate check - 2026-11-29
+
+macOS 27.3 (`26C5047e`, Apple M5 Max) and Ubuntu 26.04 Linux (`7.0.0-44-generic`,
+CPU/`wl_shm` headless Weston). Verified the release binaries built from
+`68fa3888129a` (plus test-only update `c67706af3` to `scripts/check-live-ui-smoke.py`).
+
+### Passed
+
+- **macOS renderer UI state & geometry verification:**
+  `scripts/capture-ui-states.py --geometry-only` passed `assert_geometry` across
+  all 14 `(state, theme)` combinations (`default`, `tabs`, `splits`,
+  `search-matches`, `palette-query`, `settings`, `theme-picker` in both
+  `dark` and `light`), followed by crisp `kettle ctl screenshot` captures and
+  visual inspection of `default`, `default-light`, `tabs`, `search-matches`
+  (scrollbar match ticks `#979`), `settings` (symbol switches `#975`),
+  `settings-keybinds` (chord search/`Unbind`/`Reset` `#981`), and `exit-gutter`
+  (left 2 px exit-status gutter bars and right exit ticks `#980`).
+- **macOS live smokes & updater smoke:** `split-exit-resize`,
+  `text-presentation`, `line-edit-chords`, `search-history`, `bell-flash`, and
+  `theme-picker` (after updating `theme-picker` to step down past `theme-mode`
+  and open the grouped `Appearance` submenu) passed on `target/release/kettle`.
+  `just macos-update-smoke` (`a_published_archive_extracts_verifies_and_swaps_for_real`)
+  passed against `v5.9.0`. GitHub Actions `macOS native fullscreen and caption`
+  passed on `68fa38881`.
+- **Linux headless Wayland CPU/`wl_shm` matrix:**
+  `scripts/run-ui-states-wayland.py` captured all 80 PNGs (`en`/`es`,
+  `dark`/`light`, `default`/`narrow`), plus additional isolated Weston captures
+  for `settings-keybinds` and `exit-gutter`, with visual inspection confirming
+  consistent layout, switches (including `Window blur: Unavailable`), search
+  scrollbar ticks, Keybinds controls, and 2 px command exit-status gutters.
+
+### Not run
+
+- **Live composited AppKit `screencapture` sign-off:** A read-only
+  `screencapture -x` probe failed (`could not create image from display`;
+  Screen Recording was unavailable), so live composited desktop captures after
+  `#968`, `#970`, `#975`, `#980`, `#981`, and `#983` remain required in an
+  interactive session with Screen Recording before tagging.
+- Live Reduce Transparency toggle (covered by portable policy unit tests).
+- Physical Dock magnification and `Cmd-Tab` app switcher.
+- Physical Intel and mixed-DPI displays.
+- Final pre-tag signed universal macOS build rehearsal and upgrade check on `main`.
+
+## 6.0.0 preflight - 2026-11-27
+
+macOS 27.3, Apple silicon, 1920x1080 at 1x. Native composited captures ran on
+`9d1e754e9` (same window chrome and renderer code as `d541c9852`, before
+non-chrome fixes `#964` and `#965`). Earlier
+[main rehearsal 44352280619](https://github.com/Reddimus/kettle/actions/runs/44352280619)
+at `1415a82b1` passed deep codesign, Gatekeeper, notarization, stapled-ticket
+validation and universal packaging checks for the 6.0-era bundle.
+
+### Passed
+
+- **Titlebar styles (`tabs` and `native`):** Composited captures covered
+  `default` (86% opacity, native blur on), `blur-off`, `opaque` (opacity 1.0,
+  blur off), `opaque-blur` (opacity 1.0, blur on), `custom-bg`, `light-start`
+  (cold light theme under system Dark) and `borderless`, plus resize,
+  fullscreen round trips, two-tab/one-tab transitions and live light/dark
+  toggles. (Those `9d1e754e9` captures predated the centered titlebar-tab spec
+  introduced in PR #968 and are superseded by final 6.0.0 native captures.)
+- **Visual review (83 composited captures across 23 review items):** Material
+  reaches both rounded top corners cleanly without seams or clear strips in
+  `default`, `opaque` and `opaque-blur`; `borderless` stays visible across
+  fullscreen via the sharp-alpha fallback; `blur-off` keeps an opaque backdrop;
+  cold `light-start` keeps titles clear of the traffic lights in both styles;
+  `tabs/opaque` and `tabs/custom-bg` preserve traffic lights and opaque chrome;
+  and multi-tab and live light/dark toggles transition cleanly. One
+  `tabs/borderless` resize capture was skipped when a transient system overlay
+  overlapped the window. Final visual sign-off before tagging stays required
+  per [`RELEASING.md`](RELEASING.md#macos-appearance-gate).
+- **Native and update smokes:** Native smokes (`gpu-render`, `touchpad-scroll`,
+  `split-exit-resize`, `text-presentation`, `line-edit-chords`,
+  `native-titlebar`, `dock-menu`, `modal-shortcuts`) passed on `9d1e754e9`.
+  On `d541c9852` (covering the updater and installer fixes from `#956`),
+  `just macos-update-smoke`
+  (`a_published_archive_extracts_verifies_and_swaps_for_real`) passed against
+  both the published `v5.9.0` universal archive and the notarized `44352280619`
+  universal rehearsal archive.
+
+### Not run
+
+- Live Reduce Transparency toggle (covered by portable policy unit tests).
+- Dock magnification and Cmd-Tab app switcher (icon assets match verified
+  bundle resources).
+- Physical Intel and mixed-DPI displays.
+- Re-capture after `#964`, `#965`, `#975`, `#968`, and `#970` (GitHub Actions
+  `macOS native fullscreen and caption` and live macOS `ui_geometry` checks
+  verified `#968` and `#970`, while full composited macOS sign-off stays
+  required before tagging).
 
 ## 5.9.0 preflight - 2026-11-03
 
@@ -42,14 +133,13 @@ with packaged 5.9.0, then reopened it three times. The first reopen started
 one new-version window; later reopens reused it, and the old PTY remained
 usable. This was native Finder/LaunchServices activation with an isolated
 bundle identifier and ad-hoc signatures, not a physical Dock-click or official
-signature test. Separately, the owner's actual Dock clicks started installed
-5.8.2 beside the existing 5.8.0 process; subsequent clicks were observed to
-focus the newer window. Both owner processes stayed open.
+signature test. Separately, physical Dock clicks started an installed 5.8.2
+beside a running 5.8.0 process; subsequent clicks focused the newer window.
 
 Fresh composited appearance captures, Reduce Transparency, Dock and
 app-switcher pixels, VoiceOver speech and Japanese IME acceptance remain
 unrun. The current process and capture connector report no Screen Recording,
-Accessibility or event-synthesis access; the Computer Use Dock endpoint times
+Accessibility or event-synthesis access; the desktop Dock automation endpoint times
 out. Earlier 5.8.0 observations retain their original scope. No permission,
 screen-saver, owner-window or installed-application change was made for these
 checks. Physical Intel and mixed-DPI acceptance also remain unrun.
@@ -133,8 +223,8 @@ Passed with native composited captures and isolated candidate windows:
   TokyoNight Night through private config reload.
 - The exact signed bundle passed modal-shortcut, native-titlebar and Dock-menu
   smokes. The Dock check verified its window list, minimized New Tab restore,
-  and New Window effect alongside the owner's installed session, selecting
-  only the candidate's bundle/process identity.
+  and New Window effect alongside another installed Kettle, selecting only
+  the candidate's bundle/process identity.
 - Finder rendered the exact candidate icon with a parallel inset face and
   centered terminal mark. IconServices and the loose `AppIcon.icns` fallback
   were rendered separately at 256 px and inspected; both resources are present.
@@ -185,7 +275,7 @@ also covers live Reduce Transparency, the Dock, Finder and app-switcher icons,
 Dock magnification, mixed-DPI transitions, physical Intel and screen-reader
 acceptance.
 
-This session had neither Screen Recording nor Accessibility permission:
+Screen Recording and Accessibility permission were unavailable:
 `screencapture` could not create an image of any window or display, and
 Accessibility queries returned `kAXErrorAPIDisabled`. The macOS window
 treatment has not changed since the 5.6.0 run below, where those checks
@@ -195,8 +285,7 @@ unchanged.
 
 The `modal-shortcuts`, `native-titlebar` and `dock-menu` smokes did not run
 either: System Events refused automation (-1743), and other Kettle processes
-were running. System settings and the owner's Kettle processes were preserved,
-and no production installation occurred. Final tagged-package publication and
+were running. No production installation occurred. Final tagged-package publication and
 upgrade checks remain separate gates.
 
 ## 5.6.0 cut - 2026-10-28
@@ -226,8 +315,7 @@ Passed with native application screenshots and input in isolated windows:
 
 Not run: live Reduce Transparency, running/closed-but-pinned Dock, Finder and
 app-switcher icon captures, Dock magnification, mixed-DPI transitions, physical
-Intel and screen-reader acceptance. System settings and the owner's existing
-Kettle processes were preserved; app-window captures omit the Dock. Decorated
+Intel and screen-reader acceptance. App-window captures omit the Dock. Decorated
 screenshots were inspected in the release session; private renderer-frame
 captures and process-closure receipts were retained separately. No production
 installation occurred. Final tagged-package publication and upgrade checks
@@ -508,8 +596,8 @@ passed against published v4.5.2; `kettle-update` is unchanged since then.
 `icns-smoke` was skipped again: this host has Xcode 27, and the release icon
 script requires Xcode 26.x. The macOS 26 CI icon job covers it.
 `dock-menu-smoke` could not drive System Events, because macOS denied Apple
-Events to this session's host process (-1743); granting it Automation
-permission was out of scope. Dock icon capture remains unavailable.
+Events (-1743) without Automation permission. Dock icon capture remains
+unavailable.
 
 ## 4.7.0 cut - 2026-09-28
 
@@ -684,8 +772,7 @@ universal `kettle.app` built from the clean cut commit `5c12f96f`, replicating
 steps exactly — both `--target` release builds, `lipo`,
 `scripts/compile-macos-app-icon.sh` through Xcode 26.6, and the PlistBuddy
 version patch. `lipo -archs` reports `x86_64 arm64` and
-`CFBundleShortVersionString` is `4.3.0`. The plist was patched through a copy,
-so the cut worktree stayed clean at that SHA; verified after the run.
+`CFBundleShortVersionString` is `4.3.0`.
 
 This release adds a macOS keybinding default and changes no rendering,
 material, window chrome or icon code. The window and icon checks below are
@@ -727,8 +814,7 @@ universal `kettle.app` built from the clean cut commit `c57b0328`, replicating
 steps exactly — both `--target` release builds, `lipo`,
 `scripts/compile-macos-app-icon.sh` through Xcode 26.6, and the PlistBuddy
 version patch. `lipo -archs` reports `x86_64 arm64` and
-`CFBundleShortVersionString` is `4.2.0`. The plist was patched through a copy,
-so the cut worktree stayed clean at that SHA; verified after the run.
+`CFBundleShortVersionString` is `4.2.0`.
 
 This release adds a macOS Dock context menu. It touches the application
 delegate and `NSApplication.windowsMenu`, but no rendering, material, window
@@ -766,9 +852,8 @@ is visibly compositing. The 4.0.1 run has the working method for that question
 (a second kettle instance as an opaque backdrop, judged from a composited
 screenshot); it was not repeated here because no rendering code changed.
 
-**Toggling Reduce Transparency live.** Not attempted. It is a system
-accessibility setting, and this session does not change system settings. The
-portable policy tests still cover the Reduce Transparency state; what stays
+**Toggling Reduce Transparency live.** Not attempted, because it changes a
+system accessibility setting. The portable policy tests still cover the Reduce Transparency state; what stays
 unproven is that the material disappears and returns *live*.
 
 **Dock magnification, and the running / closed-but-pinned Dock icon
@@ -791,8 +876,7 @@ universal ad-hoc-signed `kettle.app` built from the clean cut commit
 `Package (macOS .app bundle)` steps exactly — both `--target` release builds,
 `lipo`, `scripts/compile-macos-app-icon.sh` through Xcode 26.6, and the
 PlistBuddy version patch. `lipo -archs` reports `x86_64 arm64` and
-`CFBundleShortVersionString` is `4.1.0`. The plist was patched through a copy,
-so the cut worktree stayed clean at that SHA; verified after the run.
+`CFBundleShortVersionString` is `4.1.0`.
 
 This release changes keyboard handling only — no rendering, material, window
 chrome or icon code is touched — so the gate is run as policy rather than
@@ -849,8 +933,7 @@ ad-hoc-signed `kettle.app` built from the exact clean cut
 `Build (macOS universal)` and `Package (macOS .app bundle)` steps: both
 `--target` release builds, `lipo`, `scripts/compile-macos-app-icon.sh`, and the
 PlistBuddy version patch. `lipo -archs` reports `x86_64 arm64` and the bundle's
-`CFBundleShortVersionString` is `4.0.1`. The plist was patched through a copy so
-the cut worktree stayed clean at that SHA, verified after the run.
+`CFBundleShortVersionString` is `4.0.1`.
 
 Window frames were captured with `screencapture -l<windowid>`, which reads only
 kettle's own window layer. An earlier full-screen capture was taken, found to
@@ -876,15 +959,15 @@ kettle was analysed or kept.
 ### Not run
 
 **Live Reduce Transparency toggle.** Toggling it means changing a system
-accessibility setting, which this session does not do unattended. The setting
-was confirmed off (`reduceTransparency = 0`) and left untouched. Not covered by
+accessibility setting, which this run did not do. The setting was off
+(`reduceTransparency = 0`). Not covered by
 any other check here: run it by hand before trusting the material under Reduce
 Transparency.
 
 **Dock magnification, and the running / closed-but-pinned Dock items.**
 Magnification is likewise a system setting. The Dock also never reached a
-capture: screenshots in this session are composited at the allowlist level, and
-the Dock is not one of the granted applications, so it is filtered out. The
+capture: screenshots were composited at the allowlist level, and the Dock was
+not one of the granted applications, so it was filtered out. The
 icon evidence above is the bundle's own resources, not what the Dock drew.
 
 **App-switcher icon.** The global Command-Tab switcher cannot be held open for
@@ -893,9 +976,8 @@ an application-scoped capture, unchanged from the 4.0.0 run.
 **`Assets.car` rendered appearance.** Only its presence and size were checked
 this cycle; the 4.0.0 run rendered both 256 px paths and compared them.
 
-No system setting was changed during this run. The appearance stayed Dark,
-Reduce Transparency stayed off, and the cut worktree was clean at
-`2234a265` afterwards.
+No system setting was changed during this run: the appearance was Dark and
+Reduce Transparency was off.
 
 ## 4.0.0 pre-release — 2026-08-24
 
@@ -935,10 +1017,6 @@ off and untouched.
 
 **App-switcher icon.** App-scoped automation cannot keep the global Command-Tab
 switcher open for capture.
-
-System appearance was restored to Dark, Reduce Transparency to off, Dock
-auto-hide to on, and Dock magnification remained off. The cut worktree was
-still clean at the exact SHA after the run.
 
 ## 3.3.0 (2026-08-24)
 
@@ -1029,8 +1107,8 @@ switcher itself was not captured.
 **System appearance light with a dark theme.** The inverse of the #251 case. By
 the mechanism it is safe — the fix moves every macOS appearance application to
 after AppKit builds the caption, in either direction — but flipping the whole
-desktop's appearance was out of scope for this session, so it is reasoning
-rather than a run.
+desktop's appearance was not part of this run, so it is reasoning rather than
+a run.
 
 ## 3.2.0 — 2026-08-23
 
@@ -1107,10 +1185,9 @@ after   ....  RRRRRRRR      YYYYYYYYYY     GGGGGGGGGGGG      title beside them
 
 ### Not run
 
-**Toggling Reduce Transparency live.** This session could not change the
-setting: `defaults write com.apple.universalaccess` is refused by TCC, and the
-System Settings switch needs foreground pointer input, which the automation
-policy here blocks. The portable policy tests still cover the Reduce
+**Toggling Reduce Transparency live.** The setting could not be changed:
+`defaults write com.apple.universalaccess` is refused by TCC, and the System
+Settings switch needs foreground pointer input. The portable policy tests still cover the Reduce
 Transparency state; what stays unproven is that the material disappears and
 returns *live*, without a relaunch.
 

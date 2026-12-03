@@ -86,6 +86,37 @@ fn a_preview_lane_owns_presses_and_wheels_over_it() {
     );
 }
 
+/// The wheel, and both of `send_mouse`'s wheel forms, reach a pane through
+/// one routing rule, so a control client sends a program the reports a user
+/// would: one per detent (see `input::wheel_route`).
+#[test]
+fn native_and_ctl_wheels_share_the_wheel_route() {
+    let source = super::production_source();
+    let body = |name: &str| {
+        source
+            .split(&format!("fn {name}("))
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap_or_else(|| panic!("{name} present"))
+    };
+    let native = source
+        .split("WindowEvent::MouseWheel { delta, phase, .. } => {")
+        .nth(1)
+        .and_then(|body| body.split("WindowEvent::DroppedFile(").next())
+        .expect("native wheel");
+    assert!(native.contains("ws.wheel.feed(&delta, self.cfg.scroll_multiplier)"));
+    assert!(native.contains("self.dispatch_wheel(ws, steps);"));
+    assert!(body("ctl_mouse_wheel_delta").contains("ws.wheel.feed("));
+    assert!(body("ctl_mouse_wheel_delta").contains("self.dispatch_wheel(ws, steps)"));
+    assert!(body("ctl_mouse_wheel").contains("self.dispatch_wheel(ws, ctl_wheel_lines_steps(lines))"));
+    let dispatch = body("dispatch_wheel");
+    assert!(dispatch.contains("input::wheel_route(steps, mode, ws.mods.shift_key(), read_only)"));
+    assert!(
+        !dispatch.contains("steps.lines.unsigned_abs()"),
+        "reports must not count scrollback lines"
+    );
+}
+
 /// Wheel motion over a lane is dropped before it is banked, so no part of
 /// it scrolls the terminal beside it.
 #[test]
@@ -101,7 +132,10 @@ fn a_preview_lane_drops_wheel_motion_before_it_is_banked() {
         .nth(1)
         .and_then(|body| body.split("WindowEvent::DroppedFile(").next())
         .expect("native wheel");
-    for (path, body) in [("ctl", ctl), ("native", native)] {
+    for (path, body, accumulator) in [
+        ("ctl", ctl, "ws.wheel.feed("),
+        ("native", native, "ws.wheel.feed_with_platform("),
+    ] {
         let body = if path == "native" {
             let (modal, terminal) = body
                 .split_once("// A preview lane owns the wheel over it.")
@@ -117,7 +151,7 @@ fn a_preview_lane_drops_wheel_motion_before_it_is_banked() {
             .find("if self.lane_takes_wheel(ws) {\n")
             .unwrap_or_else(|| panic!("{path} asks the lanes"));
         let feed = body
-            .find("ws.wheel.feed(")
+            .find(accumulator)
             .unwrap_or_else(|| panic!("{path} banks motion"));
         assert!(gate < feed, "{path}: the lanes are asked before banking");
         assert!(
@@ -146,7 +180,7 @@ fn a_settled_card_under_the_pointer_shows_it_takes_a_click() {
     ));
     assert!(source.contains(".and_then(|card| ws.card_sightings.settles_at(&card, now));"));
     assert!(source.contains(
-        ".or(chrome) // A card takes a press before a split seam does, so its hand // wins where the two overlap. .or(card_hover) // A lane takes every press over it. .or_else(|| self.lane_cursor_icon(ws)) .or_else(|| self.split_seam_hover_icon(ws)) .unwrap_or_else("
+        ".or(chrome) // A card takes a press before a split seam does, so its hand // wins where the two overlap. .or(card_hover) // A lane takes every press over it. .or_else(|| self.lane_cursor_icon(ws)) // A pane's titlebar takes a press before a divider does. .or_else(|| { pane_titlebar_cursor_icon( self.pane_at_titlebar_click(ws, cursor_x, cursor_y) .is_some(), false, ) }) .or_else(|| self.split_seam_hover_icon(ws)) .unwrap_or_else("
     ));
     assert!(source.contains(
         "if ws.card_hover_stale || ws.card_settle_wake.is_some_and(|at| at <= now) { ws.card_hover_stale = false; self.sync_cursor_icon(ws); }"
@@ -231,11 +265,19 @@ fn ctl_mouse_press_handles_app_chrome_before_panes() {
         !body.contains("modal_swallows_pointer(self.any_modal_open(ws)"),
         "the search bar is not a pointer-owning modal; ctl_mouse_press must not gate on it"
     );
+    // `+` is armed through `new_tab_hover_target`, which takes the dropdown
+    // arrow first, so the arrow is never swallowed by the button.
+    let target = src
+        .split("fn new_tab_hover_target(")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("new_tab_hover_target");
     assert!(
         body.contains("rect_contains(bar.new_tab_menu, px, py)")
             && body.contains("self.open_new_tab_menu(ws, ax, ay + ah);")
-            && body.find("rect_contains(bar.new_tab_menu, px, py)")
-                < body.find("rect_contains(bar.new_tab, px, py)"),
+            && body.contains("press_strip_button(ws, &bar, (px, py))")
+            && target.find("rect_contains(bar.new_tab_menu, x, y)")
+                < target.find("rect_contains(bar.new_tab, x, y)"),
         "ctl_mouse_press must check the new-tab dropdown arrow before the + button"
     );
     assert!(
@@ -277,7 +319,7 @@ fn split_divider_drag_is_wired() {
     // Move applies the new ratio.
     assert!(
         src.contains("if self.drag_split_divider(ws) {")
-            && src.contains("ws.mux.set_split_ratio(ws.mux.active, &path, ratio);")
+            && src.contains("ws.mux.set_split_ratio(tab, &drag.path, ratio);")
             && finding_body(include_str!("pointer.rs"), "drag_split_divider")
                 .contains("self.resize_all(ws);"),
         "CursorMoved must apply the dragged split ratio"
@@ -353,6 +395,44 @@ fn motion_coalesces_to_cell_crossings() {
     assert!(App::motion_should_report(true, Some((4, 4)), (4, 5)));
     assert!(App::motion_should_report(true, None, (4, 4)));
     assert!(!App::motion_should_report(true, Some((4, 4)), (4, 4)));
+}
+
+/// A program in mouse mode hears plain motion only while the pointer is over
+/// its pane's terminal. Over the tab bar, the status bar, a pane titlebar or
+/// another split, `report_mouse` declines it before `send_mouse_to` turns
+/// the pointer into a cell, which would pin it to the pane's edge cell. The
+/// held-button branch is routed first, so a drag the program's press began
+/// still follows the pointer out of the pane. Native and control moves share
+/// this path.
+#[test]
+fn hover_outside_the_pane_reports_nothing_to_its_program() {
+    let source = production_source();
+    let report = source
+        .split("    fn report_mouse(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("report_mouse")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let held = report
+        .find("return self.send_mouse_to(ws, pane, at, button, pressed, motion);")
+        .expect("a held button's drag is routed to its pane");
+    let gate = report
+        .find(
+            "if !hover_reaches_pane(motion, rect, (ws.cursor.x as f32, ws.cursor.y as f32)) \
+             { return MouseReport::Declined; }",
+        )
+        .expect("plain motion outside the focused pane is declined");
+    let hover = report
+        .find("self.send_mouse_to(ws, pane_id, MouseAt::Pointer(rect), btn, pressed, motion)")
+        .expect("hover goes to the focused pane");
+    assert!(held < gate && gate < hover);
+    let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("fn hover_reaches_pane(motion: bool, terminal: Rect, (x, y): (f32, f32)) -> bool { !motion || rect_contains(terminal, x, y) }"),
+        "motion is the program's only over its pane"
+    );
 }
 
 #[test]
@@ -492,7 +572,7 @@ fn a_held_buttons_reports_stay_with_the_pane_its_press_went_to() {
         "self.release_held_buttons(ws, |held| held.button == bcode); ws.held_buttons.pressed(bcode, None, (0, 0)); if self.confirm_mouse_press(ws, event_loop, bcode) { return; } if self.dismiss_modal_outside(ws, bcode) { return; } // Context menu:",
         "if bcode == 0 { ws.card_press = None; } if ws.card_focus.take().is_some() { ws.accessibility_pending = true; } self.release_held_buttons(ws, |held| held.button == bcode); ws.held_buttons.pressed(bcode, None, (0, 0)); if self.confirm_mouse_press(ws, event_loop, bcode) { return true; } if self.dismiss_modal_outside(ws, bcode) { return true; } if bcode == 0 && self.modal_text_pointer(ws, true) { return true; } let bar",
         // Each release ends a gesture of Kettle's own first.
-        "ws.held_buttons.end_own(bcode); // End any split-divider drag on left-button up. if bcode == 0 { ws.dragging_split = None; } if self.confirm_mouse_release(ws, bcode) { return; } // A release ends an editor drag inside the search bar;",
+        "ws.held_buttons.end_own(bcode); // End any split-divider drag on left-button up. if bcode == 0 { ws.dragging_split = None; } if self.confirm_mouse_release(ws, bcode) { return; } if self.release_toast(ws, bcode) { return; }",
         "if let Some(sgr) = extra_mouse_sgr(button) { ws.held_buttons.end_own(sgr); if self.confirm_mouse_release(ws, sgr) { return; } self.send_mouse(ws, sgr, false, false); return; }",
         "// As natively: a gesture of Kettle's own ends with its release. ws.held_buttons.end_own(bcode);",
     ] {
@@ -802,9 +882,9 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         normalized_src
             .matches("self.install_confirm_dialog(")
             .count(),
-        5,
-        "every confirmation path (closing, keybind conflicts, pasting, and SSH host removal and \
-         replacement) must use the shared transition"
+        6,
+        "every confirmation path (closing, keybind rebind/reset conflicts, pasting, and SSH host \
+         removal and replacement) must use the shared transition"
     );
     assert_eq!(
         normalized_src.matches("ws.confirm_dialog = Some(").count(),
@@ -1355,4 +1435,222 @@ fn a_pointer_over_reordered_text_maps_to_the_logical_cell() {
     assert_eq!(bidi_point(None, 3, Side::Left), (3, Side::Left));
     // A pointer past the row's cells keeps its column.
     assert_eq!(bidi_point(Some(&map), 30, Side::Left), (30, Side::Left));
+}
+
+/// The body of `fn name(` in `source`, up to its closing brace at method
+/// indentation.
+fn pointer_fn_body<'a>(source: &'a str, name: &str) -> &'a str {
+    source
+        .split(&format!("fn {name}("))
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .unwrap_or_else(|| panic!("{name} present"))
+}
+
+/// A pane's titlebar is Kettle's chrome, not the terminal: every button
+/// pressed there stays Kettle's. The primary arms a pane drag, the secondary
+/// opens Kettle's menu for the pane, and the middle only focuses it. None
+/// reaches a program that reports the mouse, and the middle button pastes
+/// nothing, on the native and the ctl paths alike.
+#[test]
+fn a_pane_titlebar_keeps_every_button_from_the_program() {
+    use super::{PaneTitlebarPress, pane_titlebar_press};
+    assert_eq!(pane_titlebar_press(0), PaneTitlebarPress::Drag);
+    assert_eq!(pane_titlebar_press(1), PaneTitlebarPress::Focus);
+    assert_eq!(pane_titlebar_press(2), PaneTitlebarPress::Menu);
+    let source = production_source();
+    let titlebar = pointer_fn_body(&source, "press_pane_drag");
+    assert!(
+        !titlebar.contains("button != 0"),
+        "no button falls through a titlebar"
+    );
+    assert!(titlebar.contains("self.open_context_menu(ws, px, py, offer_copied);"));
+    for name in ["ctl_mouse_press", "window_event_inner"] {
+        let press = pointer_fn_body(&source, name);
+        let at = |needle: &str| {
+            press
+                .find(needle)
+                .unwrap_or_else(|| panic!("{name}: {needle}"))
+        };
+        let titlebar = at("self.press_pane_drag(ws, bcode)");
+        assert!(titlebar < at("self.send_mouse(ws, bcode, true, false)"));
+        assert!(titlebar < at("self.open_context_menu(ws, px, py, offer_copied);"));
+    }
+    let native = pointer_fn_body(&source, "window_event_inner");
+    assert!(
+        native.find("self.press_pane_drag(ws, bcode)").unwrap()
+            < native.find("self.paste_primary(ws);").unwrap(),
+        "a middle press on a titlebar never pastes"
+    );
+}
+
+/// Over a pane's titlebar the pointer is the arrow, as over the tab bar: it
+/// is chrome to press, not text to select. A pane carried by its titlebar
+/// holds the closed hand wherever it goes, as a carried tab does, and the
+/// titlebar takes the pointer before a divider it borders.
+#[test]
+fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
+    use super::pane_titlebar_cursor_icon;
+    use winit::window::CursorIcon;
+    assert_eq!(pane_titlebar_cursor_icon(false, false), None);
+    assert_eq!(
+        pane_titlebar_cursor_icon(true, false),
+        Some(CursorIcon::Default)
+    );
+    assert_eq!(
+        pane_titlebar_cursor_icon(true, true),
+        Some(CursorIcon::Grabbing)
+    );
+    assert_eq!(
+        pane_titlebar_cursor_icon(false, true),
+        Some(CursorIcon::Grabbing)
+    );
+    let source = production_source();
+    let chain: String = pointer_fn_body(&source, "sync_cursor_icon_with_media_receipt_hover")
+        .split_whitespace()
+        .collect();
+    assert!(chain.contains(
+        "letdrag_icon=tab_drag_cursor_icon(&ws.detach_drag).or(pane_titlebar_cursor_icon(false,ws.pane_drag.as_ref().is_some_and(|drag|drag.live),));"
+    ));
+    let titlebar = chain
+        .find("pane_titlebar_cursor_icon(self.pane_at_titlebar_click(ws,cursor_x,cursor_y).is_some(),false,)")
+        .expect("the titlebar's arrow");
+    let seam = chain
+        .find("self.split_seam_hover_icon(ws)")
+        .expect("the divider's resize cursor");
+    assert!(titlebar < seam);
+    // The hand comes as the press becomes a drag, and goes with its release.
+    let drag = pointer_fn_body(&source, "drag_pane");
+    assert!(drag.contains("self.sync_cursor_icon(ws);"));
+    let release = pointer_fn_body(&source, "release_pane_drag");
+    assert!(release.contains("self.sync_cursor_icon(ws);"));
+}
+
+/// A second primary press on the same divider within the double-click
+/// interval and close to the first press is a double-click.
+#[test]
+fn a_second_press_on_the_same_divider_soon_after_is_a_double_click() {
+    use super::{CHROME_DOUBLE_CLICK, DividerClick, divider_double_click};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let soon = t0 + Duration::from_millis(200);
+    let first = DividerClick {
+        time: t0,
+        tab: 0,
+        path: vec![true],
+        position: (100.0, 20.0),
+    };
+    let double_click = |now, tab, path, position| {
+        divider_double_click(Some(&first), now, tab, path, position, 4.0)
+    };
+    assert!(double_click(soon, 0, &[true], (103.0, 23.0)));
+    assert!(double_click(t0 + CHROME_DOUBLE_CLICK, 0, &[true], (104.0, 24.0)));
+    assert!(
+        !double_click(
+            t0 + CHROME_DOUBLE_CLICK + Duration::from_millis(1),
+            0,
+            &[true],
+            first.position,
+        ),
+        "too slow"
+    );
+    assert!(
+        !double_click(soon, 0, &[false], first.position),
+        "another divider"
+    );
+    assert!(
+        !double_click(soon, 1, &[true], first.position),
+        "another tab"
+    );
+    assert!(!double_click(soon, 0, &[true], (100.0, 25.0)), "too far");
+    assert!(!divider_double_click(None, soon, 0, &[true], first.position, 4.0));
+}
+
+#[test]
+fn divider_regrab_distinguishes_a_resize_from_two_clean_clicks() {
+    use super::{begin_split_divider, move_split_divider};
+    use std::time::{Duration, Instant};
+
+    let area = (0.0, 0.0, 800.0, 600.0);
+    for (movement, expected_pos) in [(0.0, 400.0), (2.0, 602.0)] {
+        let (mux, _, _) = title_test_split_mux();
+        let mut ws = WindowState::new(1, mux);
+        assert!(ws.mux.set_split_ratio(0, &[], 0.75));
+        let drag = || SplitDrag {
+            path: Vec::new(),
+            dir: Dir::Horizontal,
+        };
+
+        let now = Instant::now();
+        ws.cursor = winit::dpi::PhysicalPosition::new(600.0, 300.0);
+        assert!(!begin_split_divider(&mut ws, drag(), now, 4.0));
+        assert!(ws.dragging_split.is_some());
+        ws.cursor.x += movement;
+        assert_eq!(move_split_divider(&mut ws, area), Some(Dir::Horizontal));
+        assert_eq!(ws.mux.split_seams(0, area)[0].pos, 600.0 + movement as f32);
+        ws.dragging_split = None;
+
+        let equalized = begin_split_divider(&mut ws, drag(), now + Duration::from_millis(200), 4.0);
+        assert_eq!(equalized, movement == 0.0);
+        assert_eq!(ws.dragging_split.is_some(), movement != 0.0);
+        assert_eq!(ws.mux.split_seams(0, area)[0].pos, expected_pos);
+    }
+}
+
+/// A second primary press on the body of the same tab, soon after and close
+/// by, is a double-click; one on another tab, too far away or too late is a
+/// first press.
+#[test]
+fn a_second_press_on_the_same_tab_soon_after_is_a_double_click() {
+    use super::{CHROME_DOUBLE_CLICK, tab_double_click};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let soon = t0 + Duration::from_millis(250);
+    let first = Some((t0, 2usize, 100.0_f32, 10.0_f32));
+    assert!(tab_double_click(first, soon, 2, (103.0, 12.0), 4.0));
+    assert!(
+        !tab_double_click(first, soon, 3, (103.0, 12.0), 4.0),
+        "another tab"
+    );
+    assert!(
+        !tab_double_click(first, soon, 2, (110.0, 10.0), 4.0),
+        "too far"
+    );
+    assert!(
+        !tab_double_click(
+            first,
+            t0 + CHROME_DOUBLE_CLICK + Duration::from_millis(1),
+            2,
+            (100.0, 10.0),
+            4.0
+        ),
+        "too slow"
+    );
+    assert!(!tab_double_click(None, soon, 2, (100.0, 10.0), 4.0));
+}
+
+/// A double-click on a tab opens its title editor, as Rename Tab does, on the
+/// native and the ctl paths; the second press arms no drag or tear-off.
+#[test]
+fn a_double_click_on_a_tab_renames_it_instead_of_arming_a_drag() {
+    let source = production_source();
+    let helper: String = pointer_fn_body(&source, "double_click_tab")
+        .split_whitespace()
+        .collect();
+    assert!(helper.contains(
+        "iftab_double_click(ws.tab_click.take(),now,idx,at,4.0*scale){self.handle_action(ws,Action::EditTabTitle,event_loop);returntrue;}"
+    ));
+    assert!(helper.contains("ws.tab_click=Some((now,idx,at.0,at.1));"));
+    for name in ["ctl_mouse_press", "window_event_inner"] {
+        let press: String = pointer_fn_body(&source, name)
+            .split_whitespace()
+            .collect();
+        let double = press
+            .find("ifbcode==0&&!self.double_click_tab(ws,seg.idx,(px,py),event_loop){")
+            .unwrap_or_else(|| panic!("{name}: the double-click check"));
+        let armed = press
+            .find("ws.tab_drag_active=true;")
+            .unwrap_or_else(|| panic!("{name}: the drag arms"));
+        assert!(double < armed, "{name}");
+    }
 }

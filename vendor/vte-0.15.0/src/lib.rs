@@ -44,6 +44,10 @@ pub use params::{Params, ParamsIter};
 const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_PARAMS: usize = 16;
 const MAX_OSC_RAW: usize = 1024;
+#[cfg(feature = "std")]
+pub const MAX_OSC_RAW_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(feature = "std")]
+pub const OSC_RAW_RETAIN_CAPACITY: usize = 4096;
 
 /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
 ///
@@ -62,6 +66,8 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     osc_raw: ArrayVec<u8, OSC_RAW_BUF_SIZE>,
     #[cfg(feature = "std")]
     osc_raw: Vec<u8>,
+    #[cfg(feature = "std")]
+    osc_overflowed: bool,
     osc_params: [(usize, usize); MAX_OSC_PARAMS],
     osc_num_params: usize,
     ignoring: bool,
@@ -91,6 +97,13 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     #[cfg(not(feature = "std"))]
     pub fn new_with_size() -> Parser<OSC_RAW_BUF_SIZE> {
         Default::default()
+    }
+
+    /// Current allocated capacity of the raw OSC buffer.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn osc_raw_capacity(&self) -> usize {
+        self.osc_raw.capacity()
     }
 
     #[inline]
@@ -381,6 +394,10 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x5D => {
                 self.osc_raw.clear();
                 self.osc_num_params = 0;
+                #[cfg(feature = "std")]
+                {
+                    self.osc_overflowed = false;
+                }
                 self.state = State::OscString
             },
             0x5E..=0x5F => self.state = State::SosPmApcString,
@@ -434,6 +451,12 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 #[cfg(not(feature = "std"))]
                 {
                     if self.osc_raw.is_full() {
+                        return;
+                    }
+                }
+                #[cfg(feature = "std")]
+                {
+                    if self.osc_overflowed {
                         return;
                     }
                 }
@@ -557,13 +580,36 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 return;
             }
         }
+        #[cfg(feature = "std")]
+        {
+            if self.osc_overflowed {
+                return;
+            }
+            if self.osc_raw.len() >= MAX_OSC_RAW_BYTES {
+                self.osc_overflowed = true;
+                self.osc_raw = Vec::new();
+                self.osc_num_params = 0;
+                return;
+            }
+        }
         self.osc_raw.push(byte);
     }
 
     fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
-        self.action_osc_put_param();
-        self.osc_dispatch(performer, byte);
+        #[cfg(feature = "std")]
+        let overflowed = core::mem::take(&mut self.osc_overflowed);
+        #[cfg(not(feature = "std"))]
+        let overflowed = false;
+
+        if !overflowed {
+            self.action_osc_put_param();
+            self.osc_dispatch(performer, byte);
+        }
         self.osc_raw.clear();
+        #[cfg(feature = "std")]
+        if self.osc_raw.capacity() > OSC_RAW_RETAIN_CAPACITY {
+            self.osc_raw = Vec::new();
+        }
         self.osc_num_params = 0;
     }
 
@@ -734,10 +780,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         while at < bytes.len() {
             // Runs of printable ASCII, the bulk of terminal output, go out
             // whole; everything else one character at a time as before.
-            let run = bytes[at..]
-                .iter()
-                .position(|byte| !(0x20..=0x7e).contains(byte))
-                .unwrap_or(bytes.len() - at);
+            let run = printable_ascii_prefix_len(&bytes[at..]);
             if run > 0 {
                 performer.print_ascii(&text[at..at + run]);
                 at += run;
@@ -863,6 +906,42 @@ pub trait Perform {
     fn terminated(&self) -> bool {
         false
     }
+}
+
+/// Length of the leading run of printable ASCII bytes (`0x20..=0x7e`).
+///
+/// Scans an 8-byte word at a time when possible: for each byte `b` in the
+/// word, bit 7 of `b | (b.wrapping_sub(0x20)) | (b.wrapping_add(0x01))`
+/// is clear if and only if every preceding lane and `b` are in `0x20..=0x7e`,
+/// so any non-printable byte in the word makes `non_printable != 0`.
+#[inline]
+fn printable_ascii_prefix_len(bytes: &[u8]) -> usize {
+    let mut checked = 0;
+    while checked + 8 <= bytes.len() {
+        let w = u64::from_ne_bytes([
+            bytes[checked],
+            bytes[checked + 1],
+            bytes[checked + 2],
+            bytes[checked + 3],
+            bytes[checked + 4],
+            bytes[checked + 5],
+            bytes[checked + 6],
+            bytes[checked + 7],
+        ]);
+        let non_printable = (w
+            | w.wrapping_sub(0x2020_2020_2020_2020)
+            | w.wrapping_add(0x0101_0101_0101_0101))
+            & 0x8080_8080_8080_8080;
+        if non_printable != 0 {
+            break;
+        }
+        checked += 8;
+    }
+    let tail = bytes[checked..]
+        .iter()
+        .position(|byte| !(0x20..=0x7e).contains(byte))
+        .unwrap_or(bytes.len() - checked);
+    checked + tail
 }
 
 #[cfg(all(test, not(feature = "std")))]
@@ -1578,5 +1657,66 @@ mod tests {
         assert_eq!(dispatcher.dispatched.len(), 2);
         assert_eq!(dispatcher.dispatched[0], Sequence::Execute(0x18));
         assert_eq!(dispatcher.dispatched[1], Sequence::Execute(0x1A));
+    }
+
+    #[test]
+    fn printable_ascii_prefix_len_matches_scalar_across_all_bytes_and_offsets() {
+        for offset in 0..=16 {
+            for byte in 0u8..=u8::MAX {
+                let mut buf = vec![b'x'; 24];
+                buf[offset] = byte;
+                let expected =
+                    buf.iter().position(|b| !(0x20..=0x7E).contains(b)).unwrap_or(buf.len());
+                assert_eq!(
+                    printable_ascii_prefix_len(&buf),
+                    expected,
+                    "offset={offset} byte={byte:#04x}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn osc_raw_caps_overflow_and_shrinks_after_large_payload() {
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        // A large payload within MAX_OSC_RAW_BYTES dispatches normally, then
+        // releases the transient heap buffer back below OSC_RAW_RETAIN_CAPACITY.
+        let medium_len = 64 * 1024;
+        parser.advance(&mut dispatcher, b"\x1b]2;");
+        parser.advance(&mut dispatcher, &vec![b'a'; medium_len]);
+        parser.advance(&mut dispatcher, b"\x07");
+
+        assert_eq!(dispatcher.dispatched.len(), 1);
+        match &dispatcher.dispatched[0] {
+            Sequence::Osc(params, true) => {
+                assert_eq!(params[0], b"2");
+                assert_eq!(params[1].len(), medium_len);
+            },
+            _ => panic!("expected osc sequence"),
+        }
+        assert!(parser.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        // Exceeding MAX_OSC_RAW_BYTES drops the oversized OSC without panicking
+        // and recovers cleanly for subsequent OSCs.
+        dispatcher.dispatched.clear();
+        parser.advance(&mut dispatcher, b"\x1b]999;");
+        let chunk = vec![b'z'; 256 * 1024];
+        for _ in 0..12 {
+            parser.advance(&mut dispatcher, &chunk);
+            assert!(parser.osc_raw_capacity() <= MAX_OSC_RAW_BYTES);
+        }
+        parser.advance(&mut dispatcher, b";tail\x07");
+        assert!(dispatcher.dispatched.is_empty());
+        assert!(parser.osc_raw_capacity() <= OSC_RAW_RETAIN_CAPACITY);
+
+        parser.advance(&mut dispatcher, b"\x1b]2;recovered\x07");
+        assert_eq!(dispatcher.dispatched.len(), 1);
+        assert_eq!(
+            dispatcher.dispatched[0],
+            Sequence::Osc(vec![b"2".to_vec(), b"recovered".to_vec()], true)
+        );
     }
 }

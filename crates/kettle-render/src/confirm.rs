@@ -1,7 +1,8 @@
 //! Geometry and retained text for the final confirmation layer.
 use super::{
     Attrs, ConfirmDialogDetail, ConfirmDialogOverlay, Family, FontSystem, GColor, Metrics, Rect4,
-    Shaping, TextArea, TextBounds, TextBuffer, Weight, Wrap, display_width, take_cols_front,
+    Shaping, TextArea, TextBounds, TextBuffer, Weight, Wrap, display_width, fit_single_line_label,
+    take_cols_front,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -15,6 +16,8 @@ pub(crate) enum TextRole {
     Preview,
     Findings,
     Link,
+    Checkbox,
+    CheckboxCheck,
     Button(usize),
 }
 
@@ -89,6 +92,9 @@ pub struct ConfirmDialogLayout {
     /// instead of in one row.
     pub stacked: bool,
     pub detail: Option<ConfirmDetailLayout>,
+    pub checkbox: Option<Rect4>,
+    pub checkbox_box: Option<Rect4>,
+    checkbox_full: Option<Rect4>,
     button_full: Vec<Rect4>,
     heading_full: Rect4,
     clip: Rect4,
@@ -409,7 +415,16 @@ impl ConfirmDialogLayout {
         let policy_h = measure
             .as_ref()
             .map_or(0.0, |m| m.policy_lines() as f32 * body_line + 12.0 * unit);
-        let actions_h = policy_h + buttons_h;
+        let checkbox_label = dialog
+            .dont_ask_again
+            .and(dialog.dont_ask_again_label.as_deref())
+            .unwrap_or_default();
+        let checkbox_h = if dialog.dont_ask_again.is_some() {
+            body_line + 12.0 * unit
+        } else {
+            0.0
+        };
+        let actions_h = policy_h + checkbox_h + buttons_h;
         let heading_gap = if dialog.body.is_empty() && measure.is_none() {
             0.0
         } else {
@@ -463,6 +478,7 @@ impl ConfirmDialogLayout {
             .map(|index| {
                 (
                     policy_h
+                        + checkbox_h
                         + if stacked {
                             index as f32 * (button_h + gap)
                         } else {
@@ -474,6 +490,9 @@ impl ConfirmDialogLayout {
             .collect();
         if link_lines > 0 {
             stops.push((link_top, link_h));
+        }
+        if dialog.dont_ask_again.is_some() {
+            stops.push((policy_h, checkbox_h));
         }
         if whole_scroll {
             for &(offset, stop_h) in &stops {
@@ -514,12 +533,33 @@ impl ConfirmDialogLayout {
         } else {
             y + height - padding - actions_h
         };
+        let (checkbox_full, checkbox_box_full, checkbox_text_rect) =
+            if dialog.dont_ask_again.is_some() {
+                let cy = action_top + policy_h;
+                let box_side = (15.0 * unit).min(body_line).round().max(10.0 * unit);
+                let bx = clip.0;
+                let by = cy + (body_line - box_side) * 0.5;
+                let label_gap = 8.0 * unit;
+                let max_label_w = (inner - box_side - label_gap).max(0.0);
+                let label_w = (display_width(checkbox_label) as f32 * body_cell).min(max_label_w);
+                let hit_w = (box_side + label_gap + label_w).min(inner);
+                (
+                    Some((bx, cy, hit_w, body_line)),
+                    Some((bx, by, box_side, box_side)),
+                    Some((bx + box_side + label_gap, cy, max_label_w, body_line)),
+                )
+            } else {
+                (None, None, None)
+            };
+        let checkbox = checkbox_full.map(|r| intersect(r, clip));
+        let checkbox_box = checkbox_box_full.map(|r| intersect(r, clip));
         let row_w = button_widths.iter().sum::<f32>() + gaps;
         let mut button_full = Vec::with_capacity(count);
         let mut bx = clip.0 + if stacked { 0.0 } else { inner - row_w };
         for (index, &button_w) in button_widths.iter().enumerate() {
             let by = action_top
                 + policy_h
+                + checkbox_h
                 + if stacked {
                     index as f32 * (button_h + gap)
                 } else {
@@ -690,6 +730,29 @@ impl ConfirmDialogLayout {
                 token_spans: m.token_spans,
             }
         });
+        if let (Some(text_rect), Some(box_rect)) = (checkbox_text_rect, checkbox_box) {
+            let label_cols = (text_rect.2 / body_cell.max(1.0)).floor().max(1.0) as usize;
+            items.push(TextItem {
+                role: TextRole::Checkbox,
+                text: fit_single_line_label(checkbox_label, label_cols),
+                marks: Vec::new(),
+                full: text_rect,
+                clip: intersect(text_rect, clip),
+                lines: 1,
+            });
+            items.push(TextItem {
+                role: TextRole::CheckboxCheck,
+                text: if dialog.dont_ask_again == Some(true) {
+                    "\u{2713}".to_string()
+                } else {
+                    String::new()
+                },
+                marks: Vec::new(),
+                full: box_rect,
+                clip: box_rect,
+                lines: 1,
+            });
+        }
         for (index, label) in button_labels.iter().enumerate() {
             items.push(TextItem {
                 role: TextRole::Button(index),
@@ -715,6 +778,9 @@ impl ConfirmDialogLayout {
             heading_line,
             stacked,
             detail,
+            checkbox,
+            checkbox_box,
+            checkbox_full,
             button_full,
             heading_full,
             clip,
@@ -743,11 +809,19 @@ impl ConfirmDialogLayout {
             .map(|_| self.buttons.len())
     }
 
-    /// The visible rectangle of a focus stop: a button, or the link at
-    /// [`Self::link_stop`].
+    /// The checkbox's index among the focus stops (after buttons and optional link).
+    pub fn checkbox_stop(&self) -> Option<usize> {
+        self.checkbox
+            .map(|_| self.buttons.len() + usize::from(self.link_stop().is_some()))
+    }
+
+    /// The visible rectangle of a focus stop: a button, the link at
+    /// [`Self::link_stop`], or the checkbox at [`Self::checkbox_stop`].
     pub fn stop_rect(&self, index: usize) -> Option<Rect4> {
         if Some(index) == self.link_stop() {
             self.detail.as_ref().map(|detail| detail.link_rect)
+        } else if Some(index) == self.checkbox_stop() {
+            self.checkbox
         } else {
             self.buttons.get(index).copied()
         }
@@ -756,6 +830,8 @@ impl ConfirmDialogLayout {
     fn stop_full(&self, index: usize) -> Option<Rect4> {
         if Some(index) == self.link_stop() {
             self.detail.as_ref().map(|detail| detail.link_full)
+        } else if Some(index) == self.checkbox_stop() {
+            self.checkbox_full
         } else {
             self.button_full.get(index).copied()
         }
@@ -935,7 +1011,7 @@ fn wrap_preview(
     (lines, spans)
 }
 
-fn wrap(text: &str, columns: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, columns: usize) -> Vec<String> {
     let mut result = Vec::new();
     for paragraph in text.split('\n') {
         let mut rest = paragraph.trim();
@@ -970,6 +1046,7 @@ fn wrap(text: &str, columns: usize) -> Vec<String> {
 pub(crate) struct ConfirmTextColors {
     pub text: GColor,
     pub link: GColor,
+    pub checkbox_check: GColor,
     pub buttons: Vec<GColor>,
 }
 
@@ -1075,7 +1152,7 @@ impl ConfirmText {
     /// rectangle, every other block starts at its top left.
     fn origin(&self, layout: &ConfirmDialogLayout, index: usize) -> (f32, f32) {
         let item = &layout.items[index];
-        if !matches!(item.role, TextRole::Button(_)) {
+        if !matches!(item.role, TextRole::Button(_) | TextRole::CheckboxCheck) {
             return (item.full.0, item.full.1);
         }
         let width = self.buffers[index]
@@ -1113,6 +1190,7 @@ impl ConfirmText {
                     },
                     default_color: match item.role {
                         TextRole::Link => colors.link,
+                        TextRole::CheckboxCheck => colors.checkbox_check,
                         TextRole::Button(button) => colors.buttons[button],
                         _ => colors.text,
                     },
@@ -1342,17 +1420,53 @@ pub(crate) fn button_colors(
     let mix = if dialog.pressed_idx == Some(index) {
         0.18
     } else if dialog.hover_idx == Some(index) {
-        0.09
+        BUTTON_HOVER_MIX
     } else {
         0.0
     };
+    let fill = button_mix(base, mix);
+    (fill, color::with_min_contrast(theme.foreground, fill, 4.5))
+}
+
+pub(crate) fn checkbox_colors(
+    theme: &kettle_config::Theme,
+    accent: kettle_config::Rgb,
+    checked: bool,
+    hovered: bool,
+) -> (kettle_config::Rgb, kettle_config::Rgb, kettle_config::Rgb) {
+    use super::color;
+    let base = if checked {
+        accent
+    } else {
+        color::over(theme.background, theme.foreground, 0.08, false)
+    };
+    let fill = button_mix(base, if hovered { BUTTON_HOVER_MIX } else { 0.0 });
+    let stroke = color::with_min_contrast(
+        if checked {
+            fill
+        } else {
+            color::over(theme.background, theme.foreground, 0.45, false)
+        },
+        theme.background,
+        3.0,
+    );
+    let check_ink = color::with_min_contrast(theme.foreground, fill, 4.5);
+    (fill, stroke, check_ink)
+}
+
+/// How far a button under the pointer moves its fill toward black or white.
+pub(crate) const BUTTON_HOVER_MIX: f64 = 0.09;
+
+/// `base` moved `mix` of the way toward black where it is light and toward
+/// white where it is dark: a button's hover and press fill.
+pub(crate) fn button_mix(base: kettle_config::Rgb, mix: f64) -> kettle_config::Rgb {
+    use super::color;
     let target = if color::relative_luminance(base) > 0.4 {
         kettle_config::Rgb::new(0, 0, 0)
     } else {
         kettle_config::Rgb::new(255, 255, 255)
     };
-    let fill = color::over(base, target, mix, false);
-    (fill, color::with_min_contrast(theme.foreground, fill, 4.5))
+    color::over(base, target, mix, false)
 }
 
 #[cfg(test)]
@@ -2276,6 +2390,7 @@ mod paste_layout_tests {
         let colors = ConfirmTextColors {
             text: GColor::rgb(1, 1, 1),
             link: GColor::rgb(2, 2, 2),
+            checkbox_check: GColor::rgb(3, 3, 3),
             buttons: (0..4).map(|n| GColor::rgb(10 + n, 0, 0)).collect(),
         };
         let areas = text.areas(&layout, &colors);
@@ -2362,5 +2477,109 @@ mod contrast_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checkbox_layout_and_contrast_cover_dont_ask_again() {
+        let mut dialog = ConfirmDialogOverlay {
+            heading: "Close this tab?".into(),
+            body: "The program vim is still running.".into(),
+            buttons: vec![
+                super::super::ConfirmDialogButton {
+                    label: "Cancel".into(),
+                    ..Default::default()
+                },
+                super::super::ConfirmDialogButton {
+                    label: "Close tab".into(),
+                    destructive: true,
+                    ..Default::default()
+                },
+            ],
+            dont_ask_again: Some(true),
+            dont_ask_again_label: Some("Don't ask again".into()),
+            ..Default::default()
+        };
+        let layout = ConfirmDialogLayout::new((1280.0, 800.0), (8.0, 16.0), 1.0, &dialog);
+        let hit = layout.checkbox.expect("checkbox hit rect");
+        let box_rect = layout.checkbox_box.expect("checkbox box rect");
+        assert!(hit.2 > box_rect.2 && box_rect.2 >= 10.0);
+        assert_eq!(layout.checkbox_stop(), Some(2));
+        assert_eq!(layout.stop_rect(2), Some(hit));
+        assert!(hit.1 + hit.3 <= layout.buttons[0].1 + 0.5);
+        assert_eq!(layout.text(TextRole::Checkbox), "Don't ask again");
+        assert_eq!(layout.text(TextRole::CheckboxCheck), "\u{2713}");
+
+        dialog.dont_ask_again = Some(false);
+        let unchecked = ConfirmDialogLayout::new((1280.0, 800.0), (8.0, 16.0), 1.0, &dialog);
+        assert_eq!(unchecked.text(TextRole::CheckboxCheck), "");
+
+        for name in ["Builtin Dark", "Builtin Light", "TokyoNight Night"] {
+            let theme = kettle_config::Theme::by_name(name);
+            for checked in [false, true] {
+                let (fill, stroke, ink) = checkbox_colors(&theme, theme.palette[4], checked, false);
+                let (_, _, _) = checkbox_colors(&theme, theme.palette[4], checked, true);
+                assert!(
+                    super::super::color::contrast_ratio(stroke, theme.background) + 1e-6 >= 3.0,
+                    "{name} checked={checked}"
+                );
+                if checked {
+                    assert!(
+                        super::super::color::contrast_ratio(ink, fill) + 1e-6 >= 4.5,
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whole_scroll_includes_dont_ask_again_checkbox_and_buttons() {
+        let dialog = ConfirmDialogOverlay {
+            heading: "Close this tab?".into(),
+            body: "Several programs are running in this tab.\n".repeat(6),
+            buttons: vec![
+                super::super::ConfirmDialogButton {
+                    label: "Cancel".into(),
+                    ..Default::default()
+                },
+                super::super::ConfirmDialogButton {
+                    label: "Close tab".into(),
+                    destructive: true,
+                    ..Default::default()
+                },
+            ],
+            dont_ask_again: Some(false),
+            dont_ask_again_label: Some("Don't ask again".into()),
+            ..Default::default()
+        };
+        let layout = ConfirmDialogLayout::new((480.0, 120.0), (8.0, 16.0), 1.0, &dialog);
+        let checkbox = layout.checkbox.expect("checkbox rect");
+        assert!(
+            layout.whole_scroll,
+            "short viewport enables whole-dialog scroll"
+        );
+        assert!(
+            layout.max_scroll > 0,
+            "short viewport requires whole-dialog scroll"
+        );
+        let scrolled = ConfirmDialogLayout::new(
+            (480.0, 120.0),
+            (8.0, 16.0),
+            1.0,
+            &ConfirmDialogOverlay {
+                scroll: layout.max_scroll,
+                ..dialog.clone()
+            },
+        );
+        let scrolled_cb = scrolled.checkbox.expect("scrolled checkbox");
+        assert!(scrolled_cb.1 < checkbox.1);
+        let scrolled_btn = scrolled.buttons[0];
+        assert!(
+            scrolled_btn.1 + scrolled_btn.3 <= scrolled.rect.1 + scrolled.rect.3 + 0.5,
+            "scrolling to max_scroll must reveal the bottom buttons"
+        );
+        let stop = scrolled.checkbox_stop().expect("checkbox focus stop");
+        assert!(scrolled.stop_full(stop).is_some());
+        assert!(scrolled.scroll_to_button(stop) <= scrolled.max_scroll);
     }
 }

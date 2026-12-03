@@ -266,38 +266,31 @@ fn window_padding_setting_writes_both_axes() {
     );
 }
 
+/// The footer's restart and new-window notes are worked out from the
+/// running and the saved values whenever Settings draws, rather than
+/// remembered from the last edit: reopening Settings, or the app menu's
+/// Settings… on an open panel, cannot drop a change still waiting for a
+/// restart. A failed write leaves the saved values as they were, so it never
+/// asks for either.
 #[test]
-fn surface_restart_hint_requires_a_successful_write_and_a_missing_capability() {
+fn settings_pending_notes_follow_the_running_and_saved_values() {
     let src = production_source();
-    let normalized = src
-        .split("let saved = self.persist_pref(key_str, &new_val);")
-        .nth(1)
-        .expect("settings persistence arm")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    // Up to the end of `settings_store`: the next item starts with `fn`.
-    let arm = normalized
-        .split(" fn ")
-        .next()
-        .expect("settings_store body");
+    let flat: String = src.split_whitespace().collect();
     assert!(
-        arm.contains("\"background-opacity\" | \"background-type\" | \"window-blur\""),
-        "the surface settings are background opacity, type and blur"
-    );
-    // The hint is decided against the reloaded config, after the reload, and
-    // only when the window was created without what that config needs.
-    let (_, after_reload) = arm
-        .split_once("self.reload_config(ws);")
-        .expect("reload in the persistence arm");
-    assert!(
-        after_reload.contains(
-            "if saved && surface_setting && ws.surface_caps.lacks_for(&self.cfg) { \
-             ws.settings_restart_pending = true; }"
+        flat.contains(
+            "crate::settings::pending_apply(self.running_graphics.as_ref(),&self.cfg,ws.surface_caps.lacks_for(&self.cfg,blur!=crate::settings::BlurState::Unavailable),),"
         ),
-        "a surface change the window can already show must not ask for a new window, \
-         and a failed write must not promise one"
+        "the footer derives what is pending"
     );
+    assert!(flat.contains(
+        "self.running_graphics.get_or_insert_with(||crate::settings::GraphicsSettings::of(&self.cfg));"
+    ));
+    for source in [src.as_str(), include_str!("../window_state.rs")] {
+        assert!(
+            !source.contains("settings_restart_pending"),
+            "no flag remembers a pending change"
+        );
+    }
 }
 
 /// A side-button press reaches the terminal only past every surface that
@@ -685,6 +678,31 @@ fn failed_settings_saves_do_not_claim_session_application_or_discard_text() {
             "{function} must not claim an unsaved edit was applied for this session"
         );
     }
+    let free_fn_body = |name: &str| {
+        source
+            .split(&format!("fn {name}("))
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap()
+    };
+    for function in [
+        "apply_keybind_rebind_with",
+        "apply_keybind_rebind_outcome",
+        "apply_keybind_unbind_with",
+        "finish_keybind_save",
+    ] {
+        let body = free_fn_body(function);
+        assert!(
+            !body.contains("Text::NotifyBodyNotSaved"),
+            "{function} must not claim a failed keybind edit was applied for this session"
+        );
+    }
+    assert!(
+        free_fn_body("finish_keybind_save").contains("Text::NotifyBodySettingNotApplied"),
+        "failed keybind edits must use NotifyBodySettingNotApplied"
+    );
     let body = finding_body(source, "settings_text_key");
     let enter = body
         .split("Key::Named(NamedKey::Enter)")
@@ -730,21 +748,27 @@ fn paste_confirmation_enter_activates_each_of_three_buttons() {
 }
 
 /// The default policy asks before closing a lone pane that a job owns, and
-/// only then: an idle prompt, a pane the PTY cannot read, and every explicit
+/// only then: an idle prompt, a scope with no live pane, and every explicit
 /// mode keep their old answers. `busy` is 1 throughout, as for a shell with no
 /// OSC 133 integration, which is why it cannot decide this by itself.
 #[test]
 fn a_lone_busy_pane_prompts_only_under_the_default_policy() {
     use kettle_config::AskBeforeClosing;
     let default = kettle_config::Config::default().ask_before_closing;
+    assert_eq!(default, AskBeforeClosing::Busy);
     assert!(super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Busy));
     assert!(!super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Idle));
+    // `close_scope_job` is Unknown only when no live pane would close.
     assert!(!super::close_needs_prompt(default, 1, 1, || super::LonePaneJob::Unknown));
     // OSC 133 calling the pane idle does not hide a job the PTY can see.
     assert!(super::close_needs_prompt(default, 1, 0, || super::LonePaneJob::Busy));
-    // Several panes keep the count rule and never ask the PTY.
-    assert!(super::close_needs_prompt(default, 2, 1, || unreachable!()));
+    // Multi-pane closes under default Busy prompt iff any pane runs a command.
+    assert!(super::close_needs_prompt(default, 2, 1, || super::LonePaneJob::Busy));
+    assert!(!super::close_needs_prompt(default, 2, 2, || super::LonePaneJob::Idle));
     assert!(!super::close_needs_prompt(default, 3, 0, || super::LonePaneJob::Idle));
+
+    // BusyOrMultiple keeps the legacy multi-pane short-circuit.
+    assert!(super::close_needs_prompt(AskBeforeClosing::BusyOrMultiple, 2, 1, || unreachable!()));
 
     for (policy, single_busy) in [
         (AskBeforeClosing::Never, false),
@@ -763,11 +787,8 @@ fn a_lone_busy_pane_prompts_only_under_the_default_policy() {
     assert!(!super::close_needs_prompt(AskBeforeClosing::Never, 5, 5, || super::LonePaneJob::Busy));
 }
 
-/// The titlebar ✕ and Alt+F4 ask for a one-pane window that runs a program
-/// under the default policy, as Terminal.app and iTerm2 do on their close
-/// button, and only then: an idle or unreadable lone pane closes at once, a
-/// window of several panes still closes without asking unless the policy is
-/// `always`, and `multiple-terminals` and `never` keep the old exemption.
+/// Under the default `busy` policy, the titlebar ✕ and Alt+F4 check the PTY
+/// across every pane and ask only when a running command would die.
 #[test]
 fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     use super::LonePaneJob::{Busy, Idle, Unknown};
@@ -781,8 +802,10 @@ fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     assert!(titlebar(default, 1, 0, Busy));
     assert!(!titlebar(default, 1, 1, Idle));
     assert!(!titlebar(default, 1, 1, Unknown));
-    assert!(!titlebar(default, 3, 3, Busy), "several panes close without asking");
+    assert!(!titlebar(default, 3, 3, Idle), "idle multi-pane windows close without asking");
+    assert!(titlebar(default, 3, 0, Busy), "multi-pane windows with a running command ask");
 
+    assert!(!titlebar(AskBeforeClosing::BusyOrMultiple, 3, 3, Busy));
     assert!(titlebar(AskBeforeClosing::Always, 1, 1, Idle));
     assert!(titlebar(AskBeforeClosing::Always, 3, 1, Idle));
     for policy in [AskBeforeClosing::MultipleTerminals, AskBeforeClosing::Never] {
@@ -791,10 +814,144 @@ fn the_titlebar_close_asks_for_a_lone_busy_pane_under_the_default() {
     }
 }
 
-/// The titlebar close of a real one-pane window reaches the PTY question for
-/// that pane, and a second tab takes it out of reach again. `confirm_close`
-/// samples the pane `lone_pane_in_scope` names, so a `None` here would turn
-/// every titlebar close into an unread pane that never asks.
+/// One pane as `close_scope_job` reads it: held or not, what its PTY says,
+/// and whether OSC 133 shows its shell idle at a prompt.
+#[derive(Clone, Copy)]
+struct ClosingPane {
+    held: bool,
+    pty: super::LonePaneJob,
+    pid: Option<u32>,
+    shell_idle: bool,
+}
+
+impl ClosingPane {
+    const fn new(pty: super::LonePaneJob, shell_idle: bool) -> Self {
+        Self {
+            held: false,
+            pty,
+            pid: None,
+            shell_idle,
+        }
+    }
+}
+
+fn closing_scope_job(panes: &[ClosingPane]) -> (super::LonePaneJob, Option<u32>) {
+    super::close_scope_job(
+        panes.iter().map(Some),
+        |pane| pane.held,
+        |pane| (pane.pty, pane.pid),
+        |pane| pane.shell_idle,
+    )
+}
+
+/// A pane the PTY cannot read (always on Windows; on Unix once its child or
+/// PTY is gone) counts as running unless OSC 133 shows its shell idle, the
+/// rule the `busy` count uses. A verdict the PTY can give stands, whatever
+/// OSC 133 says.
+#[test]
+fn a_pane_the_pty_cannot_read_falls_back_to_osc_133() {
+    use super::LonePaneJob::{Busy, Idle, Unknown};
+    assert_eq!(super::close_pane_job(Unknown, || false), Busy);
+    assert_eq!(super::close_pane_job(Unknown, || true), Idle);
+    for known in [Busy, Idle] {
+        let read = std::cell::Cell::new(false);
+        let shell_idle = |idle| {
+            read.set(true);
+            idle
+        };
+        assert_eq!(super::close_pane_job(known, || shell_idle(known == Busy)), known);
+        assert!(!read.get(), "{known:?} must not consult OSC 133");
+    }
+}
+
+/// The panes of one close are sampled in order until one runs a command.
+/// Held panes are not sampled, a pane the PTY cannot read is decided by
+/// OSC 133, and a scope with no live pane is `Unknown`.
+#[test]
+fn a_close_scope_is_busy_when_any_pane_it_takes_runs_a_command() {
+    use super::LonePaneJob::{Busy, Idle, Unknown};
+    // Plain shells the PTY shows at a prompt: idle without integration.
+    let unix_idle = ClosingPane::new(Idle, false);
+    let unknown_running = ClosingPane::new(Unknown, false);
+    let unknown_idle = ClosingPane::new(Unknown, true);
+    let sleeping = ClosingPane {
+        pid: Some(42),
+        ..ClosingPane::new(Busy, true)
+    };
+    assert_eq!(closing_scope_job(&[unix_idle, unix_idle]), (Idle, None));
+    assert_eq!(closing_scope_job(&[unknown_idle, unix_idle]), (Idle, None));
+    assert_eq!(closing_scope_job(&[unix_idle, unknown_running]), (Busy, None));
+    assert_eq!(closing_scope_job(&[unix_idle, sleeping]), (Busy, Some(42)));
+    let held = ClosingPane {
+        held: true,
+        ..unknown_running
+    };
+    assert_eq!(closing_scope_job(&[held, unix_idle]), (Idle, None));
+    assert_eq!(closing_scope_job(&[]), (Unknown, None));
+    assert_eq!(
+        super::close_scope_job(
+            [None::<ClosingPane>],
+            |_| unreachable!(),
+            |_| unreachable!(),
+            |_| unreachable!()
+        ),
+        (Unknown, None)
+    );
+
+    let sampled = std::cell::Cell::new(0);
+    let result = super::close_scope_job(
+        [sleeping, unknown_running, held].into_iter().map(Some),
+        |pane| pane.held,
+        |pane| {
+            sampled.set(sampled.get() + 1);
+            (pane.pty, pane.pid)
+        },
+        |pane| pane.shell_idle,
+    );
+    assert_eq!(result, (Busy, Some(42)));
+    assert_eq!(sampled.get(), 1, "sampling stops at the first busy pane");
+}
+
+/// Every close path under the default `busy` policy: the keybind, menu,
+/// tab-bar and control closes of a pane, tab, other tabs or window, and the
+/// titlebar ✕. None of them closes a pane silently when its PTY cannot be
+/// read and OSC 133 does not show it idle, and none asks about panes shown
+/// idle.
+#[test]
+fn the_default_policy_asks_on_every_close_path_when_a_pane_cannot_be_read() {
+    use super::LonePaneJob::{Busy, Idle, Unknown};
+    let default = kettle_config::Config::default().ask_before_closing;
+    // `busy` counts as `tab_close_scope` and `window_close_scope` do.
+    let asks = |titlebar: bool, panes: &[ClosingPane]| {
+        let scope = panes.len();
+        let busy = panes.iter().filter(|p| !p.held && !p.shell_idle).count();
+        (!titlebar || super::titlebar_close_consults_policy(default, scope))
+            && super::close_needs_prompt(default, scope, busy, || closing_scope_job(panes).0)
+    };
+    let windows_plain = ClosingPane::new(Unknown, false);
+    let windows_integrated = ClosingPane::new(Unknown, true);
+    let unix_plain = ClosingPane::new(Idle, false);
+    let unix_job = ClosingPane::new(Busy, false);
+    for (path, titlebar, scope) in [
+        ("close pane", false, 1),
+        ("close tab", false, 2),
+        ("close other tabs", false, 3),
+        ("close window", false, 3),
+        ("titlebar, one pane", true, 1),
+        ("titlebar, several panes", true, 3),
+    ] {
+        let only = |pane| vec![pane; scope];
+        assert!(asks(titlebar, &only(windows_plain)), "{path}: unreadable, not shown idle");
+        assert!(!asks(titlebar, &only(windows_integrated)), "{path}: unreadable, shown idle");
+        assert!(!asks(titlebar, &only(unix_plain)), "{path}: idle plain shells");
+        assert!(asks(titlebar, &only(unix_job)), "{path}: a running job");
+        let mut mixed = only(unix_plain);
+        mixed[scope - 1] = windows_plain;
+        assert!(asks(titlebar, &mixed), "{path}: one unreadable pane among idle ones");
+    }
+}
+
+/// Titlebar close collects every pane in scope so `Busy` can inspect all of them.
 #[cfg(unix)]
 #[test]
 fn a_one_pane_windows_titlebar_close_samples_its_pane() {
@@ -813,14 +970,20 @@ fn a_one_pane_windows_titlebar_close_samples_its_pane() {
     assert_eq!(scope, 1);
     assert!(super::titlebar_close_consults_policy(cfg.ask_before_closing, scope));
     assert_eq!(super::lone_pane_in_scope(&ws, scope, &close), Some(only));
+    assert_eq!(super::panes_in_close_scope(&ws, &close), vec![only]);
 
     ws.mux
         .new_tab_with(&cfg, 80, 24, 8, 16, waker, &argv, None)
         .expect("spawn a second pane");
     let (scope, _) = super::window_close_scope(&ws);
     assert_eq!(scope, 2);
-    assert!(!super::titlebar_close_consults_policy(cfg.ask_before_closing, scope));
+    assert!(super::titlebar_close_consults_policy(cfg.ask_before_closing, scope));
+    assert!(!super::titlebar_close_consults_policy(
+        kettle_config::AskBeforeClosing::BusyOrMultiple,
+        scope,
+    ));
     assert_eq!(super::lone_pane_in_scope(&ws, scope, &close), None);
+    assert_eq!(super::panes_in_close_scope(&ws, &close).len(), 2);
 }
 
 #[test]
@@ -833,13 +996,14 @@ fn confirm_close_decides_through_the_shared_policy() {
         .split("\n    }\n")
         .next()
         .unwrap();
+    assert!(body.contains("panes_in_close_scope(ws, &on_confirm)"));
     assert!(body.contains("close_needs_prompt(self.cfg.ask_before_closing, scope, busy"));
+    assert!(body.contains("close_scope_job("));
     assert!(body.contains("sample_lone_pane_job(&pane.term, pane.path_argv(), configured_shell)"));
+    assert!(body.contains("|pane| pane.term.shell_idle()"));
     assert!(!body.contains("should_prompt("), "the decision lives in close_needs_prompt");
-    // The body, which may name a program, is built in one place and never
-    // logged.
     assert!(body.contains("close_dialog_body(&self.ui_text, &on_confirm, scope, program.as_deref())"));
-    // A one-pane close names the program from the sample that decided it.
+    assert!(body.contains("dont_ask_again: Some(false)"));
     let compact = body.split_whitespace().collect::<String>();
     assert!(compact.contains(
         "letprogram=ifscope==1{sample_job().1.and_then(|pid|{busy_program_label(pid,kettle_remote::process_argv,"
@@ -1436,4 +1600,925 @@ fn a_modal_field_says_why_clipboard_text_did_not_come() {
         field_paste(Err(arboard::Error::Timeout)),
         Err(Text::NotifyBodyClipboardTimeout)
     );
+}
+
+/// A key refused during chord capture (one without a modifier) is
+/// reported in the Settings row itself, which assistive technology reads
+/// as the row's value, and not only by a desktop notification, which
+/// notifications off, Do Not Disturb or an unbundled macOS binary hide.
+#[test]
+fn a_refused_capture_key_is_reported_in_the_settings_row() {
+    let src = production_source();
+    let flat: String = src.split_whitespace().collect();
+    assert!(flat.contains(
+        "if!keybind_chord_is_safe(mods,kk){self.refuse_settings_chord(ws);return;}"
+    ));
+    assert!(flat.contains(
+        "HotkeyCapture::Refused=>{self.refuse_settings_chord(ws);return;}"
+    ));
+    let refuse = src
+        .split("fn refuse_settings_chord(&mut self, ws: &mut WindowState) {")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("refuse_settings_chord");
+    let refuse: String = refuse.split_whitespace().collect();
+    assert!(refuse.contains("nav.capture_refused=true;"));
+    assert!(
+        refuse.contains("if!ws.window_focused{fire_notify("),
+        "only a window out of sight needs the notification"
+    );
+    assert!(flat.contains(
+        "tr.text(ifnav.capture_refused{kettle_i18n::Text::SettingsCaptureNeedsModifier}else{kettle_i18n::Text::SettingsPressChord})"
+    ));
+    assert!(flat.contains("n.capturing=true;n.capture_refused=false;"));
+    for (language, text) in [
+        (kettle_i18n::Language::En, "Add a modifier, Esc to cancel"),
+        (kettle_i18n::Language::Es, "Agregar modificador; Esc para cancelar"),
+    ] {
+        assert_eq!(
+            kettle_i18n::Translator::new(language)
+                .text(kettle_i18n::Text::SettingsCaptureNeedsModifier),
+            text
+        );
+    }
+}
+
+/// Reset takes the row's keys out of the config file, instead of writing
+/// the default the running build has (`theme-mode = auto`, `font-size =
+/// 13`), which pinned the row and added a line each time. Where another line
+/// still decides the value it adds the default in the same atomic edit, and
+/// it reloads only after that edit is saved: two edits could leave the first
+/// saved and the second not, with a value neither the start nor the default.
+#[test]
+fn settings_reset_is_one_edit_then_a_reload() {
+    let src = production_source();
+    let reset = src
+        .split("fn settings_reset(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .expect("settings_reset");
+    let flat: String = reset.split_whitespace().collect();
+    assert!(
+        flat.contains(
+            "matchself.reset_pref(&crate::settings::reset_keys(field),&fallback,|cfg|{crate::settings::holds_default(cfg,field)}){Ok(ResetSaved::Unchanged)=>{}"
+        ),
+        "{flat}"
+    );
+    // A file in place whose directory did not sync is saved: it reloads,
+    // with a warning, rather than failing as a write that never happened.
+    assert!(
+        flat.contains(
+            "Ok(saved)=>{self.reload_config(ws);ifsaved==ResetSaved::NotDurable{fire_notify(self.ui_text.text(kettle_i18n::Text::NotifyTitleSettingNotDurable),self.ui_text.text(kettle_i18n::Text::NotifyBodySettingNotDurable),);}}Err(())=>fire_notify("
+        ),
+        "{flat}"
+    );
+    assert_eq!(flat.matches("settings_store(").count(), 0);
+    assert_eq!(flat.matches("reload_config(").count(), 1);
+    let reset_pref: String = src
+        .split("fn reset_pref(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert!(reset_pref.contains("Ok(Some(saved))=>{"));
+    assert!(reset_pref.contains("Some(error)=>{"));
+    assert!(reset_pref.contains("ResetSaved::NotDurable"));
+    for (language, title) in [
+        (kettle_i18n::Language::En, "kettle: setting may not be kept"),
+        (kettle_i18n::Language::Es, "kettle: puede que el ajuste no se conserve"),
+    ] {
+        assert_eq!(
+            kettle_i18n::Translator::new(language)
+                .text(kettle_i18n::Text::NotifyTitleSettingNotDurable),
+            title
+        );
+    }
+}
+
+/// The pointer's hover shows in Settings only where a click acts: not
+/// while a chord capture or an inline edit holds the input, nor under a
+/// confirmation, a menu or the theme picker.
+#[test]
+fn settings_hover_shows_only_where_a_click_acts() {
+    use super::{ConfirmAction, ConfirmButton, ConfirmDialogState, settings_hover_shows};
+    let mut ws = WindowState::new(0, Mux::new());
+    assert!(!settings_hover_shows(&ws), "no Settings, no hover");
+    ws.settings_nav = Some(crate::settings::SettingsNav::default());
+    assert!(settings_hover_shows(&ws));
+    ws.settings_nav.as_mut().unwrap().capturing = true;
+    assert!(!settings_hover_shows(&ws), "a capture swallows clicks");
+    ws.settings_nav.as_mut().unwrap().capturing = false;
+    ws.settings_text_edit = Some(crate::settings::SettingsTextEdit {
+        key: "background-image",
+        buf: "".into(),
+    });
+    assert!(!settings_hover_shows(&ws), "an inline edit swallows clicks");
+    ws.settings_text_edit = None;
+    ws.confirm_dialog = Some(ConfirmDialogState {
+        heading: String::new(),
+        body: String::new(),
+        buttons: vec![ConfirmButton::Cancel],
+        focus_idx: 0,
+        on_confirm: ConfirmAction::ClosePane(1),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+    });
+    assert!(!settings_hover_shows(&ws), "a dialog covers the panel");
+    ws.confirm_dialog = None;
+    assert!(settings_hover_shows(&ws));
+}
+
+/// Settings paints hover from the window's own pointer, works it out
+/// afresh for every frame (rows move under a still pointer as the keyboard
+/// scrolls), and repaints a move only when its target differs from the one
+/// the window shows. A move compared with a cache only moves set missed a
+/// hover a keyboard redraw had painted, which then stayed lit; and a frame
+/// that a gate held back or that did not present must not count as shown.
+/// Leaving the window clears the pointer, and the hover with it. Hover never
+/// moves the keyboard focus.
+#[test]
+fn settings_hover_follows_the_pointer_and_leaves_the_focus_alone() {
+    let src = production_source();
+    let flat: String = src.split_whitespace().collect();
+    for needle in [
+        "letsettings_overlay=self.settings_overlay_projection(ws).map(|mutset|{set.hover=self.settings_hover(ws,&set);set});",
+        "self.update_search_hover(ws);self.track_settings_hover(ws);",
+        "ws.native_pointer=None;ws.card_hover=None;",
+        "letpointer=ws.native_pointer.filter(|_|settings_hover_shows(ws))?;",
+        "ws.settings_hover=overlay.settings.as_ref().and_then(|set|set.hover);",
+        "ifhover!=ws.settings_hover&&letSome(window)=&ws.window{window.request_redraw();}",
+    ] {
+        assert!(flat.contains(needle), "missing: {needle}");
+    }
+    let shown = flat
+        .find("ifpresented{ws.settings_hover=overlay.settings.as_ref().and_then(|set|set.hover);}")
+        .expect("only a presented frame records the hover");
+    let presented = flat
+        .find("letpresented=matches!(&frame_result,Ok(FrameOutcome::Presented));")
+        .unwrap();
+    assert!(presented < shown);
+    assert_eq!(
+        flat.matches("ws.settings_hover=").count(),
+        1,
+        "nothing else records a hover as shown"
+    );
+    for name in ["track_settings_hover", "settings_hover"] {
+        let body = src
+            .split(&format!("fn {name}("))
+            .nth(1)
+            .and_then(|body| body.split("\n    }\n").next())
+            .unwrap();
+        assert!(
+            !body.contains("settings_nav"),
+            "{name} must not touch the keyboard focus"
+        );
+        assert!(
+            !body.contains("ws.settings_hover ="),
+            "only painting records the painted hover"
+        );
+    }
+}
+
+/// The page keys move by the rows the Settings panel shows now, from the
+/// same layout it paints and hit-tests with.
+#[test]
+fn settings_page_keys_take_the_rows_in_view_from_the_layout() {
+    let src = production_source();
+    let body: String = src
+        .split("fn settings_search_key(")
+        .nth(1)
+        .and_then(|body| body.split("\n    }\n").next())
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert!(body.contains(
+        "letvisible_rows=self.settings_overlay_projection(ws).map_or(0,|set|self.settings_layout_for(ws,&set).rows.len());"
+    ));
+    assert!(body.contains("nav.visible_rows=visible_rows;"));
+}
+
+    #[test]
+    fn keybind_unbind_persists_before_live_mutation_and_syncs_menu() {
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let trig = Trigger::new(Mods::CTRL | Mods::SHIFT, Key::Char('c'));
+    cfg.keybinds.insert(trig, Action::Copy);
+    let before = cfg.keybinds.clone();
+
+    // Failing persistence (no resolved path) leaves live bindings unchanged.
+    assert!(!super::apply_keybind_unbind_with(
+        &mut cfg,
+        None,
+        &tr,
+        Action::Copy
+    ));
+    assert_eq!(cfg.keybinds, before);
+
+    // Valid persistence writes `unbind`, updates live bindings, and marks declared.
+    let dir = kettle_test_support::private_tempdir("kettle-unbind-live-");
+    let path = dir.path().join("config");
+    std::fs::write(&path, "").unwrap();
+    assert!(super::apply_keybind_unbind_with(
+        &mut cfg,
+        Some(&path),
+        &tr,
+        Action::Copy
+    ));
+    assert!(cfg.keybinds.values().all(|v| *v != Action::Copy));
+    assert!(cfg.keybinds_declared.contains(&trig));
+    let disk = std::fs::read_to_string(&path).unwrap();
+    assert!(disk.contains("unbind"), "{disk}");
+
+    // Both live rebind and unbind handlers refresh the macOS menu bar after commit.
+    let src = production_source();
+    for fn_name in ["fn apply_keybind_rebind(", "fn apply_keybind_unbind("] {
+        let body = src
+            .split(fn_name)
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .expect(fn_name);
+        assert!(
+            body.contains("self.sync_macos_menu(None)"),
+            "{fn_name} must refresh macOS menus"
+        );
+    }
+}
+
+#[test]
+fn keybind_reset_with_conflicting_default_opens_confirm_dialog() {
+    use super::ConfirmAction;
+    use kettle_config::Action;
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let toggle_zoom_default = kettle_config::keybinds::defaults()
+        .into_iter()
+        .find_map(|(trig, act)| (act == Action::ToggleZoom).then_some(trig))
+        .expect("default ToggleZoom binding");
+
+    // Moving ToggleZoom off its default without assigning it elsewhere resets directly.
+    cfg.keybinds.retain(|_, v| *v != Action::ToggleZoom);
+    assert!(super::keybind_reset_conflict_dialog(&cfg.keybinds, &tr, "toggle_zoom").is_none());
+
+    // Giving ToggleZoom's default trigger to Copy raises ResetKeybind confirmation.
+    cfg.keybinds.insert(toggle_zoom_default, Action::Copy);
+    let dialog = super::keybind_reset_conflict_dialog(&cfg.keybinds, &tr, "toggle_zoom")
+        .expect("conflicting default must prompt before stealing chord");
+    assert_eq!(dialog.focus_idx, 0);
+    assert!(matches!(
+        dialog.on_confirm,
+        ConfirmAction::ResetKeybind {
+            action_name: "toggle_zoom"
+        }
+    ));
+
+    // Confirm dispatch executes perform_reset_keybind.
+    let src = production_source();
+    let dispatch = src
+        .split("fn dispatch_confirm_action_arms(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("dispatch_confirm_action_arms");
+    assert!(dispatch.contains("ConfirmAction::ResetKeybind { action_name }"));
+    assert!(dispatch.contains("self.perform_reset_keybind(ws, action_name)"));
+}
+
+#[test]
+fn apply_keybind_rebind_outcome_applies_on_not_durable_and_skips_failed() {
+    use super::{
+        KeybindSaveOutcome, apply_keybind_rebind_outcome, persist_keybind_rebind_outcome,
+    };
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let trig = Trigger::new(Mods::CTRL | Mods::SHIFT, Key::Char('y'));
+    let before = cfg.keybinds.clone();
+    let before_declared = cfg.keybinds_declared.clone();
+
+    assert!(!apply_keybind_rebind_outcome(
+        &mut cfg,
+        &tr,
+        KeybindSaveOutcome::Failed,
+        trig,
+        Action::Copy,
+    ));
+    assert_eq!(cfg.keybinds, before);
+    assert_eq!(cfg.keybinds_declared, before_declared);
+
+    assert!(apply_keybind_rebind_outcome(
+        &mut cfg,
+        &tr,
+        KeybindSaveOutcome::NotDurable,
+        trig,
+        Action::Copy,
+    ));
+    assert_eq!(cfg.keybinds.get(&trig), Some(&Action::Copy));
+    assert!(cfg.keybinds_declared.contains(&trig));
+
+    let dir = kettle_test_support::private_tempdir("kettle-rebind-cap-");
+    let path = dir.path().join("config");
+    let mut original = String::from("keybind = Ctrl+Alt+R=new_tab\n#");
+    original.push_str(&"x".repeat(1024 * 1024 - original.len() - 1));
+    original.push('\n');
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(
+        persist_keybind_rebind_outcome(Some(&path), &[], "Ctrl+Alt+Y", "new_tab"),
+        KeybindSaveOutcome::Failed
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn keybind_reset_conflict_dialog_surfaces_every_conflicting_chord_and_action() {
+    use kettle_config::Action;
+    use kettle_i18n::{Language, Translator};
+
+    let mut cfg = kettle_config::Config::default();
+    let mut defaults: Vec<_> = kettle_config::keybinds::defaults()
+        .into_iter()
+        .filter(|(_, act)| *act == Action::IncreaseFontSize)
+        .map(|(trig, _)| trig)
+        .collect();
+    defaults.sort_by_key(|trig| trig.label());
+    assert!(
+        defaults.len() >= 2,
+        "IncreaseFontSize must have multiple defaults"
+    );
+    cfg.keybinds.insert(defaults[0], Action::Copy);
+    cfg.keybinds.insert(defaults[1], Action::Paste);
+
+    for lang in [Language::En, Language::Es] {
+        let tr = Translator::new(lang);
+        let dialog =
+            super::keybind_reset_conflict_dialog(&cfg.keybinds, &tr, "increase_font_size")
+                .expect("multiple conflicts must open confirm dialog");
+        assert!(dialog.heading.contains(&defaults[0].label()));
+        assert!(dialog.heading.contains(&defaults[1].label()));
+        assert!(dialog.body.contains(&defaults[0].label()));
+        assert!(dialog.body.contains(&defaults[1].label()));
+        let copy = crate::settings::confirmation_action_label(&Action::Copy, &tr);
+        let paste = crate::settings::confirmation_action_label(&Action::Paste, &tr);
+        let target = crate::settings::confirmation_action_label(&Action::IncreaseFontSize, &tr);
+        assert!(dialog.body.contains(&copy), "missing {copy:?} in {}", dialog.body);
+        assert!(dialog.body.contains(&paste), "missing {paste:?} in {}", dialog.body);
+        assert!(dialog.body.contains(&target), "missing {target:?} in {}", dialog.body);
+    }
+}
+
+#[test]
+fn keybind_mutations_reconcile_settings_nav_and_block_hidden_rows() {
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let cats = crate::settings::categories(&[]);
+    let split_act = Action::from_name("split_right").unwrap();
+    let close_act = Action::from_name("close_pane").unwrap();
+    let split_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('r'));
+    let close_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('w'));
+    cfg.keybinds.retain(|_, act| *act != split_act && *act != close_act);
+    cfg.keybinds.insert(split_trig, split_act.clone());
+    cfg.keybinds.insert(close_trig, close_act);
+
+    let (sr_cat, sr_fld) = cats
+        .iter()
+        .enumerate()
+        .find_map(|(ci, cat)| {
+            cat.fields
+                .iter()
+                .position(|f| f.key == "split_right")
+                .map(|fi| (ci, fi))
+        })
+        .expect("split_right field");
+
+    let prefix = format!("{}+", split_trig.label().rsplit_once('+').unwrap().0);
+    let mut nav = crate::settings::SettingsNav {
+        query: prefix.into(),
+        category: sr_cat,
+        field: sr_fld,
+        ..Default::default()
+    };
+    nav.reconcile(&cats, &cfg, &tr);
+    let before = nav.visible_fields_for(&cats, &cfg, &tr);
+    assert!(before.contains(&(sr_cat, sr_fld)));
+    assert!(before.len() >= 2);
+    nav.category = sr_cat;
+    nav.field = sr_fld;
+
+    cfg.keybinds.retain(|_, act| *act != split_act);
+    nav.reconcile(&cats, &cfg, &tr);
+    let after = nav.visible_fields_for(&cats, &cfg, &tr);
+    assert!(!after.contains(&(sr_cat, sr_fld)));
+    assert_eq!((nav.category, nav.field), after[0]);
+
+    let src = production_source();
+    let settings_key = src
+        .split("fn settings_key(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("settings_key");
+    assert_eq!(
+        settings_key.matches("self.reconcile_settings_nav(ws)").count(),
+        2,
+        "both unbind and direct rebind must reconcile SettingsNav"
+    );
+    assert!(settings_key.contains("Some(RowCommand::Value(value)) if row_visible"));
+    assert!(settings_key.contains("Some(RowCommand::Reset) if row_visible"));
+
+    let dispatch = src
+        .split("fn dispatch_confirm_action_arms(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("dispatch_confirm_action_arms");
+    assert!(dispatch.contains("self.reconcile_settings_nav(ws)"));
+
+    let reset_selected = finding_body(&src, "settings_reset_selected");
+    assert!(reset_selected.contains("visible_fields_for"));
+
+    let reload = src
+        .split("fn apply_reloaded_config(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("apply_reloaded_config");
+    assert!(reload.contains("nav.reconcile("));
+}
+
+#[test]
+fn settings_nav_reconcile_cancels_capture_when_focus_moves_or_hides() {
+    use kettle_config::{Action, Key, Mods, Trigger};
+
+    let mut cfg = kettle_config::Config::default();
+    let tr = kettle_i18n::Translator::default();
+    let cats = crate::settings::categories(&[]);
+    let find_field = |key: &str| {
+        cats.iter()
+            .enumerate()
+            .find_map(|(ci, cat)| {
+                cat.fields
+                    .iter()
+                    .position(|f| f.key == key)
+                    .map(|fi| (ci, fi))
+            })
+            .unwrap()
+    };
+    let (sr_cat, sr_fld) = find_field("split_right");
+    let (cp_cat, cp_fld) = find_field("close_pane");
+
+    let split_act = Action::from_name("split_right").unwrap();
+    let close_act = Action::from_name("close_pane").unwrap();
+    let split_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('r'));
+    let close_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('w'));
+    let prefix = format!("{}+", split_trig.label().rsplit_once('+').unwrap().0);
+    let close_only_query = close_trig.label();
+    cfg.keybinds
+        .retain(|_, act| *act != split_act && *act != close_act);
+    cfg.keybinds.insert(split_trig, split_act.clone());
+    cfg.keybinds.insert(close_trig, close_act.clone());
+
+    // Sibling capture on split_right stays active on no-op reconcile, then cancels
+    // if unbinding split_right shifts focus to close_pane.
+    let mut nav = crate::settings::SettingsNav {
+        query: prefix.into(),
+        category: sr_cat,
+        field: sr_fld,
+        capturing: true,
+        capture_refused: true,
+        ..Default::default()
+    };
+    nav.reconcile(&cats, &cfg, &tr);
+    assert_eq!((nav.category, nav.field), (sr_cat, sr_fld));
+    assert!(nav.capturing);
+    assert!(nav.capture_refused);
+
+    cfg.keybinds.retain(|_, act| *act != split_act);
+    nav.reconcile(&cats, &cfg, &tr);
+    assert_eq!((nav.category, nav.field), (cp_cat, cp_fld));
+    assert!(!nav.capturing);
+    assert!(!nav.capture_refused);
+
+    // Capturing the only remaining search match also cancels when that match disappears.
+    let mut only_nav = crate::settings::SettingsNav {
+        query: close_only_query.into(),
+        category: cp_cat,
+        field: cp_fld,
+        capturing: true,
+        capture_refused: true,
+        ..Default::default()
+    };
+    only_nav.reconcile(&cats, &cfg, &tr);
+    assert_eq!(
+        only_nav.visible_fields_for(&cats, &cfg, &tr),
+        vec![(cp_cat, cp_fld)]
+    );
+    assert!(only_nav.capturing);
+
+    cfg.keybinds.retain(|_, act| *act != close_act);
+    only_nav.reconcile(&cats, &cfg, &tr);
+    assert!(only_nav.visible_fields_for(&cats, &cfg, &tr).is_empty());
+    assert!(!only_nav.capturing);
+    assert!(!only_nav.capture_refused);
+}
+
+#[test]
+fn confirm_dialog_and_context_menu_cancel_ime_preedit_and_claim_ime_owner() {
+    use super::ime::{current_ime_owner, update_ime_preedit};
+    use super::modals::cancel_active_ime_composition;
+    use super::{ConfirmAction, ConfirmButton, ConfirmDialogState};
+
+    let src = production_source();
+    for fn_name in ["install_confirm_dialog", "show_context_menu"] {
+        let body = finding_body(&src, fn_name);
+        assert!(
+            body.contains("cancel_active_ime_composition(ws);"),
+            "{fn_name} must cancel active IME preedit before claiming input"
+        );
+    }
+
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.search.open = true;
+    assert_eq!(
+        current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Search
+    );
+    assert!(update_ime_preedit(&mut ws, "nihao".into(), Some((5, 5))));
+    assert!(ws.ime_preedit.is_some());
+
+    // Opening a confirmation dialog cancels active IME preedit and outranks Search.
+    cancel_active_ime_composition(&mut ws);
+    ws.confirm_dialog = Some(ConfirmDialogState {
+        heading: "Confirm".into(),
+        body: String::new(),
+        buttons: vec![ConfirmButton::Cancel],
+        focus_idx: 0,
+        on_confirm: ConfirmAction::ClosePane(1),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+    });
+    assert!(ws.ime_preedit.is_none());
+    assert_eq!(
+        current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other
+    );
+
+    // Same for context_menu stacked over open Search.
+    ws.confirm_dialog = None;
+    assert!(update_ime_preedit(&mut ws, "ka".into(), None));
+    cancel_active_ime_composition(&mut ws);
+    ws.context_menu = Some(super::ContextMenuState {
+        origin: super::MenuOrigin::Other,
+        anchor: (0.0, 0.0),
+        anchor_scale: 1.0,
+        items: Vec::new(),
+        highlight: 0,
+        drill_stack: Vec::new(),
+        scroll_offset: 0,
+        typeahead_buf: String::new(),
+        typeahead_until: None,
+    });
+    assert!(ws.ime_preedit.is_none());
+    assert_eq!(
+        current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other
+    );
+}
+
+#[test]
+fn dont_ask_again_checkbox_hits_toggles_and_only_persists_on_confirm() {
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    let make_dialog = |checked: bool| super::ConfirmDialogState {
+        heading: "Close this tab?".into(),
+        body: "The program vim is still running.".into(),
+        buttons: vec![
+            super::ConfirmButton::Cancel,
+            super::ConfirmButton::Confirm {
+                label: "Close tab".into(),
+                destructive: true,
+            },
+        ],
+        focus_idx: 0,
+        on_confirm: super::ConfirmAction::CloseTabHolding(vec![1]),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: Some(checked),
+    };
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.confirm_dialog = Some(make_dialog(false));
+
+    let dialog_state = ws.confirm_dialog.as_ref().unwrap();
+    assert_eq!(dialog_state.stop_count(), 3);
+    assert_eq!(dialog_state.checkbox_stop(), Some(2));
+    let overlay_view = super::confirm_dialog_overlay(dialog_state, &tr);
+    let layout = kettle_render::ConfirmDialogLayout::new(
+        (1280.0, 800.0),
+        (8.0, 16.0),
+        1.0,
+        &overlay_view,
+    );
+    let (cx, cy, cw, ch) = layout.checkbox.expect("checkbox geometry");
+    assert_eq!(
+        super::confirm_dialog_button_hit(&layout, cx + cw * 0.5, cy + ch * 0.5),
+        Some(2)
+    );
+
+    assert!(super::toggle_confirm_checkbox(&mut ws, 2));
+    assert_eq!(ws.confirm_dialog.as_ref().unwrap().dont_ask_again, Some(true));
+    assert!(super::toggle_confirm_checkbox(&mut ws, 2));
+    assert_eq!(ws.confirm_dialog.as_ref().unwrap().dont_ask_again, Some(false));
+    assert!(super::toggle_confirm_checkbox(&mut ws, 2));
+
+    let mut cancel_ws = WindowState::new(1, Mux::new());
+    cancel_ws.confirm_dialog = Some(make_dialog(true));
+    assert!(super::answer_confirm_stop(&mut cancel_ws, 0).is_none());
+    assert!(cancel_ws.confirm_dialog.is_none());
+
+    let Some(super::ConfirmFollowUp::Dispatch(action)) = super::answer_confirm_stop(&mut ws, 1)
+    else {
+        panic!("expected close action dispatch");
+    };
+    assert!(super::should_persist_never_on_confirm(&action, true));
+    assert!(!super::should_persist_never_on_confirm(&action, false));
+}
+
+/// The keyboard reaches "Don't ask again": it sits above the buttons, so it
+/// comes before them in focus order, and Enter or Space on it toggles the box
+/// instead of answering the dialog.
+#[test]
+fn dont_ask_again_checkbox_is_a_keyboard_stop_that_toggles() {
+    use super::{ConfirmKey as K, ConfirmKeyResult as R, ConfirmStops, confirm_stop_keypress};
+    const CHECK: usize = 2;
+    let stops = |link, stacked| ConfirmStops {
+        buttons: 2,
+        link,
+        checkbox: true,
+        stacked,
+    };
+    for stacked in [false, true] {
+        let press = |focus, key| confirm_stop_keypress(focus, stops(false, stacked), key);
+        let mut focus = 0;
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let R::Move(next) = press(focus, K::Tab) else {
+                panic!("Tab moves")
+            };
+            order.push(next);
+            focus = next;
+        }
+        assert_eq!(order, [1, CHECK, 0], "stacked {stacked}");
+        assert_eq!(press(0, K::ShiftTab), R::Move(CHECK));
+        assert_eq!(press(CHECK, K::ShiftTab), R::Move(1));
+        assert_eq!(press(0, K::Left), R::Move(CHECK));
+        assert_eq!(press(CHECK, K::Left), R::Ignore);
+        assert_eq!(press(CHECK, K::Right), R::Move(0));
+        assert_eq!(press(1, K::Right), R::Ignore);
+        assert_eq!(press(CHECK, K::Enter), R::Activate(CHECK));
+        assert_eq!(press(CHECK, K::Escape), R::Cancel);
+        assert_eq!(press(CHECK, K::Down), R::Move(0));
+        assert_eq!(press(CHECK, K::Up), R::Ignore);
+    }
+    // A row under the checkbox: Up reaches it from either button.
+    let row = |focus, key| confirm_stop_keypress(focus, stops(false, false), key);
+    for button in 0..2 {
+        assert_eq!(row(button, K::Up), R::Move(CHECK));
+        assert_eq!(row(button, K::Down), R::Ignore);
+    }
+    // A link above the checkbox: the link, the checkbox, then the buttons.
+    let (link, check) = (2, 3);
+    for stacked in [false, true] {
+        let press = |focus, key| confirm_stop_keypress(focus, stops(true, stacked), key);
+        assert_eq!(press(1, K::Tab), R::Move(link));
+        assert_eq!(press(link, K::Tab), R::Move(check));
+        assert_eq!(press(check, K::Tab), R::Move(0));
+        assert_eq!(press(0, K::ShiftTab), R::Move(check));
+        assert_eq!(press(link, K::Down), R::Move(check));
+        assert_eq!(press(check, K::Up), R::Move(link));
+        assert_eq!(press(check, K::Down), R::Move(0));
+        assert_eq!(press(check, K::Enter), R::Activate(check));
+        assert_eq!(press(link, K::Enter), R::Activate(link));
+    }
+    assert_eq!(
+        confirm_stop_keypress(1, stops(true, false), K::Up),
+        R::Move(check)
+    );
+
+    // The same from real keys on a close dialog.
+    use super::ConfirmKeyOutcome as O;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let mut dialog = super::ConfirmDialogState {
+        heading: "Close this tab?".into(),
+        body: "The program vim is still running.".into(),
+        buttons: vec![
+            super::ConfirmButton::Cancel,
+            super::ConfirmButton::Confirm {
+                label: "Close tab".into(),
+                destructive: true,
+            },
+        ],
+        focus_idx: 1,
+        on_confirm: super::ConfirmAction::CloseTabHolding(vec![1]),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: Some(false),
+    };
+    let outcome = |dialog: &super::ConfirmDialogState, key: Key, mods| {
+        super::confirm_key_outcome(
+            dialog,
+            &key,
+            mods,
+            super::ConfirmKeyContext {
+                vim_menu_nav: false,
+                stacked: false,
+                macos: false,
+            },
+        )
+    };
+    let tab = || Key::Named(NamedKey::Tab);
+    assert_eq!(outcome(&dialog, tab(), ModifiersState::empty()), O::Focus(CHECK));
+    dialog.focus_idx = 0;
+    assert_eq!(outcome(&dialog, tab(), ModifiersState::SHIFT), O::Focus(CHECK));
+    dialog.focus_idx = CHECK;
+    assert_eq!(
+        outcome(&dialog, Key::Named(NamedKey::Enter), ModifiersState::empty()),
+        O::Activate(CHECK),
+        "Enter on the checkbox must not cancel the dialog"
+    );
+    assert_eq!(
+        outcome(&dialog, Key::Named(NamedKey::Space), ModifiersState::empty()),
+        O::Arm
+    );
+    // Space arms the focused stop and its release activates it; activating
+    // the checkbox stop toggles the box and leaves the dialog up.
+    let mut armed = Some(dialog.focus_idx);
+    assert_eq!(
+        super::confirmation_space_release_target(&mut armed, dialog.focus_idx, true),
+        Some(CHECK)
+    );
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.confirm_dialog = Some(dialog);
+    assert!(super::toggle_confirm_checkbox(&mut ws, CHECK));
+    assert_eq!(ws.confirm_dialog.as_ref().unwrap().dont_ask_again, Some(true));
+    let src: String = production_source().split_whitespace().collect();
+    let resolve = src
+        .split_once("fnresolve_confirm_button(&mutself,ws:&mutWindowState,index:usize){")
+        .expect("resolve_confirm_button")
+        .1;
+    assert!(
+        resolve.starts_with("iftoggle_confirm_checkbox(ws,index){"),
+        "an activated checkbox toggles before anything answers the dialog"
+    );
+}
+
+#[test]
+fn settings_scroll_offset_clears_on_keyboard_navigation_and_category_switch() {
+    let cats = crate::settings::categories(&[]);
+    let cfg = kettle_config::Config::default();
+    let mut nav = crate::settings::SettingsNav {
+        scroll_offset: Some(4),
+        ..Default::default()
+    };
+    nav.move_focus(&cats, &cfg, crate::settings::RowMove::Next);
+    assert_eq!(nav.scroll_offset, None);
+
+    nav.scroll_offset = Some(3);
+    nav.switch_category(&cats, &cfg, true);
+    assert_eq!(nav.scroll_offset, None);
+}
+
+/// With `vim-menu-nav`, a confirmation takes vim's movement letters: `q`
+/// cancels as `n` does; `j` and `k` are Down and Up (they scroll a plain row
+/// of buttons' body and move through a stack); `g`/`G` scroll the body to
+/// its ends and Ctrl+D/Ctrl+U by half pages. Without it, or chorded, none
+/// of them does anything.
+#[test]
+fn confirm_dialog_takes_vim_movement_letters() {
+    use super::{
+        ConfirmAction, ConfirmButton, ConfirmDialogState, ConfirmKeyContext,
+        ConfirmKeyOutcome as O, ConfirmScroll as S, confirm_key_outcome,
+    };
+    use winit::keyboard::{Key, ModifiersState as M};
+    let dialog = |focus_idx| ConfirmDialogState {
+        heading: String::new(),
+        body: String::new(),
+        buttons: vec![
+            ConfirmButton::Cancel,
+            ConfirmButton::Confirm {
+                label: "Close".into(),
+                destructive: true,
+            },
+        ],
+        focus_idx,
+        on_confirm: ConfirmAction::ClosePane(1),
+        scroll: 0,
+        armed_press: None,
+        space_pressed: None,
+        paste: None,
+        dont_ask_again: None,
+    };
+    let outcome = |focus, key: &str, mods, vim_menu_nav, stacked| {
+        confirm_key_outcome(
+            &dialog(focus),
+            &Key::Character(key.into()),
+            mods,
+            ConfirmKeyContext {
+                vim_menu_nav,
+                stacked,
+                macos: false,
+            },
+        )
+    };
+    let row = |focus, key, mods| outcome(focus, key, mods, true, false);
+    assert_eq!(row(1, "q", M::empty()), O::Cancel);
+    assert_eq!(row(0, "Q", M::empty()), O::Cancel, "Caps Lock");
+    assert_eq!(row(0, "j", M::empty()), O::Scroll(S::Lines(1)));
+    assert_eq!(row(0, "k", M::empty()), O::Scroll(S::Lines(-1)));
+    assert_eq!(row(0, "g", M::empty()), O::Scroll(S::Start));
+    assert_eq!(row(0, "G", M::SHIFT), O::Scroll(S::End));
+    assert_eq!(row(0, "d", M::CONTROL), O::Scroll(S::HalfPages(1)));
+    assert_eq!(row(0, "u", M::CONTROL), O::Scroll(S::HalfPages(-1)));
+    assert_eq!(row(0, "f", M::CONTROL), O::Scroll(S::Pages(1)));
+    assert_eq!(row(0, "b", M::CONTROL), O::Scroll(S::Pages(-1)));
+    assert_eq!(row(0, "F", M::CONTROL), O::Scroll(S::Pages(1)), "Caps Lock");
+    assert_eq!(row(0, "f", M::CONTROL | M::SHIFT), O::Ignore);
+    // A long paste preview scrolls to top/bottom with g/G as well.
+    let mut paste_dialog = dialog(0);
+    paste_dialog.paste = Some(Box::new(super::PasteQuestion {
+        detail: kettle_render::ConfirmDialogDetail {
+            preview: (0..200).map(|i| format!("line {i}\n")).collect(),
+            preview_tokens: Vec::new(),
+            summary: vec!["200 lines".into()],
+            findings: Vec::new(),
+            more: String::new(),
+            policy: "Paste protection".into(),
+            link: "Settings".into(),
+            link_access_key: None,
+            description: "Paste 200 lines?".into(),
+        },
+        access_keys: vec![None, None],
+        recommended: 0,
+    }));
+    assert_eq!(
+        confirm_key_outcome(
+            &paste_dialog,
+            &Key::Character("G".into()),
+            M::SHIFT,
+            ConfirmKeyContext {
+                vim_menu_nav: true,
+                stacked: false,
+                macos: false,
+            },
+        ),
+        O::Scroll(S::End)
+    );
+    assert_eq!(
+        confirm_key_outcome(
+            &paste_dialog,
+            &Key::Character("g".into()),
+            M::empty(),
+            ConfirmKeyContext {
+                vim_menu_nav: true,
+                stacked: false,
+                macos: false,
+            },
+        ),
+        O::Scroll(S::Start)
+    );
+    // A stack of buttons: `j` and `k` move focus as Down and Up do.
+    assert_eq!(outcome(0, "j", M::empty(), true, true), O::Focus(1));
+    assert_eq!(outcome(1, "k", M::empty(), true, true), O::Focus(0));
+    // No letter answers the question with the destructive button.
+    for key in ["q", "j", "k", "g", "G"] {
+        for focus in 0..2 {
+            assert!(
+                !matches!(row(focus, key, M::empty()), O::Activate(_)),
+                "{key} on {focus}"
+            );
+        }
+    }
+    for key in ["q", "j", "k", "g", "d", "u"] {
+        for mods in [M::empty(), M::SHIFT, M::CONTROL] {
+            assert_eq!(
+                outcome(0, key, mods, false, false),
+                O::Ignore,
+                "{key} {mods:?} without vim-menu-nav"
+            );
+        }
+        for mods in [M::SUPER, M::CONTROL | M::SUPER] {
+            assert_eq!(row(0, key, mods), O::Ignore, "{key} {mods:?}");
+        }
+    }
+    assert_eq!(row(0, "q", M::CONTROL), O::Ignore);
+    assert_eq!(row(0, "j", M::CONTROL), O::Ignore);
 }

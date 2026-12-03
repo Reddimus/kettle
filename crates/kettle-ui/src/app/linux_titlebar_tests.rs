@@ -99,6 +99,7 @@ fn linux_header_one_and_many_tabs_leave_controls_and_empty_drag_space() {
             let LinuxHeaderControls {
                 menu: arrow,
                 plus,
+                split_menu,
                 search,
                 lead,
                 trail,
@@ -119,10 +120,13 @@ fn linux_header_one_and_many_tabs_leave_controls_and_empty_drag_space() {
             let layout = titlebar_tab_layout(count, 0, &lane, &mut TitlebarStrip::default(), false);
             // `+` leads the header and `≡` ends it, before the window
             // buttons: 34-point buttons, 7 points from the lane's edges and
-            // 6 from the tabs.
+            // 6 from the tabs. When wide (>= 520 pt), the 22-point split
+            // chevron joins immediately after `+`.
             assert_eq!(plus.0, 7.0 * scale);
+            assert_eq!(split_menu.0, plus.0 + plus.2);
+            assert_eq!(split_menu.2, 22.0 * scale);
             assert_eq!(arrow.0 + arrow.2, controls_start - 7.0 * scale);
-            assert_eq!(lead, plus.0 + plus.2 + 6.0 * scale);
+            assert_eq!(lead, plus.0 + plus.2 + split_menu.2 + 6.0 * scale);
             assert_eq!(plus.2, 34.0 * scale);
             let mut bar = TabBar::hidden();
             bar.height = height;
@@ -377,33 +381,44 @@ fn linux_header_new_controls_clear_buttons_at_every_width_and_scale() {
                     let LinuxHeaderControls {
                         menu,
                         plus,
+                        split_menu,
                         search,
                         lead,
                         trail,
                     } = linux_header_tab_controls(lane, scale, dropdown);
                     assert!(lead >= 0.0 && trail >= 0.0 && lead + trail <= lane.2 + 0.01);
-                    // An absent `≡` or Find is the usual zero rect.
-                    for target in [menu, plus, search].into_iter().filter(|r| r.2 > 0.0) {
+                    // An absent `≡`, split `▾` or Find is the usual zero rect.
+                    for target in [menu, plus, split_menu, search]
+                        .into_iter()
+                        .filter(|r| r.2 > 0.0)
+                    {
                         assert!(target.0 >= lane.0 - 0.01);
                         assert!(target.0 + target.2 <= lane.0 + lane.2 + 0.01);
                         assert!(target.2 >= 0.0 && target.2 <= 34.0 * scale + 0.01);
                     }
-                    // `+` leads and `≡` ends the lane, never overlapping.
+                    let expected_split = dropdown && lane.2 >= 520.0 * scale;
+                    assert_eq!(split_menu.2 > 0.0, expected_split, "{scale}x {width}");
+                    if expected_split {
+                        assert_eq!(split_menu.0, plus.0 + plus.2);
+                    }
+                    // `+` (and split `▾`) lead and `≡` ends the lane, never overlapping.
+                    let lead_end = plus.0 + plus.2 + split_menu.2;
                     if menu.2 > 0.0 && plus.2 > 0.0 {
-                        assert!(plus.0 + plus.2 + 6.0 * scale <= menu.0 + 0.01);
+                        assert!(lead_end + 6.0 * scale <= menu.0 + 0.01);
                     }
                     assert_eq!(
                         menu.2 > 0.0,
-                        dropdown && lane.2 >= 2.0 * (41.0 * scale) + 6.0 * scale
+                        dropdown && lane.2 >= 2.0 * (41.0 * scale) + split_menu.2 + 6.0 * scale
                     );
-                    // Find gives way before `≡`, and never overlaps `+`.
+                    // Find gives way before `≡`, and never overlaps `+` / split `▾`.
                     assert_eq!(
                         search.2 > 0.0,
-                        menu.2 > 0.0 && lane.2 >= 2.0 * (41.0 * scale) + 46.0 * scale - 0.01,
+                        menu.2 > 0.0
+                            && lane.2 >= 2.0 * (41.0 * scale) + split_menu.2 + 46.0 * scale - 0.01,
                         "{scale}x {width} {layout:?}"
                     );
                     if search.2 > 0.0 {
-                        assert!(plus.0 + plus.2 + 6.0 * scale <= search.0 + 0.01);
+                        assert!(lead_end + 6.0 * scale <= search.0 + 0.01);
                         assert!((search.0 + search.2 + 6.0 * scale - menu.0).abs() < 0.01);
                     }
                 }
@@ -418,14 +433,14 @@ fn linux_header_tooltips_follow_actual_control_and_press_state() {
         let tr = kettle_i18n::Translator::new(language);
         let mut buttons =
             linux_window_control_layout((0.0, 0.0, 800.0, 46.0), true, None, None, &tr);
-        assert!(window_control_tooltip_label(&buttons).is_none());
+        assert!(hovered_window_control_button(&buttons).is_none());
         buttons[1].hovered = true;
         assert_eq!(
-            window_control_tooltip_label(&buttons),
+            hovered_window_control_button(&buttons).map(|b| b.label.as_str()),
             Some(tr.text(kettle_i18n::Text::A11yWindowRestore))
         );
         buttons[1].pressed = true;
-        assert!(window_control_tooltip_label(&buttons).is_none());
+        assert!(hovered_window_control_button(&buttons).is_none());
     }
 }
 
@@ -494,38 +509,74 @@ fn only_desktops_without_server_decorations_get_the_kettle_header() {
 
 /// The header `App::tab_bar_at_height` builds for a window `width` points
 /// wide at `scale`, with GNOME's `layout` of window buttons and `tabs` tabs,
-/// from the same geometry functions it calls.
+/// from the same geometry functions it calls (single-row for a lone title,
+/// two-row once there are two or more tabs).
 fn gnome_header_bar(width: f32, scale: f32, layout: &str, tabs: usize) -> TabBar {
     let cfg = Config::default();
     let preferences = crate::window_buttons::ButtonLayout::parse(layout).unwrap();
-    let height = LINUX_HEADER_HEIGHT * scale;
+    let header_h = LINUX_HEADER_HEIGHT * scale;
+    let two_row = linux_two_row_tabs(true, tabs, false, cfg.tab_bar, cfg.tab_bar_pos);
+    let height = if two_row {
+        header_h + LINUX_TAB_ROW_HEIGHT * scale
+    } else {
+        header_h
+    };
     let band = (0.0, 0.0, width * scale, height);
-    let lane = horizontal_tab_lane(band, preferences.reservations(band.2, height));
-    let geometry = horizontal_tab_geometry(lane, scale, (true, true), (tabs, 0), &cfg);
+    let control_band = (0.0, 0.0, width * scale, header_h);
+    let lane = horizontal_tab_lane(control_band, preferences.reservations(band.2, header_h));
+    let mut strip_state = TitlebarStrip::default();
+    let (tab_row_y, tab_row_h) = if two_row {
+        (header_h, height - header_h)
+    } else {
+        (0.0, header_h)
+    };
+    let geometry = if two_row {
+        linux_two_row_tab_geometry_in(
+            band,
+            tab_row_y,
+            tab_row_h,
+            scale,
+            (tabs, 0),
+            &preferences,
+            &cfg,
+            (&mut strip_state, false),
+        )
+    } else {
+        horizontal_tab_geometry(lane, scale, (true, true), (tabs, 0), &cfg)
+    };
     let mut bar = TabBar::hidden();
     bar.height = height;
     bar.band = band;
     bar.in_titlebar = true;
     bar.linux_header = true;
     bar.lone_title = lone_header_title(true, tabs, (false, false), cfg.tab_bar, cfg.tab_bar_pos);
+    bar.header_height = if two_row { header_h } else { 0.0 };
+    bar.header_title_rect =
+        two_row.then(|| linux_header_title_rect(control_band, scale, &preferences));
     bar.new_tab = geometry.plus_rect;
+    bar.linux_new_tab_split_menu = geometry.split_menu_rect;
     bar.new_tab_menu = geometry.arrow_rect;
     bar.search = geometry.search_rect;
     bar.window_controls = linux_window_control_layout_with_preferences(
-        band,
+        control_band,
         false,
         None,
         None,
         &Default::default(),
         &preferences,
     );
+    let x0 = if two_row {
+        band.0
+    } else {
+        lane.0 + geometry.lead
+    };
     for (idx, x) in geometry.layout.xs.iter().enumerate() {
         let w = if idx + 1 == tabs {
             geometry.layout.last_width
         } else {
             geometry.layout.width
         };
-        let rect = (lane.0 + geometry.lead + x.unwrap(), 0.0, w, height);
+        let rect = (x0 + x.unwrap(), tab_row_y, w, tab_row_h);
         let content = kettle_render::horizontal_tab_content_layout(
             rect,
             tabs > 1,
@@ -600,6 +651,32 @@ fn lone_header_title_only_for_one_tab_in_the_linux_header() {
     }
 }
 
+/// Hovering a torn tab over a single-tab `tab-bar = auto` GNOME window
+/// switches the 46 pt header out of `lone_title` so the insertion preview
+/// paints inside the existing header band without growing to 82 pt and
+/// clipping terminal rows.
+#[test]
+fn dock_preview_keeps_single_tab_gnome_header_at_46pt() {
+    use TabBarMode as M;
+    assert!(!lone_header_title(
+        true,
+        1,
+        (false, true),
+        M::Auto,
+        TabBarPos::Top
+    ));
+    assert!(!linux_two_row_tabs(true, 1, false, M::Auto, TabBarPos::Top));
+    assert!(linux_two_row_tabs(true, 2, false, M::Auto, TabBarPos::Top));
+    assert!(linux_two_row_tabs(true, 1, true, M::Auto, TabBarPos::Top));
+    assert!(linux_two_row_tabs(
+        true,
+        1,
+        false,
+        M::Always,
+        TabBarPos::Top
+    ));
+}
+
 /// A press on the lone title does what one on empty header space does:
 /// a primary press drags the window, a second within 400 ms and 4 points
 /// maximizes it, a secondary press opens the window menu and a middle one
@@ -669,9 +746,9 @@ fn lone_header_title_presses_like_empty_header_space() {
             Some(Control(kettle_render::WindowControl::Close))
         );
         // tab-bar = always keeps the tab look, and its presses.
-        let mut always = gnome_header_bar(1000.0, scale, ":minimize,maximize,close", 1);
-        always.lone_title = false;
-        assert_eq!(linux_header_press(&always, (x, y), 0, false), None);
+        let always = gnome_header_bar(1000.0, scale, ":minimize,maximize,close", 2);
+        let tab_point = centre(always.segments[0].rect);
+        assert_eq!(linux_header_press(&always, tab_point, 0, false), None);
         // Screen readers still find the tab, selected, under the title.
         let nodes = tab_accessibility_projection(&bar, &[7], false, &Default::default());
         let (_, tab) = nodes
@@ -690,7 +767,8 @@ fn lone_header_title_presses_like_empty_header_space() {
                 (title.1 + title.3) as f64
             )
         );
-        // Two tabs: each is a tab again, and empty space is still space.
+        // Two tabs: Row 2 tabs stay with the tab strip; Row 1 header space
+        // around the centered title still moves the window.
         let two = gnome_header_bar(1000.0, scale, ":minimize,maximize,close", 2);
         assert!(!two.lone_title);
         for tab in &two.segments {
@@ -700,12 +778,14 @@ fn lone_header_title_presses_like_empty_header_space() {
                 assert_eq!(linux_header_press(&two, (tx, ty), button, false), None);
             }
         }
-        let last = two.segments[1].rect;
-        // Between the last tab and Find, the first button after the tabs.
-        assert!(two.search.0 > last.0 + last.2);
-        let space = ((last.0 + last.2 + two.search.0) * 0.5, y);
+        let title_pos = centre(two.header_title_rect.unwrap());
         assert_eq!(
-            linux_header_press(&two, space, 0, false),
+            linux_header_press(&two, title_pos, 0, false),
+            Some(Title(G::Drag))
+        );
+        let before_find = (two.search.0 - 12.0 * scale, 23.0 * scale);
+        assert_eq!(
+            linux_header_press(&two, before_find, 0, false),
             Some(Title(G::Drag))
         );
     }
@@ -757,9 +837,30 @@ fn gnome_header_plus_leads_and_agrees_everywhere() {
                 );
                 assert!(menu.0 > plus.0 + plus.2, "{case}: ≡ {menu:?} not after +");
                 assert!(menu.0 + menu.2 < right, "{case}: ≡ {menu:?} under a button");
-                for tab in &bar.segments {
-                    assert!(tab.rect.0 >= plus.0 + plus.2, "{case}: a tab before +");
-                    assert!(tab.rect.0 + tab.rect.2 <= menu.0, "{case}: a tab past ≡");
+                if tabs == 1 {
+                    for tab in &bar.segments {
+                        assert!(tab.rect.0 >= plus.0 + plus.2, "{case}: a tab before +");
+                        assert!(tab.rect.0 + tab.rect.2 <= menu.0, "{case}: a tab past ≡");
+                    }
+                } else {
+                    let row1_h = LINUX_HEADER_HEIGHT * scale;
+                    for tab in &bar.segments {
+                        assert_eq!(tab.rect.1, row1_h, "{case}: tab outside Row 2");
+                        assert!(
+                            tab.rect.0 >= 0.0 && tab.rect.0 + tab.rect.2 <= bar.band.2,
+                            "{case}"
+                        );
+                    }
+                    if let Some(title) = bar.header_title_rect {
+                        assert!(
+                            title.0 >= plus.0 + plus.2,
+                            "{case}: header title overlaps +"
+                        );
+                        assert!(
+                            title.0 + title.2 <= menu.0,
+                            "{case}: header title overlaps ≡"
+                        );
+                    }
                 }
                 let (px, py) = centre(plus);
                 assert_eq!(
@@ -878,9 +979,19 @@ fn gnome_header_find_agrees_everywhere() {
                     "{case}: Find sits just before ≡"
                 );
                 for tab in &bar.segments {
+                    if tabs == 1 {
+                        assert!(
+                            tab.rect.0 + tab.rect.2 <= find.0 - 6.0 * scale + 1e-3,
+                            "{case}"
+                        );
+                    } else {
+                        assert_eq!(tab.rect.1, LINUX_HEADER_HEIGHT * scale, "{case}");
+                    }
+                }
+                if let Some(title) = bar.header_title_rect {
                     assert!(
-                        tab.rect.0 + tab.rect.2 <= find.0 - 6.0 * scale + 1e-3,
-                        "{case}"
+                        title.0 + title.2 <= find.0 - 6.0 * scale + 1e-3,
+                        "{case}: Row 1 header title overlaps Find"
                     );
                 }
                 let (fx, fy) = centre(find);
@@ -923,11 +1034,11 @@ fn gnome_header_find_agrees_everywhere() {
                             ),
                             "{case}"
                         );
-                        let list = nodes
+                        let toolbar = nodes
                             .iter()
-                            .find(|(_, n)| n.role() == Role::TabList)
+                            .find(|(_, n)| n.role() == Role::Toolbar)
                             .unwrap();
-                        assert!(list.1.children().contains(id), "{case}");
+                        assert!(toolbar.1.children().contains(id), "{case}");
                     }
                     let json = super::ctl::tab_bar_geometry_json(&bar, Vec::new());
                     assert_eq!(json["search_button"], super::ctl_snapshot::rect_json(find));
@@ -947,7 +1058,8 @@ fn gnome_header_find_agrees_everywhere() {
         }
     }
     // The window, an agent and a screen reader all toggle Find through the
-    // same call, and the press shows only until its release.
+    // same call. A pointer press arms the button, which shows pressed until
+    // its release, and the release back on Find toggles it.
     let source = super::production_source();
     let native = source
         .split_once("state: ElementState::Pressed,")
@@ -957,21 +1069,25 @@ fn gnome_header_find_agrees_everywhere() {
         .unwrap();
     for body in [native.0, fn_body(&source, "ctl_mouse_press")] {
         let flat: String = body.split_whitespace().collect();
-        let (_, press) = flat
-            .split_once("elseifbcode==0&&search_button_at(&bar,px,py){")
-            .expect("a press on Find");
-        let press = press.split("}elseif").next().unwrap();
         assert!(
-            press.ends_with("ws.pressed_search=true;self.toggle_header_find(ws);"),
-            "{press}"
+            flat.contains("ifbcode==0&&press_strip_button(ws,&bar,(px,py)){"),
+            "a press on Find arms it"
+        );
+        assert!(
+            !flat.contains("self.toggle_header_find(ws)"),
+            "not on press"
         );
     }
-    let release: String = native.1.split_whitespace().collect();
-    assert!(release.contains("ws.pressed_search=false;"));
-    let ctl_release: String = fn_body(&source, "ctl_mouse_release")
-        .split_whitespace()
-        .collect();
-    assert!(ctl_release.contains("ws.pressed_search=false;"));
+    let flat: String = source.split_whitespace().collect();
+    assert!(flat.contains("Some(NewTabHoverTarget::Search)=>ws.pressed_search=true,"));
+    for release in [native.1, fn_body(&source, "ctl_mouse_release")] {
+        let release: String = release.split_whitespace().collect();
+        assert!(release.contains(
+            "letSome(released)=release_strip_button(ws,|ws|self.tab_bar(ws)){self.act_on_strip_release(ws,released);"
+        ));
+    }
+    assert!(flat.contains("ws.pressed_new_tab=false;ws.pressed_search=false;"));
+    assert!(flat.contains("Some(NewTabHoverTarget::Search)=>self.toggle_header_find(ws),"));
     let a11y: String = source.split_whitespace().collect();
     assert!(a11y.contains(
         "}elseifrequest.target_node==ACCESSIBILITY_HEADER_FIND_ID{self.toggle_header_find(ws);"
@@ -1029,7 +1145,7 @@ fn gnome_header_find_tooltip_follows_the_start_search_binding() {
     );
     // The window asks with the live bindings, for a hovered, unpressed Find.
     let source: String = super::production_source().split_whitespace().collect();
-    assert!(source.contains("}elseifws.hovered_search{Some(NewTabHoverTarget::Search)"));
+    assert!(source.contains("ifws.hovered_search{Some(NewTabHoverTarget::Search)"));
     assert!(source.contains("||ws.pressed_search||ws.pressed_window_control.is_some()"));
 }
 
@@ -1081,4 +1197,46 @@ fn fn_body<'a>(source: &'a str, name: &str) -> &'a str {
         .split("\n    }")
         .next()
         .unwrap()
+}
+
+/// Two-row GNOME headers center the active title in Row 1 and align Row 2's
+/// full-width equal tabs to the window midline regardless of whether window
+/// buttons sit on the right, on the left, split across both, or are omitted.
+#[test]
+fn two_row_gnome_header_aligns_split_tabs_across_all_button_layouts() {
+    for scale in [1.0_f32, 1.5, 2.0] {
+        for width in [640.0_f32, 1000.0, 1280.0] {
+            for layout in [
+                ":minimize,maximize,close",
+                ":close",
+                "close,minimize,maximize:",
+                "close,minimize:maximize",
+                ":",
+            ] {
+                let bar = gnome_header_bar(width, scale, layout, 2);
+                let case = format!("{scale}x {width} {layout:?}");
+                let header_h = LINUX_HEADER_HEIGHT * scale;
+                let row_h = LINUX_TAB_ROW_HEIGHT * scale;
+                assert_eq!(bar.header_height, header_h, "{case}");
+                assert_eq!(bar.tab_row_y(), header_h, "{case}");
+                assert_eq!(bar.tab_row_height(), row_h, "{case}");
+                assert_eq!(bar.height, header_h + row_h, "{case}");
+                assert_eq!(bar.segments.len(), 2, "{case}");
+                let half = width * scale * 0.5;
+                assert!((bar.segments[0].rect.2 - half).abs() < 0.01, "{case}");
+                assert!((bar.segments[1].rect.2 - half).abs() < 0.01, "{case}");
+                assert!((bar.segments[1].rect.0 - half).abs() < 0.01, "{case}");
+                let title = bar.header_title_rect.expect("Row 1 title");
+                assert!((title.0 + title.2 * 0.5 - half).abs() < 0.01, "{case}");
+                assert!(title.0 >= bar.new_tab.0 + bar.new_tab.2, "{case}");
+                assert!(title.0 + title.2 <= bar.search.0, "{case}");
+                assert!(linux_title_space(
+                    &bar,
+                    title.0 + title.2 * 0.5,
+                    header_h * 0.5
+                ));
+                assert!(!linux_title_space(&bar, half * 0.5, header_h + row_h * 0.5));
+            }
+        }
+    }
 }

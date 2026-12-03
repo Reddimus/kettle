@@ -2,8 +2,11 @@
 //! that compacts its history and one that keeps every row at full width
 //! (`COMPACT_ROWS` off), checks that rows really were compacted, and then
 //! that the two terminals hold the same cells and give the same answers.
+//! Compaction is the path of grids without a cold store, so every test
+//! switches the store off (`legacy_grids`).
 
 use super::row::COMPACT_ROWS;
+use super::storage::legacy_grids;
 use super::*;
 
 use crate::event::VoidListener;
@@ -108,6 +111,7 @@ fn seq(from: usize, to: usize) -> Vec<u8> {
 /// scrollback costs a few cells a row instead of the pane's width.
 #[test]
 fn history_rows_store_only_their_text() {
+    let _legacy = legacy_grids();
     let mut term = Term::new(Config::default(), &TermSize::new(190, 53), VoidListener);
     let mut parser: ansi::Processor = ansi::Processor::new();
     parser.advance(&mut term, &seq(1, 20_000));
@@ -139,6 +143,7 @@ fn history_rows_store_only_their_text() {
 /// an allocation close to its text, and the spares kept for reuse stay few.
 #[test]
 fn varied_lines_keep_history_and_spares_bounded() {
+    let _legacy = legacy_grids();
     let mut term = Term::new(Config::default(), &TermSize::new(190, 10), VoidListener);
     let mut parser: ansi::Processor = ansi::Processor::new();
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
@@ -171,6 +176,7 @@ fn varied_lines_keep_history_and_spares_bounded() {
 /// not history rows are compact, including selection text and search.
 #[test]
 fn compact_history_matches_full_rows_through_random_output() {
+    let _legacy = legacy_grids();
     const PIECES: &[&str] = &[
         "abc",
         "hello world",
@@ -234,7 +240,8 @@ fn compact_history_matches_full_rows_through_random_output() {
     let mut compacted = 0;
     for case in 0..120 {
         let history = [0, 3, 40][case % 3];
-        let mut pair = Pair::new(2 + next(60), 1 + next(12), history);
+        // One column too: no row there has room for a wide glyph.
+        let mut pair = Pair::new(1 + next(61), 1 + next(12), history);
         for step in 0..60 {
             let mut bytes = String::new();
             for _ in 0..next(40) {
@@ -245,7 +252,7 @@ fn compact_history_matches_full_rows_through_random_output() {
             }
             pair.feed(bytes.as_bytes());
             if next(6) == 0 {
-                pair.resize(2 + next(60), 1 + next(12));
+                pair.resize(1 + next(61), 1 + next(12));
             }
             if next(10) == 0 {
                 let delta = next(8) as i32 - 2;
@@ -302,6 +309,7 @@ fn assert_same_answers(pair: &mut Pair, case: &str) {
 /// ways, and leaves history compact afterwards.
 #[test]
 fn reflow_through_compact_history_matches_full_rows() {
+    let _legacy = legacy_grids();
     let mut pair = Pair::new(20, 4, 100);
     pair.feed(format!("{}\r\nshort\r\n{}\r\n", "w".repeat(50), "tail ".repeat(7)).as_bytes());
     pair.feed(b"a\r\nbb\r\n\x1b[41mred\x1b[0m\r\nccc\r\n\r\n\r\n");
@@ -332,6 +340,7 @@ fn reflow_through_compact_history_matches_full_rows() {
 /// blanks that end each row.
 #[test]
 fn selection_and_search_read_compact_rows() {
+    let _legacy = legacy_grids();
     let mut pair = Pair::new(40, 3, 100);
     pair.feed(b"first line\r\nsecond\r\n  third   \r\n\r\nlast\r\n\r\n\r\n");
     let grid = pair.compact.grid();
@@ -396,6 +405,7 @@ fn selection_and_search_read_compact_rows() {
 /// them in history, whether written or left by a coloured erase or scroll.
 #[test]
 fn styled_blank_cells_stay_in_history() {
+    let _legacy = legacy_grids();
     let mut pair = Pair::new(30, 2, 100);
     // An erase to the end in red; blue text whose line feed scrolls in a
     // blue row; inverse and underlined spaces; then plain rows.
@@ -447,6 +457,7 @@ fn styled_blank_cells_stay_in_history() {
 /// reflow, as do wrapped rows.
 #[test]
 fn wide_chars_at_the_edge_survive_compaction() {
+    let _legacy = legacy_grids();
     let mut pair = Pair::new(9, 2, 100);
     pair.feed("abcdefgh\u{754c}x\r\nabcdefg\u{754c}\r\nab\u{754c}\r\n\r\n\r\n".as_bytes());
     let grid = pair.compact.grid();
@@ -480,6 +491,7 @@ fn wide_chars_at_the_edge_survive_compaction() {
 /// Combining marks and hyperlinks are stored with their cells.
 #[test]
 fn zero_width_and_hyperlinks_survive_compaction() {
+    let _legacy = legacy_grids();
     let mut pair = Pair::new(30, 2, 100);
     pair.feed("e\u{301}\u{302}x\r\n".as_bytes());
     pair.feed(b"\x1b]8;id=k;https://example.com\x1b\\site\x1b]8;;\x1b\\ ok\r\n\r\n\r\n");
@@ -503,6 +515,7 @@ fn zero_width_and_hyperlinks_survive_compaction() {
 /// scrolled, several lines at once, and a margin above fixed bottom rows.
 #[test]
 fn unusual_scrolls_compact_only_retained_rows() {
+    let _legacy = legacy_grids();
     for history in [0, 1, 2] {
         let mut pair = Pair::new(30, 4, history);
         pair.feed(b"one\r\ntwo\r\nthree\r\nfour\x1b[H\x1b[3S");
@@ -530,6 +543,7 @@ fn unusual_scrolls_compact_only_retained_rows() {
 /// compact and intact.
 #[test]
 fn alternate_screen_leaves_history_compact() {
+    let _legacy = legacy_grids();
     let mut pair = Pair::new(40, 3, 100);
     pair.feed(&seq(1, 30));
     let before = pair.compact_rows();
@@ -546,6 +560,7 @@ fn alternate_screen_leaves_history_compact() {
 /// the new cells are default, so the old ones count as occupied.
 #[test]
 fn widening_a_coloured_row_keeps_its_colour_when_compacted() {
+    let _legacy = legacy_grids();
     let mut row = Row::<Cell>::new(4);
     let template = Cell {
         bg: Color::Named(NamedColor::Red),
@@ -563,6 +578,7 @@ fn widening_a_coloured_row_keeps_its_colour_when_compacted() {
 /// length, and a moved link is moved, not shared.
 #[test]
 fn cells_take_runs_at_every_length() {
+    let _legacy = legacy_grids();
     let mut linked = Cell {
         c: 'l',
         ..Cell::default()
@@ -600,6 +616,7 @@ fn cells_take_runs_at_every_length() {
 /// links and combining marks are still released.
 #[test]
 fn clearing_cells_releases_extra_storage() {
+    let _legacy = legacy_grids();
     let mut linked = Cell::default();
     linked.set_hyperlink(Some(crate::term::cell::Hyperlink::new(
         Some("k"),
@@ -626,6 +643,7 @@ fn clearing_cells_releases_extra_storage() {
 #[cfg(feature = "serde")]
 #[test]
 fn compact_rows_serialize_at_full_width() {
+    let _legacy = legacy_grids();
     let mut row = Row::<Cell>::new(6);
     row[Column(0)].c = 'a';
     let full = row.clone();
@@ -645,6 +663,7 @@ fn compact_rows_serialize_at_full_width() {
 #[cfg(feature = "serde")]
 #[test]
 fn rows_read_back_keep_cells_past_their_occ() {
+    let _legacy = legacy_grids();
     let red = Cell {
         bg: Color::Named(NamedColor::Red),
         ..Cell::default()
@@ -666,6 +685,7 @@ fn rows_read_back_keep_cells_past_their_occ() {
 /// cannot make compaction drop a cell.
 #[test]
 fn rows_from_cells_keep_cells_past_their_occ() {
+    let _legacy = legacy_grids();
     let mut cells = vec![Cell::default(); 8];
     cells[2].c = 'x';
     let mut row = Row::from_vec(cells.clone(), 0);
@@ -678,6 +698,7 @@ fn rows_from_cells_keep_cells_past_their_occ() {
 /// it pairs for compaction are only those on screen.
 #[test]
 fn scrolling_past_the_region_compacts_without_pairing_a_row_with_itself() {
+    let _legacy = legacy_grids();
     let mut grid = Grid::<Cell>::new(2, 8, 3);
     for _ in 0..3 {
         grid[Line(0)][Column(0)].c = 'a';
@@ -696,6 +717,7 @@ fn scrolling_past_the_region_compacts_without_pairing_a_row_with_itself() {
 /// stores its full width first.
 #[test]
 fn compact_rows_read_and_write_like_full_rows() {
+    let _legacy = legacy_grids();
     let mut row = Row::<Cell>::new(10);
     row[Column(1)].c = 'b';
     let full = row.clone();

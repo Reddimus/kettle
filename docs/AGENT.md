@@ -1,21 +1,17 @@
-# Agent-first kettle
+# Automation, MCP, and agent previews
 
-kettle is designed so AI agents (Claude Code, Codex, …) work great with it **both
-ways**:
+Kettle supports AI coding agents (`Claude Code`, `Codex`, `agy`, and custom
+tools) both interactively inside panes and programmatically through headless
+execution or the local control server (off by default). Linux and macOS are
+currently supported; Windows and WSL sections describe the final 3.3.0 Windows
+line and retained conditional code.
 
-- **Interactively** — run the agent *inside* a kettle pane, like any terminal
-  program. (Always worked; nothing to configure.)
-- **Non-interactively / programmatically** — an agent *drives* kettle: run a
-  command headlessly and read its output, or attach to a running kettle window
-  to read the screen and type into panes.
-
-This doc covers the programmatic surface: `kettle exec`, the control server +
-`kettle ctl`, and the `kettle mcp` MCP server. It is OFF by default — the
-control server only starts when you opt in.
-
-Kettle supports Linux and macOS. Windows and WSL details below describe the
-final Windows-supported 3.3.0 line and retained conditional code; they are not a
-current package or support commitment.
+- **Jump to:** [Control plane](#control-plane) ·
+  [`kettle exec`](#kettle-exec--headless-one-shot) ·
+  [`kettle ctl`](#control-server--kettle-ctl) ·
+  [`kettle mcp`](#kettle-mcp--mcp-server) ·
+  [Agent previews](#showing-media) ·
+  [Security & threat model](#security--threat-model)
 
 ## The three entry points
 
@@ -278,6 +274,13 @@ command's place with headings skipped, the index selection, Enter and the
 accessibility tree use, so that command has `option` 0. A typed query shows no
 headings, so there the two are equal.
 
+When a context menu is open, `ui_geometry.context_menu` reports its panel as
+`rect` and, as `anchor`, what the panel was placed around: the point `x`, `y`
+it was opened at (a right-click's pointer), and for a menu opened from the
+keyboard the text cursor's line as `line` (`top`, `bottom`), `null` otherwise.
+The panel opens below the anchor or flips above it, so the two differ. Its
+`highlight` is `null` while no row is lit.
+
 When a confirmation is open, `ui_geometry.confirmation` reports its centered
 panel, heading, and body rectangles; scroll offset and limit; and each button's
 label, bounds, focus, hover, pressed, and destructive state. It is null otherwise.
@@ -286,7 +289,9 @@ accessibility. Rebinding confirmations use friendly action names and never
 include the payload of a SendText action.
 
 Video viewer geometry also reports `transport`, `timeline`, and `time_label`
-rectangles, plus `hovered_control` and `scrubbing`. `timeline` describes the
+rectangles, plus `hovered_control` and `scrubbing`. A lane's `hovered_control`
+names the button the physical pointer lights, a header button or a player's,
+and is null when none is lit. `timeline` describes the
 painted row; `time_label` includes the initial duration before playback, and
 `controls.scrubber` is present once seeking is available. All rectangles are
 physical pixels and use the same display scale as pointer and accessibility
@@ -481,7 +486,7 @@ The pinned lane takes about 40% of its pane and resizes the terminal; keys
 still go to the terminal unless the user focuses the lane.
 The lane shows one item fitted, with still images never enlarged past their pixels, on white for
 SVG and a checkerboard for raster, with its title, kind, size and sender,
-and `‹ ›` to browse, `▾` to collapse the lane to a one-row strip and `×` to
+and `‹ ›` to browse, `▾` to collapse the lane to a strip and `×` to
 close it. Where this platform permits an image viewer and the item still
 holds its pixels, the header also has `↗`, which opens it there (Preview on
 macOS, Loupe or Eye of GNOME on Linux), the same hand-off as a card menu's row. A
@@ -491,7 +496,9 @@ or not, and a PDF's a private copy of the PDF in the permitted document
 viewer (Preview on macOS, Papers or Evince on Linux), never a picture of its
 page. The
 terminal keeps at least 20 columns and 5 rows: with less room the lane is
-the strip, along the pane's bottom whichever side it opened on; opening one
+the strip, along the pane's bottom whichever side it opened on, in whole
+terminal rows tall enough for 24-point buttons (one row where the terminal
+would lose its 5 rows to that); opening one
 in a pane too small even for that shows a notice and leaves the item unseen,
 and a lane that loses its room later waits as the titlebar's shelf badge. Each pane
 has its own lane; `ui_geometry` reports the centered viewer as
@@ -861,18 +868,18 @@ table, the error codes, the `show` parser and real replies.
 | `list_panes` | read-only | every window's panes: id, `window` (seq), tab, title, cwd, cols/rows, focused, argv, child_pid, agent_attached, read_only, `media_shelf` (see [Showing media](#showing-media)) |
 | `read_screen` | read-only | visible viewport text + cursor + `cursor_visible` (DEC ?25) + history metadata + selection presence/range; `include_selection: true` includes selected text only when its preflight is at most 128 KiB (otherwise it is omitted and `selection_truncated` is true); with `scrollback_lines`, returns requested history plus the active screen for command-output capture (params: `pane`, `scrollback_lines`, `include_selection`, and paging fields) |
 | `read_cells` | read-only | visible cell grid plus selected attributes (`any_underline`, underline variants, strikeout, underline-color presence) for renderer diagnostics without OCR |
-| `ui_geometry` | read-only | live window geometry, OS focus state and `fullscreen` (the live native window state): surface/content rects, renderer cell metrics, `text_presentation_face` (the monochrome face this system serves text-presentation codepoints from, or null when it has none and kettle leaves them on the platform cascade), resize-overlay grid, tab-bar segment/new-tab rects (and `settings`, the macOS title bar's Settings gear, zero-sized elsewhere), tab segment `path`/`fitted_title`/`label` diagnostics (`label` is the painted text: `tab-format` around the fitted title plus any recording notice), each pane's rects, `focused` and `broadcast` role (`sending`, `receiving` or null, as its outline shows it), pane titlebar rect/title/path/`fitted_title` diagnostics, open context-menu rect/rows, cursor, tab drag armed/visible state, additive Search geometry/status/control metadata, the bounds/state of a visible pasted-media receipt, including whether its body is openable, the `inline_cards` on screen (`pane`, `instance`, `rect`, whether it has `settled` so a press is the card's, its shelf `item` and the `label` a screen reader hears; never a card id), `render_uploads` (the renderer's counts of frames presented, GPU buffer writes and bytes, texture writes, text prepares, main/menu prepares (`chrome_prepares`) and skipped writes, whether per-frame instances go through mapped buffers (`mapped_uploads`), and the mapped writes and bytes; a window that only blinks adds frames but no writes, and one printing on shared memory adds mapped writes but no buffer writes), `typed_echo` (counts for comparing builds while typing; every count follows only typed-text keystrokes, a printable character or a backspace, sent to a pane whose output the window had all painted, and only that pane's output, so Enter, Tab, arrows, control keys, pastes, other panes' output and type-ahead into a pane still printing are not counted: `echoes`, the first output wake carrying the keystroke's pane's output; `split_echoes`, echoes whose pane wrote again within 3 ms; `frames_presented` within 150 ms of such a keystroke and the `output_frames` among them that painted new output of its pane; `intermediate_frames`, output frames that a newer write of that pane superseded within 3 ms of their capture, so the in-between state of a split echo reached the screen; `late_superseded_frames`, superseded later but within one refresh; `settled_echoes`, settles on macOS that waited the full 3 ms and then requested the frame, because the pane's echoes had recently split; and `settled_early`, settles that requested the frame before the 3 ms, when Kettle handled the wake of the echo's second write; a settle is counted once, when it requests its frame, so the two never count the same one. A settle another frame painted first, or a hidden window cancelled before it requested its frame, is in neither, while one cancelled after its request stays counted; an echo whose writes had all arrived when its first wake was handled never waits and is in neither), and `cursor_blink` (who draws the blink, `gpu` or, on macOS, the window server's `layer`; the layer's device-pixel `layer_rect`; `phase_on` and `next_edge_ms` for the phase the screen shows; `handoffs`, `exits` (frames that ended a layer blink), `hides` (layer hidden without a frame on focus loss, occlusion, a size or scale change, or a renderer rebuild) and `exit_frame_us` (count, p50 and p95 of the last 64 exit frames, and the lifetime max; timing includes transaction begin, render, commit and flush); and `fallback`, why this window keeps the GPU blink, or null). Reading `ui_geometry` draws no frame, so it never ends a layer blink or forces a pending repaint. The resize performance probe must use its resize action to request the frame. Search omits its query and matched terminal text; receipts omit retained paths, extensions, and pixels; `render_uploads`, `typed_echo` and `cursor_blink` carry counts and geometry only |
+| `ui_geometry` | read-only | live window geometry, OS focus state and `fullscreen` (the live native window state): surface/content rects, renderer cell metrics, `text_presentation_face` (the monochrome face this system serves text-presentation codepoints from when neither the configured font nor a monospaced system face has them, or null when it has none and kettle leaves them on the platform cascade), resize-overlay grid, tab-bar segment/new-tab rects (`settings`, now zero-sized when omitted, plus `header_height` and `header_title_rect` for two-row GNOME headers), tab segment `path`/`fitted_title`/`label` diagnostics (`label` is the painted text: `tab-format` around the fitted title plus any recording notice), each pane's rects, `focused` and `broadcast` role (`sending`, `receiving` or null, as its outline shows it), pane titlebar rect/title/path/`fitted_title` diagnostics, open context-menu rect/rows, cursor, tab drag armed/visible state, additive Search geometry/status/control metadata, the bounds/state of a visible pasted-media receipt, including whether its body is openable, the `inline_cards` on screen (`pane`, `instance`, `rect`, whether it has `settled` so a press is the card's, its shelf `item` and the `label` a screen reader hears; never a card id), `render_uploads` (the renderer's counts of frames presented, GPU buffer writes and bytes, texture writes, text prepares, main/menu prepares (`chrome_prepares`) and skipped writes, whether per-frame instances go through mapped buffers (`mapped_uploads`), and the mapped writes and bytes; a window that only blinks adds frames but no writes, and one printing on shared memory adds mapped writes but no buffer writes), `typed_echo` (counts for comparing builds while typing; every count follows only typed-text keystrokes, a printable character or a backspace, sent to a pane whose output the window had all painted, and only that pane's output, so Enter, Tab, arrows, control keys, pastes, other panes' output and type-ahead into a pane still printing are not counted: `echoes`, the first output wake carrying the keystroke's pane's output; `split_echoes`, echoes whose pane wrote again within 3 ms; `frames_presented` within 150 ms of such a keystroke and the `output_frames` among them that painted new output of its pane; `intermediate_frames`, output frames that a newer write of that pane superseded within 3 ms of their capture, so the in-between state of a split echo reached the screen; `late_superseded_frames`, superseded later but within one refresh; `settled_echoes`, settles on macOS that waited the full 3 ms and then requested the frame, because the pane's echoes had recently split; and `settled_early`, settles that requested the frame before the 3 ms, when Kettle handled the wake of the echo's second write; a settle is counted once, when it requests its frame, so the two never count the same one. A settle another frame painted first, or a hidden window cancelled before it requested its frame, is in neither, while one cancelled after its request stays counted; an echo whose writes had all arrived when its first wake was handled never waits and is in neither), and `cursor_blink` (who draws the blink, `gpu` or, on macOS, the window server's `layer`; the layer's device-pixel `layer_rect`; `phase_on` and `next_edge_ms` for the phase the screen shows; `handoffs`, `exits` (frames that ended a layer blink), `hides` (layer hidden without a frame on focus loss, occlusion, a size or scale change, or a renderer rebuild) and `exit_frame_us` (count, p50 and p95 of the last 64 exit frames, and the lifetime max; timing includes transaction begin, render, commit and flush); and `fallback`, why this window keeps the GPU blink, or null). Reading `ui_geometry` draws no frame, so it never ends a layer blink or forces a pending repaint. The resize performance probe must use its resize action to request the frame. Search omits its query and matched terminal text; receipts omit retained paths, extensions, and pixels; `render_uploads`, `typed_echo` and `cursor_blink` carry counts and geometry only |
 | `screenshot` | full | save a live PNG (`pane`, `full_window`, `path`, or all four window-relative physical-pixel `crop_*` fields); filesystem writes are never allowed through read-only mode |
 | `subscribe` | read-only | switches the connection to the event stream |
 | `wait_for` | read-only | block until the screen matches (`text` substring / `regex` / `quiet_ms` settle — AND when combined; `timeout_ms` default 30 000; `poll_ms` default 100, clamped to 50–5000). Returns `{matched, elapsed_ms, polls}`; a timeout is `matched: false`, not an error. Runs on the connection thread — the UI is never blocked. The screen-text regex runs against per-line right-trimmed, newline-joined text — use `(?m)` end-of-line anchors rather than end-of-string |
 | `send_text` | full | type text into a pane (`pane`, `text`) |
 | `send_keys` | full | press 1–1,024 named keys / chords (`pane`, `keys: ["escape","ctrl+c","down","G",…]`), with 64-byte tokens and a 64 KiB encoded-byte budget. Tokens: key names (`escape`, `enter`, `tab`, `backspace`, `delete`, `insert`, `space`, arrows, `home`/`end`, `pageup`/`pagedown`, `f1`–`f12`), chords with `ctrl`/`alt`/`shift`/`super` (+ aliases), or single characters (case preserved). Encoded through the same path as GUI keystrokes against the pane's live modes (DECCKM- and negotiated Kitty CSI-u-aware); all tokens parse before any byte is sent |
 | `dispatch_keybind` | full | diagnostic app-keybind dispatch (`logical`, `physical`, `mods`) using the same resolver as real window keyboard input. Unmatched or falling-through chords are not encoded into terminal input, but matched actions can write PTY bytes (for example `SendText`, including the default macOS Cmd+Backspace binding that sends Ctrl+U) or start processes. It returns the candidate triggers, matched action, whether a modal blocked dispatch, and `terminal_fallthrough: true` when the real keyboard path would hand the chord to the program instead: a default `Alt+Arrow` focus chord you did not bind yourself with no visible pane in that direction (including every zoomed multi-pane tab), or, under `keybind-yield = auto`, a default chord the focused pane's program owns (see [Keys a program shares with Kettle](TERMINAL-CLIENT-COMPATIBILITY.md#keys-a-program-shares-with-kettle)) |
-| `dispatch_ui_key` | full | press 1–64 pre-parsed key tokens (each at most 64 bytes) in the currently open supported Kettle modal — a confirmation, quick-select hint mode, the command palette, the theme picker, Settings and its path prompt, the layout picker, the SSH launcher, the title editors, or Search, resolved in that order. Each modal consumes them through its own real key handler. With Search open, a token the bar does not use runs the Kettle shortcut bound to it, as a key press would; shortcuts that type into the terminal do nothing. No token is ever encoded as terminal input or written to the PTY — but a modal's own Enter can dispatch its normal action, and some of those do reach a PTY or spawn a process (the palette runs the selected command, the SSH launcher opens a session, the layout picker spawns `kettle --layout`). Same privilege tier as `perform_action`, which is why both require full agent mode. The reply names the modal it typed into. All tokens validate before the first state change, the batch stops early if the modal closes mid-way, and no open modal is an error |
-| `send_mouse` | full | deterministic mouse input for diagnostics (`event`: `move`/`press`/`release`/`click`/`wheel`, window-relative `x`/`y`, `button` (`left`, `middle`, `right`, `back` or `forward`; `back` and `forward` reach a mouse-tracking program as the physical buttons do, xterm buttons 8 and 9), `wheel_lines` **or** `wheel_delta`, optional event-local `mods`). Synthetic motion can expand a pasted-media receipt but does not retarget the OS cursor or unrelated tab hover. A wheel event takes exactly one of `wheel_lines` (signed whole scroll lines, entering downstream of quantization) or `wheel_delta` (signed raw wheel detents, fractions allowed — runs the real sub-detent accumulator, so it can emulate a precision touchpad) |
+| `dispatch_ui_key` | full | press 1–64 pre-parsed key tokens (each at most 64 bytes) in the currently open supported Kettle modal — a confirmation, a context menu (including the header dropdowns), quick-select hint mode, the command palette, the theme picker, Settings and its path prompt, the layout picker, the SSH launcher, the title editors, or Search, resolved in that order. Each modal consumes them through its own real key handler. With Search open, a token the bar does not use runs the Kettle shortcut bound to it, as a key press would; shortcuts that type into the terminal do nothing. No token is ever encoded as terminal input or written to the PTY — but a modal's own Enter can dispatch its normal action, and some of those do reach a PTY or spawn a process (the palette runs the selected command, the SSH launcher opens a session, the layout picker spawns `kettle --layout`). Same privilege tier as `perform_action`, which is why both require full agent mode. The reply names the modal it typed into. All tokens validate before the first state change, the batch stops early if the modal closes mid-way, and no open modal is an error |
+| `send_mouse` | full | deterministic mouse input for diagnostics (`event`: `move`/`press`/`release`/`click`/`wheel`, window-relative `x`/`y`, `button` (`left`, `middle`, `right`, `back` or `forward`; `back` and `forward` reach a mouse-tracking program as the physical buttons do, xterm buttons 8 and 9), `wheel_lines` **or** `wheel_delta`, optional event-local `mods`). Synthetic motion can expand a pasted-media receipt but does not retarget the OS cursor or unrelated tab hover. A wheel event takes exactly one of `wheel_lines` (signed whole scroll lines, entering downstream of quantization; a program that reports the mouse gets one wheel report per three lines, at least one) or `wheel_delta` (signed raw wheel detents, fractions allowed — runs the real `LineDelta` sub-detent accumulator, so it can emulate a precision touchpad; one wheel report per whole detent, except on macOS where an isolated sub-notch `LineDelta` reports immediately under the classic-wheel rule) |
 | `resize_window` | full | request a live window client-area resize (`window`, `width`, `height`) and let the normal renderer/PTY resize path process it |
 | `perform_action` | full | dispatch a named Kettle app action (`action`, for example `start_search`, `command_palette`, `open_ssh`, `hint_mode`, `edit_tab_title`). The control-only `focus_window` action shows and focuses its target without toggling visibility. Use this for app chrome that is not pane input; `send_keys` intentionally writes terminal keystrokes to the focused pane |
-| `run_command` | full | run `command` in a pane, reply with `{exit_code, duration_ms, output, output_truncated}`; capture is capped at the newest 10,000 retained lines and then 512 KiB, and `output_truncated` is true if either cap drops output |
+| `run_command` | full | run `command` in a pane, reply with `{exit_code, duration_ms, output, output_truncated}`; capture is capped at the newest 10,000 retained lines and then 512 KiB, and `output_truncated` is true if either cap drops output; trailing blanks past the byte cap, which the capture trims anyway, do not count |
 | `show` | display | put an image, SVG, Mermaid diagram, Markdown diagram gallery, PDF page or video poster on the shelf of the caller's pane, or a file it does not draw as a file card, reply with `{pane, verified, window, item, kind, width, height, warnings}` once it is there (see [Showing media](#showing-media)) |
 
 **Multi-window**: a kettle process can host several OS windows.
@@ -1189,7 +1196,7 @@ timestamps, sought by time: its frames stand for their instants within one
 frame's length, which the index gives as the tolerance. A single frame is a
 one-frame sheet, labeled like the rest. There is no `structuredContent`: Codex hands the
 model an image only from a result without it, and a literal `null` stops
-Claude Code reading the index (V-S(d) evidence; Appendix A asked for `null`).
+Claude Code reading the index.
 The whole response, base64 image and index together, fits the 768 KiB
 response line in either MCP era: the JPEG is tried at falling qualities, then
 shrunk a quarter at a time, and a sheet that fits nowhere is `too_large`;
@@ -1235,7 +1242,7 @@ finds only in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`,
 `/run/current-system/sw/bin` and the Nix profile, never in `PATH`, and runs
 only when trusted (see [SECURITY.md](../SECURITY.md)).
 
-The full server's instructions say, in Appendix A's words, to use
+The full server's instructions say to use
 `kettle_video_frames` to inspect a video, since Read and view_image cannot;
 to narrow the window around the moment that matters or take one frame; that
 the sheet is what was seen, not the whole video; not to ask for the same
@@ -1421,8 +1428,10 @@ kettle agent-setup --agent agy --status
 
 The first command prints the native installation command for inspection. The
 second installs Kettle's private, checked plugin through `agy plugin install`;
-it refuses to replace any existing plugin named `kettle`. Requires agy 1.4.2
-or newer within 1.x. Start a new agy session in a Kettle pane afterwards.
+it refuses to replace any existing plugin named `kettle`. The third reports
+whether agy previews are available. Requires agy 1.4.2 or newer within 1.x.
+Start a new agy session in a Kettle pane afterwards. `--uninstall` prints how
+to remove the plugin; `--shell` and `--form` do not apply to agy.
 
 Native `PreInvocation` guidance encourages relevant `kettle_show` calls.
 On macOS, successful native writes or edits of explicit visual artifacts

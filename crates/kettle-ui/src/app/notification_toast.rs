@@ -366,6 +366,7 @@ impl App {
                 .text(kettle_i18n::Text::NotificationToastShow)
                 .to_string(),
         };
+        let hovered = self.toast_control_hover(ws, &geometry, true);
         Some(NotificationToastView {
             overlay: kettle_render::UpdateToastOverlay {
                 geometry,
@@ -384,6 +385,10 @@ impl App {
                     Some(ACCESSIBILITY_NOTIFICATION_DISMISS_ID) => Some(2),
                     _ => None,
                 },
+                // A click on the body does what Show does, or dismisses a
+                // toast with nowhere to go: it lights too.
+                hovered: self.toast_control_hover(ws, &geometry, true),
+                pressed: self.toast_control_pressed(ws, &geometry, hovered),
             },
             source: toast.source,
             show,
@@ -428,8 +433,7 @@ impl App {
         }
     }
 
-    /// Activate the toast as a Show or Dismiss press would.
-    fn activate_notification_toast(&mut self, ws: &mut WindowState, show: bool) {
+    pub(super) fn activate_notification_toast(&mut self, ws: &mut WindowState, show: bool) {
         let Some(view) = self.notification_toast_projection(ws) else {
             return;
         };
@@ -437,38 +441,6 @@ impl App {
         if show && view.show {
             self.show_notification_origin(ws, view.source);
         }
-    }
-
-    pub(super) fn press_notification_toast(
-        &mut self,
-        ws: &mut WindowState,
-        x: f32,
-        y: f32,
-        button: u8,
-    ) -> bool {
-        let Some(view) = self.notification_toast_projection(ws) else {
-            return false;
-        };
-        let Some(hit) = view.overlay.control_geometry().hit_test(x, y) else {
-            if ws.notification_toast_focus.take().is_some() {
-                ws.accessibility_pending = true;
-                if let Some(window) = &ws.window {
-                    window.request_redraw();
-                }
-            }
-            return false;
-        };
-        if button == 0 {
-            match hit {
-                kettle_render::UpdateToastHit::Close => self.activate_notification_toast(ws, false),
-                // The body does what Show does, or dismisses a toast that
-                // has nowhere to go.
-                kettle_render::UpdateToastHit::Details | kettle_render::UpdateToastHit::Body => {
-                    self.activate_notification_toast(ws, true)
-                }
-            }
-        }
-        true
     }
 
     /// A key while assistive technology has the toast's Show or Dismiss
@@ -568,13 +540,13 @@ impl App {
         });
         let paused = hovered || ws.notification_toast_focus.is_some();
         let motion = self.motion_allowed();
-        let (expired, fading, wake) = {
+        let (expired, redraw, wake) = {
             let toast = ws.notification_toasts.visible_mut()?;
+            let drawn = toast.clock.opacity(motion);
             toast.clock.tick(now, view.is_some(), paused);
-            let remaining = toast.clock.remaining();
             (
-                remaining.is_zero(),
-                motion && remaining <= std::time::Duration::from_millis(150),
+                toast.clock.remaining().is_zero(),
+                toast.clock.needs_frame(drawn, motion),
                 toast.clock.wake_after(motion),
             )
         };
@@ -585,8 +557,7 @@ impl App {
                 .then_some(std::time::Duration::from_millis(16));
         }
         if view.is_some()
-            && !paused
-            && fading
+            && redraw
             && let Some(window) = &ws.window
         {
             window.request_redraw();

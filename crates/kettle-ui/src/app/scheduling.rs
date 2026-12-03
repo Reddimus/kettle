@@ -1,5 +1,33 @@
 use super::*;
 
+pub(super) fn poll_osc52_copy_notices(
+    ws: &mut WindowState,
+    now: std::time::Instant,
+    render_hidden: bool,
+) -> Option<std::time::Duration> {
+    let mut dismissed = false;
+    let next = ws
+        .mux
+        .panes
+        .values_mut()
+        .filter_map(|pane| {
+            let deadline = pane.osc52_notice.copy_deadline?;
+            if now < deadline {
+                return Some(deadline - now);
+            }
+            dismissed |= pane.osc52_notice.dismiss();
+            None
+        })
+        .min();
+    if dismissed {
+        ws.accessibility_pending = true;
+        if !render_hidden && let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+    }
+    next
+}
+
 pub(super) fn render_hidden_from_observations(
     occluded: bool,
     minimized: bool,
@@ -157,6 +185,24 @@ pub(super) fn effective_output_budget(
     }
 }
 
+/// Whether a pane of `ws` has PTY output read but not yet parsed: the
+/// parser is behind, which is when sustained output is a flood that the
+/// stretched budget of [`effective_output_budget`] relieves.
+pub(super) fn output_parser_behind(ws: &WindowState) -> bool {
+    parser_behind(
+        ws.mux
+            .panes
+            .values()
+            .map(|pane| pane.term.pty_read_progress()),
+    )
+}
+
+pub(super) fn parser_behind(panes: impl IntoIterator<Item = kettle_core::PtyReadProgress>) -> bool {
+    panes
+        .into_iter()
+        .any(|progress| progress.pending_chunks > 0)
+}
+
 pub(super) fn animation_wait(
     animation_active: bool,
     background_ms: Option<u64>,
@@ -170,6 +216,17 @@ pub(super) fn animation_wait(
     .into_iter()
     .flatten()
     .min()
+}
+
+/// How long the resize chip shown at `shown` stays up, `None` once it has
+/// expired (or there is none).
+pub(super) fn resize_chip_wait(
+    shown: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    RESIZE_OVERLAY_DURATION
+        .checked_sub(now.saturating_duration_since(shown?))
+        .filter(|left| !left.is_zero())
 }
 
 /// Whether terminal-owned transient chrome may be projected. Keeping this
@@ -241,6 +298,7 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Option<std::time::Instant> {
         self.poll_system_appearance(ws);
+        self.watch_system_motion();
         if take_window_lifecycle_wakes(ws) {
             self.drain_events(ws);
         }
@@ -293,6 +351,12 @@ impl App {
         // Binding, not an inline call on the right of `||`: see the matching
         // reap in `redraw`.
         let stale_title = clear_stale_title_edit(&ws.mux, &mut ws.editing_title);
+        // A tab's menu goes with its tab.
+        if dismiss_orphaned_tab_menu(ws)
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
         if reaped.layout_changed || stale_title {
             // Another window's turn may already have swept this turn, from
             // before this pane went.
@@ -407,10 +471,11 @@ impl App {
         if self.window_close_pending(ws.seq) || self.quit_requested {
             return None;
         }
-        // Once the GPU device is lost we no longer paint (see the redraw guard).
+        // Once the GPU device is lost, a window on it no longer paints (see the
+        // redraw guard); a CPU window skips this and runs as usual.
         // Drive renderer recovery from here instead of scheduling animation
         // wakes that would only re-enter the dead-device redraw path.
-        if self.gpu.as_ref().is_some_and(|g| g.is_lost()) {
+        if self.window_gpu_lost(ws) {
             // The global device-loss callback can wake the loop without a
             // window event. Quiesce pane output here before any recovery
             // backoff returns so a hot PTY cannot spin the dead render path.
@@ -523,7 +588,7 @@ impl App {
                             "window {} renderer/surface recovery failed: {error}",
                             ws.seq
                         );
-                        if self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost()) {
+                        if self.window_gpu_lost(ws) {
                             // The device callback owns escalation. Ensure the
                             // event loop turns once more even if no animation
                             // or PTY event is active.
@@ -584,30 +649,15 @@ impl App {
             .and_then(|pane_id| ws.mux.panes.get(&pane_id))
             .map(|pane| pane.term.poll_completion_hide(now))
             .unwrap_or((false, None));
-        // Drive cursor blink + visual-bell decay without busy-looping: only
-        // schedule wake-ups while something is actually animating. A flash
-        // that has fully decayed is dropped here and gets one more repaint to
-        // erase its last frame, like the resize chip below.
-        let bells_expired = ws
-            .bell_flashes
-            .values()
-            .any(|rang| rang.elapsed() >= BELL_FLASH_DURATION);
-        if bells_expired {
-            ws.bell_flashes
-                .retain(|_, rang| rang.elapsed() < BELL_FLASH_DURATION);
-            if !render_hidden && let Some(w) = &ws.window {
-                w.request_redraw();
-            }
-        }
-        let bell_active = !render_hidden && !ws.bell_flashes.is_empty();
-        // The resize chip needs repaints until it expires (then one more to
-        // erase it); clear the state once it has.
+        let (bell_redraw, bell_wait) = poll_bell_flash(ws, now, render_hidden);
         let update_toast_wait = self.tick_update_toast(ws, now);
         let notification_toast_wait = self.tick_notification_toast(ws, now);
-        let resize_chip_live = ws
-            .resize_overlay
-            .map(|(_, _, t)| t.elapsed() < RESIZE_OVERLAY_DURATION)
-            .unwrap_or(false);
+        let osc52_notice_wait = poll_osc52_copy_notices(ws, now, render_hidden);
+        // The resize chip never changes while it is up: the resize or font
+        // change that shows it draws it. Wake once, when it expires, for the
+        // frame that erases it, and clear the state then.
+        let resize_chip_wait = resize_chip_wait(ws.resize_overlay.map(|(_, _, t)| t), now);
+        let resize_chip_live = resize_chip_wait.is_some();
         let resize_chip_active = resize_chip_live && !render_hidden;
         if !resize_chip_live && ws.resize_overlay.is_some() {
             ws.resize_overlay = None;
@@ -630,6 +680,23 @@ impl App {
                 .saturating_duration_since(now)
                 .max(std::time::Duration::from_millis(1))
         });
+        // A toast can move or disappear while the pointer is stationary.
+        self.track_toast_press(ws);
+        // "No hints here" leaves its pane when its time is up.
+        if ws.no_hints_notice.expire(now) {
+            ws.accessibility_pending = true;
+            if !render_hidden && let Some(w) = &ws.window {
+                w.request_redraw();
+            }
+        }
+        let no_hints_wait = ws.no_hints_notice.deadline().map(|deadline| {
+            deadline
+                .saturating_duration_since(now)
+                .max(std::time::Duration::from_millis(1))
+        });
+        let theme_preview_wait = self.settle_theme_hover_preview(ws, now);
+        // A submenu waiting on the pointer's dwell or aim opens or gives way.
+        let menu_pointer_wait = self.context_menu_pointer_tick(ws, now);
         let receipt_enabled = ws
             .media_paste_receipt
             .as_ref()
@@ -712,6 +779,24 @@ impl App {
             at.saturating_duration_since(now)
                 .max(std::time::Duration::from_millis(1))
         });
+        // A tooltip comes due once, at its deadline: one frame shows it, and
+        // nothing redraws while it waits.
+        let (tooltip_due, tooltip_wake) = ws.tooltip.poll(now);
+        if tooltip_due
+            && !render_hidden
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
+        let tooltip_wait = tooltip_wake.map(|at| {
+            at.saturating_duration_since(now)
+                .max(std::time::Duration::from_millis(1))
+        });
+        // A tab drag resting on an overflow arrow scrolls the strip.
+        let tab_drag_scroll_wait = self.scroll_tab_drag_at_arrow(ws, now).map(|at| {
+            at.saturating_duration_since(now)
+                .max(std::time::Duration::from_millis(1))
+        });
         let media_receipt_wait = ws
             .media_paste_receipt
             .as_ref()
@@ -768,6 +853,9 @@ impl App {
         let term_anim_finished = std::mem::replace(&mut ws.term_animation_active, term_anim)
             && !term_anim
             && !render_hidden;
+        if let Some(renderer) = ws.renderer.as_mut() {
+            self.sync_background_motion(renderer, now);
+        }
         // Wake at background frame boundaries, subject to the focus policy.
         // Output-driven repaints may still advance a focus-paused background.
         let bg_anim_interval_raw = ws
@@ -830,6 +918,8 @@ impl App {
                 })
                 .unwrap_or(false)
         };
+        let (autoscroll_due, autoscroll_wait) =
+            autoscroll_tick(autoscroll_active, now, &mut ws.last_autoscroll_tick);
         // A deferred (coalesced) output paint becomes due
         // `OUTPUT_FRAME_BUDGET` after the last frame. Until then it stays
         // pending and we wake at its deadline so the burst paints exactly once.
@@ -844,6 +934,118 @@ impl App {
                 .unwrap_or(true);
         let echo_settle = poll_echo_settle(ws, now);
         let echo_settle_due = echo_settle == crate::typed_echo::SettlePoll::Request;
+        let motion_allowed = self.motion_allowed();
+        let scrollbar_ease_before = ws.scrollbar_ease.len();
+        if render_hidden {
+            ws.scrollbar_ease.clear();
+        } else {
+            self.sync_scrollbar_ease(ws, now);
+        }
+        ws.scrollbar_ease.retain(|_, ease| {
+            now.saturating_duration_since(ease.started)
+                < crate::window_state::SCROLLBAR_EASE_DURATION
+        });
+        let scrollbar_ease_finished = ws.scrollbar_ease.len() < scrollbar_ease_before;
+        let scrollbar_ease_active =
+            !render_hidden && motion_allowed && !ws.scrollbar_ease.is_empty();
+
+        if ws.settings_nav.is_none() {
+            ws.settings_toggle_anims.clear();
+        }
+        let settings_toggle_before = ws.settings_toggle_anims.len();
+        if !motion_allowed {
+            ws.settings_toggle_anims.clear();
+        } else {
+            ws.settings_toggle_anims.retain(|_, &mut (_, _, started)| {
+                now.saturating_duration_since(started)
+                    < crate::window_state::SETTINGS_TOGGLE_ANIM_DURATION
+            });
+        }
+        let settings_toggle_finished = ws.settings_toggle_anims.len() < settings_toggle_before;
+        let settings_toggle_active = !render_hidden
+            && motion_allowed
+            && ws.settings_nav.is_some()
+            && !ws.settings_toggle_anims.is_empty();
+
+        ws.prompt_jump_highlights
+            .retain(|pane_id, _| ws.mux.panes.contains_key(pane_id));
+        let visible_panes: Vec<u64> = ws
+            .mux
+            .leaves(ws.mux.active, (0.0, 0.0, 1.0, 1.0))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let prompt_highlight_drawable = |pane_id: u64| -> bool {
+            visible_panes.contains(&pane_id)
+                && ws.mux.panes.get(&pane_id).is_some_and(|pane| {
+                    pane.term
+                        .term
+                        .try_lock()
+                        .is_ok_and(|term| !term.mode().contains(kettle_core::TermMode::ALT_SCREEN))
+                })
+        };
+        let mut prompt_highlight_finished = false;
+        let mut prompt_highlight_snapped = false;
+        ws.prompt_jump_highlights.retain(|&pane_id, highlight| {
+            let keep = now.saturating_duration_since(highlight.started)
+                < crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION;
+            if keep {
+                if !motion_allowed && !highlight.reduce_motion {
+                    highlight.reduce_motion = true;
+                    if prompt_highlight_drawable(pane_id) {
+                        prompt_highlight_snapped = true;
+                    }
+                }
+            } else if prompt_highlight_drawable(pane_id) {
+                prompt_highlight_finished = true;
+            }
+            keep
+        });
+        let prompt_highlight_anim = !render_hidden
+            && motion_allowed
+            && ws
+                .prompt_jump_highlights
+                .iter()
+                .any(|(&pane_id, h)| !h.reduce_motion && prompt_highlight_drawable(pane_id));
+        let prompt_static_wait = (!render_hidden)
+            .then(|| {
+                ws.prompt_jump_highlights
+                    .iter()
+                    .filter(|&(&pane_id, h)| {
+                        (h.reduce_motion || !motion_allowed) && prompt_highlight_drawable(pane_id)
+                    })
+                    .map(|(_, h)| {
+                        crate::window_state::PROMPT_JUMP_HIGHLIGHT_DURATION
+                            .saturating_sub(now.saturating_duration_since(h.started))
+                            .max(std::time::Duration::from_millis(1))
+                    })
+                    .min()
+            })
+            .flatten();
+
+        let (tab_peek_redraw, tab_peek_wait) = if ws.tab_hint_peek.is_active() {
+            if !render_hidden && self.tab_hint_peek_eligible(ws, false) {
+                let (redraw, wake) = ws.tab_hint_peek.poll(now, !motion_allowed);
+                let wait = wake.map(|due| {
+                    due.saturating_duration_since(now)
+                        .max(std::time::Duration::from_millis(1))
+                });
+                (redraw, wait)
+            } else {
+                (ws.tab_hint_peek.reset(), None)
+            }
+        } else {
+            (false, None)
+        };
+        let micro_anim_active =
+            settings_toggle_active || prompt_highlight_anim || scrollbar_ease_active;
+        let micro_anim_finished = !render_hidden
+            && (settings_toggle_finished
+                || prompt_highlight_finished
+                || prompt_highlight_snapped
+                || scrollbar_ease_finished);
+        let (micro_anim_due, micro_anim_wait) =
+            terminal_animation_tick(micro_anim_active, now, &mut ws.micro_animation_tick_at);
         // At an edge that hides the cursor, a quiet window with nothing else
         // to draw hands its blink to the window server (macOS). The blink
         // redraw requested below becomes the hand-off frame.
@@ -859,7 +1061,8 @@ impl App {
             blink_active,
             cursor_eligible,
             quiet: blink_quiet,
-            other_animation: bell_active
+            other_animation: bell_redraw
+                || bell_wait.is_some()
                 || term_anim
                 || bg_anim_interval.is_some()
                 || autoscroll_active
@@ -868,7 +1071,16 @@ impl App {
                 || media_receipt_wait.is_some()
                 || pending_video_receipt_wait.is_some()
                 || completion_hide_due
-                || completion_hide_wait.is_some(),
+                || completion_hide_wait.is_some()
+                || micro_anim_active
+                || micro_anim_finished
+                || tab_peek_redraw
+                || tab_peek_wait.is_some()
+                || update_toast_wait.is_some()
+                || notification_toast_wait.is_some()
+                || lane_preview_wait.is_some()
+                || lane_playback_wait.is_some()
+                || osc52_notice_wait.is_some(),
             ime_preedit: ws.ime_preedit.is_some(),
             modal_steady: cursor_held_steady(ws),
             work_pending: coalesce_due
@@ -898,18 +1110,20 @@ impl App {
             );
         let theme_schedule_wait =
             (!render_hidden && self.cfg.theme_schedule.is_some()).then(until_next_wall_minute);
-        if (bell_active
+        if (bell_redraw
             || blink_due
             || term_anim_due
             || term_anim_finished
             || bg_frame_due
             || bg_retry_due
-            || autoscroll_active
+            || autoscroll_due
             || coalesce_due
             || echo_settle_due
-            || resize_chip_active
             || media_receipt_redraw
             || completion_hide_due
+            || micro_anim_due
+            || micro_anim_finished
+            || tab_peek_redraw
             || theme_schedule_due)
             && let Some(w) = &ws.window
         {
@@ -919,16 +1133,30 @@ impl App {
             }
         }
         // Pick the earliest wake we still need: ~30 fps for bell / animation /
-        // autoscroll / the resize chip, the cursor-blink edge (the end of the
-        // hold after a restart, a half-period after any other edge), or the
-        // pending coalesced output paint's deadline.
+        // autoscroll, the cursor-blink edge (the end of the hold after a
+        // restart, a half-period after any other edge), the resize chip's
+        // expiry, or the pending coalesced output paint's deadline.
         let blink_wait =
             crate::cursor_blink::wait_for_edge(blink_active, ws.last_blink, blink_interval, now);
-        let mut wait = animation_wait(
-            bell_active || autoscroll_active || resize_chip_active,
-            bg_anim_interval,
-            blink_wait,
-        );
+        let mut wait = animation_wait(false, bg_anim_interval, blink_wait);
+        if let Some(next) = autoscroll_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = bell_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = micro_anim_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = tab_peek_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = prompt_static_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = resize_chip_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
         if let Some(until) = self.sync_selection_hint(ws, now) {
             let next = until
                 .saturating_duration_since(now)
@@ -981,13 +1209,31 @@ impl App {
         if let Some(next) = notification_toast_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
+        if let Some(next) = osc52_notice_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
         if let Some(next) = media_receipt_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = mouse_hint_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
+        if let Some(next) = menu_pointer_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = theme_preview_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = no_hints_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
         if let Some(next) = card_settle_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = tooltip_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = tab_drag_scroll_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = cards_tip_wait {
@@ -1106,6 +1352,81 @@ pub(super) fn visible_terminal_animation(mux: &Mux) -> bool {
                 .get(&id)
                 .is_some_and(|pane| pane.term.has_running_animation())
         })
+}
+
+pub(super) fn poll_bell_flash(
+    ws: &mut WindowState,
+    now: std::time::Instant,
+    render_hidden: bool,
+) -> (bool, Option<std::time::Duration>) {
+    let was_flashing = !ws.bell_flashes.is_empty();
+    let mut last_expiry = None;
+    ws.bell_flashes.retain(|_, rang| {
+        let expiry = *rang + BELL_FLASH_DURATION;
+        if now >= expiry {
+            return false;
+        }
+        last_expiry = last_expiry.max(Some(expiry));
+        true
+    });
+    let (due, tick_wait) = terminal_animation_tick(
+        !render_hidden && last_expiry.is_some(),
+        now,
+        &mut ws.bell_flash_tick_at,
+    );
+    // Clear the last flash at its expiry even if it falls between ticks.
+    let erase = !render_hidden && was_flashing && last_expiry.is_none();
+    let wait = tick_wait
+        .zip(last_expiry)
+        .map(|(tick, expiry)| tick.min(expiry - now));
+    (due || erase, wait)
+}
+
+pub(super) const AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+
+/// Pace selection autoscroll redraw requests to ~30 fps. Inactive autoscroll
+/// clears `last_tick` so the next edge drag scrolls immediately.
+pub(super) fn autoscroll_tick(
+    active: bool,
+    now: std::time::Instant,
+    last_tick: &mut Option<std::time::Instant>,
+) -> (bool, Option<std::time::Duration>) {
+    if !active {
+        *last_tick = None;
+        return (false, None);
+    }
+    match *last_tick {
+        None => (true, Some(AUTOSCROLL_INTERVAL)),
+        Some(last) => {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed >= AUTOSCROLL_INTERVAL {
+                (true, Some(AUTOSCROLL_INTERVAL))
+            } else {
+                (
+                    false,
+                    Some(
+                        AUTOSCROLL_INTERVAL
+                            .saturating_sub(elapsed)
+                            .max(std::time::Duration::from_millis(1)),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// Gate each viewport scroll step in `redraw` to `AUTOSCROLL_INTERVAL`,
+/// stamping `last_tick` only when a step fires.
+pub(super) fn take_autoscroll_step(
+    now: std::time::Instant,
+    last_tick: &mut Option<std::time::Instant>,
+) -> bool {
+    let due =
+        last_tick.is_none_or(|last| now.saturating_duration_since(last) >= AUTOSCROLL_INTERVAL);
+    if due {
+        *last_tick = Some(now);
+    }
+    due
 }
 
 pub(super) fn terminal_animation_tick(

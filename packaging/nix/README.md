@@ -23,11 +23,9 @@ in the Nix store (gc'd when not referenced). Great for trying
 kettle on a NixOS box without committing to an install. The tag
 reference requires the release's `v` prefix.
 
-Nix packages can provide the Vulkan/OpenGL loaders but cannot bundle a host's
-vendor-specific GPU driver. NixOS users should keep normal graphics support
-enabled in the system configuration. On another Linux distribution, a
-Nix-installed GUI may need a driver bridge such as `nixGL` when the host driver
-is not already visible to the Nix process.
+Kettle 6.0 defaults to CPU rendering on Linux. If you set `renderer = gpu`,
+keep normal graphics support enabled on NixOS. On other distributions, use
+a driver bridge such as `nixGL` if the Nix process cannot see the host GPU driver.
 
 ### Install into the user profile
 
@@ -136,12 +134,9 @@ for Rust dependencies.
   `wgpu::Instance::request_adapter: NoAdapterFound` on systems
   where the loader isn't otherwise on `LD_LIBRARY_PATH`.
 - **A Linux runtime check creates a visible X11 window under Xvfb**
-  with Mesa's architecture-matched software Vulkan driver and no
-  `LD_LIBRARY_PATH`. This verifies
-  the installed package's own RUNPATH rather than accidentally borrowing
-  libraries from a developer shell or CI runner. CI builds the cargo-test and
-  runtime-smoke checks as separate named steps so a renderer failure is not
-  hidden behind a generic flake-check failure.
+  with the default CPU renderer and no `LD_LIBRARY_PATH`. This verifies the
+  installed package's RUNPATH for the X11 window and CPU presenter. CI runs
+  `cargo-test` and `runtime-smoke` in separate steps.
 - **GPU + visual regression tests are skipped during `nix build`**
   via `checkFlags`: `gpu_tests::gpu_pipelines_compile_and_render_offscreen`,
   `context_menu_renders_visibly_with_text`, and

@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::term::cell::Cell;
+use crate::vte::ansi::{Color, NamedColor};
 
 impl GridCell for usize {
     fn is_empty(&self) -> bool {
@@ -202,7 +203,11 @@ fn growth_limited_by_history_pull_adds_blank_lines_below() {
     assert_eq!(pulled.history_size(), 0);
 
     grid.resize_pulling_history(true, 4, 1, 0);
-    assert_eq!(column_text(&grid, 0), "cd..", "the lines below come back blank");
+    assert_eq!(
+        column_text(&grid, 0),
+        "cd..",
+        "the lines below come back blank"
+    );
     assert_eq!(column_text(&grid, -2), "abcd..");
     assert_eq!(grid.history_size(), 2);
     assert_eq!(grid.history_origin(), 0);
@@ -247,7 +252,11 @@ fn growth_limited_by_history_pull_keeps_a_full_history() {
         assert_eq!(id(&grid), before, "pull {pull}");
         let oldest = -(grid.history_size() as i32);
         let blanks = ".".repeat(3 - pull);
-        assert_eq!(column_text(&grid, oldest), format!("bcd{blanks}"), "pull {pull}");
+        assert_eq!(
+            column_text(&grid, oldest),
+            format!("bcd{blanks}"),
+            "pull {pull}"
+        );
         let viewport_top = -(grid.display_offset() as i32);
         assert_eq!(grid[Line(viewport_top)][Column(0)].c, 'b', "pull {pull}");
     }
@@ -601,6 +610,65 @@ fn shrink_reflow_empty_cell_inside_line() {
     assert_eq!(grid[Line(0)][Column(0)], cell('4'));
 }
 
+/// A one-column row cannot hold a wide character, so narrowing to one column
+/// blanks it and drops its spacer, carrying the spacer's soft wrap, and the
+/// cursor stays on the cell it was on. Each pass used to put the character
+/// back on the next row, so the reflow never finished.
+#[test]
+fn shrink_reflow_to_one_column_blanks_wide_chars() {
+    let wide = |c| {
+        let mut cell = cell(c);
+        cell.fg = Color::Named(NamedColor::Red);
+        cell.flags.insert(Flags::WIDE_CHAR);
+        cell
+    };
+    let mut spacer = Cell::default();
+    spacer.flags.insert(Flags::WIDE_CHAR_SPACER);
+    let mut grid = Grid::<Cell>::new(2, 4, 10);
+    grid[Line(0)][Column(0)] = cell('c');
+    grid[Line(0)][Column(1)] = cell('d');
+    grid[Line(0)][Column(2)] = wide('\u{754c}');
+    let mut wrapped_spacer = spacer.clone();
+    wrapped_spacer.flags.insert(Flags::WRAPLINE);
+    grid[Line(0)][Column(3)] = wrapped_spacer;
+    grid[Line(1)][Column(0)] = cell('a');
+    grid[Line(1)][Column(1)] = wide('\u{754c}');
+    grid[Line(1)][Column(2)] = spacer;
+    grid[Line(1)][Column(3)] = cell('b');
+    grid.cursor.point = Point::new(Line(1), Column(3));
+
+    grid.resize(true, 2, 1);
+
+    let column: Vec<Cell> = (grid.topmost_line().0..=grid.bottommost_line().0)
+        .map(|line| grid[Line(line)][Column(0)].clone())
+        .collect();
+    let mut blank = wrap_cell(' ');
+    blank.fg = Color::Named(NamedColor::Red);
+    assert_eq!(
+        column,
+        [
+            wrap_cell('c'),
+            wrap_cell('d'),
+            blank.clone(),
+            wrap_cell('a'),
+            blank,
+            cell('b'),
+        ]
+    );
+    assert_eq!(grid[grid.cursor.point].c, 'b');
+    assert!(!grid.cursor.input_needs_wrap);
+
+    // Without reflow the row is cut, and the cut-off glyph is blanked too.
+    let mut grid = Grid::<Cell>::new(1, 3, 0);
+    grid[Line(0)][Column(0)] = wide('\u{754c}');
+    let mut spacer = Cell::default();
+    spacer.flags.insert(Flags::WIDE_CHAR_SPACER);
+    grid[Line(0)][Column(1)] = spacer;
+    grid.resize(false, 1, 1);
+    assert_eq!(grid[Line(0)][Column(0)].c, ' ');
+    assert!(!grid[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR));
+}
+
 #[test]
 fn grow_reflow() {
     let mut grid = Grid::<Cell>::new(2, 2, 0);
@@ -876,5 +944,26 @@ fn region_scrolls_match_the_row_by_row_swap() {
         assert_eq!(snapshot(&grid), snapshot(&expected), "{case}");
         assert_eq!(grid.display_offset, expected.display_offset, "{case}");
         assert_eq!(grid.history_origin, expected.history_origin, "{case}");
+    }
+}
+
+/// History grown far past the old fixed reservation (1000 rows) keeps every
+/// row in order: geometric reservation changes when the ring is rezeroed, not
+/// what it holds.
+#[test]
+fn history_growth_keeps_rows_in_order() {
+    let rows = 25_000;
+    let mut grid = Grid::<usize>::new(3, 1, rows);
+    for id in 1..=rows {
+        grid[Line(2)][Column(0)] = id;
+        grid.scroll_up(&(Line(0)..Line(3)), 1);
+    }
+
+    assert_eq!(grid.history_size(), rows);
+    // The newest row is on the screen, one line above the bottom.
+    assert_eq!(grid[Line(1)][Column(0)], rows);
+    for back in 0..rows - 1 {
+        let line = Line(1 - 1 - back as i32);
+        assert_eq!(grid[line][Column(0)], rows - 1 - back, "line {line:?}");
     }
 }

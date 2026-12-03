@@ -32,10 +32,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.mark_changed();
         // Resize can scroll internally; only output may enforce this budget.
         let history_limit_on_growth = self.history_limit_on_growth.take();
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
+
+        if self.raw.is_cold() {
+            self.promote_for_resize(reflow, lines, columns, history_pull);
+            // Rows the screen change scrolls into history stay hot until
+            // the columns are done, so the cold rows still end before them.
+            self.raw.hold_hot(true);
+        }
 
         match self.lines.cmp(&lines) {
             Ordering::Less => {
@@ -46,7 +54,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if lines > self.lines {
                     self.append_lines(lines);
                 }
-            },
+            }
             Ordering::Greater => self.shrink_lines(lines),
             Ordering::Equal => (),
         }
@@ -57,11 +65,81 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             Ordering::Equal => (),
         }
 
+        self.raw.hold_hot(false);
         self.settle_rows();
+        self.raw.update_view(self.display_offset);
 
         // Restore template cell.
         self.cursor.template = template;
         self.history_limit_on_growth = history_limit_on_growth;
+    }
+
+    /// Promotion (design section 5.5, step 1): before a resize, move the
+    /// newest cold rows back into the hot ring so a taller screen's pull can
+    /// stay inside the ring with `H` rows to spare. A one-column grid, or a
+    /// column change without reflow, takes all of history back.
+    fn promote_for_resize(
+        &mut self,
+        reflow: bool,
+        lines: usize,
+        columns: usize,
+        history_pull: usize,
+    ) {
+        self.raw.set_hot_max_for(lines);
+        if columns > super::cold::codec::MAX_WIDTH {
+            self.raw.disable_cold();
+            return;
+        }
+        let hot_max = self.raw.hot_max().unwrap_or(0);
+        let cold_rows = self.raw.cold_rows();
+        if cold_rows == 0 {
+            return;
+        }
+        let widths = columns != self.columns;
+        if widths && (!reflow || columns < 2 || self.columns < 2) {
+            self.raw.promote_rows(cold_rows);
+            return;
+        }
+        let pulled = if lines > self.lines {
+            min(lines - self.lines, history_pull)
+        } else {
+            0
+        };
+        if pulled == 0 {
+            return;
+        }
+        // Rows, not lines: exactly what the pull needs past the margin.
+        let need = (pulled + hot_max).saturating_sub(self.raw.hot_rows());
+        if need > 0 {
+            self.raw.promote_rows(need);
+        }
+    }
+
+    /// Lazily recount the cold rows for a column change to `to`, moving the
+    /// view by what the rows below it do. Returns the open newest line's
+    /// carry cells (fewer than `to`) to start the hot pass and the cold rows
+    /// at the new width.
+    fn reflow_cold(&mut self, to: usize) -> (Vec<T>, usize) {
+        let ring = self.raw.ring_len();
+        let offset = self.display_offset;
+        let Some(store) = self.raw.cold_mut() else {
+            return (Vec::new(), 0);
+        };
+        // Cold rows whose buffer index (counted from the bottom row of the
+        // screen) is below the view's offset are below the view.
+        let below = match offset.checked_sub(ring) {
+            Some(rows) if rows > 0 => store.end().saturating_sub(rows as u64),
+            _ => u64::MAX,
+        };
+        let moved = store.reflow(to, below);
+        self.display_offset = (offset as i64 + moved.offset).max(0) as usize;
+        let rows_above = usize::try_from(store.rows()).unwrap_or(usize::MAX);
+        let carry = if moved.carry.is_empty() {
+            Vec::new()
+        } else {
+            T::from_cold_cells(moved.carry).expect("only grids of cells keep cold rows")
+        };
+        (carry, rows_above)
     }
 
     /// Add lines to the visible area.
@@ -153,6 +231,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         self.raw.rotate((self.lines - target) as isize);
         self.raw.shrink_visible_lines(target);
+        // Drop discarded bottom rows immediately so hidden ring slots do not
+        // retain their hyperlink charges or cell extras.
+        self.raw.truncate();
         self.lines = target;
     }
 
@@ -165,14 +246,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
 
         self.columns = columns;
+        let (carry, rows_above) = self.reflow_cold(columns);
 
-        let mut reversed: Vec<Row<T>> = Vec::with_capacity(self.raw.len());
+        let mut reversed: Vec<Row<T>> =
+            Vec::with_capacity(self.raw.ring_len() + usize::from(!carry.is_empty()));
         let mut cursor_line_delta = 0;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
         if self.cursor.input_needs_wrap && reflow {
             self.cursor.input_needs_wrap = false;
             self.cursor.point.column += 1;
+        }
+
+        // The cold pass left this row being filled.
+        if !carry.is_empty() {
+            let len = carry.len();
+            reversed.push(Row::from_vec(carry, len));
         }
 
         let mut rows = self.raw.take_all();
@@ -270,18 +359,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             reversed.push(row);
         }
 
-        // Make sure we have at least the viewport filled.
-        if reversed.len() < self.lines {
-            let delta = (self.lines - reversed.len()) as i32;
+        // Make sure we have at least the viewport filled (counting cold rows above).
+        let filled = reversed.len().saturating_add(rows_above);
+        if filled < self.lines {
+            let delta = (self.lines - filled) as i32;
             self.cursor.point.line = max(self.cursor.point.line - delta, Line(0));
-            reversed.resize_with(self.lines, || Row::new(columns));
+            reversed.resize_with(reversed.len() + delta as usize, || Row::new(columns));
         }
 
         // Pull content down to put cursor in correct position, or move cursor up if there's no
         // more lines to delete below the cursor.
         if cursor_line_delta != 0 {
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-            let available = min(cursor_buffer_line, reversed.len() - self.lines);
+            let available = min(
+                cursor_buffer_line,
+                reversed.len().saturating_add(rows_above) - self.lines,
+            );
             let overflow = cursor_line_delta.saturating_sub(available);
             // `reversed` is oldest-first, so truncation drops bottom rows.
             reversed.truncate(reversed.len() + overflow - cursor_line_delta);
@@ -299,6 +392,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         self.raw.replace_inner(new_raw);
 
+        // Step 4.5 (design section 5.5): widening can merge hot rows until
+        // fewer than `lines + H` remain; move cold rows at the new width back
+        // into the hot ring.
+        if let Some(hot_max) = self.raw.hot_max() {
+            let need = (self.lines + hot_max).saturating_sub(self.raw.ring_len());
+            if need > 0 {
+                self.raw.promote_rows(need);
+            }
+        }
+
         // Clamp display offset in case lines above it got merged.
         self.display_offset = min(self.display_offset, self.history_size());
     }
@@ -306,6 +409,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Shrink number of columns in each row, reflowing if necessary.
     fn shrink_columns(&mut self, reflow: bool, columns: usize) {
         self.columns = columns;
+        let (carry, _) = self.reflow_cold(columns);
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
         if self.cursor.input_needs_wrap && reflow {
@@ -313,8 +417,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.column += 1;
         }
 
-        let mut new_raw = Vec::with_capacity(self.raw.len());
-        let mut buffered: Option<Vec<T>> = None;
+        let mut new_raw = Vec::with_capacity(self.raw.ring_len());
+        // The cold pass left these cells buffered.
+        let mut buffered: Option<Vec<T>> = (!carry.is_empty()).then_some(carry);
 
         let mut rows = self.raw.take_all();
         // Rows wrapped at or below the cursor push it up; count them even past
@@ -338,6 +443,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
 
             loop {
+                // A one-column row has no room for a wide character. Blank it
+                // in place and drop its spacer, as Ghostty does; moving it to
+                // the next row would meet it there again on every pass.
+                if columns == 1 && row[Column(0)].flags().contains(Flags::WIDE_CHAR) {
+                    row[Column(0)].clear_wide_char();
+                    if row.len() > 1 && row[Column(1)].flags().contains(Flags::WIDE_CHAR_SPACER) {
+                        let mut head = row.front_split_off(1);
+                        let spacer = row.front_split_off(1);
+                        if spacer[0].flags().contains(Flags::WRAPLINE) {
+                            head[0].flags_mut().insert(Flags::WRAPLINE);
+                        }
+                        row.append_front(head);
+                        let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
+                        // A cursor past the spacer, or on it, moves back one.
+                        if i == cursor_buffer_line && self.cursor.point.column > 0 {
+                            self.cursor.point.column -= 1;
+                        }
+                    }
+                }
+
                 // Remove all cells which require reflowing.
                 let mut wrapped = match row.shrink(columns) {
                     Some(wrapped) if reflow => wrapped,
@@ -467,9 +592,19 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // long lines into several. The excess dropped here is the oldest end of
         // the document, so the origin has to move with it or surviving anchors
         // alias content that replaced what they referred to.
-        let before = reversed.len();
-        reversed.truncate(self.max_scroll_limit + self.lines);
-        self.forget_oldest_rows(before - reversed.len());
+        // Cold rows are the oldest, so they go first.
+        let cold = self.raw.cold_rows_u64();
+        let limit = (self.max_scroll_limit + self.lines) as u64;
+        let excess = cold
+            .saturating_add(reversed.len() as u64)
+            .saturating_sub(limit);
+        let from_cold = self
+            .raw
+            .cold_mut()
+            .map_or(0, |store| store.evict_front(excess));
+        let from_hot = usize::try_from(excess - from_cold).unwrap_or(reversed.len());
+        reversed.truncate(reversed.len().saturating_sub(from_hot));
+        self.forget_oldest_rows(excess);
         self.raw.replace_inner(reversed);
 
         // Clamp display offset in case some lines went off.

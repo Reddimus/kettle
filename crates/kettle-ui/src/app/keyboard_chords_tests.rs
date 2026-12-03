@@ -332,6 +332,28 @@ fn the_search_bar_keeps_editing_keys_and_passes_shortcuts_on() {
         false,
         false
     ));
+    // Vim match stepping honors Caps Lock and rejects Super/Shift chords so
+    // shortcuts like Ctrl+Shift+K and Ctrl+Cmd+J pass through.
+    for letter in ["j", "k", "n", "p", "J", "K", "N", "P"] {
+        assert!(
+            super::search_bar_claims(&ch(letter), ctrl, false, true, true),
+            "Linux vim claims Ctrl+{letter}"
+        );
+        assert!(
+            super::search_bar_claims(&ch(letter), ctrl, true, true, true),
+            "macOS vim claims Ctrl+{letter}"
+        );
+        for extra in [ctrl | shift, ctrl | cmd, ctrl | alt] {
+            assert!(
+                !super::search_bar_claims(&ch(letter), extra, true, true, true),
+                "macOS vim rejects {extra:?}+{letter}"
+            );
+            assert!(
+                !super::search_bar_claims(&ch(letter), extra, false, true, true),
+                "Linux vim rejects {extra:?}+{letter}"
+            );
+        }
+    }
 }
 
 /// An Alt chord bound to a shortcut runs it rather than typing: Linux's
@@ -519,7 +541,15 @@ fn parse_ui_key_allows_app_shortcuts_and_rejects_inert_tokens() {
         parse_ui_key("down"),
         Some((ModifiersState::empty(), Key::Named(NamedKey::ArrowDown)))
     );
-    assert_eq!(parse_ui_key("page_down"), None);
+    // Settings moves a page with them.
+    assert_eq!(
+        parse_ui_key("page_down"),
+        Some((ModifiersState::empty(), Key::Named(NamedKey::PageDown)))
+    );
+    assert_eq!(
+        parse_ui_key("pageup"),
+        Some((ModifiersState::empty(), Key::Named(NamedKey::PageUp)))
+    );
     assert_eq!(parse_ui_key("insert"), None);
 }
 

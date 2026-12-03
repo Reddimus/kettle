@@ -309,7 +309,7 @@ def main():
     parser.add_argument("--kettle", required=True)
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument(
-        "--codex", help="Optional Codex 0.155.1 executable for offline composer checks"
+        "--codex", help="Optional Codex executable for offline composer checks"
     )
     args = parser.parse_args()
     if platform.system() not in ("Linux", "Darwin"):

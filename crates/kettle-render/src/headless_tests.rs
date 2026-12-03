@@ -6,6 +6,7 @@
 //! `encode_scene_pass`.
 
 use crate::gpu_tests::{gpu_test_config, gpu_test_guard};
+use crate::visual_parity_tests::parity_scene;
 use crate::*;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Config as TermConfig;
@@ -114,9 +115,11 @@ pub(crate) fn capture_with_tabs(
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("the capture completes")
         .expect("the capture succeeds");
-    image::open(written)
+    let pixels = image::open(written)
         .expect("the capture is a PNG")
-        .to_rgba8()
+        .to_rgba8();
+    crate::visual_parity_tests::observe(renderer.backend(), &pixels);
+    pixels
 }
 
 /// The overlay of a focused window with the cursor in the given blink phase.
@@ -197,12 +200,12 @@ fn a_missing_adapter_is_skipped_where_none_is_required() {
 
 pub(crate) fn renderer(width: u32, height: u32) -> Option<(Renderer, Config)> {
     let cfg = gpu_test_config();
-    let renderer =
-        Renderer::headless_for_tests(&cfg, width, height).expect("headless renderer builds")?;
+    let renderer = crate::visual_parity_tests::renderer(&cfg, width, height)
+        .expect("headless renderer builds")?;
     Some((renderer, cfg))
 }
 
-#[test]
+parity_scene! {
 fn returning_to_cached_wallpaper_rejects_an_obsolete_decode() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(32, 32) else {
@@ -247,16 +250,15 @@ fn returning_to_cached_wallpaper_rejects_an_obsolete_decode() {
             })
             .is_ok()
     );
-    let _ = renderer
-        .render_frame(&[], &TabBar::hidden(), &cfg, &focused(false))
-        .expect("wallpaper frame renders");
+    capture(&mut renderer, &cfg, &[], &focused(false));
     let cache = renderer.bg_image_cache.as_ref().unwrap();
     assert_eq!(cache.path, "A");
     assert_eq!(cache.frames[0].allocation_key(), key);
     assert!(renderer.bg_image_pending.is_none());
 }
+}
 
-#[test]
+parity_scene! {
 fn bold_palette_resolution_honors_osc_overrides_and_preserves_truecolor() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 120) else {
@@ -305,8 +307,9 @@ fn bold_palette_resolution_honors_osc_overrides_and_preserves_truecolor() {
     );
     assert_eq!(actual, expected, "bold must preserve explicit RGB colors");
 }
+}
 
-#[test]
+parity_scene! {
 fn a_headless_frame_draws_a_real_pane() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -331,16 +334,19 @@ fn a_headless_frame_draws_a_real_pane() {
         cursor_pixels(&frame, &cfg, &snap) > 100,
         "the block cursor is drawn"
     );
-    if let Ok(dir) = std::env::var("KETTLE_HEADLESS_DUMP") {
+    if renderer.backend() == RendererBackend::Gpu
+        && let Ok(dir) = std::env::var("KETTLE_HEADLESS_DUMP")
+    {
         frame
             .save(std::path::Path::new(&dir).join("headless.png"))
             .expect("dump");
     }
 }
+}
 
+parity_scene! {
 /// Quad layers share blending and replacing pipelines. Image layers, including
 /// the lazily admitted card poster, share one pipeline.
-#[test]
 fn a_renderer_compiles_each_distinct_pipeline_once() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(1200, 400) else {
@@ -382,6 +388,9 @@ fn a_renderer_compiles_each_distinct_pipeline_once() {
         Some(card)
     );
     assert_eq!(renderer.card_at(x - 1.0, y), None);
+    if renderer.backend() == RendererBackend::Cpu {
+        return;
+    }
     let replacing = [&renderer.pane_bases];
     let blending = [
         &renderer.quads,
@@ -394,7 +403,7 @@ fn a_renderer_compiles_each_distinct_pipeline_once() {
     let mut quads: Vec<&wgpu::RenderPipeline> = replacing
         .iter()
         .chain(&blending)
-        .map(|layer| layer.pipeline())
+        .map(|layer| layer.gpu().expect("a GPU layer").pipeline())
         .collect();
     quads.sort();
     quads.dedup();
@@ -402,7 +411,8 @@ fn a_renderer_compiles_each_distinct_pipeline_once() {
     assert!(
         blending
             .iter()
-            .all(|layer| layer.pipeline() == blending[0].pipeline())
+            .all(|layer| layer.gpu().map(|l| l.pipeline())
+                == blending[0].gpu().map(|l| l.pipeline()))
     );
     let image_layers = [
         &renderer.imgs,
@@ -413,12 +423,15 @@ fn a_renderer_compiles_each_distinct_pipeline_once() {
         &renderer.media_receipt_img,
         &renderer.bg_imgs,
     ];
-    let mut images: Vec<&wgpu::RenderPipeline> =
-        image_layers.iter().map(|layer| layer.pipeline()).collect();
+    let mut images: Vec<&wgpu::RenderPipeline> = image_layers
+        .iter()
+        .map(|layer| layer.gpu().expect("a GPU layer").pipeline())
+        .collect();
     images.sort();
     images.dedup();
     assert_eq!(images.len(), 1, "all image layers share one pipeline");
     crate::gpu_tests::assert_shared_quad_pixels_match_standalone();
+}
 }
 
 /// The quad instance bytes the last frame uploaded.
@@ -426,24 +439,24 @@ fn uploaded_quads(renderer: &Renderer) -> Vec<u8> {
     bytemuck::cast_slice(&renderer.quad_scratch).to_vec()
 }
 
+parity_scene! {
 /// A blink only changes what is drawn: the same quads are uploaded in both
 /// phases and no text is prepared again, so a blinking window does no upload
 /// or shaping work.
-#[test]
 fn a_blink_changes_no_uploaded_quads_and_prepares_no_text() {
     let _serialized = gpu_test_guard();
     for allow_mapping in [true, false] {
         let cfg = gpu_test_config();
         let Some(mut renderer) =
-            Renderer::headless_for_tests_with_mapping(&cfg, 320, 120, 1.0, false, allow_mapping)
+            crate::visual_parity_tests::renderer_with_mapping(&cfg, 320, 120, 1.0, false, allow_mapping)
                 .expect("headless renderer builds")
         else {
             eprintln!("no GPU adapter on this host; skipped");
             return;
         };
-        if !allow_mapping {
+        if !allow_mapping && renderer.backend() == RendererBackend::Gpu {
             assert!(
-                !renderer.gpu.mapped_uploads(),
+                !renderer.gpu().mapped_uploads(),
                 "the forced queue device has no mapped uploads"
             );
         }
@@ -486,24 +499,25 @@ fn a_blink_changes_no_uploaded_quads_and_prepares_no_text() {
         assert_eq!(renderer.text_prepares, prepares);
     }
 }
+}
 
+parity_scene! {
 /// A frame whose content did not change writes nothing to the GPU, and one
 /// whose content did writes only what changed.
-#[test]
 fn a_steady_frame_writes_nothing_and_a_change_writes_only_the_difference() {
     let _serialized = gpu_test_guard();
     for allow_mapping in [true, false] {
         let cfg = gpu_test_config();
         let Some(mut renderer) =
-            Renderer::headless_for_tests_with_mapping(&cfg, 320, 120, 1.0, false, allow_mapping)
+            crate::visual_parity_tests::renderer_with_mapping(&cfg, 320, 120, 1.0, false, allow_mapping)
                 .expect("headless renderer builds")
         else {
             eprintln!("no GPU adapter on this host; skipped");
             return;
         };
-        if !allow_mapping {
+        if !allow_mapping && renderer.backend() == RendererBackend::Gpu {
             assert!(
-                !renderer.gpu.mapped_uploads(),
+                !renderer.gpu().mapped_uploads(),
                 "the forced queue device has no mapped uploads"
             );
         }
@@ -511,10 +525,9 @@ fn a_steady_frame_writes_nothing_and_a_change_writes_only_the_difference() {
         let panes = [pane(&snap, 320, 120)];
         capture(&mut renderer, &cfg, &panes, &focused(true));
         let first = renderer.render_uploads();
-        assert!(
-            first.buffer_writes > 0,
-            "the first frame uploads everything"
-        );
+        if renderer.backend() == RendererBackend::Gpu {
+            assert!(first.buffer_writes > 0, "the first frame uploads everything");
+        }
         capture(&mut renderer, &cfg, &panes, &focused(true));
         let steady = renderer.render_uploads();
         assert_eq!(
@@ -532,12 +545,17 @@ fn a_steady_frame_writes_nothing_and_a_change_writes_only_the_difference() {
             ),
             "an unchanged frame writes nothing"
         );
-        assert!(steady.skipped_writes > first.skipped_writes);
+        if renderer.backend() == RendererBackend::Gpu {
+            assert!(steady.skipped_writes > first.skipped_writes);
+        }
         assert_eq!(steady.text_prepares, first.text_prepares);
 
         let changed = snapshot_of(20, 4, b"hellp");
         let panes = [pane(&changed, 320, 120)];
         capture(&mut renderer, &cfg, &panes, &focused(true));
+        if renderer.backend() == RendererBackend::Cpu {
+            continue;
+        }
         let after = renderer.render_uploads();
         // On shared memory the instances go through mapped buffers rather than
         // the queue, so count both.
@@ -553,23 +571,25 @@ fn a_steady_frame_writes_nothing_and_a_change_writes_only_the_difference() {
         );
     }
 }
+}
 
+parity_scene! {
 /// On shared memory, output that changes the grid reaches the GPU without a
 /// queue write: its glyph instances and quads go through mapped buffers, and
 /// the screen uniforms did not change. On Apple GPUs each queue write is a
 /// staging copy and a blit, and one per frame keeps the driver's blit pool
 /// (about 128 MiB) resident for as long as a pane prints.
-#[test]
 fn printing_writes_nothing_through_the_queue_on_shared_memory() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
         eprintln!("no GPU adapter on this host; skipped");
         return;
     };
-    let info = renderer.gpu.adapter.get_info();
+    if let Some(gpu) = renderer.gpu_context() {
+    let info = gpu.adapter.get_info();
     // The production policy decides, so a host it keeps on the queue
     // (Windows, a discrete GPU, GL) skips rather than fails.
-    let shared = upload::mapped_upload_features(&renderer.gpu.adapter)
+    let shared = upload::mapped_upload_features(&gpu.adapter)
         .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
     if !shared {
         eprintln!(
@@ -579,9 +599,10 @@ fn printing_writes_nothing_through_the_queue_on_shared_memory() {
         return;
     }
     assert!(
-        renderer.gpu.mapped_uploads(),
+        gpu.mapped_uploads(),
         "the shared-memory device enabled mapped uploads"
     );
+    }
     let first = snapshot_of(20, 4, b"line 1\r\n");
     capture(
         &mut renderer,
@@ -598,6 +619,9 @@ fn printing_writes_nothing_through_the_queue_on_shared_memory() {
         &[pane(&printed, 320, 120)],
         &focused(true),
     );
+    if renderer.backend() == RendererBackend::Cpu {
+        return;
+    }
     let after = renderer.render_uploads();
     assert_eq!(
         after.buffer_writes, before.buffer_writes,
@@ -605,6 +629,7 @@ fn printing_writes_nothing_through_the_queue_on_shared_memory() {
     );
     assert_eq!(after.chrome_prepares, before.chrome_prepares);
     assert!(after.mapped_writes > before.mapped_writes);
+}
 }
 
 fn test_device_result<T, E: std::fmt::Debug>(result: std::result::Result<T, E>) -> Option<T> {
@@ -911,13 +936,21 @@ fn the_glyph_ring_outgrows_its_first_buffer() {
     .expect("glyph pipeline");
     let screen = [64.0, 32.0];
     let glyph = <GlyphInstance as bytemuck::Zeroable>::zeroed();
-    glyphs.upload(&device, &queue, screen, &[glyph]);
+    glyphs.upload(
+        crate::backend::DeviceRef::gpu(&device, &queue),
+        screen,
+        &[glyph],
+    );
     let size = std::mem::size_of::<GlyphInstance>() as u64;
     assert!(
         100 * size > 4096,
         "100 instances outgrow the first 4 KiB buffer"
     );
-    glyphs.upload(&device, &queue, screen, &[glyph; 100]);
+    glyphs.upload(
+        crate::backend::DeviceRef::gpu(&device, &queue),
+        screen,
+        &[glyph; 100],
+    );
     let counts = glyphs.upload_counts();
     assert_eq!(
         (
@@ -1080,9 +1113,17 @@ fn every_pipeline_skips_an_unchanged_upload() {
         GlyphPipeline::new_with_budget(&device, format, kettle_core::GraphicsBudget::default())
             .expect("glyph pipeline");
     let glyph = [<GlyphInstance as bytemuck::Zeroable>::zeroed()];
-    glyphs.upload(&device, &queue, screen, &glyph);
+    glyphs.upload(
+        crate::backend::DeviceRef::gpu(&device, &queue),
+        screen,
+        &glyph,
+    );
     let first = writes(glyphs.upload_counts());
-    glyphs.upload(&device, &queue, screen, &glyph);
+    glyphs.upload(
+        crate::backend::DeviceRef::gpu(&device, &queue),
+        screen,
+        &glyph,
+    );
     assert_eq!(
         writes(glyphs.upload_counts()),
         first + 1,
@@ -1131,8 +1172,8 @@ fn a_pipeline_reports_what_it_uploaded() {
     assert!(positions(&quads).is_empty());
 }
 
+parity_scene! {
 /// The off phase draws exactly what a cursor hidden with DECTCEM draws.
-#[test]
 fn the_off_phase_matches_a_hidden_cursor() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1157,10 +1198,11 @@ fn the_off_phase_matches_a_hidden_cursor() {
         assert_eq!(off, dectcem, "cursor shape {shape:?}");
     }
 }
+}
 
+parity_scene! {
 /// A wide glyph under the block keeps both cells covered in the on phase, and
 /// the off phase restores the glyph in its normal colour.
-#[test]
 fn a_blink_over_a_wide_glyph_restores_the_glyph() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1195,12 +1237,119 @@ fn a_blink_over_a_wide_glyph_restores_the_glyph() {
     );
     assert_eq!(off, dectcem);
 }
+}
 
+parity_scene! {
+/// Scrolled output shows last frame's rows a line higher, and a full-screen
+/// redraw often repeats a row. Such a row takes the shaped line of the row
+/// with its content instead of being shaped again, and the frame is the one
+/// a renderer that shapes every row draws.
+fn moved_and_repeated_rows_reuse_shaped_lines() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(320, 120) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let overlay = focused(true);
+    // Grapheme mode, with a row of clusters, so rows placed cell by cell
+    // move too; the row of single ASCII scalars is shaped as a whole.
+    let text = |rows: &[&str]| format!("\x1b[?2027h\x1b[?25l{}", rows.join("\r\n"));
+    let frames: [(&str, &[&str], u64); 4] = [
+        ("first", &["one ->", "two e\u{301}", "three", "four", "five"], 5),
+        ("scrolled", &["two e\u{301}", "three", "four", "five", "six"], 1),
+        ("repeated", &["same", "same", "x", "same", "same"], 2),
+        ("scrolled back", &["one ->", "same", "same", "x", "same"], 1),
+    ];
+    for (what, rows, shaped) in frames {
+        let snap = snapshot_of(20, 5, text(rows).as_bytes());
+        let before = renderer.rows_shaped;
+        let frame = capture(&mut renderer, &cfg, &[pane(&snap, 320, 120)], &overlay);
+        assert_eq!(renderer.rows_shaped - before, shaped, "{what}: rows shaped");
+        let drawn: Vec<String> = renderer.pane_buffers[0]
+            .lines
+            .iter()
+            .map(|line| line.text().trim_end().to_string())
+            .collect();
+        assert_eq!(drawn, rows, "{what}: each row holds its own text");
+        let Some((mut fresh, _)) = super::headless_tests::renderer(320, 120) else {
+            return;
+        };
+        let expected = capture(&mut fresh, &cfg, &[pane(&snap, 320, 120)], &overlay);
+        assert!(
+            frame == expected,
+            "{what}: a reused line draws what shaping the row draws"
+        );
+    }
+}
+}
+
+parity_scene! {
+/// A clipped row holding an unsupported grapheme cluster that scrolls into
+/// view without a height change is laid out, validated, and replaced with
+/// U+FFFD rather than moved unvalidated or skipped by `shape_until_scroll`.
+fn clipped_grapheme_row_scrolled_into_view_is_validated() {
+    let _serialized = gpu_test_guard();
+    // 44 px tall with 12 px vertical padding leaves a 20 px text buffer,
+    // fitting row 0 while clipping row 3 of a 5-row grid.
+    let Some((mut renderer, cfg)) = renderer(320, 44) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let overlay = focused(true);
+    let unsupported = "\u{1f469}\u{200d}\u{1f408}";
+    let text = |rows: &[&str]| format!("\x1b[?2027h\x1b[?25l{}", rows.join("\r\n"));
+
+    let snap1 = snapshot_of(
+        20,
+        5,
+        text(&["one", "two", "three", unsupported, "five"]).as_bytes(),
+    );
+    let _ = capture(&mut renderer, &cfg, &[pane(&snap1, 320, 44)], &overlay);
+    assert!(
+        !renderer.pane_buffers[0]
+            .layout_runs()
+            .any(|run| run.line_i == 3),
+        "row 3 must start clipped outside the buffer height"
+    );
+
+    let snap2 = snapshot_of(
+        20,
+        5,
+        text(&[unsupported, unsupported, "five", "six", "seven"]).as_bytes(),
+    );
+    let frame = capture(&mut renderer, &cfg, &[pane(&snap2, 320, 44)], &overlay);
+    assert!(
+        renderer.pane_buffers[0]
+            .layout_runs()
+            .any(|run| run.line_i == 0),
+        "scrolled-in row 0 must be laid out"
+    );
+    assert_eq!(
+        renderer.pane_buffers[0].lines[0].text().trim_end(),
+        "\u{fffd}",
+        "scrolled-in clipped grapheme row must be validated"
+    );
+    assert_eq!(
+        renderer.pane_buffers[0].lines[1].text().trim_end(),
+        "\u{fffd}",
+        "copied duplicate row must inherit the validated replacement"
+    );
+    let Some((mut fresh, _)) = super::headless_tests::renderer(320, 44) else {
+        return;
+    };
+    let expected = capture(&mut fresh, &cfg, &[pane(&snap2, 320, 44)], &overlay);
+    assert!(
+        frame == expected,
+        "scrolled-in clipped grapheme frame must match fresh rendering"
+    );
+}
+}
+
+parity_scene! {
 /// A blank cell draws no ink, so a row is shaped only up to its last inked
 /// cell. Recolouring the blanks after it (a prompt's padding, keyblock's
 /// reverse-video block on blank rows) changes no row key, so no row is
 /// reshaped and no text is prepared, while the new colours are still drawn.
-#[test]
 fn blanks_at_the_end_of_a_row_are_not_shaped() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1255,6 +1404,7 @@ fn blanks_at_the_end_of_a_row_are_not_shaped() {
         .collect();
     assert_eq!(rows, ["hi ", "a    b ", "", ""]);
 }
+}
 
 /// The blink phase reaches the renderer only at draw time: `build_pane` never
 /// sees it, so it cannot change what is built or uploaded.
@@ -1274,9 +1424,9 @@ fn the_blink_phase_reaches_only_the_draw() {
     );
     assert_eq!(
         src.matches("overlay.cursor_visible").count(),
-        3,
-        "only the live and the capture scene passes read the phase, and the \
-         frame records it for a cursor-layer hand-off"
+        4,
+        "only the live, the capture and the CPU scene passes read the phase, \
+         and the frame records it for a cursor-layer hand-off"
     );
     assert!(src.contains("cursor_on: overlay.cursor_visible,"));
     let scene = src
@@ -1294,7 +1444,7 @@ fn the_blink_phase_reaches_only_the_draw() {
     assert!(scene.contains("if cursor_on && self.pending_cursor_glyph.is_some()"));
 }
 
-#[test]
+parity_scene! {
 fn combining_marks_do_not_move_the_following_grid_glyph() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1328,12 +1478,13 @@ fn combining_marks_do_not_move_the_following_grid_glyph() {
         );
     }
 }
+}
 
+parity_scene! {
 /// Pane text in the default grid mode is drawn by the glyph pipeline, not
 /// glyphon, so output that changes only pane text prepares no glyphon text. A
 /// prepare would rewrite the chrome's unchanged vertices through the queue on
 /// every frame of output.
-#[test]
 fn grid_output_prepares_no_glyphon_text() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1373,8 +1524,9 @@ fn grid_output_prepares_no_glyphon_text() {
     assert_eq!(renderer.render_uploads().chrome_prepares, chrome_prepares);
     assert_ne!(after, before, "the new text is still drawn");
 }
+}
 
-#[test]
+parity_scene! {
 fn block_cursor_uses_the_pane_baseline_with_scaled_rows() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 160) else {
@@ -1418,8 +1570,9 @@ fn block_cursor_uses_the_pane_baseline_with_scaled_rows() {
         );
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn block_cursor_preserves_cell_font_attributes_and_invalidates_style() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 120) else {
@@ -1456,6 +1609,7 @@ fn block_cursor_preserves_cell_font_attributes_and_invalidates_style() {
         previous_key = renderer.cursor_glyph_cache.key;
     }
 }
+}
 
 fn confirmation_overlay() -> Overlay {
     Overlay {
@@ -1481,14 +1635,14 @@ fn confirmation_overlay() -> Overlay {
     }
 }
 
-#[test]
+parity_scene! {
 fn confirmation_uses_chrome_metrics_and_separate_text_roles() {
     let _serialized = gpu_test_guard();
     let mut cfg = gpu_test_config();
     cfg.cell_width = 0.5;
     cfg.cell_height = 0.5;
     let Some(mut renderer) =
-        Renderer::headless_for_tests_with(&cfg, 800, 600, 1.25, false).unwrap()
+        crate::visual_parity_tests::renderer_with(&cfg, 800, 600, 1.25, false).unwrap()
     else {
         return;
     };
@@ -1511,8 +1665,9 @@ fn confirmation_uses_chrome_metrics_and_separate_text_roles() {
     assert_eq!(renderer.confirmation_text.key()[2], "Cancel");
     assert_eq!(renderer.confirmation_text.key()[3], "Close window");
 }
+}
 
-#[test]
+parity_scene! {
 fn confirmation_preserves_settings_below_opaque_panel() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -1572,8 +1727,9 @@ fn confirmation_preserves_settings_below_opaque_panel() {
         "Settings context must remain visible outside the dialog"
     );
 }
+}
 
-#[test]
+parity_scene! {
 fn confirmation_retains_uploads_and_clears_text_when_closed() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -1589,7 +1745,9 @@ fn confirmation_retains_uploads_and_clears_text_when_closed() {
     let repeated_uploads = renderer.rounded_surfaces.upload_counts();
     assert_eq!(uploads.buffer_writes, repeated_uploads.buffer_writes);
     assert_eq!(uploads.buffer_bytes, repeated_uploads.buffer_bytes);
-    assert!(repeated_uploads.skipped_writes > uploads.skipped_writes);
+    if renderer.backend() == RendererBackend::Gpu {
+        assert!(repeated_uploads.skipped_writes > uploads.skipped_writes);
+    }
     assert_eq!(
         prepares, renderer.chrome_prepares,
         "idle dialog should retain shaped glyphs"
@@ -1632,8 +1790,9 @@ fn confirmation_retains_uploads_and_clears_text_when_closed() {
         "a visible modal prepare is counted, and an already-cleared modal performs no empty prepare"
     );
 }
+}
 
-#[test]
+parity_scene! {
 fn block_cursor_shapes_attached_marks_and_invalidates_their_cache() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1661,13 +1820,14 @@ fn block_cursor_shapes_attached_marks_and_invalidates_their_cache() {
         );
     }
 }
+}
 
+parity_scene! {
 /// The same character under the cursor with and without emoji presentation
 /// is two atlas bitmaps. Grid output no longer prepares the chrome, so when
 /// the cursor's bitmap changes the chrome must be prepared with it: a 1-glyph
 /// cursor prepare that grows or evicts the atlas would otherwise leave the
 /// tab bar's and menus' cached vertices pointing at glyphs it replaced.
-#[test]
 fn a_cursor_glyph_changing_presentation_prepares_the_chrome() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1702,13 +1862,14 @@ fn a_cursor_glyph_changing_presentation_prepares_the_chrome() {
         "a new cursor bitmap must prepare the chrome with it"
     );
 }
+}
 
+parity_scene! {
 /// Output that moves the cursor onto another cell with the same character can
 /// still rasterize a new bitmap: at a fractional cell width the glyph lands
 /// on another subpixel position. A visible cursor glyph therefore never
 /// prepares alone, while a cursor on a blank cell (printing, typing at the end
 /// of a line) leaves the chrome alone.
-#[test]
 fn output_moving_the_cursor_over_text_prepares_the_chrome() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -1752,6 +1913,7 @@ fn output_moving_the_cursor_over_text_prepares_the_chrome() {
         "a moved non-blank whitespace glyph must prepare the chrome with it"
     );
 }
+}
 
 /// Only legacy-mode pane text may force the glyphon prepare; hosts with no
 /// GPU still check it here.
@@ -1772,9 +1934,9 @@ fn only_legacy_pane_text_forces_a_glyphon_prepare() {
     assert!(src.contains("any_pane_text_changed && cfg.text_renderer == TextRendererMode::Legacy"));
 }
 
+parity_scene! {
 /// An opaque paste receipt over the cursor cell must hide the whole terminal
 /// cursor: its block quad and its inverted glyph.
-#[test]
 fn opaque_media_receipt_covers_the_terminal_cursor_inverted_glyph() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(640, 400) else {
@@ -1800,6 +1962,7 @@ fn opaque_media_receipt_covers_the_terminal_cursor_inverted_glyph() {
         remote: false,
         expanded: true,
         prefer_top: true,
+        dismiss_hovered: false,
     };
     let geometry = media_paste_receipt_geometry(
         &receipt,
@@ -1851,8 +2014,9 @@ fn opaque_media_receipt_covers_the_terminal_cursor_inverted_glyph() {
     }
     eprintln!("MEDIA_CURSOR_GPU_ACCEPTANCE: opaque receipt covers cursor quad and inverted glyph");
 }
+}
 
-#[test]
+parity_scene! {
 fn unknown_inline_cluster_has_exact_owned_fallback_pixels_in_both_renderers() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -1977,8 +2141,9 @@ fn unknown_inline_cluster_has_exact_owned_fallback_pixels_in_both_renderers() {
         eprintln!("INLINE_CARD_GPU_ACCEPTANCE: unknown fallback {mode:?}");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn fallback_cursor_blinks_above_its_background_without_raw_placeholder_ink() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -2035,8 +2200,9 @@ fn fallback_cursor_blinks_above_its_background_without_raw_placeholder_ink() {
         eprintln!("INLINE_CARD_GPU_ACCEPTANCE: fallback cursor {mode:?}");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn registered_poster_overwrite_removes_tiles_and_badges_in_the_same_frame() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -2107,8 +2273,9 @@ fn registered_poster_overwrite_removes_tiles_and_badges_in_the_same_frame() {
         eprintln!("INLINE_CARD_GPU_ACCEPTANCE: registered overwrite {mode:?}");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn refused_card_poster_upload_paints_status_and_recovers_on_the_next_frame() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -2195,8 +2362,9 @@ fn refused_card_poster_upload_paints_status_and_recovers_on_the_next_frame() {
         eprintln!("INLINE_CARD_GPU_ACCEPTANCE: upload refusal and recovery {mode:?}");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn card_badge_labels_follow_configured_minimum_contrast_after_reload() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -2237,8 +2405,9 @@ fn card_badge_labels_follow_configured_minimum_contrast_after_reload() {
         eprintln!("INLINE_CARD_GPU_ACCEPTANCE: label contrast reload {mode:?}");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn registered_poster_real_scroll_keeps_partial_pixels_and_offscreen_overwrite_removes_them() {
     use alacritty_terminal::grid::Scroll;
     let _serialized = gpu_test_guard();
@@ -2319,8 +2488,9 @@ fn registered_poster_real_scroll_keeps_partial_pixels_and_offscreen_overwrite_re
         eprintln!("INLINE_CARD_GPU_ACCEPTANCE: partial scroll and offscreen overwrite {mode:?}");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn exhausted_preview_account_keeps_new_terminal_windows_and_recovers_cards() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -2347,7 +2517,7 @@ fn exhausted_preview_account_keeps_new_terminal_windows_and_recovers_cards() {
             .reserve_transient_gpu(low)
             .expect("serialized preview account");
         assert!(budget.reserve_transient_gpu(1).is_none());
-        let mut renderer = Renderer::headless_for_tests(&cfg, 1200, 400)
+        let mut renderer = crate::visual_parity_tests::renderer(&cfg, 1200, 400)
             .expect("preview pressure must not prevent a terminal window")
             .expect("the already-probed adapter remains available");
         let snap = snapshot_of(80, 8, b"a new terminal remains usable");
@@ -2411,10 +2581,11 @@ fn exhausted_preview_account_keeps_new_terminal_windows_and_recovers_cards() {
         );
     }
 }
+}
 
+parity_scene! {
 /// A quick-select chip over an inline card sits above the card's poster and
 /// frame, so its label stays readable on any image.
-#[test]
 fn a_hint_chip_over_a_card_is_drawn_above_it() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(1200, 400) else {
@@ -2464,10 +2635,11 @@ fn a_hint_chip_over_a_card_is_drawn_above_it() {
         "the chip shows over the card's poster"
     );
 }
+}
 
+parity_scene! {
 /// A quick-select chip is cut to its pane like its label, so one at the
 /// last column never paints over the next pane.
-#[test]
 fn a_hint_chip_stays_inside_its_pane() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(1200, 400) else {
@@ -2506,14 +2678,16 @@ fn a_hint_chip_stays_inside_its_pane() {
     assert!(chip_pixels(0, 600) > 0, "the chip shows in its pane");
     assert_eq!(chip_pixels(600, 1200), 0, "and nowhere in the next");
 }
+}
 
+parity_scene! {
 /// The card a click would open gets an accent outline over its frame, and
 /// only while the UI names it.
-#[test]
 fn a_hovered_card_is_outlined_in_the_accent() {
     for font_size in [13.0, 14.0] {
         hovered_card_outline_at(font_size);
     }
+}
 }
 
 fn hovered_card_outline_at(font_size: f32) {
@@ -2522,7 +2696,7 @@ fn hovered_card_outline_at(font_size: f32) {
         font_size,
         ..gpu_test_config()
     };
-    let Some(mut renderer) = Renderer::headless_for_tests(&cfg, 1200, 400).unwrap() else {
+    let Some(mut renderer) = crate::visual_parity_tests::renderer(&cfg, 1200, 400).unwrap() else {
         eprintln!("card outline at {font_size} px skipped: no GPU adapter");
         return;
     };
@@ -2601,7 +2775,7 @@ fn hovered_card_outline_at(font_size: f32) {
     }
 }
 
-#[test]
+parity_scene! {
 fn lane_play_control_changes_invalidate_retained_text() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -2655,11 +2829,12 @@ fn lane_play_control_changes_invalidate_retained_text() {
     capture(&mut renderer, &cfg, &[pane(&snap, 800, 600)], &overlay);
     assert_eq!(renderer.render_uploads().chrome_prepares, prepares);
 }
+}
 
+parity_scene! {
 /// A lane's open-outside button is drawn where its geometry puts it, a
 /// button cell with its glyph like the close button, and is not there when
 /// the lane does not offer it.
-#[test]
 fn a_lane_draws_its_open_outside_button_only_when_offered() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -2714,7 +2889,9 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
     )
     .expect("the lane fits");
     let open = geometry.open_outside.expect("offered");
+    // The chip behind a button's glyph, on its row's text line.
     let corner = |frame: &image::RgbaImage, rect: (f32, f32, f32, f32)| {
+        let rect = geometry.chip(rect);
         let p = frame.get_pixel(rect.0.ceil() as u32 + 1, rect.1.ceil() as u32 + 1);
         (p[0], p[1], p[2])
     };
@@ -2740,11 +2917,12 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
     );
     eprintln!("MEDIA_LANE_GPU_ACCEPTANCE: open-outside button");
 }
+}
 
+parity_scene! {
 /// A gallery's page controls are drawn at the end of the detail line, button
 /// cells like close with their glyphs and the counter between; the control
 /// with no page that way is drawn in the quieter color.
-#[test]
 fn a_lane_draws_a_gallerys_page_controls() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -2800,7 +2978,9 @@ fn a_lane_draws_a_gallerys_page_controls() {
         geometry.page_counter.unwrap(),
         geometry.page_next.unwrap(),
     );
+    // The chip behind a button's glyph, on its row's text line.
     let corner = |frame: &image::RgbaImage, rect: (f32, f32, f32, f32)| {
+        let rect = geometry.chip(rect);
         let p = frame.get_pixel(rect.0.ceil() as u32 + 1, rect.1.ceil() as u32 + 1);
         (p[0], p[1], p[2])
     };
@@ -2849,12 +3029,13 @@ fn a_lane_draws_a_gallerys_page_controls() {
     );
     eprintln!("MEDIA_LANE_GPU_ACCEPTANCE: gallery page controls");
 }
+}
 
+parity_scene! {
 /// A pane's terminal paints nothing outside its rectangle: a snapshot left
 /// taller than a terminal that has just shrunk for its preview lane draws no
 /// glyph or cell below it, so the lane's share of the pane shows exactly
 /// what it would with no text at all.
-#[test]
 fn a_terminal_paints_nothing_outside_its_rect() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 240) else {
@@ -2889,10 +3070,11 @@ fn a_terminal_paints_nothing_outside_its_rect() {
         }
     }
 }
+}
 
+parity_scene! {
 /// In source mode a lane shows its source's rows on the pane's background
 /// where the image was, and the image not at all; rendered, the image.
-#[test]
 fn a_lane_in_source_mode_shows_rows_instead_of_the_image() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 320) else {
@@ -2984,10 +3166,11 @@ fn a_lane_in_source_mode_shows_rows_instead_of_the_image() {
         "the first source row is drawn"
     );
 }
+}
 
+parity_scene! {
 /// A zoomed lane draws its image larger, covering its content, and clipped
 /// to it: none of it reaches the header, the footer or the terminal.
-#[test]
 fn a_zoomed_lane_covers_its_content_and_stays_inside_it() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 320) else {
@@ -3070,10 +3253,11 @@ fn a_zoomed_lane_covers_its_content_and_stays_inside_it() {
     let area = (cw * ch) as usize;
     assert!(inside * 100 >= area * 99, "{inside} of {area}: covered");
 }
+}
 
+parity_scene! {
 /// Sharper pixels covering a zoomed lane's view are drawn instead of its
 /// own, never as well; ones that do not cover it are not drawn.
-#[test]
 fn a_tile_that_covers_the_view_is_drawn_instead_of_the_image() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 320) else {
@@ -3161,10 +3345,11 @@ fn a_tile_that_covers_the_view_is_drawn_instead_of_the_image() {
     );
     assert!(count(&short, [255, 0, 0]) > 1000);
 }
+}
 
+parity_scene! {
 /// A preview lane paints its opaque panel over its share of the pane, with
 /// its title, and leaves the terminal beside it as it was.
-#[test]
 fn a_preview_lane_paints_its_panel_and_leaves_the_terminal() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 320) else {
@@ -3245,11 +3430,12 @@ fn a_preview_lane_paints_its_panel_and_leaves_the_terminal() {
         "the title is drawn"
     );
 }
+}
 
+parity_scene! {
 /// A playing video's lane draws its frame in the item's place and its bar
 /// under it: the part played in the accent up to where the video is, the
 /// rest in the divider's color.
-#[test]
 fn a_playing_lane_draws_its_frame_and_bar() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 320) else {
@@ -3430,7 +3616,9 @@ fn a_playing_lane_draws_its_frame_and_bar() {
         renderer.text_prepares, prepares,
         "progress-only updates reuse prepared text"
     );
-    assert!(renderer.rounded_surfaces.upload_counts().buffer_writes > writes);
+    if renderer.backend() == RendererBackend::Gpu {
+        assert!(renderer.rounded_surfaces.upload_counts().buffer_writes > writes);
+    }
     player.media_pointer = Some((timeline.0 + timeline.2 / 2.0, timeline.1 + timeline.3 / 2.0));
     let hovered = capture(&mut renderer, &cfg, &[view()], &player);
     let changed = (timeline.1 as u32..(timeline.1 + timeline.3) as u32)
@@ -3446,7 +3634,7 @@ fn a_playing_lane_draws_its_frame_and_bar() {
         "timeline hover does not reshape text"
     );
     for scale in [1.0, 1.25, 2.0] {
-        let mut scaled = Renderer::headless_for_tests_with(
+        let mut scaled = crate::visual_parity_tests::renderer_with(
             &cfg,
             (480.0 * scale) as u32,
             (320.0 * scale) as u32,
@@ -3498,8 +3686,9 @@ fn a_playing_lane_draws_its_frame_and_bar() {
         );
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn disabled_wallpaper_discards_late_worker_frames() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(32, 32) else {
@@ -3524,9 +3713,7 @@ fn disabled_wallpaper_discards_late_worker_frames() {
             receiver,
             busy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
-        let _ = renderer
-            .render_frame(&[], &TabBar::hidden(), &cfg, &focused(false))
-            .expect("disabled frame renders");
+        capture(&mut renderer, &cfg, &[], &focused(false));
         assert!(renderer.bg_image_cache.is_none());
         assert!(
             results
@@ -3544,9 +3731,7 @@ fn disabled_wallpaper_discards_late_worker_frames() {
                 })
                 .is_ok()
         );
-        let _ = renderer
-            .render_frame(&[], &TabBar::hidden(), &cfg, &focused(false))
-            .expect("late decode redraw renders");
+        capture(&mut renderer, &cfg, &[], &focused(false));
         assert!(renderer.bg_image_pending.is_none());
         assert!(
             renderer
@@ -3559,8 +3744,9 @@ fn disabled_wallpaper_discards_late_worker_frames() {
         );
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn horizontal_translucent_active_surface_matches_terminal_pixels() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(400, 160) else {
@@ -3614,10 +3800,13 @@ fn horizontal_translucent_active_surface_matches_terminal_pixels() {
             }
         }
     }
-    eprintln!("TAB_SURFACE_GPU_PASS: {:?}", renderer.gpu.adapter_info());
+    if renderer.backend() == RendererBackend::Gpu {
+        eprintln!("TAB_SURFACE_GPU_PASS: {:?}", renderer.gpu().adapter_info());
+    }
+}
 }
 
-#[test]
+parity_scene! {
 fn regression_active_close_glyph_contrasts_with_its_tab_surface() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 160) else {
@@ -3652,8 +3841,9 @@ fn regression_active_close_glyph_contrasts_with_its_tab_surface() {
         .fold(1.0_f64, f64::max);
     assert!(best >= 2.9, "painted close glyph: {best:.3}:1");
 }
+}
 
-#[test]
+parity_scene! {
 fn inactive_dark_text_on_white_retains_contrast_at_the_shipped_sizes() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -3666,7 +3856,7 @@ fn inactive_dark_text_on_white_retains_contrast_at_the_shipped_sizes() {
             cfg.theme.foreground = Rgb::new(0, 0, 0);
             cfg.unfocused_split_opacity = 0.1;
             cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hidden;
-            let Some(mut renderer) = Renderer::headless_for_tests(&cfg, 400, 160).unwrap() else {
+            let Some(mut renderer) = crate::visual_parity_tests::renderer(&cfg, 400, 160).unwrap() else {
                 eprintln!("inactive light {mode:?} at {size} px skipped: no GPU adapter");
                 return;
             };
@@ -3696,19 +3886,22 @@ fn inactive_dark_text_on_white_retains_contrast_at_the_shipped_sizes() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn regression_inactive_color_emoji_dim_grid() {
     for size in [13.0, 14.0] {
         inactive_color_emoji_dim(TextRendererMode::Grid, size);
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn regression_inactive_color_emoji_dim_legacy() {
     for size in [13.0, 14.0] {
         inactive_color_emoji_dim(TextRendererMode::Legacy, size);
     }
+}
 }
 
 fn inactive_color_emoji_dim(mode: TextRendererMode, font_size: f32) {
@@ -3725,7 +3918,7 @@ fn inactive_color_emoji_dim(mode: TextRendererMode, font_size: f32) {
     cfg.inactive_bg_color_offset = 1.0;
     // Compare text dimming only: unfocused panes otherwise draw a hollow cursor.
     cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hidden;
-    let Some(mut renderer) = Renderer::headless_for_tests(&cfg, 400, 160).unwrap() else {
+    let Some(mut renderer) = crate::visual_parity_tests::renderer(&cfg, 400, 160).unwrap() else {
         eprintln!("inactive {mode:?} text at {font_size} px skipped: no GPU adapter");
         return;
     };
@@ -3838,7 +4031,7 @@ fn inactive_color_emoji_dim(mode: TextRendererMode, font_size: f32) {
     }
 }
 
-#[test]
+parity_scene! {
 fn regression_inactive_decorations_keep_the_glyph_contrast_floor() {
     let _serialized = gpu_test_guard();
     for mode in [TextRendererMode::Grid, TextRendererMode::Legacy] {
@@ -3851,7 +4044,7 @@ fn regression_inactive_decorations_keep_the_glyph_contrast_floor() {
         cfg.theme.background = Rgb::new(0, 0, 0);
         cfg.theme.foreground = Rgb::new(255, 255, 255);
         cfg.unfocused_split_opacity = 0.1;
-        let mut renderer = Renderer::headless_for_tests(&cfg, 400, 160)
+        let mut renderer = crate::visual_parity_tests::renderer(&cfg, 400, 160)
             .unwrap()
             .unwrap();
         let snap = snapshot_of(20, 4, b"\x1b[4;9mM");
@@ -3879,8 +4072,9 @@ fn regression_inactive_decorations_keep_the_glyph_contrast_floor() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn regression_inactive_images_cards_and_preview_lanes_dim() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(1200, 600) else {
@@ -4004,8 +4198,9 @@ fn regression_inactive_images_cards_and_preview_lanes_dim() {
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
+}
 
-#[test]
+parity_scene! {
 fn ime_preedit_single_glyph_survives_solid_block_cursor() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 120) else {
@@ -4046,13 +4241,14 @@ fn ime_preedit_single_glyph_survives_solid_block_cursor() {
         );
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn ime_preedit_narrow_cells_cover_the_shaped_text() {
     let _serialized = gpu_test_guard();
     let mut cfg = gpu_test_config();
     cfg.cell_width = 0.5;
-    let Some(mut renderer) = Renderer::headless_for_tests(&cfg, 320, 120).unwrap() else {
+    let Some(mut renderer) = crate::visual_parity_tests::renderer(&cfg, 320, 120).unwrap() else {
         eprintln!("no GPU adapter on this host; skipped");
         return;
     };
@@ -4087,8 +4283,9 @@ fn ime_preedit_narrow_cells_cover_the_shaped_text() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn ime_preedit_screenshot_hides_existing_glyphs_and_retains_cursor() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 120) else {
@@ -4143,8 +4340,9 @@ fn ime_preedit_screenshot_hides_existing_glyphs_and_retains_cursor() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn grapheme_positive_scalars_do_not_displace_the_next_cell_in_either_renderer() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
@@ -4190,10 +4388,13 @@ fn grapheme_positive_scalars_do_not_displace_the_next_cell_in_either_renderer() 
             "{mode:?} must keep X at column 2"
         );
     }
-    eprintln!("GRAPHEME_GPU_PASS: {:?}", renderer.gpu.adapter_info());
+    if renderer.backend() == RendererBackend::Gpu {
+        eprintln!("GRAPHEME_GPU_PASS: {:?}", renderer.gpu().adapter_info());
+    }
+}
 }
 
-#[test]
+parity_scene! {
 fn emoji_ink_is_fitted_without_changing_grid_widths_or_baselines() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
@@ -4270,8 +4471,9 @@ fn emoji_ink_is_fitted_without_changing_grid_widths_or_baselines() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn grapheme_vs15_prefers_a_monochrome_face() {
     use image::GenericImageView;
     let _serial = gpu_test_guard();
@@ -4319,10 +4521,12 @@ fn grapheme_vs15_prefers_a_monochrome_face() {
             .pixels()
             .filter(|(_, _, p)| p.0[..3].iter().any(|c| *c > 80))
             .count();
-        eprintln!(
+        if renderer.backend() == RendererBackend::Gpu {
+            eprintln!(
             "GRAPHEME_VS15_GPU: colored={colored} ink={ink} adapter={:?}",
-            renderer.gpu.adapter_info()
+            renderer.gpu().adapter_info()
         );
+        }
         assert!(ink > 0, "text glyph must be visible");
         assert_eq!(
             colored, 0,
@@ -4330,8 +4534,9 @@ fn grapheme_vs15_prefers_a_monochrome_face() {
         );
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn grapheme_unsupported_zwj_emoji_uses_one_image_and_keeps_the_next_cell_clear() {
     use super::geometry::GridGlyphCell;
     let _serial = gpu_test_guard();
@@ -4376,10 +4581,12 @@ fn grapheme_unsupported_zwj_emoji_uses_one_image_and_keeps_the_next_cell_clear()
                     .is_some_and(|i| i.placement.width > 0 && i.placement.height > 0)
             })
             .count();
-        eprintln!(
+        if renderer.backend() == RendererBackend::Gpu {
+            eprintln!(
             "GRAPHEME_ZWJ_GPU: visible_images={visible} adapter={:?}",
-            renderer.gpu.adapter_info()
+            renderer.gpu().adapter_info()
         );
+        }
         assert_eq!(
             visible, 1,
             "unsupported joined emoji must use one replacement, never decomposed images"
@@ -4400,10 +4607,52 @@ fn grapheme_unsupported_zwj_emoji_uses_one_image_and_keeps_the_next_cell_clear()
         );
     }
 }
+}
 
+parity_scene! {
+/// Mode 2027 flags every printed cell. On the grid renderer a row of single
+/// ASCII scalars is shaped as a whole, as with the mode off, and a row with
+/// a cluster keeps its cells' places; the legacy renderer, which places a
+/// row without them continuously, keeps every grapheme row's cells.
+fn grapheme_mode_shapes_ascii_rows_whole_on_the_grid_renderer() {
+    use super::geometry::GridGlyphCell;
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
+        eprintln!("GRAPHEME_ASCII_ROWS_SKIP: no adapter");
+        return;
+    };
+    let snap = snapshot_of(
+        20,
+        4,
+        "\x1b[?2027hstd::cout;\r\ne\u{301}x\x1b[?25l".as_bytes(),
+    );
+    for (mode, ascii_row_placed) in [
+        (TextRendererMode::Grid, false),
+        (TextRendererMode::Legacy, true),
+    ] {
+        cfg.text_renderer = mode;
+        let _frame = capture(
+            &mut renderer,
+            &cfg,
+            &[pane(&snap, 640, 180)],
+            &focused(false),
+        );
+        let placed = |line: usize| {
+            renderer.pane_buffers[0]
+                .layout_runs()
+                .filter(|run| run.line_i == line)
+                .flat_map(|run| run.glyphs.iter())
+                .any(|glyph| GridGlyphCell::from_metadata(glyph.metadata).is_some())
+        };
+        assert_eq!(placed(0), ascii_row_placed, "{mode:?}: the ASCII row");
+        assert!(placed(1), "{mode:?}: the row with a cluster");
+    }
+}
+}
+
+parity_scene! {
 /// Mode 2027 flags every printed cell as a grapheme, but only a cell that
 /// holds more than one scalar is a cluster to the renderer.
-#[test]
 fn grapheme_mode_marks_only_multi_scalar_cells_as_clusters() {
     use super::geometry::GridGlyphCell;
     let _serial = gpu_test_guard();
@@ -4437,11 +4686,12 @@ fn grapheme_mode_marks_only_multi_scalar_cells_as_clusters() {
     }
     assert_eq!(cells.get(&11), Some(&true), "e + U+0301 is a cluster");
 }
+}
 
+parity_scene! {
 /// A cell holding one scalar draws the same with or without mode 2027: the
 /// `::` ligature keeps both colons, and a block cursor over a glyph whose ink
 /// overhangs its cell is not narrowed to that cell.
-#[test]
 fn grapheme_mode_draws_single_scalar_cells_as_without_it() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
@@ -4494,8 +4744,9 @@ fn grapheme_mode_draws_single_scalar_cells_as_without_it() {
         assert_eq!(differing, 0, "{body:?}: mode 2027 changed the drawing");
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn grapheme_replacement_stays_consistent_under_a_cursor_on_cached_frames() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(640, 180) else {
@@ -4560,13 +4811,16 @@ fn grapheme_replacement_stays_consistent_under_a_cursor_on_cached_frames() {
             "cursor must not overwrite the following cell"
         );
     }
-    eprintln!(
+    if renderer.backend() == RendererBackend::Gpu {
+        eprintln!(
         "GRAPHEME_CURSOR_GPU_PASS: {:?}",
-        renderer.gpu.adapter_info()
+        renderer.gpu().adapter_info()
     );
+    }
+}
 }
 
-#[test]
+parity_scene! {
 fn grapheme_prefixes_keep_the_first_spacing_glyph_visible_in_its_cell() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
@@ -4641,13 +4895,16 @@ fn grapheme_prefixes_keep_the_first_spacing_glyph_visible_in_its_cell() {
             "prefix displaced or hid the spacing glyph"
         );
     }
-    eprintln!(
+    if renderer.backend() == RendererBackend::Gpu {
+        eprintln!(
         "GRAPHEME_PREFIX_GPU_PASS: {:?}",
-        renderer.gpu.adapter_info()
+        renderer.gpu().adapter_info()
     );
+    }
+}
 }
 
-#[test]
+parity_scene! {
 fn grapheme_prefix_cursor_anchors_the_spacing_glyph_on_cached_frames() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(640, 180) else {
@@ -4711,13 +4968,16 @@ fn grapheme_prefix_cursor_anchors_the_spacing_glyph_on_cached_frames() {
             );
         }
     }
-    eprintln!(
+    if renderer.backend() == RendererBackend::Gpu {
+        eprintln!(
         "GRAPHEME_PREFIX_CURSOR_GPU_PASS: {:?}",
-        renderer.gpu.adapter_info()
+        renderer.gpu().adapter_info()
     );
+    }
+}
 }
 
-#[test]
+parity_scene! {
 fn grapheme_trailing_blank_colors_reuse_the_shaped_row() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -4746,8 +5006,9 @@ fn grapheme_trailing_blank_colors_reuse_the_shaped_row() {
         "changing the foreground of cut blanks has no ink"
     );
 }
+}
 
-#[test]
+parity_scene! {
 fn the_block_cursor_makes_the_same_presentation_choice_as_the_pane() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -4781,23 +5042,42 @@ fn the_block_cursor_makes_the_same_presentation_choice_as_the_pane() {
                 glyphon::Family::Name(family)
             );
         }
-        let glyphs: Vec<_> = renderer
-            .cursor_glyph_buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs.iter())
-            .map(|g| g.physical((0., 0.), 1.).cache_key)
-            .collect();
+        // A cell the pane drew from a fitted image (an emoji, or a face's
+        // U+23FA wider than its cell) is redrawn from the pane's own images,
+        // and the glyphon cursor buffer is not shaped.
         let mut ink = 0;
-        for key in glyphs {
-            if let Some(image) = renderer
-                .swash
-                .get_image_uncached(&mut renderer.font_system, key)
-                && image.placement.width > 0
-                && image.placement.height > 0
+        if renderer.cursor_emoji_bounds.is_some() {
+            let cell = renderer
+                .emoji_cells
+                .iter()
+                .find(|cell| cell.line == 0 && cell.column == 0)
+                .expect("the pane's images of the cursor cell");
+            for image in &renderer.glyph_instances
+                [cell.instances.start as usize..cell.instances.end as usize]
             {
                 ink += 1;
                 if !qualified {
-                    assert_ne!(image.content, glyphon::SwashContent::Color);
+                    assert_eq!(image.kind, 1, "a monochrome image");
+                }
+            }
+        } else {
+            let glyphs: Vec<_> = renderer
+                .cursor_glyph_buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|g| g.physical((0., 0.), 1.).cache_key)
+                .collect();
+            for key in glyphs {
+                if let Some(image) = renderer
+                    .swash
+                    .get_image_uncached(&mut renderer.font_system, key)
+                    && image.placement.width > 0
+                    && image.placement.height > 0
+                {
+                    ink += 1;
+                    if !qualified {
+                        assert_ne!(image.content, glyphon::SwashContent::Color);
+                    }
                 }
             }
         }
@@ -4811,8 +5091,9 @@ fn the_block_cursor_makes_the_same_presentation_choice_as_the_pane() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn a_qualified_text_default_symbol_draws_in_the_colour_emoji_face() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -4862,8 +5143,9 @@ fn a_qualified_text_default_symbol_draws_in_the_colour_emoji_face() {
         .count();
     assert_eq!(colour, 2, "both qualified symbols draw in colour");
 }
+}
 
-#[test]
+parity_scene! {
 fn grapheme_cells_do_not_change_other_legacy_rows() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 180) else {
@@ -4905,8 +5187,9 @@ fn grapheme_cells_do_not_change_other_legacy_rows() {
         "an unrelated Legacy row must retain its pixels when another row gains a grapheme"
     );
 }
+}
 
-#[test]
+parity_scene! {
 fn special_attribute_colors_render_only_when_enabled_and_override_ansi_on_request() {
     use alacritty_terminal::term::cell::Flags;
     use image::GenericImageView;
@@ -5006,10 +5289,16 @@ fn special_attribute_colors_render_only_when_enabled_and_override_ansi_on_reques
             );
         }
     }
-    eprintln!("SPECIAL_COLOR_GPU_PASS: {:?}", renderer.gpu.adapter_info());
+    if renderer.backend() == RendererBackend::Gpu {
+        eprintln!(
+        "SPECIAL_COLOR_GPU_PASS: {:?}",
+        renderer.gpu().adapter_info()
+    );
+    }
+}
 }
 
-#[test]
+parity_scene! {
 fn screen_reverse_paints_defaults_preserves_explicit_colors_and_restores_cached_frames() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 120) else {
@@ -5080,8 +5369,9 @@ fn screen_reverse_paints_defaults_preserves_explicit_colors_and_restores_cached_
         );
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn toast_redesign_corners_reveal_terminal_while_center_is_opaque() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(800, 600) else {
@@ -5116,6 +5406,8 @@ fn toast_redesign_corners_reveal_terminal_while_center_is_opaque() {
             close: "\u{00d7}".into(),
             opacity: 1.0,
             focused: None,
+            hovered: None,
+            pressed: None,
         }),
         ..Overlay::default()
     };
@@ -5137,8 +5429,9 @@ fn toast_redesign_corners_reveal_terminal_while_center_is_opaque() {
     let (px, py) = ((x + w * 0.5) as u32, (y + h - 4.0) as u32);
     assert_ne!(frame.get_pixel(px, py), baseline.get_pixel(px, py));
 }
+}
 
-#[test]
+parity_scene! {
 fn toast_redesign_text_focus_fade_and_dismissal_preserve_retained_layers() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -5167,6 +5460,8 @@ fn toast_redesign_text_focus_fade_and_dismissal_preserve_retained_layers() {
             close: "\u{00d7}".into(),
             opacity: 1.0,
             focused: Some(2),
+            hovered: None,
+            pressed: None,
         }),
         ..Overlay::default()
     };
@@ -5203,13 +5498,14 @@ fn toast_redesign_text_focus_fade_and_dismissal_preserve_retained_layers() {
     overlay.update_toast = None;
     assert_eq!(baseline, capture(&mut renderer, &cfg, &panes, &overlay));
 }
+}
 
-#[test]
+parity_scene! {
 fn review_titlebar_editor_paint_and_measurement_share_fitted_metrics() {
     let _serialized = gpu_test_guard();
     let mut cfg = gpu_test_config();
     cfg.font_size = 72.0;
-    let Some(mut renderer) = Renderer::headless_for_tests_with(&cfg, 800, 240, 1.0, false).unwrap()
+    let Some(mut renderer) = crate::visual_parity_tests::renderer_with(&cfg, 800, 240, 1.0, false).unwrap()
     else {
         eprintln!("titlebar editor paint/measurement check skipped: no GPU adapter");
         return;
@@ -5262,12 +5558,13 @@ fn review_titlebar_editor_paint_and_measurement_share_fitted_metrics() {
     );
     assert_eq!(measured, painted);
 }
+}
 
-#[test]
+parity_scene! {
 fn strip_control_and_close_glyphs_draw_larger_than_tab_text() {
     let _serialized = gpu_test_guard();
     let cfg = gpu_test_config();
-    let Some(mut renderer) = Renderer::headless_for_tests_with(&cfg, 400, 160, 1.0, false).unwrap()
+    let Some(mut renderer) = crate::visual_parity_tests::renderer_with(&cfg, 400, 160, 1.0, false).unwrap()
     else {
         eprintln!("strip control glyph check skipped: no GPU adapter");
         return;
@@ -5308,18 +5605,19 @@ fn strip_control_and_close_glyphs_draw_larger_than_tab_text() {
         }
     }
 }
+}
 
+parity_scene! {
 /// An unfocused window paints no Cmd+N hints: they are for the keyboard in
 /// a focused one. Their lane stays reserved, so the title does not move when
 /// focus comes and goes.
-#[test]
 fn an_unfocused_window_hides_tab_hints_without_moving_titles() {
     let _serialized = gpu_test_guard();
     let cfg = Config {
         background_opacity: 1.0,
         ..gpu_test_config()
     };
-    let Some(mut renderer) = Renderer::headless_for_tests_with(&cfg, 480, 160, 1.0, false).unwrap()
+    let Some(mut renderer) = crate::visual_parity_tests::renderer_with(&cfg, 480, 160, 1.0, false).unwrap()
     else {
         eprintln!("tab hint visibility skipped: no GPU adapter");
         return;
@@ -5381,6 +5679,7 @@ fn an_unfocused_window_hides_tab_hints_without_moving_titles() {
         boxes.push(glyph_ink(&frame, title, theme.background).expect("the title is painted"));
     }
     assert_eq!(boxes[0], boxes[1], "the title moved when focus changed");
+}
 }
 
 /// The pixel box the ink in `rect` spans against `background`. Ink is any
@@ -5524,15 +5823,16 @@ fn assert_glyph_inside_chip(
 /// row, an unfocused window's primary text where secondary belongs at 1.35.
 const GLYPH_SOLID_REACH: std::ops::RangeInclusive<f64> = 0.95..=1.05;
 
+parity_scene! {
 /// Inactive tab titles read faint and the strip's controls tiny. Inactive
 /// titles now read at AAA in a focused window, and the close, `+`, `▾`, `≡`
 /// and header-button glyphs are drawn large enough to find, at 3:1 or
 /// better, whole inside the button that takes their clicks.
-#[test]
 fn tab_strip_titles_and_controls_are_legible_and_inside_their_buttons() {
     for font_size in [13.0, 14.0] {
         tab_strip_legibility_at(font_size);
     }
+}
 }
 
 fn tab_strip_legibility_at(font_size: f32) {
@@ -5541,7 +5841,8 @@ fn tab_strip_legibility_at(font_size: f32) {
         font_size,
         ..gpu_test_config()
     };
-    let Some(mut renderer) = Renderer::headless_for_tests_with(&cfg, 480, 160, 1.0, false).unwrap()
+    let Some(mut renderer) =
+        crate::visual_parity_tests::renderer_with(&cfg, 480, 160, 1.0, false).unwrap()
     else {
         eprintln!("tab strip legibility at {font_size} px skipped: no GPU adapter");
         return;
@@ -5746,114 +6047,6 @@ fn tab_strip_legibility_at(font_size: f32) {
     }
 }
 
-/// The macOS title bar's Settings gear is drawn from quads, not a font, so
-/// it reads the same on every host: at 1x and 2x, in Night and Day, focused
-/// and unfocused, its ink meets the 3:1 icon floor against the strip (and
-/// the hover fill), stays whole inside its button, and lifts on hover. A
-/// zero rect draws nothing.
-#[test]
-fn titlebar_settings_gear_is_legible_and_inside_its_button() {
-    let _serialized = gpu_test_guard();
-    for scale in [1.0_f32, 2.0] {
-        for theme_name in ["TokyoNight Night", "Kettle Day"] {
-            let mut cfg = gpu_test_config();
-            cfg.theme = cfg.theme_by_name(theme_name);
-            let (w, h) = ((480.0 * scale) as u32, (160.0 * scale) as u32);
-            let Some(mut renderer) =
-                Renderer::headless_for_tests_with(&cfg, w, h, scale, false).unwrap()
-            else {
-                eprintln!("settings gear check skipped: no GPU adapter");
-                return;
-            };
-            let theme = cfg.theme.clone();
-            let strip = resolve_chrome_bg(&cfg, &theme, None);
-            let side = 32.0 * scale;
-            let mut tabs = TabBar::hidden();
-            tabs.height = side;
-            tabs.in_titlebar = true;
-            tabs.band = (78.0 * scale, 0.0, w as f32 - 78.0 * scale, side);
-            let plus_x = w as f32 - 8.0 * scale - side;
-            tabs.new_tab = (plus_x, 0.0, side, side);
-            tabs.new_tab_menu = (plus_x - 4.0 * scale - side, 0.0, side, side);
-            let gear = (tabs.new_tab_menu.0 - 8.0 * scale - side, 0.0, side, side);
-            let snap = snapshot_of(20, 2, b"");
-            for (window_focused, hovered, present) in [
-                (true, false, true),
-                (false, false, true),
-                (true, true, true),
-                (true, false, false),
-            ] {
-                tabs.settings = if present { gear } else { (0.0, 0.0, 0.0, 0.0) };
-                tabs.hovered_settings = hovered && present;
-                let overlay = Overlay {
-                    window_focused,
-                    ..Overlay::default()
-                };
-                let mut terminal = pane(&snap, w, h);
-                terminal.rect = (0.0, side, w as f32, h as f32 - side);
-                terminal.terminal = terminal.rect;
-                let frame = capture_with_tabs(&mut renderer, &cfg, &[terminal], &overlay, &tabs);
-                let case = format!(
-                    "{theme_name} @{scale}x focused={window_focused} hovered={hovered} \
-                     present={present}"
-                );
-                if !present {
-                    assert_eq!(glyph_ink(&frame, gear, strip), None, "{case}: drew a gear");
-                    continue;
-                }
-                let mut colors = chrome::Colors::default();
-                let (background, ink) = if hovered {
-                    let fill = chrome::tab_detail(strip, theme.foreground, false);
-                    let accent = renderer.ui_accent(&cfg, &theme);
-                    (fill, colors.tab_text(accent, fill, window_focused))
-                } else {
-                    (
-                        strip,
-                        colors.tab_text(theme.foreground, strip, window_focused),
-                    )
-                };
-                let floor = if window_focused {
-                    chrome::TEXT_CONTRAST
-                } else {
-                    chrome::ICON_CONTRAST
-                };
-                // The hover fill is a rounded square: judge the ink on its
-                // flat middle.
-                let middle = (
-                    gear.0 + 6.0 * scale,
-                    gear.1 + 6.0 * scale,
-                    gear.2 - 12.0 * scale,
-                    gear.3 - 12.0 * scale,
-                );
-                assert_glyph_painted(&frame, middle, (background, ink), floor, &case);
-                let (x, y, iw, ih) =
-                    glyph_ink(&frame, middle, background).unwrap_or_else(|| panic!("{case}"));
-                assert!(
-                    iw >= 12.0 * scale && ih >= 12.0 * scale,
-                    "{case}: gear ink {iw}x{ih} is too small to read"
-                );
-                assert!(
-                    x >= gear.0 + 2.0
-                        && y >= gear.1 + 2.0
-                        && x + iw <= gear.0 + gear.2 - 2.0
-                        && y + ih <= gear.1 + gear.3 - 2.0,
-                    "{case}: gear ink {:?} reaches the edge of {gear:?}",
-                    (x, y, iw, ih)
-                );
-                if hovered {
-                    // The fill shows at the button's corner-free edge.
-                    let p = frame.get_pixel((gear.0 + gear.2 * 0.5) as u32, (gear.1 + 1.0) as u32);
-                    assert_ne!(
-                        Rgb::new(p[0], p[1], p[2]),
-                        strip,
-                        "{case}: no hover fill behind the gear"
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// A GNOME header `w` by 46 points at `scale`: a window close button, the
 /// main menu `≡` before it and the leading `+`, with `tabs` tabs.
 fn gnome_header_tabs(w: f32, scale: f32, tabs: usize) -> TabBar {
@@ -5896,10 +6089,10 @@ fn gnome_header_tabs(w: f32, scale: f32, tabs: usize) -> TabBar {
     bar
 }
 
+parity_scene! {
 /// The GNOME header's `≡` is drawn, not shaped: its ink is the 14 by 12
 /// point icon at 1x and 2x whatever the font size, where a font's `≡`
 /// grew and shrank with the text. It keeps its glyph's ink colour.
-#[test]
 fn gnome_header_menu_icon_keeps_its_size_at_every_font_size() {
     let _serialized = gpu_test_guard();
     for scale in [1.0_f32, 2.0] {
@@ -5910,7 +6103,7 @@ fn gnome_header_menu_icon_keeps_its_size_at_every_font_size() {
             };
             let (w, h) = ((480.0 * scale) as u32, (160.0 * scale) as u32);
             let Some(mut renderer) =
-                Renderer::headless_for_tests_with(&cfg, w, h, scale, false).unwrap()
+                crate::visual_parity_tests::renderer_with(&cfg, w, h, scale, false).unwrap()
             else {
                 eprintln!("menu icon check skipped: no GPU adapter");
                 return;
@@ -5956,12 +6149,13 @@ fn gnome_header_menu_icon_keeps_its_size_at_every_font_size() {
         }
     }
 }
+}
 
+parity_scene! {
 /// The GNOME header ends in a hairline that reads apart from the header and
 /// the terminal below it, at 1.5:1 against each as painted, in both default
 /// themes, focused and unfocused, at 1x and 2x. It stops under the active
 /// tab when there are two, which still joins the terminal.
-#[test]
 fn gnome_header_hairline_is_painted_in_both_themes_and_focus_states() {
     let _serialized = gpu_test_guard();
     let pixel = |frame: &image::RgbaImage, x: f32, y: f32| {
@@ -5974,7 +6168,7 @@ fn gnome_header_hairline_is_painted_in_both_themes_and_focus_states() {
             cfg.theme = cfg.theme_by_name(theme_name);
             let (w, h) = ((480.0 * scale) as u32, (160.0 * scale) as u32);
             let Some(mut renderer) =
-                Renderer::headless_for_tests_with(&cfg, w, h, scale, false).unwrap()
+                crate::visual_parity_tests::renderer_with(&cfg, w, h, scale, false).unwrap()
             else {
                 eprintln!("header hairline check skipped: no GPU adapter");
                 return;
@@ -6012,21 +6206,20 @@ fn gnome_header_hairline_is_painted_in_both_themes_and_focus_states() {
                     }
                     let first = bar.segments[0].rect;
                     let under = pixel(&frame, first.0 + first.2 * 0.5, row);
-                    if tabs == 1 {
-                        assert_eq!(under, line, "{case}: the line runs under the title");
-                    } else {
-                        assert_ne!(under, line, "{case}: the line crosses the active tab");
-                    }
+                    // The active tab is a pill floating above the line, so
+                    // the line runs under it as under a lone title.
+                    assert_eq!(under, line, "{case}: the line runs under the first tab");
                 }
             }
         }
     }
 }
+}
 
+parity_scene! {
 /// The size chip is sized from the text it shows, so a font-size caption
 /// ("Font size 14 · 80×24") sits whole inside its outline instead of in a
 /// chip sized for the bare grid.
-#[test]
 fn resize_chip_fits_a_font_size_caption() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(640, 200) else {
@@ -6065,15 +6258,16 @@ fn resize_chip_fits_a_font_size_caption() {
         assert_eq!(renderer.resize_overlay_text, caption);
     }
 }
+}
 
+parity_scene! {
 /// At a large font in a small window a caption wider than the window is
 /// drawn smaller, on one line, whole inside a chip inside the window.
-#[test]
 fn resize_chip_caption_fits_a_narrow_window_at_a_large_font() {
     let _serialized = gpu_test_guard();
     let mut cfg = gpu_test_config();
     cfg.font_size = 48.0;
-    let Some(mut renderer) = Renderer::headless_for_tests_with(&cfg, 480, 240, 1.0, false).unwrap()
+    let Some(mut renderer) = crate::visual_parity_tests::renderer_with(&cfg, 480, 240, 1.0, false).unwrap()
     else {
         eprintln!("resize chip fit check skipped: no GPU adapter");
         return;
@@ -6117,12 +6311,13 @@ fn resize_chip_caption_fits_a_narrow_window_at_a_large_font() {
         "chip {left}..{right} reaches the window edge"
     );
 }
+}
 
+parity_scene! {
 /// A side bar draws its tabs' close glyph from the same enlarged buffer as a
 /// top bar, so it grew too. At the default font and a large one the `✕`
 /// must stay inside the chip that shows the button (its square less 5 px a
 /// side), at rest and hovered, on the active row and an inactive one.
-#[test]
 fn side_bar_close_glyph_stays_inside_its_chip() {
     let _serialized = gpu_test_guard();
     for font_size in [Config::default().font_size, 20.0] {
@@ -6130,7 +6325,7 @@ fn side_bar_close_glyph_stays_inside_its_chip() {
         cfg.font_size = font_size;
         cfg.tab_bar_pos = kettle_config::TabBarPos::Left;
         let Some(mut renderer) =
-            Renderer::headless_for_tests_with(&cfg, 480, 320, 1.0, false).unwrap()
+            crate::visual_parity_tests::renderer_with(&cfg, 480, 320, 1.0, false).unwrap()
         else {
             eprintln!("side bar close glyph check skipped: no GPU adapter");
             return;
@@ -6208,18 +6403,19 @@ fn side_bar_close_glyph_stays_inside_its_chip() {
         }
     }
 }
+}
 
+parity_scene! {
 /// A 40 px side bar splits its last row into 20 px `▾` and `+` buttons. At a
 /// large font the enlarged glyphs must fit those widths, not just the row's
 /// height, or the button clips them.
-#[test]
 fn narrow_side_bar_controls_fit_their_half_width_buttons() {
     let _serialized = gpu_test_guard();
     let mut cfg = gpu_test_config();
     cfg.font_size = 30.0;
     cfg.tab_bar_pos = kettle_config::TabBarPos::Left;
     cfg.tab_bar_width = 40.0;
-    let Some(mut renderer) = Renderer::headless_for_tests_with(&cfg, 480, 320, 1.0, false).unwrap()
+    let Some(mut renderer) = crate::visual_parity_tests::renderer_with(&cfg, 480, 320, 1.0, false).unwrap()
     else {
         eprintln!("side bar control fit check skipped: no GPU adapter");
         return;
@@ -6265,11 +6461,12 @@ fn narrow_side_bar_controls_fit_their_half_width_buttons() {
         );
     }
 }
+}
 
+parity_scene! {
 /// Shortcut hints in a menu read at AAA where the theme's text does, on the
 /// panel and on the selected row, never clearer than their labels; a
 /// disabled row's hint stays as dim as its label.
-#[test]
 fn menu_shortcut_hints_read_clearly_and_dim_with_disabled_rows() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 200) else {
@@ -6289,6 +6486,7 @@ fn menu_shortcut_hints_read_clearly_and_dim_with_disabled_rows() {
     let (ax, ay, panel_w) = (40.0, 20.0, 320.0);
     let overlay = Overlay {
         context_menu: Some(ContextMenu {
+            status: None,
             picker_header_height: 0.0,
             picker_footer: None,
             anchor: (ax, ay),
@@ -6378,10 +6576,11 @@ fn menu_shortcut_hints_read_clearly_and_dim_with_disabled_rows() {
         "disabled hint {disabled:.2}:1 vs enabled {enabled:.2}:1"
     );
 }
+}
 
+parity_scene! {
 /// A row's swatches reach the frame in their own colours, above the selected
 /// row's tint, and a row without them paints none.
-#[test]
 fn menu_row_swatches_paint_their_colours_above_the_selected_row() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 200) else {
@@ -6399,6 +6598,7 @@ fn menu_row_swatches_paint_their_colours_above_the_selected_row() {
         Rgb::new(128, 0, 255),
     ];
     let menu = |swatches| ContextMenu {
+        status: None,
         picker_header_height: 0.0,
         picker_footer: None,
         anchor: (40.0, 20.0),
@@ -6445,6 +6645,7 @@ fn menu_row_swatches_paint_their_colours_above_the_selected_row() {
         }
     }
 }
+}
 
 /// One menu level as the UI projects it: clamped to its natural size.
 fn menu_level(
@@ -6454,6 +6655,7 @@ fn menu_level(
     (width, row_h): (f32, f32),
 ) -> ContextMenu {
     ContextMenu {
+        status: None,
         picker_header_height: 0.0,
         picker_footer: None,
         anchor,
@@ -6488,6 +6690,7 @@ fn darkening(frame: &image::RgbaImage, (x, y): (u32, u32), base: Rgb) -> i32 {
         .sum()
 }
 
+parity_scene! {
 /// Every open menu level, and a picker's card, is a rounded panel on a soft
 /// shadow, with an inset rounded selection in place of a full-width tint and
 /// a 2-pixel accent rail. The corners show what lies beneath, the shadow
@@ -6495,7 +6698,6 @@ fn darkening(frame: &image::RgbaImage, (x, y): (u32, u32), base: Rgb) -> i32 {
 /// selection leaves the row's edges and the panel's edge clear. A picker's
 /// query and caret still show in its header. Every check is collected, so a
 /// failure lists each property that broke.
-#[test]
 fn menu_levels_and_pickers_paint_rounded_panels_on_a_soft_shadow() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 260) else {
@@ -6629,10 +6831,108 @@ fn menu_levels_and_pickers_paint_rounded_panels_on_a_soft_shadow() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+}
 
+parity_scene! {
+/// A picker's pinned status band sits inside its card, and the shared menu
+/// text pass is cut out of every card, so the band's lines must draw with
+/// the card's own labels. Each line shows in the secondary text colour; the
+/// same band with blank lines stays clean, so the ink is the status text.
+fn picker_status_band_text_draws_inside_its_card() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(480, 280) else {
+        eprintln!("picker status band check skipped: no GPU adapter");
+        return;
+    };
+    let theme = &cfg.theme;
+    let bg = theme.background;
+    let row_h = menu::row_height(renderer.cell_h);
+    let width = 360.0;
+    let text_cell = (
+        renderer.overlay_text_cell_width(),
+        renderer.overlay_text_line_height(),
+    );
+    let status = MenuStatus::new(
+        "Profiles weren't ready.\nEnter run / Tab select / Esc cancel",
+        width,
+        text_cell,
+    );
+    assert!(status.lines.len() >= 2, "{:?}", status.lines);
+    let picker = |status: MenuStatus| ContextMenu {
+        picker_header_height: 30.0,
+        status: Some(status),
+        ..menu_level(
+            (40.0, 140.0),
+            &["Nord", "Dracula", "Solarized"],
+            usize::MAX,
+            (width, row_h),
+        )
+    };
+    let shown = picker(status);
+    let band = shown.status_rect().expect("status band");
+    let (cx, cy, cw, ch) = shown.card_rect();
+    assert!(
+        cy + 30.0 <= band.1
+            && band.1 + band.3 <= cy + ch
+            && cx <= band.0
+            && band.0 + band.2 <= cx + cw,
+        "band {band:?} outside card {:?}",
+        (cx, cy, cw, ch)
+    );
+    let status = shown.status.as_ref().expect("status");
+    let lines: Vec<Rect4> = (0..status.lines.len())
+        .map(|index| status.line_rect(band, index))
+        .collect();
+    let blank = picker(MenuStatus {
+        lines: vec![String::new(); status.lines.len()],
+        line_height: status.line_height,
+    });
+    assert_eq!(blank.status_rect(), Some(band));
+    let snap = snapshot_of(20, 4, b"");
+    let ink = chrome::Colors::default().secondary(theme.foreground, bg);
+
+    let overlay = Overlay {
+        context_menu: Some(shown),
+        ..focused(false)
+    };
+    let frame = capture(&mut renderer, &cfg, &[pane(&snap, 480, 280)], &overlay);
+    for (index, &line) in lines.iter().enumerate() {
+        assert_glyph_painted(
+            &frame,
+            line,
+            (bg, ink),
+            chrome::TEXT_CONTRAST,
+            &format!("status line {index}"),
+        );
+    }
+
+    let overlay = Overlay {
+        context_menu: Some(blank),
+        ..focused(false)
+    };
+    let frame = capture(&mut renderer, &cfg, &[pane(&snap, 480, 280)], &overlay);
+    for (index, &(x, y, w, h)) in lines.iter().enumerate() {
+        let stray = (y as u32..(y + h) as u32)
+            .flat_map(|py| (x as u32..(x + w) as u32).map(move |px| (px, py)))
+            .filter(|&(px, py)| {
+                let p = frame.get_pixel(px, py);
+                [bg.r, bg.g, bg.b]
+                    .into_iter()
+                    .zip(p.0)
+                    .any(|(want, got)| want.abs_diff(got) > 2)
+            })
+            .count();
+        assert_eq!(
+            stray, 0,
+            "blank status line {index} shows {stray} ink pixels"
+        );
+    }
+}
+}
+
+parity_scene! {
 /// An open menu covers a toast beneath it, panel and labels alike, as it
 /// covers the terminal.
-#[test]
 fn an_open_menu_covers_a_toast_beneath_it() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(800, 600) else {
@@ -6670,6 +6970,8 @@ fn an_open_menu_covers_a_toast_beneath_it() {
             close: "\u{00d7}".into(),
             opacity: 1.0,
             focused: None,
+            hovered: None,
+            pressed: None,
         }),
         context_menu: Some(menu),
         ..focused(false)
@@ -6693,11 +6995,12 @@ fn an_open_menu_covers_a_toast_beneath_it() {
         shows.first()
     );
 }
+}
 
+parity_scene! {
 /// A submenu is a layer above its parent: its panel covers the parent's
 /// selection and labels where they overlap, and its shadow falls over the
 /// parent's labels next to it rather than under them.
-#[test]
 fn submenu_covers_its_parents_selection_labels_and_shadowed_edge() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 220) else {
@@ -6760,11 +7063,12 @@ fn submenu_covers_its_parents_selection_labels_and_shadowed_edge() {
         "the parent's label paints over the submenu's shadow: {shadowed} vs {bare} unshadowed"
     );
 }
+}
 
+parity_scene! {
 /// A submenu's bordered edge is opaque: where its top edge crosses the
 /// parent's selection and its bottom edge the next row's label, the edge
 /// rows paint exactly as they do with no parent beneath.
-#[test]
 fn submenu_edge_hides_its_parents_selection_and_labels() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 220) else {
@@ -6841,8 +7145,9 @@ fn submenu_edge_hides_its_parents_selection_and_labels() {
         shows.first().map(|&(x, y)| alone.get_pixel(x, y)),
     );
 }
+}
 
-#[test]
+parity_scene! {
 fn selection_link_and_sgr_decorations_follow_focus_and_split_fills() {
     use alacritty_terminal::selection::SelectionRange;
     use kettle_core::{Column, Line, Point};
@@ -6943,7 +7248,9 @@ fn selection_link_and_sgr_decorations_follow_focus_and_split_fills() {
         }
     }
 }
+}
 
+parity_scene! {
 /// Over a highlight a link underline is drawn like an underline of the
 /// highlighted text: in its colour, at the resting 1 px weight, hovered or
 /// not. Link blue, the hover accent and the 1.5 px line competed with the
@@ -6951,7 +7258,6 @@ fn selection_link_and_sgr_decorations_follow_focus_and_split_fills() {
 /// selection and a search match, and in both `link-underline` modes; a
 /// resting detected link that draws no line off a highlight draws none on
 /// one either.
-#[test]
 fn link_underlines_over_a_selection_take_the_selected_text_colour() {
     use alacritty_terminal::selection::SelectionRange;
     use kettle_core::{Column, Line, Point};
@@ -7105,14 +7411,15 @@ fn link_underlines_over_a_selection_take_the_selected_text_colour() {
         }
     }
 }
+}
 
+parity_scene! {
 /// Detected links (URLs and paths) rest without an underline by default, so
 /// a screen of them stays quiet and the hovered link stands out; a UX panel
 /// found the always-on lines busy and competing with selections.
 /// `link-underline = always` brings the thin dim resting line back. An OSC 8
 /// link rests dotted and a hovered link is a solid accent line in both modes,
 /// and a reload that changes the mode repaints with no cached line left.
-#[test]
 fn detected_links_are_underlined_on_hover_unless_link_underline_is_always() {
     use kettle_config::LinkUnderline;
     let _serial = gpu_test_guard();
@@ -7221,13 +7528,14 @@ fn detected_links_are_underlined_on_hover_unless_link_underline_is_always() {
         }
     }
 }
+}
 
+parity_scene! {
 /// A selected cell keeps the selection visible against the background it
 /// shows when unselected, including a program-set background and a dimmed
 /// split. The row's fill was resolved against the undimmed default background
 /// only, so a cell whose SGR background happened to be that fill lost the
 /// selection (1:1).
-#[test]
 fn a_selected_cell_with_its_own_background_gets_a_fill_that_separates_from_it() {
     use alacritty_terminal::selection::SelectionRange;
     use kettle_core::{Column, Line, Point};
@@ -7305,7 +7613,9 @@ fn a_selected_cell_with_its_own_background_gets_a_fill_that_separates_from_it() 
         }
     }
 }
+}
 
+parity_scene! {
 /// One selection across program-set backgrounds keeps one fill wherever that
 /// fill stands out from the cell's background. Resolving every cell against
 /// its own background made a patchwork in TokyoNight Night: an inverse status
@@ -7313,7 +7623,6 @@ fn a_selected_cell_with_its_own_background_gets_a_fill_that_separates_from_it() 
 /// `#283457`, which already separates from them, beside the `#4d64a6` row.
 /// A cell the row's fill does not stand out from (`#565f89`, or the fill
 /// itself) still gets a fill of its own, and its text follows that fill.
-#[test]
 fn a_selection_over_program_backgrounds_keeps_one_fill_where_it_separates() {
     use alacritty_terminal::selection::SelectionRange;
     use kettle_core::{Column, Line, Point};
@@ -7422,8 +7731,9 @@ fn a_selection_over_program_backgrounds_keeps_one_fill_where_it_separates() {
         }
     }
 }
+}
 
-#[test]
+parity_scene! {
 fn unfocused_window_and_split_cursor_are_steady_and_respect_dectcem() {
     use alacritty_terminal::vte::ansi::CursorShape;
     let _serial = gpu_test_guard();
@@ -7476,10 +7786,11 @@ fn unfocused_window_and_split_cursor_are_steady_and_respect_dectcem() {
     );
     assert_eq!(cursor_pixels(&off, &cfg, &snap), 0);
 }
+}
 
+parity_scene! {
 /// The focused pane's title is bold, the others regular, so which pane has
 /// focus does not rest on the titlebar colour alone; moving focus reshapes.
-#[test]
 fn the_focused_pane_title_is_bold() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 200) else {
@@ -7520,11 +7831,99 @@ fn the_focused_pane_title_is_bold() {
         [glyphon::Weight::NORMAL, glyphon::Weight::BOLD]
     );
 }
+}
 
+/// A live renderer starts with the bundled Regular face alone and loads Bold
+/// on demand. Bold chrome (the focused pane's title, a dialog's heading) is
+/// a demand: shaped before the face loads, the focused title fell to the
+/// nearest bold face the system had, a proportional sans on macOS, while the
+/// other titles kept the terminal face. Plain text in one pane still defers.
+#[test]
+fn bold_chrome_is_shaped_in_the_bundled_bold_face_from_a_cold_start() {
+    let _serial = gpu_test_guard();
+    let cold = |width, height| {
+        let (mut renderer, mut cfg) = renderer(width, height)?;
+        cfg.font_family = kettle_config::font::FAMILY.into();
+        cfg.show_titlebar = true;
+        renderer.font_family = cfg.font_family.clone().into();
+        renderer.font_system =
+            FontSystem::new_with_locale_and_db("en-US".into(), fontdb::Database::new());
+        load_bundled_font(&mut renderer.font_system, kettle_config::font::REGULAR);
+        renderer.bundled_style_faces_loaded = false;
+        renderer.chrome_style_key = 0;
+        Some((renderer, cfg))
+    };
+    let Some((mut renderer, cfg)) = cold(640, 200) else {
+        eprintln!("BOLD_CHROME_GPU_SKIP: no adapter");
+        return;
+    };
+    let snap = snapshot_of(20, 4, b"left");
+    let other = snapshot_of(20, 4, b"right");
+    capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&snap, 640, 200)],
+        &focused(true),
+    );
+    assert!(
+        !renderer.bundled_style_faces_loaded,
+        "one plain pane keeps the deferral"
+    );
+
+    let mut left = pane(&snap, 320, 200);
+    left.rect = (0.0, 0.0, 320.0, 200.0);
+    left.titlebar = Some((0.0, 0.0, 320.0, 24.0));
+    left.terminal = (0.0, 24.0, 320.0, 176.0);
+    left.title = "left";
+    left.focused = true;
+    let mut right = pane(&other, 320, 200);
+    right.id = 2;
+    right.rect = (320.0, 0.0, 320.0, 200.0);
+    right.titlebar = Some((320.0, 0.0, 320.0, 24.0));
+    right.terminal = (320.0, 24.0, 320.0, 176.0);
+    right.title = "right";
+    right.focused = false;
+    capture(&mut renderer, &cfg, &[left, right], &focused(true));
+    assert!(renderer.bundled_style_faces_loaded);
+    for (index, weight) in [(0, fontdb::Weight::BOLD), (1, fontdb::Weight::NORMAL)] {
+        let glyphs: Vec<_> = renderer.pane_titlebar_buffers[index]
+            .layout_runs()
+            .flat_map(|run| run.glyphs)
+            .collect();
+        assert!(!glyphs.is_empty());
+        for glyph in glyphs {
+            let face = renderer.font_system.db().face(glyph.font_id).unwrap();
+            assert_eq!(face.weight, weight, "title {index}");
+            assert!(
+                face.families
+                    .iter()
+                    .any(|(name, _)| name == kettle_config::font::FAMILY),
+                "title {index} in {:?}",
+                face.families
+            );
+        }
+    }
+
+    let Some((mut renderer, cfg)) = cold(800, 600) else {
+        return;
+    };
+    let snap = snapshot_of(80, 24, b"terminal context");
+    capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&snap, 800, 600)],
+        &confirmation_overlay(),
+    );
+    assert!(
+        renderer.bundled_style_faces_loaded,
+        "a dialog's bold heading loads the face"
+    );
+}
+
+parity_scene! {
 /// A default-emoji character without U+FE0F asks for the colour face too:
 /// on Linux a monochrome symbol face can come first in the cascade. U+FE0E
 /// still keeps the text face.
-#[test]
 fn default_emoji_without_a_selector_asks_for_the_colour_face() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(320, 120) else {
@@ -7555,6 +7954,7 @@ fn default_emoji_without_a_selector_asks_for_the_colour_face() {
     assert_eq!(family_at("\u{1f600}", 0), glyphon::Family::Name(family));
     assert_eq!(family_at("\u{231a}", 0), glyphon::Family::Name(family));
     assert_ne!(family_at("\u{231a}", 1), glyphon::Family::Name(family));
+}
 }
 
 /// A program title with a ZWJ sequence, a check mark, a flag, a skin tone,
@@ -7646,6 +8046,7 @@ fn emoji_title_header(title: &str, width: f32) -> TabBar {
     tabs
 }
 
+parity_scene! {
 /// Chrome titles ask for the colour-emoji face on each grapheme presented as
 /// emoji, as the grid's rows do, over the whole grapheme. Shaped in the
 /// terminal's family alone, the fallback cascade picks each codepoint's
@@ -7653,7 +8054,6 @@ fn emoji_title_header(title: &str, width: f32) -> TabBar {
 /// regional indicators and U+2705, so a flag drew as two boxed letters and
 /// a check mark in monochrome. The face named here need not exist: the
 /// spans are what the shaper is asked for, whatever fonts the host has.
-#[test]
 fn chrome_titles_ask_for_the_colour_emoji_face_on_whole_emoji_graphemes() {
     const EMOJI: &str = "Kettle Fixture Colour Emoji";
     let _serial = gpu_test_guard();
@@ -7716,7 +8116,9 @@ fn chrome_titles_ask_for_the_colour_emoji_face_on_whole_emoji_graphemes() {
         "the header title is measured as it is drawn"
     );
 }
+}
 
+parity_scene! {
 /// With the host's colour-emoji face, a chrome title draws each emoji
 /// grapheme exactly as that face shapes it alone, the grid's choice: a flag
 /// is the face's one flag glyph (two letter glyphs where the face has no
@@ -7724,7 +8126,6 @@ fn chrome_titles_ask_for_the_colour_emoji_face_on_whole_emoji_graphemes() {
 /// regular tab titles and in the bold focused pane title and header title.
 /// Only graphemes the face itself covers are compared, at least the flag and
 /// the check mark. Skipped on a host without such a face.
-#[test]
 fn chrome_titles_draw_emoji_in_the_colour_emoji_face() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(800, 160) else {
@@ -7848,6 +8249,7 @@ fn chrome_titles_draw_emoji_in_the_colour_emoji_face() {
     }
     eprintln!("CHROME_EMOJI_FACE_PASS: {emoji}");
 }
+}
 
 /// A tab or pane title is fitted to its lane in columns of the cell width,
 /// and drawn on one line whatever its shaped width. A label that filled its
@@ -7910,11 +8312,11 @@ fn chrome_titles_stay_on_one_line_in_every_lane() {
     assert!(wrapped.is_empty(), "{}", wrapped.join("\n"));
 }
 
+parity_scene! {
 /// The command palette shapes a row's matched characters in the colour the
 /// row's own surface needs, so the selected row's matches read on its
 /// accent-tinted fill, and moving the selection reshapes the rows it leaves
 /// and enters. Matches are in the bold face, which keeps the row's width.
-#[test]
 fn palette_matches_are_shaped_in_their_rows_contrast_checked_color() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, cfg)) = renderer(480, 220) else {
@@ -7983,10 +8385,11 @@ fn palette_matches_are_shaped_in_their_rows_contrast_checked_color() {
         "matched characters keep the row's width"
     );
 }
+}
 
+parity_scene! {
 /// A picker header's key hint reaches the frame in secondary text, the
 /// colour `text_field_slot_color` gives the hint slot, not muted grey.
-#[test]
 fn a_picker_header_paints_its_key_hint_as_secondary_text() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 260) else {
@@ -8034,10 +8437,11 @@ fn a_picker_header_paints_its_key_hint_as_secondary_text() {
         "picker key hint",
     );
 }
+}
 
+parity_scene! {
 /// An empty picker query paints its placeholder in the editor slot, in the
 /// secondary text colour; typing replaces it, and other fields paint none.
-#[test]
 fn an_empty_picker_query_paints_its_placeholder() {
     let _serialized = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(640, 260) else {
@@ -8109,11 +8513,12 @@ fn an_empty_picker_query_paints_its_placeholder() {
         "a typed query hides the placeholder"
     );
 }
+}
 
+parity_scene! {
 /// An unfocused window paints its selection in a neutral grey, the hue a
 /// macOS selection takes in an inactive window, so the change of focus shows
 /// in the selection's colour and not only its strength.
-#[test]
 fn an_unfocused_window_paints_its_selection_grey() {
     use alacritty_terminal::selection::SelectionRange;
     use kettle_core::{Column, Line, Point};
@@ -8157,11 +8562,12 @@ fn an_unfocused_window_paints_its_selection_grey() {
         "the unfocused selection is painted"
     );
 }
+}
 
+parity_scene! {
 /// A see-through window paints the selection worked out against its
 /// background as the desktop shows it; a window the OS draws opaque (macOS
 /// Reduce Transparency) keeps the one worked out against the theme colour.
-#[test]
 fn a_see_through_window_paints_the_selection_measured_as_shown() {
     use super::theme::PaneSelectionFills;
     use alacritty_terminal::selection::SelectionRange;
@@ -8172,7 +8578,7 @@ fn a_see_through_window_paints_the_selection_measured_as_shown() {
     cfg.show_titlebar = false;
     cfg.background_opacity = 0.86;
     let Some(mut renderer) =
-        Renderer::headless_for_tests_with(&cfg, 320, 120, 1.0, true).expect("renderer builds")
+        crate::visual_parity_tests::renderer_with(&cfg, 320, 120, 1.0, true).expect("renderer builds")
     else {
         eprintln!("C09_GPU_SKIP: see-through selection colour, no adapter");
         return;
@@ -8215,14 +8621,15 @@ fn a_see_through_window_paints_the_selection_measured_as_shown() {
     assert_eq!(sample(false), see_through);
     assert_eq!(sample(true), opaque);
 }
+}
 
+parity_scene! {
 /// Background tabs and the active tab paint their activity markers beside
 /// their titles, at 1x and 2x and in a dark and a light theme: a filled disc
 /// for output, a ring once it stopped and a bell when the bell rang, on a
 /// background tab and on the active one (a bell in its focused pane). The
 /// bell's lip, the empty row under it, its clapper and its dome are sampled
 /// where the mask is solid or empty, not at antialiased edges.
-#[test]
 fn tab_markers_have_distinct_shapes_on_background_and_active_tabs() {
     let _serialized = gpu_test_guard();
     for scale in [1.0_f32, 2.0] {
@@ -8230,7 +8637,7 @@ fn tab_markers_have_distinct_shapes_on_background_and_active_tabs() {
         let mut cfg = gpu_test_config();
         cfg.close_button_on_tab = false;
         let Some(mut renderer) =
-            Renderer::headless_for_tests_with(&cfg, width as u32, height as u32, scale, false)
+            crate::visual_parity_tests::renderer_with(&cfg, width as u32, height as u32, scale, false)
                 .unwrap()
         else {
             eprintln!("TAB_MARKER_GPU_SKIP: no adapter");
@@ -8365,6 +8772,7 @@ fn tab_markers_have_distinct_shapes_on_background_and_active_tabs() {
     }
     eprintln!("TAB_MARKER_GPU_PASS");
 }
+}
 
 /// A pane `back` lines up from the bottom of `lines` short lines, so the
 /// right side of every row is blank, with a command that succeeded near the
@@ -8390,6 +8798,7 @@ fn history_snapshot(cols: usize, rows: usize, lines: usize, back: i32) -> PaneSn
     snap
 }
 
+parity_scene! {
 /// A scrolled-back pane paints its jump button where the pointer hits it,
 /// in the resolved colours of its state: the edge around it, the fill
 /// inside, the rule before its key. At the top of a history that has lost
@@ -8397,7 +8806,6 @@ fn history_snapshot(cols: usize, rows: usize, lines: usize, back: i32) -> PaneSn
 /// On TokyoNight Night and Kettle Day, at 1x and 2x, at rest, hovered and
 /// pressed. The colours are sampled in the button's padding and on its
 /// edge, where no glyph is, so the fonts on the host do not matter.
-#[test]
 fn a_scrolled_back_pane_paints_its_jump_button_and_kept_history_label() {
     let _serialized = gpu_test_guard();
     let (width, height) = (640_u32, 400_u32);
@@ -8525,12 +8933,80 @@ fn a_scrolled_back_pane_paints_its_jump_button_and_kept_history_label() {
     }
     eprintln!("SCROLLBACK_BUTTON_GPU_PASS");
 }
+}
 
+parity_scene! {
+/// Review D20: a pane in vi mode paints its "Vi mode" chip, in the jump
+/// button's rest fill, where the chip's layout puts it: the blank top right
+/// of a pane whose text is a prompt at the top left. The same pane out of vi
+/// mode paints no chip.
+fn a_pane_in_vi_mode_paints_its_chip() {
+    let _serialized = gpu_test_guard();
+    let (width, height) = (640_u32, 400_u32);
+    let Some((mut renderer, base)) = renderer(width, height) else {
+        no_gpu_adapter();
+        return;
+    };
+    let near = |got: &image::Rgba<u8>, want: kettle_config::Rgb| {
+        [got[0], got[1], got[2]]
+            .into_iter()
+            .zip([want.r, want.g, want.b])
+            .all(|(a, b)| (i16::from(a) - i16::from(b)).abs() <= 2)
+    };
+    let linear = renderer.config.format.is_srgb();
+    for scale in [1.0_f32, 2.0] {
+        renderer.set_scale(scale);
+        let cfg = Config {
+            theme: kettle_config::Theme::by_name("TokyoNight Night"),
+            background_opacity: 1.0,
+            ..base.clone()
+        };
+        let mut snap = snapshot_of(40, 12, b"$ ls");
+        let text_cell = (
+            renderer.overlay_text_cell_width(),
+            renderer.overlay_text_line_height(),
+        );
+        let panes = [pane(&snap, width, height)];
+        let chip = crate::scrollback::vi_mode_chip(
+            panes[0].terminal,
+            scale,
+            text_cell,
+            cfg.scrollbar_width,
+            None,
+            None,
+            |_| false,
+            &panes[0].tr,
+        )
+        .expect("a chip");
+        let (x, y, w, h) = chip.rect;
+        assert!(x > width as f32 / 2.0 && y < height as f32 / 2.0, "top right: {:?}", chip.rect);
+        let fill = crate::scrollback::scrollback_button_colors(
+            &cfg.theme,
+            linear,
+            crate::color::Backing::opaque(cfg.theme.background),
+        )
+        .rest
+        .fill;
+        let sample = (x + 3.0 * scale, y + h / 2.0);
+        let frame = capture(&mut renderer, &cfg, &panes, &focused(false));
+        let got = frame.get_pixel(sample.0 as u32, sample.1 as u32);
+        assert!(near(got, cfg.theme.background), "scale {scale}: no chip out of vi mode, {got:?}");
+        snap.vi_mode = true;
+        let panes = [pane(&snap, width, height)];
+        let frame = capture(&mut renderer, &cfg, &panes, &focused(false));
+        let got = frame.get_pixel(sample.0 as u32, sample.1 as u32);
+        assert!(near(got, fill), "scale {scale}: chip fill {got:?}, want {fill:?}");
+        let right = frame.get_pixel((x + w - 3.0 * scale) as u32, sample.1 as u32);
+        assert!(near(right, fill), "scale {scale}: chip right {right:?}");
+    }
+}
+}
+
+parity_scene! {
 /// The chord the painter shapes for a scrolled-back pane ends inside the
 /// button it paints, a pad short of its right edge, with one modifier and
 /// with all four, at 1x and 2x. The chord is spelled as this host spells
 /// it: on macOS `⌃⌥⇧⌘End`, in the renderer's own fonts.
-#[test]
 fn the_painted_chord_ends_inside_the_jump_button() {
     let _serialized = gpu_test_guard();
     let (width, height) = (640_u32, 400_u32);
@@ -8582,7 +9058,9 @@ fn the_painted_chord_ends_inside_the_jump_button() {
     }
     eprintln!("SCROLLBACK_CHORD_GPU_PASS");
 }
+}
 
+parity_scene! {
 /// A pane with history paints its thumb in a full-height channel as wide as
 /// it, in the resolved colours, and command ticks across the whole bar in
 /// the colour for what they lie on, channel or thumb: at its resting width
@@ -8590,7 +9068,6 @@ fn the_painted_chord_ends_inside_the_jump_button() {
 /// TokyoNight Night and Kettle Day, at 1x and 2x, painted solid inside a
 /// wide padding and as translucent layers over a narrow one. The colours are
 /// sampled where no glyph is, so the fonts on the host do not matter.
-#[test]
 fn a_pane_with_history_paints_its_thumb_channel_and_ticks() {
     let _serialized = gpu_test_guard();
     let (width, height) = (320_u32, 400_u32);
@@ -8708,12 +9185,13 @@ fn a_pane_with_history_paints_its_thumb_channel_and_ticks() {
         }
     }
 }
+}
 
+parity_scene! {
 /// The lone GNOME-header title is shaped in the bundled Fira Sans Bold at
 /// GNOME's 11 pt title size, whatever the terminal's font, at 1x and 2x: a
 /// long title is cut to the widest label its lane holds, ending in an
 /// ellipsis, and a short one stays whole.
-#[test]
 fn gnome_header_lone_title_is_bundled_bold_sans_fitted_to_its_lane() {
     let _serialized = gpu_test_guard();
     let long = "a window title that a program set, far too long for the header lane";
@@ -8721,7 +9199,7 @@ fn gnome_header_lone_title_is_bundled_bold_sans_fitted_to_its_lane() {
         let cfg = gpu_test_config();
         let (w, h) = ((480.0 * scale) as u32, (160.0 * scale) as u32);
         let Some(mut renderer) =
-            Renderer::headless_for_tests_with(&cfg, w, h, scale, false).unwrap()
+            crate::visual_parity_tests::renderer_with(&cfg, w, h, scale, false).unwrap()
         else {
             eprintln!("lone header title at {scale}x skipped: no GPU adapter");
             return;
@@ -8759,14 +9237,15 @@ fn gnome_header_lone_title_is_bundled_bold_sans_fitted_to_its_lane() {
         }
     }
 }
+}
 
+parity_scene! {
 /// The current search match stands apart from the other matches by its
 /// fill, so nothing is drawn over its text: the cell's bottom rows, where
 /// descenders reach, keep the fill around them. An underline in the match's
 /// text colour along the cell bottom hid the descenders in a solid bar and
 /// made the text look set low. When the two fills cannot be told apart, the
 /// underline is still drawn.
-#[test]
 fn the_current_search_match_keeps_its_descender_rows_clear() {
     let _serial = gpu_test_guard();
     let Some((mut renderer, mut cfg)) = renderer(320, 120) else {
@@ -8838,4 +9317,609 @@ fn the_current_search_match_keeps_its_descender_rows_clear() {
             );
         }
     }
+}
+}
+
+parity_scene! {
+fn titlebar_pill_accent_stays_clear_of_enlarged_title() {
+    let _serialized = gpu_test_guard();
+    for scale in [1.0_f32, 2.0] {
+        for theme_name in ["TokyoNight Night", "Kettle Day"] {
+            let mut cfg = gpu_test_config();
+            cfg.font_size = 24.0;
+            cfg.background_opacity = 1.0;
+            cfg.theme = cfg.theme_by_name(theme_name);
+            let (w, h) = ((360.0 * scale) as u32, (160.0 * scale) as u32);
+            let Some(mut renderer) =
+                crate::visual_parity_tests::renderer_with(&cfg, w, h, scale, false).unwrap()
+            else {
+                eprintln!("enlarged titlebar accent check skipped: no GPU adapter");
+                return;
+            };
+            let band_h = 28.0 * scale;
+            let tab_rect = (78.0 * scale, 0.0, 200.0 * scale, band_h);
+            let mut tabs = TabBar::hidden();
+            tabs.height = band_h;
+            tabs.in_titlebar = true;
+            tabs.band = (78.0 * scale, 0.0, w as f32 - 78.0 * scale, band_h);
+            tabs.segments.push(TabSeg {
+                idx: 0,
+                rect: tab_rect,
+                title_rect: (86.0 * scale, 0.0, 164.0 * scale, band_h),
+                hint: None,
+                close: (0.0, 0.0, 0.0, 0.0),
+                title: "Hgypq".into(),
+                path: None,
+                active: true,
+                activity: TabActivity::Normal,
+            });
+            let snap = snapshot_of(20, 2, b"");
+            let mut terminal = pane(&snap, w, h);
+            terminal.rect = (0.0, band_h, w as f32, h as f32 - band_h);
+            terminal.terminal = terminal.rect;
+            let frame = capture_with_tabs(&mut renderer, &cfg, &[terminal], &focused(true), &tabs);
+            let pill = crate::tab_strip::tab_pill_rect(tab_rect, scale);
+            let accent = crate::tab_strip::tab_pill_accent_rect(pill, scale, false)
+                .expect("titlebar pill accent");
+            let case = format!("{theme_name} @{scale}x");
+            let above_accent = (pill.0, pill.1, pill.2, (accent.1 - pill.1).max(0.0));
+            let ink_box = glyph_ink(&frame, above_accent, cfg.theme.background)
+                .unwrap_or_else(|| panic!("{case}: missing title ink above accent"));
+            assert!(
+                ink_box.1 + ink_box.3 <= accent.1,
+                "{case}: title ink {ink_box:?} overlaps accent {accent:?}"
+            );
+            let ax0 = accent.0.ceil() as u32;
+            let ax1 = (accent.0 + accent.2).floor() as u32;
+            let ay0 = accent.1.ceil() as u32;
+            let ay1 = (accent.1 + accent.3).floor() as u32;
+            let accent_px = *frame.get_pixel(ax0, ay0);
+            for y in ay0..ay1 {
+                for x in ax0..ax1 {
+                    assert_eq!(
+                        *frame.get_pixel(x, y),
+                        accent_px,
+                        "{case}: accent pixel disturbed at ({x}, {y}) under enlarged title"
+                    );
+                }
+            }
+        }
+    }
+}
+}
+
+parity_scene! {
+fn gnome_two_row_header_renders_title_hairlines_and_inset_pills() {
+    let _serialized = gpu_test_guard();
+    for scale in [1.0_f32, 2.0] {
+        for theme_name in ["TokyoNight Night", "Kettle Day"] {
+            let mut cfg = gpu_test_config();
+            cfg.background_opacity = 1.0;
+            cfg.theme = cfg.theme_by_name(theme_name);
+            let (w, h) = ((640.0 * scale) as u32, (200.0 * scale) as u32);
+            let Some(mut renderer) =
+                crate::visual_parity_tests::renderer_with(&cfg, w, h, scale, false).unwrap()
+            else {
+                eprintln!("two-row gnome header check skipped: no GPU adapter");
+                return;
+            };
+            let header_h = 46.0 * scale;
+            let row_h = 36.0 * scale;
+            let total_h = header_h + row_h;
+            let half_w = w as f32 * 0.5;
+            let mut tabs = TabBar::hidden();
+            tabs.height = total_h;
+            tabs.header_height = header_h;
+            tabs.in_titlebar = true;
+            tabs.linux_header = true;
+            tabs.band = (0.0, 0.0, w as f32, total_h);
+            tabs.header_title_rect = Some((100.0 * scale, 0.0, w as f32 - 200.0 * scale, header_h));
+            for i in 0..2 {
+                let r = (i as f32 * half_w, header_h, half_w, row_h);
+                tabs.segments.push(TabSeg {
+                    idx: i,
+                    rect: r,
+                    title_rect: (r.0 + 8.0 * scale, header_h, r.2 - 16.0 * scale, row_h),
+                    hint: None,
+                    close: (0.0, 0.0, 0.0, 0.0),
+                    title: if i == 0 { "active-shell" } else { "second-shell" }.into(),
+                    path: None,
+                    active: i == 0,
+                    activity: TabActivity::Normal,
+                });
+            }
+            let snap = snapshot_of(20, 2, b"");
+            let mut terminal = pane(&snap, w, h);
+            terminal.rect = (0.0, total_h, w as f32, h as f32 - total_h);
+            terminal.terminal = terminal.rect;
+            let frame = capture_with_tabs(&mut renderer, &cfg, &[terminal], &focused(true), &tabs);
+            let case = format!("{theme_name} @{scale}x");
+            assert_eq!(
+                renderer.header_title_buffer.lines[0].text(),
+                "active-shell",
+                "{case}: Row 1 title missing"
+            );
+            let title_box = tabs.header_title_rect.unwrap();
+            let strip = resolve_chrome_bg(&cfg, &cfg.theme, None);
+            assert!(
+                glyph_ink(&frame, title_box, strip).is_some(),
+                "{case}: Row 1 header title ink missing"
+            );
+            let pill = crate::tab_strip::tab_pill_rect(tabs.segments[0].rect, scale);
+            let accent = crate::tab_strip::tab_pill_accent_rect(pill, scale, false).unwrap();
+            let px = frame.get_pixel((accent.0 + accent.2 * 0.5) as u32, accent.1 as u32);
+            assert_ne!(
+                Rgb::new(px[0], px[1], px[2]),
+                strip,
+                "{case}: Row 2 active pill accent missing"
+            );
+            let thickness = scale.round();
+            let line = crate::tab_strip::header_hairline(strip, cfg.theme.background, cfg.theme.foreground);
+            for (label, line_y) in [
+                ("row1-row2", (header_h - thickness) as u32),
+                ("row2-pane", (total_h - thickness) as u32),
+            ] {
+                let p = frame.get_pixel(5.min(w - 1), line_y);
+                assert_eq!(
+                    Rgb::new(p[0], p[1], p[2]),
+                    line,
+                    "{case}: missing {label} hairline at y={line_y}"
+                );
+            }
+        }
+    }
+}
+}
+
+parity_scene! {
+fn modal_focus_renders_unfocused_cursor_without_losing_selection_focus() {
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(400, 160) else {
+        eprintln!("MODAL_FOCUS_GPU_SKIP: no GPU adapter");
+        return;
+    };
+    cfg.show_titlebar = false;
+    cfg.theme.cursor = Rgb::new(255, 0, 80);
+    let snap = snapshot_of(20, 4, b"\r");
+    let view = pane(&snap, 400, 160);
+
+    cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hollow;
+    let search_open = Overlay {
+        window_focused: true,
+        cursor_visible: false,
+        search: Some(SearchOverlay::default()),
+        ..Overlay::default()
+    };
+    assert!(search_open.modal_owns_focus());
+    let hollow = capture(&mut renderer, &cfg, std::slice::from_ref(&view), &search_open);
+    assert!(
+        cursor_pixels(&hollow, &cfg, &snap) > 10,
+        "hollow cursor outline must paint when a modal owns focus"
+    );
+    assert!(
+        renderer.cursor_quad_range.is_none(),
+        "modal-unfocused cursor must not blink"
+    );
+    assert!(
+        renderer.pending_cursor_glyph.is_none(),
+        "hollow cursor under modal must not invert the underlying glyph"
+    );
+
+    cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hidden;
+    let hidden = capture(&mut renderer, &cfg, std::slice::from_ref(&view), &search_open);
+    assert_eq!(
+        cursor_pixels(&hidden, &cfg, &snap),
+        0,
+        "hidden unfocused style must hide cursor when a modal owns focus"
+    );
+
+    let standalone_menu = Overlay {
+        window_focused: true,
+        cursor_visible: false,
+        context_menu: Some(ContextMenu {
+            status: None,
+            picker_header_height: 0.0,
+            picker_footer: None,
+            anchor: (80.0, 20.0),
+            rows: vec![ContextMenuRow {
+                label: "Copy".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            highlight: 0,
+            scroll_offset: 0,
+            panel_w_clamped: 160.0,
+            panel_h_clamped: 0.0,
+            a11y_label: None,
+        }),
+        ..Overlay::default()
+    };
+    assert!(standalone_menu.modal_owns_focus());
+    cfg.cursor_unfocused_style = kettle_config::CursorUnfocusedStyle::Hollow;
+    let menu_hollow = capture(
+        &mut renderer,
+        &cfg,
+        std::slice::from_ref(&view),
+        &standalone_menu,
+    );
+    assert!(
+        cursor_pixels(&menu_hollow, &cfg, &snap) > 10,
+        "standalone context menu must also draw the unfocused hollow cursor"
+    );
+    assert!(renderer.cursor_quad_range.is_none());
+}
+}
+
+parity_scene! {
+fn search_match_ticks_paint_on_target_pane_scrollbar() {
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(400, 200) else {
+        eprintln!("SEARCH_TICKS_GPU_SKIP: no GPU adapter");
+        return;
+    };
+    cfg.show_titlebar = false;
+    cfg.scrollbar = kettle_config::ScrollbarMode::Always;
+    cfg.theme.accent = Rgb::new(0, 160, 255);
+    cfg.theme.palette[3] = Rgb::new(255, 200, 0);
+    let mut snap_target = snapshot_of(20, 4, b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n");
+    snap_target.history_origin = 0;
+    let snap_other = snapshot_of(20, 4, b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n");
+
+    let mut left = pane(&snap_target, 200, 200);
+    left.id = 11;
+    left.rect = (0.0, 0.0, 200.0, 200.0);
+    left.terminal = (0.0, 0.0, 200.0, 200.0);
+    left.focused = true;
+
+    let mut right = pane(&snap_other, 200, 200);
+    right.id = 22;
+    right.rect = (200.0, 0.0, 200.0, 200.0);
+    right.terminal = (200.0, 0.0, 200.0, 200.0);
+    right.focused = false;
+
+    let mut base_overlay = Overlay {
+        window_focused: true,
+        cursor_visible: true,
+        search: Some(SearchOverlay {
+            target_pane: Some(11),
+            ..SearchOverlay::default()
+        }),
+        ..Overlay::default()
+    };
+    let baseline = capture(&mut renderer, &cfg, &[left, right], &base_overlay);
+
+    let total = snap_target.history_size + snap_target.screen_lines;
+    assert!(total >= 5);
+    let tick_row = snap_target.history_origin + 1;
+    let focused_row = snap_target.history_origin + 3;
+    base_overlay.search = Some(SearchOverlay {
+        target_pane: Some(11),
+        match_ticks: vec![
+            crate::SearchMatchTick {
+                row: tick_row,
+                focused: false,
+            },
+            crate::SearchMatchTick {
+                row: focused_row,
+                focused: true,
+            },
+        ],
+        ..SearchOverlay::default()
+    });
+    let mut left2 = pane(&snap_target, 200, 200);
+    left2.id = 11;
+    left2.rect = (0.0, 0.0, 200.0, 200.0);
+    left2.terminal = (0.0, 0.0, 200.0, 200.0);
+    left2.focused = true;
+    let mut right2 = pane(&snap_other, 200, 200);
+    right2.id = 22;
+    right2.rect = (200.0, 0.0, 200.0, 200.0);
+    right2.terminal = (200.0, 0.0, 200.0, 200.0);
+    right2.focused = false;
+    let left_rect = left2.terminal;
+    let right_rect = right2.terminal;
+    let with_ticks = capture(&mut renderer, &cfg, &[left2, right2], &base_overlay);
+
+    let count_diff = |rect: (f32, f32, f32, f32)| -> usize {
+        let mut changed = 0usize;
+        for py in (rect.1 as u32)..((rect.1 + rect.3) as u32) {
+            for px in ((rect.0 + rect.2 - 20.0) as u32)..((rect.0 + rect.2) as u32) {
+                if baseline.get_pixel(px, py) != with_ticks.get_pixel(px, py) {
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    };
+    assert!(
+        count_diff(left_rect) > 0,
+        "target pane scrollbar must show search match ticks"
+    );
+    assert_eq!(
+        count_diff(right_rect),
+        0,
+        "other pane scrollbar must not paint search match ticks"
+    );
+}
+}
+
+parity_scene! {
+fn prompt_jump_wash_and_exit_status_gutter_bar_render_on_visible_rows() {
+    let _serial = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(320, 160) else {
+        eprintln!("PROMPT_HIGHLIGHT_GPU_SKIP: no GPU adapter");
+        return;
+    };
+    cfg.show_titlebar = false;
+    cfg.padding_x = 12.0;
+    cfg.padding_y = 8.0;
+    cfg.scrollbar = kettle_config::ScrollbarMode::Never;
+    cfg.theme.accent = Rgb::new(0, 140, 255);
+    cfg.theme.palette[1] = Rgb::new(240, 60, 60);
+    cfg.theme.palette[2] = Rgb::new(60, 220, 90);
+
+    let mut snap = snapshot_of(20, 4, b"cmd-ok\r\ncmd-err\r\n");
+    snap.history_origin = 100;
+    let base_row = snap.history_origin + snap.history_size as u64;
+    let base_view = pane(&snap, 320, 160);
+    let baseline = capture(&mut renderer, &cfg, &[base_view], &focused(true));
+
+    snap.command_marks.push(kettle_core::term::CommandMark {
+        row: base_row,
+        exit_code: 0,
+    });
+    snap.command_marks.push(kettle_core::term::CommandMark {
+        row: base_row + 1,
+        exit_code: 1,
+    });
+    let view = pane(&snap, 320, 160);
+    let mut overlay = focused(true);
+    overlay.prompt_jump_highlights.push(crate::PromptJumpHighlightOverlay {
+        pane: view.id,
+        row: base_row,
+        alpha: 0.22,
+    });
+    let highlighted = capture(&mut renderer, &cfg, &[view], &overlay);
+    let row0_y = (cfg.padding_y + renderer.cell_h * 0.5) as u32;
+    let row1_y = (cfg.padding_y + renderer.cell_h * 1.5) as u32;
+    assert_ne!(
+        baseline.get_pixel(1, row0_y),
+        highlighted.get_pixel(1, row0_y),
+        "left gutter must paint exit=0 bar on row 0"
+    );
+    assert_ne!(
+        baseline.get_pixel(1, row1_y),
+        highlighted.get_pixel(1, row1_y),
+        "left gutter must paint non-zero exit bar on row 1"
+    );
+    assert_ne!(
+        highlighted.get_pixel(1, row0_y),
+        highlighted.get_pixel(1, row1_y),
+        "exit=0 and non-zero exit gutter bars must use distinct colors"
+    );
+    let wash_x = (cfg.padding_x + renderer.cell_w * 10.0) as u32;
+    assert_ne!(
+        baseline.get_pixel(wash_x, row0_y),
+        highlighted.get_pixel(wash_x, row0_y),
+        "prompt-jump arrival wash must tint the target prompt row"
+    );
+    assert_eq!(
+        baseline.get_pixel(wash_x, row1_y),
+        highlighted.get_pixel(wash_x, row1_y),
+        "prompt-jump arrival wash must stay confined to the target row"
+    );
+
+    // Alternate screen must suppress both the prompt-jump wash and gutter bars.
+    let mut alt_snap = snapshot_of(20, 4, b"cmd-ok\r\ncmd-err\r\n");
+    alt_snap.history_origin = 100;
+    alt_snap.alt_screen = true;
+    let alt_row = alt_snap.history_origin + alt_snap.history_size as u64;
+    let alt_baseline = capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&alt_snap, 320, 160)],
+        &focused(true),
+    );
+    alt_snap.command_marks.push(kettle_core::term::CommandMark {
+        row: alt_row,
+        exit_code: 0,
+    });
+    let mut alt_overlay = focused(true);
+    alt_overlay.prompt_jump_highlights.push(crate::PromptJumpHighlightOverlay {
+        pane: pane(&alt_snap, 320, 160).id,
+        row: alt_row,
+        alpha: 0.22,
+    });
+    let alt_highlighted = capture(&mut renderer, &cfg, &[pane(&alt_snap, 320, 160)], &alt_overlay);
+    assert_eq!(alt_baseline.as_raw(), alt_highlighted.as_raw());
+
+    // Zero horizontal padding must clamp the gutter bar so column-0 pixels are untouched.
+    cfg.padding_x = 0.0;
+    let mut no_pad_snap = snapshot_of(20, 4, b"cmd-ok\r\n");
+    no_pad_snap.history_origin = 100;
+    let no_pad_row = no_pad_snap.history_origin + no_pad_snap.history_size as u64;
+    let no_pad_base = capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&no_pad_snap, 320, 160)],
+        &focused(true),
+    );
+    no_pad_snap.command_marks.push(kettle_core::term::CommandMark {
+        row: no_pad_row,
+        exit_code: 0,
+    });
+    let no_pad_marked = capture(
+        &mut renderer,
+        &cfg,
+        &[pane(&no_pad_snap, 320, 160)],
+        &focused(true),
+    );
+    // Zero horizontal padding must clamp the gutter bar so column-0 pixels are
+    // untouched (while the right-edge scrollbar command tick still paints).
+    assert!(renderer.cell_w * 4.0 < 300.0);
+    for y in 0..160 {
+        for x in 0..300 {
+            assert_eq!(
+                no_pad_base.get_pixel(x, y),
+                no_pad_marked.get_pixel(x, y),
+                "pixel ({x}, {y}) outside the scrollbar track must stay unchanged with padding_x = 0.0"
+            );
+        }
+    }
+}
+}
+
+fn dense_settings_overlay(row_count: usize) -> SettingsOverlay {
+    let rows = (0..row_count)
+        .map(|i| SettingsRow {
+            label: format!("Setting row {i}"),
+            value: if i % 5 == 0 {
+                "Automatic".into()
+            } else {
+                "On".into()
+            },
+            group: format!("Group {}", i / 4),
+            category: 0,
+            control: if i % 5 == 0 {
+                SettingsControl::Choice
+            } else {
+                SettingsControl::Toggle(true)
+            },
+            reset: Some(i % 2 == 1),
+            value_cols: 10,
+            ..Default::default()
+        })
+        .collect();
+    SettingsOverlay {
+        categories: vec![
+            "Appearance".into(),
+            "Behavior".into(),
+            "Tabs".into(),
+            "Graphics".into(),
+        ],
+        label_cols: 18,
+        value_cols: 12,
+        active_category: 0,
+        rows,
+        focused_row: 0,
+        title: "Settings".into(),
+        hints: vec![("Esc".into(), "Close".into())],
+        search_placeholder: "Search".into(),
+        no_matches: "No matches".into(),
+        reset_label: "Reset".into(),
+        ..Default::default()
+    }
+}
+
+parity_scene! {
+fn settings_renders_all_cards_and_toggles_past_initial_capacity() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(1100, 960) else {
+        return;
+    };
+    let snap = snapshot_of(80, 24, b"settings backdrop");
+    let plain = capture(&mut renderer, &cfg, &[pane(&snap, 1100, 960)], &focused(true));
+
+    let set = dense_settings_overlay(20);
+    let (cw, ch) = (
+        renderer.overlay_text_cell_width(),
+        renderer.overlay_text_line_height(),
+    );
+    let layout = crate::settings_layout(
+        &set,
+        (cw, ch),
+        (1100.0, 960.0),
+        cw,
+        renderer.scale,
+    );
+    assert!(
+        layout.rows.len() >= 10,
+        "expected >= 10 visible rows so rounded surfaces exceed legacy limit 32, got {}",
+        layout.rows.len()
+    );
+
+    let mut overlay = focused(true);
+    overlay.settings = Some(set);
+    let shown = capture(&mut renderer, &cfg, &[pane(&snap, 1100, 960)], &overlay);
+    let count = renderer
+        .rounded_surfaces
+        .uploaded()
+        .expect("retained or cpu uploads")
+        .count();
+    assert!(
+        count > 32,
+        "expected > 32 rounded surfaces for dense Settings panel, got {count}"
+    );
+
+    let (cx, cy, _, _) = layout.content_rect;
+    let last_chip = layout.rows.last().expect("visible rows").chip_rect;
+    let probe_x = (last_chip.0 + last_chip.2 * 0.5) as u32;
+    let probe_y = (last_chip.1 + last_chip.3 * 0.5) as u32;
+    assert_ne!(
+        plain.get_pixel((cx + 8.0) as u32, (cy + 8.0) as u32),
+        shown.get_pixel((cx + 8.0) as u32, (cy + 8.0) as u32),
+        "Settings card surface must render even when instance count exceeds 32"
+    );
+    assert_ne!(
+        plain.get_pixel(probe_x, probe_y),
+        shown.get_pixel(probe_x, probe_y),
+        "last visible Settings control chip/toggle ({ch} line_h) must render"
+    );
+}
+}
+
+parity_scene! {
+fn rounded_surface_layer_grows_dynamically_above_default_capacity() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, _cfg)) = renderer(800, 600) else {
+        return;
+    };
+    let make_batch = |n: usize| -> Vec<crate::rounded_surface::RoundedSurface> {
+        (0..n)
+            .map(|i| crate::rounded_surface::RoundedSurface {
+                pos: [(i % 20) as f32 * 30.0, (i / 20) as f32 * 30.0],
+                size: [20.0, 20.0],
+                fill: [0.2, 0.4, 0.8, 1.0],
+                stroke: [1.0, 1.0, 1.0, 1.0],
+                params: [4.0, 1.0, 0.0, 0.0],
+            })
+            .collect()
+    };
+
+    let first = crate::rounded_surface::DEFAULT_CAPACITY + 12;
+    renderer
+        .rounded_surfaces
+        .upload(renderer.device.handle(), [800.0, 600.0], &make_batch(first));
+    assert_eq!(
+        renderer
+            .rounded_surfaces
+            .uploaded()
+            .expect("uploaded instances after first growth")
+            .count(),
+        first
+    );
+
+    let second = (crate::rounded_surface::DEFAULT_CAPACITY * 2) + 44;
+    renderer
+        .rounded_surfaces
+        .upload(renderer.device.handle(), [800.0, 600.0], &make_batch(second));
+    assert_eq!(
+        renderer
+            .rounded_surfaces
+            .uploaded()
+            .expect("uploaded instances after second growth")
+            .count(),
+        second
+    );
+
+    let over_cap = crate::rounded_surface::MAX_CAPACITY + 1;
+    renderer
+        .rounded_surfaces
+        .upload(renderer.device.handle(), [800.0, 600.0], &make_batch(over_cap));
+    let after_cap = renderer
+        .rounded_surfaces
+        .uploaded()
+        .map_or(0, |items| items.count());
+    assert_eq!(after_cap, 0, "oversized batch past MAX_CAPACITY must fail closed");
+}
 }

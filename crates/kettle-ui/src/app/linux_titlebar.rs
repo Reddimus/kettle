@@ -2,6 +2,8 @@
 use super::*;
 
 pub(super) const LINUX_HEADER_HEIGHT: f32 = crate::window_buttons::HEADER_HEIGHT;
+/// Dedicated second-row tab strip height beneath a GNOME header bar.
+pub(super) const LINUX_TAB_ROW_HEIGHT: f32 = 36.0;
 const LINUX_RESIZE_GRIP: f32 = 6.0;
 
 #[cfg(any(test, target_os = "linux"))]
@@ -10,6 +12,18 @@ pub(super) fn linux_titlebar_policy(cfg: &Config) -> bool {
         && !cfg.borderless
         && cfg.tab_bar_pos == TabBarPos::Top
         && cfg.tab_bar != TabBarMode::Off
+}
+
+/// Whether Kettle's Linux header renders tabs in a dedicated second row below
+/// the header bar (2+ tabs, `tab-bar = always`, or inline title edit).
+pub(super) fn linux_two_row_tabs(
+    linux_header: bool,
+    tabs: usize,
+    editing: bool,
+    mode: TabBarMode,
+    pos: TabBarPos,
+) -> bool {
+    linux_header && pos == TabBarPos::Top && (tabs > 1 || editing || mode == TabBarMode::Always)
 }
 
 /// Desktops whose compositor offers no server-side decorations (Mutter and
@@ -76,9 +90,12 @@ pub(super) fn linux_title_double_click(
 
 /// Whether `(x, y)` is on what GNOME treats as the title bar itself: empty
 /// header space, or the lone title, which stands for the window's title as
-/// it does in a macOS title bar. With several tabs each is a tab, and its
-/// presses stay with the tab strip.
+/// it does in a macOS title bar. With two-row headers, only the upper header
+/// row is title space; clicks on the lower tab row stay with the tab strip.
 pub(super) fn linux_title_space(bar: &TabBar, x: f32, y: f32) -> bool {
+    if bar.header_height > 0.0 && y >= bar.tab_row_y() {
+        return false;
+    }
     empty_titlebar_space(bar, x, y)
         || bar.lone_title
             && rect_contains(bar.band, x, y)
@@ -202,7 +219,7 @@ impl App {
         linux_window_control_layout_with_preferences(
             band,
             ws.window.as_ref().is_some_and(|w| w.is_maximized()),
-            ws.native_pointer.map(|p| (p.x as f32, p.y as f32)),
+            chrome_pointer(ws),
             ws.pressed_window_control,
             &self.ui_text,
             preferences,
@@ -307,13 +324,11 @@ impl App {
     }
 }
 
-pub(super) fn window_control_tooltip_label(
+/// The window button whose tooltip shows: hovered and not held.
+pub(super) fn hovered_window_control_button(
     controls: &[kettle_render::WindowControlButton],
-) -> Option<&str> {
-    controls
-        .iter()
-        .find(|b| b.hovered && !b.pressed)
-        .map(|b| b.label.as_str())
+) -> Option<&kettle_render::WindowControlButton> {
+    controls.iter().find(|b| b.hovered && !b.pressed)
 }
 
 /// The window buttons in the header `band`, laid out as libadwaita does:
@@ -376,7 +391,12 @@ pub(super) fn linux_startup_surface_with_header(
     scale: f32,
     monitor: Option<StartupMonitor>,
 ) -> (u32, u32) {
-    let height = (surface.1 as f32 + LINUX_HEADER_HEIGHT * scale - previous_height)
+    let chrome_h = if cfg.tab_bar == TabBarMode::Always && cfg.tab_bar_pos == TabBarPos::Top {
+        (LINUX_HEADER_HEIGHT + LINUX_TAB_ROW_HEIGHT) * scale
+    } else {
+        LINUX_HEADER_HEIGHT * scale
+    };
+    let height = (surface.1 as f32 + chrome_h - previous_height)
         .round()
         .max(1.0);
     let height = if cfg.window_width.is_none() && cfg.window_height.is_none() {
@@ -425,9 +445,11 @@ impl App {
 pub(super) struct LinuxHeaderControls {
     pub(super) menu: Rect,
     pub(super) plus: Rect,
+    /// Joined split dropdown next to `+`, collapsed to zero below `520 pt`.
+    pub(super) split_menu: Rect,
     /// Find, just before `≡`; a zero rect when the lane has no room for it.
     pub(super) search: Rect,
-    /// Room the tabs leave before them, for `+`.
+    /// Room the tabs leave before them, for `+` (and optional split `▾`).
     pub(super) lead: f32,
     /// Room the tabs leave after them, for Find and `≡`.
     pub(super) trail: f32,
@@ -436,6 +458,12 @@ pub(super) struct LinuxHeaderControls {
 /// A GNOME header's flat icon button at 1x: libadwaita's 16-point icon
 /// and its padding.
 pub(super) const LINUX_HEADER_BUTTON: f32 = 34.0;
+
+/// Width of the joined split chevron beside `+` in the GNOME header at 1x.
+pub(super) const LINUX_HEADER_SPLIT_MENU_W: f32 = 22.0;
+
+/// Minimum lane width in logical points before the Linux split chevron appears.
+pub(super) const LINUX_HEADER_SPLIT_MIN_WIDTH: f32 = 520.0;
 
 /// Between the header's buttons, and between them and the tabs:
 /// libadwaita's `border-spacing` in a header's start and end boxes.
@@ -468,15 +496,26 @@ pub(super) fn linux_header_tab_controls(
         (left, r.1, right - left, r.3)
     };
     let plus = clip((band.0 + edge, y, side, side));
-    let lead = (edge + side + gap).min(band.2);
+    let split_w = LINUX_HEADER_SPLIT_MENU_W * scale;
+    let split_menu = if dropdown
+        && band.2 >= LINUX_HEADER_SPLIT_MIN_WIDTH * scale
+        && plus.2 > 0.0
+        && plus.0 + plus.2 + split_w + gap <= end
+    {
+        clip((plus.0 + plus.2, y, split_w, side))
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let lead_right = plus.0 + plus.2 + split_menu.2;
+    let lead = (edge + plus.2 + split_menu.2 + gap).min(band.2);
     let menu = (end - edge - side, y, side, side);
-    let menu = if dropdown && menu.0 >= plus.0 + plus.2 + gap {
+    let menu = if dropdown && menu.0 >= lead_right + gap {
         menu
     } else {
         (0.0, 0.0, 0.0, 0.0)
     };
     let search = (menu.0 - gap - side, y, side, side);
-    let search = if menu.2 > 0.0 && search.0 >= plus.0 + plus.2 + gap {
+    let search = if menu.2 > 0.0 && search.0 >= lead_right + gap {
         search
     } else {
         (0.0, 0.0, 0.0, 0.0)
@@ -486,8 +525,9 @@ pub(super) fn linux_header_tab_controls(
     LinuxHeaderControls {
         menu,
         plus,
+        split_menu,
         search,
         lead,
-        trail: trail.min(band.2 - lead),
+        trail: trail.min((band.2 - lead).max(0.0)),
     }
 }

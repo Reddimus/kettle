@@ -28,20 +28,20 @@ impl App {
         match event {
             WindowEvent::CloseRequested => {
                 // The titlebar ✕ and Alt+F4 ask the window manager to destroy a
-                // window; they are not Kettle commands. A window of several
-                // panes closes without asking unless `ask-before-closing =
-                // always`: `shell_idle()` reports busy for any pane without
-                // OSC 133 integration, so asking there would put a question on
-                // nearly every multi-pane window.
+                // window; they are not Kettle commands. The OSC 133 busy count
+                // calls every pane without integration busy, so the count
+                // modes would ask on nearly every multi-pane window: under
+                // `busy-or-multiple` and `multiple-terminals` a window of
+                // several panes closes without asking.
                 //
-                // A one-pane window has no such false positive under
-                // `busy-or-multiple`: `confirm_close` asks the PTY whether a
-                // program other than an idle interactive shell owns the
-                // terminal, either a job the shell started or the pane's own
-                // program when that is not an interactive shell (a pane
-                // started as `vim` or `ssh`), so the gesture asks exactly when
-                // a program would die, as Terminal.app and iTerm2 do on their
-                // close button.
+                // `always` asks, and so does the default `busy` at any size,
+                // and `busy-or-multiple` for one pane: `confirm_close` asks
+                // each pane's PTY whether a program other than an idle
+                // interactive shell owns the terminal (a job the shell
+                // started, or a pane started as `vim` or `ssh`), so the
+                // gesture asks when a program would die, as Terminal.app and
+                // iTerm2 do on their close button. A pane whose PTY cannot say
+                // (Windows) asks unless OSC 133 shows its shell idle.
                 // `titlebar_close_consults_policy` holds that rule. The keybind
                 // close actions (`ClosePane`, `CloseTab`, `CloseWindow`) are
                 // Kettle commands and keep the full policy. Ask BEFORE any of
@@ -67,6 +67,7 @@ impl App {
                 // Any resize, a height-only one too, brings the active tab
                 // back into a scrolled title-bar strip.
                 ws.reveal_active_tab();
+                ws.toast_press = None;
                 self.confirm_cancel_press(ws);
                 self.confirm_scroll(ws, 0, true);
                 self.sync_output_frame_budget(ws, false);
@@ -93,13 +94,24 @@ impl App {
                 }
                 self.sync_macos_titlebar(ws);
                 // AppKit can briefly restore its stale standard frame. Wait
-                // for the window-local restore before reflowing terminal grids.
+                // for the window-local restore before reflowing terminal grids,
+                // while still keeping the presentation surface sized to the
+                // live view so Metal does not stretch the old fullscreen frame.
                 if ws
                     .native_fullscreen
                     .as_ref()
                     .is_some_and(|native| native.pending())
                 {
                     ws.dpi_resize_surface_suspended = true;
+                    #[cfg(target_os = "macos")]
+                    let surface_size = ws
+                        .window
+                        .as_ref()
+                        .and_then(|window| titlebar::macos_view_size(window))
+                        .unwrap_or(size);
+                    #[cfg(not(target_os = "macos"))]
+                    let surface_size = size;
+                    self.resize_surface_only(ws, surface_size.width, surface_size.height);
                     return;
                 }
                 // AppKit changes the native size synchronously, but winit
@@ -142,6 +154,7 @@ impl App {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 ws.release_tab_hold();
                 ws.reveal_active_tab();
+                ws.toast_press = None;
                 // The patch was drawn at the old scale, and the new-scale frame
                 // may wait for the paired resize.
                 Self::hide_cursor_layer(ws);
@@ -185,6 +198,7 @@ impl App {
                 // cursor icon so the affordance updates the moment Ctrl
                 // is pressed/released over a link.
                 self.sync_cursor_icon(ws);
+                self.sync_tab_hint_peek(ws, std::time::Instant::now());
             }
             // Terminator parity: winit CursorLeft/Entered events transition the
             // detach FSM. CursorLeft → DraggingOutside; CursorEntered →
@@ -269,11 +283,13 @@ impl App {
             }
             WindowEvent::CursorLeft { .. } => {
                 dismiss_link_hover(ws);
+                self.context_menu_pointer_left(ws);
                 // A compositor's move grab takes the pointer away as well.
                 ws.titlebar_click = None;
                 if let Some(dialog) = ws.confirm_dialog.as_mut() {
                     dialog.armed_press = None;
                 }
+                ws.confirm_hover = None;
                 let prev = std::mem::take(&mut ws.detach_drag);
                 ws.detach_drag = prev.on_cursor_leave_window();
                 if ws.selecting
@@ -304,6 +320,8 @@ impl App {
                 ws.native_pointer = None;
                 ws.card_hover = None;
                 ws.card_settle_wake = None;
+                // Nor is a theme picker row it was resting on.
+                picker_pointer_left(ws);
                 if let Some(receipt) = ws.media_paste_receipt.as_mut() {
                     receipt.set_hover(false, std::time::Instant::now());
                 }
@@ -324,6 +342,7 @@ impl App {
                 ws.link_hover_key = Some(current_links_scan_key(ws));
                 ws.cursor = position;
                 ws.native_pointer = Some(position);
+                self.track_toast_press(ws);
                 // Before AppKit sees a press here, hold the window still over
                 // a title-bar control.
                 let at = (position.x as f32, position.y as f32);
@@ -339,7 +358,21 @@ impl App {
                 if ws.dragging_modal_editor && self.modal_text_pointer(ws, false) {
                     return;
                 }
+                if self.drag_settings_scrollbar(ws) || self.drag_picker_scrollbar(ws) {
+                    self.sync_cursor_icon(ws);
+                    return;
+                }
                 self.update_search_hover(ws);
+                self.track_settings_hover(ws);
+                self.track_confirm_hover(ws);
+                if !ws.tab_hint_peek.is_hidden()
+                    && self.hovered_link_at_cursor(ws).is_some()
+                    && link_click_opens(self.cfg.link_single_click, ws.mods)
+                    && ws.tab_hint_peek.suppress()
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
+                }
                 if ws.selecting {
                     note_selection_drag_motion(ws);
                 }
@@ -503,6 +536,10 @@ impl App {
                         return;
                     }
                 }
+                // The scrollbar hover goes first: motion a program reports
+                // returns below, and must not leave lit a bar the pointer
+                // has left.
+                self.update_scrollbar_hover(ws);
                 {
                     // Motion. `MOUSE_NO_BUTTON` is xterm's code 3, which with
                     // the motion bit is the `CSI < 35 ; x ; y M` report DEC
@@ -524,20 +561,6 @@ impl App {
                     }
                     return;
                 }
-                // Overlay-scrollbar hover-brighten. Update the hovered
-                // pane's identity and repaint only on the enter/leave edge so it
-                // costs nothing while the pointer is elsewhere.
-                {
-                    let area = self.area(ws);
-                    let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                    let hover = self.scrollbar_pane_at(ws, area, px, py);
-                    if hover != ws.scrollbar_hover {
-                        ws.scrollbar_hover = hover;
-                        if let Some(w) = &ws.window {
-                            w.request_redraw();
-                        }
-                    }
-                }
                 if ws.selecting {
                     let area = self.area(ws);
                     self.update_selection(ws, area);
@@ -557,6 +580,13 @@ impl App {
                 ..
             } => {
                 ws.resume_native_pointer();
+                // A press hides the tooltip until the pointer leaves its
+                // control.
+                if ws.tooltip.press(std::time::Instant::now())
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
+                }
                 // A paste still waiting for the clipboard never lands behind
                 // a click.
                 self.drop_clipboard_wait(ws);
@@ -653,9 +683,16 @@ impl App {
                 if bcode == 0 {
                     ws.card_press = None;
                 }
-                // And a jump button's: a new primary press starts over.
+                // A new primary press ends any armed button press whose
+                // release never came.
                 if bcode == 0 {
                     ws.scrollback_pill_press = None;
+                    ws.cancel_button_presses();
+                }
+                if ws.tab_hint_peek.suppress()
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
                 }
                 // Likewise a program still noted as holding this button gets
                 // the release it missed, and the press is Kettle's own
@@ -727,6 +764,7 @@ impl App {
                 ) == SearchPointerRoute::Bar
                 {
                     if bcode == 0 {
+                        ws.tooltip.press(std::time::Instant::now());
                         self.search_mouse_press(ws);
                         if let Some(window) = &ws.window {
                             window.request_redraw();
@@ -763,14 +801,11 @@ impl App {
                     return;
                 }
                 let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
-                // A preview lane owns every press over it, so the terminal
-                // beside it never gets one.
-                if self.press_persistent_notice(ws, px, py, bcode)
-                    || self.press_notification_toast(ws, px, py, bcode)
-                    || self.press_update_toast(ws, px, py, bcode)
-                {
+                if self.press_toast(ws, px, py, bcode) {
                     return;
                 }
+                // A preview lane owns every press over it, so the terminal
+                // beside it never gets one.
                 if self.press_preview_lane(ws, px, py, bcode) {
                     return;
                 }
@@ -796,41 +831,34 @@ impl App {
                 {
                     return;
                 }
+                // A right-click on a tab opens that tab's menu.
+                if bcode == 2
+                    && let Some(idx) = tab_menu_segment(&bar, px, py)
+                {
+                    self.open_tab_menu(ws, idx, px, py);
+                    return;
+                }
                 if tab_bar_pointer_region_contains(&bar, px, py) && (bcode == 0 || bcode == 1) {
-                    if press_settings_gear(ws, &bar, (px, py), bcode) {
-                        // The Settings gear opens on release, like a native
-                        // button; a middle press does nothing.
-                    } else if bcode == 0 && search_button_at(&bar, px, py) {
-                        // GNOME's Find button opens or closes Find, as its
-                        // shortcut does.
-                        ws.pressed_search = true;
-                        self.toggle_header_find(ws);
+                    if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {
+                        // `+` and GNOME's Find act on release over themselves,
+                        // like native buttons, so dragging off cancels.
                     } else if bcode == 0
                         && bar.new_tab_menu.2 > 0.0
                         && in_bar(bar.new_tab_menu, px, py)
                     {
                         // The `▾` dropdown — open the shell chooser
-                        // anchored at the arrow's bottom-left. Checked BEFORE the
-                        // `+` so the arrow region isn't swallowed by the button.
+                        // anchored at the arrow's bottom-left. A menu button,
+                        // it opens on press, as GTK's and AppKit's do.
                         ws.pressed_new_tab_menu = true;
                         let (ax, ay, _, ah) = bar.new_tab_menu;
                         self.open_new_tab_menu(ws, ax, ay + ah);
-                    } else if bcode == 0 && in_bar(bar.new_tab, px, py) {
-                        ws.pressed_new_tab = true;
-                        let area = self.area(ws);
-                        let (cols, rows) = self.grid_of(ws, area);
-                        let geometry = self.pty_geometry_for_grid(ws, cols, rows);
-                        // Log a `+`-button new-tab spawn failure rather than
-                        // swallowing it, and fire TabAdd on success so Lua
-                        // `TabAdd` and dev-record see the new tab.
-                        let pre = self.focus_key(ws);
-                        match ws.mux.new_tab_geometry(&self.cfg, geometry, self.waker()) {
-                            Ok(()) => {
-                                self.note_focus_change(ws, pre);
-                                self.fire_tab_add_event(ws);
-                            }
-                            Err(e) => log::warn!("could not open a new tab (+ button): {e}"),
-                        }
+                    } else if bcode == 0
+                        && bar.linux_new_tab_split_menu.2 > 0.0
+                        && in_bar(bar.linux_new_tab_split_menu, px, py)
+                    {
+                        ws.pressed_linux_new_tab_split_menu = true;
+                        let (sx, sy, _, sh) = bar.linux_new_tab_split_menu;
+                        self.open_new_tab_split_menu(ws, sx, sy + sh);
                     } else if bcode == 0
                         && bar.scroll_left.2 > 0.0
                         && in_bar(bar.scroll_left, px, py)
@@ -842,83 +870,40 @@ impl App {
                         && in_bar(bar.scroll_right, px, py)
                     {
                         self.press_tab_scroll_arrow(ws, &bar, true);
+                    } else if press_tab_close(ws, &bar, (px, py), bcode) {
+                        // The ✕, and a middle press anywhere on a tab, close
+                        // that tab on a release back over the same place, as
+                        // a browser's do: dragging off cancels.
                     } else if let Some(seg) = bar.segments.iter().find(|s| in_bar(s.rect, px, py)) {
-                        let close = bcode == 1 || in_bar(seg.close, px, py);
-                        if close {
-                            // Both gestures that land here — the ✕ button and
-                            // middle-click — destroy as much as
-                            // `Action::CloseTab` and so must ask the same
-                            // question. They can also target a tab that is NOT
-                            // the focused one, so the prompt names the tab by a
-                            // pane it holds rather than by the focused index.
-                            let (panes, busy) = tab_close_scope(ws, seg.idx);
-                            if let Some(anchor) =
-                                Some(ws.mux.tab_anchor_panes(seg.idx)).filter(|a| !a.is_empty())
-                                && self.confirm_close(
-                                    ws,
-                                    panes,
-                                    busy,
-                                    ConfirmAction::CloseTabHolding(anchor),
-                                )
-                            {
-                                return;
-                            }
-                            // Closing a tab (middle-click or
-                            // ✕) can shift focus to a different tab
-                            // (`reap_tabs`'s bookkeeping).
-                            // Treat it like any other focus-changing
-                            // action so the cursor on the now-active
-                            // tab lands visible immediately.
-                            let pre = self.focus_key(ws);
-                            // Fire TabClose so plugins see
-                            // the ✕-click close the same as Action::CloseTab.
-                            let closing_idx = seg.idx;
-                            let before = ws.titlebar_strip.get();
-                            if ws.mux.close_tab_at(seg.idx) {
-                                // Save the (empty) session
-                                // before exit so next launch starts
-                                // fresh rather than restoring the
-                                // *previous* multi-tab state. Other
-                                // exit paths (Action::CloseTab on the
-                                // last tab, WindowEvent::CloseRequested)
-                                // save too.
-                                self.fire_tab_close_event(ws, closing_idx);
-                                self.save_session(ws);
-                                self.request_window_close(ws.seq);
-                                return;
-                            }
-                            self.fire_tab_close_event(ws, closing_idx);
-                            self.note_focus_change(ws, pre);
-                            hold_tabs_after_pointer_close(ws, &bar, before);
-                        } else {
-                            let pre = self.focus_key(ws);
-                            ws.mux.active = seg.idx;
-                            ws.mux.touch_active_tab_seen();
-                            self.note_focus_change(ws, pre);
-                            // Arm the drag-to-reorder
-                            // handler so a subsequent CursorMoved
-                            // event with the left button still held
-                            // can swap the active tab toward the
-                            // cursor. Cleared in the Released arm
-                            // below. Only on bare left-click (bcode 0
-                            // == left, not middle / close).
-                            if bcode == 0 {
-                                ws.tab_drag_active = true;
-                                ws.tab_drag_press = Some((px, py));
-                                ws.tab_pressed_idx = Some(seg.idx);
-                                // Arm the detach FSM alongside the in-window
-                                // reorder, for a LONE tab too. Dragging it past
-                                // the band threshold moves the whole window
-                                // (Chromium semantics), which is how a torn-off
-                                // window re-docks into a sibling.
-                                if self.cfg.detachable_tabs {
-                                    ws.detach_drag =
-                                        crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
-                                    ws.drag_press = Some((px, py));
-                                } else {
-                                    ws.detach_drag = crate::detach::DragState::default();
-                                    ws.drag_press = None;
-                                }
+                        let pre = self.focus_key(ws);
+                        ws.mux.active = seg.idx;
+                        ws.mux.touch_active_tab_seen();
+                        self.note_focus_change(ws, pre);
+                        // Arm the drag-to-reorder
+                        // handler so a subsequent CursorMoved
+                        // event with the left button still held
+                        // can swap the active tab toward the
+                        // cursor. Cleared in the Released arm
+                        // below. Only on bare left-click (bcode 0
+                        // == left, not middle / close), and not on the
+                        // second press of a double-click, which renames
+                        // the tab instead.
+                        if bcode == 0 && !self.double_click_tab(ws, seg.idx, (px, py), event_loop) {
+                            ws.tab_drag_active = true;
+                            ws.tab_drag_press = Some((px, py));
+                            ws.tab_pressed_idx = Some(seg.idx);
+                            // Arm the detach FSM alongside the in-window
+                            // reorder, for a LONE tab too. Dragging it past
+                            // the band threshold moves the whole window
+                            // (Chromium semantics), which is how a torn-off
+                            // window re-docks into a sibling.
+                            if self.cfg.detachable_tabs {
+                                ws.detach_drag =
+                                    crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
+                                ws.drag_press = Some((px, py));
+                            } else {
+                                ws.detach_drag = crate::detach::DragState::default();
+                                ws.drag_press = None;
                             }
                         }
                     }
@@ -965,8 +950,7 @@ impl App {
                 // modifier) is enough to open URLs. Default keeps
                 // kettle's Ctrl-click guard so accidental drags don't
                 // navigate.
-                let url_modifier =
-                    self.cfg.link_single_click || ws.mods.control_key() || ws.mods.super_key();
+                let url_modifier = link_click_opens(self.cfg.link_single_click, ws.mods);
                 if bcode == 0
                     && url_modifier
                     && let Some(uri) = self.link_at_cursor(ws).map(|l| l.uri.clone())
@@ -1106,24 +1090,28 @@ impl App {
                     self.track_titlebar_pointer(ws, TitlebarPointer::Release(at.0, at.1));
                 }
                 if button == MouseButton::Left
-                    && (ws.pressed_new_tab || ws.pressed_new_tab_menu || ws.pressed_search)
+                    && (ws.pressed_new_tab_menu || ws.pressed_linux_new_tab_split_menu)
                 {
-                    ws.pressed_new_tab = false;
                     ws.pressed_new_tab_menu = false;
-                    ws.pressed_search = false;
+                    ws.pressed_linux_new_tab_split_menu = false;
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }
                 }
                 if button == MouseButton::Left
-                    && let Some(action) = release_settings_gear(ws, |ws| self.tab_bar(ws))
+                    && (ws.pressed_scroll_arrow.take().is_some()
+                        || ws.settings_scrollbar_drag.take().is_some()
+                        || ws.picker_scrollbar_drag.take().is_some())
                 {
-                    if let Some(action) = action {
-                        self.handle_action(ws, action, event_loop);
-                    }
+                    self.sync_cursor_icon(ws);
                     if let Some(window) = &ws.window {
                         window.request_redraw();
                     }
+                }
+                if button == MouseButton::Left
+                    && let Some(released) = release_strip_button(ws, |ws| self.tab_bar(ws))
+                {
+                    self.act_on_strip_release(ws, released);
                     return;
                 }
                 if button == MouseButton::Left
@@ -1171,6 +1159,9 @@ impl App {
                 if self.confirm_mouse_release(ws, bcode) {
                     return;
                 }
+                if self.release_toast(ws, bcode) {
+                    return;
+                }
                 // A release ends an editor drag inside the search bar; any
                 // other release while the bar is open belongs to the grid
                 // gesture it started (selection end, copy-on-select, mouse
@@ -1198,6 +1189,20 @@ impl App {
                 }
                 // The release of a press a card took is the card's too.
                 let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
+                // A tab's close acts on the release of the press that armed it.
+                if let Some(close) = release_tab_close(ws, bcode, |ws| self.tab_bar(ws)) {
+                    let bar = self.tab_bar(ws);
+                    if let Some(idx) = close
+                        && self.close_tab_with_pointer(ws, idx, &bar)
+                    {
+                        return;
+                    }
+                    self.resize_all(ws);
+                    if let Some(window) = &ws.window {
+                        window.request_redraw();
+                    }
+                    return;
+                }
                 // A jump button acts on the release of the press it took.
                 if self.release_scrollback_pill(ws, px, py, bcode) {
                     self.sync_cursor_icon(ws);
@@ -1278,7 +1283,13 @@ impl App {
                 }
                 if bcode == 0 {
                     ws.search.dragging_editor = false;
-                    ws.scrollbar_drag_offset = None;
+                    // A drag held the arrow and the bar's hover wherever it
+                    // went; released over text the pointer gets the I-beam
+                    // back and the bar narrows now, not on its next move.
+                    if end_scrollbar_drag(ws) {
+                        self.update_scrollbar_hover(ws);
+                        self.sync_cursor_icon(ws);
+                    }
                     // End the drag-to-reorder gesture on
                     // left-button release. Any swaps that happened
                     // during the drag are already committed; this just
@@ -1417,15 +1428,22 @@ impl App {
                     return;
                 }
                 ws.lane_wheel.reset();
-                let steps = ws.wheel.feed(&delta, self.cfg.scroll_multiplier);
+                let steps = ws.wheel.feed_with_platform(
+                    &delta,
+                    self.cfg.scroll_multiplier,
+                    cfg!(target_os = "macos"),
+                );
                 // Numbers only — never terminal content. Makes the
                 // precision-touchpad class of bug diagnosable from a user's
                 // `RUST_LOG=debug` run instead of requiring a custom build.
                 log::debug!(
-                    "wheel: delta={delta:?} phase={phase:?} -> notches={} lines={} cols={}",
+                    "wheel: delta={delta:?} phase={phase:?} -> notches={} lines={} cols={} \
+                     reports={},{}",
                     steps.notches,
                     steps.lines,
-                    steps.cols
+                    steps.cols,
+                    steps.report_lines,
+                    steps.report_cols
                 );
                 if steps.is_zero() {
                     // Motion too small to move anything yet — it is banked in
@@ -1510,6 +1528,7 @@ impl App {
                     self.end_lane_resize(ws);
                     // The keyboard goes back to the terminal.
                     self.exit_preview_focus(ws);
+                    ws.tab_hint_peek.reset();
                 }
                 // Non-interactive UI-state marker (OS-driven focus
                 // change — a transition the PTY output stream can't show).
@@ -1630,6 +1649,10 @@ impl App {
             WindowEvent::Occluded(occluded) => {
                 // Suppress animation wakes while occluded; repaint on return.
                 ws.window_occluded = occluded;
+                // A CPU window gives back its buffers while hidden.
+                if let Some(renderer) = ws.renderer.as_mut() {
+                    renderer.set_occluded(occluded);
+                }
                 if occluded {
                     Self::hide_cursor_layer(ws);
                 }
@@ -1736,6 +1759,11 @@ impl App {
                 if key_dismisses_link_hover(event.state, &event.logical_key, event.physical_key) {
                     dismiss_link_hover(ws);
                     self.dismiss_selection_hint(ws);
+                    if ws.tab_hint_peek.suppress()
+                        && let Some(window) = &ws.window
+                    {
+                        window.request_redraw();
+                    }
                 }
                 // A key press returns focus from a card that assistive
                 // technology focused to the pane, where the key goes.
@@ -2042,7 +2070,9 @@ impl App {
                 // Esc closes the modal without dispatching.
                 if ws.confirm_dialog.is_some() {
                     if !modal_repeat_is_inert(
-                        ModalRepeat::ConfirmDialog,
+                        ModalRepeat::ConfirmDialog {
+                            vim_nav: self.cfg.vim_menu_nav,
+                        },
                         event.repeat,
                         &event.logical_key,
                         ws.mods.control_key(),

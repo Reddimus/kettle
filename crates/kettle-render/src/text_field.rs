@@ -7,8 +7,8 @@ use crate::search::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFieldOverlay {
-    /// A contained picker header keeps the complete hint only when the query
-    /// and a caret-sized gap fit beside it.
+    /// A contained picker header reserves room for the full query and a caret
+    /// gap before fitting complete hint segments ending with the Esc action.
     pub picker_header: bool,
     /// What a picker's empty query field says it is for, in the secondary
     /// text colour. Paint only: it is never the field's value.
@@ -32,8 +32,8 @@ pub struct TextFieldLayout {
     pub selection: Vec<Rect4>,
 }
 
-/// Prefixes fit at most 30% of the field. Picker headers show the whole hint
-/// beside a fitting query or drop it; other fields fit hints by segments.
+/// Prefixes fit at most 30% of the field. Picker headers never abbreviate the
+/// final action or displace the full query; other fields may ellipsize hints.
 /// An empty picker query's placeholder comes before the hint: the hint gives
 /// way when only that lets the placeholder show, and is back once a query
 /// replaces it. Measuring and painting share these strings and their clipped
@@ -46,12 +46,7 @@ pub fn text_field_labels(field: &TextFieldOverlay, cw: f32) -> (String, String) 
     };
     let prefix = super::fit_single_line_label(&field.prefix, budget);
     let hint = if field.picker_header {
-        let needed = super::display_width(&prefix)
-            + super::display_width(&field.text).max(1)
-            + 2
-            + super::display_width(&field.hint)
-            + 2;
-        let hint = format!("{}  ", field.hint);
+        let hint = picker_header_hint(field, &prefix, cw);
         // The editor slot's width with and without the hint, as
         // `text_field_rects` lays it out.
         let prefix_w = super::display_width(&prefix) as f32 * cw;
@@ -59,15 +54,70 @@ pub fn text_field_labels(field: &TextFieldOverlay, cw: f32) -> (String, String) 
         let crowds_placeholder = wants_placeholder(field, cw)
             && !placeholder_fits(&field.placeholder, field.rect.2 - prefix_w - hint_w, cw)
             && placeholder_fits(&field.placeholder, field.rect.2 - prefix_w, cw);
-        if needed as f32 * cw <= field.rect.2 && !field.hint.is_empty() && !crowds_placeholder {
-            hint
-        } else {
+        if crowds_placeholder {
             String::new()
+        } else {
+            hint
         }
     } else {
-        super::fit_key_hint(&field.hint, budget)
+        field_hint(&field.hint, budget)
     };
     (prefix, hint)
+}
+
+/// Columns a field keeps clear after its hint: the two its prefix keeps
+/// before its text (`"  ▸ "`), and a picker header after its own hint. Title
+/// edit spans the window, so without them the hint touches the window's edge.
+const HINT_TRAILING_GAP: usize = 2;
+
+/// A field's hint fitted to `budget` columns, its trailing gap included.
+fn field_hint(hint: &str, budget: usize) -> String {
+    let hint = super::fit_key_hint(hint, budget.saturating_sub(HINT_TRAILING_GAP));
+    if hint.is_empty() {
+        hint
+    } else {
+        format!("{hint}{:width$}", "", width = HINT_TRAILING_GAP)
+    }
+}
+
+fn picker_header_hint(field: &TextFieldOverlay, prefix: &str, cw: f32) -> String {
+    if !cw.is_finite() || cw <= 0.0 || !field.rect.2.is_finite() || field.hint.is_empty() {
+        return String::new();
+    }
+    let reserved = super::display_width(prefix) + super::display_width(&field.text).max(1) + 4;
+    let fits = |hint: &str| (reserved + super::display_width(hint)) as f32 * cw <= field.rect.2;
+    if fits(&field.hint) {
+        return format!("{}  ", field.hint);
+    }
+    let Some(last) = field
+        .hint
+        .strip_prefix('(')
+        .and_then(|hint| hint.strip_suffix(')'))
+        .and_then(|hint| hint.rsplit(" · ").next())
+        .filter(|last| {
+            last.strip_prefix("Esc ")
+                .is_some_and(|action| !action.is_empty())
+        })
+    else {
+        return String::new();
+    };
+    // Generic fields may ellipsize their last action. Pickers must keep it whole.
+    let minimum = format!("({last})");
+    if !fits(&minimum) {
+        return String::new();
+    }
+    // Division can round an exactly fitting fractional-width column down.
+    let columns = (field.rect.2 / cw).round() as usize;
+    let columns = if columns as f32 * cw > field.rect.2 {
+        columns.saturating_sub(1)
+    } else {
+        columns
+    };
+    let budget = columns
+        .saturating_sub(reserved)
+        .max(super::display_width(&minimum));
+    let hint = super::fit_key_hint(&field.hint, budget);
+    format!("{hint}  ")
 }
 
 /// Whether `field` would show a placeholder in a slot wide enough: a picker
@@ -178,7 +228,20 @@ fn layout_text_field(
     let max_scroll = (clusters.iter().map(|c| c.right).fold(0.0_f32, f32::max) - width).max(0.0);
     let desired = stop_x(stops, scroll_byte).clamp(0.0, max_scroll);
     let scroll = desired.clamp((cursor_x - width).max(0.0), cursor_x.max(0.0));
-    let text_left = editor.0 + 2.0 - scroll;
+    let mut text_left = editor.0 + 2.0 - scroll;
+    // Scrolled text starts on a whole grapheme. A cluster cut by the
+    // field's left edge (where painting clips, at a whole pixel) would leave
+    // a sliver there that reads as a second caret, so it goes out of sight
+    // with the caret still in view.
+    let clip = editor.0.floor();
+    if scroll > 0.0
+        && let Some(cut) = clusters
+            .iter()
+            .find(|c| text_left + c.left < clip - 0.01 && text_left + c.right > clip + 0.01)
+        && cut.right <= cursor_x
+    {
+        text_left = clip - cut.right;
+    }
     let clamp = |x: f32| x.clamp(editor.0, editor.0 + editor.2);
     let selection = field.selection.map_or_else(Vec::new, |(a, b)| {
         cluster_spans(clusters, a.min(b), a.max(b))
@@ -321,6 +384,85 @@ mod tests {
         }
     }
 
+    /// A long value scrolled to its end, as Settings' Image file prompt is
+    /// while typing a path, starts on a whole grapheme: no glyph is cut by
+    /// the field's left edge, where its leftover stroke read as a second
+    /// caret. The caret stays in the field.
+    #[test]
+    fn scrolled_text_starts_on_a_whole_grapheme() {
+        let mut fonts = FontSystem::new();
+        for face in kettle_config::font::all() {
+            crate::load_bundled_font(&mut fonts, face);
+        }
+        let metrics = Metrics::new(13.0, 26.0);
+        let mut buffer = TextBuffer::new(&mut fonts, metrics);
+        buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
+        let mut checked = 0;
+        for text in [
+            "/Users/someone/Pictures/Wallpapers/a-very-long-file-name.png",
+            "\u{65e5}\u{672c}\u{8a9e}".repeat(12).as_str(),
+        ] {
+            let ends: Vec<usize> = text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect();
+            for width in 90..140 {
+                for (cursor, horizontal_scroll) in [(text.len(), 0), (ends[ends.len() / 2], 9)] {
+                    let field = TextFieldOverlay {
+                        picker_header: false,
+                        placeholder: String::new(),
+                        text: text.into(),
+                        cursor_byte: cursor,
+                        selection: None,
+                        horizontal_scroll,
+                        rect: (20.5, 30.0, width as f32, 26.0),
+                        prefix: String::new(),
+                        hint: String::new(),
+                        accent_palette: 5,
+                    };
+                    let layout = prepare_text_field(
+                        &mut fonts,
+                        &mut buffer,
+                        &field,
+                        8.0,
+                        metrics,
+                        "JetBrains Mono",
+                    );
+                    let clip = layout.editor.0.floor();
+                    let clusters = segment_clusters(
+                        &buffer,
+                        &SearchBarSegment {
+                            control: Some(SearchControl::Editor),
+                            rect: layout.editor,
+                            left: layout.editor.0,
+                            text: text.into(),
+                            rtl: false,
+                        },
+                    );
+                    assert!(
+                        layout.text_left < layout.editor.0,
+                        "{text} {width}: scrolled"
+                    );
+                    for cluster in &clusters {
+                        let (left, right) = (
+                            layout.text_left + cluster.left,
+                            layout.text_left + cluster.right,
+                        );
+                        assert!(
+                            !(left < clip - 0.01 && right > clip + 0.01),
+                            "{text} {width}: a cluster spans the edge at {clip}: {left}..{right}"
+                        );
+                    }
+                    assert!(layout.caret.0 >= layout.editor.0);
+                    assert!(layout.caret.0 + layout.caret.2 <= layout.editor.0 + layout.editor.2);
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 200);
+    }
+
     #[test]
     fn modal_paint_hit_testing_and_caret_use_the_same_shaped_stops() {
         let mut fonts = FontSystem::new();
@@ -409,13 +551,73 @@ mod tests {
             let painted = crate::display_width(&hint) as f32 * cw;
             assert!(painted <= slot.2 + 0.001, "{width}: {hint:?}");
             assert!(slot.2 <= width * 0.3 + 0.001);
-            if crate::display_width(&field.hint) as f32 * cw <= width * 0.3 {
-                assert_eq!(hint, field.hint);
-            } else if crate::display_width("(Esc cancel)") as f32 * cw <= width * 0.3 {
-                assert!(hint.ends_with("Esc cancel)"), "{width}: {hint:?}");
+            let fits = |hint: &str| (crate::display_width(hint) + 2) as f32 * cw <= width * 0.3;
+            let shown = hint.trim_end();
+            if fits(&field.hint) {
+                assert_eq!(shown, field.hint);
+            } else if fits("(Esc cancel)") {
+                assert!(shown.ends_with("Esc cancel)"), "{width}: {hint:?}");
             } else {
-                assert!(hint.ends_with('…'), "{width}: {hint:?}");
+                assert!(shown.ends_with('…'), "{width}: {hint:?}");
             }
+        }
+    }
+
+    /// Title edit spans the window (`title_edit_rect_for`), so its hint must
+    /// end two columns short of the field's right edge, as its `"  ▸ "`
+    /// prefix starts two columns in, instead of touching the window's edge.
+    #[test]
+    fn a_field_hint_keeps_the_two_column_inset_its_prefix_keeps() {
+        for language in [kettle_i18n::Language::En, kettle_i18n::Language::Es] {
+            let tr = kettle_i18n::Translator::new(language);
+            let hint = format!(
+                "(Enter {} · Esc {})",
+                tr.text(kettle_i18n::Text::EditHintApply),
+                tr.text(kettle_i18n::Text::PickerHintCancel)
+            );
+            for (width, cw) in [(1280.0, 8.4), (1203.0, 8.4), (960.0, 8.0), (2560.0, 16.8)] {
+                let field = TextFieldOverlay {
+                    picker_header: false,
+                    placeholder: String::new(),
+                    text: "renamed tab".into(),
+                    cursor_byte: 11,
+                    selection: None,
+                    horizontal_scroll: 0,
+                    rect: (0.0, 0.0, width, 32.0),
+                    prefix: crate::title_edit_prefix("Edit tab title:"),
+                    hint: hint.clone(),
+                    accent_palette: 3,
+                };
+                let (prefix, shown) = text_field_labels(&field, cw);
+                assert!(prefix.starts_with("  "), "{prefix:?}");
+                assert_eq!(shown, format!("{hint}  "), "{width}");
+                let [_, editor, slot] = text_field_rects(&field, cw);
+                assert!((slot.0 + slot.2 - width).abs() < 0.001);
+                assert!((editor.0 + editor.2 - slot.0).abs() < 0.001);
+                // The last painted glyph ends two columns inside the edge.
+                let ink_end = slot.0 + crate::display_width(&hint) as f32 * cw;
+                assert!(
+                    (width - ink_end - 2.0 * cw).abs() < 0.001,
+                    "{width}: {ink_end}"
+                );
+            }
+            // A slot too narrow for the gap and any hint shows neither.
+            let mut field = TextFieldOverlay {
+                picker_header: false,
+                placeholder: String::new(),
+                text: String::new(),
+                cursor_byte: 0,
+                selection: None,
+                horizontal_scroll: 0,
+                rect: (0.0, 0.0, 8.0 * 6.0, 26.0),
+                prefix: String::new(),
+                hint: hint.clone(),
+                accent_palette: 3,
+            };
+            assert!(text_field_labels(&field, 8.0).1.is_empty());
+            field.hint.clear();
+            field.rect.2 = 1280.0;
+            assert!(text_field_labels(&field, 8.0).1.is_empty());
         }
     }
 
@@ -479,6 +681,21 @@ mod tests {
 mod picker_header_tests {
     use super::*;
 
+    fn field(hint: &str) -> TextFieldOverlay {
+        TextFieldOverlay {
+            picker_header: true,
+            placeholder: String::new(),
+            text: "año".into(),
+            cursor_byte: 4,
+            selection: None,
+            horizontal_scroll: 0,
+            rect: (16.0, 70.0, 720.0, 30.0),
+            prefix: "  ⌘ ".into(),
+            hint: hint.into(),
+            accent_palette: 5,
+        }
+    }
+
     /// The command palette's key hint, as the UI builds it, in `tr`.
     fn palette_hint(tr: &kettle_i18n::Translator) -> String {
         use kettle_i18n::Text;
@@ -504,6 +721,108 @@ mod picker_header_tests {
             prefix: "  \u{2318} ".into(),
             hint: hint.into(),
             accent_palette: 5,
+        }
+    }
+
+    #[test]
+    fn picker_hint_fallback_preserves_complete_actions_at_exact_boundaries() {
+        for (full, middle, last, columns) in [
+            (
+                "(Enter run · Tab/↑↓ select · Esc cancel)",
+                "(Enter run · Esc cancel)",
+                "(Esc cancel)",
+                [51.0, 35.0, 23.0],
+            ),
+            (
+                "(Enter ejecutar · Tab/↑↓ seleccionar · Esc cancelar)",
+                "(Enter ejecutar · Esc cancelar)",
+                "(Esc cancelar)",
+                [63.0, 42.0, 25.0],
+            ),
+        ] {
+            for cw in [5.69, 7.25, 7.37, 8.0, 8.3, 9.6, 13.0] {
+                for (cols, expected, below) in [
+                    (columns[0], full, middle),
+                    (columns[1], middle, last),
+                    (columns[2], last, ""),
+                ] {
+                    for offset in [-0.01, 0.0, 0.01] {
+                        let mut field = field(full);
+                        field.rect.2 = cols * cw + offset;
+                        let expected = if offset < 0.0 { below } else { expected };
+                        let expected = if expected.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{expected}  ")
+                        };
+                        assert_eq!(
+                            text_field_labels(&field, cw).1,
+                            expected,
+                            "{cw}/{cols}/{offset}"
+                        );
+                        let [prefix, editor, hint] = text_field_rects(&field, cw);
+                        assert_eq!(editor.0, prefix.0 + prefix.2);
+                        assert!((editor.0 + editor.2 - hint.0).abs() < 0.001);
+                        assert!((hint.0 + hint.2 - field.rect.0 - field.rect.2).abs() < 0.001);
+                        if !expected.is_empty() {
+                            assert!(editor.2 + 0.001 >= 5.0 * cw);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picker_hint_fallback_budgets_the_entire_projected_query() {
+        let mut field = field("(Enter run · Tab/↑↓ select · Esc cancel)");
+        field.rect.2 = 168.0;
+        field.text.clear();
+        field.cursor_byte = 0;
+        assert_eq!(text_field_labels(&field, 8.0).1, "(Esc cancel)  ");
+        field.rect.2 -= 0.01;
+        assert!(text_field_labels(&field, 8.0).1.is_empty());
+        field.rect.2 = 328.0;
+        for query in ["a\u{301}", "界", "👩‍💻", "שלום abc", "año"] {
+            field.text = query.into();
+            for scroll in [0, 1, 100] {
+                field.horizontal_scroll = scroll;
+                field.cursor_byte = query.len();
+                field.selection = Some((0, query.len()));
+                let hint = text_field_labels(&field, 8.0).1;
+                assert!(hint.ends_with("Esc cancel)  "), "{query:?}: {hint:?}");
+                assert!(!hint.contains('…'));
+                let editor = text_field_rects(&field, 8.0)[1];
+                assert!(editor.2 >= (crate::display_width(query).max(1) + 2) as f32 * 8.0);
+            }
+        }
+        field.text = "long projected query including preedit ".repeat(4);
+        for cursor in [0, field.text.len()] {
+            field.cursor_byte = cursor;
+            assert!(text_field_labels(&field, 8.0).1.is_empty());
+            assert_eq!(text_field_rects(&field, 8.0)[1].2, 296.0);
+        }
+    }
+
+    #[test]
+    fn picker_hint_fallback_does_not_reinterpret_other_hint_shapes() {
+        for hint in [
+            "",
+            "plain hint",
+            "(Enter run · Other action)",
+            "Enter run · Esc cancel",
+        ] {
+            let mut field = field(hint);
+            assert_eq!(text_field_labels(&field, 8.0).1.trim_end(), hint);
+            field.rect.2 = 80.0;
+            assert!(text_field_labels(&field, 8.0).1.is_empty());
+        }
+        for cw in [0.0, -8.0, f32::INFINITY, f32::NAN] {
+            assert!(
+                text_field_labels(&field("(Enter run · Esc cancel)"), cw)
+                    .1
+                    .is_empty()
+            );
         }
     }
 

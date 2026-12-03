@@ -19,7 +19,7 @@ Text arguments must be UTF-8.
 | `kettle.theme()` | Returns the theme in effect. |
 | `kettle.send_text(text)` | Types `text` into the focused pane; a newline runs a command. |
 | `kettle.exec_action(name)` | Runs an action by its keybind name, such as `new_tab`. |
-| `kettle.notify(title, body)` | Shows a desktop notification. |
+| `kettle.notify(title, body)` | Shows an in-window toast when focused, or a desktop notification when unfocused. |
 | `kettle.set_theme(name)` | Switches the theme. |
 | `kettle.on(event, callback)` | Calls `callback` on each `event` (below). |
 | `kettle.add_menu_item(label, callback)` | Adds a right-click menu row; `callback` takes no arguments. |
@@ -87,7 +87,8 @@ that raises an error is logged and kept.
   files: `os.execute`, `os.remove`, `os.rename`, `io.open`, `io.popen`,
   `io.tmpfile` (raises an error naming the sandbox mode),
   `loadfile`, `dofile` and the like. `os.time` and `os.date` stay.
-  `require` loads only preloaded modules and modules at absolute paths.
+  `require` loads preloaded modules or bounded Lua source from owner-trusted
+  absolute paths on `package.path`.
 - `restricted` is `safe`, and `send_text` and `exec_action` return false.
 - `trusted` restores the command and file functions.
 

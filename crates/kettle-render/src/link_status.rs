@@ -4,6 +4,10 @@ use crate::{
     rects_overlap,
 };
 
+const STATUS_TEXT_PADDING: f32 = 12.0;
+const HINT_SEPARATOR: &str = " · ";
+const HINT_SEPARATOR_COLUMNS: usize = 3;
+
 /// Passive pane chrome. Bounds are shared by paint, accessibility and diagnostics;
 /// it takes no terminal cells and never moves the terminal's IME anchor.
 #[derive(Clone, Debug)]
@@ -17,6 +21,25 @@ pub struct PaneStatus {
     pub selection_hint: bool,
 }
 
+impl PaneStatus {
+    /// Add the open gesture only if the complete selection hint and gesture
+    /// can share the status line.
+    pub fn append_selection_link_gesture(&mut self, cell_width: f32, gesture: &str) {
+        let columns = status_text_columns(self.rect.2, cell_width);
+        let width =
+            display_width(&self.description) + display_width(gesture) + HINT_SEPARATOR_COLUMNS;
+        if width <= columns {
+            self.description.push_str(HINT_SEPARATOR);
+            self.description.push_str(gesture);
+            self.text.clone_from(&self.description);
+        }
+    }
+}
+
+fn status_text_columns(width: f32, cell_width: f32) -> usize {
+    ((width - STATUS_TEXT_PADDING).max(0.0) / cell_width).floor() as usize
+}
+
 pub fn link_status_layout(
     pane: Rect4,
     cell: (f32, f32),
@@ -28,7 +51,7 @@ pub fn link_status_layout(
     if cw <= 0.0 || ch <= 0.0 || pane.2 < cw * 4.0 || pane.3 < ch {
         return None;
     }
-    let columns = ((pane.2 - 12.0).max(0.0) / cw).floor() as usize;
+    let columns = status_text_columns(pane.2, cw);
     let gesture_width = display_width(gesture) + 3;
     let text = if columns > gesture_width + 3 {
         format!(
@@ -45,7 +68,9 @@ pub fn link_status_layout(
             fit_single_line_label(gesture, columns)
         )
     };
-    let width = (text.lines().map(display_width).max().unwrap_or(0) as f32 * cw + 12.0).min(pane.2);
+    let width = (text.lines().map(display_width).max().unwrap_or(0) as f32 * cw
+        + STATUS_TEXT_PADDING)
+        .min(pane.2);
     let height = text.lines().count() as f32 * ch;
     let mut rect = (pane.0, pane.1 + pane.3 - height, width, height);
     if hovered.iter().any(|link| rects_overlap(rect, *link)) {
@@ -80,16 +105,16 @@ pub fn link_status_layout(
 
 pub fn hint_legend_layout(pane: Rect4, cell: (f32, f32), legend: &str) -> Option<PaneStatus> {
     let (cw, ch) = cell;
-    if cw <= 0.0 || ch <= 0.0 || pane.2 <= 12.0 || pane.3 < ch {
+    if cw <= 0.0 || ch <= 0.0 || pane.2 <= STATUS_TEXT_PADDING || pane.3 < ch {
         return None;
     }
-    let columns = ((pane.2 - 12.0) / cw).floor() as usize;
+    let columns = status_text_columns(pane.2, cw);
     let mut lines: Vec<String> = Vec::new();
-    for segment in legend.split(" · ") {
+    for segment in legend.split(HINT_SEPARATOR) {
         if let Some(last) = lines.last_mut()
-            && display_width(last) + display_width(segment) + 3 <= columns
+            && display_width(last) + display_width(segment) + HINT_SEPARATOR_COLUMNS <= columns
         {
-            last.push_str(" · ");
+            last.push_str(HINT_SEPARATOR);
             last.push_str(segment);
         } else {
             lines.push(fit_single_line_label(segment, columns));

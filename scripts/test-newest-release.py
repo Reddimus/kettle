@@ -22,7 +22,7 @@ def release(id, tag, draft=False, prerelease=False):
 class NewestRelease(unittest.TestCase):
     def test_orders_by_version_not_by_listing_or_text(self):
         pages = [[release(1, "v5.9.0"), release(2, "v5.10.0")], [release(3, "v5.7.1")]]
-        self.assertEqual(newest_release.newest(pages), 2)
+        self.assertEqual(newest_release.newest_release(pages), ((5, 10, 0), 2))
 
     def test_skips_drafts_prereleases_and_other_tags(self):
         pages = [[
@@ -33,12 +33,12 @@ class NewestRelease(unittest.TestCase):
             release(5, "nightly"),
             release(6, "v05.7.0"),
         ]]
-        self.assertEqual(newest_release.newest(pages), 1)
+        self.assertEqual(newest_release.newest_release(pages), ((5, 6, 0), 1))
 
     def test_an_older_tag_published_last_does_not_win(self):
         # The run for v5.7.0 finishing after v5.7.1 sees both published.
         pages = [[release(11, "v5.7.0"), release(12, "v5.7.1")]]
-        self.assertEqual(newest_release.newest(pages), 12)
+        self.assertEqual(newest_release.newest_release(pages), ((5, 7, 1), 12))
 
     def test_no_qualifying_release_fails_without_output(self):
         with tempfile.TemporaryDirectory() as tmp:

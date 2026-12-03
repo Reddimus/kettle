@@ -448,6 +448,34 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     }
 }
 
+struct EmptyProcessTree;
+
+static EMPTY_PROCESS_TREE: EmptyProcessTree = EmptyProcessTree;
+
+impl ProcessTree for EmptyProcessTree {
+    fn refresh(&mut self) {}
+
+    fn parent_of(&self, _pid: u32) -> Option<u32> {
+        None
+    }
+
+    fn argv_of(&self, _pid: u32) -> Option<Vec<String>> {
+        None
+    }
+
+    fn all_pids(&self) -> Vec<u32> {
+        Vec::new()
+    }
+}
+
+fn detect_remote_with_init(
+    child_pid: u32,
+    init: impl FnOnce() -> Option<sysinfo::System>,
+) -> Option<RemoteContext> {
+    let mut sys = init()?;
+    detect_remote_with(child_pid, &mut sys)
+}
+
 /// Detect the remote-session context for the pane rooted at `child_pid`.
 ///
 /// Walks the process tree breadth-first from `child_pid` (the process
@@ -464,8 +492,7 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
 /// prefer [`detect_remote_with`] or [`RemoteScanner`], which reuse their
 /// process snapshot across calls.
 pub fn detect_remote(child_pid: u32) -> Option<RemoteContext> {
-    let mut sys = sysinfo::System::new();
-    detect_remote_with(child_pid, &mut sys)
+    detect_remote_with_init(child_pid, || sysinfo::System::new().ok())
 }
 
 /// Same as [`detect_remote`] but reuses a caller-owned
@@ -488,7 +515,7 @@ pub fn detect_remote_with(child_pid: u32, sys: &mut sysinfo::System) -> Option<R
 /// `detect_remote` / `detect_remote_with` are kept for one-shot callers and
 /// existing tests.
 pub struct RemoteScanner {
-    sys: sysinfo::System,
+    sys: Option<sysinfo::System>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     rooted: RootedProcessTree,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -507,7 +534,10 @@ impl Default for RemoteScanner {
 impl RemoteScanner {
     pub fn new() -> Self {
         Self {
-            sys: sysinfo::System::new(),
+            // Initialized lazily on the first full-snapshot refresh so rooted
+            // Linux/macOS walks avoid OS-wide setup and snapshot init failure
+            // degrades cleanly instead of panicking.
+            sys: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             rooted: RootedProcessTree::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -518,16 +548,28 @@ impl RemoteScanner {
         }
     }
 
-    /// Refresh the cross-platform full process snapshot and rebuild the
-    /// parent→children index. Preserved for one-shot callers that do not know
-    /// their roots; Kettle's app loop uses [`Self::refresh_roots`] instead.
-    pub fn refresh(&mut self) {
-        self.sys.refresh();
-        self.index = build_children_index(&self.sys);
+    fn refresh_sysinfo_with(&mut self, init: impl FnOnce() -> Option<sysinfo::System>) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.use_rooted = false;
         }
+        if self.sys.is_none() {
+            self.sys = init();
+        }
+        let Some(sys) = self.sys.as_mut() else {
+            self.index.clear();
+            return false;
+        };
+        sys.refresh();
+        self.index = build_children_index(sys);
+        true
+    }
+
+    /// Refresh the cross-platform full process snapshot and rebuild the
+    /// parent→children index. Preserved for one-shot callers that do not know
+    /// their roots; Kettle's app loop uses [`Self::refresh_roots`] instead.
+    pub fn refresh(&mut self) {
+        let _ = self.refresh_sysinfo_with(|| sysinfo::System::new().ok());
     }
 
     /// Refresh the process snapshot for the pane roots that will be queried.
@@ -555,8 +597,7 @@ impl RemoteScanner {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (roots, budget);
-            self.refresh();
-            true
+            self.refresh_sysinfo_with(|| sysinfo::System::new().ok())
         }
     }
 
@@ -600,10 +641,15 @@ impl RemoteScanner {
         let tree: &dyn ProcessTree = if self.use_rooted {
             &self.rooted
         } else {
-            &self.sys
+            self.sys
+                .as_ref()
+                .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let tree: &dyn ProcessTree = &self.sys;
+        let tree: &dyn ProcessTree = self
+            .sys
+            .as_ref()
+            .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys);
 
         detect_root_in_index_with_scratch(
             child_pid,
@@ -645,10 +691,15 @@ impl RemoteScanner {
         let tree: &dyn ProcessTree = if self.use_rooted {
             &self.rooted
         } else {
-            &self.sys
+            self.sys
+                .as_ref()
+                .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let tree: &dyn ProcessTree = &self.sys;
+        let tree: &dyn ProcessTree = self
+            .sys
+            .as_ref()
+            .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys);
         find_foreground_composer_in_index_with_scratch(
             child_pid,
             tree,
@@ -668,17 +719,12 @@ impl RemoteScanner {
 
     fn tree(&self) -> &dyn ProcessTree {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            if self.use_rooted {
-                &self.rooted
-            } else {
-                &self.sys
-            }
+        if self.use_rooted {
+            return &self.rooted;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            &self.sys
-        }
+        self.sys
+            .as_ref()
+            .map_or(&EMPTY_PROCESS_TREE as &dyn ProcessTree, |sys| sys)
     }
 }
 
@@ -1203,7 +1249,7 @@ pub(crate) fn spawn_detached_shell(script: &str, extra_args: usize) -> u32 {
 /// Linux sysinfo trims each argument, so the script is compared trimmed.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn wait_for_detached_exec(pid: u32, script: &str) {
-    let mut processes = sysinfo::System::new();
+    let mut processes = sysinfo::System::new().expect("sysinfo System");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         ProcessTree::refresh(&mut processes);
@@ -1228,7 +1274,7 @@ pub(crate) fn wait_for_detached_exec(pid: u32, script: &str) {
 /// than `pkill` and `/bin/kill`, which the Nix build sandbox does not have.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn kill_detached_shell(pid: u32) {
-    let mut processes = sysinfo::System::new();
+    let mut processes = sysinfo::System::new().expect("sysinfo System");
     ProcessTree::refresh(&mut processes);
     let children = processes
         .all_pids()
@@ -1419,7 +1465,7 @@ impl LinuxProcessTree {
                             }
                         }
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) if is_proc_unavailable(&error) => {}
                     Err(_) => complete = false,
                 }
             }
@@ -1500,6 +1546,16 @@ enum ProcFileRead {
 }
 
 #[cfg(target_os = "linux")]
+fn is_proc_unavailable(error: &std::io::Error) -> bool {
+    // `<asm-generic/errno-base.h>`: universal across Linux architectures.
+    const LINUX_ESRCH: i32 = 3;
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+    ) || error.raw_os_error() == Some(LINUX_ESRCH)
+}
+
+#[cfg(target_os = "linux")]
 fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> ProcFileRead {
     use std::io::Read;
 
@@ -1510,17 +1566,19 @@ fn read_proc_file_charged(path: &std::path::Path, total_bytes: &mut u64) -> Proc
     }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return ProcFileRead::Unavailable;
-        }
+        Err(error) if is_proc_unavailable(&error) => return ProcFileRead::Unavailable,
         Err(_) => return ProcFileRead::Incomplete,
     };
     let mut bytes = Vec::with_capacity(usize::try_from(limit.min(8192)).unwrap_or(8192));
     let mut reader = file.take(limit);
     let result = reader.read_to_end(&mut bytes);
     *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-    if result.is_err() {
-        ProcFileRead::Incomplete
+    if let Err(error) = result {
+        if is_proc_unavailable(&error) {
+            ProcFileRead::Unavailable
+        } else {
+            ProcFileRead::Incomplete
+        }
     } else if bytes.len() as u64 == limit {
         // EOF is unproven. Keep per-file truncation separate from a spent
         // shared budget, while charging every byte in either case.
@@ -2701,18 +2759,19 @@ pub fn detect_ssh(argv: &[String]) -> Option<RemoteContext> {
     options.unreproducible |= config_unreproducible;
     let host = target?.to_owned();
     let user = flag_user;
-    if host.is_empty() {
+    if host.is_empty() || host.starts_with('-') {
         return None;
     }
-    // SECURITY: reject any host/user that carries a control
-    // char or escapes the conservative per-field charset, so a token that could
-    // break out of the auto-executed Reconnect command never becomes a
-    // RemoteContext. The reconnect client receives these as literal arguments.
+    // SECURITY: reject any host/user that carries a control char, begins with
+    // `-` (which OpenSSH would interpret as a flag when spawned), or escapes
+    // the conservative per-field charset, so a token that could break out of
+    // the auto-executed Reconnect command never becomes a RemoteContext. The
+    // reconnect client receives these as literal arguments.
     if !field_is_safe(&host, SSH_HOST_EXTRA) {
         return None;
     }
     if let Some(u) = &user
-        && !field_is_safe(u, SSH_USER_EXTRA)
+        && (u.is_empty() || u.starts_with('-') || !field_is_safe(u, SSH_USER_EXTRA))
     {
         return None;
     }
@@ -2920,9 +2979,10 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
     // kubectl's namespace, `-u user` is a uid inside the container: whichever
     // of those names part of the ENDPOINT is captured, the rest are consumed
     // so their values never pass for the container itself.
+    let mut options_enabled = true;
     while i < argv.len() {
         let a = &argv[i];
-        if a == "--" {
+        if options_enabled && a == "--" {
             // What follows `--` is NOT the same thing for every CLI, and
             // guessing costs an endpoint:
             //
@@ -2944,10 +3004,11 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
             {
                 break;
             }
+            options_enabled = false;
             i += 1;
             continue;
         }
-        if let Some(flag) = a.strip_prefix("--") {
+        if options_enabled && let Some(flag) = a.strip_prefix("--") {
             i += apply_long_option(
                 flag,
                 argv.get(i + 1).map(String::as_str),
@@ -2956,7 +3017,8 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
             );
             continue;
         }
-        if let Some(bundle) = a.strip_prefix('-').filter(|rest| !rest.is_empty()) {
+        if options_enabled && let Some(bundle) = a.strip_prefix('-').filter(|rest| !rest.is_empty())
+        {
             i += apply_short_option(
                 runtime,
                 bundle,
@@ -2993,11 +3055,15 @@ pub fn detect_container(argv: &[String]) -> Option<RemoteContext> {
     if parse.implicit_name {
         return None;
     }
-    // SECURITY: reject a container token that carries a control char or
-    // escapes the conservative charset, so it can never become a RemoteContext
-    // whose reconnect command the caller spawns directly.
+    // SECURITY: reject an empty container token, a token starting with `-`
+    // (which the runtime would parse as a flag), or one that carries a control
+    // char or escapes the conservative charset, so it can never become a
+    // RemoteContext whose reconnect command the caller spawns directly.
     let container = parse.container?;
-    if !field_is_safe(&container, CONTAINER_EXTRA) {
+    if container.is_empty()
+        || container.starts_with('-')
+        || !field_is_safe(&container, CONTAINER_EXTRA)
+    {
         return None;
     }
     parse.options.executable = absolute_client_executable(&argv[0]);
@@ -3365,7 +3431,11 @@ pub fn clone_session_command(ctx: &RemoteContext) -> Option<SessionCommand> {
             user,
             options,
         } => {
-            if options.unreproducible || has_control_char(host) {
+            if options.unreproducible
+                || host.is_empty()
+                || host.starts_with('-')
+                || has_control_char(host)
+            {
                 return None;
             }
             if options
@@ -3403,7 +3473,7 @@ pub fn clone_session_command(ctx: &RemoteContext) -> Option<SessionCommand> {
                 }
             }
             let destination = if let Some(u) = user {
-                if has_control_char(u) {
+                if u.is_empty() || u.starts_with('-') || has_control_char(u) {
                     return None;
                 }
                 format!("{u}@{host}")
@@ -3424,6 +3494,8 @@ pub fn clone_session_command(ctx: &RemoteContext) -> Option<SessionCommand> {
                     .config
                     .as_deref()
                     .is_some_and(|path| !connection_path_is_absolute(path))
+                || container.is_empty()
+                || container.starts_with('-')
                 || has_control_char(container)
             {
                 return None;
@@ -4091,6 +4163,56 @@ mod tests {
         assert!(!tree.refresh_from(&root, &[10]));
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_proc_scanner_treats_permission_denied_child_as_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "kettle-proc-eacces-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // Pane 10 runs a normal ssh session; pane 20 has an unreadable child 21.
+        let p10_task = root.join("10/task/10");
+        let p11 = root.join("11");
+        let p20_task = root.join("20/task/20");
+        let p21_task = root.join("21/task/21");
+        std::fs::create_dir_all(&p10_task).unwrap();
+        std::fs::create_dir_all(&p11).unwrap();
+        std::fs::create_dir_all(&p20_task).unwrap();
+        std::fs::create_dir_all(&p21_task).unwrap();
+        std::fs::write(root.join("10/cmdline"), b"bash\0").unwrap();
+        std::fs::write(p10_task.join("children"), b"11\n").unwrap();
+        std::fs::write(p11.join("cmdline"), b"ssh\0prod\0").unwrap();
+        std::fs::write(root.join("20/cmdline"), b"bash\0").unwrap();
+        std::fs::write(p20_task.join("children"), b"21\n").unwrap();
+        std::fs::write(root.join("21/cmdline"), b"sudo\0").unwrap();
+        let locked_children = p21_task.join("children");
+        std::fs::write(&locked_children, b"").unwrap();
+        std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Root / CAP_DAC_OVERRIDE bypasses 0o000 permissions; skip if still readable.
+        if std::fs::File::open(&locked_children).is_ok() {
+            let _ =
+                std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+
+        let mut tree = LinuxProcessTree::default();
+        let complete = tree.refresh_from(&root, &[10, 20]);
+        std::fs::set_permissions(&locked_children, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let p11_argv = tree.entries.get(&11).and_then(|e| e.argv.clone());
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(complete, "unreadable child must not fail sibling panes");
+        assert_eq!(p11_argv, Some(vec!["ssh".to_string(), "prod".to_string()]));
     }
 
     #[cfg(target_os = "linux")]
@@ -6683,7 +6805,7 @@ mod tests {
                 ("HOME", Some("/profiles/prod"))
             ]
         );
-        let sys = sysinfo::System::new();
+        let sys = sysinfo::System::new().expect("sysinfo System");
         let environment = sys
             .connection_environment_of(pid, names)
             .expect("full-snapshot adapter environment");
@@ -6799,22 +6921,44 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "subprocess fixture for deleted-client tests"]
+    fn deleted_client_fixture_child() {
+        // Block on the piped stdin until the parent drops or kills this child,
+        // without spawning a descendant. Bound the wait if run directly under
+        // `--ignored` with an interactive stdin.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1];
+            loop {
+                match std::io::Read::read(&mut std::io::stdin(), &mut buf) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        let _ = done_rx.recv_timeout(std::time::Duration::from_secs(30));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn spawn_deleted_client_fixture(
         executable: &std::path::Path,
         invocation: &str,
     ) -> std::process::Child {
-        // Not a copy of sleep: uutils coreutils (Ubuntu 25.10 and later) is one
-        // multi-call binary that picks its tool from argv[0], so a copy named
-        // ssh exits at once. A copied shell keeps its own image while it waits.
-        // Found on PATH, since build sandboxes such as Nix have no /bin/bash.
-        let shell = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|dir| dir.join("bash"))
-            .find(|candidate| candidate.is_file())
-            .expect("bash on PATH");
-        std::fs::copy(&shell, executable).unwrap();
+        // Copy this test binary instead of a system utility such as sleep or
+        // bash: uutils coreutils picks its tool from argv[0] so a copy named
+        // ssh exits at once, sandboxes such as Nix have no /bin/bash, and
+        // macOS AMFI terminates copied Apple platform arm64e binaries with
+        // SIGKILL. Unlink any prior file first so macOS allocates a fresh
+        // vnode instead of reusing a cached code signature on overwrite.
+        let current_exe = std::env::current_exe().expect("test binary path");
+        match std::fs::remove_file(executable) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("remove prior client fixture: {error}"),
+        }
+        std::fs::copy(&current_exe, executable).unwrap();
         use std::os::unix::process::CommandExt;
         // A child another test thread forks while the copy is still open for
         // writing holds that descriptor until it execs, and exec then fails
@@ -6823,10 +6967,20 @@ mod tests {
         loop {
             match std::process::Command::new(executable)
                 .arg0(invocation)
-                // Bash's builtin blocks on the pipe retained by Child, without
-                // starting a descendant that could outlive the cleanup guard.
-                .args(["-c", "read -r -t 30; :", "box"])
+                // `box` is the SSH destination operand; the second operand
+                // starts the remote command, so `detect_ssh` ignores the
+                // trailing libtest flags while libtest runs only the exact
+                // ignored fixture without spawning descendants.
+                .args([
+                    "box",
+                    "tests::deleted_client_fixture_child",
+                    "--exact",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
                 .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
             {
                 Ok(child) => return child,
@@ -6870,6 +7024,19 @@ mod tests {
             }
             assert!(stop.0.try_wait().unwrap().is_none(), "fixture exited early");
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if descendants.is_empty() {
+            assert!(tree.refresh_roots_within(&[stop.0.id()], std::time::Duration::from_secs(1)));
+            let context = detect_in_tree(stop.0.id(), &mut tree).expect("fixture detected as ssh");
+            let command = clone_session_command(&context).expect("fixture command cloned");
+            assert_eq!(
+                std::path::Path::new(&command.program)
+                    .canonicalize()
+                    .unwrap(),
+                executable.canonicalize().unwrap()
+            );
+            assert_eq!(command.argv0.as_deref(), Some("ssh"));
+            assert_eq!(command.args, ["box"]);
         }
         drop(stop);
         assert!(
@@ -7050,15 +7217,25 @@ mod tests {
         let expected = std::env::current_exe().unwrap().canonicalize().unwrap();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
+            // Other tests in this binary start and reap children of this
+            // process, so one walk can find a child gone between listing it
+            // and reading it, and report itself incomplete. This test is
+            // about the executable path, so it retries the walk.
             let mut tree = super::RootedProcessTree::default();
-            assert!(tree.refresh_roots_within(&[pid], std::time::Duration::from_secs(5)));
+            let complete = (0..20).any(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                tree.refresh_roots_within(&[pid], std::time::Duration::from_secs(5))
+            });
+            assert!(complete, "no complete walk of this process in 20 tries");
             let executable = tree.executable_of(pid).expect("native executable path");
             assert_eq!(
                 std::path::Path::new(&executable).canonicalize().unwrap(),
                 expected
             );
         }
-        let mut sys = sysinfo::System::new();
+        let mut sys = sysinfo::System::new().expect("sysinfo System");
         ProcessTree::refresh(&mut sys);
         let executable = sys.executable_of(pid).expect("sysinfo executable path");
         assert_eq!(
@@ -8082,5 +8259,102 @@ mod tests {
                 assert!(shell_launch_is_interactive(&args), "{args:?}");
             }
         }
+    }
+
+    #[test]
+    fn regression_leading_dash_host_user_or_container_is_rejected() {
+        for args in [
+            ["ssh", "-l", "-F.sshconfig", "box"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["ssh", "--", "-F.sshconfig"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["docker", "exec", "-it", "--", "-privileged", "/bin/sh"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["lxc-attach", "-n", "--privileged"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        ] {
+            if args[0] == "ssh" {
+                assert!(detect_ssh(&args).is_none(), "{args:?}");
+            } else {
+                assert!(detect_container(&args).is_none(), "{args:?}");
+            }
+        }
+
+        for context in [
+            RemoteContext::Ssh {
+                host: "-F.sshconfig".into(),
+                user: None,
+                options: SshOptions::default(),
+            },
+            RemoteContext::Ssh {
+                host: String::new(),
+                user: None,
+                options: SshOptions::default(),
+            },
+            RemoteContext::Ssh {
+                host: "box".into(),
+                user: Some("-oProxyCommand=id".into()),
+                options: SshOptions::default(),
+            },
+            RemoteContext::Ssh {
+                host: "box".into(),
+                user: Some(String::new()),
+                options: SshOptions::default(),
+            },
+            RemoteContext::Container {
+                runtime: ContainerRuntime::Docker,
+                container: "--privileged".into(),
+                options: ContainerOptions::default(),
+            },
+            RemoteContext::Container {
+                runtime: ContainerRuntime::Podman,
+                container: String::new(),
+                options: ContainerOptions::default(),
+            },
+        ] {
+            assert!(clone_session_command(&context).is_none(), "{context:?}");
+        }
+    }
+
+    #[test]
+    fn detect_remote_returns_none_when_sysinfo_init_fails() {
+        assert_eq!(detect_remote_with_init(std::process::id(), || None), None);
+    }
+
+    #[test]
+    fn remote_scanner_handles_sysinfo_init_failure_and_recovers() {
+        let pid = std::process::id();
+        let mut scanner = RemoteScanner::new();
+        // Before any refresh, queries degrade cleanly without panicking.
+        assert_eq!(scanner.detect_root(pid), None);
+        assert_eq!(scanner.foreground_shell(pid), None);
+        assert_eq!(scanner.process(pid), None);
+        assert_eq!(scanner.foreground_composer(pid), None);
+        assert_eq!(scanner.shell_cwd(pid), None);
+
+        // Seed stale index state, then simulate a failed sysinfo snapshot init.
+        scanner.index.insert(0, vec![pid]);
+        assert!(!scanner.refresh_sysinfo_with(|| None));
+        assert!(
+            scanner.index.is_empty(),
+            "failed sysinfo init must clear stale index entries"
+        );
+        assert_eq!(scanner.detect_root(pid), None);
+        assert_eq!(scanner.foreground_shell(pid), None);
+        assert_eq!(scanner.process(pid), None);
+        assert_eq!(scanner.foreground_composer(pid), None);
+        assert_eq!(scanner.shell_cwd(pid), None);
+
+        // A later refresh recovers once sysinfo snapshot creation succeeds.
+        assert!(scanner.refresh_sysinfo_with(|| sysinfo::System::new().ok()));
+        assert!(scanner.process(pid).is_some());
     }
 }

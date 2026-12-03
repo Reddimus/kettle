@@ -114,6 +114,151 @@ pub fn horizontal_tab_content_layout(
     }
 }
 
+/// A strip's only tab, whose close button shows on hover alone. The title
+/// lane is the same at rest and on hover, so the centred title holds still
+/// when the button appears: it keeps clear of the button's slot at the
+/// trailing end and gives up as much at the leading end, so the lane stays
+/// centred on the tab as the resting title always was. Only the hovered
+/// tab gets the `close` rect the button paints and hit-tests in.
+pub fn hover_close_tab_content_layout(
+    segment: Rect4,
+    hovered: bool,
+    close_enabled: bool,
+    activity_lane: f32,
+    label: &str,
+    cell_width: f32,
+) -> HorizontalTabContent {
+    let mut content = horizontal_tab_content_layout(
+        segment,
+        true,
+        close_enabled,
+        activity_lane,
+        label,
+        None,
+        cell_width,
+    );
+    let (x, _, w, _) = segment;
+    let (left, y, width, h) = content.title;
+    let right = left + width;
+    let left = left.max(x + (x + w - right)).min(right);
+    content.title = (left, y, right - left, h);
+    if !hovered {
+        content.close = (x + w, y, 0.0, 0.0);
+    }
+    content
+}
+
+/// Compact shortcut overlay pill anchored inside the leading edge of a
+/// visible horizontal tab, vertically aligned with its title lane. Painted over
+/// the tab surface when holding a go-to-tab modifier so resting tabs never
+/// reserve inline hint width or shift titles.
+pub fn tab_peek_badge_rect(
+    segment: Rect4,
+    inset_pill: bool,
+    label: &str,
+    cell: (f32, f32),
+    scale: f32,
+) -> Option<Rect4> {
+    let (sx, sy, sw, sh) = segment;
+    let scale = scale.max(0.5);
+    if label.is_empty()
+        || !sx.is_finite()
+        || !sy.is_finite()
+        || !sw.is_finite()
+        || !sh.is_finite()
+        || sx < -1000.0
+        || sw <= 0.0
+        || sh <= 0.0
+    {
+        return None;
+    }
+    let base = if inset_pill {
+        tab_pill_rect(segment, scale)
+    } else {
+        segment
+    };
+    let (bx, by, bw, bh) = base;
+    let (vert_top, vert_h) = if inset_pill {
+        tab_pill_text_span(sy, sh, scale, false)
+    } else {
+        (by, bh)
+    };
+    let lead = (if inset_pill { 5.0 } else { 6.0 } * scale).round();
+    let pad_x = (5.0 * scale).round().max(3.0);
+    let pad_y = (1.5 * scale).round().max(1.0);
+    let text_w = (display_width(label).max(1) as f32 * cell.0.max(1.0)).ceil();
+    let line_h = cell.1.max(1.0);
+    let mut pill_h = (line_h + pad_y * 2.0).min((vert_h - 2.0 * scale).max(1.0));
+    // A pill tab's title is centred in the whole tab, not in the span above
+    // the active tab's accent, so the badge centres on the title's text line
+    // (as `tab_label_origin` places it in `tab_pill_title_lane`) and gives up
+    // padding rather than reach into the accent's room.
+    let line_mid = if inset_pill {
+        let lane = tab_pill_title_lane(segment, scale, false, line_h);
+        let mid = lane.1 + ((lane.3 - line_h) * 0.5).max(0.0) + line_h * 0.5;
+        let room = (mid - vert_top).min(vert_top + vert_h - mid) * 2.0;
+        pill_h = pill_h.min(room.max(line_h));
+        mid
+    } else {
+        vert_top + vert_h * 0.5
+    };
+    let pill_h = pill_h.round().max(1.0);
+    let pill_w = (text_w + pad_x * 2.0).max(pill_h).round();
+    if lead + pill_w + (4.0 * scale).round() > bw {
+        return None;
+    }
+    let x = (bx + lead).round();
+    let top = vert_top.ceil();
+    let y = (line_mid - pill_h * 0.5)
+        .round()
+        .clamp(top, (vert_top + vert_h - pill_h).floor().max(top));
+    Some((x, y, pill_w, pill_h))
+}
+
+/// Contrast-verified accent fill and WCAG AA text ink for one tab peek badge
+/// over `tab_background` (`tab_backing`).
+pub(crate) fn tab_peek_badge_colors(
+    theme: &kettle_config::Theme,
+    accent: Rgb,
+    tab_background: Rgb,
+    tab_backing: crate::color::Backing,
+    colors: &mut crate::chrome::Colors,
+) -> (Rgb, Rgb) {
+    let chip = crate::color::with_min_contrast_on_backing(
+        crate::color::with_min_contrast(accent, tab_background, 1.8),
+        tab_backing,
+        1.8,
+    );
+    let on_ink = if crate::color::contrast_ratio(theme.foreground, chip)
+        >= crate::color::contrast_ratio(theme.background, chip)
+    {
+        theme.foreground
+    } else {
+        theme.background
+    };
+    let text = colors.text(on_ink, chip);
+    (chip, text)
+}
+
+/// Rounded pill quad for one tab peek badge blended smoothly from
+/// `tab_background` to `fill` by `alpha` (`0.0..=1.0`).
+pub(crate) fn push_tab_peek_badge_quads(
+    quads: &mut Vec<QuadInstance>,
+    badge: Rect4,
+    fill: Rgb,
+    tab_background: Rgb,
+    alpha: f32,
+    scale: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let painted = crate::color::over(tab_background, fill, f64::from(alpha), false);
+    let radius = (badge.3 * 0.35).min(6.0 * scale.max(0.5));
+    rounded_fill(quads, badge, radius, (true, true), (painted, 1.0), None);
+}
+
 /// Where a tab's `kind` activity marker draws: a box of [`marker_side`]
 /// device pixels whose right edge leaves the lane's gap before the title text
 /// at `label_left`, centred on the title line. `None` when the box would not
@@ -287,8 +432,12 @@ pub(crate) fn activity_marker_quads(
 
 /// Anchor to the actual control while keeping tooltips outside the header.
 /// The GNOME header's `+` leads the strip, so its tooltip hangs under it
-/// rather than at the far end where every other strip keeps `+`.
+/// rather than at the far end where every other strip keeps `+`. A control
+/// the UI names (`tooltip_anchor`) anchors it instead.
 pub(crate) fn tooltip_anchor(bar: &TabBar) -> Rect4 {
+    if let Some(anchor) = bar.tooltip_anchor {
+        return anchor;
+    }
     if bar.in_titlebar && !bar.linux_header {
         if bar.hovered_new_tab && !bar.pressed_new_tab {
             return bar.new_tab;
@@ -297,11 +446,20 @@ pub(crate) fn tooltip_anchor(bar: &TabBar) -> Rect4 {
             return bar.new_tab_menu;
         }
     }
-    if bar.hovered_settings && !bar.pressed_settings && bar.settings.2 > 0.0 {
-        return (bar.settings.0, bar.band.1, bar.settings.2, bar.band.3);
-    }
     if bar.linux_header && bar.hovered_new_tab && !bar.pressed_new_tab && bar.new_tab.2 > 0.0 {
         return (bar.new_tab.0, bar.band.1, bar.new_tab.2, bar.band.3);
+    }
+    if bar.linux_header
+        && bar.hovered_linux_new_tab_split_menu
+        && !bar.pressed_linux_new_tab_split_menu
+        && bar.linux_new_tab_split_menu.2 > 0.0
+    {
+        return (
+            bar.linux_new_tab_split_menu.0,
+            bar.band.1,
+            bar.linux_new_tab_split_menu.2,
+            bar.band.3,
+        );
     }
     if bar.hovered_search && !bar.pressed_search && bar.search.2 > 0.0 {
         return (bar.search.0, bar.band.1, bar.search.2, bar.band.3);
@@ -322,12 +480,108 @@ pub(crate) fn tooltip_rect(
     let w = (text.0 + 16.0 * scale).min(surface.0);
     let h = (text.1 + 8.0 * scale).min(surface.1);
     let x = (band.0 + band.2 - w - 8.0 * scale).clamp(0.0, (surface.0 - w).max(0.0));
-    let y = if band.1 < surface.1 * 0.5 {
+    let (below, _) = tooltip_side(band, surface, scale);
+    let y = if below {
         band.1 + band.3 + 4.0 * scale
     } else {
         band.1 - h - 4.0 * scale
     };
     (x, y.clamp(0.0, (surface.1 - h).max(0.0)), w, h)
+}
+
+/// The side of `anchor` a tooltip goes on, the one with more room in the
+/// window (below on a tie), and the height it has there.
+pub(crate) fn tooltip_side(anchor: Rect4, surface: (f32, f32), scale: f32) -> (bool, f32) {
+    let gap = 4.0 * scale;
+    let below = surface.1 - (anchor.1 + anchor.3) - gap;
+    let above = anchor.1 - gap;
+    if below >= above {
+        (true, below)
+    } else {
+        (false, above)
+    }
+}
+
+/// The most lines of `line_height` a tooltip hung from `anchor` shows: what
+/// fits on the side [`tooltip_rect`] puts it, the one with more room, so it
+/// never leaves the window or covers the control it names. At least one.
+/// The renderer wraps it at the window's width, less its padding, first, so
+/// this cap is the last resort of a text the window cannot hold.
+pub(crate) fn tooltip_max_lines(
+    anchor: Rect4,
+    surface: (f32, f32),
+    line_height: f32,
+    scale: f32,
+) -> usize {
+    let (_, room) = tooltip_side(anchor, surface, scale);
+    ((room - 8.0 * scale) / line_height.max(1.0))
+        .floor()
+        .max(1.0) as usize
+}
+
+/// Shape `text` into `buffer`, wrapped at the width it is given, in at most
+/// `max_lines` lines. A longer text keeps what its first lines hold, cut
+/// between graphemes, and ends with an ellipsis, preserving an optional
+/// trailing shortcut `suffix` when present at the end of `text`.
+pub(crate) fn shape_tooltip<'a>(
+    font_system: &mut glyphon::FontSystem,
+    buffer: &mut glyphon::Buffer,
+    text: &str,
+    suffix: Option<&str>,
+    attrs: &glyphon::Attrs<'a>,
+    emoji_family: Option<&'a str>,
+    max_lines: usize,
+) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let max_lines = max_lines.max(1);
+    let mut shape = |buffer: &mut glyphon::Buffer, text: &str| {
+        crate::fonts::set_chrome_text(buffer, text, attrs, emoji_family);
+        buffer.shape_until_scroll(font_system, false);
+        buffer.layout_runs().count()
+    };
+    if shape(buffer, text) <= max_lines {
+        return;
+    }
+    let suffix = suffix
+        .filter(|s| !s.is_empty() && text.ends_with(s))
+        .unwrap_or("");
+    let body = &text[..text.len() - suffix.len()];
+    // Where the last line that fits ends, within the non-suffix body.
+    let mut end = buffer
+        .layout_runs()
+        .nth(max_lines - 1)
+        .filter(|run| run.line_i == 0)
+        .and_then(|run| run.glyphs.iter().map(|glyph| glyph.end).max())
+        .unwrap_or(0)
+        .min(body.len());
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let full_kept = body[..end].trim_end();
+    if shape(buffer, &format!("{full_kept}\u{2026}{suffix}")) <= max_lines {
+        return;
+    }
+    let starts: Vec<usize> = full_kept.grapheme_indices(true).map(|(i, _)| i).collect();
+    let (mut lo, mut hi, mut best) = (0usize, starts.len(), None);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = format!("{}\u{2026}{suffix}", full_kept[..starts[mid]].trim_end());
+        if shape(buffer, &candidate) <= max_lines {
+            best = Some(mid);
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if let Some(best) = best {
+        let candidate = format!("{}\u{2026}{suffix}", full_kept[..starts[best]].trim_end());
+        shape(buffer, &candidate);
+        return;
+    }
+    if !suffix.is_empty() && shape(buffer, suffix.trim_start()) <= max_lines {
+        return;
+    }
+    shape(buffer, "\u{2026}");
 }
 
 pub(crate) fn tab_label_origin(lane: Rect4, label: &str, cell: (f32, f32)) -> (f32, f32) {
@@ -408,19 +662,19 @@ pub(crate) fn rounded_fill(
 }
 
 /// What a tab's title sits on: the terminal's colour on the active tab, the
-/// strip's hover fill on a hovered horizontal tab, the strip otherwise. The
-/// painter fills with it and resolves the tab's text against it.
+/// strip's hover fill on a hovered tab, the strip otherwise. The painter fills
+/// with it and resolves the tab's text against it.
 pub(crate) fn tab_title_background(
     active: bool,
     hovered: bool,
-    vertical: bool,
+    _vertical: bool,
     active_bg: Rgb,
     strip: Rgb,
     foreground: Rgb,
 ) -> Rgb {
     if active {
         active_bg
-    } else if hovered && !vertical {
+    } else if hovered {
         crate::chrome::strip_hover(strip, foreground, false)
     } else {
         strip
@@ -456,13 +710,179 @@ pub(crate) fn header_hairline(strip: Rgb, canvas: Rgb, foreground: Rgb) -> Rgb {
     )
 }
 
+/// Whether `bar`'s active and hovered tabs paint as pills inset in the
+/// strip: a macOS title bar strip or a GNOME header with tabs. Their hit
+/// rects still span the whole band; only the paint floats, so the tabs'
+/// edges never line up with the vertical pane splits below the strip.
+pub(crate) fn inset_pill_tabs(bar: &TabBar) -> bool {
+    bar.in_titlebar && !bar.lone_title
+}
+
+/// Gap between a pill and the band's top and bottom edges at 1x.
+const TAB_PILL_V_PAD: f32 = 4.0;
+/// Gap between a pill and its tab's leading and trailing edges at 1x.
+const TAB_PILL_H_PAD: f32 = 3.0;
+/// Corner radius of a pill, and of the strip's other rounded fills, at 1x.
+const TAB_PILL_RADIUS: f32 = 6.0;
+/// Smallest side a pill shrinks to on a tiny tab, at 1x.
+const TAB_PILL_MIN: f32 = 4.0;
+
+/// The pill a title bar tab paints inside its hit rect `tab`: inset
+/// [`TAB_PILL_V_PAD`] from the band's top and bottom and [`TAB_PILL_H_PAD`]
+/// from the tab's sides, in whole device pixels. The insets shrink on a tiny
+/// tab so the pill keeps at least [`TAB_PILL_MIN`] points per side. The
+/// insets are symmetric, so the pill shares the tab's centre and the title
+/// and close glyph centred in the tab stay centred in it.
+pub(crate) fn tab_pill_rect(tab: Rect4, scale: f32) -> Rect4 {
+    let (x, y, w, h) = tab;
+    let min = TAB_PILL_MIN * scale;
+    let v = (TAB_PILL_V_PAD * scale)
+        .round()
+        .min(((h - min) * 0.5).max(0.0).floor());
+    let hp = (TAB_PILL_H_PAD * scale)
+        .round()
+        .min(((w - min) * 0.5).max(0.0).floor());
+    (x + hp, y + v, w - hp * 2.0, h - v * 2.0)
+}
+
+/// The active pill's accent: a bar `2` device pixels per point thick on the
+/// pill's terminal-facing edge, inset from that edge by the same amount and
+/// from its sides by the corner radius, so it stays on the pill's straight
+/// run and never reaches the strip's edge. `None` on a pill too small for it.
+pub(crate) fn tab_pill_accent_rect(pill: Rect4, scale: f32, bottom_strip: bool) -> Option<Rect4> {
+    let (x, y, w, h) = pill;
+    let thickness = (2.0 * scale).round().max(1.0);
+    let inset = (2.0 * scale).round();
+    let radius = (TAB_PILL_RADIUS * scale).min(w * 0.5).min(h * 0.5);
+    let width = w - radius * 2.0;
+    if width < thickness || h < thickness + inset * 2.0 {
+        return None;
+    }
+    let top = if bottom_strip {
+        y + inset
+    } else {
+        y + h - inset - thickness
+    };
+    Some((x + radius, top, width, thickness))
+}
+
+/// Vertical span `(top, height)` inside an inset titlebar pill that stays clear
+/// of the inner accent bar by at least one point (`gap`).
+pub(crate) fn tab_pill_text_span(
+    band_y: f32,
+    band_height: f32,
+    scale: f32,
+    bottom_strip: bool,
+) -> (f32, f32) {
+    let pill = tab_pill_rect(
+        (
+            0.0,
+            band_y,
+            (TAB_PILL_RADIUS * 2.0 + 16.0) * scale,
+            band_height,
+        ),
+        scale,
+    );
+    let gap = scale.round().max(1.0);
+    let accent_room = match tab_pill_accent_rect(pill, scale, bottom_strip) {
+        Some(accent) => {
+            let room = if bottom_strip {
+                accent.1 + accent.3 - pill.1
+            } else {
+                pill.1 + pill.3 - accent.1
+            };
+            room.max(0.0) + gap
+        }
+        None => 0.0,
+    };
+    let clear_top = if bottom_strip {
+        pill.1 + accent_room
+    } else {
+        pill.1
+    };
+    (clear_top, (pill.3 - accent_room).max(1.0))
+}
+
+/// Fit titlebar tab text into the band, or into the pill's clear text span when
+/// `inset_pills` paints an inner accent inside the pill so enlarged text
+/// stays clear of the accent.
+pub fn titlebar_tab_text_scale(
+    band_height: f32,
+    line_height: f32,
+    scale: f32,
+    inset_pills: bool,
+) -> f32 {
+    if inset_pills {
+        tab_text_scale(
+            tab_pill_text_span(0.0, band_height, scale, false).1,
+            line_height,
+        )
+    } else {
+        tab_text_scale(band_height, line_height)
+    }
+}
+
+/// Vertical lane for a titlebar pill label: keeps `title_rect` unchanged when
+/// centering `line_height` already clears the inner accent, and shifts it just
+/// enough otherwise so titles never cross the accent.
+pub(crate) fn tab_pill_title_lane(
+    title_rect: Rect4,
+    scale: f32,
+    bottom_strip: bool,
+    line_height: f32,
+) -> Rect4 {
+    let (clear_top, clear_h) = tab_pill_text_span(title_rect.1, title_rect.3, scale, bottom_strip);
+    let centered_top = title_rect.1 + ((title_rect.3 - line_height) * 0.5).max(0.0);
+    let max_top = (clear_top + clear_h - line_height).max(clear_top);
+    let clamped_top = centered_top.clamp(clear_top, max_top);
+    if (clamped_top - centered_top).abs() < 1e-3 {
+        return title_rect;
+    }
+    (
+        title_rect.0,
+        clamped_top,
+        title_rect.2,
+        line_height.min(clear_h),
+    )
+}
+
+/// The hover chip behind a tab's close glyph in its `close` rect. It keeps
+/// 5 px off the rect's edges, and on a pill tab at least one point inside
+/// the pill too, so the chip never pokes past the pill's top, bottom or end.
+/// A pill's chip also stays above the span the active tab's accent takes,
+/// square and centred on the glyph, so hovering the close button never cuts
+/// the accent.
+pub(crate) fn close_hover_rect(close: Rect4, pill: bool, scale: f32) -> Rect4 {
+    let (x, y, w, h) = close;
+    if !pill {
+        return (x + 5.0, y + 5.0, (w - 10.0).max(0.0), (h - 10.0).max(0.0));
+    }
+    let inset = 5.0_f32.max((TAB_PILL_V_PAD * scale).round() + scale.round().max(1.0));
+    let (clear_top, clear_h) = tab_pill_text_span(y, h, scale, false);
+    let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+    let half = ((w - inset * 2.0) * 0.5)
+        .min((h - inset * 2.0) * 0.5)
+        .min(clear_top + clear_h - cy)
+        .max(0.0);
+    (cx - half, cy - half, half * 2.0, half * 2.0)
+}
+
 /// The hairline's spans along the bottom of the header `band`, one device
 /// pixel per point thick: the full width, less the active tab, which joins
-/// the terminal below it. A lone title is no tab, so the line runs under it.
+/// the terminal below it. A lone title is no tab, so the line runs under it,
+/// and a title bar strip's pill tabs float above it, so it runs under them.
 pub(crate) fn header_hairline_rects(bar: &TabBar, band: Rect4, scale: f32) -> Vec<Rect4> {
     let (x, y, w, h) = band;
     let thickness = scale.round().max(1.0).min(h);
     let top = y + h - thickness;
+    let mut rects = Vec::new();
+    if bar.header_height > 0.0 && bar.header_height < h {
+        rects.push((x, y + bar.header_height - thickness, w, thickness));
+    }
+    if inset_pill_tabs(bar) {
+        rects.push((x, top, w, thickness));
+        return rects;
+    }
     let gap = bar
         .segments
         .iter()
@@ -470,13 +890,15 @@ pub(crate) fn header_hairline_rects(bar: &TabBar, band: Rect4, scale: f32) -> Ve
         .map(|tab| (tab.rect.0.max(x), (tab.rect.0 + tab.rect.2).min(x + w)))
         .filter(|(start, end)| end > start);
     match gap {
-        Some((start, end)) => [(x, start), (end, x + w)]
-            .into_iter()
-            .filter(|(left, right)| right > left)
-            .map(|(left, right)| (left, top, right - left, thickness))
-            .collect(),
-        None => vec![(x, top, w, thickness)],
+        Some((start, end)) => rects.extend(
+            [(x, start), (end, x + w)]
+                .into_iter()
+                .filter(|(left, right)| right > left)
+                .map(|(left, right)| (left, top, right - left, thickness)),
+        ),
+        None => rects.push((x, top, w, thickness)),
     }
+    rects
 }
 
 /// The fills behind the new-tab controls at rest. A plain strip's `▾` sits
@@ -498,6 +920,10 @@ pub(crate) struct HorizontalTabQuads {
     /// Translucent tab backgrounds, including their opaque accent line.
     /// Use the terminal's replacing base layer unless a wallpaper is present.
     pub surface: Vec<QuadInstance>,
+    /// The hairline between a header or title bar strip and the terminal.
+    /// Painted after the strip's own buttons, whose fills span the band, so
+    /// none of them breaks the line.
+    pub separator: Vec<QuadInstance>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -513,23 +939,53 @@ pub(crate) fn horizontal_tab_quads(
 ) -> HorizontalTabQuads {
     let mut quads = Vec::new();
     let bounds = band;
-    let mut band = vec![rect(band.0, band.1, band.2, band.3, chrome, 1.0)];
+    let mut band = if bar.linux_rounded_top_corners && pos == TabBarPos::Top {
+        let mut rounded = Vec::new();
+        rounded_fill(
+            &mut rounded,
+            bounds,
+            12.0 * scale,
+            (true, false),
+            (chrome, 1.0),
+            None,
+        );
+        rounded
+    } else {
+        vec![rect(band.0, band.1, band.2, band.3, chrome, 1.0)]
+    };
     let mut surface = Vec::new();
     let bottom = pos == TabBarPos::Bottom;
+    let pills = inset_pill_tabs(bar);
     let hover = tab_title_background(false, true, false, background.0, chrome, theme.foreground);
     let divider = crate::chrome::tab_detail(chrome, theme.foreground, false);
     for (i, tab) in bar.segments.iter().enumerate() {
         let (active, hovered) = tab_paint_state(bar, tab);
         if active || hovered {
             let start = quads.len();
-            rounded_fill(
-                &mut quads,
-                tab.rect,
-                6.0 * scale,
-                (!bottom, bottom),
-                if active { background } else { (hover, 1.0) },
-                active.then_some((accent, (3.0 * scale).round(), bottom)),
-            );
+            let fill = if active { background } else { (hover, 1.0) };
+            if pills {
+                let pill = tab_pill_rect(tab.rect, scale);
+                rounded_fill(
+                    &mut quads,
+                    pill,
+                    TAB_PILL_RADIUS * scale,
+                    (true, true),
+                    fill,
+                    None,
+                );
+                if active && let Some((x, y, w, h)) = tab_pill_accent_rect(pill, scale, bottom) {
+                    quads.push(rect(x, y, w, h, accent, 1.0));
+                }
+            } else {
+                rounded_fill(
+                    &mut quads,
+                    tab.rect,
+                    TAB_PILL_RADIUS * scale,
+                    (!bottom, bottom),
+                    fill,
+                    active.then_some((accent, (3.0 * scale).round(), bottom)),
+                );
+            }
             if active && background.1 < 1.0 {
                 // Cut with the actual surface slices so the rounded corners'
                 // outside stays chrome without painting beneath the tab.
@@ -549,115 +1005,39 @@ pub(crate) fn horizontal_tab_quads(
             && (tab.rect.0 + tab.rect.2 - next.rect.0).abs() < 1.0
         {
             let (x, y, w, h) = tab.rect;
+            // Between pills the divider spans the pill interior rather than
+            // the band, so it lines up with the pills on either side.
+            let inset = if pills {
+                tab_pill_rect(tab.rect, scale).1 - y + (3.0 * scale).round()
+            } else {
+                6.0
+            };
             quads.push(rect(
                 x + w - 1.0,
-                y + 6.0,
+                y + inset,
                 1.0,
-                (h - 12.0).max(0.0),
+                (h - inset * 2.0).max(0.0),
                 divider,
                 1.0,
             ));
         }
     }
     band.extend(quads);
-    if bar.linux_header {
+    let mut separator = Vec::new();
+    if bar.linux_header || pills {
         let line = header_hairline(chrome, background.0, theme.foreground);
         for (x, y, w, h) in header_hairline_rects(bar, bounds, scale) {
-            band.push(rect(x, y, w, h, line, 1.0));
+            separator.push(rect(x, y, w, h, line, 1.0));
         }
     }
     HorizontalTabQuads {
         chrome: band,
         surface,
+        separator,
     }
 }
 
 /// Side of the Settings gear's ink box at 1x, in pixels.
-const GEAR_SIDE: f32 = 14.0;
-
-/// Coverage of a gear `side` pixels square, row by row, 0..=255. Drawn
-/// rather than shaped: U+2699 can fall back to a colour emoji and its weight
-/// depends on the installed fonts. A ring of eight square teeth around a
-/// hole; the ring is wide enough at 1x to hold fully covered pixels.
-pub(crate) fn gear_mask(side: u32) -> Vec<u8> {
-    const SAMPLES: u32 = 4;
-    let s = side as f32;
-    let (outer, body, hole, half_tooth) = (0.48 * s, 0.32 * s, 0.19 * s, 0.105 * s);
-    let centre = s * 0.5;
-    let inside = |x: f32, y: f32| {
-        let (dx, dy) = (x - centre, y - centre);
-        let r = dx.hypot(dy);
-        if r < hole || r > outer {
-            return false;
-        }
-        if r <= body {
-            return true;
-        }
-        // Distance from the nearest tooth's centre line, at 0, 45, 90... deg.
-        let step = std::f32::consts::FRAC_PI_4;
-        let angle = dy.atan2(dx);
-        let off = angle - (angle / step).round() * step;
-        r * off.sin().abs() <= half_tooth
-    };
-    let mut mask = Vec::with_capacity((side * side) as usize);
-    for py in 0..side {
-        for px in 0..side {
-            let mut hits = 0;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let x = px as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
-                    let y = py as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                    hits += u32::from(inside(x, y));
-                }
-            }
-            mask.push((hits * 255 / (SAMPLES * SAMPLES)) as u8);
-        }
-    }
-    mask
-}
-
-/// A gear's coverage for one side length, kept between frames.
-#[derive(Default)]
-pub(crate) struct GearMask {
-    side: u32,
-    mask: Vec<u8>,
-}
-
-impl GearMask {
-    fn get(&mut self, side: u32) -> &[u8] {
-        if self.side != side || self.mask.is_empty() {
-            self.mask = gear_mask(side);
-            self.side = side;
-        }
-        &self.mask
-    }
-}
-
-/// The Settings gear in `ink`, centred in `button` and snapped to whole
-/// pixels, as one quad per run of equal coverage. Nothing for a zero rect.
-pub(crate) fn push_settings_gear(
-    quads: &mut Vec<QuadInstance>,
-    button: Rect4,
-    ink: Rgb,
-    scale: f32,
-    cache: &mut GearMask,
-) {
-    let (x, y, w, h) = button;
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    // An even side keeps the centre on a pixel corner, so the four
-    // axis-aligned teeth cover whole pixels.
-    let side = ((GEAR_SIDE * scale.max(0.5)).min(w.min(h) - 4.0) * 0.5).floor() * 2.0;
-    if side < 8.0 {
-        return;
-    }
-    let left = (x + (w - side) * 0.5).round();
-    let top = (y + (h - side) * 0.5).round();
-    let n = side as u32;
-    push_coverage(quads, (left, top), n, cache.get(n), ink);
-}
-
 /// Whether the strip's menu button is the GNOME header's main menu, which
 /// is drawn as GNOME's `open-menu` icon rather than shaped as the `▾` glyph.
 /// Its tooltip and screen-reader name follow the same test.
@@ -708,7 +1088,7 @@ pub(crate) fn header_icon_buttons(bar: &TabBar) -> impl Iterator<Item = HeaderIc
             bar.new_tab_menu,
             bar.hovered_new_tab_menu,
             bar.pressed_new_tab_menu,
-            false,
+            bar.new_tab_menu_open,
         ),
     ]
     .into_iter()
@@ -720,6 +1100,32 @@ pub(crate) fn header_icon_buttons(bar: &TabBar) -> impl Iterator<Item = HeaderIc
 /// toggled on (Find while it is open) keeps a fill at rest, `tab_detail`'s
 /// 1.5:1, deepening to 1.8:1 under the pointer, as GNOME fills a checked
 /// flat button.
+/// The hover fill of each overflow arrow the pointer is over, as the
+/// strip's other flat buttons have: `(button, fill)`.
+pub(crate) fn scroll_arrow_fills(
+    bar: &TabBar,
+    strip: Rgb,
+    fg: Rgb,
+) -> impl Iterator<Item = (Rect4, Rgb)> {
+    [
+        (
+            bar.scroll_left,
+            bar.hovered_scroll_left,
+            bar.pressed_scroll_left,
+        ),
+        (
+            bar.scroll_right,
+            bar.hovered_scroll_right,
+            bar.pressed_scroll_right,
+        ),
+    ]
+    .into_iter()
+    .filter(|(button, _, _)| button.2 > 0.0 && button.3 > 0.0)
+    .filter_map(move |(button, hovered, pressed)| {
+        flat_button_fill(strip, fg, hovered || pressed, pressed, false).map(|fill| (button, fill))
+    })
+}
+
 pub(crate) fn flat_button_fill(
     strip: Rgb,
     fg: Rgb,
@@ -852,6 +1258,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The 6.0 render check: hovering a strip's only tab moved its title
+    /// about 20 px left as the close button appeared, because the title
+    /// re-centred in the narrower lane. The lane is now the same at rest and
+    /// on hover, centred on the tab where the resting title always sat, and
+    /// clear of the button's slot.
+    #[test]
+    fn a_lone_tabs_title_holds_still_when_hover_shows_its_close_button() {
+        for scale in [1.0, 2.0] {
+            let cell = (8.0 * scale, 16.0 * scale);
+            for (x, w, h) in [(84.0, 1100.0, 28.0), (0.0, 320.0, 32.0), (10.0, 90.0, 28.0)] {
+                let tab = (x * scale, 0.0, w * scale, h * scale);
+                for label in [
+                    "shell",
+                    "~/Repos/kettle/crates/kettle-render/src",
+                    "目录窗口",
+                ] {
+                    for lane in [0.0, activity_lane(crate::TabActivity::Bell, scale)] {
+                        let context = format!("scale {scale} tab {tab:?} {label:?} lane {lane}");
+                        let rest =
+                            hover_close_tab_content_layout(tab, false, true, lane, label, cell.0);
+                        let hover =
+                            hover_close_tab_content_layout(tab, true, true, lane, label, cell.0);
+                        assert_eq!(rest.title, hover.title, "{context}");
+                        assert_eq!(
+                            tab_label_origin(rest.title, label, cell),
+                            tab_label_origin(hover.title, label, cell),
+                            "{context}"
+                        );
+                        assert!(rest.hint.is_none() && hover.hint.is_none(), "{context}");
+                        assert_eq!(rest.close.2, 0.0, "{context}: no button at rest");
+                        assert_eq!(hover.close.2, tab.3, "{context}: the button on hover");
+                        let (lx, _, lw, _) = hover.title;
+                        assert!(lw >= 0.0 && lx >= tab.0, "{context}");
+                        assert!(
+                            lx + lw <= hover.close.0 + 1e-3,
+                            "{context}: clear of the button"
+                        );
+                        if lane == 0.0 {
+                            assert!(
+                                ((lx + lw * 0.5) - (tab.0 + tab.2 * 0.5)).abs() < 1e-3,
+                                "{context}: centred on the tab"
+                            );
+                            // A resting title that fits sits where it did
+                            // before the lane made room for the button.
+                            let old = horizontal_tab_content_layout(
+                                tab, false, true, 0.0, label, None, cell.0,
+                            );
+                            if display_width(label) as f32 * cell.0 <= lw {
+                                assert_eq!(
+                                    tab_label_origin(rest.title, label, cell),
+                                    tab_label_origin(old.title, label, cell),
+                                    "{context}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // With close buttons off, nothing appears and the lane is the full one.
+        let tab = (84.0, 0.0, 1100.0, 28.0);
+        let off = hover_close_tab_content_layout(tab, true, false, 0.0, "shell", 8.0);
+        assert_eq!(off.close.2, 0.0);
+        assert_eq!(
+            off.title,
+            horizontal_tab_content_layout(tab, false, false, 0.0, "shell", None, 8.0).title
+        );
     }
 
     #[test]
@@ -1313,6 +1788,17 @@ mod tests {
             .map(|q| q.color)
     }
 
+    /// The strip's opaque layer as the painter stacks it: the band and its
+    /// tabs, then the separator over the strip's buttons.
+    fn painted(quads: &HorizontalTabQuads) -> Vec<QuadInstance> {
+        quads
+            .chrome
+            .iter()
+            .chain(&quads.separator)
+            .copied()
+            .collect()
+    }
+
     #[test]
     fn horizontal_translucent_active_surface_matches_terminal_alpha() {
         use kettle_config::{BackgroundType, Config, Theme};
@@ -1665,10 +2151,12 @@ mod tests {
     }
 
     /// A GNOME header 800 points wide at `scale` with `tabs` tabs, the first
-    /// active: one is a 400-point window title, more are 240-point tabs.
+    /// active: one is a 400-point window title, more are 240-point tabs. The
+    /// header replaces the title bar, as the UI marks it.
     fn gnome_header(tabs: usize, scale: f32) -> TabBar {
         let h = 46.0 * scale;
         let mut bar = TabBar::hidden();
+        bar.in_titlebar = true;
         bar.linux_header = true;
         bar.lone_title = tabs == 1;
         bar.height = h;
@@ -1689,7 +2177,7 @@ mod tests {
     /// A lone GNOME-header title is the header itself: inside its rect there
     /// is no tab surface, accent line or hover fill, opaque or over a
     /// translucent window, and its top edge samples as the header. A second
-    /// tab brings the active tab's fill and 3-pixel accent back.
+    /// tab brings the active pill's fill and 2-pixel accent back.
     #[test]
     fn lone_header_title_paints_no_surface_accent_or_hover() {
         let cfg = kettle_config::Config::default();
@@ -1752,7 +2240,7 @@ mod tests {
                             == Some(accent_color)
                     })
                     .count();
-                assert_eq!(rows, (3.0 * scale).round() as usize, "{name} {scale}x");
+                assert_eq!(rows, (2.0 * scale).round() as usize, "{name} {scale}x");
             }
         }
     }
@@ -1799,8 +2287,8 @@ mod tests {
 
     /// The hairline under the GNOME header keeps 1.5:1 against the header
     /// and the terminal, one device pixel per point thick on the header's
-    /// last row. It runs the full width under a lone title, stops at the
-    /// active tab, which joins the terminal, and no other strip has one.
+    /// last row. It runs the full width under a lone title and under the
+    /// pill tabs, which float above it, and a plain strip has none.
     #[test]
     fn gnome_header_hairline_separates_it_from_the_terminal() {
         let cfg = kettle_config::Config::default();
@@ -1831,32 +2319,28 @@ mod tests {
                         TabBarPos::Top,
                         scale,
                     );
+                    let painted = painted(&quads);
                     let thickness = scale.round();
                     let case = format!("{name} {scale}x {tabs} tabs");
                     let column = |x: f32| {
                         (0..h as u32)
-                            .filter(|&y| {
-                                sample(&quads.chrome, x, y as f32 + 0.5) == Some(line_color)
-                            })
+                            .filter(|&y| sample(&painted, x, y as f32 + 0.5) == Some(line_color))
                             .collect::<Vec<_>>()
                     };
                     let bottom: Vec<u32> = (h as u32 - thickness as u32..h as u32).collect();
                     let active = bar.segments[0].rect;
                     for x in [0.5, w * 0.5, w - 0.5, active.0 + active.2 * 0.5] {
-                        let under_tab = tabs > 1 && x >= active.0 && x < active.0 + active.2;
-                        if under_tab {
-                            assert!(column(x).is_empty(), "{case}: a line under the tab");
-                        } else {
-                            assert_eq!(column(x), bottom, "{case}: x={x}");
-                            assert_eq!(
-                                sample(&quads.chrome, x, h - thickness - 0.5),
-                                Some(header),
-                                "{case}: x={x}"
-                            );
-                        }
+                        assert_eq!(column(x), bottom, "{case}: x={x}");
+                        assert_eq!(
+                            sample(&painted, x, h - thickness - 0.5),
+                            Some(header),
+                            "{case}: x={x}"
+                        );
                     }
                     let mut plain = bar;
                     plain.linux_header = false;
+                    plain.in_titlebar = false;
+                    plain.lone_title = false;
                     let quads = horizontal_tab_quads(
                         &plain,
                         plain.band,
@@ -1867,6 +2351,7 @@ mod tests {
                         TabBarPos::Top,
                         scale,
                     );
+                    assert!(quads.separator.is_empty(), "{case}: a plain strip");
                     assert!(
                         !quads.chrome.iter().any(|q| q.color == line_color),
                         "{case}: a plain strip has no hairline"
@@ -1909,6 +2394,7 @@ mod tests {
             assert_eq!(tooltip_anchor(&bar), bar.band);
             bar.pressed_new_tab = false;
             bar.linux_header = false;
+            bar.in_titlebar = false;
             assert_eq!(tooltip_anchor(&bar), bar.band);
         }
     }
@@ -1973,6 +2459,13 @@ mod tests {
                     (HeaderIcon::MainMenu, bar.new_tab_menu, false)
                 ]
             );
+            bar.new_tab_menu_open = true;
+            assert!(
+                header_icon_buttons(&bar)
+                    .find(|b| b.icon == HeaderIcon::MainMenu)
+                    .is_some_and(|b| b.toggled)
+            );
+            bar.new_tab_menu_open = false;
             assert!(main_menu_icon(&bar));
             let mut masks = IconMasks::default();
             for HeaderIconButton {
@@ -2402,53 +2895,6 @@ mod window_control_tests {
         }
     }
 
-    #[test]
-    fn settings_gear_mask_is_kept_per_side_length() {
-        let mut cache = GearMask::default();
-        assert_eq!(cache.get(16), gear_mask(16).as_slice());
-        let first = cache.mask.as_ptr();
-        cache.get(16);
-        assert_eq!(cache.mask.as_ptr(), first, "re-rasterized at the same side");
-        assert_eq!(cache.get(32).len(), 32 * 32);
-        assert_eq!(cache.side, 32);
-    }
-
-    #[test]
-    fn settings_gear_tooltip_hangs_under_the_gear_inside_the_window() {
-        for scale in [1.0, 2.0] {
-            let width = 640.0 * scale;
-            let mut bar = TabBar::hidden();
-            bar.band = (78.0 * scale, 0.0, width - 78.0 * scale, 32.0 * scale);
-            let gear = (width - 124.0 * scale, 0.0, 32.0 * scale, 32.0 * scale);
-            bar.settings = gear;
-            bar.hovered_settings = true;
-            let anchor = tooltip_anchor(&bar);
-            assert_eq!(anchor, (gear.0, 0.0, gear.2, bar.band.3));
-            for text in [80.0, 900.0] {
-                let bounds = tooltip_rect(
-                    anchor,
-                    (width, 400.0 * scale),
-                    (text * scale, 20.0 * scale),
-                    scale,
-                );
-                assert!(
-                    bounds.0 >= 0.0 && bounds.0 + bounds.2 <= width,
-                    "{bounds:?}"
-                );
-                assert_eq!(bounds.1, 36.0 * scale);
-                if text < 100.0 {
-                    // Ends under the gear, not at the window's far edge.
-                    assert!(bounds.0 + bounds.2 <= gear.0 + gear.2);
-                }
-            }
-            bar.pressed_settings = true;
-            assert_eq!(tooltip_anchor(&bar), bar.band);
-            bar.pressed_settings = false;
-            bar.settings = (0.0, 0.0, 0.0, 0.0);
-            assert_eq!(tooltip_anchor(&bar), bar.band);
-        }
-    }
-
     /// The disc behind a window button is the header's foreground faintly
     /// over the header, deeper hovered and deeper still pressed, and its
     /// glyph keeps 4.5:1 against the disc in a focused window and 3:1 in an
@@ -2599,13 +3045,45 @@ pub(crate) fn joined_new_tab_quads(
     scale: f32,
 ) -> Vec<QuadInstance> {
     let mut quads = Vec::new();
-    if !bar.in_titlebar || bar.linux_header || bar.new_tab_menu.2 <= 0.0 {
+    let mac_joined = bar.in_titlebar && !bar.linux_header && bar.new_tab_menu.2 > 0.0;
+    let linux_split =
+        bar.linux_header && bar.linux_new_tab_split_menu.2 > 0.0 && bar.new_tab.2 > 0.0;
+    if !mac_joined && !linux_split {
         return quads;
     }
-    let plus = bar.new_tab;
-    let menu = bar.new_tab_menu;
-    let group = (plus.0, plus.1, menu.0 + menu.2 - plus.0, plus.3);
-    if let Some(fill) = joined_group_fill(bar, chrome, foreground) {
+    let (plus, menu, menu_hovered, menu_pressed, menu_open, group_hovered, inset_pill) =
+        if mac_joined {
+            let pill_h = (22.0 * scale).min(bar.new_tab.3);
+            let pill_y = bar.new_tab.1 + (bar.new_tab.3 - pill_h) * 0.5;
+            let p = (bar.new_tab.0, pill_y, bar.new_tab.2, pill_h);
+            let m = (bar.new_tab_menu.0, pill_y, bar.new_tab_menu.2, pill_h);
+            (
+                p,
+                m,
+                bar.hovered_new_tab_menu,
+                bar.pressed_new_tab_menu,
+                bar.new_tab_menu_open,
+                bar.hovered_new_tab || bar.hovered_new_tab_menu || bar.new_tab_menu_open,
+                true,
+            )
+        } else {
+            (
+                bar.new_tab,
+                bar.linux_new_tab_split_menu,
+                bar.hovered_linux_new_tab_split_menu,
+                bar.pressed_linux_new_tab_split_menu,
+                bar.linux_new_tab_split_menu_open,
+                bar.hovered_new_tab
+                    || bar.hovered_linux_new_tab_split_menu
+                    || bar.linux_new_tab_split_menu_open,
+                false,
+            )
+        };
+    let left = plus.0.min(menu.0);
+    let right = (plus.0 + plus.2).max(menu.0 + menu.2);
+    let group = (left, plus.1, right - left, plus.3);
+    if group_hovered {
+        let fill = joined_group_fill_color(chrome, foreground);
         rounded_fill(
             &mut quads,
             group,
@@ -2617,12 +3095,7 @@ pub(crate) fn joined_new_tab_quads(
     }
     for (bounds, hovered, pressed, toggled) in [
         (plus, bar.hovered_new_tab, bar.pressed_new_tab, false),
-        (
-            menu,
-            bar.hovered_new_tab_menu,
-            bar.pressed_new_tab_menu,
-            bar.new_tab_menu_open,
-        ),
+        (menu, menu_hovered, menu_pressed, menu_open),
     ] {
         if let Some(fill) = flat_button_fill(chrome, foreground, hovered, pressed, toggled) {
             rounded_fill(
@@ -2635,27 +3108,31 @@ pub(crate) fn joined_new_tab_quads(
             );
         }
     }
+    let divider_inset = if inset_pill { 4.0 * scale } else { 6.0 * scale };
     let divider = crate::chrome::tab_detail(chrome, foreground, false);
     quads.push(rect(
         menu.0,
-        menu.1 + 6.0 * scale,
+        menu.1 + divider_inset,
         scale.min(menu.2),
-        (menu.3 - 12.0 * scale).max(0.0),
+        (menu.3 - divider_inset * 2.0).max(0.0),
         divider,
         1.0,
     ));
     quads
 }
 
+fn joined_group_fill_color(chrome: Rgb, foreground: Rgb) -> Rgb {
+    crate::color::over(
+        chrome,
+        crate::chrome::strip_hover(chrome, foreground, false),
+        0.45,
+        false,
+    )
+}
+
 fn joined_group_fill(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Option<Rgb> {
-    (bar.hovered_new_tab || bar.hovered_new_tab_menu).then(|| {
-        crate::color::over(
-            chrome,
-            crate::chrome::strip_hover(chrome, foreground, false),
-            0.45,
-            false,
-        )
-    })
+    (bar.hovered_new_tab || bar.hovered_new_tab_menu || bar.new_tab_menu_open)
+        .then(|| joined_group_fill_color(chrome, foreground))
 }
 
 pub(crate) fn joined_control_background(
@@ -2676,6 +3153,49 @@ pub(crate) fn joined_control_background(
     flat_button_fill(chrome, foreground, hovered, pressed, toggled)
         .or_else(|| joined_group_fill(bar, chrome, foreground))
         .unwrap_or(chrome)
+}
+
+pub(crate) fn titlebar_joined_control_ink_bg(
+    bar: &TabBar,
+    chrome: Rgb,
+    foreground: Rgb,
+    menu: bool,
+) -> Rgb {
+    joined_control_background(bar, chrome, foreground, menu)
+}
+
+pub(crate) fn linux_split_plus_background(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Rgb {
+    flat_button_fill(
+        chrome,
+        foreground,
+        bar.hovered_new_tab,
+        bar.pressed_new_tab,
+        false,
+    )
+    .or_else(|| {
+        (bar.hovered_new_tab
+            || bar.hovered_linux_new_tab_split_menu
+            || bar.linux_new_tab_split_menu_open)
+            .then(|| joined_group_fill_color(chrome, foreground))
+    })
+    .unwrap_or(chrome)
+}
+
+pub(crate) fn linux_split_menu_background(bar: &TabBar, chrome: Rgb, foreground: Rgb) -> Rgb {
+    flat_button_fill(
+        chrome,
+        foreground,
+        bar.hovered_linux_new_tab_split_menu,
+        bar.pressed_linux_new_tab_split_menu,
+        bar.linux_new_tab_split_menu_open,
+    )
+    .or_else(|| {
+        (bar.hovered_new_tab
+            || bar.hovered_linux_new_tab_split_menu
+            || bar.linux_new_tab_split_menu_open)
+            .then(|| joined_group_fill_color(chrome, foreground))
+    })
+    .unwrap_or(chrome)
 }
 
 #[cfg(test)]
@@ -2699,21 +3219,79 @@ mod compact_header_tests {
             let mut bar = bar(scale);
             let idle = joined_new_tab_quads(&bar, bg, fg, scale);
             assert_eq!(idle.len(), 1);
-            assert_eq!(idle[0].pos, [1244.0 * scale, 6.0 * scale]);
-            assert_eq!(idle[0].size, [scale, 20.0 * scale]);
+            assert_eq!(idle[0].pos, [1244.0 * scale, 9.0 * scale]);
+            assert_eq!(idle[0].size, [scale, 14.0 * scale]);
             bar.hovered_new_tab = true;
             let hovered = joined_new_tab_quads(&bar, bg, fg, scale);
             assert!(hovered.iter().any(|q| q.pos[0] <= bar.new_tab.0
                 && q.pos[0] + q.size[0] >= bar.new_tab_menu.0 + bar.new_tab_menu.2
+                && q.pos[1] >= 5.0 * scale
+                && q.pos[1] + q.size[1] <= 27.0 * scale
                 && q.color[3] == 1.0));
+            // Every painted quad of the inset pill stays vertically inside 5..27 pt.
+            assert!(hovered.iter().all(
+                |q| q.pos[1] >= 5.0 * scale - 0.5 && q.pos[1] + q.size[1] <= 27.0 * scale + 0.5
+            ));
             bar.hovered_new_tab = false;
             bar.new_tab_menu_open = true;
             let open = joined_new_tab_quads(&bar, bg, fg, scale);
             assert!(open.len() > idle.len());
+            assert!(open.iter().any(|q| q.pos[0] <= bar.new_tab.0
+                && q.pos[0] + q.size[0] >= bar.new_tab_menu.0 + bar.new_tab_menu.2));
+            let toggled_fill = flat_button_fill(bg, fg, false, false, true).unwrap();
+            let toggled_color = rect(0.0, 0.0, 1.0, 1.0, toggled_fill, 1.0).color;
+            let toggled_quads: Vec<_> = open[..open.len() - 1]
+                .iter()
+                .filter(|q| q.color == toggled_color)
+                .collect();
+            assert!(!toggled_quads.is_empty());
+            assert!(toggled_quads.iter().all(|q| q.pos[0] >= bar.new_tab_menu.0));
+        }
+    }
+
+    #[test]
+    fn linux_split_menu_quads_and_rounded_top_corners_paint_when_enabled() {
+        let bg = Rgb::new(30, 30, 30);
+        let fg = Rgb::new(220, 220, 220);
+        for scale in [1.0, 2.0] {
+            let mut bar = TabBar::hidden();
+            bar.in_titlebar = true;
+            bar.linux_header = true;
+            bar.linux_rounded_top_corners = true;
+            bar.height = 46.0 * scale;
+            bar.band = (0.0, 0.0, 800.0 * scale, bar.height);
+            bar.new_tab = (8.0 * scale, 6.0 * scale, 34.0 * scale, 34.0 * scale);
+            bar.linux_new_tab_split_menu = (42.0 * scale, 6.0 * scale, 22.0 * scale, 34.0 * scale);
+            bar.hovered_linux_new_tab_split_menu = true;
+            let split = joined_new_tab_quads(&bar, bg, fg, scale);
+            assert!(split.len() >= 3);
+            bar.hovered_linux_new_tab_split_menu = false;
+            bar.linux_new_tab_split_menu_open = true;
+            let split_open = joined_new_tab_quads(&bar, bg, fg, scale);
+            assert!(split_open.iter().any(|q| q.pos[0] <= bar.new_tab.0
+                && q.pos[0] + q.size[0]
+                    >= bar.linux_new_tab_split_menu.0 + bar.linux_new_tab_split_menu.2));
+            assert_eq!(
+                linux_split_plus_background(&bar, bg, fg),
+                joined_group_fill_color(bg, fg)
+            );
+            assert_eq!(
+                linux_split_menu_background(&bar, bg, fg),
+                flat_button_fill(bg, fg, false, false, true).unwrap()
+            );
+            let hquads = horizontal_tab_quads(
+                &bar,
+                bar.band,
+                &kettle_config::Theme::by_name("TokyoNight Night"),
+                (bg, 1.0),
+                bg,
+                Rgb::new(0x7a, 0xa2, 0xf7),
+                TabBarPos::Top,
+                scale,
+            );
             assert!(
-                open[..open.len() - 1]
-                    .iter()
-                    .all(|q| q.pos[0] >= bar.new_tab_menu.0)
+                hquads.chrome.len() > 1,
+                "rounded top strip uses multiple slices"
             );
         }
     }
@@ -2789,6 +3367,848 @@ mod compact_header_contrast_tests {
                 .matches("tab_strip::joined_control_background(")
                 .count(),
             2
+        );
+    }
+}
+
+#[cfg(test)]
+mod scroll_arrow_tests {
+    use super::*;
+
+    /// Should 11 of the 6.0 UI review: an overflow arrow under the pointer
+    /// takes the strip's flat-button hover fill, only while hovered and
+    /// only where the strip has one, and its glyph is resolved against it.
+    #[test]
+    fn overflow_arrows_prelight_like_the_other_flat_buttons() {
+        let strip = Rgb::new(30, 30, 36);
+        let fg = Rgb::new(220, 220, 220);
+        let mut bar = TabBar::hidden();
+        bar.scroll_left = (0.0, 0.0, 20.0, 28.0);
+        bar.scroll_right = (580.0, 0.0, 20.0, 28.0);
+        assert_eq!(scroll_arrow_fills(&bar, strip, fg).count(), 0);
+        bar.hovered_scroll_right = true;
+        let fills: Vec<_> = scroll_arrow_fills(&bar, strip, fg).collect();
+        assert_eq!(
+            fills,
+            vec![(
+                bar.scroll_right,
+                flat_button_fill(strip, fg, true, false, false).unwrap()
+            )]
+        );
+        assert!(crate::color::contrast_ratio(fills[0].1, strip) >= 1.3 - 1e-6);
+        // A strip that does not overflow has no arrow to light.
+        bar.scroll_right = (0.0, 0.0, 0.0, 0.0);
+        assert_eq!(scroll_arrow_fills(&bar, strip, fg).count(), 0);
+        let src: String = crate::production_source().split_whitespace().collect();
+        assert!(src.contains(
+            "for(bounds,fill)intab_strip::scroll_arrow_fills(tabbar,chrome_strip_bg,theme.foreground)"
+        ));
+        assert!(src.contains(
+            "letbackground=tab_strip::scroll_arrow_fills(tabbar,chrome_strip_bg,fg).find(|(button,_)|*button==rect)"
+        ));
+    }
+
+    /// A control the UI names anchors the tooltip; without one the strip's
+    /// hovered button does, as before.
+    #[test]
+    fn a_named_anchor_places_the_tooltip_under_that_control() {
+        let mut bar = TabBar::hidden();
+        bar.band = (0.0, 0.0, 640.0, 28.0);
+        assert_eq!(tooltip_anchor(&bar), bar.band);
+        bar.tooltip_anchor = Some((580.0, 0.0, 20.0, 28.0));
+        assert_eq!(tooltip_anchor(&bar), (580.0, 0.0, 20.0, 28.0));
+        let (x, y, w, _) = tooltip_rect(tooltip_anchor(&bar), (640.0, 400.0), (90.0, 16.0), 1.0);
+        assert!(y >= 28.0, "below the strip");
+        assert!(x + w <= 600.0, "ends inside the arrow's end");
+    }
+
+    /// Defect 5 of the 6.0 final review: a tab's full title, 511 characters
+    /// of `WWWWWW `, wrapped to 13 lines in a 420 by 160 window; the tooltip
+    /// was clamped to the window, its last lines cut off, and it covered the
+    /// tab it names. It now keeps the lines that fit below the tab, ending in
+    /// an ellipsis, and stays clear of the tab.
+    #[test]
+    fn a_long_tooltip_ends_in_an_ellipsis_beside_its_control() {
+        let mut fonts = glyphon::FontSystem::new();
+        let (line, surface) = (17.5, (420.0, 160.0));
+        let mut buffer = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13.0, line));
+        buffer.set_size(Some(surface.0 - 16.0), None);
+        let title: String = "WWWWWW ".repeat(80).chars().take(511).collect();
+        let attrs = glyphon::Attrs::new();
+        let anchor = (100.0, 0.0, 120.0, 28.0);
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            &title,
+            None,
+            &attrs,
+            None,
+            usize::MAX,
+        );
+        let whole = buffer.layout_runs().count();
+        let max = tooltip_max_lines(anchor, surface, line, 1.0);
+        assert!(whole > max, "the fixture is longer than the room: {whole}");
+        shape_tooltip(&mut fonts, &mut buffer, &title, None, &attrs, None, max);
+        let lines = buffer.layout_runs().count();
+        assert!(lines >= 1 && lines <= max, "{lines} of {max}");
+        let shown: String = buffer.lines.iter().map(|line| line.text()).collect();
+        let kept = shown.strip_suffix('\u{2026}').expect("ends in an ellipsis");
+        assert!(title.starts_with(kept) && kept.len() > 100, "{shown:?}");
+        let width = buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0, f32::max);
+        let (_, y, _, h) = tooltip_rect(anchor, surface, (width, line * lines as f32), 1.0);
+        assert!(y >= anchor.1 + anchor.3, "covers the tab at {y}");
+        assert!(y + h <= surface.1, "leaves the window: {}", y + h);
+        // Hung from a control low in the window it goes above, as clear.
+        let low = (100.0, 132.0, 120.0, 28.0);
+        let max = tooltip_max_lines(low, surface, line, 1.0);
+        shape_tooltip(&mut fonts, &mut buffer, &title, None, &attrs, None, max);
+        let lines = buffer.layout_runs().count();
+        let (_, y, _, h) = tooltip_rect(low, surface, (width, line * lines as f32), 1.0);
+        assert!(y >= 0.0 && y + h <= low.1, "covers the control: {y} {h}");
+        // A short text is shown whole.
+        shape_tooltip(&mut fonts, &mut buffer, "New Tab", None, &attrs, None, max);
+        assert_eq!(buffer.lines[0].text(), "New Tab");
+        let src: String = crate::production_source().split_whitespace().collect();
+        assert!(src.contains(
+            "letmax_lines=tab_strip::tooltip_max_lines(anchor,(sw,sh),tab_ch,self.scale);"
+        ));
+        assert!(src.contains(
+            "tab_strip::shape_tooltip(&mutself.font_system,&mutself.tab_tooltip_buffer,"
+        ));
+    }
+
+    /// Long titles with a bound go-to-tab shortcut keep that suffix visible
+    /// after the ellipsis when the tooltip wraps and truncates.
+    #[test]
+    fn a_long_tooltip_keeps_its_shortcut_suffix_after_the_ellipsis() {
+        let mut fonts = glyphon::FontSystem::new();
+        let (line, surface) = (17.5, (420.0, 160.0));
+        let mut buffer = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13.0, line));
+        buffer.set_size(Some(surface.0 - 16.0), None);
+        let title: String = "WWWWWW ".repeat(80).chars().take(511).collect();
+        let attrs = glyphon::Attrs::new();
+        let anchor = (100.0, 0.0, 120.0, 28.0);
+        let max = tooltip_max_lines(anchor, surface, line, 1.0);
+
+        for sfx in ["  \u{2318}2", "  Alt+2"] {
+            let full = format!("{title}{sfx}");
+            shape_tooltip(&mut fonts, &mut buffer, &full, Some(sfx), &attrs, None, max);
+            let lines = buffer.layout_runs().count();
+            assert!(lines >= 1 && lines <= max, "{lines} of {max}");
+            let shown: String = buffer.lines.iter().map(|l| l.text()).collect();
+            let expected_end = format!("\u{2026}{sfx}");
+            let kept = shown
+                .strip_suffix(&expected_end)
+                .unwrap_or_else(|| panic!("expected suffix {expected_end:?} in {shown:?}"));
+            assert!(title.starts_with(kept) && kept.len() > 100, "{shown:?}");
+            let width = buffer
+                .layout_runs()
+                .map(|run| run.line_w)
+                .fold(0.0, f32::max);
+            let (_, y, _, h) = tooltip_rect(anchor, surface, (width, line * lines as f32), 1.0);
+            assert!(y >= anchor.1 + anchor.3, "covers the tab at {y}");
+            assert!(y + h <= surface.1, "leaves the window: {}", y + h);
+        }
+
+        // Literal trailing text without an explicit suffix truncates normally.
+        let with_literal_tail = format!("{title}  tail");
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            &with_literal_tail,
+            None,
+            &attrs,
+            None,
+            max,
+        );
+        let literal_shown: String = buffer.lines.iter().map(|l| l.text()).collect();
+        assert!(literal_shown.ends_with('\u{2026}'));
+        assert!(!literal_shown.ends_with("  tail"));
+
+        // On an ultra-narrow single-line box where ellipsis + suffix wraps,
+        // fall back to showing the trimmed shortcut itself.
+        buffer.set_size(None, None);
+        crate::fonts::set_chrome_text(&mut buffer, "\u{2318}2", &attrs, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        let key_w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        crate::fonts::set_chrome_text(&mut buffer, "\u{2026}  \u{2318}2", &attrs, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        let both_w = buffer.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        assert!(both_w > key_w);
+        buffer.set_size(Some((key_w + both_w) * 0.5), None);
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            "Long tab title  \u{2318}2",
+            Some("  \u{2318}2"),
+            &attrs,
+            None,
+            1,
+        );
+        assert_eq!(buffer.layout_runs().count(), 1);
+        assert_eq!(buffer.lines[0].text(), "\u{2318}2");
+
+        let src: String = crate::production_source().split_whitespace().collect();
+        assert!(src.contains("self.tab_tooltip_suffix!=tabbar.tooltip_suffix"));
+        assert!(src.contains("tabbar.tooltip_suffix.as_deref(),"));
+    }
+
+    /// Finding 5 of the second 6.0 review: a long title's tooltip should use
+    /// as much of the window as it can before its ellipsis. It wraps at the
+    /// window's width, less its padding, and goes on the side of its control
+    /// with more room, which for a control in the window's top half need not
+    /// be below; the whole title shows where the window can hold it, and the
+    /// ellipsis is left for a window that cannot.
+    #[test]
+    fn a_long_tooltip_takes_the_side_with_more_room_and_the_whole_width() {
+        // A tall control whose top is in the top half but with more room
+        // above it than below.
+        let surface = (420.0, 300.0);
+        let tall = (100.0, 100.0, 120.0, 120.0);
+        let (below, room) = tooltip_side(tall, surface, 1.0);
+        assert!(!below && room == 96.0, "{below} {room}");
+        assert_eq!(tooltip_max_lines(tall, surface, 17.5, 1.0), 5);
+        let (_, y, _, h) = tooltip_rect(tall, surface, (300.0, 5.0 * 17.5), 1.0);
+        assert!(y >= 0.0 && y + h <= tall.1, "above, clear of it: {y} {h}");
+        // The tab strip's tab, at the top: below, as before.
+        let tab = (100.0, 0.0, 120.0, 28.0);
+        assert!(tooltip_side(tab, surface, 1.0).0);
+        // A window wide and tall enough holds the whole long title: no
+        // ellipsis.
+        let mut fonts = glyphon::FontSystem::new();
+        let line = 17.5;
+        let mut buffer = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13.0, line));
+        let title: String = "WWWWWW ".repeat(80).chars().take(511).collect();
+        let window = (1280.0, 800.0);
+        buffer.set_size(Some(window.0 - 16.0), None);
+        let max = tooltip_max_lines(tab, window, line, 1.0);
+        shape_tooltip(
+            &mut fonts,
+            &mut buffer,
+            &title,
+            None,
+            &glyphon::Attrs::new(),
+            None,
+            max,
+        );
+        let shown: String = buffer.lines.iter().map(|line| line.text()).collect();
+        assert_eq!(shown, title, "the whole title");
+        let src: String = crate::production_source().split_whitespace().collect();
+        assert!(src.contains("letwrap_width=(sw-16.0*self.scale).max(1.0);"));
+    }
+}
+
+#[cfg(test)]
+mod inset_pill_tests {
+    use super::*;
+    use crate::TabActivity;
+
+    fn sample(quads: &[QuadInstance], x: f32, y: f32) -> Option<[f32; 4]> {
+        quads
+            .iter()
+            .rev()
+            .find(|q| {
+                x >= q.pos[0]
+                    && x < q.pos[0] + q.size[0]
+                    && y >= q.pos[1]
+                    && y < q.pos[1] + q.size[1]
+            })
+            .map(|q| q.color)
+    }
+
+    fn color(c: Rgb) -> [f32; 4] {
+        rect(0.0, 0.0, 1.0, 1.0, c, 1.0).color
+    }
+
+    /// A macOS title bar strip at `scale`: the band starts after the
+    /// traffic lights and holds three 160-point tabs, the first active and
+    /// the second hovered, split evenly as the UI lays them out.
+    fn titlebar(scale: f32) -> TabBar {
+        titlebar_with(scale, 3)
+    }
+
+    /// [`titlebar`] with `tabs` 160-point tabs.
+    fn titlebar_with(scale: f32, tabs: usize) -> TabBar {
+        let h = 32.0 * scale;
+        let mut bar = TabBar::hidden();
+        bar.in_titlebar = true;
+        bar.height = h;
+        bar.band = (78.0 * scale, 0.0, 560.0 * scale, h);
+        for i in 0..tabs {
+            let r = ((78.0 + i as f32 * 160.0) * scale, 0.0, 160.0 * scale, h);
+            bar.segments.push(crate::TabSeg {
+                idx: i,
+                rect: r,
+                title_rect: r,
+                hint: None,
+                close: (r.0 + r.2 - h, 0.0, h, h),
+                title: "shell".into(),
+                path: None,
+                active: i == 0,
+                activity: TabActivity::Normal,
+            });
+        }
+        bar.hovered_tab_idx = Some(1);
+        bar
+    }
+
+    fn paint(bar: &TabBar, alpha: f32, scale: f32) -> (HorizontalTabQuads, kettle_config::Theme) {
+        let theme = kettle_config::Theme::by_name("TokyoNight Night");
+        let quads = horizontal_tab_quads(
+            bar,
+            (0.0, 0.0, 720.0 * scale, bar.height),
+            &theme,
+            (theme.background, alpha),
+            theme.palette[0],
+            Rgb::new(0xff, 0x00, 0xff),
+            TabBarPos::Top,
+            scale,
+        );
+        (quads, theme)
+    }
+
+    #[test]
+    fn pill_insets_and_tiny_tabs_keep_a_minimum_size() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let tab = (100.0, 0.0, 160.0 * scale, 32.0 * scale);
+            let (x, y, w, h) = tab_pill_rect(tab, scale);
+            let (v, hp) = ((4.0 * scale).round(), (3.0 * scale).round());
+            assert_eq!(
+                (x, y, w, h),
+                (100.0 + hp, v, tab.2 - hp * 2.0, tab.3 - v * 2.0)
+            );
+            // Symmetric insets keep the tab's centre, where its title and
+            // close glyph are centred.
+            assert_eq!(x + w * 0.5, tab.0 + tab.2 * 0.5);
+            assert_eq!(y + h * 0.5, tab.1 + tab.3 * 0.5);
+            for side in [0.0_f32, 1.0, 4.0, 6.0, 9.0, 12.0] {
+                let side = side * scale;
+                let (_, _, pw, ph) = tab_pill_rect((0.0, 0.0, side, side), scale);
+                let floor = (4.0 * scale).min(side);
+                assert!(pw >= floor && ph >= floor, "{scale}x {side}: {pw}x{ph}");
+                assert!(pw <= side && ph <= side);
+            }
+        }
+    }
+
+    /// The active and hovered tabs paint pills with all four corners
+    /// rounded, clear of the band's top and bottom and of the tab's sides,
+    /// so no tab edge reaches the pane splits under the strip. The active
+    /// pill's accent sits inside it, off its bottom edge.
+    #[test]
+    fn titlebar_tabs_paint_inset_pills_rounded_on_all_corners() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let bar = titlebar(scale);
+            let (quads, theme) = paint(&bar, 1.0, scale);
+            let painted: Vec<QuadInstance> = quads
+                .chrome
+                .iter()
+                .chain(&quads.separator)
+                .copied()
+                .collect();
+            let strip = color(theme.palette[0]);
+            let accent = color(Rgb::new(0xff, 0x00, 0xff));
+            let hover = color(crate::chrome::strip_hover(
+                theme.palette[0],
+                theme.foreground,
+                false,
+            ));
+            for (i, fill) in [(0, color(theme.background)), (1, hover)] {
+                let tab = bar.segments[i].rect;
+                let pill = tab_pill_rect(tab, scale);
+                let (cx, cy) = (tab.0 + tab.2 * 0.5, tab.1 + tab.3 * 0.5);
+                let case = format!("{scale}x tab {i}");
+                assert_eq!(sample(&quads.chrome, cx, cy), Some(fill), "{case}");
+                // Clear of the band's top and bottom and the tab's sides.
+                assert_eq!(
+                    sample(&quads.chrome, cx, pill.1 - 0.5),
+                    Some(strip),
+                    "{case}"
+                );
+                assert_eq!(
+                    sample(&quads.chrome, cx, pill.1 + pill.3 + 0.5),
+                    Some(strip),
+                    "{case}"
+                );
+                assert_eq!(
+                    sample(&quads.chrome, pill.0 - 0.5, cy),
+                    Some(strip),
+                    "{case}"
+                );
+                assert_eq!(
+                    sample(&quads.chrome, pill.0 + pill.2 + 0.5, cy),
+                    Some(strip),
+                    "{case}"
+                );
+                // All four corners are cut.
+                for (px, py) in [
+                    (pill.0 + 0.5, pill.1 + 0.5),
+                    (pill.0 + pill.2 - 0.5, pill.1 + 0.5),
+                    (pill.0 + 0.5, pill.1 + pill.3 - 0.5),
+                    (pill.0 + pill.2 - 0.5, pill.1 + pill.3 - 0.5),
+                ] {
+                    assert_eq!(sample(&quads.chrome, px, py), Some(strip), "{case} corner");
+                }
+                // The bottom row under every tab is the separator, not a tab.
+                assert_ne!(sample(&painted, cx, tab.3 - 0.5), Some(fill), "{case}");
+            }
+            let active = tab_pill_rect(bar.segments[0].rect, scale);
+            let rows: Vec<f32> = (0..bar.height as u32)
+                .map(|y| y as f32 + 0.5)
+                .filter(|&y| sample(&quads.chrome, active.0 + active.2 * 0.5, y) == Some(accent))
+                .collect();
+            assert_eq!(rows.len(), (2.0 * scale).round() as usize, "{scale}x");
+            assert!(
+                rows.iter()
+                    .all(|&y| y > active.1 && y < active.1 + active.3)
+            );
+            assert!(rows[rows.len() - 1] < active.1 + active.3 - (2.0 * scale).round());
+            // The accent keeps off the pill's rounded ends.
+            assert_ne!(sample(&quads.chrome, active.0 + 1.0, rows[0]), Some(accent));
+            let hovered = bar.segments[1].rect;
+            assert!(
+                !quads
+                    .chrome
+                    .iter()
+                    .any(|q| q.color == accent && q.pos[0] >= hovered.0),
+                "{scale}x: the hovered pill has no accent"
+            );
+        }
+    }
+
+    /// The hairline under a title bar strip with tabs runs the full width,
+    /// unbroken under the pills, in the header's 1.5:1 colour, as the last
+    /// layer so the strip's buttons cannot break it.
+    #[test]
+    fn titlebar_separator_runs_the_full_width_under_the_pills() {
+        for scale in [1.0_f32, 2.0] {
+            let bar = titlebar(scale);
+            let band = (0.0, 0.0, 720.0 * scale, bar.height);
+            let thickness = scale.round();
+            assert_eq!(
+                header_hairline_rects(&bar, band, scale),
+                vec![(0.0, bar.height - thickness, band.2, thickness)]
+            );
+            let (quads, theme) = paint(&bar, 1.0, scale);
+            let line = header_hairline(theme.palette[0], theme.background, theme.foreground);
+            assert_eq!(quads.separator.len(), 1);
+            assert_eq!(quads.separator[0].color, color(line));
+            assert_eq!(quads.separator[0].pos, [0.0, bar.height - thickness]);
+            assert_eq!(quads.separator[0].size, [band.2, thickness]);
+            for against in [theme.palette[0], theme.background] {
+                assert!(
+                    crate::color::contrast_ratio(line, against) >= HEADER_HAIRLINE_CONTRAST - 1e-9
+                );
+            }
+            // The GNOME header with tabs runs it unbroken too.
+            let mut header = bar;
+            header.linux_header = true;
+            assert_eq!(header_hairline_rects(&header, band, scale).len(), 1);
+            // A plain strip has none and keeps its gap logic for headers.
+            header.in_titlebar = false;
+            assert_eq!(header_hairline_rects(&header, band, scale).len(), 2);
+            header.linux_header = false;
+            assert!(paint(&header, 1.0, scale).0.separator.is_empty());
+        }
+    }
+
+    /// Over a translucent window the active pill's fill and accent move to
+    /// the surface layer and the band is cut by exactly those quads: every
+    /// pixel of the band is painted by one layer, never both or neither,
+    /// and the surface stays inside the pill.
+    #[test]
+    fn translucent_pill_cuts_the_band_with_its_own_quads() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let bar = titlebar(scale);
+            let (quads, theme) = paint(&bar, 0.86, scale);
+            let pill = tab_pill_rect(bar.segments[0].rect, scale);
+            assert!(!quads.surface.is_empty());
+            for q in &quads.surface {
+                assert!(
+                    q.pos[0] >= pill.0 - 0.01
+                        && q.pos[1] >= pill.1 - 0.01
+                        && q.pos[0] + q.size[0] <= pill.0 + pill.2 + 0.01
+                        && q.pos[1] + q.size[1] <= pill.1 + pill.3 + 0.01,
+                    "{scale}x: surface outside the pill"
+                );
+            }
+            let expected = rect(0.0, 0.0, 1.0, 1.0, theme.background, 0.86).color;
+            assert_eq!(
+                sample(&quads.surface, pill.0 + pill.2 * 0.5, pill.1 + pill.3 * 0.5),
+                Some(expected)
+            );
+            for py in 0..bar.height as u32 {
+                for px in 0..(720.0 * scale) as u32 {
+                    let (px, py) = (px as f32 + 0.5, py as f32 + 0.5);
+                    assert_ne!(
+                        sample(&quads.surface, px, py).is_some(),
+                        sample(&quads.chrome, px, py).is_some(),
+                        "{scale}x: {px},{py}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Dividers between resting tabs span the pill interior, and the close
+    /// button's hover chip stays inside the pill at every scale.
+    #[test]
+    fn dividers_and_close_hover_fit_the_pill() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let mut bar = titlebar_with(scale, 4);
+            bar.hovered_tab_idx = None;
+            let (quads, _) = paint(&bar, 1.0, scale);
+            let second = bar.segments[1].rect;
+            let divider = quads
+                .chrome
+                .iter()
+                .find(|q| q.size[0] == 1.0 && q.pos[0] == second.0 + second.2 - 1.0)
+                .expect("a divider between resting tabs");
+            let inset = (4.0 * scale).round() + (3.0 * scale).round();
+            assert_eq!(divider.pos[1], inset, "{scale}x");
+            assert_eq!(divider.size[1], second.3 - inset * 2.0, "{scale}x");
+            for tab in &bar.segments {
+                let pill = tab_pill_rect(tab.rect, scale);
+                let chip = close_hover_rect(tab.close, true, scale);
+                assert!(chip.2 > 0.0 && chip.3 > 0.0);
+                assert!(
+                    chip.0 >= pill.0
+                        && chip.1 > pill.1
+                        && chip.0 + chip.2 < pill.0 + pill.2
+                        && chip.1 + chip.3 < pill.1 + pill.3,
+                    "{scale}x: chip {chip:?} outside pill {pill:?}"
+                );
+            }
+            let close = bar.segments[0].close;
+            assert_eq!(
+                close_hover_rect(close, false, scale),
+                (close.0 + 5.0, close.1 + 5.0, close.2 - 10.0, close.3 - 10.0)
+            );
+        }
+    }
+
+    /// A strip outside the title bar keeps its band-high tabs: the active
+    /// tab joins the terminal with its accent on the band's outer edge,
+    /// dividers keep their 6 px inset, and nothing separates it.
+    #[test]
+    fn plain_strip_keeps_band_high_tabs() {
+        for scale in [1.0_f32, 2.0] {
+            let mut bar = titlebar(scale);
+            bar.in_titlebar = false;
+            bar.hovered_tab_idx = None;
+            let (quads, theme) = paint(&bar, 1.0, scale);
+            assert!(quads.separator.is_empty());
+            let tab = bar.segments[0].rect;
+            let cx = tab.0 + tab.2 * 0.5;
+            assert_eq!(
+                sample(&quads.chrome, cx, 0.5),
+                Some(color(Rgb::new(0xff, 0x00, 0xff)))
+            );
+            assert_eq!(
+                sample(&quads.chrome, cx, tab.3 - 0.5),
+                Some(color(theme.background))
+            );
+            let second = bar.segments[1].rect;
+            let divider = quads
+                .chrome
+                .iter()
+                .find(|q| q.size[0] == 1.0 && q.pos[0] == second.0 + second.2 - 1.0)
+                .expect("a divider between resting tabs");
+            assert_eq!(divider.pos[1], 6.0);
+            assert_eq!(divider.size[1], second.3 - 12.0);
+        }
+    }
+
+    #[test]
+    fn enlarged_titlebar_text_clears_pill_accent_without_shifting_tall_strips() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            for band in [28.0_f32, 32.0, 38.0, 46.0] {
+                for font_size in [14.0_f32, 24.0, 48.0] {
+                    let bh = band * scale;
+                    let raw_line = font_size * 1.25 * scale;
+                    let text_scale = titlebar_tab_text_scale(bh, raw_line, scale, true);
+                    let scaled_line = raw_line * text_scale;
+                    let tab = (78.0 * scale, 0.0, 180.0 * scale, bh);
+                    let title_rect = (86.0 * scale, 0.0, 140.0 * scale, bh);
+                    let pill = tab_pill_rect(tab, scale);
+                    let accent = tab_pill_accent_rect(pill, scale, false).unwrap();
+                    let gap = scale.round().max(1.0);
+                    let (clear_top, clear_h) = tab_pill_text_span(0.0, bh, scale, false);
+                    assert!(
+                        scaled_line <= clear_h + 1e-3,
+                        "{scale}x band {band} font {font_size}: line {scaled_line} > clear {clear_h}"
+                    );
+                    let lane = tab_pill_title_lane(title_rect, scale, false, scaled_line);
+                    let (_, label_top) =
+                        tab_label_origin(lane, "Hgypq", (8.0 * scale * text_scale, scaled_line));
+                    assert!(
+                        label_top >= clear_top - 1e-3 && label_top >= pill.1 - 1e-3,
+                        "{scale}x band {band} font {font_size}: label_top {label_top} < pill.1 {}",
+                        pill.1
+                    );
+                    assert!(
+                        label_top + scaled_line <= accent.1 - gap + 1e-3,
+                        "{scale}x band {band} font {font_size}: bottom {} enters accent {} (gap {gap})",
+                        label_top + scaled_line,
+                        accent.1
+                    );
+                    if (band == 38.0 || band == 46.0) && font_size == 14.0 {
+                        assert_eq!(text_scale, 1.0);
+                        assert_eq!(lane, title_rect);
+                    }
+                }
+            }
+            assert_eq!(
+                titlebar_tab_text_scale(28.0 * scale, 24.0 * 1.25 * scale, scale, false),
+                tab_text_scale(28.0 * scale, 24.0 * 1.25 * scale)
+            );
+        }
+    }
+
+    #[test]
+    fn two_row_gnome_header_draws_two_hairlines_and_keeps_pills_in_row_two() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let header_h = 46.0 * scale;
+            let row_h = 36.0 * scale;
+            let total_h = header_h + row_h;
+            let w = 1000.0 * scale;
+            let mut bar = TabBar::hidden();
+            bar.in_titlebar = true;
+            bar.linux_header = true;
+            bar.height = total_h;
+            bar.header_height = header_h;
+            bar.band = (0.0, 0.0, w, total_h);
+            bar.header_title_rect = Some((120.0 * scale, 0.0, 760.0 * scale, header_h));
+            for i in 0..2 {
+                let r = (i as f32 * 500.0 * scale, header_h, 500.0 * scale, row_h);
+                bar.segments.push(crate::TabSeg {
+                    idx: i,
+                    rect: r,
+                    title_rect: r,
+                    hint: None,
+                    close: (r.0 + r.2 - row_h, header_h, row_h, row_h),
+                    title: format!("tab {i}"),
+                    path: None,
+                    active: i == 0,
+                    activity: TabActivity::Normal,
+                });
+            }
+            let thickness = scale.round();
+            assert_eq!(
+                header_hairline_rects(&bar, bar.band, scale),
+                vec![
+                    (0.0, header_h - thickness, w, thickness),
+                    (0.0, total_h - thickness, w, thickness),
+                ]
+            );
+            let theme = kettle_config::Theme::by_name("TokyoNight Night");
+            let strip = theme.palette[0];
+            let accent = Rgb::new(0xff, 0x00, 0xff);
+            let quads = horizontal_tab_quads(
+                &bar,
+                bar.band,
+                &theme,
+                (theme.background, 0.86),
+                strip,
+                accent,
+                TabBarPos::Top,
+                scale,
+            );
+            assert_eq!(quads.separator.len(), 2, "{scale}x");
+            assert!(!quads.surface.is_empty(), "{scale}x");
+            let pill0 = tab_pill_rect(bar.segments[0].rect, scale);
+            assert!(pill0.1 > header_h);
+            for q in &quads.surface {
+                assert!(
+                    q.pos[1] >= pill0.1 - 0.01 && q.pos[1] + q.size[1] <= pill0.1 + pill0.3 + 0.01
+                );
+            }
+            assert_eq!(
+                sample(&quads.chrome, 250.0 * scale, header_h * 0.5),
+                Some(color(strip)),
+                "{scale}x: Row 1 stays uniform header chrome"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_peek_badge_fits_inside_inset_pill_and_handles_fade_alphas() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let segment = (78.0 * scale, 0.0, 180.0 * scale, 32.0 * scale);
+            let cell = (8.0 * scale, 16.0 * scale);
+            let pill = tab_pill_rect(segment, scale);
+            let (_, clear_h) = tab_pill_text_span(segment.1, segment.3, scale, false);
+
+            for (inset, label) in [(true, "1"), (false, "9"), (true, "F1")] {
+                let badge = tab_peek_badge_rect(segment, inset, label, cell, scale)
+                    .unwrap_or_else(|| panic!("badge {label} inset={inset} at {scale}x"));
+                if inset {
+                    assert!(badge.0 >= pill.0 && badge.0 + badge.2 <= pill.0 + pill.2);
+                    assert!(badge.1 >= pill.1 && badge.1 + badge.3 <= pill.1 + pill.3);
+                    assert!(badge.3 <= clear_h);
+                } else {
+                    assert_eq!(badge.0, (segment.0 + 6.0 * scale).round());
+                }
+                assert!(badge.2 >= badge.3);
+
+                let tab_bg = Rgb::new(0x1a, 0x1b, 0x26);
+                let fill = Rgb::new(0x7a, 0xa2, 0xf7);
+                let mut zero_q = Vec::new();
+                push_tab_peek_badge_quads(&mut zero_q, badge, fill, tab_bg, 0.0, scale);
+                assert!(zero_q.is_empty(), "0ms fade emits no badge quads");
+
+                let mut mid_q = Vec::new();
+                push_tab_peek_badge_quads(&mut mid_q, badge, fill, tab_bg, 0.5, scale);
+                assert!(!mid_q.is_empty());
+
+                let mut full_q = Vec::new();
+                push_tab_peek_badge_quads(&mut full_q, badge, fill, tab_bg, 1.0, scale);
+                assert!(!full_q.is_empty());
+                assert!(full_q.iter().all(|q| q.color[3] == 1.0));
+                assert_ne!(mid_q[mid_q.len() / 2].color, full_q[full_q.len() / 2].color);
+            }
+
+            let parked = (-100_000.0, 0.0, 180.0 * scale, 32.0 * scale);
+            assert_eq!(tab_peek_badge_rect(parked, true, "1", cell, scale), None);
+            let narrow = (0.0, 0.0, 12.0 * scale, 32.0 * scale);
+            assert_eq!(tab_peek_badge_rect(narrow, true, "1", cell, scale), None);
+            assert_eq!(tab_peek_badge_rect(segment, true, "", cell, scale), None);
+        }
+    }
+
+    /// A pill tab's peek badge shares its title's text line: the badge label,
+    /// placed as the renderer places it, starts where the title does, and
+    /// the badge stays clear of the active tab's accent. The GNOME header's
+    /// strip (36 pt tabs, 17.5 pt lines) once put the digit 2.5 px above the
+    /// title.
+    #[test]
+    fn tab_peek_badge_centres_on_the_title_line_clear_of_the_accent() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            let cases = [
+                (
+                    (0.0, 46.0 * scale, 533.0 * scale, 36.0 * scale),
+                    (8.4 * scale, 17.5 * scale),
+                ),
+                (
+                    (78.0 * scale, 0.0, 180.0 * scale, 32.0 * scale),
+                    (8.0 * scale, 16.0 * scale),
+                ),
+            ];
+            for (segment, cell) in cases {
+                let badge = tab_peek_badge_rect(segment, true, "1", cell, scale)
+                    .unwrap_or_else(|| panic!("badge at {scale}x"));
+                let lane = tab_pill_title_lane(segment, scale, false, cell.1);
+                let (_, title_top) = tab_label_origin(lane, "shell", cell);
+                let label_top = badge.1 + ((badge.3 - cell.1) * 0.5).max(0.0);
+                assert!(
+                    (label_top - title_top).abs() <= 0.5,
+                    "{scale}x {segment:?}: badge label top {label_top} vs title top {title_top}"
+                );
+                let accent = tab_pill_accent_rect(tab_pill_rect(segment, scale), scale, false)
+                    .expect("accent");
+                let gap = scale.round().max(1.0);
+                assert!(
+                    badge.1 + badge.3 <= accent.1 - gap + 1e-3,
+                    "{scale}x {segment:?}: badge {badge:?} reaches accent {accent:?}"
+                );
+                assert!(badge.3 >= cell.1.round() && badge.2 >= badge.3);
+            }
+        }
+    }
+
+    /// Hovering the active pill tab's close button leaves its accent whole:
+    /// the chip stays above the accent, square and centred on the glyph.
+    #[test]
+    fn close_hover_chip_leaves_the_active_accent_whole() {
+        for scale in [1.0_f32, 1.5, 2.0] {
+            for (y, h) in [(46.0 * scale, 36.0 * scale), (0.0, 32.0 * scale)] {
+                let close = (400.0 * scale, y, h, h);
+                let pill = tab_pill_rect((0.0, y, 400.0 * scale + h, h), scale);
+                let accent = tab_pill_accent_rect(pill, scale, false).expect("accent");
+                let chip = close_hover_rect(close, true, scale);
+                assert!(
+                    chip.1 + chip.3 <= accent.1 - scale.round().max(1.0) + 1e-3,
+                    "{scale}x: chip {chip:?} covers accent {accent:?}"
+                );
+                assert!(chip.2 > 0.0 && (chip.2 - chip.3).abs() < 1e-3, "{chip:?}");
+                assert!((chip.0 + chip.2 * 0.5 - (close.0 + close.2 * 0.5)).abs() < 1e-3);
+                assert!((chip.1 + chip.3 * 0.5 - (close.1 + close.3 * 0.5)).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn tab_peek_badge_colors_meet_wcag_aa_across_all_bundled_themes() {
+        let mut colors = crate::chrome::Colors::default();
+        let mut failures = Vec::new();
+        for name in kettle_config::Theme::list() {
+            let theme = kettle_config::Theme::by_name(name);
+            let tab_bg = theme.background;
+            let backing = crate::color::Backing::opaque(tab_bg);
+            for accent in [
+                theme.accent,
+                theme.palette[3],
+                theme.palette[4],
+                theme.background,
+                theme.foreground,
+            ] {
+                let (fill, ink) =
+                    tab_peek_badge_colors(&theme, accent, tab_bg, backing, &mut colors);
+                let chip_ratio = crate::color::contrast_ratio(fill, tab_bg);
+                if chip_ratio < 1.8 - 0.05 {
+                    failures.push(format!("{name} chip={accent:?}: {chip_ratio:.3}:1"));
+                }
+                let text_ratio = crate::color::contrast_ratio(ink, fill);
+                if text_ratio < crate::chrome::TEXT_CONTRAST {
+                    failures.push(format!("{name} text={accent:?}: {text_ratio:.3}:1"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} badge contrast failures: {}",
+            failures.len(),
+            failures.into_iter().take(10).collect::<Vec<_>>().join("; ")
+        );
+    }
+
+    #[test]
+    fn scroll_arrow_fills_include_pressed_arrows_and_vertical_tabs_tint_on_hover() {
+        let strip = Rgb::new(0x1e, 0x20, 0x2a);
+        let fg = Rgb::new(0xe0, 0xe4, 0xf0);
+        let bg = Rgb::new(0x16, 0x18, 0x20);
+        let mut bar = TabBar::hidden();
+        bar.scroll_left = (0.0, 0.0, 24.0, 28.0);
+        bar.scroll_right = (200.0, 0.0, 24.0, 28.0);
+
+        bar.hovered_scroll_left = true;
+        let hovered: Vec<_> = scroll_arrow_fills(&bar, strip, fg).collect();
+        assert_eq!(hovered.len(), 1);
+        assert_eq!(hovered[0].0, bar.scroll_left);
+
+        bar.hovered_scroll_left = false;
+        bar.pressed_scroll_left = true;
+        bar.pressed_scroll_right = true;
+        let pressed: Vec<_> = scroll_arrow_fills(&bar, strip, fg).collect();
+        assert_eq!(pressed.len(), 2);
+        assert_eq!(pressed[0].0, bar.scroll_left);
+        assert_eq!(pressed[1].0, bar.scroll_right);
+        assert_ne!(
+            pressed[0].1, hovered[0].1,
+            "pressed fill differs from hover"
+        );
+
+        let vertical_hover = tab_title_background(false, true, true, bg, strip, fg);
+        assert_ne!(
+            vertical_hover, strip,
+            "hovered vertical tab gets hover tint"
+        );
+        assert_eq!(
+            tab_title_background(false, false, true, bg, strip, fg),
+            strip
         );
     }
 }

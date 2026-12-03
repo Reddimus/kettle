@@ -8,11 +8,14 @@ pub(super) fn tab_bar_geometry_json(
 ) -> serde_json::Value {
     serde_json::json!({
         "height": bar.height,
+        "header_height": bar.header_height,
+        "header_title_rect": bar.header_title_rect.map(rect_json),
         "y": bar.y,
         "new_tab": rect_json(bar.new_tab),
         "new_tab_menu": rect_json(bar.new_tab_menu),
-        // The macOS title bar's Settings gear; zero-sized elsewhere.
-        "settings": rect_json(bar.settings),
+        "linux_new_tab_split_menu": rect_json(bar.linux_new_tab_split_menu),
+        // Kept as a zero rect for scripts that assert no Settings gear is emitted.
+        "settings": rect_json((0.0, 0.0, 0.0, 0.0)),
         // The GNOME header's Find button, zero-sized elsewhere, and
         // whether it shows toggled on (Find is open).
         "search_button": rect_json(bar.search),
@@ -733,7 +736,6 @@ impl App {
         let Ok(term) = p.term.term.lock() else {
             return Response::err(req.id, ec::INTERNAL, "could not read the grid");
         };
-        use kettle_core::Dimensions as _;
         let range = term
             .selection
             .as_ref()
@@ -745,49 +747,7 @@ impl App {
         // ever materializing the oversized selection.
         let selection_fits = !include_selection
             || range.as_ref().is_none_or(|range| {
-                let columns = term.columns();
-                let mut bytes = 0usize;
-                for line in range.start.line.0..=range.end.line.0 {
-                    // Newline plus wide-cell boundary behavior. Eight bytes is
-                    // a conservative allowance for both.
-                    bytes = bytes.saturating_add(8);
-                    if bytes > MAX_CTL_SELECTION_BYTES || columns == 0 {
-                        return false;
-                    }
-                    let start_col = (if range.is_block || line == range.start.line.0 {
-                        range.start.column.0
-                    } else {
-                        0
-                    })
-                    // Alacritty includes the leading wide character when a
-                    // selection starts on its spacer. Count that whole cell,
-                    // including any combining marks, before allocation.
-                    .saturating_sub(1)
-                    .min(columns - 1);
-                    let end_col = if range.is_block || line == range.end.line.0 {
-                        range.end.column.0
-                    } else {
-                        columns - 1
-                    }
-                    .min(columns - 1);
-                    if start_col > end_col {
-                        continue;
-                    }
-                    for column in start_col..=end_col {
-                        let cell = &term.grid()[kettle_core::Point::new(
-                            kettle_core::Line(line),
-                            kettle_core::Column(column),
-                        )];
-                        bytes = bytes.saturating_add(cell.c.len_utf8());
-                        for mark in cell.zerowidth().into_iter().flatten() {
-                            bytes = bytes.saturating_add(mark.len_utf8());
-                        }
-                        if bytes > MAX_CTL_SELECTION_BYTES {
-                            return false;
-                        }
-                    }
-                }
-                true
+                kettle_core::term::selection_range_fits(&term, range, MAX_CTL_SELECTION_BYTES)
             });
         let raw_selection = (include_selection && selection_fits)
             .then(|| term.selection_to_string())
@@ -805,36 +765,7 @@ impl App {
         // Account for every cell before `screen_text` reserves and fills its
         // complete snapshot String. Each visited cell consumes at least one
         // byte, so the scan itself is bounded by the same byte budget.
-        let columns = term.columns();
-        let rows = term.screen_lines();
-        let take = scrollback
-            .min(term.grid().history_size())
-            .min(MAX_CTL_SCROLLBACK_LINES);
-        let display_adjust = if take == 0 {
-            term.grid().display_offset() as i32
-        } else {
-            0
-        };
-        let mut screen_bytes = 0usize;
-        let mut screen_fits = columns > 0;
-        'screen: for row in -(take as i32)..rows as i32 {
-            screen_bytes = screen_bytes.saturating_add(1);
-            for column in 0..columns {
-                let cell = &term.grid()[kettle_core::Point::new(
-                    kettle_core::Line(row - display_adjust),
-                    kettle_core::Column(column),
-                )];
-                screen_bytes = screen_bytes.saturating_add(cell.c.len_utf8());
-                for mark in cell.zerowidth().into_iter().flatten() {
-                    screen_bytes = screen_bytes.saturating_add(mark.len_utf8());
-                }
-                if screen_bytes > MAX_CTL_SCREEN_SNAPSHOT_BYTES {
-                    screen_fits = false;
-                    break 'screen;
-                }
-            }
-        }
-        if !screen_fits {
+        if !kettle_core::term::screen_text_fits(&term, scrollback, MAX_CTL_SCREEN_SNAPSHOT_BYTES) {
             return Response::err(
                 req.id,
                 ec::RESPONSE_TOO_LARGE,
@@ -1031,9 +962,18 @@ impl App {
         let cell_w = target.renderer.as_ref().map(|r| r.cell_w).unwrap_or(8.0);
         let cell_h = target.renderer.as_ref().map(|r| r.cell_h).unwrap_or(16.0);
         let bar = self.tab_bar(target);
+        let scale = target
+            .window
+            .as_ref()
+            .map_or(target.startup_scale, |w| w.scale_factor() as f32);
         let tab_cell_w = if bar.in_titlebar {
             self.overlay_text_cell_width(target)
-                * kettle_render::tab_text_scale(bar.height, self.overlay_text_line_height(target))
+                * kettle_render::titlebar_tab_text_scale(
+                    bar.tab_row_height(),
+                    self.overlay_text_line_height(target),
+                    scale,
+                    !bar.lone_title,
+                )
         } else {
             self.overlay_text_cell_width(target)
         };
@@ -1252,6 +1192,7 @@ impl App {
                         ContextMenuItem::Media { label, .. }
                         | ContextMenuItem::Preview { label, .. } => *label,
                         ContextMenuItem::Info { label, .. } => label.as_str(),
+                        ContextMenuItem::CloseOtherTabs { label } => label,
                         ContextMenuItem::Separator => "",
                     };
                     let row = serde_json::json!({
@@ -1279,10 +1220,13 @@ impl App {
                 }
                 serde_json::json!({"depth": depth, "rect": rect_json(panel.rows_rect()), "highlight": panel.highlight, "rows": rows})
             }).collect();
+            // `null` while no row is lit: the pointer left the menu.
+            let shown = menu_shown_highlight(menu, &target.context_menu_session.pointer);
             Some(serde_json::json!({
-                "anchor": {"x": ax, "y": ay},
+                // What the panel was placed around; `rect` is the panel.
+                "anchor": menu_anchor_json(target.context_menu_session.anchor),
                 "rect": rect_json((ax, ay, panel_w, panel_h)),
-                "highlight": menu.highlight,
+                "highlight": (shown < menu.items.len()).then_some(shown),
                 "scroll_offset": menu.scroll_offset,
                 "depth": menu.drill_stack.len(),
                 "parents": parents,
@@ -1410,7 +1354,7 @@ impl App {
                 "search_rect": rect_json(layout.search_rect),
                 "search_focused": settings.search_focused,
                 "categories": layout.category_rects.iter().map(|r| r.map(rect_json)).collect::<Vec<_>>(),
-                "rows": layout.rows.iter().map(|row| serde_json::json!({"index": row.index, "rect": rect_json(row.rect), "chip_rect": rect_json(row.chip_rect), "label_rect": rect_json(row.label_rect), "description_rect": rect_json(row.description_rect), "reset_rect": row.reset.map(|reset| rect_json(reset.rect)), "reset_enabled": row.reset.map(|reset| reset.enabled), "reset_icon": row.reset.map(|reset| reset.icon), "unavailable": settings.rows.get(row.index).is_some_and(|data| data.unavailable)})).collect::<Vec<_>>(),
+                "rows": layout.rows.iter().map(|row| serde_json::json!({"index": row.index, "rect": rect_json(row.rect), "chip_rect": rect_json(row.chip_rect), "status_rect": row.status_rect.map(rect_json), "label_rect": rect_json(row.label_rect), "description_rect": rect_json(row.description_rect), "reset_rect": row.reset.map(|reset| rect_json(reset.rect)), "reset_enabled": row.reset.map(|reset| reset.enabled), "reset_icon": row.reset.map(|reset| reset.icon), "unavailable": settings.rows.get(row.index).is_some_and(|data| data.unavailable)})).collect::<Vec<_>>(),
                 "groups": layout.groups.iter().map(|(first_row, rect)| serde_json::json!({"first_row": first_row, "rect": rect_json(*rect)})).collect::<Vec<_>>(),
                 "focused_row": settings.focused_row,
                 "row_count": settings.rows.len(),
@@ -1455,8 +1399,9 @@ impl App {
         } else {
             None
         };
-        let modal_projection = modal_accessibility_projection(
+        let modal_projection = modal_accessibility_projection_for_window(
             &diagnostic_overlay,
+            target,
             (surface.0 as f32, surface.1 as f32),
             (
                 self.overlay_text_cell_width(target),
@@ -1825,7 +1770,15 @@ impl App {
         );
         let exit_frames = &layer.exit_frames;
         serde_json::json!({
-            "renderer": if layer.is_active() { "layer" } else { "gpu" },
+            // Who draws the cursor: the macOS layer, or the frame renderer
+            // (`gpu`, or `cpu` for a window drawn on the CPU).
+            "renderer": if layer.is_active() {
+                "layer"
+            } else {
+                ws.renderer
+                    .as_ref()
+                    .map_or("gpu", |renderer| renderer.backend().as_str())
+            },
             "layer_rect": layer.active().map(|(_, _, rect)| rect),
             "phase_on": phase_on,
             "next_edge_ms": next_edge
@@ -2012,9 +1965,7 @@ impl App {
         const MAX_UI_KEYS: usize = 64;
         const MAX_UI_KEY_BYTES: usize = 64;
 
-        // Route to whichever text modal is open, in the same precedence the
-        // real `KeyboardInput` arm uses, so every modal's text-entry rules get
-        // end-to-end coverage, not just search's.
+        // Route to the open modal in the same precedence as KeyboardInput.
         let Some(modal) = open_text_modal(ws) else {
             return Response::err(req.id, ec::BAD_PARAMS, "no supported UI modal is open");
         };
@@ -2093,6 +2044,7 @@ impl App {
                         self.confirm_space_release(ws, true);
                     }
                 }
+                TextModal::ContextMenu => self.context_menu_key(ws, key, text, event_loop),
                 TextModal::Hint => self.hint_key(ws, key, text),
                 TextModal::Palette => self.palette_key(ws, key, text, event_loop),
                 TextModal::ThemePicker => self.theme_picker_key(ws, key, text),
@@ -2393,12 +2345,16 @@ impl App {
     }
 
     pub(super) fn ctl_mouse_move(&mut self, ws: &mut WindowState) {
+        self.track_toast_press(ws);
         // A control-driven move back inside the client supersedes a native
         // `CursorLeft` edge latch. Without this reset, mixing the two input
         // sources keeps scrolling even though the latest pointer coordinate is
         // back over the pane.
         ws.selection_autoscroll_edge = 0;
         if self.resize_preview_lane(ws) || self.drag_preview_lane(ws) {
+            return;
+        }
+        if self.drag_settings_scrollbar(ws) || self.drag_picker_scrollbar(ws) {
             return;
         }
         // Like the media receipt below, the search lane's hover follows
@@ -2444,6 +2400,10 @@ impl App {
         // but it must not retarget the physical cursor or unrelated tab-bar
         // hover state. Only a native CursorMoved event owns those affordances.
         self.update_media_paste_receipt_hover(ws);
+        if ws.confirm_dialog.is_some() {
+            self.track_confirm_hover_at(ws, Some(ws.cursor));
+        }
+        self.track_settings_hover(ws);
     }
 
     pub(super) fn ctl_mouse_press(
@@ -2452,10 +2412,10 @@ impl App {
         event_loop: &ActiveEventLoop,
         bcode: u8,
     ) -> bool {
-        // A new primary press ends a jump button's press whose release never
-        // came.
+        // A new primary press ends any armed button press whose release never came.
         if bcode == 0 {
             ws.scrollback_pill_press = None;
+            ws.cancel_button_presses();
         }
         // As natively: a card press whose release never came is over, as is
         // a lane's drag, a program still holding this button gets its
@@ -2528,9 +2488,7 @@ impl App {
         if modal_swallows_pointer(self.pointer_modal_open(ws), ws.context_menu.is_some()) {
             return true;
         }
-        if self.press_persistent_notice(ws, px, py, bcode)
-            || self.press_update_toast(ws, px, py, bcode)
-        {
+        if self.press_toast(ws, px, py, bcode) {
             return true;
         }
         if self.press_preview_lane(ws, px, py, bcode) {
@@ -2551,12 +2509,16 @@ impl App {
         if ws.linux_titlebar && linux_title_space(&bar, px, py) {
             return true;
         }
+        // As natively, a right-click on a tab opens that tab's menu.
+        if bcode == 2
+            && let Some(idx) = tab_menu_segment(&bar, px, py)
+        {
+            self.open_tab_menu(ws, idx, px, py);
+            return true;
+        }
         if tab_bar_pointer_region_contains(&bar, px, py) && (bcode == 0 || bcode == 1) {
-            if press_settings_gear(ws, &bar, (px, py), bcode) {
-                // Armed on a primary press; opens on release.
-            } else if bcode == 0 && search_button_at(&bar, px, py) {
-                ws.pressed_search = true;
-                self.toggle_header_find(ws);
+            if bcode == 0 && press_strip_button(ws, &bar, (px, py)) {
+                // `+` and Find: armed on a primary press; act on release.
             } else if bcode == 0
                 && bar.new_tab_menu.2 > 0.0
                 && rect_contains(bar.new_tab_menu, px, py)
@@ -2564,17 +2526,13 @@ impl App {
                 ws.pressed_new_tab_menu = true;
                 let (ax, ay, _, ah) = bar.new_tab_menu;
                 self.open_new_tab_menu(ws, ax, ay + ah);
-            } else if bcode == 0 && rect_contains(bar.new_tab, px, py) {
-                ws.pressed_new_tab = true;
-                let area = self.area(ws);
-                let (cols, rows) = self.grid_of(ws, area);
-                let geometry = self.pty_geometry_for_grid(ws, cols, rows);
-                match ws.mux.new_tab_geometry(&self.cfg, geometry, self.waker()) {
-                    // Fire TabAdd so Lua / dev-record see tabs opened via the
-                    // agent `+` click, like every other new-tab path.
-                    Ok(()) => self.fire_tab_add_event(ws),
-                    Err(e) => log::warn!("could not open a new tab (agent send_mouse): {e}"),
-                }
+            } else if bcode == 0
+                && bar.linux_new_tab_split_menu.2 > 0.0
+                && rect_contains(bar.linux_new_tab_split_menu, px, py)
+            {
+                ws.pressed_linux_new_tab_split_menu = true;
+                let (sx, sy, _, sh) = bar.linux_new_tab_split_menu;
+                self.open_new_tab_split_menu(ws, sx, sy + sh);
             } else if bcode == 0
                 && bar.scroll_left.2 > 0.0
                 && rect_contains(bar.scroll_left, px, py)
@@ -2585,56 +2543,25 @@ impl App {
                 && rect_contains(bar.scroll_right, px, py)
             {
                 self.press_tab_scroll_arrow(ws, &bar, true);
+            } else if press_tab_close(ws, &bar, (px, py), bcode) {
+                // Armed: the tab closes on a release back over the same
+                // place, as natively.
             } else if let Some(seg) = bar
                 .segments
                 .iter()
                 .find(|seg| rect_contains(seg.rect, px, py))
             {
-                let close = bcode == 1 || rect_contains(seg.close, px, py);
-                if close {
-                    // Same close as the GUI ✕/middle-click above, so the same
-                    // `ask-before-closing` question — an agent driving the tab
-                    // bar must not be a way around the user's own policy.
-                    let (panes, busy) = tab_close_scope(ws, seg.idx);
-                    if let Some(anchor) =
-                        Some(ws.mux.tab_anchor_panes(seg.idx)).filter(|a| !a.is_empty())
-                        && self.confirm_close(
-                            ws,
-                            panes,
-                            busy,
-                            ConfirmAction::CloseTabHolding(anchor),
-                        )
-                    {
-                        // Handled: the press raised the prompt, so it must not
-                        // also reach the pane underneath.
-                        return true;
-                    }
-                    let pre = self.focus_key(ws);
-                    let closing_idx = seg.idx;
-                    let before = ws.titlebar_strip.get();
-                    if ws.mux.close_tab_at(seg.idx) {
-                        self.fire_tab_close_event(ws, closing_idx);
-                        self.save_session(ws);
-                        self.request_window_close(ws.seq);
-                    } else {
-                        self.fire_tab_close_event(ws, closing_idx);
-                        self.note_focus_change(ws, pre);
-                        hold_tabs_after_pointer_close(ws, &bar, before);
-                    }
-                } else {
-                    let pre = self.focus_key(ws);
-                    ws.mux.active = seg.idx;
-                    ws.mux.touch_active_tab_seen();
-                    self.note_focus_change(ws, pre);
-                    if bcode == 0 {
-                        ws.tab_drag_active = true;
-                        ws.tab_drag_press = Some((px, py));
-                        ws.tab_pressed_idx = Some(seg.idx);
-                        if self.cfg.detachable_tabs {
-                            ws.detach_drag =
-                                crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
-                            ws.drag_press = Some((px, py));
-                        }
+                let pre = self.focus_key(ws);
+                ws.mux.active = seg.idx;
+                ws.mux.touch_active_tab_seen();
+                self.note_focus_change(ws, pre);
+                if bcode == 0 && !self.double_click_tab(ws, seg.idx, (px, py), event_loop) {
+                    ws.tab_drag_active = true;
+                    ws.tab_drag_press = Some((px, py));
+                    ws.tab_pressed_idx = Some(seg.idx);
+                    if self.cfg.detachable_tabs {
+                        ws.detach_drag = crate::detach::DragState::on_mouse_down_on_tab(seg.idx);
+                        ws.drag_press = Some((px, py));
                     }
                 }
             }
@@ -2680,23 +2607,25 @@ impl App {
         event_loop: &ActiveEventLoop,
         bcode: u8,
     ) -> bool {
-        if bcode == 0 && (ws.pressed_new_tab || ws.pressed_new_tab_menu || ws.pressed_search) {
-            ws.pressed_new_tab = false;
+        if bcode == 0 && (ws.pressed_new_tab_menu || ws.pressed_linux_new_tab_split_menu) {
             ws.pressed_new_tab_menu = false;
-            ws.pressed_search = false;
+            ws.pressed_linux_new_tab_split_menu = false;
             if let Some(window) = &ws.window {
                 window.request_redraw();
             }
         }
         if bcode == 0
-            && let Some(action) = release_settings_gear(ws, |ws| self.tab_bar(ws))
+            && (ws.pressed_scroll_arrow.take().is_some()
+                || ws.settings_scrollbar_drag.take().is_some()
+                || ws.picker_scrollbar_drag.take().is_some())
+            && let Some(window) = &ws.window
         {
-            if let Some(action) = action {
-                self.handle_action(ws, action, event_loop);
-            }
-            if let Some(window) = &ws.window {
-                window.request_redraw();
-            }
+            window.request_redraw();
+        }
+        if bcode == 0
+            && let Some(released) = release_strip_button(ws, |ws| self.tab_bar(ws))
+        {
+            self.act_on_strip_release(ws, released);
             return true;
         }
         if bcode == 0
@@ -2720,6 +2649,9 @@ impl App {
         if self.confirm_mouse_release(ws, bcode) {
             return true;
         }
+        if self.release_toast(ws, bcode) {
+            return true;
+        }
         if bcode == 0 && ws.lane_resize.is_some() {
             self.end_lane_resize(ws);
             return true;
@@ -2728,6 +2660,16 @@ impl App {
             && let Some(drag) = ws.lane_drag.take()
         {
             self.end_lane_drag(ws, drag);
+            return true;
+        }
+        if let Some(close) = release_tab_close(ws, bcode, |ws| self.tab_bar(ws)) {
+            let bar = self.tab_bar(ws);
+            if let Some(idx) = close
+                && self.close_tab_with_pointer(ws, idx, &bar)
+            {
+                return true;
+            }
+            self.resize_all(ws);
             return true;
         }
         if bcode == 0 && std::mem::take(&mut ws.dragging_modal_editor) {
@@ -2758,7 +2700,7 @@ impl App {
             handled = true;
         }
         if bcode == 0 {
-            ws.scrollbar_drag_offset = None;
+            end_scrollbar_drag(ws);
             ws.tab_drag_active = false;
             ws.tab_drag_press = None;
             ws.tab_pressed_idx = None;
@@ -2777,20 +2719,7 @@ impl App {
         if lines == 0 {
             return false;
         }
-        // At least one detent in the same direction, so callers that inject a
-        // single line still cycle exactly one tab / one font step.
-        let notches = match lines / 3 {
-            0 => lines.signum(),
-            n => n,
-        };
-        self.dispatch_wheel(
-            ws,
-            input::WheelSteps {
-                notches,
-                lines,
-                cols: 0,
-            },
-        )
+        self.dispatch_wheel(ws, ctl_wheel_lines_steps(lines))
     }
 
     /// ctl/MCP `send_mouse {event:"wheel", wheel_delta:<f64>}` with a RAW,
@@ -2942,15 +2871,6 @@ impl App {
                     .map(|(_, rect)| rect)
             })
         };
-        if !full_window && crop.is_none() {
-            let _ = reply.send(Response::err(
-                req.id,
-                ec::BUSY,
-                self.ui_text
-                    .text(kettle_i18n::Text::CtlScreenshotPaneNotVisible),
-            ));
-            return;
-        }
         // A pane in a background tab or behind another pane's zoom has no
         // rectangle to crop; refuse rather than capture the whole window.
         if !full_window && crop.is_none() {
@@ -3924,6 +3844,22 @@ pub(super) fn window_with_pane<'a>(
         .find(|window| window.mux.panes.contains_key(&pane))
 }
 
+/// The wheel steps a control client's `wheel_lines` stand for: those lines of
+/// scrollback, and a detent per three of them, at least one in the same
+/// direction, so a single line still cycles one tab or sends one wheel report.
+pub(super) fn ctl_wheel_lines_steps(lines: i32) -> input::WheelSteps {
+    let notches = match lines / input::LINES_PER_NOTCH as i32 {
+        0 => lines.signum(),
+        n => n,
+    };
+    input::WheelSteps {
+        notches,
+        lines,
+        report_lines: notches,
+        ..Default::default()
+    }
+}
+
 pub(super) fn ctl_mouse_button(params: &serde_json::Value) -> std::result::Result<u8, String> {
     let button = params
         .get("button")
@@ -3985,6 +3921,7 @@ pub(super) fn picker_diagnostic_geometry(overlay: &Overlay) -> Option<serde_json
     Some(serde_json::json!({
         "rect": rect_json(menu.card_rect()),
         "rows_rect": rect_json(menu.rows_rect()),
+        "status_rect": menu.status_rect().map(rect_json),
         // Headings are not rows a probe can select or press, so they are
         // left out. `index` is the painted row (an empty palette's first
         // command is row 1, under the Tabs heading); `option` is the command

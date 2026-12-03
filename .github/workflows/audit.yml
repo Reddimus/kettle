@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - name: Guard scoped lru advisory
@@ -68,11 +68,13 @@ jobs:
           python3 scripts/test-dbus-scope.py
           python3 scripts/check-dbus-scope.py
       - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
+        run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit product graph with scoped upstream exceptions
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
       - name: Audit vendor validation graph without product exceptions
         run: cargo audit --deny warnings --file vendor/Cargo.lock
+      - name: Audit fuzz graph without product exceptions
+        run: cargo audit --deny warnings --file fuzz/Cargo.lock
 
   trusted-audit:
     name: cargo audit (${{ matrix.workspace.name }})
@@ -92,14 +94,15 @@ jobs:
             path: .
           - name: vendor-validation
             path: vendor
-    # Budget cap. cargo-audit completes in <2 min; 10 min
-    # is 5× headroom for a slow advisory-DB fetch.
-    timeout-minutes: 10
+          - name: fuzz
+            path: fuzz
+    # Allow for a slow advisory database fetch and the product scope guards.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
       - name: Guard scoped lru advisory
@@ -109,7 +112,7 @@ jobs:
           python3 scripts/test-dbus-scope.py
           python3 scripts/check-dbus-scope.py
       - name: Install cargo-audit enforcement CLI
-        run: cargo install cargo-audit --version 0.22.1 --locked
+        run: cargo install cargo-audit --version 0.23.0 --locked
       # Official RustSec action. It reuses the `cargo-audit` installed above,
       # runs against the advisory DB, posts a Checks-API report on `push`, and
       # on the daily `schedule` syncs a per-advisory tracking issue. The token
@@ -121,7 +124,8 @@ jobs:
       # 0.12.0 is the sole consumer; its Copy key cannot panic on drop and it
       # never calls that method. The scope guard pins both versions and
       # the complete inverse path. Remove this ignore when glyphon accepts
-      # lru >=0.18.2, then close #207.
+      # lru >=0.18.2, then close #207. RUSTSEC-2026-0370 through
+      # RUSTSEC-2026-0372 are checked separately by the D-Bus scope guard.
       - name: Audit product graph with scoped upstream exceptions
         if: matrix.workspace.name == 'product'
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
@@ -129,8 +133,8 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           ignore: RUSTSEC-2026-0253,RUSTSEC-2026-0370,RUSTSEC-2026-0371,RUSTSEC-2026-0372
           working-directory: ${{ matrix.workspace.path }}
-      - name: Audit vendor validation graph without product exceptions
-        if: matrix.workspace.name == 'vendor-validation'
+      - name: Audit isolated lockfile without product exceptions
+        if: matrix.workspace.name != 'product'
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -141,6 +145,6 @@ jobs:
       - name: Enforce product audit result
         if: matrix.workspace.name == 'product'
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
-      - name: Enforce vendor validation audit result
-        if: matrix.workspace.name == 'vendor-validation'
-        run: cargo audit --deny warnings --file vendor/Cargo.lock
+      - name: Enforce isolated lockfile audit result
+        if: matrix.workspace.name != 'product'
+        run: cargo audit --deny warnings --file ${{ matrix.workspace.path }}/Cargo.lock

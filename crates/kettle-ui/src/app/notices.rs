@@ -1,5 +1,71 @@
 //! Persistent notices share the toast painter without changing terminal geometry.
 use super::*;
+use kettle_render::{UpdateToastGeometry, UpdateToastHit};
+
+#[derive(Debug, PartialEq, Eq)]
+enum ToastSource {
+    Notice {
+        pane: Option<u64>,
+        message: String,
+        config_path: Option<std::path::PathBuf>,
+    },
+    Notification {
+        source: crate::notification_router::Source,
+        digest: u64,
+        created: std::time::Instant,
+        show: bool,
+    },
+    Update(crate::update_toast::Claim),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ToastButton {
+    source: ToastSource,
+    geometry: UpdateToastGeometry,
+    hit: UpdateToastHit,
+}
+
+impl ToastButton {
+    fn at(
+        geometry: UpdateToastGeometry,
+        (x, y): (f32, f32),
+        source: impl FnOnce() -> ToastSource,
+    ) -> Option<Self> {
+        let hit = geometry.hit_test(x, y)?;
+        Some(Self {
+            source: source(),
+            geometry,
+            hit,
+        })
+    }
+}
+
+fn press_toast_target(ws: &mut WindowState, button: u8, target: ToastButton) {
+    if button == 0
+        && (target.hit != UpdateToastHit::Body
+            || matches!(target.source, ToastSource::Notification { .. }))
+    {
+        ws.toast_press = Some(target);
+    }
+}
+
+fn release_toast_target(
+    ws: &mut WindowState,
+    button: u8,
+    reached: impl FnOnce(&WindowState) -> Option<ToastButton>,
+) -> Option<Option<ToastButton>> {
+    let armed = ws.toast_press.take_if(|_| button == 0)?;
+    Some(release_button_target(Some(armed), reached(ws)))
+}
+
+fn track_toast_target(
+    ws: &mut WindowState,
+    reached: impl FnOnce(&WindowState) -> Option<ToastButton>,
+) {
+    if let Some(armed) = ws.toast_press.take() {
+        ws.toast_press = release_button_target(Some(armed), reached(ws));
+    }
+}
 
 fn notice_token(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(64).collect()
@@ -73,7 +139,79 @@ pub(super) fn config_notice_message(
     Some(tr.config_notice(&lines.join("\n")))
 }
 
+/// The part of a toast at `(x, y)` on `geometry` that a click acts on,
+/// numbered as a toast's `focused` is: 1 its details action (Show, Open
+/// config), 2 its close, and 0 its body when `body_acts`, as a notification
+/// toast's does.
+pub(super) fn toast_button_at(
+    geometry: &kettle_render::UpdateToastGeometry,
+    (x, y): (f32, f32),
+    body_acts: bool,
+) -> Option<usize> {
+    match geometry.hit_test(x, y)? {
+        kettle_render::UpdateToastHit::Details => Some(1),
+        kettle_render::UpdateToastHit::Close => Some(2),
+        kettle_render::UpdateToastHit::Body => body_acts.then_some(0),
+    }
+}
+
 impl App {
+    /// The part of the toast laid out at `geometry` under the real pointer
+    /// that a click acts on, which lights; none under a dialog or menu.
+    pub(super) fn toast_control_hover(
+        &self,
+        ws: &WindowState,
+        geometry: &kettle_render::UpdateToastGeometry,
+        body_acts: bool,
+    ) -> Option<usize> {
+        if self.non_search_modal_open(ws) {
+            return None;
+        }
+        let pointer = ws.native_pointer?;
+        toast_button_at(geometry, (pointer.x as f32, pointer.y as f32), body_acts)
+    }
+
+    pub(super) fn toast_control_pressed(
+        &self,
+        ws: &WindowState,
+        geometry: &kettle_render::UpdateToastGeometry,
+        hovered: Option<usize>,
+    ) -> Option<usize> {
+        let armed = ws.toast_press.as_ref()?;
+        let part = match armed.hit {
+            UpdateToastHit::Body => 0,
+            UpdateToastHit::Details => 1,
+            UpdateToastHit::Close => 2,
+        };
+        (armed.geometry.rect == geometry.rect && hovered == Some(part)).then_some(part)
+    }
+
+    /// Repaint as the pointer moves onto or off a toast's or notice's
+    /// button, so it lights and goes out with it.
+    pub(super) fn sync_toast_control_hover(&self, ws: &mut WindowState) {
+        let hovered = self
+            .persistent_notices(ws)
+            .into_iter()
+            .map(|(_, toast)| toast)
+            .chain(
+                self.notification_toast_projection(ws)
+                    .map(|view| view.overlay),
+            )
+            .chain(self.update_toast_projection(ws))
+            .find_map(|toast| match toast.hovered {
+                Some(0) => Some(toast.geometry.rect),
+                Some(1) => Some(toast.geometry.details),
+                Some(2) => Some(toast.geometry.close),
+                _ => None,
+            });
+        if hovered != ws.toast_control_hover {
+            ws.toast_control_hover = hovered;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     pub(super) fn set_config_notice(
         &mut self,
         path: &std::path::Path,
@@ -165,6 +303,7 @@ impl App {
                 details.width(),
                 close.width(),
             ) {
+                let hovered = self.toast_control_hover(ws, &geometry, false);
                 notices.push((
                     Some(id),
                     kettle_render::UpdateToastOverlay {
@@ -174,6 +313,8 @@ impl App {
                         close,
                         opacity: 1.0,
                         focused: None,
+                        hovered: self.toast_control_hover(ws, &geometry, false),
+                        pressed: self.toast_control_pressed(ws, &geometry, hovered),
                     },
                 ));
             }
@@ -204,6 +345,7 @@ impl App {
                     let b = geometry.rect;
                     a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1
                 });
+                let hovered = self.toast_control_hover(ws, &geometry, false);
                 notices.push((
                     None,
                     kettle_render::UpdateToastOverlay {
@@ -213,6 +355,8 @@ impl App {
                         close,
                         opacity: 1.0,
                         focused: None,
+                        hovered: self.toast_control_hover(ws, &geometry, false),
+                        pressed: self.toast_control_pressed(ws, &geometry, hovered),
                     },
                 ));
             }
@@ -234,7 +378,7 @@ impl App {
                 if !pane.held {
                     // Dismiss what the notice showed: the clipboard notice
                     // comes before the Shift hint.
-                    if !primary && pane.osc52_notice.message.take().is_none() {
+                    if !primary && !pane.osc52_notice.dismiss() {
                         ws.mouse_override_hint.dismiss();
                     }
                 } else if primary {
@@ -282,36 +426,112 @@ impl App {
         }
     }
 
-    pub(super) fn press_persistent_notice(
-        &mut self,
-        ws: &mut WindowState,
-        x: f32,
-        y: f32,
-        button: u8,
-    ) -> bool {
-        let target = self
-            .persistent_notices(ws)
-            .into_iter()
-            .rev()
-            .find_map(|(pane, toast)| {
-                toast
-                    .control_geometry()
-                    .hit_test(x, y)
-                    .map(|hit| (pane, hit))
+    fn toast_pointer_hit(&self, ws: &WindowState, at: (f32, f32)) -> Option<ToastButton> {
+        if self.pointer_modal_open(ws) {
+            return None;
+        }
+        for (pane, toast) in self.persistent_notices(ws).into_iter().rev() {
+            if let Some(hit) =
+                ToastButton::at(toast.control_geometry(), at, || ToastSource::Notice {
+                    pane,
+                    message: toast.message,
+                    config_path: if pane.is_none() {
+                        self.config_notice_path.clone()
+                    } else {
+                        None
+                    },
+                })
+            {
+                return Some(hit);
+            }
+        }
+        if let Some(view) = self.notification_toast_projection(ws)
+            && let Some(toast) = ws.notification_toasts.visible()
+        {
+            return ToastButton::at(view.overlay.control_geometry(), at, || {
+                ToastSource::Notification {
+                    source: toast.source,
+                    digest: toast.digest,
+                    created: toast.created,
+                    show: view.show,
+                }
             });
-        let Some((pane, hit)) = target else {
+        }
+        let overlay = self.update_toast_projection(ws)?;
+        let toast = self.update_toast.as_ref()?;
+        ToastButton::at(overlay.geometry, at, || {
+            ToastSource::Update(toast.claim.clone())
+        })
+    }
+
+    pub(super) fn press_toast(&mut self, ws: &mut WindowState, x: f32, y: f32, button: u8) -> bool {
+        if let Some(target) = self.toast_pointer_hit(ws, (x, y)) {
+            press_toast_target(ws, button, target);
+            if ws.toast_press.is_some()
+                && let Some(window) = &ws.window
+            {
+                window.request_redraw();
+            }
+            return true;
+        }
+        let mut focus_changed = false;
+        if ws.notification_toast_focus.is_some() && self.notification_toast_projection(ws).is_some()
+        {
+            ws.notification_toast_focus = None;
+            focus_changed = true;
+        }
+        if self.update_toast_focus.is_some() && self.update_toast_projection(ws).is_some() {
+            self.update_toast_focus = None;
+            focus_changed = true;
+        }
+        if focus_changed {
+            ws.accessibility_pending = true;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
+        }
+        false
+    }
+
+    pub(super) fn track_toast_press(&self, ws: &mut WindowState) {
+        let was_armed = ws.toast_press.is_some();
+        track_toast_target(ws, |ws| {
+            self.toast_pointer_hit(ws, (ws.cursor.x as f32, ws.cursor.y as f32))
+        });
+        if was_armed != ws.toast_press.is_some()
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
+        }
+    }
+
+    pub(super) fn release_toast(&mut self, ws: &mut WindowState, button: u8) -> bool {
+        let Some(target) = release_toast_target(ws, button, |ws| {
+            self.toast_pointer_hit(ws, (ws.cursor.x as f32, ws.cursor.y as f32))
+        }) else {
             return false;
         };
-        if button == 0 {
-            match hit {
-                kettle_render::UpdateToastHit::Close => {
-                    self.activate_persistent_notice(ws, pane, false)
+        if let Some(target) = target {
+            match target.source {
+                ToastSource::Notice { pane, .. } => {
+                    self.activate_persistent_notice(
+                        ws,
+                        pane,
+                        target.hit == UpdateToastHit::Details,
+                    );
                 }
-                kettle_render::UpdateToastHit::Details => {
-                    self.activate_persistent_notice(ws, pane, true)
+                ToastSource::Notification { .. } => {
+                    self.activate_notification_toast(ws, target.hit != UpdateToastHit::Close);
                 }
-                _ => {}
+                ToastSource::Update(_) => {
+                    self.dismiss_update_toast(ws);
+                    if target.hit == UpdateToastHit::Details {
+                        self.open_about_panel(ws);
+                    }
+                }
             }
+        } else if let Some(window) = &ws.window {
+            window.request_redraw();
         }
         true
     }
@@ -355,6 +575,139 @@ pub(super) fn held_process_key(key: &Key, mods: ModifiersState) -> Option<bool> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notice_geometry() -> UpdateToastGeometry {
+        kettle_render::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 2, 7, 5)
+            .unwrap()
+    }
+
+    fn notice_source() -> ToastSource {
+        ToastSource::Notice {
+            pane: Some(7),
+            message: "Process exited".into(),
+            config_path: None,
+        }
+    }
+
+    fn close_target(geometry: UpdateToastGeometry) -> ToastButton {
+        let (x, y, width, height) = geometry.close;
+        let target =
+            ToastButton::at(geometry, (x + width / 2.0, y + height / 2.0), notice_source).unwrap();
+        assert_eq!(target.hit, UpdateToastHit::Close);
+        target
+    }
+
+    #[test]
+    fn held_pane_close_activates_once_on_primary_release() {
+        let mut ws = WindowState::new(1, Mux::new());
+        let geometry = notice_geometry();
+        let target = |_: &WindowState| Some(close_target(geometry));
+        assert_eq!(release_toast_target(&mut ws, 0, target), None);
+        press_toast_target(&mut ws, 1, close_target(geometry));
+        assert_eq!(release_toast_target(&mut ws, 0, target), None);
+
+        press_toast_target(&mut ws, 0, close_target(geometry));
+        assert_eq!(release_toast_target(&mut ws, 1, target), None);
+        assert_eq!(
+            release_toast_target(&mut ws, 0, target),
+            Some(Some(close_target(geometry)))
+        );
+        assert_eq!(release_toast_target(&mut ws, 0, target), None);
+    }
+
+    #[test]
+    fn dragging_off_a_notice_cancels_even_if_the_pointer_returns() {
+        let mut ws = WindowState::new(1, Mux::new());
+        let geometry = notice_geometry();
+        press_toast_target(&mut ws, 0, close_target(geometry));
+        track_toast_target(&mut ws, |_| {
+            ToastButton::at(geometry, (0.0, 0.0), notice_source)
+        });
+        assert_eq!(
+            release_toast_target(&mut ws, 0, |_| Some(close_target(geometry))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_moved_or_replaced_notice_cannot_take_the_release() {
+        let mut ws = WindowState::new(1, Mux::new());
+        let geometry = notice_geometry();
+        let (x, y, width, height) = geometry.close;
+        let at = (x + width / 2.0, y + height / 2.0);
+        let mut moved = geometry;
+        moved.close.0 += 1.0;
+        let moved = ToastButton::at(moved, at, notice_source).unwrap();
+        let replaced = ToastButton::at(geometry, at, || ToastSource::Notice {
+            pane: Some(8),
+            message: "Process exited".into(),
+            config_path: None,
+        })
+        .unwrap();
+        for reached in [moved, replaced] {
+            press_toast_target(&mut ws, 0, close_target(geometry));
+            assert_eq!(
+                release_toast_target(&mut ws, 0, |_| Some(reached)),
+                Some(None)
+            );
+        }
+    }
+
+    #[test]
+    fn focus_loss_cursor_exit_and_modal_open_cancel_an_armed_notice() {
+        let mut ws = WindowState::new(1, Mux::new());
+        let geometry = notice_geometry();
+        for cancel in [
+            WindowState::release_titlebar_buttons,
+            WindowState::leave_tab_bar,
+            WindowState::cancel_button_presses,
+        ] {
+            press_toast_target(&mut ws, 0, close_target(geometry));
+            cancel(&mut ws);
+            assert_eq!(
+                release_toast_target(&mut ws, 0, |_| Some(close_target(geometry))),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_notification_body_arms_and_only_for_that_notification() {
+        let mut ws = WindowState::new(1, Mux::new());
+        let geometry = notice_geometry();
+        let (x, y, width, height) = geometry.message;
+        let at = (x + width / 2.0, y + height / 2.0);
+        let notice = ToastButton::at(geometry, at, notice_source).unwrap();
+        assert_eq!(notice.hit, UpdateToastHit::Body);
+        press_toast_target(&mut ws, 0, notice);
+        assert!(ws.toast_press.is_none());
+
+        let created = std::time::Instant::now();
+        let notification = |created| {
+            ToastButton::at(geometry, at, || ToastSource::Notification {
+                source: crate::notification_router::Source {
+                    window: 1,
+                    pane: None,
+                },
+                digest: 2,
+                created,
+                show: false,
+            })
+            .unwrap()
+        };
+        press_toast_target(&mut ws, 0, notification(created));
+        assert_eq!(
+            release_toast_target(&mut ws, 0, |_| Some(notification(created))),
+            Some(Some(notification(created)))
+        );
+        press_toast_target(&mut ws, 0, notification(created));
+        assert_eq!(
+            release_toast_target(&mut ws, 0, |_| {
+                Some(notification(created + std::time::Duration::from_secs(1)))
+            }),
+            Some(None)
+        );
+    }
 
     #[test]
     fn config_notice_formats_reasons_in_both_languages_without_value_text() {

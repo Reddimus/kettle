@@ -1982,6 +1982,60 @@ mod tests {
         kettle_test_support::private_tempdir(&format!("kettle-session-{label}-"))
     }
 
+    /// A layout Kettle 5.9.0 saved restores here, and saving it writes the
+    /// same bytes, so 5.9.0 also reads the layout this build saves.
+    #[test]
+    fn a_layout_kettle_5_9_0_saved_restores_and_saves_unchanged() {
+        const SAVED: &[u8] = include_bytes!("../testdata/session-restore/session-5.9.0.json");
+        let dir = private_tempdir();
+        let path = dir.path().join("session.json");
+        write_test_session_file(&path, SAVED);
+        let (session, _) = load_snapshot_result(&path).unwrap().unwrap();
+        let windows = session.validated_restore_windows().unwrap();
+        let shape: Vec<Vec<usize>> = windows
+            .iter()
+            .map(|window| {
+                window
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.root.leaf_count())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(shape, [vec![3, 1], vec![2]]);
+        assert_eq!(
+            windows
+                .iter()
+                .map(|window| window.active)
+                .collect::<Vec<_>>(),
+            [1, 0]
+        );
+        assert_eq!(
+            windows[0].geometry,
+            Some(SGeometry {
+                x: 40,
+                y: 60,
+                w: 1200,
+                h: 800
+            })
+        );
+        assert_eq!(windows[0].tabs[0].title_override.as_deref(), Some("work"));
+        assert!(windows[1].tabs[0].zoomed);
+        match &windows[1].tabs[0].root {
+            SNode::Split { b, .. } => match &**b {
+                SNode::Leaf { cwd, cmd, .. } => {
+                    assert_eq!(cwd.as_deref(), Some("/var/log"));
+                    assert_eq!(cmd, &["tail", "-f", "build.log"]);
+                }
+                SNode::Split { .. } => panic!("expected the saved command's leaf"),
+            },
+            SNode::Leaf { .. } => panic!("expected a split"),
+        }
+        std::fs::remove_file(&path).unwrap();
+        save_to_path(&session, &path).unwrap();
+        assert!(std::fs::read(&path).unwrap() == SAVED);
+    }
+
     #[cfg(unix)]
     #[test]
     fn session_trust_rejects_writable_command_snapshots() {
@@ -3001,7 +3055,7 @@ mod content_writer_tests {
             &session,
             vec![vec![vec![crate::session_content::PaneContent {
                 remote: false,
-                lines: vec![(marker.into(), false, vec![])],
+                lines: vec![(marker.into(), false, vec![], vec![])],
             }]]],
         );
         (session, content)
@@ -3360,7 +3414,12 @@ mod content_writer_tests {
                 session,
                 vec![vec![vec![crate::session_content::PaneContent {
                     remote: false,
-                    lines: vec![("x".repeat(crate::session_content::MAX_BYTES), false, vec![])],
+                    lines: vec![(
+                        "x".repeat(crate::session_content::MAX_BYTES),
+                        false,
+                        vec![],
+                        vec![],
+                    )],
                 }]]],
             ))
         };

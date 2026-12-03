@@ -173,10 +173,13 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
     let animated = flags & 0b10 != 0;
     let mut position = 20 + rounded(vp8x_size);
     let end = position + u64::from(riff_size.saturating_sub(12));
+    let mut first_anmf = None;
+    let mut odd_anmf = false;
     while position < end {
         let Some((fourcc, size)) = chunk(bytes, position) else {
             break;
         };
+        let chunk_start = position;
         let payload = position + 8;
         position = payload + rounded(size);
         match fourcc {
@@ -184,8 +187,32 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
             // the first; every one is checked.
             b"VP8 " if !animated => matches(vp8_size(bytes, payload), canvas)?,
             // The decoder renders the first frame; every one is checked.
-            b"ANMF" => frame(bytes, payload)?,
+            b"ANMF" => {
+                first_anmf.get_or_insert(chunk_start);
+                odd_anmf |= size & 1 != 0;
+                frame(bytes, payload)?;
+            }
             _ => {}
+        }
+    }
+    // `image-webp` 0.2.4 advances `read_frame()` by unrounded `anmf_size + 8`
+    // rather than the RIFF even-padded size. When any `ANMF` has an odd size,
+    // check the unrounded chain too so a frame hidden at the unpadded offset
+    // cannot bypass `frame()`.
+    if animated
+        && odd_anmf
+        && let Some(mut at) = first_anmf
+    {
+        while let Some((b"ANMF", size)) = chunk(bytes, at) {
+            if size < 32 {
+                break;
+            }
+            let payload = at + 8;
+            frame(bytes, payload)?;
+            let Some(next) = payload.checked_add(u64::from(size)) else {
+                break;
+            };
+            at = next;
         }
     }
     Ok(())

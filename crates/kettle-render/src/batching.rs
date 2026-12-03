@@ -1,3 +1,5 @@
+use super::backend::{DeviceRef, ScenePass};
+use super::fonts::SymbolFit;
 use super::mark_fallback::{LineShifts, MarkShift, shift_for, shifts_of};
 use super::theme::pane_inactive_amount;
 use super::{
@@ -42,6 +44,12 @@ pub(crate) fn context_menu_text_damage_key(
         menu.scroll_offset.hash(&mut hash);
         menu.panel_w_clamped.to_bits().hash(&mut hash);
         menu.panel_h_clamped.to_bits().hash(&mut hash);
+        menu.picker_header_height.to_bits().hash(&mut hash);
+        menu.status.is_some().hash(&mut hash);
+        if let Some(status) = &menu.status {
+            status.lines.hash(&mut hash);
+            status.line_height.to_bits().hash(&mut hash);
+        }
         menu.rows.len().hash(&mut hash);
         for row in &menu.rows {
             row.label.hash(&mut hash);
@@ -50,6 +58,7 @@ pub(crate) fn context_menu_text_damage_key(
             row.hint.hash(&mut hash);
             row.description.hash(&mut hash);
             row.heading.hash(&mut hash);
+            row.informational.hash(&mut hash);
             row.matched_chars.hash(&mut hash);
         }
     }
@@ -198,13 +207,13 @@ impl Renderer {
             self.card_decoration.upload_counts(),
             self.card_posters
                 .as_ref()
-                .map(imgpipe::ImagePipeline::upload_counts)
+                .map(crate::backend::layers::ImageLayer::upload_counts)
                 .unwrap_or_default(),
             self.media_receipt_img.upload_counts(),
             self.lane_quads.upload_counts(),
             self.lane_img
                 .as_ref()
-                .map(imgpipe::ImagePipeline::upload_counts)
+                .map(crate::backend::layers::ImageLayer::upload_counts)
                 .unwrap_or_default(),
             self.bg_imgs.upload_counts(),
             self.starfield.upload_counts(),
@@ -219,18 +228,15 @@ impl Renderer {
             text_prepares: self.text_prepares,
             chrome_prepares: self.chrome_prepares,
             skipped_writes: counts.skipped_writes,
-            mapped_uploads: self.gpu.mapped_uploads(),
+            mapped_uploads: self.device.mapped_uploads(),
             mapped_writes: counts.mapped_writes,
             mapped_bytes: counts.mapped_bytes,
         }
     }
 
-    /// Encode the whole scene into `target`. With a `window`, `target` holds
-    /// only that rect of the `target_size` scene (a cursor patch pass): the
-    /// viewport maps the scene 1:1 with the window's top-left at the origin,
-    /// so every pipeline keeps its full-size screen uniform. The live window
-    /// and an offscreen capture draw the same pass, configured alpha included.
-    pub(crate) fn encode_scene_pass(
+    /// Encode the whole scene into the GPU `target` (see
+    /// [`Self::encode_scene_pass`]).
+    pub(crate) fn encode_gpu_scene_pass(
         &self,
         target: &wgpu::TextureView,
         target_size: [u32; 2],
@@ -255,14 +261,35 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        self.encode_scene_pass(
+            ScenePass::Gpu(&mut pass),
+            target_size,
+            cfg,
+            cursor_on,
+            window,
+        )
+    }
+
+    /// Draw the whole scene into `pass`, whose target the caller cleared to
+    /// transparent. With a `window`, the target holds only that rect of the
+    /// `target_size` scene (a cursor patch pass): the viewport maps the scene
+    /// 1:1 with the window's top-left at the origin, so every pipeline keeps
+    /// its full-size screen uniform. The live window and an offscreen capture
+    /// draw the same pass, configured alpha included, on either backend.
+    pub(crate) fn encode_scene_pass(
+        &self,
+        mut pass: ScenePass<'_, '_>,
+        target_size: [u32; 2],
+        cfg: &Config,
+        cursor_on: bool,
+        window: Option<PatchRect>,
+    ) -> Result<()> {
         if let Some(window) = window {
             pass.set_viewport(
                 -(window.x as f32),
                 -(window.y as f32),
                 target_size[0] as f32,
                 target_size[1] as f32,
-                0.0,
-                1.0,
             );
         }
         // Layering, back to front: wallpaper, then cell + chrome + border
@@ -545,8 +572,7 @@ pub(crate) fn emit_cell_locked_glyphs(
     glyph_pipeline: &mut GlyphPipeline,
     swash: &mut SwashCache,
     font_system: &mut FontSystem,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: DeviceRef<'_>,
     char_starts: &mut Vec<u32>,
     emoji_cells: &mut Vec<EmojiCellImages>,
 ) {
@@ -565,14 +591,14 @@ pub(crate) fn emit_cell_locked_glyphs(
             swash,
             font_system,
             device,
-            queue,
             emoji_cells,
         },
     );
 }
 
-/// One emoji cluster the grid emit drew: buffer `line`, grid `column`, and
-/// the range of the emit's output holding its images.
+/// One emoji cluster, or symbol fitted to its cell, the grid emit drew:
+/// buffer `line`, grid `column`, and the range of the emit's output holding
+/// its images.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EmojiCellImages {
     pub(crate) line: usize,
@@ -607,7 +633,7 @@ pub(crate) trait GlyphSource {
         None
     }
 
-    /// The emit drew an emoji cluster.
+    /// The emit drew an emoji cluster, or a symbol fitted to its cell.
     fn emoji_cell(&mut self, _cell: EmojiCellImages) {}
 
     /// The joining stroke (tatweel, U+0640) of the face and size `base` was
@@ -621,6 +647,8 @@ pub(crate) trait GlyphSource {
 
     /// The emit placed one run of a grid cell's glyphs as `instances` of its
     /// output. Arabic join shifts move them again before the emit returns.
+    /// A glyph without cell metadata is reported one column wide, at the
+    /// column its text starts in; an emoji cluster without it is not.
     fn drew(&mut self, _column: usize, _width: usize, _instances: std::ops::Range<usize>) {}
 }
 
@@ -638,8 +666,7 @@ struct AtlasGlyphs<'a> {
     glyph_pipeline: &'a mut GlyphPipeline,
     swash: &'a mut SwashCache,
     font_system: &'a mut FontSystem,
-    device: &'a wgpu::Device,
-    queue: &'a wgpu::Queue,
+    device: DeviceRef<'a>,
     emoji_cells: &'a mut Vec<EmojiCellImages>,
 }
 
@@ -650,11 +677,10 @@ impl GlyphSource for AtlasGlyphs<'_> {
             swash,
             font_system,
             device,
-            queue,
             ..
         } = self;
         let mut image = None;
-        glyph_pipeline.ensure_glyph(device, queue, key, || {
+        glyph_pipeline.ensure_glyph(*device, key, || {
             image = swash.get_image_uncached(font_system, key);
             RasterGlyph::from_swash(image.as_ref()?)
         })
@@ -684,7 +710,6 @@ impl GlyphSource for AtlasGlyphs<'_> {
             swash,
             font_system,
             device,
-            queue,
             ..
         } = self;
         let slot_size = [u16::try_from(size[0]).ok()?, u16::try_from(size[1]).ok()?];
@@ -695,8 +720,7 @@ impl GlyphSource for AtlasGlyphs<'_> {
         unshifted.y_bin = glyphon::cosmic_text::SubpixelBin::Zero;
         let mut raster = None;
         glyph_pipeline.ensure_glyph(
-            device,
-            queue,
+            *device,
             super::glyphpipe::SlotKey::Emoji {
                 key: unshifted,
                 size: slot_size,
@@ -800,7 +824,8 @@ impl GlyphSource for &mut PlacedGlyphs<'_> {
 /// The pixel x span the grid emit draws each cell of buffer `line` over,
 /// as `(column, width, left, right)`, one entry per run of a cell's glyphs.
 /// A glyph wider than its cell reaches past the cell's edges: an Arabic
-/// final or isolated letter, after its join shift.
+/// final or isolated letter, after its join shift, or an Arabic ligature
+/// such as U+FDFD, drawn many cells wide in a row without a bidi layout.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drawn_cell_spans(
     buf: &TextBuffer,
@@ -869,12 +894,11 @@ pub(crate) fn builtin_glyph_instance(
     cell: &super::builtin_glyphs::BuiltinCell,
     strokes: super::builtin_glyphs::Strokes,
     glyph_pipeline: &mut GlyphPipeline,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: DeviceRef<'_>,
     mask: &mut Vec<u8>,
 ) -> Option<GlyphInstance> {
     let key = cell.key(strokes)?;
-    let slot = glyph_pipeline.ensure_glyph(device, queue, key, || {
+    let slot = glyph_pipeline.ensure_glyph(device, key, || {
         if !super::builtin_glyphs::rasterize(key, mask) {
             return None;
         }
@@ -986,7 +1010,7 @@ pub(crate) fn emit_positioned_glyphs(
             let Some(text) = run.text.get(range.clone()) else {
                 continue;
             };
-            let offset = alacritty_terminal::term::grapheme_base_offset(text);
+            let offset = alacritty_terminal::term::grapheme_shaping_base_offset(text);
             if offset == 0 {
                 continue;
             }
@@ -1025,9 +1049,15 @@ pub(crate) fn emit_positioned_glyphs(
                 cluster.is_some() && glyphs.iter().all(|glyph| glyph.glyph_id != 0);
             emoji_keys.clear();
             let start = out.len();
+            let mut symbol_column = None;
             for glyph in glyphs {
                 let shift = shift_for(shifts, &mut next_shift, index, glyph.glyph_id);
                 index += 1;
+                // Outside an emoji cluster each glyph is a chunk of its own.
+                let lone = cell_w.is_some()
+                    && cluster.is_none()
+                    && shift.is_none()
+                    && lone_symbol(&run, index - 1);
                 let moved;
                 let (glyph, raise) = match shift {
                     Some(shift) => {
@@ -1072,9 +1102,12 @@ pub(crate) fn emit_positioned_glyphs(
                 {
                     continue;
                 }
+                // Measured before it is drawn, like an emoji cluster's images:
+                // an oversized one is drawn from an image of its fitted size.
+                let symbol = lone && !joining;
                 let slot = if !selected && glyph.w <= 0.0 {
                     None
-                } else if fitted_cluster {
+                } else if fitted_cluster || symbol {
                     glyph_source.placement(phys.cache_key)
                 } else {
                     glyph_source.slot(phys.cache_key)
@@ -1105,7 +1138,7 @@ pub(crate) fn emit_positioned_glyphs(
                     emoji_keys.push((phys.cache_key, slot));
                 }
                 let color = glyph.color_opt.unwrap_or(default_color);
-                out.push(GlyphInstance {
+                let shaped = |slot: super::glyphpipe::GlyphSlot| GlyphInstance {
                     pos: [
                         (phys.x + slot.left) as f32,
                         (line_y.round() as i32 + phys.y - slot.top - raise) as f32,
@@ -1121,10 +1154,58 @@ pub(crate) fn emit_positioned_glyphs(
                     ],
                     kind: slot.kind,
                     _pad: [0; 1],
-                });
+                };
+                let mut instance = shaped(slot);
+                if symbol && let Some(cw) = cell_w {
+                    let cell = (
+                        origin.0 + col as f32 * cw,
+                        origin.1 + run.line_top,
+                        cw,
+                        run.line_height,
+                    );
+                    let ink = [
+                        instance.pos[0],
+                        instance.pos[1],
+                        instance.size[0],
+                        instance.size[1],
+                    ];
+                    // `slot` was only measured: a drawn image comes from the
+                    // source again, as the shaped glyph or at its fitted size.
+                    match super::fonts::fit_symbol_pixels(cell, ink) {
+                        SymbolFit::Natural => {
+                            let Some(slot) = glyph_source.slot(phys.cache_key) else {
+                                continue;
+                            };
+                            instance = shaped(slot);
+                        }
+                        SymbolFit::Moved(x) => {
+                            let Some(slot) = glyph_source.slot(phys.cache_key) else {
+                                continue;
+                            };
+                            instance = shaped(slot);
+                            instance.pos[0] = x as f32;
+                            symbol_column = Some(col);
+                        }
+                        SymbolFit::Scaled(rect) => {
+                            if !fit_symbol_image(
+                                &mut instance,
+                                rect,
+                                phys.cache_key,
+                                slot,
+                                &mut glyph_source,
+                            ) {
+                                continue;
+                            }
+                            symbol_column = Some(col);
+                        }
+                    }
+                }
+                out.push(instance);
             }
             let cell = super::geometry::GridGlyphCell::from_metadata(first.metadata);
-            let mut emoji_column = None;
+            // A fitted symbol is drawn under the block cursor from the
+            // pane's images, as an emoji cluster is.
+            let mut emoji_column = symbol_column;
             if let Some(index) = cluster
                 && fitted_cluster
             {
@@ -1204,10 +1285,18 @@ pub(crate) fn emit_positioned_glyphs(
                     instances: start..out.len(),
                 });
             }
-            if let Some(cell) = cell
-                && out.len() > start
-            {
-                glyph_source.drew(cell.column, cell.width, start..out.len());
+            if out.len() > start {
+                match cell {
+                    Some(cell) => glyph_source.drew(cell.column, cell.width, start..out.len()),
+                    // Outside an emoji cluster each glyph is its own run, and
+                    // `active_cell` holds the column its text starts in.
+                    None if cluster.is_none() => {
+                        if let Some(column) = active_cell {
+                            glyph_source.drew(column, 1, start..out.len());
+                        }
+                    }
+                    None => {}
+                }
             }
         }
         if let Some(joined) = joined {
@@ -1481,6 +1570,62 @@ pub(crate) fn fitted_span(
     let lo = (at + ((start - origin) * scale).round() as i32).clamp(at, limit - 1);
     let hi = (at + ((end - origin) * scale).round() as i32).clamp(lo + 1, limit);
     (lo, hi)
+}
+
+/// Whether glyph `index` of `run` draws a [`fonts::fitted_symbol`] alone: its
+/// cluster is that one character (U+FE0E aside), shaped to this glyph only,
+/// in a one-column cell without attached marks.
+///
+/// [`fonts::fitted_symbol`]: super::fonts::fitted_symbol
+fn lone_symbol(run: &glyphon::cosmic_text::LayoutRun<'_>, index: usize) -> bool {
+    let Some(glyph) = run.glyphs.get(index) else {
+        return false;
+    };
+    let mut chars = run
+        .text
+        .get(glyph.start..glyph.end)
+        .unwrap_or_default()
+        .chars();
+    let shares = |other: Option<&glyphon::cosmic_text::LayoutGlyph>| {
+        other.is_some_and(|other| other.start == glyph.start)
+    };
+    chars.next().is_some_and(super::fonts::fitted_symbol)
+        && chars.all(|ch| ch == '\u{FE0E}')
+        && !shares(
+            index
+                .checked_sub(1)
+                .and_then(|before| run.glyphs.get(before)),
+        )
+        && !shares(run.glyphs.get(index + 1))
+        && super::geometry::GridGlyphCell::from_metadata(glyph.metadata)
+            .is_none_or(|cell| cell.width == 1 && !cell.clustered)
+}
+
+/// Draw `glyph`, the symbol `key` whose shaped-size image was `natural`, at
+/// the whole-pixel `[x, y, width, height]`: from an image rasterized at that
+/// size, or the shaped-size image scaled into it when the source has none.
+/// `false` when there is no image at all.
+fn fit_symbol_image(
+    glyph: &mut GlyphInstance,
+    [x, y, width, height]: [i32; 4],
+    key: glyphon::cosmic_text::CacheKey,
+    natural: super::glyphpipe::GlyphSlot,
+    source: &mut impl GlyphSource,
+) -> bool {
+    let size = [width as u32, height as u32];
+    let slot = match source.fitted(key, natural, size) {
+        Some(slot) if slot.w == width as f32 && slot.h == height as f32 => slot,
+        _ => match source.slot(key) {
+            Some(slot) => slot,
+            None => return false,
+        },
+    };
+    glyph.pos = [x as f32, y as f32];
+    glyph.size = [width as f32, height as f32];
+    glyph.uv = [slot.atlas_x, slot.atlas_y];
+    glyph.uv_size = [slot.w, slot.h];
+    glyph.kind = slot.kind;
+    true
 }
 
 fn fit_emoji_glyphs(glyphs: &mut [GlyphInstance], cell: Rect4) {

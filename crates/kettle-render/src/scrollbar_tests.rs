@@ -10,8 +10,8 @@ use crate::color::{self, contrast_ratio};
 use crate::scrollback::{
     ACTIVE_THUMB_CONTRAST, ACTIVE_THUMB_ON_TRACK, MAX_LAYER_ALPHA, PaneScrollbar,
     REST_THUMB_CONTRAST, REST_THUMB_ON_TRACK, REST_TRACK_MAX_CONTRAST, ScrollbarState,
-    TICK_CONTRAST, TRACK_CONTRAST, TickSurface, pane_scrollbar_geometry, scrollback_pill,
-    scrollbar_colors, tick_pieces,
+    TICK_CONTRAST, TRACK_CONTRAST, TickSurface, pane_scrollbar_geometry,
+    pane_scrollbar_geometry_eased, scrollback_pill, scrollbar_colors, tick_pieces,
 };
 use kettle_config::{Config, Rgb, ScrollbarMode, Theme};
 use kettle_i18n::Translator;
@@ -585,4 +585,26 @@ fn an_empty_pane_draws_no_bar() {
             assert!(bar.track_rect.0 >= 40.0, "{context}");
         }
     }
+}
+
+#[test]
+fn eased_auto_scrollbar_interpolates_width_and_colors_between_rest_and_active() {
+    let cfg = kettle_config::Config {
+        scrollbar: kettle_config::ScrollbarMode::Auto,
+        scrollbar_width: 6.0,
+        ..Default::default()
+    };
+    let term = (0.0, 0.0, 400.0, 300.0);
+    let rest = pane_scrollbar_geometry_eased(term, 1.0, &cfg, 20, 100, 0, false, Some(0.0));
+    let mid = pane_scrollbar_geometry_eased(term, 1.0, &cfg, 20, 100, 0, true, Some(0.5));
+    let full = pane_scrollbar_geometry_eased(term, 1.0, &cfg, 20, 100, 0, true, Some(1.0));
+    assert!(rest.track_rect.2 < mid.track_rect.2 && mid.track_rect.2 < full.track_rect.2);
+    let mut chrome = crate::chrome::Colors::default();
+    let theme = kettle_config::Theme::by_name("TokyoNight Night");
+    let palette = chrome.scrollbar(&theme, true);
+    let r = palette.thumb_eased(ScrollbarState::Rest, Some(0.0), false, true);
+    let m = palette.thumb_eased(ScrollbarState::Active, Some(0.5), false, true);
+    let a = palette.thumb_eased(ScrollbarState::Active, Some(1.0), false, true);
+    assert!(r.1 < m.1 || r.0 != m.0);
+    assert!(m.1 < a.1 || m.0 != a.0);
 }

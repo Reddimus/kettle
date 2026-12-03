@@ -119,6 +119,10 @@ pub(crate) enum Toggled {
     Open { at_ms: u64 },
 }
 
+/// How long the brief center Play indicator stays shown after starting playback.
+pub(crate) const PLAY_FEEDBACK_DURATION: std::time::Duration =
+    std::time::Duration::from_millis(600);
+
 /// A lane's playback of its item as it was when the user played it.
 pub(crate) struct LanePlayback {
     pub item: u64,
@@ -154,6 +158,8 @@ pub(crate) struct LanePlayback {
     /// When the user last played, paused or moved it: the playback played
     /// least recently gives its session way first.
     pub touched: Instant,
+    /// Deadline until the transient center play-feedback flash clears.
+    play_feedback_until: Option<Instant>,
 }
 
 impl std::fmt::Debug for LanePlayback {
@@ -201,6 +207,7 @@ impl LanePlayback {
             ended: false,
             failure: None,
             touched: now,
+            play_feedback_until: None,
         };
         playback.reopen(session, start_ms, play, now);
         playback
@@ -231,6 +238,38 @@ impl LanePlayback {
         self.ended = false;
         self.failure = None;
         self.touched = now;
+        self.play_feedback_until = play.then(|| now + PLAY_FEEDBACK_DURATION);
+    }
+
+    pub(crate) fn play_feedback_active(&self, now: Instant) -> bool {
+        self.wants_play && self.play_feedback_until.is_some_and(|until| now < until)
+    }
+
+    /// Poll the 600ms center play-feedback flash. Returns `(expired_now, next_wait)`.
+    pub(crate) fn poll_play_feedback(
+        &mut self,
+        now: Instant,
+    ) -> (bool, Option<std::time::Duration>) {
+        let Some(until) = self.play_feedback_until else {
+            return (false, None);
+        };
+        if !self.wants_play {
+            self.play_feedback_until = None;
+            return (false, None);
+        }
+        if now >= until {
+            self.play_feedback_until = None;
+            (true, None)
+        } else {
+            (
+                false,
+                Some(
+                    until
+                        .saturating_duration_since(now)
+                        .max(std::time::Duration::from_millis(1)),
+                ),
+            )
+        }
     }
 
     /// Whether it has a session now: one opening, playing or paused.
@@ -337,12 +376,14 @@ impl LanePlayback {
             Some(session) if self.wants_play => {
                 session.pause();
                 self.wants_play = false;
+                self.play_feedback_until = None;
                 Toggled::Done
             }
             Some(session) => {
                 if !self.hidden {
                     session.play();
                     self.wants_play = true;
+                    self.play_feedback_until = Some(now + PLAY_FEEDBACK_DURATION);
                 }
                 Toggled::Done
             }
@@ -411,6 +452,7 @@ impl LanePlayback {
     pub(crate) fn park(&mut self) {
         self.session = None;
         self.wants_play = false;
+        self.play_feedback_until = None;
     }
 
     /// Pause the session once the lane cannot be seen. It stays paused when
@@ -423,6 +465,7 @@ impl LanePlayback {
         self.hidden = hidden;
         if hidden && self.wants_play {
             self.wants_play = false;
+            self.play_feedback_until = None;
             if let Some(session) = self.session.as_deref() {
                 session.pause();
             }
@@ -990,5 +1033,27 @@ mod tests {
         assert_eq!(script.borrow().recycled, 1, "the pixels went back");
         playback.keep();
         assert!(script.borrow().commands.contains(&"keep"));
+    }
+
+    #[test]
+    fn play_feedback_flash_schedules_wake_and_clears_at_600ms() {
+        let now = Instant::now();
+        let (session, _) = stand();
+        let mut playback = LanePlayback::new(1, 2, 9000, session, 0, true, now);
+        assert!(playback.play_feedback_active(now));
+        assert_eq!(
+            playback.poll_play_feedback(now + std::time::Duration::from_millis(200)),
+            (false, Some(std::time::Duration::from_millis(400)))
+        );
+        assert!(playback.play_feedback_active(now + std::time::Duration::from_millis(599)));
+        assert_eq!(
+            playback.poll_play_feedback(now + PLAY_FEEDBACK_DURATION),
+            (true, None)
+        );
+        assert!(!playback.play_feedback_active(now + PLAY_FEEDBACK_DURATION));
+        assert_eq!(
+            playback.poll_play_feedback(now + PLAY_FEEDBACK_DURATION),
+            (false, None)
+        );
     }
 }

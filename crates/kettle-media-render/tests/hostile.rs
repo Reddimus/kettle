@@ -333,6 +333,69 @@ fn webp_animation_frame_must_match_its_bitstream() {
     assert_eq!(result.unwrap_err(), FailureCode::RenderParse);
 }
 
+#[test]
+fn webp_odd_anmf_stride_desync_cannot_hide_oversized_frame() {
+    // Frame 1 has an odd payload size (16-byte ANMF header + 54-byte 2x2 VP8
+    // chunk + 1 trailing byte = 71). The RIFF even-padded walk steps to offset
+    // 124, while image-webp's read_frame() steps unpadded to offset 123.
+    let header1 = [u24(0), u24(0), u24(1), u24(1), u24(100)].concat();
+    let mut payload1 = [header1, vec![0], vp8(2, 2)].concat();
+    payload1.push(0);
+    assert_eq!(payload1.len(), 71);
+    let mut frame1 = b"ANMF".to_vec();
+    frame1.extend((payload1.len() as u32).to_le_bytes());
+    frame1.extend(payload1);
+    frame1.push(0); // RIFF even-padding byte at offset 123 -> total 8 + 72 = 80 bytes.
+
+    // Overwrite that padding byte at offset 123 with a hidden ANMF whose VP8
+    // bitstream declares 16383x16383, padded cleanly to offset 396 for a
+    // benign Frame 2 at the even-aligned RIFF offset.
+    let hidden_header = [u24(0), u24(0), u24(1), u24(1), u24(100)].concat();
+    let hidden_payload = [hidden_header, vec![0], vp8(16383, 16383)].concat();
+    assert_eq!(hidden_payload.len(), 70);
+    let mut hidden_anmf = b"ANMF".to_vec();
+    hidden_anmf.extend((hidden_payload.len() as u32).to_le_bytes());
+    hidden_anmf.extend(hidden_payload);
+    assert_eq!(hidden_anmf.len(), 78);
+
+    // Offset arithmetic: VP8X(18) + ANIM(14) = 32; RIFF+WEBP header is 12 -> Frame 1 starts at 44,
+    // 44 + 8 + 71 = 123 (unpadded Frame 2), 44 + 8 + 72 = 124 (RIFF padded offset).
+    // At offset 124, bytes 124..132 are b"NMF\x46\x00\x00\x00\x00" (unknown FourCC size 0),
+    // and bytes 132..140 are [0,0,0,0, 0,1,0,0] (unknown FourCC size 256 -> jumps to 140+256 = 396).
+    let mut tail = vec![0u8; 396 - 123];
+    tail[..hidden_anmf.len()].copy_from_slice(&hidden_anmf);
+    tail[132 - 123..140 - 123].copy_from_slice(&[0, 0, 0, 0, 0, 1, 0, 0]);
+
+    let mut frame1_unpadded = frame1;
+    frame1_unpadded.pop(); // Remove the single RIFF pad byte so `tail` begins right at offset 123.
+    let bytes = riff(&[
+        vp8x(0x02, 2, 2),
+        anim(),
+        frame1_unpadded,
+        tail,
+        anmf(2, 2, &[vp8(2, 2)]),
+    ]);
+    let (result, largest) = measured(bytes.clone(), 2, 2);
+    assert_eq!(result.unwrap_err(), FailureCode::RenderParse);
+    assert!(largest < SMALL, "allocated {largest} bytes");
+
+    let (result, largest) = measured_as(
+        JobKind::VideoStills(kettle_media::VideoStills {
+            count: 2,
+            max_edge: 16,
+            start_s: 0.0,
+            end_s: None,
+            at_s: None,
+            layout: kettle_media::StillsLayout::Poster,
+        }),
+        bytes,
+        2,
+        2,
+    );
+    assert_eq!(result.unwrap_err(), FailureCode::RenderParse);
+    assert!(largest < SMALL, "allocated {largest} bytes");
+}
+
 /// A BMP file and info header declaring `width` by `height` at 32 bits, with
 /// no pixel data.
 fn bmp_header(width: i32, height: i32) -> Vec<u8> {

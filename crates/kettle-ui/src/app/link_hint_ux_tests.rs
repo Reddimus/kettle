@@ -13,6 +13,68 @@ fn link_open_gesture_follows_platform_setting_and_language() {
 }
 
 #[test]
+fn selection_link_hint_shows_the_gesture_then_restores_the_hover_status() {
+    let pane = (0.0, 0.0, 900.0, 400.0);
+    let cell = (8.0, 16.0);
+    let url = "https://example.org/docs/page19";
+    let mut link = link(1, 1, 30, 0);
+    link.uri = url.into();
+    let bounds = (8.0, 16.0, 240.0, 16.0);
+
+    for (language, macos, single, gesture) in [
+        (Language::En, false, false, "Ctrl+click to open"),
+        (Language::Es, true, false, "⌘-clic para abrir"),
+        (Language::Es, false, true, "Hacer clic para abrir"),
+    ] {
+        let tr = Translator::new(language);
+        let selection_text = selection_hint::selection_gesture_text(&tr, macos);
+        let selection = kettle_render::selection_hint_layout(pane, cell, &selection_text);
+        let open = link_open_gesture(&tr, single, macos);
+        let status = |selection| {
+            terminal_pane_status(pane, cell, selection, Some(&link), open, |_| vec![bounds])
+                .unwrap()
+        };
+
+        let selected = status(selection);
+        let hovered = status(None);
+        assert_eq!(hovered.text, format!("{url} | {gesture}"));
+        assert_eq!(hovered.description, hovered.text);
+        assert_eq!(hovered.target.as_deref(), Some(url));
+        assert_eq!(hovered.link_bounds, Some(bounds));
+        assert!(!hovered.selection_hint);
+
+        assert_eq!(selected.text, format!("{selection_text} · {gesture}"));
+        assert_eq!(selected.description, selected.text);
+        assert!(selected.selection_hint);
+        assert!(selected.target.is_none());
+    }
+}
+
+#[test]
+fn selection_link_hint_keeps_the_selection_text_when_the_gesture_does_not_fit() {
+    let cell = (8.0, 16.0);
+    let tr = Translator::new(Language::En);
+    let selection_text = selection_hint::selection_gesture_text(&tr, false);
+    let link = link(1, 1, 30, 0);
+    let open = link_open_gesture(&tr, false, false);
+    let status = |width| {
+        let pane = (0.0, 0.0, width, 400.0);
+        let selection = kettle_render::selection_hint_layout(pane, cell, &selection_text);
+        terminal_pane_status(pane, cell, selection, Some(&link), open, |_| Vec::new()).unwrap()
+    };
+    // The combined line occupies 84 cells, plus the 12 pixels of padding.
+    let exact_width = 84.0 * cell.0 + 12.0;
+    let narrow = status(exact_width - 1.0);
+    assert_eq!(narrow.text, selection_text);
+    assert_eq!(narrow.description, selection_text);
+    assert!(narrow.selection_hint);
+
+    let exact = status(exact_width);
+    assert_eq!(exact.rect, (0.0, 384.0, exact_width, 16.0));
+    assert_eq!(exact.text, format!("{selection_text} · Ctrl+click to open"));
+}
+
+#[test]
 fn hover_is_dismissed_until_pointer_motion_and_bound_to_the_viewport() {
     let mut ws = WindowState::new(1, Mux::new());
     ws.window_focused = true;
@@ -112,7 +174,7 @@ fn hint_context_menu_and_palette_offer_the_action_with_the_live_shortcut() {
         &bindings,
         &tr,
         None,
-        &[],
+        Some(&[]),
         false,
         kettle_config::BroadcastDefault::default(),
     );
@@ -470,4 +532,120 @@ fn a_selected_hovered_link_loses_its_underline_until_the_selection_clears() {
         (70, 2, 10),
         "every link keeps its rect"
     );
+}
+
+/// The hand cursor over a link promises that a click opens it, so it shows
+/// only when one would: with Ctrl or Cmd held, or `link-single-click` on. On
+/// plain hover the link keeps its underline and status hint over the I-beam.
+/// The click and the cursor ask the same question, and a modifier press
+/// re-syncs the cursor without the pointer moving.
+#[test]
+fn the_link_hand_shows_only_when_a_click_would_open_the_link() {
+    let src = super::production_source()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        src.contains(
+            "let want_pointer = self.hovered_link_at_cursor(ws).is_some() \
+             && link_click_opens(self.cfg.link_single_click, ws.mods);"
+        ),
+        "the hand needs the open gesture"
+    );
+    assert!(
+        src.contains("let url_modifier = link_click_opens(self.cfg.link_single_click, ws.mods);"),
+        "the click asks the same question"
+    );
+    assert!(src.contains(
+        "fn link_click_opens(single_click: bool, mods: winit::keyboard::ModifiersState) -> bool { single_click || mods.control_key() || mods.super_key() }"
+    ));
+    let modifiers = src
+        .split("WindowEvent::ModifiersChanged(")
+        .nth(1)
+        .and_then(|rest| rest.split("WindowEvent::").next())
+        .expect("ModifiersChanged arm");
+    assert!(modifiers.contains("self.sync_cursor_icon(ws);"));
+}
+
+/// Review D20: quick select with nothing to label says so for a moment,
+/// along the bottom of the focused pane where its legend would have been,
+/// in the UI language and as a polite status, then leaves. Another pane, or
+/// no notice, shows nothing.
+#[test]
+fn quick_select_with_nothing_to_label_says_so_briefly() {
+    use crate::window_state::{NO_HINTS_NOTICE_LIFETIME, NoHintsNotice};
+    use std::time::{Duration, Instant};
+    let (en, es) = (Translator::new(Language::En), Translator::new(Language::Es));
+    let now = Instant::now();
+    let terminal = (10.0, 20.0, 400.0, 300.0);
+    let cell = (8.0, 16.0);
+    let mut notice = NoHintsNotice::default();
+    assert!(no_hints_status(&notice, None, terminal, cell, now, &en).is_none());
+    assert!(no_hints_status(&notice, Some(7), terminal, cell, now, &en).is_none());
+    notice.show(7, now);
+    let status = no_hints_status(&notice, Some(7), terminal, cell, now, &en).expect("a notice");
+    assert_eq!(status.text, "No hints here");
+    assert_eq!(
+        status.description, "No hints here",
+        "what a screen reader hears"
+    );
+    assert!(status.target.is_none() && !status.selection_hint);
+    let legend = kettle_render::hint_legend_layout(terminal, cell, "No hints here").unwrap();
+    assert_eq!(status.rect, legend.rect, "the legend's lane");
+    assert_eq!(
+        status.rect.1 + status.rect.3,
+        terminal.1 + terminal.3,
+        "at the bottom"
+    );
+    assert_eq!(
+        no_hints_status(&notice, Some(7), terminal, cell, now, &es)
+            .unwrap()
+            .text,
+        "No hay etiquetas aquí"
+    );
+    assert!(
+        no_hints_status(&notice, Some(8), terminal, cell, now, &en).is_none(),
+        "another pane"
+    );
+    let gone = now + NO_HINTS_NOTICE_LIFETIME;
+    assert!(no_hints_status(&notice, Some(7), terminal, cell, gone, &en).is_none());
+    assert!(!notice.expire(gone - Duration::from_millis(1)));
+    assert_eq!(notice.deadline(), Some(gone), "the scheduler wakes for it");
+    assert!(notice.expire(gone));
+    assert_eq!(notice.pane(), None);
+    // Without a focused pane there is nothing to say it on.
+    let mut ws = WindowState::new(1, Mux::new());
+    show_no_hints(&mut ws, now);
+    assert_eq!(ws.no_hints_notice.pane(), None);
+}
+
+/// Quick select with no targets shows the notice (previews keep their
+/// notification), one that opens takes it down, the frame paints it where
+/// the legend goes, and the scheduler expires it without continuous redraw.
+#[test]
+fn hint_mode_with_no_targets_raises_the_notice() {
+    let src = production_source();
+    let action = src
+        .split("Action::HintMode | Action::PreviewLink => {")
+        .nth(1)
+        .and_then(|rest| rest.split("Action::ToggleViMode =>").next())
+        .expect("the quick select action");
+    let action = action.split_whitespace().collect::<Vec<_>>().join(" ");
+    let empty = action
+        .find("if targets.is_empty() {")
+        .expect("the empty case");
+    let opens = action[empty..].find("} else { ws.no_hints_notice.dismiss();");
+    let shown = action[empty..].find("show_no_hints(ws, std::time::Instant::now());");
+    assert!(
+        shown.is_some_and(|shown| opens.is_some_and(|opens| shown < opens)),
+        "no targets: the notice; targets: it goes"
+    );
+    let overlay = src.split("fn overlay(").nth(1).expect("overlay");
+    assert!(overlay.contains("no_hints_status("));
+    let wait = src
+        .split("fn about_to_wait_inner(")
+        .nth(1)
+        .expect("scheduler");
+    assert!(wait.contains("if ws.no_hints_notice.expire(now) {"));
+    assert!(wait.contains("if let Some(next) = no_hints_wait {"));
 }

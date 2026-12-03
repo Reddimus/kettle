@@ -118,6 +118,23 @@ pub(crate) fn placement_viewport_row(
     i64::try_from(delta).ok()
 }
 
+pub(crate) fn visible_abs_row_y(
+    snap: &PaneSnapshot,
+    abs_row: u64,
+    grid_top: f32,
+    ch: f32,
+) -> Option<f32> {
+    if snap.screen_lines == 0 || abs_row < snap.history_origin {
+        return None;
+    }
+    let delta = i128::from(abs_row) - i128::from(snapshot_viewport_top(snap));
+    let row = usize::try_from(delta).ok()?;
+    if row >= snap.screen_lines {
+        return None;
+    }
+    Some(grid_top + (row as f32) * ch)
+}
+
 pub(crate) fn inline_placement_rect(
     base_x: f32,
     base_y: f32,

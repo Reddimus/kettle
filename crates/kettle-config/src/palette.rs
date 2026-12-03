@@ -253,6 +253,11 @@ pub fn grouped_commands() -> Vec<(PaletteGroup, Text, Action)> {
         ),
         (
             G::Settings,
+            T::PaletteSetAskBeforeClosingBusy,
+            SetAskBeforeClosingBusy,
+        ),
+        (
+            G::Settings,
             T::PaletteSetAskBeforeClosingBusyOrMultiple,
             SetAskBeforeClosingBusyOrMultiple,
         ),
@@ -398,6 +403,101 @@ impl PaletteLabel {
     }
 }
 
+/// Word-boundary intent aliases that help users find common actions by
+/// intent (zooming, version info, shortcuts, preferences, sessions) even when
+/// multiple unrelated label rows match strongly (such as `"preferences"`
+/// matching `"Preferences: …"` rows while still needing `Settings…`). Kept
+/// out of primary labels so exact label matches and highlighted positions are
+/// unchanged.
+fn search_synonyms(action: &Action, language: Language) -> &'static [&'static str] {
+    use Action::*;
+    match (action, language) {
+        (IncreaseFontSize, Language::En) => &[
+            "zoom in",
+            "bigger text",
+            "larger text",
+            "bigger font",
+            "larger font",
+        ],
+        (IncreaseFontSize, Language::Es) => &[
+            "acercar",
+            "texto más grande",
+            "letra más grande",
+            "agrandar fuente",
+        ],
+        (DecreaseFontSize, Language::En) => &["zoom out", "smaller text", "smaller font"],
+        (DecreaseFontSize, Language::Es) => &[
+            "alejar",
+            "texto más pequeño",
+            "letra más pequeña",
+            "achicar fuente",
+        ],
+        (ResetFontSize, Language::En) => {
+            &["reset zoom", "default font", "actual size", "normal size"]
+        }
+        (ResetFontSize, Language::Es) => &[
+            "tamaño original",
+            "fuente predeterminada",
+            "restablecer zoom",
+        ],
+        (About, Language::En) => &["version", "release", "build info"],
+        (About, Language::Es) => &["versión", "información"],
+        (ShowKeybinds, Language::En) => &["shortcuts", "keybinds", "keybindings", "hotkeys"],
+        (ShowKeybinds, Language::Es) => &["atajos", "teclas", "accesos rápidos"],
+        (OpenSettings, Language::En) => &["preferences", "options", "configure"],
+        (OpenSettings, Language::Es) => &["preferencias", "opciones", "ajustes", "configuración"],
+        (SaveLayout | OpenLayoutPicker, Language::En) => &["session", "workspace"],
+        (SaveLayout | OpenLayoutPicker, Language::Es) => &["sesión", "espacio de trabajo"],
+        (ToggleSessionLog, Language::En) => &["record output", "transcript"],
+        (ToggleSessionLog, Language::Es) => &["grabar salida", "registro de sesión"],
+        _ => &[],
+    }
+}
+
+/// Fold Spanish precomposed and decomposed accents so accented and plain queries match.
+fn fold_synonym_text(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| {
+            Some(match c {
+                'á' | 'à' | 'ä' | 'â' => 'a',
+                'é' | 'è' | 'ë' | 'ê' => 'e',
+                'í' | 'ì' | 'ï' | 'î' => 'i',
+                'ó' | 'ò' | 'ö' | 'ô' => 'o',
+                'ú' | 'ù' | 'ü' | 'û' => 'u',
+                'ñ' => 'n',
+                '\u{0300}'..='\u{036f}' => return None,
+                c => c,
+            })
+        })
+        .collect()
+}
+
+fn synonym_matches_word_boundary(syn_folded: &str, q_folded: &str) -> bool {
+    syn_folded.char_indices().any(|(idx, _)| {
+        let at_boundary = idx == 0
+            || syn_folded[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|prev| !prev.is_alphanumeric());
+        at_boundary && syn_folded[idx..].starts_with(q_folded)
+    })
+}
+
+fn search_synonyms_match(query: &str, action: &Action, language: Language, alias: bool) -> bool {
+    let q_folded = fold_synonym_text(query.trim());
+    if q_folded.chars().count() < DESCRIPTION_PASS_MIN_CHARS {
+        return false;
+    }
+    search_synonyms(action, language)
+        .iter()
+        .any(|syn| synonym_matches_word_boundary(&fold_synonym_text(syn), &q_folded))
+        || (alias
+            && search_synonyms(action, Language::En)
+                .iter()
+                .any(|syn| synonym_matches_word_boundary(&fold_synonym_text(syn), &q_folded)))
+}
+
 /// One row the palette ranks: its label, the action it runs, and whether
 /// that action has a shortcut to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -512,9 +612,10 @@ pub fn rank_matches(query: &str, entries: &[PaletteEntry], tr: &Translator) -> V
         .count();
     // Rows found only through their description, when the labels leave few:
     // each must match strongly, so it counts as a strong match below.
-    let described: Vec<usize> = if strong_labels < DESCRIPTION_PASS_BELOW
-        && query.chars().count() >= DESCRIPTION_PASS_MIN_CHARS
-    {
+    let allow_description = strong_labels < DESCRIPTION_PASS_BELOW
+        && query.chars().count() >= DESCRIPTION_PASS_MIN_CHARS;
+    let allow_synonyms = query.chars().count() >= DESCRIPTION_PASS_MIN_CHARS;
+    let described: Vec<usize> = if allow_description || allow_synonyms {
         entries
             .iter()
             .enumerate()
@@ -522,10 +623,14 @@ pub fn rank_matches(query: &str, entries: &[PaletteEntry], tr: &Translator) -> V
                 !matches
                     .iter()
                     .any(|(matched, strong, _)| matched == index && strong.is_some())
-                    && description(&entry.action).is_some_and(|text| {
-                        fuzzy::align_strong(query, tr.text(text)).is_some()
-                            || (alias && fuzzy::align_strong(query, english.text(text)).is_some())
-                    })
+                    && ((allow_description
+                        && description(&entry.action).is_some_and(|text| {
+                            fuzzy::align_strong(query, tr.text(text)).is_some()
+                                || (alias
+                                    && fuzzy::align_strong(query, english.text(text)).is_some())
+                        }))
+                        || (allow_synonyms
+                            && search_synonyms_match(query, &entry.action, tr.language(), alias)))
             })
             .map(|(index, _)| index)
             .collect()
@@ -758,6 +863,7 @@ mod tests {
             SetScrollbarAuto,
             SetScrollbarNever,
             SetAskBeforeClosingAlways,
+            SetAskBeforeClosingBusy,
             SetAskBeforeClosingBusyOrMultiple,
             SetAskBeforeClosingMultiple,
             SetAskBeforeClosingNever,
@@ -926,6 +1032,7 @@ mod tests {
                 | SetScrollbarAuto
                 | SetScrollbarNever
                 | SetAskBeforeClosingAlways
+                | SetAskBeforeClosingBusy
                 | SetAskBeforeClosingBusyOrMultiple
                 | SetAskBeforeClosingMultiple
                 | SetAskBeforeClosingNever
@@ -1606,5 +1713,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn natural_language_synonyms_find_commands_in_english_and_spanish() {
+        use Action::*;
+        let (cmds, entries) = default_entries();
+        let found = |query: &str, tr: &Translator| -> Vec<Action> {
+            rank_matches(query, &entries, tr)
+                .into_iter()
+                .map(|entry| cmds[entry.index].1.clone())
+                .collect()
+        };
+        for (query, expected, tr) in [
+            ("zoom in", IncreaseFontSize, &EN),
+            ("bigger text", IncreaseFontSize, &EN),
+            ("smaller text", DecreaseFontSize, &EN),
+            ("zoom out", DecreaseFontSize, &EN),
+            ("reset zoom", ResetFontSize, &EN),
+            ("version", About, &EN),
+            ("session", SaveLayout, &EN),
+            ("shortcuts", ShowKeybinds, &EN),
+            ("keybinds", ShowKeybinds, &EN),
+            ("preferences", OpenSettings, &EN),
+            ("acercar", IncreaseFontSize, &ES),
+            ("alejar", DecreaseFontSize, &ES),
+            ("atajos", ShowKeybinds, &ES),
+            ("accesos rapidos", ShowKeybinds, &ES),
+            ("preferencias", OpenSettings, &ES),
+            ("sesión", SaveLayout, &ES),
+            ("tamaño original", ResetFontSize, &ES),
+            ("tamano original", ResetFontSize, &ES),
+            ("version", About, &ES),
+        ] {
+            let results = found(query, tr);
+            assert!(
+                results.contains(&expected),
+                "query {query:?} in {:?} should surface {expected:?}, got {results:?}",
+                tr.language()
+            );
+        }
+        // Interior substrings must not trigger unrelated synonym rows.
+        assert!(!found("space", &EN).contains(&SaveLayout));
+        assert!(!search_synonyms_match(
+            "keys",
+            &ShowKeybinds,
+            Language::En,
+            false
+        ));
+        assert!(!found("form", &ES).contains(&About));
     }
 }

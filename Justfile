@@ -14,9 +14,8 @@
 # adapter that isn't always available locally). `just gauntlet-full`
 # adds every one of those CI-only checks so a green `gauntlet-full` is
 # the closest local match to "every ci.yml step passed" — run it before
-# a release cut or before touching packaging/*, scripts/install*,
-# scripts/*manifest*.{py,ps1}, or the renderer, not just before a
-# routine commit.
+# a release cut or before changing packaging, installer or release scripts,
+# or the renderer.
 #
 # The supported development hosts are Linux and macOS. Platform-neutral Cargo
 # recipes still parse on Windows so the hosted compile/test leg can use them,
@@ -132,12 +131,14 @@ deny:
     cargo deny check licenses sources bans
     cargo deny --manifest-path vendor/Cargo.toml check licenses sources bans
 
-# RustSec advisory coverage for both committed lock graphs. The product graph
-# retains narrowly guarded upstream exceptions; the vendor graph has no
-# product exceptions. Missing cargo-audit is a hard command failure.
+# RustSec advisory coverage for all three committed lock graphs. The product
+# graph retains narrowly guarded upstream exceptions; the vendor and fuzz
+# graphs have no product exceptions. Missing cargo-audit is a hard command
+# failure.
 audit: lru-scope dbus-scope
     cargo audit --deny warnings --db target/advisory-db --url https://github.com/RustSec/advisory-db.git --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372
     cargo audit --deny warnings --db target/advisory-db --url https://github.com/RustSec/advisory-db.git --file vendor/Cargo.lock
+    cargo audit --deny warnings --db target/advisory-db --url https://github.com/RustSec/advisory-db.git --file fuzz/Cargo.lock
 
 # `cargo shear` — finds declared dependencies (normal, dev and build) that no
 # code uses, and Rust files no module includes. CI runs it in
@@ -201,8 +202,8 @@ mutants SHARD="0/1":
 # only; needs the nightly's rust-src component.
 [linux]
 sanitizer-test:
-    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-09-24 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-ctl -p kettle-state --lib
-    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-09-24 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-core --lib unix_pty_watcher
+    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-11-30 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-ctl -p kettle-state --lib
+    RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2026-11-30 test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --target-dir target/asan -p kettle-core --lib unix_pty_watcher
 
 # Run every retained unit target, doctest, and warnings-denied clippy target
 # owned by the patched parser crates. These crates are deliberately outside the
@@ -225,7 +226,7 @@ vendor-pty-check:
 
 # The clipboard backport has display-free Linux tests; other hosts check format.
 vendor-clipboard-check:
-    python3 scripts/check-arboard-uri-list.py
+    {{scope_python}} scripts/check-arboard-uri-list.py
 
 # Complete direct validation for all patched crates on the current OS.
 vendor-check: vendor-parser-check vendor-pty-check vendor-clipboard-check
@@ -359,6 +360,7 @@ icns-smoke:
     command -v xcrun >/dev/null 2>&1 \
       || { echo "error: icns-smoke requires Xcode's actool on macOS" >&2; exit 1; }
     out=$(mktemp -d "{{TMPDIR}}/kettle-app-icon.XXXXXX")
+    trap 'rm -rf "$out"' EXIT
     scripts/compile-macos-app-icon.sh "$out"
 
 [linux]
@@ -425,10 +427,15 @@ macos-avsync-self-test:
 script-fixture-self-test:
     python3 scripts/test-pre-commit.py
     python3 scripts/test-just-recipes.py
+    python3 scripts/test-ci-linux-deps.py
     python3 scripts/perf/kettle-live-probes-self-test.py
     python3 scripts/test-pageup-stress.py
     python3 scripts/test-menu-screenshot.py
     python3 scripts/check-stress-live.py --self-test
+    python3 scripts/check-cursor-blink-layer-smoke-self-test.py
+    python3 scripts/check-lane-media-smoke.py --self-test
+    python3 scripts/check-quick-terminal-portal.py --self-test
+    python3 scripts/test-vm-launcher.py
     python3 scripts/test-script-regressions.py
     python3 scripts/test-qualify-live-ui.py
     python3 scripts/test-linux-checks.py
@@ -480,9 +487,9 @@ gauntlet: grapheme-tables-check bidi-tables-check conformance-adapter-self-test 
 # shellcheck, ruff, and typos (one-time). CI supplements the current-OS
 # vendor check with Linux + Windows native vendor legs.
 [unix]
-gauntlet-strict: gauntlet vendor-check deny audit lru-scope shear static-checks tracked-audit fuzz-guard mermaid-check release-script-test
+gauntlet-strict: gauntlet vendor-check deny audit shear static-checks tracked-audit fuzz-guard mermaid-check release-script-test script-fixture-self-test
     @echo ""
-    @echo "STRICT GAUNTLET PASSED — core, patched crates, RustSec product/vendor audits, release preparation, the lru scope, deny (with the ttf-parser ban), shear, static checks, tracked-file audit, fuzzing guards, and mermaid rendering are green."
+    @echo "STRICT GAUNTLET PASSED — core, patched crates, RustSec product/vendor audits, release preparation, script fixtures, lru-scope, dbus-scope, deny (with the ttf-parser ban), shear, static checks, tracked-file audit, fuzzing guards, and mermaid rendering are green."
 
 # The FULL CI-equivalent gate: gauntlet-strict plus every packaging,
 # installer, update-manifest, and GPU-render check ci.yml runs that
@@ -491,10 +498,8 @@ gauntlet-strict: gauntlet vendor-check deny audit lru-scope shear static-checks 
 # listed dependency performs a real check, and missing required tooling
 # fails. Needs a release build (several dependencies exercise
 # target/release/kettle); `release` runs once and is shared across every
-# recipe that needs it. Run this before a release cut, or before any change
-# to packaging/*, scripts/install*, scripts/*manifest*.{py,ps1}, or the
-# renderer; `gauntlet`/`gauntlet-strict` alone won't catch a regression
-# there.
+# recipe that needs it. Run this before a release cut or before changing
+# packaging, installer or release scripts, or the renderer.
 [unix]
 gauntlet-full: gauntlet-strict full-native-gates
     @echo ""
@@ -523,8 +528,8 @@ live-ui-helper-selftest:
     python scripts/check-live-ui-smoke.py self-test
 
 # Render the canonical "kettle in a terminal" screenshot — exercises
-# the full GPU pipeline (wgpu adapter + offscreen Vulkan device +
-# glyphon text + quad + image pipelines + image::save PNG encode).
+# configured renderer through PNG encoding (CPU by default on Linux,
+# wgpu on macOS and Windows).
 # Default OUT lands in the OS temp dir (`TMPDIR`, set at the top of this
 # Justfile to `/tmp` on Linux/macOS and `$env:TEMP` on Windows). Pass
 # `OUT=path` to override. `cargo run` handles the `.exe` suffix on Windows.
@@ -570,15 +575,22 @@ headless-gpu-smoke: release
       exit 1
     fi
     export LIBGL_ALWAYS_SOFTWARE=1
-    # A private file: a fixed name under the shared temporary directory could be
-    # precreated by another user, or as a symlink to one of ours.
-    log=$(mktemp "{{TMPDIR}}/kettle-headless-smoke.XXXXXX")
-    # The `bash -c '…$rc…'` invocation is single-quoted on purpose so
-    # the inner `$rc` expands inside the *nested* bash, not this one.
-    env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a bash -c 'timeout 10 ./target/release/kettle >'"$log"' 2>&1; rc=$?; \
-      grep -qiE "panic|thread .* panicked" '"$log"' && { echo "panic in run"; cat '"$log"'; exit 1; }; \
-      test $rc -eq 124 -o $rc -eq 0 || { echo "bad exit $rc"; cat '"$log"'; exit 1; }; \
-      echo "headless run OK (exit $rc)"'
+    fixture=$(mktemp -d "{{TMPDIR}}/kettle-headless-smoke.XXXXXX")
+    # Kettle seals its shell-integration files read-only under HOME.
+    trap 'chmod -R u+w "$fixture" 2>/dev/null; rm -rf "$fixture"' EXIT
+    mkdir -m 700 "$fixture/home" "$fixture/config-home"
+    printf '%s\n' 'renderer = gpu' 'record = false' 'restore-session = false' > "$fixture/kettle.cfg"
+    rc=0
+    env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET HOME="$fixture/home" \
+      XDG_CONFIG_HOME="$fixture/config-home" RUST_LOG=info xvfb-run -a timeout 10 \
+      ./target/release/kettle --config "$fixture/kettle.cfg" -e /bin/sh > "$fixture/kettle.log" 2>&1 || rc=$?
+    if { [ "$rc" -ne 124 ] && [ "$rc" -ne 0 ]; } ||
+      grep -qiE 'panic|thread .* panicked' "$fixture/kettle.log" ||
+      ! grep -qE 'renderer: GPU$' "$fixture/kettle.log"; then
+      cat "$fixture/kettle.log"
+      exit 1
+    fi
+    echo "headless GPU run OK (exit $rc)"
 
 [macos]
 headless-gpu-smoke:
@@ -599,7 +611,10 @@ gpu-render-smoke: release
     export LIBGL_ALWAYS_SOFTWARE=1
     # A private directory, for the reason headless-gpu-smoke gives.
     out_dir=$(mktemp -d "{{TMPDIR}}/kettle-gpu-render-smoke.XXXXXX")
+    trap 'rm -rf "$out_dir"' EXIT
     ./target/release/kettle --gpu-info | tee "$out_dir/gpu-info.txt"
+    grep -qE '^Renderer preference: (auto|cpu|gpu)$' "$out_dir/gpu-info.txt"
+    grep -qE '^Software adapter fallback: (yes|no)$' "$out_dir/gpu-info.txt"
     grep -qE '^Backend:[[:space:]]+' "$out_dir/gpu-info.txt"
     grep -qE '^Adapter:[[:space:]]+' "$out_dir/gpu-info.txt"
     grep -qE '^Max texture:[[:space:]]+[0-9]+ px / side$' "$out_dir/gpu-info.txt"
@@ -620,123 +635,11 @@ gpu-render-smoke: release
     echo "gpu-render-smoke PASSED (gpu-info + screenshot-menu + screenshot)"
 
 # Faithful local mirror of ci.yml's "CLI smoke (all OSes)" step: drives
-# every introspection flag (--version, --help, --check-config,
-# --list-themes/--actions/--keybinds/--ssh-hosts, --print-default-config,
-# --profile, --shell-integration, --print-completions, --config-path)
-# and asserts both the happy-path output shape and the error-path exit
-# codes. Rebuilds the debug binary so a prior checkout cannot make the smoke
-# report success against stale code.
-# Artifacts land in a private {{TMPDIR}}/kettle-cli-smoke.* directory instead
-# of a CI runner's throwaway workspace. The CI script's `$RUNNER_OS` branch
-# collapses to the non-Windows binary path — Git Bash on Windows
-# resolves the extensionless name to `kettle.exe` on its own, so this
-# also works if invoked under Git Bash, hence [unix] rather than a hard
-# OS check.
+# every introspection and CLI contract flag in an isolated scratch dir via
+# `scripts/check-cli-smoke.py`.
 [unix]
 cli-smoke:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # The shared helper always rebuilds from Cargo.lock and compares the full
-    # 12-character Git/dirty identity before the legacy shell assertions below.
     python3 scripts/check-cli-smoke.py
-    umask 077
-    out_dir=$(mktemp -d "{{TMPDIR}}/kettle-cli-smoke.XXXXXX")
-    # Every config assertion below describes an empty CI-style profile. Keep
-    # it independent of the developer machine: a real ~/.config/kettle made
-    # the "no config" hint disappear and failed this smoke on Ubuntu.
-    export XDG_CONFIG_HOME="$out_dir/xdg-config"
-    rm -rf "$XDG_CONFIG_HOME"
-    KETTLE_CI_BIN="./target/debug/kettle"
-    cargo build --locked -q -p kettle
-    # --version exercises the build.rs git-SHA capture.
-    "$KETTLE_CI_BIN" --version | tee "$out_dir/kettle-version.txt"
-    grep -E '^kettle [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+(\+dirty)?\)' "$out_dir/kettle-version.txt"
-    # --help: pin clap's usage prelude plus the load-bearing flags.
-    "$KETTLE_CI_BIN" --help > "$out_dir/kettle-help.txt"
-    grep -qE '^Usage: kettle' "$out_dir/kettle-help.txt"
-    grep -q -- '--config' "$out_dir/kettle-help.txt"
-    grep -q -- '--screenshot' "$out_dir/kettle-help.txt"
-    grep -q -- '--gpu-info' "$out_dir/kettle-help.txt"
-    grep -q -- '--shell-integration' "$out_dir/kettle-help.txt"
-    grep -q -- '--print-completions' "$out_dir/kettle-help.txt"
-    grep -q -- '--print-default-config' "$out_dir/kettle-help.txt"
-    # --check-config falls back to defaults + "status: OK" with no config.
-    "$KETTLE_CI_BIN" --check-config | grep -E '^kettle:  [0-9]'
-    "$KETTLE_CI_BIN" --check-config \
-      | grep -E '^hint: +kettle --print-default-config > '
-    "$KETTLE_CI_BIN" --config-path
-    # --list-themes should always be 500+ entries (bundled iTerm2-Color-Schemes).
-    "$KETTLE_CI_BIN" --list-themes > "$out_dir/themes.txt"
-    test "$(wc -l < "$out_dir/themes.txt")" -gt 400
-    # --list-actions: every action name + aliases.
-    "$KETTLE_CI_BIN" --list-actions > "$out_dir/actions.txt"
-    test "$(wc -l < "$out_dir/actions.txt")" -gt 50
-    # --list-keybinds: the default Terminator-compatible chord set.
-    "$KETTLE_CI_BIN" --list-keybinds > "$out_dir/keybinds.txt"
-    test "$(wc -l < "$out_dir/keybinds.txt")" -gt 40
-    # --list-ssh-hosts with none configured emits an explicit fallback line.
-    "$KETTLE_CI_BIN" --list-ssh-hosts \
-      | grep -E '^\(no ssh-host entries configured\)$'
-    # --print-default-config emits the embedded example config; round-trip
-    # it through --check-config.
-    "$KETTLE_CI_BIN" --print-default-config > "$out_dir/k.cfg"
-    test "$(wc -l < "$out_dir/k.cfg")" -gt 50
-    "$KETTLE_CI_BIN" --config "$out_dir/k.cfg" --check-config \
-      | grep -E '^status: +OK'
-    # --profile NAME must be honored by every introspection flag, not
-    # silently ignored in favor of the default path. Write a profile with
-    # a deliberately malformed value under a scratch XDG_CONFIG_HOME
-    # (never the user's real config dir) and assert --check-config's
-    # exit code goes non-zero.
-    mkdir -p "$XDG_CONFIG_HOME/kettle/profiles"
-    echo 'font-size = not_a_number' > "$XDG_CONFIG_HOME/kettle/profiles/cibad.config"
-    out=$("$KETTLE_CI_BIN" --profile cibad --check-config 2>&1) && \
-        { echo "--profile cibad --check-config exited 0 (should be non-zero on malformed font-size)"; \
-          echo "$out"; \
-          exit 1; }
-    if echo "$out" | grep -q 'font-size'; then
-        echo "--profile cibad --check-config surfaces malformed font-size"
-    else
-        echo "--profile cibad output missing 'font-size' diagnostic"
-        echo "$out"
-        exit 1
-    fi
-    # --shell-integration <shell>: every known shell emits a non-trivial
-    # snippet containing the OSC 133 marker; an unknown shell errors.
-    for sh in bash zsh fish powershell; do
-      "$KETTLE_CI_BIN" --shell-integration "$sh" > "$out_dir/k.${sh}"
-      grep -q "OSC 133" "$out_dir/k.${sh}"
-      test "$(wc -l < "$out_dir/k.${sh}")" -gt 8
-    done
-    if "$KETTLE_CI_BIN" --shell-integration tcsh 2>/dev/null; then
-      echo "expected --shell-integration tcsh to error"; exit 1
-    fi
-    # --print-completions <shell>: every known shell mentions `kettle`;
-    # an unknown shell errors.
-    for sh in bash zsh fish powershell; do
-      "$KETTLE_CI_BIN" --print-completions "$sh" > "$out_dir/k.completions.${sh}"
-      test "$(wc -c < "$out_dir/k.completions.${sh}")" -gt 200
-      grep -q "kettle" "$out_dir/k.completions.${sh}"
-    done
-    if "$KETTLE_CI_BIN" --print-completions tcsh 2>/dev/null; then
-      echo "expected --print-completions tcsh to error"; exit 1
-    fi
-    # A missing --config / --working-directory path must exit non-zero,
-    # not silently fall back to defaults.
-    typo="$out_dir/kettle-ci-definitely-no-such-path-$RANDOM"
-    rm -rf "$typo"
-    if "$KETTLE_CI_BIN" --config "$typo" --config-path 2>/dev/null; then
-      echo "expected --config $typo to exit nonzero"; exit 1
-    fi
-    if "$KETTLE_CI_BIN" --working-directory "$typo" --config-path 2>/dev/null; then
-      echo "expected --working-directory $typo to exit nonzero"; exit 1
-    fi
-    # Happy path: the bootstrap config round-trips through --config-path
-    # (basename-only match, since path-separator style varies by OS).
-    "$KETTLE_CI_BIN" --config "$out_dir/k.cfg" --config-path \
-      | grep -qE 'k\.cfg$'
-    rm -rf "$XDG_CONFIG_HOME"
-    echo "cli-smoke PASSED"
 
 # Reproduce the docs/PERFORMANCE.md local baseline. Runs each measurement
 # five times through the Unix timing harness.
@@ -1133,7 +1036,7 @@ steady-uploads-smoke:
 # screencapture frames with the layer on and off; it needs Screen Recording for
 # the terminal that runs it. Artifacts under target/diagnostics/cursor-blink-layer-*.
 cursor-blink-layer-self-test:
-    python3 scripts/check-cursor-blink-layer-smoke-self-test.py
+    {{scope_python}} scripts/check-cursor-blink-layer-smoke-self-test.py
 
 [macos]
 cursor-blink-layer-smoke *ARGS: cursor-blink-layer-self-test release
@@ -1199,18 +1102,21 @@ color-scheme-smoke:
 # Prove the theme picker previews the selected theme, restores the opening one
 # on Esc, keeps a typed match on Enter and writes it to the config file, opens
 # over Settings from the Theme row, and is the right-click menu's Theme… row.
+[unix]
 theme-picker-smoke:
     python3 scripts/check-live-ui-smoke.py --cargo-release theme-picker
 
 # Prove a Shift-picked path hint opens straight from a local pane and from
 # behind tmux alike (a private tmux server, killed afterwards). The path names
 # a missing file, so nothing opens either way.
+[unix]
 remote-links-smoke:
     python3 scripts/check-live-ui-smoke.py --cargo-release remote-links
 
 # Prove a multi-line paste into a shell without bracketed paste runs with no
 # confirmation. macOS restores all captured formats; other hosts require
 # --isolated-clipboard on a disposable desktop.
+[unix]
 raw-paste-smoke *ARGS:
     python3 scripts/check-live-ui-smoke.py --cargo-release raw-paste {{ARGS}}
 

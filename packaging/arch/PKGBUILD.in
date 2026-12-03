@@ -26,7 +26,7 @@
 pkgname=kettle-bin
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc="Fast, cross-platform, GPU-accelerated terminal emulator written in Rust"
+pkgdesc="Fast, cross-platform terminal emulator written in Rust"
 arch=('x86_64')
 url="https://github.com/Reddimus/kettle"
 license=('MIT')
@@ -39,9 +39,12 @@ depends=('fontconfig' 'freetype2' 'libxkbcommon' 'libxkbcommon-x11'
          'libx11' 'wayland' 'libxcb' 'vulkan-icd-loader'
          'mesa')
 # Kettle runs the user's own ffmpeg and ffprobe (from /usr/bin) inside its
-# media sandbox for videos it cannot read itself; nothing else needs it, and
-# Kettle uses no GStreamer.
-optdepends=('ffmpeg: posters, frames and paste-receipt posters for WebM, Matroska and other videos')
+# media sandbox to decode formats it cannot read itself.
+optdepends=('ffmpeg: decode WebM, Matroska, HEIF, AVIF and other media'
+            'libpulse: play audio through PulseAudio or PipeWire'
+            'mpv: open media in an external player'
+            'papers: open PDFs in an external viewer'
+            'evince: open PDFs in an external viewer')
 # `conflicts` + `provides` lets users swap between the binary and
 # the (future) source-build `kettle` PKGBUILD without uninstalling
 # first.

@@ -8,8 +8,10 @@
 //! wide text. This single helper skips the spacer cells while keeping the
 //! byte→column map exact. Every consumer shares it, so they can't drift apart.
 
-use alacritty_terminal::grid::{Dimensions, Grid};
-use alacritty_terminal::index::{Column, Line, Point};
+use std::ops::ControlFlow;
+
+use alacritty_terminal::grid::{Dimensions, Grid, Row};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 
 /// True for a cell that only pads out a wide glyph (the trailing space cell, or
@@ -81,9 +83,12 @@ pub fn new_output(
         return (now, NewOutput::Many(now.row - first));
     }
     let (mut text, mut columns, mut lines) = (String::new(), Vec::new(), Vec::new());
-    for row in first..now.row {
-        let line = (row - origin) as i64 - history as i64;
-        row_text_into(grid, line as i32, grid.columns(), &mut text, &mut columns);
+    let line_of = |row: u64| Line(((row - origin) as i64 - history as i64) as i32);
+    let _ = grid.visit_rows(line_of(first)..line_of(now.row), |line, cells| {
+        text.clear();
+        columns.clear();
+        append_row_cells(cells, grid.columns(), &mut text, &mut |c| columns.push(c));
+        let row = (origin + history).saturating_add_signed(i64::from(line.0));
         let from = if row == seen.row { seen.column } else { 0 };
         let start = columns
             .iter()
@@ -93,7 +98,8 @@ pub fn new_output(
         if !piece.is_empty() {
             lines.push(piece.to_string());
         }
-    }
+        ControlFlow::<()>::Continue(())
+    });
     (now, NewOutput::Lines(lines))
 }
 
@@ -129,8 +135,24 @@ fn append_row(
     text: &mut String,
     byte_from: &mut impl FnMut(usize),
 ) {
-    for c in 0..cols {
-        let cell = &grid[Point::new(Line(line), Column(c))];
+    grid.with_row(Line(line), |row| {
+        append_row_cells(row, cols, text, byte_from)
+    });
+}
+
+/// [`append_row`] for a row already lent by the grid.
+pub(crate) fn append_row_cells(
+    row: &Row<Cell>,
+    cols: usize,
+    text: &mut String,
+    byte_from: &mut impl FnMut(usize),
+) {
+    debug_assert!(
+        cols <= row.len(),
+        "{cols} columns of a {}-column row",
+        row.len()
+    );
+    for (c, cell) in row.into_iter().take(cols).enumerate() {
         if is_spacer(cell.flags) {
             continue;
         }
@@ -166,14 +188,20 @@ pub struct LogicalLine {
 }
 
 /// Whether grid line `line` exists and ends in a soft wrap into the line below.
-fn soft_wraps(grid: &Grid<Cell>, line: i32, cols: usize) -> bool {
+pub(crate) fn soft_wraps(grid: &Grid<Cell>, line: i32, cols: usize) -> bool {
     let top = -(grid.history_size() as i32);
     let bottom = grid.screen_lines() as i32 - 1;
-    cols > 0
-        && (top..=bottom).contains(&line)
-        && grid[Point::new(Line(line), Column(cols - 1))]
-            .flags
-            .contains(Flags::WRAPLINE)
+    if cols == 0 || !(top..=bottom).contains(&line) {
+        return false;
+    }
+    if cols == grid.columns() {
+        grid.row_end(Line(line)).wraps
+    } else {
+        // A caller reading fewer columns than the grid has ends rows there.
+        grid.with_row(Line(line), |row| {
+            row[Column(cols - 1)].flags.contains(Flags::WRAPLINE)
+        })
+    }
 }
 
 /// Rebuild the soft-wrapped logical line that starts at `lines[first]` into
@@ -245,15 +273,14 @@ pub fn accessible_viewport_text(grid: &Grid<Cell>, cursor_visible: bool) -> Stri
     let mut columns = Vec::with_capacity(cols);
     // Bytes through the last row that has anything to read.
     let mut kept = 0;
-    for row in 0..rows {
+    let _ = grid.visit_rows(Line(-offset)..Line(rows - offset), |line, cells| {
+        let row = line.0 + offset;
         if row > 0 {
             text.push('\n');
         }
         let start = text.len();
         columns.clear();
-        append_row(grid, row - offset, cols, &mut text, &mut |c| {
-            columns.push(c)
-        });
+        append_row_cells(cells, cols, &mut text, &mut |c| columns.push(c));
         let trimmed = start + text[start..].trim_end().len();
         let before_cursor = if cursor_row == Some(row) {
             start
@@ -268,26 +295,31 @@ pub fn accessible_viewport_text(grid: &Grid<Cell>, cursor_visible: bool) -> Stri
         if text.len() > start {
             kept = text.len();
         }
-    }
+        ControlFlow::<()>::Continue(())
+    });
     text.truncate(kept);
     text
 }
 
 /// Right-trimmed grid rows in [first, end), joined within a UTF-8 byte cap.
-/// Returns a retained prefix and whether any non-trailing content was omitted.
+/// Returns a retained prefix, itself right-trimmed, and whether any text was
+/// omitted. Blanks and blank rows past the cap, which trimming would drop
+/// anyway, are not omitted text.
 pub fn rows_text_bounded(grid: &Grid<Cell>, first: i32, end: i32, cap: usize) -> (String, bool) {
     let mut out = String::with_capacity(cap);
-    for row in first..end {
-        if row != first {
+    // Breaks with the first row the cap left out, or with `None` when it cut
+    // text off within a row.
+    let cut = grid.visit_rows(Line(first)..Line(end), |line, row| {
+        if line.0 != first {
             if out.len() == cap {
-                return (out, true);
+                return ControlFlow::Break(Some(line));
             }
             out.push('\n');
         }
         let mut trimmed_end = out.len();
         let mut overflow = false;
         for column in 0..grid.columns() {
-            let cell = &grid[Point::new(Line(row), Column(column))];
+            let cell = &row[Column(column)];
             if is_spacer(cell.flags) {
                 continue;
             }
@@ -300,7 +332,8 @@ pub fn rows_text_bounded(grid: &Grid<Cell>, first: i32, end: i32, cap: usize) ->
                         trimmed_end = out.len();
                     }
                 } else if !ch.is_whitespace() {
-                    return (out, true);
+                    out.truncate(trimmed_end);
+                    return ControlFlow::Break(None);
                 } else {
                     // Whitespace beyond the cap can still be trimmed at row end.
                     overflow = true;
@@ -308,13 +341,46 @@ pub fn rows_text_bounded(grid: &Grid<Cell>, first: i32, end: i32, cap: usize) ->
             }
         }
         out.truncate(trimmed_end);
-    }
-    (out, false)
+        ControlFlow::Continue(())
+    });
+    let omitted = match cut {
+        ControlFlow::Continue(()) => false,
+        ControlFlow::Break(None) => true,
+        // The newline does not fit. Rows that trim to nothing would have
+        // added only newlines, which are not text left out.
+        ControlFlow::Break(Some(line)) => grid
+            .visit_rows(line..Line(end), |_, row| {
+                if row_keeps_text(row, grid.columns()) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break(),
+    };
+    (out, omitted)
 }
+
+/// Whether `row`, of `columns` cells, keeps any text once right-trimmed.
+fn row_keeps_text(row: &Row<Cell>, columns: usize) -> bool {
+    (0..columns).any(|column| {
+        let cell = &row[Column(column)];
+        if is_spacer(cell.flags) {
+            return false;
+        }
+        let (base, marks) =
+            crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default());
+        !base.is_whitespace() || marks.iter().any(|mark| !mark.is_whitespace())
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod legacy_readers;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::index::Point;
 
     /// Each typed character, a space included, reaches a screen reader as
     /// its own insertion at the end of the cursor's row; rows the cursor
@@ -495,6 +561,62 @@ mod tests {
             ("\u{754c}\u{301}y".into(), false)
         );
         assert_eq!(rows_text_bounded(&grid, 1, 2, 4), ("\u{754c}".into(), true));
+    }
+
+    /// A row the cap cuts after blanks inside it comes back right-trimmed,
+    /// like a row that fits.
+    #[test]
+    fn bounded_rows_trim_a_row_the_cap_cuts_after_blanks() {
+        let mut grid: Grid<Cell> = Grid::new(1, 8, 0);
+        for (column, ch) in "ab   c  ".chars().enumerate() {
+            grid[Point::new(Line(0), Column(column))].c = ch;
+        }
+        // "ab" and three blanks fill the cap, and 'c' does not fit.
+        assert_eq!(rows_text_bounded(&grid, 0, 1, 5), ("ab".into(), true));
+        // One blank fits, the next one does not, and then 'c' is cut.
+        assert_eq!(rows_text_bounded(&grid, 0, 1, 3), ("ab".into(), true));
+    }
+
+    /// Only text is omitted: a cap reached at the end of a row, with nothing
+    /// but blanks and empty rows after it, leaves nothing out.
+    #[test]
+    fn bounded_rows_omit_nothing_when_only_blanks_follow_the_cap() {
+        let mut grid: Grid<Cell> = Grid::new(3, 6, 0);
+        grid[Point::new(Line(0), Column(0))].c = 'a';
+        assert_eq!(rows_text_bounded(&grid, 0, 2, 1), ("a".into(), false));
+        assert_eq!(rows_text_bounded(&grid, 0, 3, 1), ("a".into(), false));
+        let empty: Grid<Cell> = Grid::new(2, 4, 0);
+        assert_eq!(rows_text_bounded(&empty, 0, 2, 0), (String::new(), false));
+
+        // No-break spaces and tabs are blanks too.
+        for (column, ch) in "bb\u{a0}\u{a0}\t".chars().enumerate() {
+            grid[Point::new(Line(1), Column(column))].c = ch;
+        }
+        assert_eq!(rows_text_bounded(&grid, 0, 3, 4), ("a\nbb".into(), false));
+        // Text after the blanks is still omitted.
+        grid[Point::new(Line(2), Column(3))].c = 'z';
+        assert_eq!(rows_text_bounded(&grid, 0, 3, 4), ("a\nbb".into(), true));
+        // So is a combining mark, which a right-trim keeps.
+        grid[Point::new(Line(2), Column(3))].c = ' ';
+        grid[Point::new(Line(2), Column(3))].push_zerowidth('\u{301}');
+        assert_eq!(rows_text_bounded(&grid, 0, 3, 4), ("a\nbb".into(), true));
+
+        // A wide glyph fills the cap; its spacer is not text.
+        let mut wide: Grid<Cell> = Grid::new(2, 4, 0);
+        wide[Point::new(Line(0), Column(0))].c = 'a';
+        let cell = &mut wide[Point::new(Line(0), Column(1))];
+        cell.c = '\u{4e16}';
+        cell.flags.insert(Flags::WIDE_CHAR);
+        wide[Point::new(Line(0), Column(2))]
+            .flags
+            .insert(Flags::WIDE_CHAR_SPACER);
+        for (column, ch) in "\u{a0}\t\t".chars().enumerate() {
+            wide[Point::new(Line(1), Column(column))].c = ch;
+        }
+        assert_eq!(
+            rows_text_bounded(&wide, 0, 2, 4),
+            ("a\u{4e16}".into(), false)
+        );
     }
 
     /// A logical line joins rows only across soft wraps, only while the next

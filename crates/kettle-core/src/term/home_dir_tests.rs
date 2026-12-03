@@ -148,17 +148,30 @@ fn strip_ansi_bytes_removes_csi_osc_and_single_esc() {
 #[test]
 fn session_log_raw_publisher_only_uses_bounded_worker_admission() {
     let source = super::production_source();
-    let publisher = source
-        .split("private_output_filter.feed(&buffer[..n], tap_raw)")
+    let helper = source
+        .split("fn publish_raw_output(")
         .nth(1)
-        .and_then(|body| body.split("extractor.set_raw_tap(false);").next())
-        .expect("per-read raw-output publisher");
+        .and_then(|body| body.split("pub(crate) fn seed_restored_content(").next())
+        .expect("raw-output publisher helper");
     assert!(
-        publisher.contains("writer.try_write(filtered)"),
+        helper.contains("writer.try_write(filtered)"),
         "the PTY reader must hand log chunks to the shared persistence worker"
     );
     assert!(
-        !publisher.contains("write_all") && !publisher.contains(".flush("),
+        !helper.contains("write_all") && !helper.contains(".flush("),
+        "filesystem write and flush calls must stay off the PTY reader"
+    );
+    let reader = source
+        .split("private_output_filter.feed(&buffer[..n], tap_raw)")
+        .nth(1)
+        .and_then(|body| body.split("extractor.set_raw_tap(false);").next())
+        .expect("per-read raw-output branch");
+    assert!(
+        reader.contains("publish_raw_output("),
+        "the PTY reader must delegate raw output through publish_raw_output"
+    );
+    assert!(
+        !reader.contains("write_all") && !reader.contains(".flush("),
         "filesystem write and flush calls must stay off the PTY reader"
     );
 }
@@ -696,4 +709,21 @@ fn a_closed_log_keeps_stripper_state_without_building_text() {
         filter.strip_if(b"\x1b[0m plain", true).as_deref(),
         Some(&b" plain"[..])
     );
+}
+
+#[test]
+fn private_output_observe_tracks_stripper_until_logging_enables() {
+    let mut priv_filter = kettle_vt::PrivateOutputFilter::default();
+    let mut log_filter = super::SessionLogFilter::default();
+    // Chunk 1 arrives while logging and raw hooks are both off (`tap_raw = false`),
+    // containing plain text, an open public OSC, and an earlier private completion OSC.
+    let prefix = std::str::from_utf8(kettle_vt::completion::PREFIX).expect("ascii prefix");
+    let chunk1 = format!("head\x1b]{prefix}hidden\x07\x1b]0;secret");
+    priv_filter.observe(chunk1.as_bytes(), |slice| {
+        assert!(log_filter.strip_if(slice, false).is_none());
+    });
+    // Now logging turns on before chunk 2 finishes the public OSC.
+    let raw2 = priv_filter.feed(b"-part\x07visible\x1b[0m", true);
+    let stripped = log_filter.strip_if(&raw2, true).expect("stripped log");
+    assert_eq!(stripped, b"visible");
 }

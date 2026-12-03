@@ -1,7 +1,7 @@
 use std::cmp::max;
 use std::error::Error;
 use std::mem;
-use std::ops::RangeInclusive;
+use std::ops::{ControlFlow, RangeInclusive};
 
 use log::{debug, warn};
 pub use regex_automata::hybrid::BuildError;
@@ -10,7 +10,7 @@ use regex_automata::nfa::thompson::Config as ThompsonConfig;
 use regex_automata::util::syntax::Config as SyntaxConfig;
 use regex_automata::{Anchored, Input, MatchKind};
 
-use crate::grid::{BidirectionalIterator, Dimensions, GridIterator, Indexed};
+use crate::grid::{Dimensions, Grid};
 use crate::index::{Boundary, Column, Direction, Point, Side};
 use crate::term::Term;
 use crate::term::cell::{Cell, Flags};
@@ -303,8 +303,8 @@ impl<T> Term<T> {
 
         // Advance the iterator.
         let next = match regex.direction {
-            Direction::Right => GridIterator::next,
-            Direction::Left => GridIterator::prev,
+            Direction::Right => CellWalk::next,
+            Direction::Left => CellWalk::prev,
         };
 
         // Get start state for the DFA.
@@ -319,7 +319,7 @@ impl<T> Term<T> {
             .start_state_forward(&mut regex.cache, &input)
             .unwrap();
 
-        let mut iter = self.grid.iter_from(start);
+        let mut iter = CellWalk::new(&self.grid, start);
         let mut regex_match = None;
         let mut done = false;
 
@@ -413,12 +413,12 @@ impl<T> Term<T> {
 
             // Advance grid cell iterator.
             let mut cell = match next(&mut iter) {
-                Some(Indexed { cell, .. }) => cell,
+                Some(cell) => cell,
                 None => {
                     // Wrap around to other end of the scrollback buffer.
                     let line = topmost_line - point.line + screen_lines - 1;
                     let start = Point::new(line, last_column - point.column);
-                    iter = self.grid.iter_from(start);
+                    iter = CellWalk::new(&self.grid, start);
                     iter.cell()
                 }
             };
@@ -460,12 +460,7 @@ impl<T> Term<T> {
     }
 
     /// Advance a grid iterator over fullwidth characters.
-    fn skip_fullwidth<'a>(
-        &self,
-        iter: &'a mut GridIterator<'_, Cell>,
-        cell: &mut &'a Cell,
-        direction: Direction,
-    ) {
+    fn skip_fullwidth(&self, iter: &mut CellWalk<'_>, cell: &mut WalkCell, direction: Direction) {
         match direction {
             // In the alternate screen buffer there might not be a wide char spacer after a wide
             // char, so we only advance the iterator when the wide char is not in the last column.
@@ -476,18 +471,18 @@ impl<T> Term<T> {
                 iter.next();
             }
             Direction::Right if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) => {
-                if let Some(Indexed { cell: new_cell, .. }) = iter.next() {
+                if let Some(new_cell) = iter.next() {
                     *cell = new_cell;
                 }
                 iter.next();
             }
             Direction::Left if cell.flags.contains(Flags::WIDE_CHAR_SPACER) => {
-                if let Some(Indexed { cell: new_cell, .. }) = iter.prev() {
+                if let Some(new_cell) = iter.prev() {
                     *cell = new_cell;
                 }
 
                 let prev = iter.point().sub(self, Boundary::Grid, 1);
-                if self.grid[prev]
+                if WalkCell::read(&self.grid, prev)
                     .flags
                     .contains(Flags::LEADING_WIDE_CHAR_SPACER)
                 {
@@ -500,7 +495,18 @@ impl<T> Term<T> {
 
     /// Find next matching bracket.
     pub fn bracket_search(&self, point: Point) -> Option<Point> {
-        let start_char = self.grid[point].semantic_char();
+        self.bracket_search_within(point, usize::MAX)
+    }
+
+    /// [`Term::bracket_search`], giving up after inspecting `max_cells` cells.
+    pub(crate) fn bracket_search_within(
+        &self,
+        point: Point,
+        mut max_cells: usize,
+    ) -> Option<Point> {
+        let start_char = self
+            .grid
+            .with_row(point.line, |row| row[point.column].semantic_char());
 
         // Find the matching bracket we're looking for
         let (forward, end_char) = BRACKET_PAIRS.iter().find_map(|(open, close)| {
@@ -513,46 +519,59 @@ impl<T> Term<T> {
             }
         })?;
 
-        let mut iter = self.grid.iter_from(point);
-
         // For every character match that equals the starting bracket, we
         // ignore one bracket of the opposite type.
         let mut skip_pairs = 0;
 
-        loop {
-            // Check the next cell
-            let cell = if forward { iter.next() } else { iter.prev() };
-
-            // Break if there are no more cells
-            let cell = match cell {
-                Some(cell) => cell,
-                None => break,
-            };
+        let mut visit = |cell_point: Point, cell: &Cell| {
+            if max_cells == 0 {
+                return ControlFlow::Break(None);
+            }
+            max_cells -= 1;
 
             // Check if the bracket matches
-            if cell.semantic_char() == end_char && skip_pairs == 0 {
-                return Some(cell.point);
-            } else if cell.semantic_char() == start_char {
+            let c = cell.semantic_char();
+            if c == end_char && skip_pairs == 0 {
+                return ControlFlow::Break(Some(cell_point));
+            } else if c == start_char {
                 skip_pairs += 1;
-            } else if cell.semantic_char() == end_char {
+            } else if c == end_char {
                 skip_pairs -= 1;
             }
-        }
+            ControlFlow::Continue(())
+        };
 
-        None
+        let walk = if forward {
+            self.grid.visit_cells_after(point, &mut visit)
+        } else {
+            self.grid.visit_cells_before(point, &mut visit)
+        };
+        walk.break_value().flatten()
     }
 
     /// Find left end of semantic block.
     #[must_use]
     pub fn semantic_search_left(&self, point: Point) -> Point {
-        match self.inline_search_left(point, self.semantic_escape_chars()) {
+        self.semantic_search_left_within(point, usize::MAX)
+    }
+
+    /// [`Term::semantic_search_left`], stopping after `max_cells` cells.
+    #[must_use]
+    pub(crate) fn semantic_search_left_within(&self, point: Point, max_cells: usize) -> Point {
+        match self.inline_search_left_within(point, self.semantic_escape_chars(), max_cells) {
             // If we found a match, reverse for at least one cell, skipping over wide cell spacers.
             Ok(point) => {
                 let wide_spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
                 self.grid
-                    .iter_from(point)
-                    .find(|cell| !cell.flags.intersects(wide_spacer))
-                    .map_or(point, |cell| cell.point)
+                    .visit_cells_after(point, |cell_point, cell| {
+                        if cell.flags.intersects(wide_spacer) {
+                            ControlFlow::Continue(())
+                        } else {
+                            ControlFlow::Break(cell_point)
+                        }
+                    })
+                    .break_value()
+                    .unwrap_or(point)
             }
             Err(point) => point,
         }
@@ -561,42 +580,72 @@ impl<T> Term<T> {
     /// Find right end of semantic block.
     #[must_use]
     pub fn semantic_search_right(&self, point: Point) -> Point {
-        match self.inline_search_right(point, self.semantic_escape_chars()) {
-            Ok(point) => self
-                .grid
-                .iter_from(point)
-                .prev()
-                .map_or(point, |cell| cell.point),
+        self.semantic_search_right_within(point, usize::MAX)
+    }
+
+    /// [`Term::semantic_search_right`], stopping after `max_cells` cells.
+    #[must_use]
+    pub(crate) fn semantic_search_right_within(&self, point: Point, max_cells: usize) -> Point {
+        match self.inline_search_right_within(point, self.semantic_escape_chars(), max_cells) {
+            Ok(point) => self.cell_before(point).unwrap_or(point),
             Err(point) => point,
         }
     }
 
     /// Searching to the left, find the next character contained in `needles`.
-    pub fn inline_search_left(&self, mut point: Point, needles: &str) -> Result<Point, Point> {
+    pub fn inline_search_left(&self, point: Point, needles: &str) -> Result<Point, Point> {
+        self.inline_search_left_within(point, needles, usize::MAX)
+    }
+
+    /// [`Term::inline_search_left`], stopping after `max_cells` cells.
+    fn inline_search_left_within(
+        &self,
+        mut point: Point,
+        needles: &str,
+        mut max_cells: usize,
+    ) -> Result<Point, Point> {
         // Limit the starting point to the last line in the history
         point.line = max(point.line, self.topmost_line());
 
-        let mut iter = self.grid.iter_from(point);
         let last_column = self.columns() - 1;
 
         let wide_spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-        while let Some(cell) = iter.prev() {
-            if cell.point.column == last_column && !cell.flags.contains(Flags::WRAPLINE) {
-                break;
+        let found = self.grid.visit_cells_before(point, |cell_point, cell| {
+            if cell_point.column == last_column && !cell.flags.contains(Flags::WRAPLINE) {
+                return ControlFlow::Break(false);
             }
+            if max_cells == 0 {
+                return ControlFlow::Break(false);
+            }
+            max_cells -= 1;
 
-            point = cell.point;
+            point = cell_point;
 
             if !cell.flags.intersects(wide_spacer) && needles.contains(cell.semantic_char()) {
-                return Ok(point);
+                return ControlFlow::Break(true);
             }
-        }
+            ControlFlow::Continue(())
+        });
 
-        Err(point)
+        if found == ControlFlow::Break(true) {
+            Ok(point)
+        } else {
+            Err(point)
+        }
     }
 
     /// Searching to the right, find the next character contained in `needles`.
-    pub fn inline_search_right(&self, mut point: Point, needles: &str) -> Result<Point, Point> {
+    pub fn inline_search_right(&self, point: Point, needles: &str) -> Result<Point, Point> {
+        self.inline_search_right_within(point, needles, usize::MAX)
+    }
+
+    /// [`Term::inline_search_right`], stopping after `max_cells` cells.
+    fn inline_search_right_within(
+        &self,
+        mut point: Point,
+        needles: &str,
+        mut max_cells: usize,
+    ) -> Result<Point, Point> {
         // Limit the starting point to the last line in the history
         point.line = max(point.line, self.topmost_line());
 
@@ -604,32 +653,37 @@ impl<T> Term<T> {
         let last_column = self.columns() - 1;
 
         // Immediately stop if start point in on line break.
-        if point.column == last_column && !self.grid[point].flags.contains(Flags::WRAPLINE) {
+        if point.column == last_column && !self.grid.row_end(point.line).wraps {
             return Err(point);
         }
 
-        for cell in self.grid.iter_from(point) {
-            point = cell.point;
+        let found = self.grid.visit_cells_after(point, |cell_point, cell| {
+            point = cell_point;
 
             if !cell.flags.intersects(wide_spacer) && needles.contains(cell.semantic_char()) {
-                return Ok(point);
+                return ControlFlow::Break(true);
             }
 
             if point.column == last_column && !cell.flags.contains(Flags::WRAPLINE) {
-                break;
+                return ControlFlow::Break(false);
             }
-        }
+            if max_cells <= 1 {
+                return ControlFlow::Break(false);
+            }
+            max_cells -= 1;
+            ControlFlow::Continue(())
+        });
 
-        Err(point)
+        if found == ControlFlow::Break(true) {
+            Ok(point)
+        } else {
+            Err(point)
+        }
     }
 
     /// Find the beginning of the current line across linewraps.
     pub fn line_search_left(&self, mut point: Point) -> Point {
-        while point.line > self.topmost_line()
-            && self.grid[point.line - 1i32][self.last_column()]
-                .flags
-                .contains(Flags::WRAPLINE)
-        {
+        while point.line > self.topmost_line() && self.grid.row_end(point.line - 1i32).wraps {
             point.line -= 1;
         }
 
@@ -640,17 +694,110 @@ impl<T> Term<T> {
 
     /// Find the end of the current line across linewraps.
     pub fn line_search_right(&self, mut point: Point) -> Point {
-        while point.line + 1 < self.screen_lines()
-            && self.grid[point.line][self.last_column()]
-                .flags
-                .contains(Flags::WRAPLINE)
-        {
+        while point.line + 1 < self.screen_lines() && self.grid.row_end(point.line).wraps {
             point.line += 1;
         }
 
         point.column = self.last_column();
 
         point
+    }
+
+    /// The cell before `point` in reading order, or `None` at the first
+    /// cell of history.
+    fn cell_before(&self, point: Point) -> Option<Point> {
+        if point <= Point::new(self.topmost_line(), Column(0)) {
+            return None;
+        }
+        Some(match point.column {
+            Column(0) => Point::new(point.line - 1, self.last_column()),
+            column => Point::new(point.line, column - 1),
+        })
+    }
+}
+
+/// What a regex walk reads of a cell.
+#[derive(Copy, Clone, Debug)]
+struct WalkCell {
+    c: char,
+    flags: Flags,
+}
+
+impl WalkCell {
+    #[inline]
+    fn read(grid: &Grid<Cell>, point: Point) -> Self {
+        grid.with_row(point.line, |row| {
+            let cell = &row[point.column];
+            Self {
+                c: cell.c,
+                flags: cell.flags,
+            }
+        })
+    }
+}
+
+/// A position stepped over the grid's cells as [`crate::grid::GridIterator`]
+/// steps, reading each cell through [`Grid::with_row`] rather than holding a
+/// row.
+struct CellWalk<'a> {
+    grid: &'a Grid<Cell>,
+    point: Point,
+    end: Point,
+}
+
+impl<'a> CellWalk<'a> {
+    fn new(grid: &'a Grid<Cell>, point: Point) -> Self {
+        let end = Point::new(grid.bottommost_line(), grid.last_column());
+        Self { grid, point, end }
+    }
+
+    #[inline]
+    fn point(&self) -> Point {
+        self.point
+    }
+
+    #[inline]
+    fn cell(&self) -> WalkCell {
+        WalkCell::read(self.grid, self.point)
+    }
+
+    /// Step to the next cell, up to the last cell of the grid.
+    fn next(&mut self) -> Option<WalkCell> {
+        if self.point >= self.end {
+            return None;
+        }
+
+        match self.point {
+            Point { column, .. } if column >= self.grid.last_column() => {
+                self.point.column = Column(0);
+                self.point.line += 1;
+            }
+            _ => self.point.column += Column(1),
+        }
+
+        Some(self.cell())
+    }
+
+    /// Step to the previous cell, down to the first cell of history.
+    fn prev(&mut self) -> Option<WalkCell> {
+        let topmost_line = self.grid.topmost_line();
+        let last_column = self.grid.last_column();
+
+        if self.point <= Point::new(topmost_line, Column(0)) {
+            return None;
+        }
+
+        match self.point {
+            Point {
+                column: Column(0), ..
+            } => {
+                self.point.column = last_column;
+                self.point.line -= 1;
+            }
+            _ => self.point.column -= Column(1),
+        }
+
+        Some(self.cell())
     }
 }
 
@@ -732,6 +879,9 @@ impl<T> Iterator for RegexIter<'_, T> {
         Some(regex_match)
     }
 }
+
+#[cfg(test)]
+pub(crate) mod legacy;
 
 #[cfg(test)]
 mod tests {

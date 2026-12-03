@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// How long one event-loop turn may scan history for the find bar, holding
+/// the terminal lock. The search for the next match gets three quarters of it
+/// and the exact count the rest. Each still runs at least one bounded engine
+/// step per turn, and a step that starts before its deadline finishes, so a
+/// turn can run over by one step. At one step per turn, searching 1,000,000
+/// lines took about 3,900 turns; with this budget it takes about 200.
+pub(super) const SEARCH_TURN_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 impl App {
     /// Height reserved by the responsive search lane. The renderer owns the
     /// layout formula; the app reuses it for PTY sizing and hit-testing so no
@@ -36,6 +44,17 @@ impl App {
         ws: &mut WindowState,
         pane_id: u64,
         output_generation: u64,
+    ) {
+        Self::update_search_for_pane_within(ws, pane_id, output_generation, SEARCH_TURN_BUDGET);
+    }
+
+    /// One event-loop turn of the find bar's work, scanning history for at
+    /// most about `budget` (see [`SEARCH_TURN_BUDGET`]).
+    pub(super) fn update_search_for_pane_within(
+        ws: &mut WindowState,
+        pane_id: u64,
+        output_generation: u64,
+        budget: std::time::Duration,
     ) {
         const TYPING_SEARCH_LINES: usize = 1_000;
         const BACKGROUND_CHUNK_LINES: usize = 1_000;
@@ -97,6 +116,7 @@ impl App {
         let last_column = term.last_column().0;
         let screen_lines = term.screen_lines();
         let display_offset = term.grid().display_offset();
+        let current_history = kettle_core::search::term_history_state(&term);
         let default_direction = if ws.search.invert {
             kettle_core::SearchDirection::Reverse
         } else {
@@ -131,16 +151,15 @@ impl App {
             .typing_pause_until
             .is_none_or(|until| now >= until)
         {
-            ws.search
-                .count_scan
-                .as_mut()
-                .expect("count initialized")
-                .advance(&term);
-            if ws
-                .search
-                .count_scan
-                .as_ref()
-                .is_some_and(|scan| !scan.complete)
+            let scan = ws.search.count_scan.as_mut().expect("count initialized");
+            let deadline = std::time::Instant::now() + budget / 4;
+            loop {
+                scan.advance(&term);
+                if scan.complete || std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+            if !scan.complete
                 && let Some(window) = &ws.window
             {
                 window.request_redraw();
@@ -155,66 +174,92 @@ impl App {
         if let Some(previous_token) = ws.search.scan_token
             && previous_token != current_token
         {
-            ws.search.focused = None;
-            ws.search.revealed_focus = None;
-            ws.search.visible.clear();
-            ws.search.visible_scan = None;
-            ws.search.visible_key = None;
             let reflowed = previous_token.query_revision != current_token.query_revision
                 || previous_token.layout.columns != current_token.layout.columns
                 || previous_token.layout.screen_lines != current_token.layout.screen_lines;
-            let rejected = matches!(
-                ws.search.status,
-                kettle_render::SearchStatus::Invalid
-                    | kettle_render::SearchStatus::TooComplex
-                    | kettle_render::SearchStatus::TooLong
-            );
-            if reflowed {
-                ws.search.typing_scanned_revision = None;
-                ws.search.background = None;
-                ws.search.anchor = Some(search_viewport_anchor(
-                    display_offset,
-                    screen_lines,
-                    last_column,
-                    default_direction,
-                ));
-                ws.search.unlimited_retry_at = (!rejected && !ws.search.query().is_empty())
-                    .then_some(if ws.search.quiet_retry_pending {
-                        now + std::time::Duration::from_millis(500)
-                    } else {
-                        now
-                    });
-            } else if let Some(job) = ws.search.background.as_mut() {
-                continue_background_after_output(
-                    job,
-                    current_token,
-                    top_line,
-                    bottom_line,
-                    last_column,
+            let anchored = !reflowed
+                && ws.search.background.is_none()
+                && try_commit_anchored_focus(
+                    &mut ws.search,
+                    |prev_span, prev_history, compiled| {
+                        kettle_core::search::anchor_span_after_output(
+                            compiled,
+                            &term,
+                            prev_span,
+                            prev_history,
+                        )
+                    },
                 );
-                if !job.navigation {
-                    ws.search.typing_scanned_revision = None;
-                }
-            } else {
-                ws.search.typing_scanned_revision = None;
-                ws.search.anchor = Some(search_viewport_anchor(
-                    display_offset,
-                    screen_lines,
-                    last_column,
-                    default_direction,
-                ));
-                ws.search.unlimited_retry_at = (!rejected && !ws.search.query().is_empty())
-                    .then_some(if ws.search.quiet_retry_pending {
-                        now + std::time::Duration::from_millis(500)
-                    } else {
-                        now
-                    });
+            ws.search.visible.clear();
+            ws.search.visible_scan = None;
+            ws.search.visible_key = None;
+            if anchored
+                && matches!(
+                    ws.search.status,
+                    kettle_render::SearchStatus::Start
+                        | kettle_render::SearchStatus::End
+                        | kettle_render::SearchStatus::Wrapped
+                )
+            {
+                ws.search.status = kettle_render::SearchStatus::Match;
             }
-            if !rejected && !ws.search.query().is_empty() {
-                ws.search.set_status_at(
-                    kettle_render::SearchStatus::Searching,
-                    std::time::Instant::now(),
+            if !anchored {
+                ws.search.focused = None;
+                ws.search.focused_history_state = None;
+                ws.search.revealed_focus = None;
+                let rejected = matches!(
+                    ws.search.status,
+                    kettle_render::SearchStatus::Invalid
+                        | kettle_render::SearchStatus::TooComplex
+                        | kettle_render::SearchStatus::TooLong
                 );
+                if reflowed {
+                    ws.search.typing_scanned_revision = None;
+                    ws.search.background = None;
+                    ws.search.anchor = Some(search_viewport_anchor(
+                        display_offset,
+                        screen_lines,
+                        last_column,
+                        default_direction,
+                    ));
+                    ws.search.unlimited_retry_at = (!rejected && !ws.search.query().is_empty())
+                        .then_some(if ws.search.quiet_retry_pending {
+                            now + std::time::Duration::from_millis(500)
+                        } else {
+                            now
+                        });
+                } else if let Some(job) = ws.search.background.as_mut() {
+                    continue_background_after_output(
+                        job,
+                        current_token,
+                        top_line,
+                        bottom_line,
+                        last_column,
+                    );
+                    if !job.navigation {
+                        ws.search.typing_scanned_revision = None;
+                    }
+                } else {
+                    ws.search.typing_scanned_revision = None;
+                    ws.search.anchor = Some(search_viewport_anchor(
+                        display_offset,
+                        screen_lines,
+                        last_column,
+                        default_direction,
+                    ));
+                    ws.search.unlimited_retry_at = (!rejected && !ws.search.query().is_empty())
+                        .then_some(if ws.search.quiet_retry_pending {
+                            now + std::time::Duration::from_millis(500)
+                        } else {
+                            now
+                        });
+                }
+                if !rejected && !ws.search.query().is_empty() {
+                    ws.search.set_status_at(
+                        kettle_render::SearchStatus::Searching,
+                        std::time::Instant::now(),
+                    );
+                }
             }
         }
         ws.search.scan_token = Some(current_token);
@@ -272,6 +317,7 @@ impl App {
             ws.search.focused = (!result.accuracy_limited)
                 .then(|| result.matches.first().copied())
                 .flatten();
+            ws.search.focused_history_state = ws.search.focused.map(|_| current_history);
             ws.search.revealed_focus = None;
             if result.accuracy_limited {
                 ws.search.typing_scanned_revision = Some(ws.search.revision);
@@ -380,9 +426,10 @@ impl App {
             }
         }
 
-        // After 500 ms idle, continue in logical-line-aligned chunks. Only one
-        // chunk runs per event-loop turn. A reflow or query change cancels
-        // stale work; plain output advances the job's scan token instead.
+        // After 500 ms idle, continue in logical-line-aligned chunks, as many
+        // as fit in three quarters of the turn's budget (at least one). A
+        // reflow or query change cancels stale work; plain output advances
+        // the job's scan token instead.
         let background_due = !prioritize_visible
             && !foreground_scan_ran
             && !nearby_yielded_this_turn
@@ -484,7 +531,8 @@ impl App {
                 ws.search.unlimited_retry_at = None;
             }
 
-            if let Some(mut job) = ws.search.background.take()
+            let deadline = std::time::Instant::now() + budget * 3 / 4;
+            while let Some(mut job) = ws.search.background.take()
                 && job.token == current_token
             {
                 if !job.nearby {
@@ -541,6 +589,7 @@ impl App {
                     ws.search.unlimited_retry_at = None;
                 } else if let Some(found) = result.matches.first().copied() {
                     ws.search.focused = Some(found);
+                    ws.search.focused_history_state = Some(current_history);
                     ws.search.revealed_focus = None;
                     ws.search.status = if job.output_drifted {
                         // The span exists in the currently locked grid, but output between
@@ -681,6 +730,9 @@ impl App {
                             default_direction,
                         ),
                     );
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
                 }
             }
         }
@@ -1253,9 +1305,12 @@ impl App {
                 if self.cfg.vim_menu_nav
                     && mods.control_key()
                     && !mods.alt_key()
-                    && matches!(s.as_str(), "j" | "k" | "n" | "p") =>
+                    && !mods.super_key()
+                    && !mods.shift_key()
+                    && matches!(s.to_ascii_lowercase().as_str(), "j" | "k" | "n" | "p") =>
             {
-                self.search_step_match(ws, matches!(s.as_str(), "k" | "p"));
+                let back = matches!(s.to_ascii_lowercase().as_str(), "k" | "p");
+                self.search_step_match(ws, back);
             }
             // Cmd/Ctrl+G steps like Enter, as in browsers and macOS text views.
             Key::Character(s) if shortcut_only && letter(s, "g") => {
@@ -1505,6 +1560,10 @@ impl App {
     /// cycling). Enter, F3, the Previous/Next controls, and vim-menu-nav's
     /// Ctrl+j/k/n/p all share this stepping.
     pub(super) fn search_step_match(&mut self, ws: &mut WindowState, go_back: bool) {
+        Self::search_step_match_in(ws, go_back);
+    }
+
+    pub(super) fn search_step_match_in(ws: &mut WindowState, go_back: bool) {
         let query = ws.search.query().to_string();
         if query.is_empty() {
             ws.search.status = kettle_render::SearchStatus::Typing;
@@ -1552,16 +1611,45 @@ impl App {
         } else {
             kettle_core::SearchDirection::Forward
         };
+        let top_line = term.topmost_line().0;
+        let bottom_line = term.bottommost_line().0;
+        let last_column = term.last_column().0;
         let token = kettle_core::SearchScanToken::capture(
             &term,
             ws.search.revision,
             pane.term.output_generation(),
         );
+        if let Some(previous_token) = ws.search.scan_token
+            && previous_token != token
+            && previous_token.query_revision == token.query_revision
+            && previous_token.layout.columns == token.layout.columns
+            && previous_token.layout.screen_lines == token.layout.screen_lines
+            && ws.search.background.is_none()
+            && try_commit_anchored_focus(&mut ws.search, |prev_span, prev_history, compiled| {
+                kettle_core::search::anchor_span_after_output(
+                    compiled,
+                    &term,
+                    prev_span,
+                    prev_history,
+                )
+            })
+        {
+            ws.search.visible.clear();
+            ws.search.visible_scan = None;
+            ws.search.visible_key = None;
+            ws.search.visible_turn_pending = false;
+            if matches!(
+                ws.search.status,
+                kettle_render::SearchStatus::Start
+                    | kettle_render::SearchStatus::End
+                    | kettle_render::SearchStatus::Wrapped
+            ) {
+                ws.search.status = kettle_render::SearchStatus::Match;
+            }
+            ws.search.scan_token = Some(token);
+        }
         ws.search.set_scan_token(token);
         ws.search.invalidate_stale_navigation(token);
-        let top_line = term.topmost_line().0;
-        let bottom_line = term.bottommost_line().0;
-        let last_column = term.last_column().0;
         let had_focus = ws.search.focused.is_some();
         let edge_origin = match (direction, ws.search.focused) {
             (kettle_core::SearchDirection::Forward, Some(span)) => span.end,
@@ -2496,7 +2584,12 @@ pub(super) fn search_bar_claims(
         Key::Named(NamedKey::Space) => !editor_focused && no_chord,
         Key::Character(s) => {
             let lower = s.to_ascii_lowercase();
-            let vim = vim_menu_nav && ctrl && !alt && matches!(s.as_str(), "j" | "k" | "n" | "p");
+            let vim = vim_menu_nav
+                && ctrl
+                && !alt
+                && !sup
+                && !shift
+                && matches!(lower.as_str(), "j" | "k" | "n" | "p");
             let shortcut = shortcut_only
                 && match lower.as_str() {
                     "g" | "z" | "c" | "v" => true,
@@ -2634,4 +2727,30 @@ pub(super) fn search_background_ready(
     search.background.as_ref().is_some_and(|job| {
         job.nearby || job.navigation || search.unlimited_retry_at.is_none_or(|at| now >= at)
     })
+}
+
+fn try_commit_anchored_focus(
+    search: &mut crate::search_input::SearchState,
+    anchor: impl FnOnce(
+        kettle_core::SearchSpan,
+        (bool, u64, u64),
+        &mut kettle_core::CompiledSearch,
+    ) -> Option<(kettle_core::SearchSpan, (bool, u64, u64))>,
+) -> bool {
+    let (Some(prev_span), Some(prev_history), Some(compiled)) = (
+        search.focused,
+        search.focused_history_state,
+        search.highlight_compiled.as_mut(),
+    ) else {
+        return false;
+    };
+    let Some((shifted, history)) = anchor(prev_span, prev_history, compiled) else {
+        return false;
+    };
+    search.focused = Some(shifted);
+    search.focused_history_state = Some(history);
+    if search.revealed_focus == Some(prev_span) {
+        search.revealed_focus = Some(shifted);
+    }
+    true
 }

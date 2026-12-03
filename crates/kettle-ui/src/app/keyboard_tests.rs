@@ -421,6 +421,7 @@ fn the_control_plane_modal_order_matches_the_real_key_handler() {
         .expect("ctl_dispatch_ui_key present");
     for (variant, handler) in [
         ("TextModal::Confirm", "self.confirm_dialog_key("),
+        ("TextModal::ContextMenu", "self.context_menu_key("),
         ("TextModal::Hint", "self.hint_key("),
         ("TextModal::Palette", "self.palette_key("),
         ("TextModal::ThemePicker", "self.theme_picker_key("),
@@ -462,10 +463,12 @@ fn modal_activation_keys_act_once_per_press() {
     let chr = |c: &str| Key::Character(c.into());
     let menu = ContextMenu { vim_nav: true };
     let plain_menu = ContextMenu { vim_nav: false };
+    let dialog = ConfirmDialog { vim_nav: true };
+    let plain_dialog = ConfirmDialog { vim_nav: false };
     let toggle_row = Settings { steps: false };
     let number_row = Settings { steps: true };
     for modal in [
-        ConfirmDialog,
+        dialog,
         menu,
         ViMode,
         Hint,
@@ -491,14 +494,39 @@ fn modal_activation_keys_act_once_per_press() {
         (menu, &chr("K"), false, false),
         (menu, &chr("d"), true, false),
         (menu, &chr("U"), true, false),
+        (menu, &chr("f"), true, false),
+        (menu, &chr("B"), true, false),
         (menu, &chr("d"), false, true),
+        (menu, &chr("f"), false, true),
+        (menu, &chr("b"), false, true),
         // Without vim-menu-nav, `j` and `k` are mnemonics.
         (plain_menu, &chr("j"), false, true),
         (plain_menu, &chr("d"), true, true),
+        (plain_menu, &chr("f"), true, true),
+        (plain_menu, &chr("b"), true, true),
         (plain_menu, &down, false, false),
-        (ConfirmDialog, &enter, false, true),
-        (ConfirmDialog, &chr("y"), false, true),
-        (ConfirmDialog, &right, false, false),
+        (dialog, &enter, false, true),
+        (dialog, &chr("y"), false, true),
+        (dialog, &chr("q"), false, true),
+        (dialog, &right, false, false),
+        // With vim-menu-nav, `j`/`k`, `h`/`l`, and Ctrl+D/U/F/B move or scroll
+        // and repeat.
+        (dialog, &chr("j"), false, false),
+        (dialog, &chr("k"), false, false),
+        (dialog, &chr("h"), false, false),
+        (dialog, &chr("L"), false, false),
+        (dialog, &chr("h"), true, true),
+        (dialog, &chr("l"), true, true),
+        (dialog, &chr("d"), true, false),
+        (dialog, &chr("u"), true, false),
+        (dialog, &chr("f"), true, false),
+        (dialog, &chr("b"), true, false),
+        (plain_dialog, &chr("j"), false, true),
+        (plain_dialog, &chr("h"), false, true),
+        (plain_dialog, &chr("l"), false, true),
+        (plain_dialog, &chr("d"), true, true),
+        (plain_dialog, &chr("f"), true, true),
+        (plain_dialog, &down, false, false),
         (Palette, &enter, false, true),
         (Palette, &chr("a"), false, false),
         (Palette, &down, false, false),
@@ -697,6 +725,31 @@ fn keybind_rebind_persistence_reports_missing_path_and_writes_valid_path() {
     let saved = std::fs::read_to_string(path).expect("saved keybind config");
     assert!(saved.contains("Ctrl+Shift+X=unbind"));
     assert!(saved.contains("Ctrl+Shift+Y=copy"));
+}
+
+#[test]
+fn keybind_unbind_persistence_reports_missing_path_writes_unbind_and_respects_size_cap() {
+    use super::persist_keybind_unbind;
+
+    let stale = vec!["Ctrl+Shift+R".to_string()];
+    assert!(
+        !persist_keybind_unbind(None, &stale),
+        "a missing config path must be reported as not saved"
+    );
+
+    let dir = crate::test_tempdir();
+    let path = dir.path().join("config");
+    std::fs::write(&path, "keybind = Ctrl+Shift+R=copy\n").unwrap();
+    assert!(persist_keybind_unbind(Some(&path), &stale));
+    let saved = std::fs::read_to_string(&path).expect("saved keybind config");
+    assert!(saved.contains("Ctrl+Shift+R=unbind"));
+
+    let mut capped = String::from("keybind = Ctrl+Alt+R=copy\n#");
+    capped.push_str(&"x".repeat(1024 * 1024 - capped.len() - 1));
+    capped.push('\n');
+    std::fs::write(&path, &capped).unwrap();
+    assert!(!persist_keybind_unbind(Some(&path), &["Ctrl+Alt+R".into()]));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), capped);
 }
 
 #[test]

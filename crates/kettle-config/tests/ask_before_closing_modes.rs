@@ -8,16 +8,22 @@ fn parsed(value: &str) -> AskBeforeClosing {
 }
 
 #[test]
-fn the_default_is_its_own_mode_not_multiple_terminals() {
+fn the_default_is_busy_mode_not_multiple_terminals() {
     let default = Config::default().ask_before_closing;
+    assert_eq!(default, AskBeforeClosing::Busy);
     assert_ne!(default, AskBeforeClosing::MultipleTerminals);
-    assert_eq!(default, parsed("busy-or-multiple"));
-    assert_eq!(default, parsed("busy_or_multiple"));
-    assert_eq!(default, parsed("BUSY-OR-MULTIPLE"));
+    for alias in ["busy", "running", "when-running", "when_running", "BUSY"] {
+        assert_eq!(default, parsed(alias), "{alias}");
+        assert!(
+            Config::detect_malformed_values(&format!("ask-before-closing = {alias}")).is_empty(),
+            "{alias}"
+        );
+    }
+    assert_eq!(parsed("busy-or-multiple"), AskBeforeClosing::BusyOrMultiple);
+    assert_eq!(parsed("busy_or_multiple"), AskBeforeClosing::BusyOrMultiple);
     assert!(Config::detect_malformed_values("ask-before-closing = busy-or-multiple").is_empty());
     assert!(Config::detect_malformed_values("ask_before_closing = busy_or_multiple").is_empty());
-    // An explicit `multiple-terminals` is a choice, so it no longer reads as
-    // the default.
+    // Explicit `multiple-terminals` stays distinct from the default.
     assert_ne!(parsed("multiple-terminals"), default);
 }
 

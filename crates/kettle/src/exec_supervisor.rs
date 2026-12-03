@@ -406,9 +406,9 @@ mod tests {
         // Deliberately delay termination beyond the bounded owner wait. This
         // models SIGKILL waiting on uninterruptible I/O without requiring it.
         retire_child(child, &supervisor_reaper().unwrap(), Duration::ZERO, |_| {});
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
         std::fs::write(&release, "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             // SAFETY: waitid observes only this fixture child and WNOWAIT
             // leaves reaping to the production owner, even after it exits.

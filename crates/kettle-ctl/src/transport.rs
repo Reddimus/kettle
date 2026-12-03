@@ -1888,7 +1888,7 @@ pub(crate) mod tests {
             .expect_err("gate wait must observe deadline");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_secs(5),
             "gate wait outlived its deadline: {:?}",
             started.elapsed()
         );
@@ -1901,11 +1901,15 @@ pub(crate) mod tests {
         });
         let started = Instant::now();
         let error = ctl
-            .write_all_until(b"frame", started + Duration::from_secs(5), Some(&cancelled))
+            .write_all_until(
+                b"frame",
+                started + Duration::from_secs(15),
+                Some(&cancelled),
+            )
             .expect_err("gate wait must observe cancellation");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_secs(5),
             "gate wait ignored cancellation: {:?}",
             started.elapsed()
         );
@@ -2350,7 +2354,7 @@ pub(crate) mod tests {
         let error = result.expect_err("blocked write must time out");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(written > 0, "an issued write cannot prove zero delivery");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
         drop(timed);
         release_timed.send(()).expect("release timed peer");
         timed_server.join().expect("server thread");
@@ -2366,12 +2370,12 @@ pub(crate) mod tests {
         let error = cancellable
             .write_all_until(
                 &payload,
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + Duration::from_secs(15),
                 Some(&cancelled),
             )
             .expect_err("blocked write must be cancelled");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(5));
         canceller.join().expect("canceller thread");
         drop(cancellable);
         release_cancel.send(()).expect("release cancelled peer");

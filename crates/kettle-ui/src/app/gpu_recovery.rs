@@ -28,11 +28,59 @@ impl App {
         }
     }
 
+    /// Whether the shared GPU device is lost. Only windows on the GPU wait
+    /// for its recovery; see [`App::window_gpu_lost`].
+    pub(super) fn gpu_lost(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| gpu.is_lost())
+    }
+
+    /// Whether `ws` draws on the lost GPU device and waits for its recovery.
+    /// A CPU window in the same process keeps presenting.
+    pub(super) fn window_gpu_lost(&self, ws: &WindowState) -> bool {
+        window_waits_on_lost_gpu(self.gpu_lost(), ws)
+    }
+
+    /// Drop a lost GPU device that no window draws on. With every window on
+    /// the CPU there is nothing to rebuild, so the process is CPU-only again,
+    /// and a later CPU presenter failure starts a fresh device.
+    pub(super) fn release_unused_lost_gpu(&mut self) {
+        if !lost_gpu_unused(self.gpu_lost(), self.windows.values()) {
+            return;
+        }
+        log::warn!("GPU device lost with no window on it; windows keep drawing on the CPU");
+        self.gpu = None;
+        self.cpu_only = true;
+        self.gpu_software_fallback = false;
+        self.gpu_recovery.recovered();
+        self.gpu_incident = None;
+        self.gpu_incident_started_for_loss = false;
+    }
+
     pub(super) fn stash_renderer_for_gpu_recovery(ws: &mut WindowState) {
         Self::retire_cursor_layer(ws);
         let live = ws.renderer.as_ref().map(Renderer::recovery_state);
         retain_renderer_recovery_snapshot(&mut ws.renderer_recovery, live);
         ws.renderer = None;
+    }
+
+    /// Stash the renderers of the windows on the lost device, `ws` first,
+    /// and return the other windows to rebuild. CPU windows keep their
+    /// presenters, through a failed rebuild too.
+    pub(super) fn stash_gpu_windows_for_recovery(
+        ws: &mut WindowState,
+        others: &mut std::collections::BTreeMap<u64, WindowState>,
+    ) -> Vec<u64> {
+        if !window_draws_on_cpu(ws) {
+            Self::stash_renderer_for_gpu_recovery(ws);
+        }
+        let mut seqs = Vec::new();
+        for (seq, other) in others.iter_mut() {
+            if !window_draws_on_cpu(other) {
+                Self::stash_renderer_for_gpu_recovery(other);
+                seqs.push(*seq);
+            }
+        }
+        seqs
     }
 
     pub(super) fn finish_gpu_renderer_recovery(&mut self, ws: &mut WindowState) {
@@ -70,6 +118,54 @@ impl App {
         }
     }
 
+    pub(super) fn install_shared_gpu(&mut self, renderer: &Renderer) {
+        if let Some(gpu) = renderer.gpu_context() {
+            let recovery_proxy = self.proxy.clone();
+            gpu.set_recovery_wake(kettle_render::ScreenshotRecoveryWake::new(move || {
+                let _ = recovery_proxy.send_event(UserEvent::Wakeup);
+            }));
+            log::info!("renderer: GPU");
+            self.gpu = Some(gpu.clone());
+            self.cpu_only = false;
+        }
+    }
+
+    /// Start wgpu for a CPU window whose presenter is unusable.
+    pub(super) fn gpu_window_after_cpu_failure(
+        &mut self,
+        window: Arc<Window>,
+    ) -> anyhow::Result<Renderer> {
+        let size = window.inner_size();
+        let scale = window.scale_factor() as f32;
+        if let Some(gpu) = &self.gpu {
+            return Renderer::new_with_gpu(
+                gpu,
+                window,
+                size.width.max(1),
+                size.height.max(1),
+                scale,
+                &self.cfg,
+                None,
+            );
+        }
+        let watchdog = GpuInitWatchdog::arm();
+        let result = pollster::block_on(Renderer::new_with_display_handle(
+            window.clone(),
+            window,
+            size.width.max(1),
+            size.height.max(1),
+            scale,
+            &self.cfg,
+            None,
+            None,
+        ));
+        drop(watchdog);
+        if let Ok(renderer) = &result {
+            self.install_shared_gpu(renderer);
+        }
+        result
+    }
+
     /// Recreate one window's surface and retained renderer resources while
     /// keeping the healthy process-wide adapter/device/queue. wgpu 30 requires
     /// this for `CurrentSurfaceTexture::Lost`; it is also the bounded repair
@@ -79,32 +175,41 @@ impl App {
         &mut self,
         ws: &mut WindowState,
     ) -> Result<(), String> {
-        let Some(gpu) = self.gpu.as_ref() else {
-            return Err("shared GPU context is unavailable".to_string());
-        };
-        if gpu.is_lost() {
-            return Err("shared GPU device is lost".to_string());
-        }
         let Some(window) = ws.window.clone() else {
             return Err("window is unavailable".to_string());
         };
         let Some(old_renderer) = ws.renderer.as_ref() else {
             return Err("window renderer is unavailable".to_string());
         };
-
         let recovery_state = old_renderer.recovery_state();
         let size = window.inner_size();
         let scale = window.scale_factor() as f32;
-        let mut replacement = Renderer::new_with_gpu(
-            gpu,
-            window,
-            size.width.max(1),
-            size.height.max(1),
-            scale,
-            &self.cfg,
-            None,
-        )
-        .map_err(|error| error.to_string())?;
+        let mut replacement = if old_renderer.backend() == kettle_render::RendererBackend::Cpu {
+            let cfg = self.cfg.clone();
+            cpu_window::recover_cpu_window(
+                ws.frame_recovery.first_renderer_rebuild(),
+                || cpu_window::cpu_window_renderer(&window, window.clone(), &cfg, None),
+                || self.gpu_window_after_cpu_failure(window.clone()),
+            )
+            .map_err(|error| error.to_string())?
+        } else {
+            let Some(gpu) = self.gpu.as_ref() else {
+                return Err("shared GPU context is unavailable".to_string());
+            };
+            if gpu.is_lost() {
+                return Err("shared GPU device is lost".to_string());
+            }
+            Renderer::new_with_gpu(
+                gpu,
+                window,
+                size.width.max(1),
+                size.height.max(1),
+                scale,
+                &self.cfg,
+                None,
+            )
+            .map_err(|error| error.to_string())?
+        };
 
         // These values can diverge from Config at runtime (font zoom, cell
         // scaling, and the resolved per-window accent). A queued screenshot
@@ -138,6 +243,9 @@ impl App {
         escalation: kettle_render::AdapterEscalation,
         attempt: u32,
     ) -> Result<GpuRecoveryOutcome, String> {
+        if !self.window_gpu_lost(ws) {
+            return Err("the window does not draw on the lost GPU device".to_string());
+        }
         let Some(window) = ws.window.clone() else {
             return Err("primary window is unavailable".to_string());
         };
@@ -145,10 +253,7 @@ impl App {
         log::warn!("GPU recovery attempt {attempt} ({escalation:?})");
         let _gpu_init_watchdog = GpuInitWatchdog::arm();
 
-        Self::stash_renderer_for_gpu_recovery(ws);
-        for other in self.windows.values_mut() {
-            Self::stash_renderer_for_gpu_recovery(other);
-        }
+        let gpu_windows = Self::stash_gpu_windows_for_recovery(ws, &mut self.windows);
 
         let cfg = self.cfg.clone();
         let size = window.inner_size();
@@ -176,8 +281,11 @@ impl App {
             &cfg,
             ws.renderer_recovery_font_size,
         );
-        let new_gpu = new_renderer.gpu().clone();
-        let targets = self.windows.values().filter_map(|other| {
+        let Some(new_gpu) = new_renderer.gpu_context().cloned() else {
+            return Err("the rebuilt renderer has no GPU context".to_string());
+        };
+        let targets = gpu_windows.iter().filter_map(|seq| {
+            let other = self.windows.get(seq)?;
             let window = other.window.clone()?;
             let size = window.inner_size();
             let scale = window.scale_factor() as f32;
@@ -242,6 +350,13 @@ impl App {
             let _ = recovery_proxy.send_event(UserEvent::Wakeup);
         }));
         self.gpu = Some(new_gpu);
+        // The device was built from the reloaded config, so the GPU
+        // settings the adapter it got honours run now, and Settings stops
+        // asking for a restart to apply them.
+        if let Some(running) = &self.running_graphics {
+            self.running_graphics =
+                Some(running.after_gpu_rebuild(&cfg, &adapter, self.gpu_software_fallback));
+        }
 
         self.finish_gpu_renderer_recovery(ws);
         for seq in secondary_seqs {
@@ -335,6 +450,27 @@ impl Drop for GpuInitWatchdog {
     fn drop(&mut self) {
         self.done.store(true, std::sync::atomic::Ordering::Release);
     }
+}
+
+/// Whether `ws` presents through a CPU renderer, which a GPU device loss
+/// does not reach. Recovery stashes only GPU renderers, so a window with no
+/// renderer is a GPU window waiting for its rebuild.
+pub(super) fn window_draws_on_cpu(ws: &WindowState) -> bool {
+    ws.renderer
+        .as_ref()
+        .is_some_and(|renderer| renderer.backend() == kettle_render::RendererBackend::Cpu)
+}
+
+pub(super) fn window_waits_on_lost_gpu(gpu_lost: bool, ws: &WindowState) -> bool {
+    gpu_lost && !window_draws_on_cpu(ws)
+}
+
+/// Whether a lost device has no window left to rebuild on it.
+pub(super) fn lost_gpu_unused<'a>(
+    gpu_lost: bool,
+    mut windows: impl Iterator<Item = &'a WindowState>,
+) -> bool {
+    gpu_lost && windows.all(window_draws_on_cpu)
 }
 
 pub(super) fn retain_renderer_recovery_snapshot<T>(retained: &mut Option<T>, live: Option<T>) {

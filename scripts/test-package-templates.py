@@ -83,6 +83,11 @@ class PackageTemplateTests(unittest.TestCase):
         (source / "docs/changelog").mkdir(parents=True)
         (source / "docs/changelog/1.0.md").write_text("history", encoding="utf-8")
         shutil.copytree(ROOT / "docs/licenses", source / "docs/licenses")
+        snippets = source / "shell-integration"
+        snippets.mkdir()
+        for name in ("kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1",
+                     "kettle-media-worker.bin", "kettle-media-worker.json"):
+            (snippets / name).write_text(name, encoding="utf-8")
         return source
 
     def assert_installed_licenses(self, source: Path, prefix: Path) -> None:
@@ -111,7 +116,7 @@ class PackageTemplateTests(unittest.TestCase):
             self.assert_installed_licenses(source, root / "package/usr")
 
     @unittest.skipUnless(shutil.which("ruby"), "Ruby is required to execute the Homebrew install method")
-    def test_homebrew_preserves_renderer_licenses(self) -> None:
+    def test_homebrew_preserves_licenses_without_copying_the_linux_capsule(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = self.seed_package(root)
@@ -165,6 +170,12 @@ Kettle.new.install
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_installed_licenses(source, root / "prefix")
+            docs = root / "prefix/share/doc/kettle"
+            self.assertEqual(
+                {path.name for path in (docs / "shell-integration").iterdir()},
+                {"kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1"},
+            )
+            self.assertFalse(list(docs.rglob("kettle-media-worker.*")))
 
     def run_renderer(
         self, root: Path, version: str = "9.8.7"
@@ -252,10 +263,6 @@ Kettle.new.install
                 formula,
             )
             self.assertIn(
-                '(share_dir/"doc/kettle").install "#{doc_dir}/shell-integration"',
-                formula,
-            )
-            self.assertIn(
                 '(share_dir/"doc/kettle/docs").install "#{doc_dir}/docs/changelog"',
                 formula,
             )
@@ -281,6 +288,33 @@ Kettle.new.install
             result = self.run_renderer(root, "9.8.7-rc.1")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("invalid stable version", result.stderr)
+
+    def test_remote_query_failure_is_not_missing_tag(self) -> None:
+        source = (ROOT / "scripts/check-package-templates.sh").read_text(encoding="utf-8")
+        marker = 'tag="v${version}"\nremote="https://github.com/${repo}.git"\n'
+        start = source.index(marker)
+        end = source.index('if [ "$MODE" = "auto" ]; then')
+        snippet = source[start + len(marker) : end]
+        for mode in ("auto", "require-release"):
+            for status in (2, 128):
+                with self.subTest(mode=mode, status=status):
+                    command = (
+                        f"MODE={mode}\nrepo=Reddimus/kettle\nversion=1.0.0\n"
+                        'fail() { echo "$*" >&2; exit 1; }\n'
+                        f'git() {{ echo remote-diagnostic >&2; return {status}; }}\n'
+                        + snippet
+                    )
+                    result = subprocess.run(
+                        ["bash", "-ec", command],
+                        capture_output=True, text=True, check=False,
+                    )
+                    expected = 0 if (mode == "auto" and status == 2) else 1
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if status == 128:
+                        self.assertIn("remote-diagnostic", result.stderr)
+                        self.assertIn("git exit 128", result.stderr)
+                    elif mode == "require-release":
+                        self.assertIn("does not exist", result.stderr)
 
 
 if __name__ == "__main__":

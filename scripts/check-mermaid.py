@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-MERMAID_CLI = "@mermaid-js/mermaid-cli@11"
+MERMAID_CLI = "@mermaid-js/mermaid-cli@11.17.1"
 
 # Where a Chrome that mermaid-cli can drive usually lives. `find_chrome` tries
 # these after PUPPETEER_EXECUTABLE_PATH and CHROME_PATH, so the gate works on a
@@ -141,14 +141,14 @@ def main() -> int:
             )
             return config
 
-        for source in files:
+        for index, source in enumerate(files):
             # One invocation per FILE, not per block: mermaid-cli's Markdown mode
             # compiles every block in a single browser launch. Launching once per
             # block was flaky enough to report different files broken on
             # different runs, which is a gate that cannot be believed.
-            staged = tmpdir / source.name
+            staged = tmpdir / f"{index}-{source.name}"
             staged.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-            rendered = tmpdir / f"rendered-{source.name}"
+            rendered = tmpdir / f"rendered-{staged.name}"
             # A browser that fails to start is the runner's problem, not the
             # diagram's: retry the launch with backoff. A diagram that fails
             # to render fails at once.

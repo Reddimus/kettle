@@ -73,8 +73,8 @@ coverage expresses its required coverage as expected and must validate all
 other method requirements before setting valid. Missing, invalid or incomplete
 evidence removes that scalar only. A finite negative value is allowed only
 for a signed diagnostic. Round positions remain aligned, including unavailable
-and warmup positions. This generic contract does not implement the optional
-sampler, timestamp join or producer capability checks from later PRs.
+and warmup positions. This base schema leaves optional sampler, timestamp-join,
+and producer-capability checks to specific producer streams.
 
 `metric_countable[terminal]` records `countable`, `n`, `planned`, `failed` and
 `reasons`. It accompanies each analysis entry and each combined per-session
@@ -146,9 +146,9 @@ An unbounded derived interval does not remove an A/A gate. Equal-zero controls
 keep their current tie semantics. Unsupported `statistics_policy`
 values fail instead of silently choosing a different estimator.
 
-This PR does not add publication fill helpers, probe receipts, asset closure,
-new collectors or native instrumentation. Those belong to the remaining
-harness-completion PRs.
+This document specifies the schema and statistical contract only; runner
+collectors, publication helpers, probe receipts, and native instrumentation are
+documented alongside the benchmark scripts under `scripts/perf/`.
 
 ## Cursor input and exit coverage
 
