@@ -367,6 +367,19 @@ class MacOSPermissionManifestTests(unittest.TestCase):
         self.assertTrue(purpose.strip())
 
 
+class ReleaseWorkflowCrossBuildTests(unittest.TestCase):
+    def test_aarch64_release_cross_build_installs_arm64_libc_headers(self) -> None:
+        # `install-ci-linux-deps.sh` runs apt with `--no-install-recommends`,
+        # so installing `gcc-aarch64-linux-gnu` alone omits `libc6-dev-arm64-cross`
+        # and breaks C dependencies like `ring`. Keep release.yml in sync with
+        # ci.yml's aarch64-linux job.
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        step = workflow.split("      - name: Build (Linux aarch64 cross)\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        self.assertIn("gcc-aarch64-linux-gnu", step)
+        self.assertIn("libc6-dev-arm64-cross", step)
+
+
 @unittest.skipIf(os.name == "nt", "macOS package loop requires a Unix shell")
 class MacOSWorkflowShellTests(unittest.TestCase):
     def test_native_shell_signs_nested_code_before_the_bundle(self) -> None:

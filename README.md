@@ -17,6 +17,14 @@ and videos alongside your coding agents.
 See [Configuration](docs/CONFIG.md#platform-titlebars) for platform titlebars
 and how to switch to system window frames.
 
+## See it in action
+
+| Live theme picker & contrast preview | Command palette, splits, zoom & regex search |
+| --- | --- |
+| ![Live theme picker cycling across dark and light themes with contrast readout](docs/images/demo-themes.gif) | ![Command palette opening splits, zooming a pane, and running live search](docs/images/demo-splits-search.gif) |
+| **Automatic shell integration & exit gutters** | **Typography, truecolor, emoji, ligatures & RTL** |
+| ![Prompt navigation with green and red exit gutters, arrival wash, and jump pill](docs/images/demo-shell-integration.gif) | ![SGR underlines, truecolor, box drawing, emoji, CJK, ligatures, RTL bidi, and OSC 8 links](docs/images/text-rendering.png) |
+
 ## Install
 
 | Platform | Download ([latest release](https://github.com/Reddimus/kettle/releases/latest)) | Setup |
@@ -50,6 +58,15 @@ for `update-policy` options.
 Bash, Zsh, and Fish get prompt navigation, command status marks, and completion
 cards automatically, with [manual setup](docs/SHELL-INTEGRATION.md#enabling-it-manually-in-your-shell)
 for macOS system Bash 3.2.
+
+```mermaid
+flowchart LR
+    shell["Bash, Zsh, or Fish"] -->|"Automatic hooks"| marks["OSC 133 prompt marks<br/>OSC 7 working folder"]
+    marks --> gutter["Green/red exit gutters"]
+    marks --> jump["Ctrl+Up/Down prompt jump<br/>and Select Command Output"]
+    marks --> cwd["New tabs and splits<br/>inherit current folder"]
+    marks --> cards["Long-command<br/>completion notices"]
+```
 
 To edit settings in a file instead, run `kettle --write-default-config` to
 create one, `kettle --config-path` to locate it, and `kettle --check-config`
@@ -103,6 +120,10 @@ command. See [Getting started](docs/GETTING-STARTED.md) for more.
   [Clipboard and paste](docs/CLIPBOARD-AND-PASTE.md) ·
   [Performance](docs/PERFORMANCE.md)
 
+| Light mode, tabs, splits & quick-select hints (macOS) | Searchable Settings overlay (Linux / GNOME) |
+| --- | --- |
+| ![Kettle in TokyoNight Day light mode with three tabs, splits, and quick-select hint labels](docs/images/light-theme-workspace.png) | ![Kettle Settings overlay on Linux showing Appearance controls and keyboard navigation](docs/images/settings-appearance.png) |
+
 ## Agent previews
 
 Enable **Settings → Agents → Agent previews**, then follow the setup for
@@ -113,6 +134,13 @@ From any shell or script, run `kettle show plot.png` to place an image, diagram,
 PDF, or video on the pane's media shelf, or `kettle show --inline plot.png` to
 embed a preview card directly beneath your command. Click any card to inspect
 it, press `Esc` to close, or **Pin** it beside the terminal.
+
+```mermaid
+flowchart LR
+    caller["Coding agent or shell<br/>Claude Code · Codex · agy · scripts"] -->|"kettle show / mcp / ctl"| ipc["Local IPC control server<br/>(opt-in, user-private socket)"]
+    ipc --> worker["Sandboxed kettle-media-worker<br/>Seatbelt (macOS) · Landlock + seccomp (Linux)<br/>Images · SVG · Mermaid · PDF · Video"]
+    worker -->|"Bounded RGBA frames"| view["Pane shelf · Inline card<br/>Centered viewer · Pinned side lane"]
+```
 
 ![An SVG chart in Kettle's centered viewer on Ubuntu](docs/images/media-viewer.png)
 
@@ -141,7 +169,35 @@ just test       # run the test suite
 just gauntlet   # run pre-PR checks
 ```
 
-See [Contributing](CONTRIBUTING.md) for workflow guidelines and
+### Architecture at a glance
+
+Kettle separates untrusted byte parsing, terminal grid state, rendering, local
+IPC, and media decoding across focused Rust workspace crates:
+
+```mermaid
+flowchart LR
+    pty["Shell / PTY"] --> vt["kettle-vt<br/>kitty · Sixel · iTerm2<br/>OSC 7 / 133 extractor"]
+    vt --> core["kettle-core<br/>VT grid · LZ4 scrollback<br/>search · links · hints"]
+    core --> render["kettle-render<br/>macOS: Metal GPU default<br/>Linux: CPU default, GPU opt-in"]
+    cfg["kettle-config &amp; kettle-i18n<br/>500+ themes · keybinds · EN/ES"] --> ui["kettle-ui<br/>multi-window · tabs · splits<br/>palette · settings · viewer"]
+    ctl["kettle-ctl &amp; kettle-update<br/>local IPC · signed updates"] --> ui
+    render --> ui
+    ui <-->|"Bounded frames"| worker["kettle-media-worker<br/>isolated process"]
+```
+
+### Contributor workflow and verification gates
+
+```mermaid
+flowchart LR
+    edit["Edit owning crate<br/>(see CONTRIBUTING.md)"] --> unit["cargo test -p CRATE<br/>cargo fmt --all --check"]
+    unit --> prepr["just gauntlet<br/>tests · Clippy · rustdoc · fixtures"]
+    prepr --> strict["just gauntlet-strict<br/>vendor · deny/audit · static · Mermaid"]
+    strict --> full["just gauntlet-full<br/>native GPU, UI, and packaging"]
+    full --> ci["Multi-OS CI<br/>Ubuntu · macOS · Windows · MSRV 1.95"]
+```
+
+See [Contributing](CONTRIBUTING.md) for crate ownership and workflow guidelines,
+[Architecture](docs/ARCHITECTURE.md) for cross-crate invariants, and
 [Testing](docs/TESTING.md) for strict and native test gates.
 
 ## Documentation
