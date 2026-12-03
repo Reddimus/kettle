@@ -3595,6 +3595,7 @@ const KEY_ALIASES: &[&[&str]] = &[
     &["cursor-blink", "cursor-style-blink"],
     &["cursor-style", "cursor-shape"],
     &["mouse-hide-while-typing", "mouse-hide", "mouse-autohide"],
+    &["osc52", "clipboard"],
     &["scrollback", "scrollback-limit", "scrollback-lines"],
     &[
         "scrollback-bytes",
@@ -13640,20 +13641,24 @@ split_horiz = <Control><Shift>j
     /// same edit, after a line such as `theme` that it must not drop. When
     /// that candidate cannot be saved, here because it would pass the size
     /// cap, the file keeps its bytes and its value: the old two-step Reset
-    /// had already committed the removal, leaving `clipboard = both` in force.
+    /// had already committed the removal, leaving the other line in force.
     #[test]
     fn reset_config_setting_commits_once_or_not_at_all() {
         let dir = tempdir_for("reset-setting");
         let path = dir.join("config");
-        let copy = |cfg: &Config| cfg.osc52 == Osc52::Copy;
-        let tail = "clipboard = both\nosc52=off\n";
+        let auto_update = |cfg: &Config| cfg.update_policy == UpdatePolicy::Auto;
+        let reset = [("update-policy", "auto")];
+        let tail = "update-check = false\nupdate-policy=off\n";
         let padding = super::MAX_CONFIG_BYTES as usize - 1 - tail.len() - 2;
         let original = format!("#{}\n{tail}", "x".repeat(padding));
         assert_eq!(original.len() as u64, super::MAX_CONFIG_BYTES - 1);
         write_private_fixture(&path, &original);
-        assert_eq!(Config::parse_text(&original).osc52, Osc52::Off);
+        assert_eq!(
+            Config::parse_text(&original).update_policy,
+            UpdatePolicy::Off
+        );
         assert!(
-            super::reset_config_setting(&path, &["osc52"], &[("osc52", "copy")], copy).is_err()
+            super::reset_config_setting(&path, &["update-policy"], &reset, auto_update).is_err()
         );
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(
@@ -13662,18 +13667,18 @@ split_horiz = <Control><Shift>j
             after.len(),
             &after[after.len().saturating_sub(40)..]
         );
-        assert_eq!(Config::load_from(&path).osc52, Osc52::Off);
+        assert_eq!(Config::load_from(&path).update_policy, UpdatePolicy::Off);
         // The same Reset in a small file adds the default after the line
         // that still sets the value.
         write_private_fixture(&path, tail);
         assert!(
-            super::reset_config_setting(&path, &["osc52"], &[("osc52", "copy")], copy)
+            super::reset_config_setting(&path, &["update-policy"], &reset, auto_update)
                 .unwrap()
                 .is_some()
         );
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, "clipboard = both\n\nosc52 = copy\n");
-        assert_eq!(Config::parse_text(&text).osc52, Osc52::Copy);
+        assert_eq!(text, "update-check = false\n\nupdate-policy = auto\n");
+        assert_eq!(Config::parse_text(&text).update_policy, UpdatePolicy::Auto);
         // A theme fixes the mode where `theme-mode` is gone: the default
         // mode is written after it, and the theme stays.
         let auto = |cfg: &Config| cfg.theme_mode == ThemeMode::Auto;
@@ -14045,12 +14050,32 @@ split_horiz = <Control><Shift>j
         }
     }
 
+    /// Settings saves OSC 52 as `osc52`, and the parser reads the older
+    /// `clipboard` spelling in the same arm, the last line winning. A save
+    /// replaces a `clipboard` line too, so one further down the file cannot
+    /// undo what Settings just wrote.
+    #[test]
+    fn saving_osc52_replaces_a_later_clipboard_line() {
+        let dir = tempdir_for("toggle-osc52-clipboard");
+        let path = dir.join("config");
+        write_private_fixture(&path, "osc52 = copy\nfont-size = 14\nclipboard = off\n");
+        super::persist_config_toggle(&path, "osc52", "both").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            super::Config::parse_text(&text).osc52,
+            super::Osc52::Both,
+            "{text:?}"
+        );
+        assert_eq!(text, "osc52 = both\nfont-size = 14\n");
+    }
+
     /// Two valid values for a canonical key in `KEY_ALIASES`, the second one
     /// not its default.
     fn alias_sample(key: &str) -> (&'static str, &'static str) {
         match key {
             "cursor-style" => ("underline", "beam"),
             "scrollback" => ("4000", "5000"),
+            "osc52" => ("paste", "both"),
             "scrollback-bytes" => ("524288", "1048576"),
             "tab-bar-position" => ("left", "bottom"),
             "window-padding-x" | "window-padding-y" => ("5", "7"),
