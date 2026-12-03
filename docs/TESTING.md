@@ -3168,7 +3168,8 @@ The jobs execute in this order:
    signing secret, uploads a complete draft, checks the exact remote assets,
    and publishes once.
 5. `promote` waits for publication on a tag. It points GitHub's latest release
-   at the newest published release, never at an older one.
+   at the highest published stable `vMAJOR.MINOR.PATCH` release, never at an
+   older one; drafts and prereleases do not qualify.
 6. `upgrade` waits for publication and promotion on push-triggered runs and
    calls the reusable upgrade workflow against the new release.
 
@@ -3218,9 +3219,9 @@ handles PR opened/synchronize/reopened/ready-for-review events.
 handles Greptile's PR comments, manual dispatch, and changes to its own script.
 
 - Job `fallback` runs when the Greptile App reports exhausted review credits on
-  an open, non-draft PR. It labels the PR `review:greptile-quota-fallback` and
-  requests a CodeRabbit review of the observed head. Dispatch it with a PR
-  number to retry after a rate limit.
+  an open, non-draft PR that targets the default branch. It labels the PR
+  `review:greptile-quota-fallback` and requests a CodeRabbit review of the
+  observed head. Dispatch it with a PR number to retry after a rate limit.
 - Job `tests` runs `.github/scripts/review-fallback.test.cjs` when the script
   or workflow changes.
 
