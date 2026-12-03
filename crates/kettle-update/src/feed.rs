@@ -187,10 +187,6 @@ impl FeedClient {
         }
     }
 
-    pub fn fetch_manifest(&self) -> Result<Manifest, UpdateError> {
-        self.fetch_signed_manifest().map(|(manifest, _)| manifest)
-    }
-
     fn fetch_signed_manifest(&self) -> Result<(Manifest, SignedManifest), UpdateError> {
         let manifest = self.get_limited(&self.manifest_url, MAX_MANIFEST_BYTES)?;
         let signature = self.get_limited(&self.signature_url, MAX_SIGNATURE_BYTES)?;
