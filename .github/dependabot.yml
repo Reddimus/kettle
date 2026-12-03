@@ -38,6 +38,12 @@ updates:
           - "dugong*"
           - "manatee"
           - "roughr-merman"
+          # merman-render's Markdown parser, pinned with the family.
+          - "pulldown-cmark"
+      # The PDF renderer, interpreter and parser: one exact version each.
+      pdf-renderer-family:
+        patterns:
+          - "hayro*"
       svg-renderer-family:
         patterns:
           - "resvg"
@@ -45,11 +51,16 @@ updates:
       # Bundle non-breaking bumps so a slow review week doesn't pile up
       # 15 PRs. Major bumps stay on their own so we can weigh each one.
       cargo-patch-and-minor:
+        # Exact pins checked by
+        # crates/kettle-media-render/tests/dependency_contract.rs move only
+        # with their family group above.
         exclude-patterns:
           - "merman*"
           - "dugong*"
           - "manatee"
           - "roughr-merman"
+          - "pulldown-cmark"
+          - "hayro*"
           - "resvg"
           - "usvg"
         update-types:
