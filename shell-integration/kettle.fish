@@ -437,7 +437,9 @@ function __kettle_completion_capture
     if status is-interactive
         set token (commandline -ct | string collect)
         set -l cursor (commandline -C)
-        set prefix (string sub --start 1 --length $cursor -- (commandline -b | string collect))
+        # Keep trailing newlines: after one, the cursor's line is empty, and
+        # a trimmed buffer would hand back the previous line as the prefix.
+        set prefix (string sub --start 1 --length $cursor -- (commandline -b | string collect -N))
         set prefix (string split \n -- $prefix)[-1]
     end
     if test (string length -- "$token") -le 4096

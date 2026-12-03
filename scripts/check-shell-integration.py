@@ -1380,6 +1380,31 @@ def check_fish(executable: str) -> None:
                 f"{multiline_output[-1024:]!r}"
             )
 
+        # The prefix hint is the cursor's editor line up to the cursor. Right
+        # after a line continuation that line is empty, not the line above.
+        os.write(master, b"kettle-singleton \\\x1b\r\t")
+        continuation_output, _ = drain_until_completion(5.0)
+        os.write(master, b"\x07")
+        continuation_output += drain_until(
+            rb"KETTLE_SINGLETON_BUFFER=<ordinary[^>]*>", 5.0
+        )
+        continuation_shows = re.findall(
+            rb"\x1b\]777;kettle-completion;4;show;[^\x07]*\x07", continuation_output
+        )
+        continuation_fields = (
+            continuation_shows[-1][2:-1].split(b";") if continuation_shows else []
+        )
+        if (
+            len(continuation_fields) < 12
+            or continuation_fields[9] != b"fish"
+            or continuation_fields[10] != b""
+            or continuation_fields[11] != b""
+        ):
+            raise RuntimeError(
+                "Fish reported the previous editor line as the completion prefix: "
+                f"{continuation_shows[-1:]!r}"
+            )
+
         os.write(master, b"\x03")
         drain(0.25)
         os.write(
