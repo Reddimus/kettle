@@ -618,8 +618,9 @@ parameters. Requests are capped at 1 MiB and responses at 768 KiB.
 .TP
 .B kettle mcp \fR[\fB\-\-self\-test\fR | \fB\-\-display\fR]
 Run a Model Context Protocol server over stdio, exposing kettle as native agent
-tools (run a command, drive a running kettle). Supports MCP 2025-11-25 and
-2025-06-18 with bounded concurrent tool execution and cancellation. Register
+tools (run a command, drive a running kettle). Supports MCP 2026-07-28 without
+a handshake, and the 2025-11-25 and 2025-06-18 handshakes, with bounded
+concurrent tool execution and cancellation. Register
 with Claude Code:
 .B claude mcp add kettle \-\- kettle mcp\fR.
 .B \-\-self\-test
@@ -736,7 +737,8 @@ and
 .B KETTLE_PID
 and enabling
 .B kettle_show
-alone, without approving it; every other Codex command runs unchanged. On
+alone, approved by its own name and never the server as a whole; every other
+Codex command runs unchanged. On
 macOS or a checked Linux launch with Codex CLI 0.162 or newer within 0.x,
 it also adds a hook that prints a card for each
 .B kettle_show

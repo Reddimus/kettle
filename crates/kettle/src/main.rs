@@ -3837,6 +3837,32 @@ mod tests {
         assert!(!help.contains("last writer wins"));
     }
 
+    /// `--list-keybinds` reads the config every introspection flag reads:
+    /// `--config`, else `--profile`, else the default path. Its help must say
+    /// so rather than promise the built-in defaults without `--config`.
+    #[test]
+    fn list_keybinds_help_names_the_config_it_reads() {
+        use clap::CommandFactory;
+        let cli = Cli::try_parse_from(["kettle", "--list-keybinds"]).unwrap();
+        assert_eq!(
+            crate::resolve_config_path(&cli),
+            kettle_config::Config::default_path()
+        );
+        let command = Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "list_keybinds")
+            .expect("--list-keybinds");
+        let help = arg
+            .get_long_help()
+            .or_else(|| arg.get_help())
+            .expect("--list-keybinds help")
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(help.contains("else the default config path"), "{help}");
+        assert!(!help.contains("shows the built-in defaults"), "{help}");
+    }
+
     #[test]
     fn cli_help_preserves_indented_code_examples() {
         // A `#[arg(...)]` whose doc-comment contains an indented `  kettle …`
