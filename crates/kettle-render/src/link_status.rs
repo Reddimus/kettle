@@ -40,12 +40,22 @@ fn status_text_columns(width: f32, cell_width: f32) -> usize {
     ((width - STATUS_TEXT_PADDING).max(0.0) / cell_width).floor() as usize
 }
 
+/// The hover status for a link to `target`, kept off the `hovered` link's
+/// cells: bottom left of `pane`, else bottom right, else just above the
+/// link's top row, else not shown, so the link's own text stays readable.
+///
+/// Nor does it cover `cursor_row`, the row holding the visible text cursor,
+/// where the prompt and what is being typed are. Where that place would,
+/// the status moves to the top left, else the top right: the top edge holds
+/// the oldest output in view, which matters least. Where both of those
+/// cover the link or the cursor too, it stays where the link put it.
 pub fn link_status_layout(
     pane: Rect4,
     cell: (f32, f32),
     target: &str,
     gesture: &str,
     hovered: &[Rect4],
+    cursor_row: Option<Rect4>,
 ) -> Option<PaneStatus> {
     let (cw, ch) = cell;
     if cw <= 0.0 || ch <= 0.0 || pane.2 < cw * 4.0 || pane.3 < ch {
@@ -72,18 +82,30 @@ pub fn link_status_layout(
         + STATUS_TEXT_PADDING)
         .min(pane.2);
     let height = text.lines().count() as f32 * ch;
-    let mut rect = (pane.0, pane.1 + pane.3 - height, width, height);
-    if hovered.iter().any(|link| rects_overlap(rect, *link)) {
-        rect.0 = pane.0 + pane.2 - width;
+    let (left, right) = (pane.0, pane.0 + pane.2 - width);
+    let bottom = pane.1 + pane.3 - height;
+    let covers_link = |rect: Rect4| hovered.iter().any(|link| rects_overlap(rect, *link));
+    let covers_cursor = |rect: Rect4| cursor_row.is_some_and(|row| rects_overlap(rect, row));
+    let mut rect = (left, bottom, width, height);
+    if covers_link(rect) {
+        rect.0 = right;
         // On a very narrow pane neither corner may be free. Move above the
         // hovered row rather than hiding the destination's visible text.
-        if hovered.iter().any(|link| rects_overlap(rect, *link)) {
+        if covers_link(rect) {
             let top = hovered.iter().map(|r| r.1).fold(rect.1, f32::min);
             rect.1 = top - height;
             if rect.1 < pane.1 {
                 return None;
             }
         }
+    }
+    if covers_cursor(rect)
+        && let Some(top) = [left, right]
+            .map(|x| (x, pane.1, width, height))
+            .into_iter()
+            .find(|&top| !covers_link(top) && !covers_cursor(top))
+    {
+        rect = top;
     }
     Some(PaneStatus {
         rect,
@@ -169,8 +191,8 @@ mod tests {
     fn hover_pill_elides_the_middle_and_avoids_the_link() {
         let pane = (20.0, 30.0, 800.0, 320.0);
         let target = format!("https://host/{}/file.rs", "x".repeat(160));
-        let left =
-            link_status_layout(pane, (8.0, 16.0), &target, "Ctrl+click to open", &[]).unwrap();
+        let left = link_status_layout(pane, (8.0, 16.0), &target, "Ctrl+click to open", &[], None)
+            .unwrap();
         assert_eq!(left.rect.0, 20.0);
         assert!(left.text.starts_with("https://host/"));
         assert!(left.text.contains('…'));
@@ -182,6 +204,7 @@ mod tests {
             "https://x.test",
             "Click to open",
             &[(20.0, 334.0, 80.0, 16.0)],
+            None,
         )
         .unwrap();
         assert!(right.rect.0 > 20.0);
@@ -198,6 +221,7 @@ mod tests {
             "https://x.test/long",
             "Click to open",
             &[link],
+            None,
         )
         .unwrap();
         assert!(!rects_overlap(pill.rect, link));
@@ -207,10 +231,66 @@ mod tests {
                 (8.0, 16.0),
                 "x",
                 "open",
-                &[(0.0, 0.0, 120.0, 16.0)]
+                &[(0.0, 0.0, 120.0, 16.0)],
+                None
             )
             .is_none()
         );
+    }
+    /// The prompt on the bottom row of a pane whose last row leaves less
+    /// room below it than the status needs (a 779-pixel pane, 12-pixel
+    /// padding, 17.5-pixel rows): the status moves to the top rather than
+    /// cover what is being typed. With room in the padding, or with the
+    /// cursor elsewhere, it keeps the bottom.
+    #[test]
+    fn hover_status_keeps_off_the_cursor_row() {
+        let pane = (0.0, 0.0, 1403.0, 779.0);
+        let cell = (8.4, 17.5);
+        let row = |index: f32| (0.0, 12.0 + index * 17.5, 1403.0, 17.5);
+        let target = format!(
+            "file:///tmp/tree/{}/unit56.service",
+            "application/sdu".repeat(4)
+        );
+        let gesture = "Ctrl+click to open";
+        let link = (12.0, row(38.0).1, 600.0, 17.5);
+        let place = |cursor| {
+            link_status_layout(pane, cell, &target, gesture, &[link], cursor)
+                .unwrap()
+                .rect
+        };
+        let bottom = place(None);
+        assert_eq!((bottom.0, bottom.1 + bottom.3), (0.0, 779.0));
+        assert!(rects_overlap(bottom, row(42.0)), "the reported overlap");
+        let moved = place(Some(row(42.0)));
+        assert_eq!((moved.0, moved.1), (0.0, 0.0), "top left");
+        assert_eq!((moved.2, moved.3), (bottom.2, bottom.3));
+        assert!(!rects_overlap(moved, row(42.0)) && !rects_overlap(moved, link));
+        assert_eq!(place(Some(row(20.0))), bottom, "a cursor up the pane");
+        // A pane whose padding holds the whole status keeps it at the bottom.
+        let roomy = (0.0, 0.0, 1403.0, 800.0);
+        let status = link_status_layout(roomy, cell, &target, gesture, &[link], Some(row(43.0)))
+            .unwrap()
+            .rect;
+        assert_eq!(status.1 + status.3, 800.0);
+        assert!(!rects_overlap(status, row(43.0)));
+        // A link on the top row: the top right is free of it.
+        let short = link_status_layout(
+            pane,
+            cell,
+            "https://x.test",
+            gesture,
+            &[(12.0, 12.0, 120.0, 17.5)],
+            Some(row(42.0)),
+        )
+        .unwrap()
+        .rect;
+        assert_eq!((short.0 + short.2, short.1), (1403.0, 0.0), "top right");
+        // Where every edge covers the link or the cursor, the link wins.
+        let wide_link = (0.0, 12.0, 1403.0, 17.5);
+        let stuck = link_status_layout(pane, cell, &target, gesture, &[wide_link], Some(row(42.0)))
+            .unwrap()
+            .rect;
+        assert_eq!(stuck, bottom);
     }
     #[test]
     fn legend_is_contained_in_the_pane() {
@@ -248,6 +328,7 @@ mod tests {
             "https://x.test/a/long/path",
             "Ctrl+click to open",
             &[(80.0, 16.0, 320.0, 16.0), (0.0, 32.0, 120.0, 16.0)],
+            None,
         )
         .unwrap();
         assert_eq!(pill.link_bounds, Some((0.0, 16.0, 400.0, 32.0)));

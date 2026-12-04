@@ -6764,7 +6764,10 @@ Windows and unsupported Wayland desktops retain the CLI desktop-shortcut fallbac
 
 Link hover and hint chrome use `kettle-render::PaneStatus` projections from the
 focused terminal rectangle. `link_status_layout` shares destination elision and
-avoidance bounds across painting, AccessKit and `ui_geometry`; hint chips share
+avoidance bounds across painting, AccessKit and `ui_geometry`: the hovered
+link's cells, then the row holding the visible text cursor
+(`Terminal::visible_cursor_row`), which sends the status from the bottom edge
+to the top; hint chips share
 `hint_label_rect`. The legend wraps and moves clear of bottom-row chips when
 space permits. Quick select with nothing to label shows "No hints here" in
 the legend's place for three seconds (`NoHintsNotice`, `no_hints_status`),

@@ -31,8 +31,16 @@ fn selection_link_hint_shows_the_gesture_then_restores_the_hover_status() {
         let selection = kettle_render::selection_hint_layout(pane, cell, &selection_text);
         let open = link_open_gesture(&tr, single, macos);
         let status = |selection| {
-            terminal_pane_status(pane, cell, selection, Some(&link), open, |_| vec![bounds])
-                .unwrap()
+            terminal_pane_status(
+                pane,
+                cell,
+                selection,
+                Some(&link),
+                open,
+                |_| vec![bounds],
+                || None,
+            )
+            .unwrap()
         };
 
         let selected = status(selection);
@@ -60,7 +68,16 @@ fn selection_link_hint_keeps_the_selection_text_when_the_gesture_does_not_fit() 
     let status = |width| {
         let pane = (0.0, 0.0, width, 400.0);
         let selection = kettle_render::selection_hint_layout(pane, cell, &selection_text);
-        terminal_pane_status(pane, cell, selection, Some(&link), open, |_| Vec::new()).unwrap()
+        terminal_pane_status(
+            pane,
+            cell,
+            selection,
+            Some(&link),
+            open,
+            |_| Vec::new(),
+            || None,
+        )
+        .unwrap()
     };
     // The combined line occupies 84 cells, plus the 12 pixels of padding.
     let exact_width = 84.0 * cell.0 + 12.0;
@@ -198,6 +215,7 @@ fn accessibility_exposes_hover_target_tooltip_legend_and_label_bounds() {
         "https://x.test/path",
         "Ctrl+click to open",
         &[(0.0, 0.0, 100.0, 16.0)],
+        None,
     )
     .unwrap();
     let legend = kettle_render::hint_legend_layout(
@@ -648,4 +666,51 @@ fn hint_mode_with_no_targets_raises_the_notice() {
         .expect("scheduler");
     assert!(wait.contains("if ws.no_hints_notice.expire(now) {"));
     assert!(wait.contains("if let Some(next) = no_hints_wait {"));
+}
+
+/// The hovered link's status keeps off the row holding the text cursor: a
+/// prompt on the bottom row, in a pane whose last row leaves the status too
+/// little room below it, sends the status to the top of the pane. A hidden
+/// or scrolled-away cursor (no row) leaves it at the bottom.
+#[test]
+fn hover_status_moves_off_the_cursor_row() {
+    let pane = (0.0, 0.0, 900.0, 195.0);
+    let cell = (8.0, 16.0);
+    let padding = (8.0, 8.0);
+    let origin = kettle_render::pane_grid_origin(pane, padding);
+    let link = link(5, 1, 30, 0);
+    let bounds = (origin.0 + 8.0, origin.1 + 5.0 * 16.0, 240.0, 16.0);
+    let tr = Translator::new(Language::En);
+    let open = link_open_gesture(&tr, false, false);
+    // Eleven rows end 184 pixels down a 195-pixel pane: the 11 left are
+    // fewer than the status's 16, so at the bottom it covers the last row.
+    let bottom_row = cursor_row_rect(pane, origin, 16.0, Some(10));
+    assert_eq!(bottom_row, Some((0.0, 168.0, 900.0, 16.0)));
+    let status = |cursor_row: Option<Rect>| {
+        terminal_pane_status(
+            pane,
+            cell,
+            None,
+            Some(&link),
+            open,
+            |_| vec![bounds],
+            || cursor_row,
+        )
+        .unwrap()
+        .rect
+    };
+    let resting = status(None);
+    assert_eq!(resting.1 + resting.3, 195.0);
+    let last = bottom_row.unwrap();
+    assert!(
+        resting.1 < last.1 + last.3,
+        "at the bottom it covers the last row"
+    );
+    let moved = status(bottom_row);
+    assert_eq!((moved.0, moved.1), (0.0, 0.0));
+    assert_eq!(cursor_row_rect(pane, origin, 16.0, None), None);
+    assert_eq!(
+        status(cursor_row_rect(pane, origin, 16.0, Some(3))),
+        resting
+    );
 }

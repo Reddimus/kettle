@@ -20,6 +20,13 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- A hovered link's status (its destination and open gesture) no longer covers
+  the prompt. It sits at the bottom of the pane, and where the last row
+  leaves it too little room, it used to cut into that row, clipping the
+  prompt, the cursor and what was being typed. It now moves to the top of the
+  pane whenever its usual place would cover the row holding the visible text
+  cursor.
+
 - Output at the scrollback line cap (`scrollback`, 10,000 lines by default) no
   longer re-parses a stored history block on every line feed. Once history was
   full, each new line evicted the oldest one and read up to 4,096 stored

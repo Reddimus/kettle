@@ -231,6 +231,9 @@ pub(super) fn split_divider_highlight_rect(
     }
 }
 
+/// The pane's status line: the selection hint, or else the hovered link's
+/// status, which keeps clear of the link (`hovered_bounds`) and of the row
+/// holding the visible text cursor (`cursor_row`).
 pub(super) fn terminal_pane_status(
     pane: Rect,
     cell: (f32, f32),
@@ -238,6 +241,7 @@ pub(super) fn terminal_pane_status(
     hovered_link: Option<&kettle_core::Link>,
     gesture: &str,
     hovered_bounds: impl FnOnce(usize) -> Vec<Rect>,
+    cursor_row: impl FnOnce() -> Option<Rect>,
 ) -> Option<kettle_render::PaneStatus> {
     if let Some(mut status) = selection_hint {
         if hovered_link.is_some() {
@@ -252,7 +256,26 @@ pub(super) fn terminal_pane_status(
         &link_status_target(&link.uri),
         gesture,
         &hovered_bounds(link.group),
+        cursor_row(),
     )
+}
+
+/// The row of the focused pane holding its text cursor, across the pane:
+/// `None` while the cursor is hidden or scrolled out of view.
+pub(super) fn cursor_row_rect(
+    pane: Rect,
+    grid_origin: (f32, f32),
+    cell_height: f32,
+    row: Option<usize>,
+) -> Option<Rect> {
+    row.map(|row| {
+        (
+            pane.0,
+            grid_origin.1 + row as f32 * cell_height,
+            pane.2,
+            cell_height,
+        )
+    })
 }
 
 pub(super) fn media_overlay_interaction(
@@ -502,6 +525,21 @@ impl App {
                                 )
                             })
                             .collect()
+                    },
+                    || {
+                        let ch = ws.renderer.as_ref().map_or(16.0, |r| r.cell_h);
+                        let padding = (self.cfg.padding_x, self.cfg.padding_y);
+                        let row = ws
+                            .mux
+                            .active_focus()
+                            .and_then(|id| ws.mux.panes.get(&id))
+                            .and_then(|focused| focused.term.visible_cursor_row());
+                        cursor_row_rect(
+                            pane,
+                            kettle_render::pane_grid_origin(pane, padding),
+                            ch,
+                            row,
+                        )
                     },
                 ));
             }

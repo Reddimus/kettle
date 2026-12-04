@@ -3647,6 +3647,7 @@ fn a_hovered_link_offers_a_press_that_opens_it() {
         "https://x.test/path",
         "Ctrl+click to open",
         &[(0.0, 0.0, 100.0, 16.0)],
+        None,
     )
     .unwrap();
     let overlay = kettle_render::Overlay {
@@ -3805,6 +3806,7 @@ fn accessibility_requests_are_bound_to_their_targets() {
             uri,
             "Ctrl+click to open",
             &[(x, 0.0, 100.0, 16.0)],
+            None,
         )
         .unwrap()
     };

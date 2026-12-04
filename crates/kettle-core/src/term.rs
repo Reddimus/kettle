@@ -9645,6 +9645,16 @@ impl Terminal {
         Some(screen_text_of(&t, scrollback_lines))
     }
 
+    /// The viewport row the text cursor is drawn on, if it is shown and in
+    /// view; see [`crate::grid_text::visible_cursor_row`].
+    pub fn visible_cursor_row(&self) -> Option<usize> {
+        let t = self.term.lock().ok()?;
+        let shown = t
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::SHOW_CURSOR);
+        crate::grid_text::visible_cursor_row(t.grid(), shown)
+    }
+
     /// The viewport as screen readers read it; see
     /// [`crate::grid_text::accessible_viewport_text`].
     pub fn accessible_text(&self) -> Option<String> {

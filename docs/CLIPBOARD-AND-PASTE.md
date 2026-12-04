@@ -36,7 +36,9 @@ explicit copy leaves the clipboard untouched unless `smart-copy = false`.
 
 `Cmd+click` (macOS) or `Ctrl+click` opens a detected URL or path; set
 `link-single-click = true` to open with a plain click. Hovering a link shows an
-accent underline and a tooltip with the destination and open gesture. The
+accent underline and a tooltip with the destination and open gesture, at the
+bottom of the pane clear of the link. Where it would cover the row with the
+text cursor (your prompt and what you are typing), it moves to the top. The
 cursor becomes a hand when you hold `Cmd` or `Ctrl` for the open gesture, or
 when single-click opening is enabled. Detected URLs and paths stay unstyled at rest unless
 `link-underline = always` adds a subtle line, while explicit OSC 8 hyperlinks
