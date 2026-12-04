@@ -23,11 +23,11 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the
-  prompt, the cursor and what was being typed. Where the bottom would cover
-  the row holding the visible text cursor, it now goes to the top of the pane,
-  or just below the hovered link when the link fills the top row. If the link
-  blocks those places as well, the status stays at the bottom, because it
-  never covers the link.
+  prompt, the cursor and what was being typed. Where its usual place would
+  cover the row holding the visible text cursor, it now goes to the top of
+  the pane, or just below the hovered link when the link fills the top row.
+  Only when the link or the cursor blocks all of those does it keep its
+  usual place, which never covers the link but can cover that row.
 
 - Output at the scrollback line cap (`scrollback`, 10,000 lines by default) no
   longer re-parses a stored history block on every line feed. Once history was

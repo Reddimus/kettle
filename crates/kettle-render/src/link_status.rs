@@ -44,12 +44,13 @@ fn status_text_columns(width: f32, cell_width: f32) -> usize {
 /// cells: bottom left of `pane`, else bottom right, else just above the
 /// link's top row, else not shown, so the link's own text stays readable.
 ///
-/// Where the bottom edge would cover `cursor_row`, the row holding the
-/// visible text cursor (the prompt and what is being typed), the status
-/// tries the top edge first: top left, top right, then just below a link
-/// that blocks both. The top holds the oldest output in view, which
-/// matters least. Only where all three cover the link or the cursor does
-/// the placement above apply, which may then cover the cursor's row.
+/// Where the bottom edge or that place would cover `cursor_row`, the row
+/// holding the visible text cursor (the prompt and what is being typed),
+/// the status tries the top edge first: top left, top right, then just
+/// below a link that blocks both. The top holds the oldest output in view,
+/// which matters least, where the row above a prompt holds the newest.
+/// Only where all three cover the link or the cursor does the usual place
+/// apply, which may then cover the cursor's row.
 pub fn link_status_layout(
     pane: Rect4,
     cell: (f32, f32),
@@ -87,8 +88,22 @@ pub fn link_status_layout(
     let bottom = pane.1 + pane.3 - height;
     let covers_link = |rect: Rect4| hovered.iter().any(|link| rects_overlap(rect, *link));
     let covers_cursor = |rect: Rect4| cursor_row.is_some_and(|row| rects_overlap(rect, row));
+    let bottom_left = (left, bottom, width, height);
+    let usual = 'usual: {
+        if !covers_link(bottom_left) {
+            break 'usual Some(bottom_left);
+        }
+        let bottom_right = (right, bottom, width, height);
+        if !covers_link(bottom_right) {
+            break 'usual Some(bottom_right);
+        }
+        // On a very narrow pane neither corner may be free. Move above the
+        // hovered row rather than hide the destination's visible text.
+        let top = hovered.iter().map(|r| r.1).fold(bottom, f32::min);
+        (top - height >= pane.1).then_some((right, top - height, width, height))
+    };
     let under_link = hovered.iter().map(|r| r.1 + r.3).fold(pane.1, f32::max);
-    let top_edge = covers_cursor((left, bottom, width, height))
+    let top_edge = (covers_cursor(bottom_left) || usual.is_some_and(covers_cursor))
         .then(|| {
             [(left, pane.1), (right, pane.1), (right, under_link)]
                 .map(|(x, y)| (x, y, width, height))
@@ -98,25 +113,7 @@ pub fn link_status_layout(
                 })
         })
         .flatten();
-    let rect = match top_edge {
-        Some(rect) => rect,
-        None => {
-            let mut rect = (left, bottom, width, height);
-            if covers_link(rect) {
-                rect.0 = right;
-                // On a very narrow pane neither corner may be free. Move above
-                // the hovered row rather than hide the destination's text.
-                if covers_link(rect) {
-                    let top = hovered.iter().map(|r| r.1).fold(rect.1, f32::min);
-                    rect.1 = top - height;
-                    if rect.1 < pane.1 {
-                        return None;
-                    }
-                }
-            }
-            rect
-        }
-    };
+    let rect = top_edge.or(usual)?;
     Some(PaneStatus {
         rect,
         text,
@@ -327,6 +324,19 @@ mod tests {
         .unwrap()
         .rect;
         assert_eq!((typed.0, typed.1), (0.0, 0.0), "top left");
+        // The prompt just above a link across the bottom row (a status bar):
+        // the place above the link is the prompt's row, so the top again.
+        let bar = link_status_layout(
+            pane,
+            cell,
+            &target,
+            gesture,
+            &[cursor_link],
+            Some(row(41.0)),
+        )
+        .unwrap()
+        .rect;
+        assert_eq!((bar.0, bar.1), (0.0, 0.0), "top left, over a status bar");
         // Where every top place covers the link or the cursor, the link
         // still wins: a link wrapped over the top two of three rows.
         let small = (0.0, 0.0, 1403.0, 52.5);
