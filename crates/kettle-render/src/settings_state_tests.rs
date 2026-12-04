@@ -418,6 +418,184 @@ fn a_switch_under_the_pointer_answers_it_on_the_focused_row() {
     }
 }
 
+/// Where `icon` draws when centred in `button`: the bounding box of its
+/// quads, `(left, top, right, bottom)`.
+fn icon_ink_box(
+    icon: super::header_icons::HeaderIcon,
+    button: Rect4,
+    scale: f32,
+) -> (f32, f32, f32, f32) {
+    let mut quads = Vec::new();
+    super::header_icons::push_header_icon(
+        &mut quads,
+        icon,
+        button,
+        kettle_config::Rgb::new(255, 255, 255),
+        scale,
+        &mut super::header_icons::IconMasks::default(),
+    );
+    assert!(!quads.is_empty(), "{icon:?} in {button:?}");
+    quads.iter().fold(
+        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+        |(l, t, r, b), quad| {
+            (
+                l.min(quad.pos[0]),
+                t.min(quad.pos[1]),
+                r.max(quad.pos[0] + quad.size[0]),
+                b.max(quad.pos[1] + quad.size[1]),
+            )
+        },
+    )
+}
+
+/// A stepping choice's step zones are squares as tall as its chip, one at
+/// each end: the pointer steps there and nowhere past them, the hover fills
+/// that square alone, and its chevron is drawn centred in it. The value sits
+/// between the squares and keeps its ink while the pointer is on a chevron,
+/// since its own fill does not move. The strip's arrows centre theirs too.
+#[test]
+fn choice_step_zones_fit_their_chevrons() {
+    use super::header_icons::HeaderIcon;
+    use super::settings::{
+        SettingsRowFill, settings_chevrons, settings_pressable, settings_row_surfaces,
+        settings_text_items,
+    };
+    let mut set = hover_panel();
+    set.rows[0].value = "Catppuccin Macchiato".into();
+    let theme = kettle_config::Theme::by_name("TokyoNight Night");
+    let (fg, bg) = (theme.foreground, theme.background);
+    let mut colors = chrome::Colors::default();
+    let palette = settings_colors(&theme, theme.accent, true, &mut colors);
+    let centred = |ink: (f32, f32, f32, f32), (x, y, w, h): Rect4, what: &str| {
+        let (l, t, r, b) = ink;
+        assert!(
+            l >= x && t >= y && r <= x + w && b <= y + h,
+            "{what}: {ink:?} outside"
+        );
+        let (dx, dy) = ((l + r - 2.0 * x - w) * 0.5, (t + b - 2.0 * y - h) * 0.5);
+        assert!(
+            dx.abs() <= 1.0 && dy.abs() <= 1.0,
+            "{what}: off centre by {dx},{dy}"
+        );
+    };
+    for (scale, surface) in [(1.0_f32, (1280.0, 820.0)), (2.0, (600.0, 820.0))] {
+        set.hover = None;
+        let layout = settings_layout(
+            &set,
+            (8.4 * scale, 17.5 * scale),
+            (surface.0 * scale, surface.1 * scale),
+            8.4 * scale,
+            scale,
+        );
+        let row = layout.rows.iter().find(|row| row.index == 0).unwrap();
+        let (cx, cy, cw, ch) = row.chip_rect;
+        let mid_y = cy + ch * 0.5;
+        let (back, forward) = (row.choice_step_rect(-1), row.choice_step_rect(1));
+        assert_eq!(back, (cx, cy, ch, ch), "{scale}x");
+        assert_eq!(forward, (cx + cw - ch, cy, ch, ch), "{scale}x");
+        let value_rect = row.choice_value_rect();
+        assert_eq!(value_rect, (cx + ch, cy, cw - 2.0 * ch, ch), "{scale}x");
+        let value = settings_text_items(&set, &layout, 8.4 * scale)
+            .into_iter()
+            .find(|item| item.kind == SettingsTextKind::Value(0))
+            .unwrap();
+        assert_eq!(value.text, "Catppuccin Macchiato");
+        assert!(
+            value.rect.0 >= value_rect.0 && value.rect.0 + value.rect.2 <= forward.0,
+            "{scale}x: value {:?} runs into a step zone",
+            value.rect
+        );
+        assert_eq!(
+            layout.choice_click_direction(&set, 0, (back.0 + back.2 + 0.5, mid_y)),
+            None
+        );
+        assert_eq!(
+            layout.choice_click_direction(&set, 0, (forward.0 - 0.5, mid_y)),
+            None
+        );
+        for (dir, zone, icon) in [
+            (-1, back, HeaderIcon::ChevronLeft),
+            (1, forward, HeaderIcon::ChevronRight),
+        ] {
+            let (zx, zy, zw, zh) = zone;
+            for x in [zx + 0.5, zx + zw * 0.5, zx + zw - 0.5] {
+                assert_eq!(
+                    layout.choice_click_direction(&set, 0, (x, mid_y)),
+                    Some(dir),
+                    "{scale}x at {x}"
+                );
+            }
+            set.hover = Some(SettingsHover::ChoiceStep(0, dir));
+            let pressed: Vec<_> = settings_row_surfaces(
+                row,
+                &set.rows[0],
+                &palette,
+                bg,
+                (SettingsRowFill::Hovered, set.hover),
+                scale,
+            )
+            .into_iter()
+            .filter(|part| part.fill == settings_pressable(bg))
+            .map(|part| part.rect)
+            .collect();
+            assert_eq!(
+                pressed,
+                [(zx + scale, zy + scale, zw - 2.0 * scale, zh - 2.0 * scale)],
+                "{scale}x: the hover fills its square alone"
+            );
+            assert_eq!(
+                settings_text_color(
+                    &set,
+                    SettingsTextKind::Value(0),
+                    &palette,
+                    &theme,
+                    &mut colors
+                ),
+                colors.text(fg, bg),
+                "{scale}x: the value's ink follows its own fill"
+            );
+            let chevrons = settings_chevrons(&set, &layout, &theme, &mut colors);
+            let ours: Vec<_> = chevrons
+                .iter()
+                .filter(|chevron| chevron.rect == back || chevron.rect == forward)
+                .collect();
+            assert_eq!(ours.len(), 2, "{scale}x");
+            for chevron in ours {
+                let hovered = chevron.rect == zone;
+                assert_eq!(chevron.icon == icon, hovered, "{scale}x");
+                let under = if hovered { settings_pressable(bg) } else { bg };
+                assert_eq!(chevron.ink, colors.text(fg, under), "{scale}x");
+            }
+            centred(
+                icon_ink_box(icon, zone, scale),
+                zone,
+                &format!("{scale}x {icon:?}"),
+            );
+        }
+        // The row that does not apply mutes its chevrons like its value.
+        let disabled = layout.rows.iter().find(|row| row.index == 3).unwrap();
+        let chevrons = settings_chevrons(&set, &layout, &theme, &mut colors);
+        for dir in [-1, 1] {
+            let chevron = chevrons
+                .iter()
+                .find(|chevron| chevron.rect == disabled.choice_step_rect(dir))
+                .unwrap();
+            assert_eq!(chevron.ink, colors.muted(fg, bg), "{scale}x");
+        }
+        // The overflowing strip's arrows: a chevron centred in each box.
+        if let Some((_, next)) = layout.category_next {
+            let chevron = chevrons
+                .iter()
+                .find(|chevron| chevron.rect == next)
+                .unwrap();
+            assert_eq!(chevron.icon, HeaderIcon::ChevronRight);
+            centred(icon_ink_box(chevron.icon, next, scale), next, "strip ›");
+        } else {
+            assert!(surface.0 >= 640.0, "a narrow panel's strip overflows");
+        }
+    }
+}
+
 #[test]
 fn choice_chevrons_and_overflow_scrollbar_thumb_work_cleanly() {
     use super::settings::settings_scrollbar_thumb;

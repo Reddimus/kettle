@@ -228,19 +228,38 @@ fn settings_choice_chips_keep_both_arrows_when_values_are_shortened() {
     set.rows.truncate(1);
     set.rows[0].control = SettingsControl::Choice;
     set.rows[0].value = "A very long theme or GPU name that cannot fit in the chip ".repeat(3);
+    let theme = kettle_config::Theme::by_name("TokyoNight Night");
+    let mut colors = super::chrome::Colors::default();
     for surface in [(1280.0, 820.0), (560.0, 600.0)] {
         let layout = settings_layout(&set, (8.0, 16.0), surface, 8.0, 1.0);
+        let row = layout.rows.iter().find(|row| row.index == 0).unwrap();
         let items = super::settings::settings_text_items(&set, &layout, 8.0);
         let value = items
             .iter()
             .find(|item| item.kind == super::SettingsTextKind::Value(0))
             .unwrap();
+        assert!(value.text.contains('…'), "{}", value.text);
+        // The shortened value stays between the step zones, which keep
+        // their chevrons.
+        let (vx, _, vw, _) = row.choice_value_rect();
         assert!(
-            value.text.starts_with("‹ ") && value.text.ends_with(" ›"),
-            "{}",
-            value.text
+            value.rect.0 >= vx && value.rect.0 + value.rect.2 <= vx + vw + 0.01,
+            "{:?} outside {:?}",
+            value.rect,
+            row.choice_value_rect()
         );
-        assert!(value.text.contains('…'));
+        let (cx, cy, cw, ch) = row.chip_rect;
+        let chevrons: Vec<_> =
+            super::settings::settings_chevrons(&set, &layout, &theme, &mut colors)
+                .into_iter()
+                .map(|chevron| chevron.rect)
+                .filter(|&(x, y, w, h)| x >= cx && y >= cy && x + w <= cx + cw && y + h <= cy + ch)
+                .collect();
+        assert_eq!(
+            chevrons,
+            [row.choice_step_rect(-1), row.choice_step_rect(1)],
+            "{surface:?}"
+        );
     }
 }
 

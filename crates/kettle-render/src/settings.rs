@@ -459,24 +459,27 @@ pub struct SettingsRow {
 }
 
 impl SettingsRow {
-    fn chip_text(&self) -> String {
-        if self.control == SettingsControl::Choice && !self.value.is_empty() {
-            format!("‹ {} ›", self.value)
-        } else {
-            self.value.clone()
-        }
+    /// A choice showing a value: its chip steps back and forward from a
+    /// chevron at each end ([`SettingsRowGeometry::choice_step_rect`]).
+    pub fn steps(&self) -> bool {
+        self.control == SettingsControl::Choice && !self.value.is_empty()
     }
 
-    /// Columns the chip's text is sized for: the value shown, or the widest
-    /// it can show, with a choice's arrows.
+    /// Columns the chip's value is sized for: the value shown, or the widest
+    /// it can show.
     fn chip_cols(&self) -> usize {
-        let stable = match self.control {
-            SettingsControl::Choice if self.value_cols > 0 => self.value_cols + 4,
-            _ => self.value_cols,
-        };
-        display_width(&self.chip_text()).max(stable)
+        display_width(&self.value).max(self.value_cols)
     }
 }
+
+/// Width of a stepping choice chip's step zone: a square as tall as the
+/// chip, at each of its ends, never more than a third of the chip.
+fn choice_step_width((_, _, w, h): Rect4) -> f32 {
+    h.min(w / 3.0).max(0.0)
+}
+
+/// Room a stepping choice's value keeps on each side, between the step zones.
+const CHOICE_VALUE_PAD: f32 = 4.0;
 
 /// A row's Reset chip as laid out.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -503,6 +506,26 @@ pub struct SettingsRowGeometry {
     /// right-aligned before its track: the track itself holds no words.
     pub status_rect: Option<Rect4>,
     pub reset: Option<SettingsResetChip>,
+}
+
+impl SettingsRowGeometry {
+    /// A stepping choice chip's step zone toward `dir`: `-1` the square at
+    /// its left end, holding `‹`, any other the one at its right, holding
+    /// `›`. The pointer steps there, its hover fills it and its chevron is
+    /// centred in it, so all three always agree.
+    pub fn choice_step_rect(&self, dir: i32) -> Rect4 {
+        let (x, y, w, h) = self.chip_rect;
+        let zone = choice_step_width(self.chip_rect);
+        (if dir < 0 { x } else { x + w - zone }, y, zone, h)
+    }
+
+    /// The part of a stepping choice chip between its step zones, where its
+    /// value is centred.
+    pub fn choice_value_rect(&self) -> Rect4 {
+        let (x, y, w, h) = self.chip_rect;
+        let zone = choice_step_width(self.chip_rect);
+        (x + zone, y, (w - 2.0 * zone).max(0.0), h)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -698,33 +721,23 @@ impl SettingsLayout {
     }
 
     /// Click direction (`-1` on `‹`, `1` on `›`, `None` in the middle) for a
-    /// `Choice` row's chip at `cursor`. `None` for every other control: a
-    /// number row draws no chevrons, so a click anywhere on it steps forward.
+    /// stepping choice chip at `cursor`: its step zones
+    /// ([`SettingsRowGeometry::choice_step_rect`]). `None` for every other
+    /// control: a number row draws no chevrons, so a click anywhere on it
+    /// steps forward.
     pub fn choice_click_direction(
         &self,
         set: &SettingsOverlay,
         row_index: usize,
         cursor: (f32, f32),
     ) -> Option<i32> {
-        if set.rows.get(row_index)?.control != SettingsControl::Choice {
+        if !set.rows.get(row_index)?.steps() {
             return None;
         }
         let row = self.rows.iter().find(|row| row.index == row_index)?;
-        if !contains(row.chip_rect, cursor) {
-            return None;
-        }
-        let (x, _, w, _) = row.chip_rect;
-        if w <= 0.0 {
-            return None;
-        }
-        let zone = (2.5 * self.text_cw).max(w * 0.28).min(w * 0.40);
-        if cursor.0 < x + zone {
-            Some(-1)
-        } else if cursor.0 >= x + w - zone {
-            Some(1)
-        } else {
-            None
-        }
+        [-1, 1]
+            .into_iter()
+            .find(|&dir| contains(row.choice_step_rect(dir), cursor))
     }
 
     fn category_page(&self, direction: i32) -> Option<usize> {
@@ -1236,7 +1249,13 @@ pub fn settings_layout(
                 inner.2 * 0.48
             } else {
                 let label_need = display_width(&row.label) as f32 * text_cw;
-                (row.chip_cols() as f32 * text_cw + 20.0)
+                // A stepping choice adds a square step zone at each end.
+                let pad = if row.steps() {
+                    2.0 * (control_h + CHOICE_VALUE_PAD)
+                } else {
+                    20.0
+                };
+                (row.chip_cols() as f32 * text_cw + pad)
                     .max(8.0 * text_cw + 20.0)
                     .min((inner.2 - 18.0 - label_need).max(inner.2 * 0.48))
             };
@@ -1459,8 +1478,6 @@ pub fn settings_hit_test_with_text_width(
 pub(crate) enum SettingsTextKind {
     Title,
     Category(usize),
-    /// A strip arrow: `true` for the one toward later categories.
-    Arrow(bool),
     Heading,
     Label(usize),
     Description(usize),
@@ -1501,18 +1518,6 @@ pub(crate) fn settings_text_items(
     };
     if layout.title_rect.3 > 0.0 {
         push(&set.title, layout.title_rect, SettingsTextKind::Title);
-    }
-    for (text, next, arrow) in [
-        ("<", false, layout.category_previous),
-        (">", true, layout.category_next),
-    ] {
-        if let Some((_, rect)) = arrow {
-            push(
-                text,
-                inset(rect, 4.0 * layout.scale),
-                SettingsTextKind::Arrow(next),
-            );
-        }
     }
     for (i, rect) in layout.category_rects.iter().enumerate() {
         if let Some(rect) = rect {
@@ -1591,31 +1596,33 @@ pub(crate) fn settings_text_items(
             );
             continue;
         }
-        let room = chip_text_rect(row.chip_rect, line, 4.0 * layout.scale);
-        let cols = (room.2 / cw.max(1.0)).floor().max(0.0) as usize;
-        let value =
-            if data.control == SettingsControl::Choice && !data.value.is_empty() && cols >= 4 {
-                // The arrows sit at the chip's ends, the value centred
-                // between them, so they stay put as the value changes.
-                let value = fit_single_line_label(&data.value, cols - 4);
-                let spare = (cols - 4).saturating_sub(display_width(&value));
-                format!(
-                    "‹ {}{value}{} ›",
-                    " ".repeat(spare / 2),
-                    " ".repeat(spare - spare / 2)
-                )
-            } else {
-                data.chip_text()
-            };
-        if data.control == SettingsControl::Text {
+        if data.steps() {
+            // The chevrons are drawn in the step zones at the chip's ends
+            // (`settings_chevrons`); the value is centred between them, so
+            // they stay put as the value changes.
+            centred(
+                &mut centred_items,
+                &data.value,
+                chip_text_rect(
+                    row.choice_value_rect(),
+                    line,
+                    CHOICE_VALUE_PAD * layout.scale,
+                ),
+                SettingsTextKind::Value(row.index),
+            );
+        } else if data.control == SettingsControl::Text {
             // Free text starts where its inline editor does, so opening
             // the editor does not move it.
-            push(&value, room, SettingsTextKind::Value(row.index));
+            push(
+                &data.value,
+                chip_text_rect(row.chip_rect, line, 4.0 * layout.scale),
+                SettingsTextKind::Value(row.index),
+            );
         } else {
             centred(
                 &mut centred_items,
-                &value,
-                room,
+                &data.value,
+                chip_text_rect(row.chip_rect, line, 4.0 * layout.scale),
                 SettingsTextKind::Value(row.index),
             );
         }
@@ -1677,13 +1684,7 @@ pub(crate) fn settings_text_color(
         SettingsTextKind::Category(index) if set.hover == Some(SettingsHover::Category(index)) => {
             return colors.text(fg, palette.hover);
         }
-        SettingsTextKind::Arrow(next) if set.hover == Some(SettingsHover::Arrow(next)) => {
-            return colors.text(fg, settings_pressable(bg));
-        }
-        SettingsTextKind::Title
-        | SettingsTextKind::Heading
-        | SettingsTextKind::Category(_)
-        | SettingsTextKind::Arrow(_) => {
+        SettingsTextKind::Title | SettingsTextKind::Heading | SettingsTextKind::Category(_) => {
             return colors.text(fg, bg);
         }
         SettingsTextKind::Muted => return palette.description,
@@ -1707,9 +1708,6 @@ pub(crate) fn settings_text_color(
             palette.well
         }
         SettingsTextKind::Value(_) if set.hover == Some(SettingsHover::Choice(index)) => {
-            settings_pressable(bg)
-        }
-        SettingsTextKind::Value(_) if matches!(set.hover, Some(SettingsHover::ChoiceStep(hovered, _)) if hovered == index) => {
             settings_pressable(bg)
         }
         SettingsTextKind::Value(_) if !switch && set.hover == Some(SettingsHover::Value(index)) => {
@@ -1741,6 +1739,79 @@ pub(crate) fn settings_text_color(
         SettingsTextKind::Reset(_) if row.reset != Some(true) => colors.muted(fg, surface),
         _ => colors.text(fg, surface),
     }
+}
+
+/// One chevron the Settings panel draws: `icon` centred in `rect`, in `ink`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SettingsChevron {
+    pub(crate) icon: super::header_icons::HeaderIcon,
+    pub(crate) rect: Rect4,
+    pub(crate) ink: Rgb,
+}
+
+/// Every chevron in the panel: the category strip's arrows, in their boxes,
+/// and a stepping choice's `‹` and `›`, each centred in its step zone. They
+/// are drawn as icons rather than text, so they keep one size and weight
+/// whatever the font, and sit where the pointer acts on them.
+///
+/// Each keeps the label floor against what it sits on: the panel, or a
+/// pressed fill where the pointer is over its zone or its whole chip. A
+/// choice that does not apply is muted like its value.
+pub(crate) fn settings_chevrons(
+    set: &SettingsOverlay,
+    layout: &SettingsLayout,
+    theme: &kettle_config::Theme,
+    colors: &mut super::chrome::Colors,
+) -> Vec<SettingsChevron> {
+    use super::header_icons::HeaderIcon;
+    let (fg, bg) = (theme.foreground, theme.background);
+    let icon = |dir: i32| {
+        if dir < 0 {
+            HeaderIcon::ChevronLeft
+        } else {
+            HeaderIcon::ChevronRight
+        }
+    };
+    let mut chevrons = Vec::new();
+    for (next, arrow) in [
+        (false, layout.category_previous),
+        (true, layout.category_next),
+    ] {
+        if let Some((_, rect)) = arrow {
+            let surface = if set.hover == Some(SettingsHover::Arrow(next)) {
+                settings_pressable(bg)
+            } else {
+                bg
+            };
+            chevrons.push(SettingsChevron {
+                icon: icon(if next { 1 } else { -1 }),
+                rect,
+                ink: colors.text(fg, surface),
+            });
+        }
+    }
+    for row in &layout.rows {
+        let Some(data) = set.rows.get(row.index).filter(|data| data.steps()) else {
+            continue;
+        };
+        for dir in [-1, 1] {
+            let pressed = matches!(
+                set.hover,
+                Some(SettingsHover::ChoiceStep(index, step)) if index == row.index && step == dir
+            ) || set.hover == Some(SettingsHover::Choice(row.index));
+            let surface = if pressed { settings_pressable(bg) } else { bg };
+            chevrons.push(SettingsChevron {
+                icon: icon(dir),
+                rect: row.choice_step_rect(dir),
+                ink: if data.disabled {
+                    colors.muted(fg, surface)
+                } else {
+                    colors.text(fg, surface)
+                },
+            });
+        }
+    }
+    chevrons
 }
 
 /// Whether a switch's knob sits at its right end: switched on, even where
@@ -1932,18 +2003,15 @@ pub(crate) fn settings_row_surfaces(
     } else {
         shape(row.chip_rect, fill, control, scale, 4.0 * scale);
     }
-    if let Some(dir) = choice_step {
-        let (x, y, w, h) = row.chip_rect;
-        let zone = h.max(w * 0.28).min(w * 0.40);
-        let sx = if dir < 0 { x } else { x + w - zone };
-        let step_rect = (
-            sx + scale,
-            y + scale,
-            (zone - 2.0 * scale).max(0.0),
-            (h - 2.0 * scale).max(0.0),
-        );
+    if let Some(dir) = choice_step.filter(|_| data.steps()) {
         let step_fill = settings_pressable(bg);
-        shape(step_rect, step_fill, step_fill, 0.0, 3.0 * scale);
+        shape(
+            inset(row.choice_step_rect(dir), scale),
+            step_fill,
+            step_fill,
+            0.0,
+            3.0 * scale,
+        );
     }
     if switch {
         let (x, y, w, h) = row.chip_rect;
@@ -2043,10 +2111,7 @@ pub(crate) fn shape_settings_text(
     use std::hash::{Hash, Hasher};
     let title = item.kind == SettingsTextKind::Title;
     let bold = title
-        || matches!(
-            item.kind,
-            SettingsTextKind::Heading | SettingsTextKind::Arrow(_)
-        )
+        || item.kind == SettingsTextKind::Heading
         || (matches!(item.kind, SettingsTextKind::Label(_))
             && style.family == kettle_config::font::FAMILY);
     let factor = if title { 1.2 } else { 1.0 };

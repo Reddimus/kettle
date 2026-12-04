@@ -1312,7 +1312,9 @@ impl App {
                 }
             }
             kettle_render::SettingsHit::Field(visible_idx) => {
-                let choice_dir = if is_click && dir == 1 {
+                // A chevron steps the way it points, whichever button
+                // pressed it; elsewhere a right click steps back.
+                let choice_dir = if is_click {
                     layout.choice_click_direction(&set, visible_idx, (mx, my))
                 } else {
                     None
@@ -1341,27 +1343,15 @@ impl App {
                             nav.field = f;
                             nav.capturing = false;
                         }
-                        // Keybind + text rows ACTIVATE on click (dir 0 — capture /
-                        // open prompt); a wheel just focuses them. A click on the
-                        // Theme row opens the theme picker, and a wheel steps it.
-                        // Choice chevron clicks step left (-1) or right (+1).
-                        let field = &cats[cat].fields[f];
-                        let activate =
-                            crate::settings::is_keybind(field) || crate::settings::is_text(field);
-                        if activate {
-                            if is_click {
-                                self.settings_adjust(ws, &cats, cat, f, 0);
-                            }
-                        } else if is_click && crate::settings::opens_theme_picker(field) {
-                            self.settings_adjust(ws, &cats, cat, f, 0);
-                        } else if !is_click
-                            && (matches!(field.kind, crate::settings::FieldKind::Toggle)
-                                || !chip_hit)
+                        let pointer = SettingsFieldPointer {
+                            is_click,
+                            dir,
+                            choice_dir,
+                            chip_hit,
+                        };
+                        if let Some(dir) = settings_field_pointer_dir(&cats[cat].fields[f], pointer)
                         {
-                            // Never flip switches on wheel, and only step non-toggle
-                            // values when the wheel lands directly inside their chip.
-                        } else {
-                            self.settings_adjust(ws, &cats, cat, f, choice_dir.unwrap_or(dir));
+                            self.settings_adjust(ws, &cats, cat, f, dir);
                         }
                     }
                 }
@@ -5454,5 +5444,52 @@ pub(super) fn edit_modal_field<F: crate::clipboard::SelectionFallback>(
         handled,
         refused: refused.take(),
         later: later.take(),
+    }
+}
+
+/// A pointer event on a focused, applicable Settings field.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SettingsFieldPointer {
+    /// A press, not a wheel notch.
+    pub(super) is_click: bool,
+    /// The press's or the notch's own direction: `1` for a primary click or
+    /// a notch down, `-1` for a secondary click or a notch up.
+    pub(super) dir: i32,
+    /// The step zone a primary click landed in on a stepping choice: `-1`
+    /// on its `‹`, `1` on its `›` ([`kettle_render::SettingsLayout::choice_click_direction`]).
+    pub(super) choice_dir: Option<i32>,
+    /// The event landed inside the field's value chip.
+    pub(super) chip_hit: bool,
+}
+
+/// What a pointer event on a Settings field does: `Some(dir)` adjusts it
+/// with `dir` (`0` activates), `None` only focuses it.
+///
+/// Keybind and text rows activate on a click (capture, or the inline
+/// prompt); a wheel just focuses them. A click on the Theme row opens the
+/// theme picker, except on its chevrons, which step the theme as on any
+/// other choice. A wheel never flips a switch, and steps another value only
+/// inside its chip.
+pub(super) fn settings_field_pointer_dir(
+    field: &crate::settings::Field,
+    pointer: SettingsFieldPointer,
+) -> Option<i32> {
+    let SettingsFieldPointer {
+        is_click,
+        dir,
+        choice_dir,
+        chip_hit,
+    } = pointer;
+    if crate::settings::is_keybind(field) || crate::settings::is_text(field) {
+        return is_click.then_some(0);
+    }
+    if !is_click {
+        let toggle = matches!(field.kind, crate::settings::FieldKind::Toggle);
+        return (!toggle && chip_hit).then_some(dir);
+    }
+    match choice_dir {
+        Some(step) => Some(step),
+        None if crate::settings::opens_theme_picker(field) => Some(0),
+        None => Some(dir),
     }
 }

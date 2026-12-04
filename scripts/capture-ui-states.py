@@ -192,6 +192,10 @@ def assert_geometry(geometry, name: str) -> None:
             inside(row["rect"], settings["content_rect"], "settings row")
             if row.get("reset_rect"):
                 inside(row["reset_rect"], row["rect"], "settings reset")
+            # A stepping choice's `‹` and `›` zones: squares at its chip's ends.
+            for step in row.get("step_rects") or []:
+                inside(step, row["chip_rect"], "settings choice step")
+                assert abs(step["width"] - step["height"]) <= 0.01, "settings choice step is not square"
         groups = settings["groups"]
         row_indices = {row["index"] for row in settings["rows"]}
         starts = [group["first_row"] for group in groups]
