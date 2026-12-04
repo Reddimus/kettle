@@ -232,8 +232,9 @@ pub(super) fn split_divider_highlight_rect(
 }
 
 /// The pane's status line: the selection hint, or else the hovered link's
-/// status, which keeps clear of the link (`hovered_bounds`) and of the row
-/// holding the visible text cursor (`cursor_row`).
+/// status, which keeps clear of the link (`hovered_bounds`) and, where the
+/// pane leaves room, of the row holding the visible text cursor
+/// (`cursor_row`).
 pub(super) fn terminal_pane_status(
     pane: Rect,
     cell: (f32, f32),
