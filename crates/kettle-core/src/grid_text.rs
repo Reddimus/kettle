@@ -472,13 +472,18 @@ mod tests {
             visible_cursor_row(term.grid(), term.mode().contains(TermMode::SHOW_CURSOR))
         };
         assert_eq!(row(&term), Some(0));
-        feed(&mut term, "1\r\n2\r\n3\r\n4\r\n5\r\n$ ");
+        feed(&mut term, "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n$ ");
         assert_eq!(row(&term), Some(3), "the prompt on the bottom row");
         term.scroll_display(Scroll::Delta(1));
         assert_eq!(row(&term), None, "scrolled back past the cursor's row");
         term.scroll_display(Scroll::Bottom);
         feed(&mut term, "\x1b[2;5H");
         assert_eq!(row(&term), Some(1));
+        term.scroll_display(Scroll::Delta(2));
+        assert_eq!(row(&term), Some(3), "scrolled back two rows, still in view");
+        term.scroll_display(Scroll::Delta(1));
+        assert_eq!(row(&term), None);
+        term.scroll_display(Scroll::Bottom);
         feed(&mut term, "\x1b[?25l");
         assert_eq!(row(&term), None, "hidden by DEC ?25");
         feed(&mut term, "\x1b[?25h");
