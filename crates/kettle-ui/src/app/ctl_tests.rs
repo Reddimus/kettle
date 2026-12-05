@@ -196,7 +196,7 @@ fn ctl_side_buttons_report_like_the_physical_ones() {
         extra_mouse_sgr(MouseButton::Forward)
     );
     assert_eq!(button("left"), Ok(0));
-    let sgr = |code| crate::input::mouse_encode(true, code, true, false, 0, 0, Default::default());
+    let sgr = |code| crate::input::mouse_encode(crate::input::MouseEncoding::Sgr, code, true, false, 0, 0, Default::default());
     assert_eq!(sgr(button("back").unwrap()), b"\x1b[<128;1;1M");
 }
 

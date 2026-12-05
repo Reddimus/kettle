@@ -764,7 +764,7 @@ impl App {
         let mode = self
             .pane_mode(ws, pane_id)
             .unwrap_or(kettle_core::TermMode::empty());
-        let (track, sgr) = input::mouse_tracking(mode);
+        let (track, encoding) = input::mouse_tracking(mode);
         if track == input::MouseTracking::Off {
             return MouseReport::Declined;
         }
@@ -803,7 +803,7 @@ impl App {
         if !Self::motion_should_report(motion, last, (row, col)) {
             return MouseReport::Swallowed;
         }
-        let seq = input::mouse_encode(sgr, btn, pressed, motion, col, row, ws.mods);
+        let seq = input::mouse_encode(encoding, btn, pressed, motion, col, row, ws.mods);
         let Some(pane) = ws.mux.panes.get(&pane_id) else {
             return MouseReport::Declined;
         };
