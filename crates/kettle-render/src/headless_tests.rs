@@ -6571,6 +6571,16 @@ fn menu_shortcut_hints_read_clearly_and_dim_with_disabled_rows() {
             "{what}: label {label:.2}:1 quieter than its hint {hint:.2}:1"
         );
     }
+    // A fixed panel keeps its shortcut ink in the same place as the grid narrows.
+    let hint = |frame: &image::RgbaImage| {
+        image::imageops::crop_imm(frame, 200, (ay + 2.0 * row_h + 1.0) as u32, 158,
+            (row_h - 2.0) as u32).to_image()
+    };
+    let mut narrow = cfg.clone();
+    narrow.cell_width = 0.5;
+    renderer.set_cell_scale(0.5, cfg.cell_height);
+    let narrowed = capture(&mut renderer, &narrow, &[pane(&snap, 480, 200)], &overlay);
+    assert!(hint(&frame) == hint(&narrowed), "the shortcut moved when grid cells narrowed");
     // On the same panel a disabled row's hint stays well below an enabled
     // one; the loop proved both are drawn in these colours.
     let panel = theme.background;

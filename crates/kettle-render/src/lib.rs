@@ -1073,6 +1073,7 @@ impl Renderer {
             } else {
                 0.0
             };
+        let menu_cw = self.overlay_text_cell_width();
         // The chrome-label caches below compare TEXT only, which is sound while
         // the font family is stable, so invalidate them all once when it
         // changes (config reload with a new `font-family`).
@@ -3675,7 +3676,7 @@ impl Renderer {
                 // The App's clamped width is authoritative when present; all
                 // render passes share this helper so text, chrome, and hit testing
                 // cannot drift by a fractional cell after ellipsis.
-                let panel_w = context_menu_panel_width(menu, cw);
+                let panel_w = context_menu_panel_width(menu, menu_cw);
                 let accent = self.ui_accent(cfg, theme);
                 let linear = self.config.format.is_srgb();
                 self.context_menu_match_keys.resize(row_count, 0);
@@ -3799,7 +3800,7 @@ impl Renderer {
                 .and_then(|menu| {
                     Some((
                         menu.picker_footer.as_ref()?,
-                        menu.picker_footer_layout(&overlay.tr, (cw, ch))?,
+                        menu.picker_footer_layout(&overlay.tr, (menu_cw, ch))?,
                     ))
                 })
                 .map(|(footer, layout)| {
@@ -5716,13 +5717,13 @@ impl Renderer {
                     menu,
                     theme,
                     accent,
-                    (cw, ch),
+                    (menu_cw, ch),
                     self.scale,
                     &mut self.chrome_colors,
                     linear,
                 );
                 if overlay.picker_scrollbar_active
-                    && overlays::picker_scroll_thumb(menu, (cw, ch), self.scale).is_some()
+                    && overlays::picker_scroll_thumb(menu, (menu_cw, ch), self.scale).is_some()
                     && let Some(thumb) = surfaces.last_mut()
                 {
                     let c = self.chrome_colors.icon(theme.foreground, theme.background);
@@ -5740,21 +5741,24 @@ impl Renderer {
                 menu,
                 theme,
                 accent,
-                cw,
+                menu_cw,
                 ch,
                 &mut self.chrome_colors,
             ));
             let swatches_start = menu_swatches.len() as u32;
             let room = overlays::MENU_SWATCH_SURFACES.saturating_sub(menu_swatches.len());
             menu_swatches.extend(
-                overlays::menu_swatch_surfaces([menu], theme, cw, ch)
+                overlays::menu_swatch_surfaces([menu], theme, menu_cw, ch)
                     .into_iter()
                     .take(room),
             );
             // The theme picker's footer: its divider and underline are flat
             // chrome; its card, squares and marks draw with the swatches.
             let footer_layout = menu.picker_footer.as_ref().and_then(|footer| {
-                Some((footer, menu.picker_footer_layout(&overlay.tr, (cw, ch))?))
+                Some((
+                    footer,
+                    menu.picker_footer_layout(&overlay.tr, (menu_cw, ch))?,
+                ))
             });
             if let Some((footer, layout)) = &footer_layout {
                 let fc =
@@ -5778,9 +5782,10 @@ impl Renderer {
                 swatches: swatches_start..menu_swatches.len() as u32,
             });
             // Row labels, laid out by the same row walk as the chrome.
-            let panel_w = context_menu_panel_width(menu, cw);
+            let panel_w = context_menu_panel_width(menu, menu_cw);
             let mut areas = Vec::new();
-            for (i, (ax, row_y, _, row_h)) in overlays::context_menu_row_rects(menu, (cw, ch)) {
+            for (i, (ax, row_y, _, row_h)) in overlays::context_menu_row_rects(menu, (menu_cw, ch))
+            {
                 let row = &menu.rows[i];
                 if row.separator {
                     continue;
@@ -5817,7 +5822,7 @@ impl Renderer {
                 });
                 // A description, whole or not at all, after the label in the
                 // hint's colour.
-                if let Some(left) = overlays::menu_row_description_left(row, ax, panel_w, cw) {
+                if let Some(left) = overlays::menu_row_description_left(row, ax, panel_w, menu_cw) {
                     let description_fg = if row.enabled {
                         self.chrome_colors.secondary(theme.foreground, background)
                     } else {
@@ -5846,7 +5851,7 @@ impl Renderer {
                         self.chrome_colors.muted(theme.foreground, background)
                     };
                     let hint_w =
-                        unicode_width::UnicodeWidthStr::width(row.hint.as_str()) as f32 * cw;
+                        unicode_width::UnicodeWidthStr::width(row.hint.as_str()) as f32 * menu_cw;
                     areas.push(TextArea {
                         buffer: &self.context_menu_hint_buffers[menu_row_base + i],
                         left: overlays::menu_hint_left(ax, panel_w, hint_w),
