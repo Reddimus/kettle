@@ -360,7 +360,8 @@ file. The caller's thread watches the clock:
   `WorkerUnavailable`.
 - **An exit without a usable reply** says why: 4 (the worker's watchdog) is
   `RenderTimeout`, 9 is `RestartRequired`, a signal (a CPU, file-size or memory
-  limit, or a crash) is `RenderResource`, and anything else, including a
+  limit, a crash, or a playback worker ending its session after its lease
+  lapsed) is `RenderResource`, and anything else, including a
   protocol violation, is `WorkerUnavailable`. While it waits, the caller's
   thread also looks at the worker every 25 ms, so an exit is seen even when
   something the worker started still holds its stdout and no frame comes.

@@ -53,9 +53,10 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) gpu_info: bool,
 
-    /// Check the authenticated stable feed for a newer kettle release and print
-    /// the result, then exit. Bypasses the background throttle and policy; use
-    /// `kettle update` to install an eligible official build.
+    /// Check the authenticated stable feed for a newer kettle release. Print
+    /// the result to stdout, or a diagnostic to stderr and exit 1 on failure.
+    /// Bypasses the background throttle and policy. Use `kettle update`
+    /// to install an eligible official build.
     #[arg(long)]
     pub(crate) check_update: bool,
 
