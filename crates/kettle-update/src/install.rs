@@ -648,12 +648,11 @@ pub fn prepare_process_start() -> Result<ProcessStart, UpdateError> {
             }
         };
         let snapshot = crate::InstallSnapshot::managed(install.clone());
-        match acquire_startup_recovery_lock(&install.prefix)? {
+        match acquire_startup_recovery_lock(&install.prefix) {
             // Every path below this needs to write the prefix too, starting
-            // with the shared running lock. A user who cannot create the
+            // with the shared running lock. A process that cannot use the
             // recovery lock cannot take part in updates at all, so returning
-            // here is the whole correct response. Propagating the error would
-            // fail the launch with "Error: Permission denied" and no window.
+            // here is the whole correct response.
             StartupRecovery::Unavailable => {
                 return Ok(ProcessStart::Ready {
                     guard: RunningInstallGuard { _lock: None },
@@ -827,7 +826,7 @@ fn report_blocked_linux_rollback(
     use std::os::unix::fs::MetadataExt as _;
 
     let install = locate_managed_install_at(executable).ok()?;
-    let StartupRecovery::Held(_lock) = acquire_startup_recovery_lock(&install.prefix).ok()? else {
+    let StartupRecovery::Held(_lock) = acquire_startup_recovery_lock(&install.prefix) else {
         return None;
     };
     let blocked = confirm_committed_transaction(&install.prefix, running)
@@ -883,55 +882,33 @@ fn report_blocked_linux_rollback(
 /// Take the update lock for a best-effort startup recovery pass.
 ///
 /// `Busy` and `Unavailable` both mean "carry on without it", and both are
-/// normal. Another process is already holding the lock, or this user cannot
-/// create it at all.
-///
-/// The second is not hypothetical. `docs/INSTALL.md` documents a system-wide
-/// install under `KETTLE_PREFIX=/usr/local`, which leaves the prefix owned by
-/// root at `0755`. The marker inside is world-readable, so a normal user's
-/// kettle recognizes the install and then cannot create a lock file next to it.
-/// Propagating that error would fail every launch by every non-root user with
-/// `Error: Permission denied (os error 13)` and no window. From a desktop entry
-/// there would not even be a message.
-///
-/// Startup recovery belongs to whoever can write the prefix. If that is not us,
-/// skipping it is the whole correct response.
-#[cfg(any(windows, target_os = "linux"))]
+/// normal: another process holds the lock, or this one cannot open it. A
+/// system-wide install under `KETTLE_PREFIX=/usr/local` (`docs/INSTALL.md`)
+/// leaves the prefix root's at `0755`, a prefix can sit on a read-only
+/// filesystem, and something else can stand where the lock goes. Every kettle
+/// process runs this, `--version` and `kettle ctl` included, so any error
+/// here would fail every launch, from a desktop entry with no message at all.
+/// Startup recovery belongs to whoever can take the lock.
+#[cfg(any(windows, target_os = "linux", test))]
 enum StartupRecovery {
     /// We hold the lock and should run recovery.
     Held(kettle_state::ExclusiveFileLock),
     /// Someone else holds it. They are doing the work; carry on without it.
     Busy,
-    /// This user cannot create it, so cannot take part in updates at all.
+    /// This process cannot open the lock, so cannot take part in updates.
     Unavailable,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-fn acquire_startup_recovery_lock(prefix: &Path) -> Result<StartupRecovery, UpdateError> {
-    match kettle_state::ExclusiveFileLock::try_acquire(&prefix.join(".kettle-update.lock")) {
-        Ok(Some(lock)) => Ok(StartupRecovery::Held(lock)),
-        Ok(None) => Ok(StartupRecovery::Busy),
-        Err(error) if update_lock_unavailable(&error) => {
-            log::debug!(
-                "skipping startup update recovery: {} is not writable by this user",
-                prefix.display()
-            );
-            Ok(StartupRecovery::Unavailable)
-        }
-        Err(error) => Err(UpdateError::Io(error)),
-    }
-}
-
-/// Whether a failure to open the update lock means no process of this user
-/// can hold it: the prefix is not theirs to write, or it is on a read-only
-/// filesystem. Linux checks the mount before permissions, so a read-only
-/// prefix refuses the lock with `EROFS` whoever owns it.
 #[cfg(any(windows, target_os = "linux", test))]
-fn update_lock_unavailable(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-    )
+fn acquire_startup_recovery_lock(prefix: &Path) -> StartupRecovery {
+    match kettle_state::ExclusiveFileLock::try_acquire(&prefix.join(".kettle-update.lock")) {
+        Ok(Some(lock)) => StartupRecovery::Held(lock),
+        Ok(None) => StartupRecovery::Busy,
+        Err(error) => {
+            log::debug!("skipping startup update recovery: {error}");
+            StartupRecovery::Unavailable
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -944,8 +921,7 @@ fn prepare_linux_process_start_at(
         Err(error) => return Ok(crate::InstallSnapshot::unmanaged(&error)),
     };
     let snapshot = crate::InstallSnapshot::managed(install.clone());
-    let StartupRecovery::Held(_update_lock) = acquire_startup_recovery_lock(&install.prefix)?
-    else {
+    let StartupRecovery::Held(_update_lock) = acquire_startup_recovery_lock(&install.prefix) else {
         return Ok(snapshot);
     };
     // Best effort. Every kettle process runs this, `--version`, `--help` and
@@ -7832,31 +7808,24 @@ mod tests {
         ));
     }
 
-    /// A prefix on a read-only filesystem must not stop kettle from starting
-    /// either. Its lock open fails with `EROFS`, not `EACCES`, even when the
-    /// prefix is root's, and every process (`--version` and `kettle ctl`
-    /// included) runs startup recovery, so that error must mean "skip
-    /// recovery" as a permission refusal does, never reach `main`.
     #[test]
-    fn startup_recovery_skips_a_prefix_on_a_read_only_filesystem() {
-        use std::io::{Error, ErrorKind};
-        assert!(update_lock_unavailable(&Error::from(
-            ErrorKind::PermissionDenied
-        )));
-        assert!(update_lock_unavailable(&Error::from(
-            ErrorKind::ReadOnlyFilesystem
-        )));
-        #[cfg(unix)]
-        assert!(update_lock_unavailable(&Error::from_raw_os_error(
-            libc::EROFS
-        )));
-        for kind in [
-            ErrorKind::NotFound,
-            ErrorKind::InvalidData,
-            ErrorKind::Other,
-        ] {
-            assert!(!update_lock_unavailable(&Error::from(kind)), "{kind:?}");
-        }
+    fn startup_recovery_skips_an_unusable_update_lock() {
+        let root = test_tempdir();
+        let lock_path = root.path().join(".kettle-update.lock");
+        let StartupRecovery::Held(lock) = acquire_startup_recovery_lock(root.path()) else {
+            panic!("a writable prefix should yield a lock");
+        };
+        assert!(matches!(
+            acquire_startup_recovery_lock(root.path()),
+            StartupRecovery::Busy
+        ));
+        drop(lock);
+        fs::remove_file(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+        assert!(matches!(
+            acquire_startup_recovery_lock(root.path()),
+            StartupRecovery::Unavailable
+        ));
     }
 
     /// A prefix this user cannot write must not stop kettle from starting.
@@ -7890,15 +7859,41 @@ mod tests {
         match outcome {
             // Not Busy: nobody else holds it. This user cannot make it at all,
             // which is a different answer and the one Windows has to act on.
-            Ok(StartupRecovery::Unavailable) => {}
-            Ok(StartupRecovery::Busy) => {
+            StartupRecovery::Unavailable => {}
+            StartupRecovery::Busy => {
                 panic!("nothing else holds this lock; the refusal was a permission failure")
             }
-            Ok(StartupRecovery::Held(_)) => {
+            StartupRecovery::Held(_) => {
                 panic!("a 0500 directory should not have yielded a lock")
             }
-            Err(error) => panic!("startup must not fail on an unwritable prefix: {error}"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_never_fails_on_an_unusable_update_lock() {
+        let root = test_tempdir();
+        let prefix = root.path().join("install");
+        let executable = prefix.join("bin/kettle");
+        create_linux_install_dir_all(&prefix, &prefix.join("bin"));
+        create_linux_install_dir_all(&prefix, &prefix.join("share/kettle"));
+        fs::write(&executable, b"running kettle").unwrap();
+        fs::write(
+            prefix.join("share/kettle/install.json"),
+            marker_json("2.52.0").unwrap(),
+        )
+        .unwrap();
+        fs::create_dir(prefix.join(".kettle-update.lock")).unwrap();
+        let running = semver::Version::new(2, 52, 0);
+
+        let snapshot = prepare_linux_process_start_at(&executable, &running).unwrap();
+        assert_eq!(snapshot.kind(), crate::decision::InstallKind::Managed);
+
+        let install = locate_managed_install_at(&executable).unwrap();
+        assert!(matches!(
+            prepare_update_transaction(&install, &running),
+            Err(UpdateError::Io(_))
+        ));
     }
 
     #[cfg(target_os = "macos")]

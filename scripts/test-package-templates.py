@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,15 @@ class PackageTemplateTests(unittest.TestCase):
         self.assertIn("official installer-owned Linux x86_64/aarch64 layouts", update)
         self.assertIn("eligible official macOS kettle.app bundles", update)
         self.assertIn("Homebrew-managed copies must update through Homebrew", update)
+
+    def test_manual_lists_every_kettle_exec_exit_code(self) -> None:
+        manual = (ROOT / "packaging/linux/kettle.1").read_text(encoding="utf-8")
+        exec_entry = manual.split(".B kettle exec ", 1)[1].split("Options:", 1)[0]
+        source = (ROOT / "crates/kettle/src/exec.rs").read_text(encoding="utf-8")
+        exit_codes = re.findall(r"^pub const (EXIT_\w+): i32 = (\d+);$", source, re.MULTILINE)
+        self.assertTrue(exit_codes)
+        for name, code in exit_codes:
+            self.assertRegex(exec_entry, rf"\b{code}\b", name)
 
     def seed_package(self, root: Path) -> Path:
         source = root / "source" / "kettle"
