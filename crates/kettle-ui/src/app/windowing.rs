@@ -186,6 +186,7 @@ impl App {
         &self,
         state: kettle_config::WindowState,
         monitor: Option<StartupMonitor>,
+        is_quick: bool,
     ) -> winit::window::WindowAttributes {
         let mut attrs = Window::default_attributes()
             .with_title("kettle")
@@ -223,11 +224,11 @@ impl App {
             attrs = apply_macos_window_chrome(attrs, &self.cfg);
         }
         #[cfg(target_os = "linux")]
-        if linux_titlebar_policy(&self.cfg)
-            && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
-            && desktop_lacks_server_decorations(
-                std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-            )
+        if LinuxFrame::for_backend(
+            &self.cfg,
+            is_quick,
+            std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()),
+        ) == LinuxFrame::Header
         {
             // Kettle draws the header bar; `sync_macos_titlebar` confirms
             // the window really is on Wayland once it exists.
@@ -238,7 +239,7 @@ impl App {
         // the window above other windows. Best-effort per OS; failure
         // modes degrade silently (e.g. Wayland respects compositor
         // rules over our hint).
-        if self.cfg.borderless && !cfg!(target_os = "macos") {
+        if (is_quick || self.cfg.borderless) && !cfg!(target_os = "macos") {
             attrs = attrs.with_decorations(false);
         }
         if self.cfg.always_on_top {
@@ -331,8 +332,13 @@ impl App {
     }
 
     /// Post-creation window setup shared by both window-creation paths.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    pub(super) fn apply_post_create(&self, window: &Window) {
+    pub(super) fn apply_post_create(
+        &self,
+        window: &Window,
+        is_quick: bool,
+        estimated: Option<TitlebarBand>,
+        monitor: Option<StartupMonitor>,
+    ) {
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
         {
@@ -358,6 +364,11 @@ impl App {
                  (winit 0.30 exposes no API for `_NET_WM_STATE_STICKY`); the \
                  window stays on its current workspace"
             );
+        }
+        if is_quick {
+            crate::quick_terminal::native::configure(window);
+        } else {
+            self.correct_startup_titlebar_size(window, estimated, monitor);
         }
     }
 
@@ -408,7 +419,7 @@ impl App {
             (_, s) => s,
         };
         let monitor = startup_monitor(event_loop);
-        let mut attrs = self.window_attributes(state, monitor);
+        let mut attrs = self.window_attributes(state, monitor, is_quick);
         // Load the fonts before the window, as the first window does: a fresh
         // normal window then opens at exactly the configured grid, and the
         // renderer takes the fonts over.
@@ -464,11 +475,7 @@ impl App {
                 return Err(Box::new(open));
             }
         };
-        self.apply_post_create(&window);
-        if is_quick {
-            crate::quick_terminal::native::configure(&window);
-        }
-        self.correct_startup_titlebar_size(&window, startup_titlebar_band, monitor);
+        self.apply_post_create(&window, is_quick, startup_titlebar_band, monitor);
         let native_material =
             crate::native_material::NativeMaterial::install(&window, &self.cfg, self.proxy.clone());
         let size = window.inner_size();
@@ -530,6 +537,7 @@ impl App {
             mux.record_lossless = recording_requested;
         }
         let mut ws = WindowState::new(seq, mux);
+        ws.is_quick_terminal = is_quick;
         ws.window_shown = !should_reveal_after_renderer_init(state);
         ws.renderer = Some(renderer);
         ws.accessibility = Some(accessibility);

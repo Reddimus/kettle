@@ -1294,6 +1294,8 @@ pub(crate) struct WindowState {
     /// Exposed to agents via the ctl API and used as the map key. Never
     /// reused, so an agent holding a seq can't be aliased onto a new window.
     pub(crate) seq: u64,
+    /// Known at creation, before an in-process quick terminal is registered.
+    pub(crate) is_quick_terminal: bool,
     /// Declared BEFORE `window`: the renderer owns the wgpu `Surface` created
     /// from this window, and struct fields drop in declaration order — the
     /// surface must go before the `Arc<Window>` it borrows from.
@@ -2206,6 +2208,7 @@ impl WindowState {
     pub(crate) fn new(seq: u64, mux: Mux) -> Self {
         Self {
             seq,
+            is_quick_terminal: false,
             renderer: None,
             startup_cell: None,
             startup_scale: 1.0,
