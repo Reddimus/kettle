@@ -8,7 +8,10 @@ back to `~/.config/kettle/config` on Unix/macOS and `%APPDATA%\kettle\config` on
 Windows (ignoring MSYS/WSL `HOME` so desktop and shell launches match). Default
 and `--profile` configs require non-world/group-writable parent directories (Kettle
 repairs overly permissive Kettle directories before loading) and reload live on
-save, keeping the previous valid configuration if a reload fails. Passing
+save, keeping the previous valid configuration if a reload fails. On Unix and
+macOS the `kettle` folder may be your own symlink into a dotfiles repository, as
+GNU Stow or `ln -s` makes it, when the link sits in a folder only you can change
+and points straight at a folder of yours, not through another link. Passing
 `--config FILE` trusts that explicit path within a 1 MiB regular-file limit.
 
 ### Syntax

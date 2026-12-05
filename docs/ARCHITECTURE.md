@@ -568,6 +568,13 @@ relative operations; ancestor identities are recorded and the complete chain
 is reopened and revalidated around publication. This keeps steady descriptor
 use O(1) per guard rather than O(path depth) without weakening path-swap checks.
 
+A Unix private path refuses ancestor links except platform root links, such as
+macOS `/tmp`, and the user's own directory link, such as a dotfile manager's
+`~/.config/kettle`. That link must belong to the effective user, have one name,
+sit in a trusted directory others cannot write, and lead without a further link
+to a trusted directory whose every edge is checked before use. The config,
+`session.json` and other private state beside them then work through it.
+
 ### Where the App's code lives
 
 `kettle-ui`'s `App` (`crates/kettle-ui/src/app.rs`) owns every window and
