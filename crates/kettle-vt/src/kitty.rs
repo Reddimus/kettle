@@ -27,7 +27,9 @@ use std::io::Read;
 use base64::Engine;
 
 use crate::graphics_limits::{GraphicsBudget, GraphicsReservation, InFlightReservation};
-use crate::image::{DecodeError, ImageData, Placed, PlacementParams, rgba_bytes};
+use crate::image::{
+    DecodeError, ImageData, Placed, PlacementGeometry, PlacementParams, rgba_bytes,
+};
 
 // All byte/count ceilings come from `GraphicsLimits`; keeping one source of
 // truth prevents the extractor, decoder, and renderer envelopes from drifting.
@@ -880,7 +882,7 @@ impl KittyState {
                 id: (id != 0).then_some(id),
                 placement_id: placement,
                 z,
-                params: Some(placement_params(values)),
+                geometry: PlacementGeometry::Kitty(placement_params(values)),
                 completion: None,
             }),
             PlacementCompletion {
@@ -3810,7 +3812,7 @@ mod tests {
         assert!(matches!(
             put,
             KittyOut::Place(Placed {
-                params: Some(params),
+                geometry: PlacementGeometry::Kitty(params),
                 ..
             }) if params == expected
         ));
@@ -3819,7 +3821,7 @@ mod tests {
         assert!(matches!(
             transmitted,
             KittyOut::Place(Placed {
-                params: Some(params),
+                geometry: PlacementGeometry::Kitty(params),
                 ..
             }) if params == expected
         ));

@@ -2192,7 +2192,7 @@ impl Extractor {
                     std::str::from_utf8(&seq)
                         .ok()
                         .and_then(|body| iterm::decode_with_budget(body, &self.budget))
-                        .map(|i| R::Img(Placed::plain(i)))
+                        .map(R::Img)
                         .unwrap_or(R::None)
                 } else {
                     R::None
