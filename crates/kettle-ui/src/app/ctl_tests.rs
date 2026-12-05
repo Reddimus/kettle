@@ -385,7 +385,9 @@ fn control_pane_drag_arms_moves_and_drops_a_pane() {
         winit::dpi::PhysicalPosition::new((source.0 + 10.0) as f64, (source.1 + 10.0) as f64);
     super::arm_pane_drag(&mut ws, moving);
     assert!(ws.pane_drag.is_some());
-    ws.cursor.x += 1.0;
+    // A 20-pixel motion is inside the 12-point slop at 2x.
+    ws.startup_scale = 2.0;
+    ws.cursor.x += 20.0;
     super::update_pane_drag(&mut ws, area);
     assert!(
         !ws.pane_drag.as_ref().unwrap().live,

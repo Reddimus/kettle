@@ -1792,16 +1792,8 @@ pub(super) fn selection_kind(clicks: u8, alt: bool) -> kettle_core::SelectionTyp
     }
 }
 
-/// Pixel distance a held per-pane-titlebar press must move before it becomes a
-/// pane drag rather than a click.
-///
-/// A flat constant, unlike [`tab_reorder_drag_threshold_px`], because the
-/// competing gesture is different: a tab press competes with a reorder along a
-/// strip whose height sets the natural scale, while a titlebar press competes
-/// with "click again to rename". Renaming is the destructive-to-undo one, so the
-/// slop is generous enough that ordinary hand jitter during a double click never
-/// picks the pane up.
-const PANE_DRAG_THRESHOLD_PX: f32 = 12.0;
+/// A titlebar press can drift this many logical points before it starts a drag.
+const PANE_DRAG_THRESHOLD_PT: f32 = 12.0;
 
 pub(super) fn update_pane_drag(ws: &mut WindowState, area: Rect) -> bool {
     if ws.pane_drag.is_none() {
@@ -1810,8 +1802,12 @@ pub(super) fn update_pane_drag(ws: &mut WindowState, area: Rect) -> bool {
     let (cx, cy) = (ws.cursor.x as f32, ws.cursor.y as f32);
     let (ox, oy) = ws.pane_drag.as_ref().map(|d| d.origin).unwrap_or((cx, cy));
     let (dx, dy) = (cx - ox, cy - oy);
+    let scale = ws
+        .window
+        .as_ref()
+        .map_or(ws.startup_scale, |window| window.scale_factor() as f32);
     let live = ws.pane_drag.as_ref().is_some_and(|d| d.live)
-        || (dx * dx + dy * dy).sqrt() > PANE_DRAG_THRESHOLD_PX;
+        || (dx * dx + dy * dy).sqrt() > PANE_DRAG_THRESHOLD_PT * scale;
     let moving = ws.pane_drag.as_ref().map(|d| d.pane);
     // Computed before the &mut borrow below: `pane_rect_at`
     // needs `&ws.mux` and the write needs `&mut ws.pane_drag`.
