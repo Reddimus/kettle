@@ -1695,49 +1695,12 @@ impl App {
             Key::Named(NamedKey::Enter) => {
                 self.apply_title_edit(ws);
             }
-            Key::Named(NamedKey::Backspace) => {
-                if let Some(state) = ws.editing_title.as_mut() {
-                    crate::modal_input::backspace(&mut state.input);
-                }
-            }
-            Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
-                if let Some(pasted) = self.modal_clipboard_text(ws)
-                    && let Some(state) = ws.editing_title.as_mut()
-                {
-                    crate::modal_input::push_text(&mut state.input, &pasted);
-                }
-            }
             _ => {
                 if let Some(s) = crate::modal_input::accept_text(text, ws.mods)
                     && let Some(state) = ws.editing_title.as_mut()
                 {
                     crate::modal_input::push_text(&mut state.input, s);
                 }
-            }
-        }
-    }
-
-    /// Clipboard text for a modal field. The shared editor bounds and
-    /// normalizes it. The field's own paste chord arm reads through here; the
-    /// chord itself reaches the shared editor first (`modal_editor_key`),
-    /// which reads the same way.
-    pub(super) fn modal_clipboard_text(&mut self, ws: &mut WindowState) -> Option<String> {
-        if ws.clipboard_wait.is_some() {
-            return None;
-        }
-        let modal = top_modal(ws);
-        match self.clipboard.as_mut()?.text_for_user() {
-            crate::clipboard::UserRead::Now(pasted) => {
-                field_text(pasted).unwrap_or_else(|reason| {
-                    self.notify_paste_refused(reason);
-                    None
-                })
-            }
-            crate::clipboard::UserRead::Later(answer) => {
-                if let Some(modal) = modal {
-                    self.await_clipboard(ws, Wait::Field { modal, answer });
-                }
-                None
             }
         }
     }
@@ -2036,10 +1999,6 @@ impl App {
                 ws.palette_input = None;
                 self.reset_blink_phase(ws);
             }
-            Key::Named(NamedKey::Backspace) => {
-                crate::modal_input::backspace(q);
-                *sel = 0;
-            }
             // Tab and Shift+Tab step as ↓ and ↑ do.
             Key::Named(NamedKey::Tab) => {
                 let n = kettle_config::palette::rank_entries(q, &cmds, &self.ui_text).len();
@@ -2059,14 +2018,6 @@ impl App {
                 ws.palette_input = None;
                 if let Some(a) = action {
                     self.handle_action(ws, a, event_loop);
-                }
-            }
-            Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
-                if let Some(pasted) = self.modal_clipboard_text(ws)
-                    && let Some((q, sel)) = ws.palette_input.as_mut()
-                    && crate::modal_input::push_text(q, &pasted)
-                {
-                    *sel = 0;
                 }
             }
             _ => {
@@ -2855,14 +2806,6 @@ impl App {
                     w.request_redraw();
                 }
             }
-            Key::Named(NamedKey::Backspace) => {
-                if let Some(e) = ws.settings_text_edit.as_mut() {
-                    crate::modal_input::backspace(&mut e.buf);
-                }
-                if let Some(w) = &ws.window {
-                    w.request_redraw();
-                }
-            }
             Key::Named(NamedKey::Enter) => {
                 if let Some(e) = ws.settings_text_edit.as_ref() {
                     let val = e.buf.trim().to_string();
@@ -2877,16 +2820,6 @@ impl App {
                     }
                     ws.settings_text_edit = None;
                     self.reload_config(ws);
-                }
-            }
-            Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
-                if let Some(pasted) = self.modal_clipboard_text(ws)
-                    && let Some(e) = ws.settings_text_edit.as_mut()
-                {
-                    crate::modal_input::push_text(&mut e.buf, &pasted);
-                    if let Some(w) = &ws.window {
-                        w.request_redraw();
-                    }
                 }
             }
             _ => {
@@ -2937,10 +2870,6 @@ impl App {
                 ws.layout_picker_input = None;
                 self.reset_blink_phase(ws);
             }
-            Key::Named(NamedKey::Backspace) => {
-                crate::modal_input::backspace(q);
-                *sel = 0;
-            }
             // Tab and Shift+Tab step as ↓ and ↑ do.
             Key::Named(NamedKey::Tab) => {
                 let n = rank_layouts(q, layouts).len();
@@ -2990,14 +2919,6 @@ impl App {
                     {
                         log::warn!("layout picker: reaper failed to start: {error}");
                     }
-                }
-            }
-            Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
-                if let Some(pasted) = self.modal_clipboard_text(ws)
-                    && let Some((q, sel)) = ws.layout_picker_input.as_mut()
-                    && crate::modal_input::push_text(q, &pasted)
-                {
-                    *sel = 0;
                 }
             }
             _ => {
@@ -3071,10 +2992,6 @@ impl App {
                 ws.theme_picker_input = None;
                 self.reset_blink_phase(ws);
             }
-            Key::Named(NamedKey::Backspace) => {
-                crate::modal_input::backspace(&mut state.query);
-                state.selected = 0;
-            }
             // Tab switches sides when the picker has them (see `theme_picker_tab`).
             Key::Named(NamedKey::Tab) => match theme_picker_tab(save_key, ws.mods.shift_key()) {
                 ThemePickerTab::Side(slot) => self.switch_theme_slot(ws, slot),
@@ -3093,14 +3010,6 @@ impl App {
                 ws.theme_picker_input = None;
                 if let Some(name) = pick {
                     self.commit_theme(ws, name, plan);
-                }
-            }
-            Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
-                if let Some(pasted) = self.modal_clipboard_text(ws)
-                    && let Some(state) = ws.theme_picker_input.as_mut()
-                    && crate::modal_input::push_text(&mut state.query, &pasted)
-                {
-                    state.selected = 0;
                 }
             }
             _ => {
@@ -3178,12 +3087,6 @@ impl App {
                 ws.ssh_input = None;
                 self.reset_blink_phase(ws);
             }
-            Key::Named(NamedKey::Backspace) => {
-                if let Some((query, selected)) = ws.ssh_input.as_mut() {
-                    crate::modal_input::backspace(query);
-                    *selected = 0;
-                }
-            }
             Key::Named(NamedKey::Tab) => {
                 // Complete to the highlighted host or alias, not merely the
                 // first fuzzy result, so keyboard navigation and the input line
@@ -3219,14 +3122,6 @@ impl App {
                 // that explains it; an empty launcher has closed.
                 Some(SshEnter::Invalid) | None => {}
             },
-            Key::Character(s) if crate::modal_input::is_paste_chord(Some(s.as_str()), ws.mods) => {
-                if let Some(pasted) = self.modal_clipboard_text(ws)
-                    && let Some((query, selected)) = ws.ssh_input.as_mut()
-                    && crate::modal_input::push_text(query, &pasted)
-                {
-                    *selected = 0;
-                }
-            }
             _ => {
                 // Modifier filtering, control-character filtering and the byte
                 // cap all live in `modal_input` now, shared with the palette,

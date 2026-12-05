@@ -74,6 +74,33 @@ const FIELDS: [ModalKind; 6] = [
 ];
 
 #[test]
+fn modal_backspace_and_paste_edit_the_active_field() {
+    for kind in FIELDS {
+        let mut ws = field(kind);
+        *modal_editor_mut(&mut ws).unwrap() = "a\u{1f469}\u{200d}\u{1f680}".into();
+        assert!(modals::edit_modal_text(
+            &mut ws,
+            &Key::Named(NamedKey::Backspace),
+            || panic!("unexpected clipboard read"),
+            |_| false
+        ));
+        assert_eq!(modal_editor(&ws).unwrap().text(), "a", "{kind:?}");
+        ws.mods = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        assert!(modals::edit_modal_text(
+            &mut ws,
+            &Key::Character("v".into()),
+            || Some("clip".into()),
+            |_| false
+        ));
+        assert_eq!(modal_editor(&ws).unwrap().text(), "aclip", "{kind:?}");
+    }
+}
+
+#[test]
 fn review_settings_rejects_oversized_initial_paths() {
     let cap = crate::modal_input::MAX_MODAL_INPUT_BYTES;
     for path in ["x".repeat(cap + 1), "\u{e9}".repeat(cap / 2 + 1)] {

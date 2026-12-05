@@ -232,15 +232,7 @@ fn every_modal_text_field_routes_through_the_shared_input_rules() {
             "{name} must append through modal_input::push_text so the \
                  byte cap and control-character filter apply"
         );
-        assert!(
-            body.contains("crate::modal_input::backspace("),
-            "{name} must delete through modal_input::backspace so a \
-                 grapheme cluster leaves whole"
-        );
-        assert!(
-            body.contains("crate::modal_input::is_paste_chord("),
-            "{name} must honour the platform paste chord"
-        );
+
     }
 }
 
