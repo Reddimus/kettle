@@ -254,8 +254,9 @@ impl App {
         }
     }
 
-    /// A closed window's held, pending and queued notifications go with it.
-    pub(super) fn forget_window_notifications(&mut self, window: u64) {
+    /// Release the update toast and discard held or in-flight program notifications.
+    pub(super) fn close_window_notifications(&mut self, window: u64) {
+        self.close_update_toast_window(window);
         self.notification_router.forget_window(window);
         self.notification_pending.forget_window(window);
     }

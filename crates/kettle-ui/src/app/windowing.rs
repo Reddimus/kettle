@@ -1532,7 +1532,7 @@ impl App {
                 // session reflects the post-merge window set (the close-path
                 // pairing every other close keeps).
                 self.save_session(ws);
-                self.close_update_toast_window(torn.seq);
+                self.close_window_notifications(torn.seq);
                 drop(torn);
             } else {
                 self.windows.insert(td.seq, torn);
@@ -3174,8 +3174,7 @@ impl App {
                 self.quick_terminal.slide = None;
                 self.quick_terminal.focus_check = None;
             }
-            self.close_update_toast_window(seq);
-            self.forget_window_notifications(seq);
+            self.close_window_notifications(seq);
             // A dying window that is the torn window or the manual-follow
             // capture holder takes its drag with it. Abandon eagerly (clears
             // the latched preview on the still-mapped target and restores

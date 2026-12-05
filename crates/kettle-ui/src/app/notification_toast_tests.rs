@@ -88,7 +88,15 @@ fn program_notifications_route_to_the_focused_window_or_the_desktop() {
     assert!(src.contains("UserEvent::DesktopNotificationFailed => self.receive_failed_desktop_notifications(),"));
     assert!(src.contains("crate::on_desktop_notification_failure(move || {"));
     // A closed window's pending and held notifications go with it.
-    assert!(src.contains("self.forget_window_notifications(seq);"));
+    assert!(production_fn(&src, "finish_window_dispatch").contains("self.close_window_notifications(seq);"));
+    let close = production_fn(&src, "close_window_notifications");
+    for cleanup in [
+        "self.close_update_toast_window(window);",
+        "self.notification_router.forget_window(window);",
+        "self.notification_pending.forget_window(window);",
+    ] {
+        assert!(close.contains(cleanup), "{cleanup}");
+    }
 }
 
 /// Plain Escape over a visible notification toast dismisses the toast on
