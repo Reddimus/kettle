@@ -493,7 +493,7 @@ pub fn list_layouts() -> Vec<String> {
 /// The synchronous `kettle --check-update` path. Fetches and verifies the
 /// signed manifest from the latest GitHub release once, bypassing the
 /// `update-check-interval-hours` throttle (default 24h) because the user asked
-/// explicitly. Returns a human-readable line for the `kettle` bin to print.
-pub fn check_for_update_cli() -> String {
+/// explicitly. Returns a report or diagnostic for the `kettle` bin to print.
+pub fn check_for_update_cli() -> Result<String, String> {
     update_check::run_blocking_check(env!("CARGO_PKG_VERSION"))
 }

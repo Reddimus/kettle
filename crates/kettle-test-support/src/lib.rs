@@ -14,9 +14,9 @@ use std::path::Path;
 ///
 /// Predicates that cannot hold outside tests are removed; mixed predicates such
 /// as `any(unix, test)` remain. The lightweight item parser does not support a
-/// braced macro in return-type position or test attributes on fields/match
-/// arms. It panics on unsupported or unlexable input rather than returning a
-/// slice that may still contain the test module.
+/// braced macro in return-type position or test attributes on private named
+/// fields or match arms. It panics on unsupported or unlexable input rather
+/// than returning a slice that may still contain the test module.
 pub fn production_source(src: &str) -> String {
     let normalized = src.replace("\r\n", "\n");
     strip_test_items(&normalized).unwrap_or_else(|()| {
@@ -451,18 +451,27 @@ fn find_item_end(bytes: &[u8], mut cursor: usize) -> Result<usize, ()> {
         return Err(());
     }
 
-    // Unit and tuple variants have neither a body nor a semicolon.
-    if let Some((_, end)) = identifier(bytes, cursor) {
+    let mut is_public_field = false;
+    if let Some((word, end)) = identifier(bytes, cursor) {
         let mut end = skip_trivia(bytes, end)?;
         if bytes.get(end) == Some(&b'(') {
             end = matching_delimiter_end(bytes, end, b'(', b')')?;
             end = skip_trivia(bytes, end)?;
         }
+        // Unit and tuple variants have neither a body nor a semicolon.
         match bytes.get(end) {
             Some(b',') => return Ok(end + 1),
             Some(b'}') => return Ok(end),
             Some(b'=') => return Err(()),
             _ => {}
+        }
+        // Visibility distinguishes a field declaration from an initializer.
+        if word == b"pub"
+            && let Some((_, name_end)) = identifier(bytes, end)
+        {
+            let after_name = skip_trivia(bytes, name_end)?;
+            is_public_field =
+                bytes.get(after_name) == Some(&b':') && bytes.get(after_name + 1) != Some(&b':');
         }
     }
 
@@ -498,7 +507,7 @@ fn find_item_end(bytes: &[u8], mut cursor: usize) -> Result<usize, ()> {
         if !requires_semicolon
             && paren_depth == 0
             && bracket_depth == 0
-            && angle_depth > 0
+            && (angle_depth > 0 || is_public_field)
             && bytes[cursor] == b'{'
         {
             cursor = matching_brace_end(bytes, cursor)?;
@@ -539,12 +548,19 @@ fn find_item_end(bytes: &[u8], mut cursor: usize) -> Result<usize, ()> {
             {
                 return Ok(cursor + 1);
             }
+            b',' if is_public_field
+                && paren_depth == 0
+                && bracket_depth == 0
+                && angle_depth == 0 =>
+            {
+                return Ok(cursor + 1);
+            }
             b'}' if paren_depth == 0
                 && bracket_depth == 0
                 && brace_depth == 0
                 && angle_depth == 0 =>
             {
-                return Err(());
+                return if is_public_field { Ok(cursor) } else { Err(()) };
             }
             _ => {}
         }
@@ -1286,6 +1302,15 @@ mod tests {
         assert_eq!(
             production_source(src),
             "trait Example {\n\n    fn keep();\n}\n"
+        );
+    }
+
+    #[test]
+    fn removes_public_test_fields_and_keeps_neighboring_fields() {
+        let src = "struct Metrics {\n    #[cfg(test)]\n    pub(super) ink: Option<(u32, u32)>,\n    pub bounds: u32,\n    #[cfg(test)]\n    pub faces: Result<u32, u32>\n}\n";
+        assert_eq!(
+            production_source(src),
+            "struct Metrics {\n\n    pub bounds: u32,\n}\n"
         );
     }
 

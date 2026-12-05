@@ -15,8 +15,11 @@ const OUTER_GRACE: Duration = Duration::from_secs(10);
 const PIPE_GRACE: Duration = Duration::from_millis(250);
 const KILL_GRACE: Duration = Duration::from_millis(250);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn capture(opts: ExecOpts, cancelled: Option<&AtomicBool>) -> (i32, String) {
+    if let Err(error) = super::resolve_exec_cwd(opts.cwd.as_deref()) {
+        return (EXIT_INTERNAL, format!("kettle exec: {error}\n"));
+    }
     let mut command = command(&opts);
     supervise(
         &mut command,
@@ -554,6 +557,23 @@ mod tests {
                 assert!(!marker.exists());
             },
         );
+    }
+
+    #[test]
+    fn supervisor_rejects_an_empty_cwd_with_a_diagnostic() {
+        let opts = ExecOpts {
+            argv: vec!["true".into()],
+            cols: 80,
+            rows: 24,
+            cwd: Some("".into()),
+            timeout: None,
+            mode: OutputMode::Raw,
+            record: None,
+            forward_stdin: false,
+        };
+        let (code, output) = capture(opts, None);
+        assert_eq!(code, EXIT_INTERNAL, "{output}");
+        assert!(output.contains("invalid --cwd"), "{output}");
     }
 
     #[test]

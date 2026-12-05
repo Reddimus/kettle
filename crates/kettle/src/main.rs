@@ -957,7 +957,13 @@ fn main() -> anyhow::Result<()> {
     }
     if cli.check_update {
         // One-shot deliberate check (no throttle, no event loop).
-        println!("{}", kettle_ui::check_for_update_cli());
+        match kettle_ui::check_for_update_cli() {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
         return Ok(());
     }
     if cli.check_config {
@@ -1213,12 +1219,7 @@ fn main() -> anyhow::Result<()> {
         // comfortably under the limit; every realistic screenshot fits.
         let cols = cli.cols.clamp(20, 400);
         let rows = cli.rows.clamp(8, 200);
-        // `capture_png_with` may shrink (cols, rows) further to fit
-        // the GPU texture limit at the active font size; show what
-        // was actually rendered, with a hint when it differs from the
-        // request so the user notices their cli args didn't fully
-        // apply.
-        let (actual_cols, actual_rows) = kettle_render::capture_png_with_annotation(
+        let actual = kettle_render::capture_png_with_annotation(
             &cfg,
             cols,
             rows,
@@ -1226,16 +1227,10 @@ fn main() -> anyhow::Result<()> {
             scene,
             cli.annotate.as_deref(),
         )?;
-        if actual_cols == cols && actual_rows == rows {
-            println!("wrote {} ({cols}×{rows} cells)", out.display());
-        } else {
-            println!(
-                "wrote {} ({actual_cols}×{actual_rows} cells — \
-                 capped from {cols}×{rows} for GPU texture limit at \
-                 current font size)",
-                out.display()
-            );
-        }
+        println!(
+            "{}",
+            screenshot_summary(out, (cli.cols, cli.rows), (cols, rows), actual)
+        );
         return Ok(());
     }
 
@@ -1414,6 +1409,32 @@ fn main() -> anyhow::Result<()> {
         media: media_client().map(std::sync::Arc::new),
         update_install,
     })
+}
+
+fn screenshot_summary(
+    path: &std::path::Path,
+    requested: (u32, u32),
+    clamped: (u32, u32),
+    actual: (u32, u32),
+) -> String {
+    use std::fmt::Write as _;
+
+    let (cols, rows) = actual;
+    let mut summary = format!("wrote {} ({cols}×{rows} cells", path.display());
+    if actual != requested {
+        let (requested_cols, requested_rows) = requested;
+        let verb = if cols > requested_cols || rows > requested_rows {
+            "adjusted"
+        } else {
+            "capped"
+        };
+        let _ = write!(summary, " — {verb} from {requested_cols}×{requested_rows}");
+        if actual != clamped {
+            summary.push_str(" for GPU texture limit at current font size");
+        }
+    }
+    summary.push(')');
+    summary
 }
 
 /// This build's identity as its media worker must report it: the crate
@@ -2653,6 +2674,27 @@ mod tests {
         assert!(git.is_empty() || !git.contains(id.source_hash.as_str()));
     }
     use clap::Parser;
+
+    #[test]
+    fn screenshot_summary_reports_the_original_requested_size() {
+        let path = std::path::Path::new("out.png");
+        assert_eq!(
+            super::screenshot_summary(path, (1000, 28), (400, 28), (400, 28)),
+            "wrote out.png (400×28 cells — capped from 1000×28)"
+        );
+        assert_eq!(
+            super::screenshot_summary(path, (96, 1), (96, 8), (96, 8)),
+            "wrote out.png (96×8 cells — adjusted from 96×1)"
+        );
+        assert_eq!(
+            super::screenshot_summary(path, (96, 28), (96, 28), (96, 28)),
+            "wrote out.png (96×28 cells)"
+        );
+        assert_eq!(
+            super::screenshot_summary(path, (1000, 28), (400, 28), (350, 28)),
+            "wrote out.png (350×28 cells — capped from 1000×28 for GPU texture limit at current font size)"
+        );
+    }
 
     #[test]
     fn update_recovery_notification_is_flushed_before_activated_handoff() {
