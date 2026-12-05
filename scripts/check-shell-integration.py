@@ -1800,6 +1800,18 @@ def check_powershell(executable: str) -> None:
             f"{prompt_output!r}"
         )
 
+    handlers_output = run(
+        [
+            *common,
+            str(FIXTURES / "powershell-prompt-handlers.ps1"),
+            "-IntegrationPath",
+            str(INTEGRATION / "kettle.ps1"),
+        ],
+        f"{Path(executable).name} prompt key-handler fixture",
+    )
+    if b"KETTLE_POWERSHELL_PROMPT_HANDLERS_OK" not in handlers_output:
+        raise RuntimeError("PowerShell prompt key-handler fixture omitted its success sentinel")
+
     enter_output = run(
         [
             *common,
