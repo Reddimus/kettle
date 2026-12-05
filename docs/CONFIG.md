@@ -854,8 +854,12 @@ the `kettle_config::persist_config_toggle` helper. Non-target comments, blank
 lines, and key order are preserved; the targeted line is replaced (and
 duplicate assignments for that key are collapsed), or appended if it does not
 exist. The writer preserves the file's existing LF/CRLF convention, UTF-8 BOM
-or UTF-16 encoding, and Unix permissions. A symlinked config is resolved once
-and its regular target is replaced, leaving the dotfile-manager link intact.
+or UTF-16 encoding, and Unix permissions. If the OS refuses to keep the original
+group with `EPERM`, the replacement uses its own group, keeps the owner's
+read, write, and execute bits, clears special mode bits, and grants the group
+and other classes only the permissions both originally had. A symlinked config
+is resolved once and its regular target is replaced, leaving the dotfile-manager
+link intact.
 
 The complete read, validation, backup, and replacement transaction holds a
 per-target advisory lock, which serializes Kettle's own writers. Immediately

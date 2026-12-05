@@ -20,9 +20,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
-- On Linux, Settings can now save a config file whose group Kettle cannot
-  keep, as can happen with a config created using `sudo`. The saved file
-  grants no group access in that case.
+- On Unix, Settings can now save a config file whose group Kettle cannot
+  keep, as can happen with a config created using `sudo`. The replacement
+  may have [more restrictive permissions](docs/CONFIG.md#editing-the-config-from-inside-kettle-preferences-submenu).
 - Kettle now reads its config when `~/.config/kettle` is your own symlink to
   a folder of yours, as GNU Stow makes by default or
   `ln -s ~/dotfiles/kettle ~/.config/kettle` does. Before, it ran on defaults
