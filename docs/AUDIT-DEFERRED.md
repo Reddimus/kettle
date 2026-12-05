@@ -13,16 +13,18 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   vulnerability. Reassess these exceptions when the guarded Linux desktop
   integration dependencies change. The vendor-validation and fuzz graphs have no
   waiver.
-  Moving to zbus 6 is blocked upstream. Checked 2026-11-20: zbus is at 6.4.0
+  Moving to zbus 6 is blocked upstream. Checked 2026-12-05: zbus is at 6.6.0
   and no longer depends on the three crates, but the newest `accesskit_unix`
   (0.24.1, also AccessKit's `main`) requires zbus 5.19 and `atspi` 0.29, and
   `atspi` 0.30 (also its `main`) still requires zbus 5; neither project has an
-  open change that moves. `notify-rust`, the third consumer in the audited
-  all-target graph (`Cargo.lock` has 4.18.2), builds on zbus 6 from 4.19.0
-  (2026-11-08). Moving Kettle's own zbus or `notify-rust` alone would add a
-  second zbus and leave all three crates in the graph through
-  `accesskit_unix`, so it closes nothing. Close when an `accesskit_unix`
-  release builds on zbus 6: move it, `notify-rust` and Kettle's own zbus
+  open change that moves, and AccessKit ignores the three notices instead
+  (AccessKit/accesskit#834). `notify-rust` 4.19.0 builds on zbus 6 and has
+  left the audited graph: Kettle uses it only off Linux, and its zbus is for
+  other Unix targets, so no shipped target builds a second zbus. Moving
+  Kettle's own zbus alone would build zbus 5 and 6 into the Linux binary and
+  keep all three crates through `accesskit_unix`, and it needs `dbus_bound`
+  ported to zbus 6's transport, so it closes nothing. Close when an
+  `accesskit_unix` release builds on zbus 6: move it and Kettle's own zbus
   together, and once the three crates are gone from the audited graph remove
   the three audit ignores and `scripts/check-dbus-scope.py`.
 
