@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 import tempfile
 import subprocess
+import sys
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -18,6 +20,57 @@ if SPEC is None or SPEC.loader is None:
     raise RuntimeError(f"cannot load {SCRIPT}")
 PROBES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROBES)
+
+
+class ResizeProbeTests(unittest.TestCase):
+    def resize(self, times):
+        live = Mock()
+        with patch.object(PROBES.time, "perf_counter", side_effect=times), \
+                patch.object(PROBES, "wait_for_surface", return_value={}):
+            return PROBES.resize_probe(live, len(times) // 2)
+
+    def test_single_sample_is_both_the_median_and_p95(self):
+        result = self.resize([0, 0.007])
+        self.assertEqual(result["median_ms"], 7)
+        self.assertEqual(result["p95_ms"], 7)
+
+    def test_both_comparator_scores_keep_the_inclusive_resize_p95(self):
+        resize = self.resize([0, 0.101, 0, 0.001])
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            terminals = ("kettle", "terminator", "ghostty")
+            rows = [{"command": name, "median": index} for index, name in enumerate(terminals, 1)]
+            timings = root / "timings.json"
+            timings.write_text(json.dumps({"results": rows}), encoding="utf-8")
+            samples = root / "samples.tsv"
+            samples.write_text("kettle\t1\nterminator\t2\nghostty\t3\n", encoding="utf-8")
+            empty = root / "empty.tsv"
+            empty.touch()
+            live = root / "live.json"
+            live.write_text(json.dumps({
+                "resize": resize,
+                "scrollback_navigation": {
+                    "page_up_median_ms": 15,
+                    "page_down_median_ms": 16,
+                    "max_observed_display_offset": 24,
+                },
+            }), encoding="utf-8")
+            for platform in ("linux", "macos"):
+                with self.subTest(platform=platform):
+                    source = SCRIPT.with_name(f"{platform}-compare.sh").read_text(encoding="utf-8")
+                    scorer = source.rsplit("<<'PY'", 1)[1].split("\n", 1)[1].split("\nPY\n", 1)[0]
+                    score = root / f"{platform}-score.json"
+                    args = [timings, timings, timings, samples, root / "rss.json"]
+                    if platform == "macos":
+                        args.extend([samples, root / "idle.json", empty, empty])
+                    run = subprocess.run(
+                        [sys.executable, "-", *args, live, score], input=scorer,
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    summary = json.loads(score.read_text(encoding="utf-8"))["kettle_live"]
+                    self.assertEqual(summary["resize_median_ms"], 51)
+                    self.assertEqual(summary["resize_p95_ms"], 96)
 
 
 class StartupTests(unittest.TestCase):

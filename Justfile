@@ -417,6 +417,7 @@ macos-standing-self-test:
 # latency band, recovery, refusals) and avsync-probe's pure helpers.
 [macos]
 macos-avsync-self-test:
+    python3 scripts/perf/perf-build-self-test.py
     python3 scripts/perf/macos-avsync.py --self-test
     tmp=$(mktemp -d) && swiftc -O -swift-version 5 -o "$tmp/avsync-probe" scripts/perf/macos-avsync/avsync-probe.swift && "$tmp/avsync-probe" --self-test; status=$?; rm -rf "$tmp"; exit $status
 
@@ -428,6 +429,7 @@ script-fixture-self-test:
     python3 scripts/test-just-recipes.py
     python3 scripts/test-ci-linux-deps.py
     python3 scripts/perf/kettle-live-probes-self-test.py
+    python3 scripts/perf/perf-build-self-test.py
     python3 scripts/test-pageup-stress.py
     python3 scripts/test-menu-screenshot.py
     python3 scripts/check-stress-live.py --self-test
@@ -677,8 +679,10 @@ macos-standing *ARGS:
 # uncovered, and the terminal that runs it needs Screen Recording. Results go
 # under target/perf-results/avsync/.
 [macos]
-macos-avsync *ARGS: release media-worker
-    python3 scripts/perf/macos-avsync.py run --kettle ./target/release/kettle --worker ./target/media-worker/kettle-media-worker {{ARGS}}
+macos-avsync *ARGS:
+    kettle_bin=$(python3 scripts/perf/cargo_artifact.py kettle) && \
+      worker_bin=$(python3 scripts/perf/cargo_artifact.py kettle-media-worker --profile media-worker) && \
+      python3 scripts/perf/macos-avsync.py run --kettle "$kettle_bin" --worker "$worker_bin" {{ARGS}}
 
 # One publication session against the installed app, with the publication
 # defaults, into a new target/perf-results/sessions/<date-time>-<LABEL>/.

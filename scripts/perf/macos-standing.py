@@ -95,6 +95,9 @@ _cursor_spec.loader.exec_module(cursor)
 _publication_spec = importlib.util.spec_from_file_location("standing_publication", PROBES / "publication.py")
 publication = importlib.util.module_from_spec(_publication_spec)
 _publication_spec.loader.exec_module(publication)
+_cargo_spec = importlib.util.spec_from_file_location("cargo_artifact", PROBES.parent / "cargo_artifact.py")
+cargo_artifact = importlib.util.module_from_spec(_cargo_spec)
+_cargo_spec.loader.exec_module(cargo_artifact)
 DEFAULT_KETTLE = REPO / "target" / "release" / "kettle"
 INSTALLED_KETTLE = "/Applications/kettle.app/Contents/MacOS/kettle"
 VTEBENCH_URL = "https://github.com/alacritty/vtebench"
@@ -4442,12 +4445,6 @@ def combined_statistics_markdown(combined: dict) -> List[str]:
 # === Preflight, safety and metadata ==================================
 
 
-def needs_build(kettle: str, kettle_b: Optional[str], no_build: bool) -> bool:
-    """Build only the default target, so a run pointed at an installed app
-    never builds the checkout and then measures something else."""
-    return not no_build and not kettle_b and Path(kettle).resolve() == DEFAULT_KETTLE.resolve()
-
-
 def in_app_bundle(path: Path) -> bool:
     return path.parent.name == "MacOS" and path.parent.parent.name == "Contents" and path.parents[2].suffix == ".app"
 
@@ -4678,6 +4675,7 @@ INERT = frozenset({
     "scripts/perf/macos-compare-score-self-test.py",
     "scripts/perf/macos-compare.sh",
     "scripts/perf/macos-standing-self-test.py",
+    "scripts/perf/perf-build-self-test.py",
 })
 
 
@@ -5118,7 +5116,7 @@ def standing_main(cleanup: contextlib.ExitStack) -> int:
     if len(sys.argv) == 5 and sys.argv[1] == KEEP_DEFAULT_ARG:
         return keep_default(sys.argv[2], sys.argv[3], sys.argv[4])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--kettle", default=str(DEFAULT_KETTLE))
+    parser.add_argument("--kettle", "--kettle-bin", help="existing Kettle executable (default: build the checkout)")
     parser.add_argument("--kettle-b", help="compare this Kettle build against --kettle instead of peers")
     parser.add_argument("--peers", default=",".join(APPS), help="comma list of peer terminals")
     parser.add_argument("--workloads", default=",".join(WORKLOADS))
@@ -5346,6 +5344,9 @@ def standing_main(cleanup: contextlib.ExitStack) -> int:
         parser.error("--flood-offsets must contain finite offsets from 0 to 3600 seconds")
     unranked: List[str] = []
 
+    build_local = args.kettle is None and not args.kettle_b and not args.no_build
+    if args.kettle is None:
+        args.kettle = str(DEFAULT_KETTLE)
     if args.kettle_b or args.kettle_b_config:
         kettle = {"kettle-a": args.kettle, "kettle-b": args.kettle_b or args.kettle}
         names = ["kettle-a", "kettle-b"]
@@ -5415,14 +5416,18 @@ def standing_main(cleanup: contextlib.ExitStack) -> int:
     if set(workloads) & {"latency", "latency-cursor"} or args.blink_validate_only:
         cleanup.enter_context(probe_lock(tools))
         validate_latency_probe(tools / "KettleLatencyProbe.app", args.latency_sign_identity)
-    if needs_build(args.kettle, args.kettle_b, args.no_build):
-        subprocess.run(["cargo", "build", "--locked", "--release", "-p", "kettle"], cwd=REPO, check=True)
-    if not args.allow_bare and Path(args.kettle).resolve() == DEFAULT_KETTLE.resolve() and DEFAULT_KETTLE.exists():
+    selected = Path(args.kettle)
+    if build_local:
+        try:
+            selected = cargo_artifact.build(REPO, "kettle")
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            parser.exit(1, f"macos-standing.py: {error}\n")
+    if not args.allow_bare and (build_local or selected.resolve() == DEFAULT_KETTLE.resolve()) and selected.exists():
         # The local build is measured the way users run it: inside an app.
-        local = str(bundle_kettle(DEFAULT_KETTLE, tools / "kettle-local.app", installed_template()))
-        for name, path in list(kettle.items()):
-            if path == args.kettle:
-                kettle[name] = local
+        selected = bundle_kettle(selected, tools / "kettle-local.app", installed_template())
+    for name, path in kettle.items():
+        if path == args.kettle:
+            kettle[name] = str(selected)
     require_bundles(kettle, args.allow_bare)
     bare = [name for name, path in kettle.items() if not in_app_bundle(Path(path))]
 
