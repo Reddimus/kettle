@@ -1,7 +1,42 @@
 //! iTerm2 inline image protocol: `OSC 1337 ; File=<args> : <base64> ST`.
 
 use crate::graphics_limits::GraphicsBudget;
-use crate::image::ImageData;
+use crate::image::{ImageData, Placed, PlacementGeometry};
+use std::num::NonZeroU32;
+
+/// One axis of an OSC 1337 display box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dimension {
+    Auto,
+    Cells(NonZeroU32),
+    Pixels(NonZeroU32),
+    Percent(NonZeroU32),
+}
+
+impl Dimension {
+    fn parse(value: &str) -> Option<Self> {
+        if value == "auto" {
+            return Some(Self::Auto);
+        }
+        if !value.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        if let Some(n) = value.strip_suffix("px") {
+            Some(Self::Pixels(n.parse().ok()?))
+        } else if let Some(n) = value.strip_suffix('%') {
+            Some(Self::Percent(n.parse().ok()?))
+        } else {
+            Some(Self::Cells(value.parse().ok()?))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageSize {
+    pub width: Dimension,
+    pub height: Dimension,
+    pub preserve_aspect_ratio: bool,
+}
 
 /// Decode an `OSC 1337` body (the bytes after `OSC` and before `ST`, i.e.
 /// starting with `1337;File=`), returning the image **only** when it is meant
@@ -12,25 +47,43 @@ use crate::image::ImageData;
 /// a plain file download, iTerm2's default, and must not render as an image.
 /// For any non-inline transfer this returns `None` and the bytes are consumed.
 pub fn decode(body: &str) -> Option<ImageData> {
-    decode_with_budget(body, &GraphicsBudget::default())
+    decode_with_budget(body, &GraphicsBudget::default()).map(|placed| placed.img)
 }
 
-pub(crate) fn decode_with_budget(body: &str, budget: &GraphicsBudget) -> Option<ImageData> {
+pub(crate) fn decode_with_budget(body: &str, budget: &GraphicsBudget) -> Option<Placed> {
     if body.len() > budget.limits().sequence_bytes {
         return None;
     }
     let rest = body.strip_prefix("1337;File=")?;
     let (args, b64) = rest.split_once(':')?;
-    // Only inline=1 is displayed; absent/0/other → file download, not an image.
-    let inline = args.split(';').any(|kv| {
-        kv.split_once('=')
-            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("inline") && v.trim() == "1")
-    });
+    let mut inline = false;
+    let mut size = ImageSize {
+        width: Dimension::Auto,
+        height: Dimension::Auto,
+        preserve_aspect_ratio: true,
+    };
+    for (key, value) in args.split(';').filter_map(|arg| arg.split_once('=')) {
+        let value = value.trim();
+        let key = key.trim();
+        if key.eq_ignore_ascii_case("inline") {
+            inline |= value == "1";
+        } else if key.eq_ignore_ascii_case("width") {
+            size.width = Dimension::parse(value)?;
+        } else if key.eq_ignore_ascii_case("height") {
+            size.height = Dimension::parse(value)?;
+        } else if key.eq_ignore_ascii_case("preserveAspectRatio") {
+            size.preserve_aspect_ratio = value != "0";
+        }
+    }
     if !inline {
         return None;
     }
     let (bytes, _decoded_reservation) = crate::decode_base64::decode(b64, budget).ok()?;
-    ImageData::from_encoded_with_budget(&bytes, budget)
+    let img = ImageData::from_encoded_with_budget(&bytes, budget)?;
+    Some(Placed {
+        geometry: PlacementGeometry::Iterm(size),
+        ..Placed::plain(img)
+    })
 }
 
 #[cfg(test)]
@@ -47,7 +100,7 @@ mod tests {
     fn decode(body: &str) -> Option<ImageData> {
         let budget =
             GraphicsBudget::isolated(GraphicsLimits::default()).expect("isolated graphics budget");
-        decode_with_budget(body, &budget)
+        decode_with_budget(body, &budget).map(|placed| placed.img)
     }
 
     #[test]
@@ -61,11 +114,12 @@ mod tests {
         bytes.resize(4096, 0);
         let mut payload = base64::engine::general_purpose::STANDARD.encode(bytes);
         payload.insert(4, '\n');
-        let body = format!("1337;File=inline=1:{payload}");
-        let image = decode_with_budget(&body, &budget).expect("line-wrapped PNG");
-        assert_eq!((image.width, image.height), (4, 4));
+        let body = format!("1337;File=inline=1;width=400px;height=300px:{payload}");
+        let placed = decode_with_budget(&body, &budget).expect("line-wrapped PNG");
+        assert_eq!((placed.img.width, placed.img.height), (4, 4));
+        assert_eq!(budget.usage(), (64, 64, 0, 0));
         assert_eq!(budget.transient_usage(), (0, 4098 + 1024));
-        drop(image);
+        drop(placed);
         assert_eq!(budget.usage(), (0, 0, 0, 0));
         let held = budget
             .reserve_transient_cpu(limits.transient_cpu_bytes)
@@ -123,6 +177,26 @@ mod tests {
         let img = decode(&format!("1337;File=inline=1;size=10:{b64}"))
             .expect("inline=1 should still render");
         assert_eq!((img.width, img.height), (3, 2));
+    }
+
+    #[test]
+    fn invalid_dimensions_are_rejected_before_decoding() {
+        let budget = GraphicsBudget::isolated(GraphicsLimits::default()).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(png(30, 12));
+        for arg in [
+            "width=0",
+            "height=0%",
+            "height=-1px",
+            "width=3em",
+            "height=2.5",
+            "width=4294967296",
+        ] {
+            assert!(
+                decode_with_budget(&format!("1337;File=inline=1;{arg}:{png}"), &budget).is_none(),
+                "{arg}"
+            );
+        }
+        assert_eq!(budget.transient_usage(), (0, 0));
     }
 
     #[test]

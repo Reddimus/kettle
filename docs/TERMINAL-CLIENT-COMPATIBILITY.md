@@ -135,6 +135,19 @@ region, images wholly contained by the page margins move with text and crop
 their destination/source range at an edge; images already crossing a margin
 stay fixed, matching the Kitty graphics protocol.
 
+For iTerm2 `OSC 1337;File=` with `inline=1`, `width` and `height` accept
+positive 32-bit unsigned integers in cells (`8`), pixels (`65px`), or percent of that
+pane axis (`50%`, capped at 100%). An omitted axis or `auto` follows the
+image's aspect ratio. Two automatic axes use the original pixel size.
+With two explicit axes, the image fits inside the box at its top left.
+`preserveAspectRatio=0` stretches it to fill the box.
+
+Kettle resolves the box at placement time and scales it down to fit between
+the cursor and the right edge and within 256 rows. Text resumes in the first
+column on the row below the reserved box. The renderer draws fractional cells
+from the original image pixels. Invalid or zero dimensions discard the placement.
+[iTerm2 inline image protocol](https://iterm2.com/documentation-images.html)
+
 Kitty transmission (`a=t`, `a=T`) and placement (`a=p`) commands with a
 nonzero image id (`i`) or image number (`I`) receive one completion reply.
 Transmit-only success means the image was stored; display success follows actual

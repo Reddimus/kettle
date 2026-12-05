@@ -44,8 +44,7 @@ pub struct Placement {
     /// Destination offset within the first cell, in cell units.
     pub x_offset_cells: f32,
     pub y_offset_cells: f32,
-    /// Exact rendered destination extent in cell units. This can be
-    /// fractional when Kitty preserves the source aspect ratio.
+    /// Exact painted extent in cell units, including fractional cells.
     pub display_cols: f32,
     pub display_rows: f32,
     pub img: ImageData,
