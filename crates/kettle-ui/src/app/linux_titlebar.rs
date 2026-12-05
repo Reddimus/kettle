@@ -7,11 +7,44 @@ pub(super) const LINUX_TAB_ROW_HEIGHT: f32 = 36.0;
 const LINUX_RESIZE_GRIP: f32 = 6.0;
 
 #[cfg(any(test, target_os = "linux"))]
-pub(super) fn linux_titlebar_policy(cfg: &Config) -> bool {
-    cfg.linux_titlebar_style == kettle_config::LinuxTitlebarStyle::Tabs
-        && !cfg.borderless
-        && cfg.tab_bar_pos == TabBarPos::Top
-        && cfg.tab_bar != TabBarMode::Off
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinuxFrame {
+    Borderless,
+    Native,
+    Header,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl LinuxFrame {
+    pub(super) fn for_desktop(
+        cfg: &Config,
+        quick: bool,
+        wayland: bool,
+        desktop: Option<&str>,
+    ) -> Self {
+        if quick || cfg.borderless {
+            Self::Borderless
+        } else if wayland
+            && cfg.linux_titlebar_style == kettle_config::LinuxTitlebarStyle::Tabs
+            && cfg.tab_bar_pos == TabBarPos::Top
+            && cfg.tab_bar != TabBarMode::Off
+            && desktop_lacks_server_decorations(desktop)
+        {
+            Self::Header
+        } else {
+            Self::Native
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn for_backend(cfg: &Config, quick: bool, wayland: bool) -> Self {
+        Self::for_desktop(
+            cfg,
+            quick,
+            wayland,
+            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+        )
+    }
 }
 
 /// Whether Kettle's Linux header renders tabs in a dedicated second row below
@@ -39,19 +72,6 @@ pub(super) fn desktop_lacks_server_decorations(desktop: Option<&str>) -> bool {
             )
         })
     })
-}
-
-/// Whether Kettle draws the Linux header bar: the policy allows it, the
-/// window is on Wayland, and the desktop has no server-side decorations.
-#[cfg(target_os = "linux")]
-pub(super) fn linux_custom_titlebar(cfg: &Config, window: &Window) -> bool {
-    use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
-    let wayland = window
-        .display_handle()
-        .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)));
-    wayland
-        && linux_titlebar_policy(cfg)
-        && desktop_lacks_server_decorations(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

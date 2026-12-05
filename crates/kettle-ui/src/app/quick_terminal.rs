@@ -42,12 +42,11 @@ fn dispatch_visibility_toggle(
         window.is_visible().unwrap_or(true)
     };
     if visible && window.has_focus() {
+        // Dispatch has checked this window out of App::windows.
+        hide_native_window(window, wayland, quick);
         if quick {
-            // Dispatch has checked this window out of App::windows.
-            hide_native_window(window, wayland);
             model.toggle(false)
         } else {
-            window.set_visible(false);
             Effect::None
         }
     } else {
@@ -55,12 +54,16 @@ fn dispatch_visibility_toggle(
     }
 }
 
-fn hide_native_window(window: &impl VisibilityWindow, wayland: bool) {
-    // A hide can cut a slide short, on a path that never steps it again.
-    window.settle_level();
-    window.set_visible(false);
+fn hide_native_window(window: &impl VisibilityWindow, wayland: bool, quick: bool) {
+    if quick {
+        // Hiding can cut a quick-terminal slide short.
+        window.settle_level();
+    }
     if wayland {
+        // winit cannot unmap a Wayland window.
         window.set_minimized(true);
+    } else {
+        window.set_visible(false);
     }
 }
 
@@ -399,7 +402,7 @@ impl App {
             .and_then(|seq| self.windows.get(&seq))
             && let Some(window) = &ws.window
         {
-            hide_native_window(window.as_ref(), self.quick_terminal.wayland);
+            hide_native_window(window.as_ref(), self.quick_terminal.wayland, true);
         }
         if return_focus {
             if let Some(window) = self
@@ -512,30 +515,39 @@ mod tests {
     use std::cell::RefCell;
 
     #[derive(Default)]
-    struct RecordedWindow(RefCell<Vec<(&'static str, bool)>>);
+    struct RecordedWindow {
+        focused: bool,
+        visible: Option<bool>,
+        calls: RefCell<Vec<(&'static str, bool)>>,
+    }
     impl VisibilityWindow for RecordedWindow {
         fn is_visible(&self) -> Option<bool> {
-            // Wayland cannot report visibility reliably.
-            None
+            self.visible
         }
         fn has_focus(&self) -> bool {
-            true
+            self.focused
         }
         fn set_visible(&self, visible: bool) {
-            self.0.borrow_mut().push(("visible", visible));
+            self.calls.borrow_mut().push(("visible", visible));
         }
         fn set_minimized(&self, minimized: bool) {
-            self.0.borrow_mut().push(("minimized", minimized));
+            self.calls.borrow_mut().push(("minimized", minimized));
         }
         fn settle_level(&self) {
-            self.0.borrow_mut().push(("lifted", false));
+            self.calls.borrow_mut().push(("lifted", false));
         }
     }
 
     #[test]
     fn review_s4_dispatch_hides_checked_out_quick_window() {
         for wayland in [false, true] {
-            let mut windows = std::collections::BTreeMap::from([(1, RecordedWindow::default())]);
+            let mut windows = std::collections::BTreeMap::from([(
+                1,
+                RecordedWindow {
+                    focused: true,
+                    ..Default::default()
+                },
+            )]);
             let mut model = quick::Model::for_startup(true, 1);
             model.reveal(true);
             // Keyboard and remote dispatch remove their target before delivering
@@ -547,12 +559,45 @@ mod tests {
                 Effect::Hide { return_focus: true }
             );
             assert!(!model.visible);
-            let mut expected = vec![("lifted", false), ("visible", false)];
-            if wayland {
-                expected.push(("minimized", true));
-            }
-            assert_eq!(*window.0.borrow(), expected);
+            let hide = if wayland {
+                ("minimized", true)
+            } else {
+                ("visible", false)
+            };
+            assert_eq!(*window.calls.borrow(), [("lifted", false), hide]);
             windows.insert(1, window);
+        }
+    }
+
+    #[test]
+    fn toggling_a_regular_window_uses_the_backend_hide_and_preserves_the_quick_terminal() {
+        for (wayland, visible) in [(true, None), (false, Some(true))] {
+            let mut model = quick::Model::for_startup(true, 1);
+            model.reveal(true);
+            let mut regular = RecordedWindow {
+                focused: true,
+                visible,
+                ..Default::default()
+            };
+            assert_eq!(
+                dispatch_visibility_toggle(&mut model, 2, &regular, wayland),
+                Effect::None
+            );
+            let hide = if wayland {
+                ("minimized", true)
+            } else {
+                ("visible", false)
+            };
+            assert_eq!(regular.calls.take(), [hide]);
+
+            regular.focused = false;
+            assert_eq!(
+                dispatch_visibility_toggle(&mut model, 2, &regular, wayland),
+                Effect::Show
+            );
+            assert!(regular.calls.take().is_empty());
+            assert_eq!(model.window, Some(1));
+            assert_eq!(model.toggle(false), Effect::Hide { return_focus: true });
         }
     }
 }

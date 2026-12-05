@@ -533,6 +533,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn closing_a_donor_keeps_only_the_destination_notifications() {
+        let mut router = Router::default();
+        let mut pending = PendingDesktop::default();
+        let now = Instant::now();
+        let [donor, destination] = [1, 2].map(|window| {
+            let source = Source {
+                window,
+                pane: Some(window),
+            };
+            let Admission::Deliver(delivery) = router.admit(source, message("first"), now) else {
+                panic!("first message was not delivered");
+            };
+            assert_eq!(router.admit(source, message("next"), now), Admission::Held);
+            pending.insert(delivery, now)
+        });
+        router.forget_window(1);
+        pending.forget_window(1);
+        let due = router.take_due(now + COOLDOWN);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].source.window, 2);
+        assert!(pending.take(donor, now).is_none());
+        assert_eq!(pending.take(destination, now).unwrap().source.window, 2);
+    }
+
     /// The router forgets idle sources, keeps at most 256 and forgets a
     /// closed window's.
     #[test]

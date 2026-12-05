@@ -1420,4 +1420,5 @@ and the launch flags described above.
   `tab-bar = always`. Empty header space and lone titles drag, double-clicking
   maximizes, right-clicking opens the compositor menu, and a `6 px` inner border
   resizes when unmaximized. KDE, wlroots compositors, and X11 keep their own
-  frames, and `native` selects winit's titleless Adwaita header.
+  frames, and `native` selects winit's titleless Adwaita header. The quick
+  terminal stays borderless with either titlebar style.

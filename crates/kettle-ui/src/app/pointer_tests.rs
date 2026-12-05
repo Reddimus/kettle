@@ -1205,7 +1205,7 @@ fn mapped_mouse_closure_releases_the_closed_windows_toast() {
         .rsplit_once("if take_window_close_request(")
         .unwrap()
         .1;
-    assert!(close.contains("self.close_update_toast_window(target_seq);"));
+    assert!(close.contains("self.close_window_notifications(target_seq);"));
 }
 
 #[test]
