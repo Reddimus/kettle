@@ -1423,7 +1423,8 @@ keys), and captures it with `kettle ctl screenshot`, which renders the
 window's own frame without the desktop or other windows. Add
 `--languages en,es`, `--themes dark,light` and `--sizes default,narrow` for
 the full matrix; files are named `state.language.theme.size.png` under
-`target/ui-states`.
+`target/ui-states`. Capture-only runs validate each Kettle RGBA PNG and its
+requested physical dimensions without Pillow.
 
 `--compare DIR` checks each capture against the PNG of the same name in
 `DIR`: a pixel differs when a channel moves by more than
@@ -1456,12 +1457,14 @@ The real runner lifecycle also handles 240 synthetic adopted PTY exits across
 80 cases, bursts above 32, failure cleanup, and nested subreaper scopes.
 It runs in `gauntlet` and the CI matrix without starting Kettle or Weston.
 
-On macOS CI, `--geometry-only` runs all ten states in English/Spanish,
-dark/light and default/narrow sizes, saving `*.geometry.json` and
+On macOS CI, `--geometry-only --geometry-height 640` runs all ten states in
+English/Spanish and dark/light at 1280x640 and 640x640, saving `*.geometry.json` and
 `ui-states.json` under `target/ui-state-geometry`. It asserts positive in-bounds
-content and terminal rectangles, pane count/focus and split separation, tab
+content and terminal rectangles on a surface of exactly the requested physical
+size at any backing scale, pane count/focus and split separation, tab
 count/active state and titlebar clearance, the expected modal, picker rows and
-no-match state, Settings rows/search bounds and a Reset chip inside its row
+no-match state, visible Appearance group headings, paired choice-chip end zones,
+Settings rows/search bounds and a Reset chip inside its row
 (the fixture's theme line changes the focused Appearance row), and Search
 controls, match state and reserved space. Geometry failures return nonzero
 and retain the offending JSON. This mode needs a native graphical session and
@@ -1535,9 +1538,10 @@ package versions, private environment, font inventory/hashes, GPU diagnostics,
 Weston backend/renderer/version, fixture logs and PID/wait/ps receipts. Private
 scratch directories are removed after success and retained on failure; their
 paths are in the manifest. Output, baseline and diagnostics directories must
-be disjoint. When `tests/ui-states/linux` exists, CI compares against it;
-otherwise it explicitly reports capture-only operation. Do not mix baselines
-from different compositors/font environments.
+be disjoint. Linux CI always compares with `tests/ui-states/linux` at
+1280x820 and 640x820. An absent directory or missing baseline fails the gate.
+Omit `--compare` for a local capture-only run. Keep baselines from different
+compositor and font environments separate.
 
 The initial 80 Linux baselines are checked in under `tests/ui-states/linux`.
 [Their provenance](../tests/ui-states/README.md) records hosted CI run
