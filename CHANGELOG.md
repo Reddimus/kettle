@@ -20,6 +20,17 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- Prompts in bash, zsh, fish and PowerShell no longer re-scan every key
+  binding. Bash, zsh and fish re-read and parsed the whole keymap and
+  re-installed Kettle's command-correlation keys at each prompt, so that a
+  key the user bound later would turn correlation off. They now compare
+  one capture of the keymap with the one taken after the last install, and
+  check again only when it changed. PowerShell read its key handlers twice
+  and filtered them through two pipelines; it now reads them once and uses
+  a loop. Under load on macOS, the prompt hook now takes about 2.8 ms
+  instead of 7.7 ms in bash, 1.6 ms instead of 8.1 ms in zsh, 1.1 ms
+  instead of 8 to 12 ms in fish, and 0.7 ms instead of 2.0 ms in
+  PowerShell.
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the

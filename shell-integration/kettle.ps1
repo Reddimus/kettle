@@ -44,10 +44,13 @@ if (-not $global:__kettle_prompt_installed) {
         $metadata = if ($global:__kettle_active_token) { ';kettle=' + $global:__kettle_active_token } else { '' }
         [Console]::Write([char]27 + ']133;C' + $metadata + [char]7)
     }
-    function global:__kettle_correlation_bindings_owned {
+    function global:__kettle_correlation_bindings_owned($Handlers) {
         Set-StrictMode -Off
         try {
             if ((Get-PSReadLineOption).EditMode -eq 'Vi') { return $false }
+            if ($null -eq $Handlers) {
+                $Handlers = Get-PSReadLineKeyHandler -Bound -ErrorAction Stop
+            }
             $expected = @{
                 'Enter' = 'KettleAcceptLine'
                 'Ctrl+x,g' = 'KettleCorrelationBegin'
@@ -58,7 +61,7 @@ if (-not $global:__kettle_prompt_installed) {
             foreach ($digit in '0123456789abcdef'.ToCharArray()) {
                 $expected["Ctrl+x,$digit"] = 'KettleCorrelationNibble'
             }
-            foreach ($handler in (Get-PSReadLineKeyHandler -Bound -ErrorAction Stop)) {
+            foreach ($handler in $Handlers) {
                 if ($handler.Key -eq 'Ctrl+x') { return $false }
                 if ($expected.ContainsKey($handler.Key)) {
                     if ($handler.Function -ne $expected[$handler.Key]) { return $false }
@@ -98,7 +101,18 @@ if (-not $global:__kettle_prompt_installed) {
         $global:__kettle_active_token = ''
         $global:__kettle_command_token = ''
         $global:__kettle_pending_token = ''
-        if ($global:__kettle_correlation_enabled -and -not (__kettle_correlation_bindings_owned)) {
+        # One handler read serves both checks. A failed read leaves $null, and
+        # each helper then reads again and fails closed on its own.
+        $__kettle_handlers = $null
+        if ($global:__kettle_correlation_enabled -or $global:__kettle_completion_enabled) {
+            try {
+                $__kettle_handlers = @(Get-PSReadLineKeyHandler -Bound -ErrorAction Stop)
+            } catch {
+                $__kettle_handlers = $null
+            }
+        }
+        if ($global:__kettle_correlation_enabled -and
+            -not (__kettle_correlation_bindings_owned $__kettle_handlers)) {
             $global:__kettle_correlation_enabled = $false
         }
         $capability = if ($global:__kettle_correlation_enabled) { ';kettle=1;shell=powershell' } else { ';kettle=0' }
@@ -121,7 +135,7 @@ if (-not $global:__kettle_prompt_installed) {
             $global:__kettle_completion_session =
                 [uint64]([uint64]$global:__kettle_completion_session + [uint64]1)
             $global:__kettle_completion_request = [uint64]0
-            $__kettle_keys = __kettle_completion_key_mask
+            $__kettle_keys = __kettle_completion_key_mask $__kettle_handlers
             [Console]::Write(
                 "$esc]777;kettle-completion;4;sync;$global:__kettle_completion_session;$__kettle_keys$bel"
             )
@@ -349,12 +363,21 @@ if (-not $global:__kettle_prompt_installed) {
         return $true
     }
 
-    function global:__kettle_completion_key_mask {
+    function global:__kettle_completion_key_mask($Handlers) {
         Set-StrictMode -Off
         try {
-            $handlers = Get-PSReadLineKeyHandler -Bound
-            $tab = $handlers | Where-Object { $_.Key -eq 'Tab' } | Select-Object -First 1
-            $backtab = $handlers | Where-Object { $_.Key -eq 'Shift+Tab' } | Select-Object -First 1
+            if ($null -eq $Handlers) { $Handlers = Get-PSReadLineKeyHandler -Bound }
+            # A loop, not Where-Object pipelines: this runs at every prompt.
+            $tab = $null
+            $backtab = $null
+            foreach ($handler in $Handlers) {
+                if ($null -eq $tab -and $handler.Key -eq 'Tab') {
+                    $tab = $handler
+                } elseif ($null -eq $backtab -and $handler.Key -eq 'Shift+Tab') {
+                    $backtab = $handler
+                }
+                if ($null -ne $tab -and $null -ne $backtab) { break }
+            }
             $mask = 0
             if ($null -ne $tab -and $tab.Function -eq 'KettleCompleteNext') { $mask += 1 }
             if ($null -ne $backtab -and $backtab.Function -eq 'KettleCompletePrevious') { $mask += 2 }
