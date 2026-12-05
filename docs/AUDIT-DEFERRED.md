@@ -38,6 +38,23 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   still requires `lru 0.16.2`, and the change that would move it
   (grovesNL/glyphon pull request 182, "Update `lru` to `0.18.2`", opened
   2026-08-12) is still open. `lru` itself is at 0.19.0.
+- **Mermaid renderer family held at 0.9.4.** `kettle-media-render` pins merman
+  0.9.4 from upstream's `release/0.9.x` line, which takes compatible and
+  security fixes. Merman 0.10 and 0.11 bring newer Mermaid syntax and
+  rendering fixes but no bound Kettle lacks: they drop the Presentation and
+  host-theme API that Kettle's diagram colors use, move the semantic JSON that
+  the label contrast check reads behind a `compat-json` feature the dependency
+  contract does not admit, add three merman crates, and grow merman-render
+  from about 235,000 to 470,000 lines. Merman 0.12.0 (2026-12-04) reports
+  replacing recursive and quadratic work in its parsers, layouts and
+  sanitizer with bounded, non-recursive work, and changes the theme format
+  again. 0.9.4's constrained resource policy already refuses deep nesting:
+  checked 2026-12-05, 32 nested subgraphs, 64 nested states, a 340-deep
+  mindmap and 30,000 nested label brackets each return `RenderResource`
+  within 200 ms, and the worker's deadline, watchdog and CPU and
+  address-space limits stay behind it. Close by moving the family to a
+  reviewed 0.12 or later release, together with its license notices and
+  `dependency_contract.rs`.
 - **`setsid()` descendants on macOS.** macOS has no child subreaper, so
   `kettle exec` and the in-process MCP `kettle_run` path cannot adopt
   descendants that leave the PTY session, and a timeout or cancellation can
@@ -268,10 +285,10 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   accessibility-bus connections that `accesskit_unix` 0.24.1 opens for the
   screen-reader tree: it builds them inside the crate with zbus's own transport,
   so Kettle cannot put a reader in front of them without vendoring
-  `accesskit_unix` or zbus. Checked 2026-11-20: zbus 6.4.0 still allocates a
+  `accesskit_unix` or zbus. Checked 2026-12-05: zbus 6.6.0 still allocates a
   long message's declared length up front (`src/runtime/io/reader.rs`) and has
-  no receive limit to configure, and `accesskit_unix` exposes no way to supply
-  the connection. Close when zbus reads against a configurable limit and
+  no receive limit to configure, and `accesskit_unix` 0.24.1 exposes no way to
+  supply the connection. Close when zbus reads against a configurable limit and
   `accesskit_unix` uses it, or when `accesskit_unix` accepts a caller's
   connection.
 
