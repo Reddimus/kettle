@@ -251,6 +251,14 @@ pub fn append_row_text(grid: &Grid<Cell>, line: i32, cols: usize, out: &mut Stri
     append_row(grid, line, cols, out, &mut |_| {});
 }
 
+/// The viewport row the text cursor is drawn on: `None` while a program
+/// hides it (DEC ?25, `cursor_visible` false) or the view is scrolled back
+/// far enough that its row is out of view.
+pub fn visible_cursor_row(grid: &Grid<Cell>, cursor_visible: bool) -> Option<usize> {
+    let row = grid.cursor.point.line.0 + grid.display_offset() as i32;
+    (cursor_visible && (0..grid.screen_lines() as i32).contains(&row)).then_some(row as usize)
+}
+
 /// The viewport's text as assistive technology reads it: rows joined by
 /// `\n`, trailing blank rows dropped, each row right-trimmed except that the
 /// row holding a visible cursor keeps the blanks before it.
@@ -267,8 +275,7 @@ pub fn accessible_viewport_text(grid: &Grid<Cell>, cursor_visible: bool) -> Stri
     let rows = grid.screen_lines() as i32;
     let offset = grid.display_offset() as i32;
     let cursor = grid.cursor.point;
-    let cursor_row =
-        Some(cursor.line.0 + offset).filter(|row| cursor_visible && (0..rows).contains(row));
+    let cursor_row = visible_cursor_row(grid, cursor_visible).map(|row| row as i32);
     let mut text = String::with_capacity(rows.max(0) as usize * (cols + 1));
     let mut columns = Vec::with_capacity(cols);
     // Bytes through the last row that has anything to read.
@@ -447,6 +454,40 @@ mod tests {
             "$\n世\n1\n2",
             "a cursor scrolled out of view keeps no blanks"
         );
+    }
+
+    /// The cursor's viewport row follows the view as it scrolls back, and is
+    /// gone while a program hides the cursor or the view leaves its row.
+    #[test]
+    fn visible_cursor_row_follows_the_view_and_dec_25() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::grid::Scroll;
+        use alacritty_terminal::term::{Config, Term, TermMode, test::TermSize};
+        use alacritty_terminal::vte::ansi::Processor;
+        let mut term = Term::new(Config::default(), &TermSize::new(20, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let mut feed =
+            |term: &mut Term<VoidListener>, bytes: &str| parser.advance(term, bytes.as_bytes());
+        let row = |term: &Term<VoidListener>| {
+            visible_cursor_row(term.grid(), term.mode().contains(TermMode::SHOW_CURSOR))
+        };
+        assert_eq!(row(&term), Some(0));
+        feed(&mut term, "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n$ ");
+        assert_eq!(row(&term), Some(3), "the prompt on the bottom row");
+        term.scroll_display(Scroll::Delta(1));
+        assert_eq!(row(&term), None, "scrolled back past the cursor's row");
+        term.scroll_display(Scroll::Bottom);
+        feed(&mut term, "\x1b[2;5H");
+        assert_eq!(row(&term), Some(1));
+        term.scroll_display(Scroll::Delta(2));
+        assert_eq!(row(&term), Some(3), "scrolled back two rows, still in view");
+        term.scroll_display(Scroll::Delta(1));
+        assert_eq!(row(&term), None);
+        term.scroll_display(Scroll::Bottom);
+        feed(&mut term, "\x1b[?25l");
+        assert_eq!(row(&term), None, "hidden by DEC ?25");
+        feed(&mut term, "\x1b[?25h");
+        assert_eq!(row(&term), Some(1));
     }
 
     /// A screen reader hears output once, as the cursor leaves it: never the
