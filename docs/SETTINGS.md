@@ -34,7 +34,7 @@ every category, ignoring case and Spanish accents.
 | `↑` / `↓` | Move between options (skips unavailable rows) |
 | `Home` / `End` | First / last option |
 | `Page Up` / `Page Down` | Move one page less one row |
-| `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten) |
+| `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten; on rows where `0` means no limit, a step down stops on the smallest limit first) |
 | `Delete` / `Backspace` | Reset the highlighted option (not Theme, GPU, the quick-terminal hotkey, or text rows) |
 | `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
 | `Tab` / `Shift+Tab`, `Ctrl+Page Down` / `Ctrl+Page Up` | Next / previous category |

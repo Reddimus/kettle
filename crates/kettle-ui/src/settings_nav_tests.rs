@@ -971,3 +971,55 @@ fn settings_search_shift_tab_returns_to_category_rail_and_ctrl_f_b_page() {
         .unwrap();
     assert_eq!(after_up, 0);
 }
+
+/// On the rows whose 0 means no limit (infinite scrollback, no byte cap, a
+/// cursor that blinks for ever), a decrease that would overshoot stops on
+/// the smallest limit, as one at the top stops on the bound. Only a
+/// decrease from there or below enters the sentinel, on purpose. A row whose
+/// 0 is an ordinary value still clamps to 0.
+#[test]
+fn a_decrease_stops_at_the_smallest_limit_before_unlimited() {
+    let cats = categories(&[]);
+    let field = |key: &str| {
+        cats.iter()
+            .flat_map(|cat| cat.fields.iter())
+            .find(|field| field.key == key)
+            .unwrap_or_else(|| panic!("no {key} row"))
+    };
+    let (lines, bytes, blink) = (
+        field("scrollback"),
+        field("scrollback-bytes"),
+        field("cursor-blink-timeout"),
+    );
+    let cfg = Config::default();
+    // The defaults: 10 000 lines, 64 MB, 10 s.
+    assert_eq!(next_value(&cfg, lines, -COARSE_STEPS), "1000");
+    assert_eq!(next_value(&cfg, bytes, -COARSE_STEPS), "10MB");
+    assert_eq!(next_value(&cfg, blink, -COARSE_STEPS), "5");
+    assert_eq!(next_value(&cfg, blink, -1), "5");
+
+    // From the smallest limit, or below it, a decrease enters the sentinel.
+    let at_step = Config {
+        scrollback: 1_000,
+        scrollback_bytes: 10_000_000,
+        cursor_blink_timeout: 5,
+        ..Config::default()
+    };
+    assert_eq!(next_value(&at_step, lines, -1), "0");
+    assert_eq!(next_value(&at_step, lines, -COARSE_STEPS), "0");
+    assert_eq!(next_value(&at_step, bytes, -1), "0MB");
+    assert_eq!(next_value(&at_step, blink, -1), "0");
+    let below = Config {
+        scrollback_bytes: 4_000_000,
+        ..Config::default()
+    };
+    assert_eq!(next_value(&below, bytes, -1), "0MB");
+
+    // An ordinary number row with a 0 floor keeps clamping to it.
+    let padding = field("window-padding-x");
+    let padded = Config {
+        padding_x: 3.0,
+        ..Config::default()
+    };
+    assert_eq!(next_value(&padded, padding, -COARSE_STEPS), "0");
+}
