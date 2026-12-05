@@ -27,8 +27,7 @@
 //!   (placements), `Virtuals` (Unicode placeholder targets),
 //!   `Animations` (frame swap), `Relatives` (parent-relative
 //!   placements).
-//! - [`scrollbar`] — `scroll-on-output` per-pane history-diff detection
-//!   and `target_offset` thumb math.
+//! - [`scrollbar`] — scrollbar thumb geometry, drag mapping and tick rectangles.
 
 pub mod bidi;
 mod diagram_copy;

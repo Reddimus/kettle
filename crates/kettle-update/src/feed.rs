@@ -161,7 +161,19 @@ impl FeedClient {
             SIGNATURE_URL.to_string(),
             RELEASE_DOWNLOAD_PREFIX.to_string(),
             UPDATE_PUBLIC_KEY,
+            Self::agent_config(TOTAL_TIMEOUT, ureq::Proxy::try_from_env()).into(),
         )
+    }
+
+    fn agent_config(feed_deadline: Duration, proxy: Option<ureq::Proxy>) -> ureq::config::Config {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_send_request(Some(IO_TIMEOUT))
+            .timeout_recv_response(Some(IO_TIMEOUT))
+            .timeout_global(Some(feed_deadline))
+            .max_redirects(5)
+            .proxy(proxy)
+            .build()
     }
 
     fn from_parts(
@@ -169,15 +181,8 @@ impl FeedClient {
         signature_url: String,
         download_prefix: String,
         public_key: [u8; 32],
+        agent: ureq::Agent,
     ) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_send_request(Some(IO_TIMEOUT))
-            .timeout_recv_response(Some(IO_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
-            .max_redirects(5)
-            .build()
-            .into();
         Self {
             manifest_url,
             signature_url,
@@ -240,6 +245,9 @@ impl FeedClient {
         let response = self
             .agent
             .get(download_url)
+            .config()
+            .timeout_global(Some(artifact_deadline(asset.size)))
+            .build()
             .header("User-Agent", user_agent())
             .header("Accept", "application/octet-stream")
             .call()
@@ -334,15 +342,21 @@ impl FeedClient {
     }
 
     #[cfg(test)]
-    fn for_test(base: &str, public_key: [u8; 32]) -> Self {
+    fn for_test(base: &str, public_key: [u8; 32], feed_deadline: Duration) -> Self {
         let base = base.trim_end_matches('/');
         Self::from_parts(
             format!("{base}/manifest"),
             format!("{base}/signature"),
             format!("{base}/download"),
             public_key,
+            Self::agent_config(feed_deadline, None).into(),
         )
     }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn artifact_deadline(size: u64) -> Duration {
+    TOTAL_TIMEOUT + Duration::from_secs(size / (64 * 1024))
 }
 
 fn evaluate_manifest(
@@ -929,7 +943,7 @@ mod tests {
                 stream.write_all(body).unwrap();
             }
         });
-        let client = FeedClient::for_test(&format!("http://{addr}"), public);
+        let client = FeedClient::for_test(&format!("http://{addr}"), public, TOTAL_TIMEOUT);
         let published = parse_rfc3339_seconds(&manifest().published_at).unwrap();
         let now = UNIX_EPOCH + Duration::from_secs(u64::try_from(published).unwrap());
         let outcome = client.check_at("1.0.0", now).unwrap();
@@ -951,8 +965,143 @@ mod tests {
             // The client can close immediately after rejecting the headers.
             let _ = stream.write_all(response);
         });
-        check(FeedClient::for_test(&base, [0; 32]), base);
+        check(FeedClient::for_test(&base, [0; 32], TOTAL_TIMEOUT), base);
         server.join().unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn artifact_download_outlasts_the_feed_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let artifact_size = 2 * 1024 * 1024;
+        let server = std::thread::spawn(move || {
+            let accept_deadline = std::time::Instant::now() + Duration::from_secs(4);
+            for (size, chunk_size) in [(artifact_size, 128 * 1024), (64 * 1024, 4 * 1024)] {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < accept_deadline,
+                                "missing HTTP request"
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("could not accept HTTP request: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = [0_u8; 2048];
+                assert!(stream.read(&mut request).unwrap() > 0);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                let chunk = vec![b'a'; chunk_size];
+                for _ in 0..size / chunk_size {
+                    std::thread::sleep(Duration::from_millis(125));
+                    if stream.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let client = FeedClient::for_test(&base, [0; 32], Duration::from_secs(1));
+        let update = artifact_at(&base, artifact_size as u64);
+
+        let artifact = client.download_bytes(&update);
+        let small_fetch = client.get_limited(&client.manifest_url, MAX_MANIFEST_BYTES);
+        server.join().unwrap();
+        assert_eq!(artifact.unwrap(), vec![b'a'; artifact_size]);
+        let Err(UpdateError::Io(error)) = small_fetch else {
+            panic!("expected the small response body to time out: {small_fetch:?}");
+        };
+        assert!(
+            matches!(
+                error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
+                Some(ureq::Error::Timeout(ureq::Timeout::Global))
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    fn artifact_at(base: &str, size: u64) -> AvailableUpdate {
+        let mut asset = manifest().assets.remove(0);
+        asset.size = size;
+        AvailableUpdate {
+            version: Version::new(99, 0, 0),
+            tag: "v99.0.0".into(),
+            release_url: String::new(),
+            download_url: Some(format!("{base}/artifact")),
+            asset: Some(asset),
+            signed_manifest: None,
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn artifact_deadline_scales_with_the_signed_size() {
+        assert_eq!(artifact_deadline(1), Duration::from_secs(20));
+        assert_eq!(
+            artifact_deadline(MAX_ARTIFACT_BYTES),
+            Duration::from_secs(20 + 4096)
+        );
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn artifact_request_overrides_only_the_global_timeout() {
+        use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+        use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+        #[derive(Debug)]
+        struct CheckTimeouts;
+
+        impl Resolver for CheckTimeouts {
+            fn resolve(
+                &self,
+                uri: &ureq::http::Uri,
+                config: &ureq::config::Config,
+                _: NextTimeout,
+            ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+                let timeouts = config.timeouts();
+                let expected = if uri.path() == "/artifact" { 52 } else { 20 };
+                assert_eq!(timeouts.global, Some(Duration::from_secs(expected)));
+                assert_eq!(timeouts.connect, Some(Duration::from_secs(5)));
+                assert_eq!(timeouts.send_request, Some(Duration::from_secs(10)));
+                assert_eq!(timeouts.recv_response, Some(Duration::from_secs(10)));
+                Err(ureq::Error::HostNotFound)
+            }
+        }
+
+        let base = "http://localhost";
+        let mut client = FeedClient::for_test(base, [0; 32], TOTAL_TIMEOUT);
+        client.agent = ureq::Agent::with_parts(
+            FeedClient::agent_config(TOTAL_TIMEOUT, None),
+            DefaultConnector::default(),
+            CheckTimeouts,
+        );
+        let update = artifact_at(base, 2 * 1024 * 1024);
+        assert!(matches!(
+            client.download_to(&update, std::io::sink()),
+            Err(UpdateError::Request(_))
+        ));
+        assert!(matches!(
+            client.get_limited(&client.manifest_url, MAX_MANIFEST_BYTES),
+            Err(UpdateError::Request(_))
+        ));
     }
 
     #[test]
