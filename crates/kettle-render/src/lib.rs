@@ -261,6 +261,8 @@ mod cursor_marks;
 
 mod cursor_patch;
 
+mod frame_cache;
+
 mod cursor_policy;
 
 mod builtin_glyphs;
@@ -2025,7 +2027,10 @@ impl Renderer {
         // Reset the focused-cursor glyph; the focused pane's `build_pane` re-sets
         // it this frame if a solid block cursor is visible.
         self.pending_cursor_glyph = None;
-        self.minimum_contrast_cache.clear();
+        // Colour results stay while the last two frames used them, so a
+        // static pane resolves each distinct cell once, not every frame.
+        self.minimum_contrast_cache.end_frame();
+        self.chrome_colors.end_frame();
         self.selection_backdrop_alpha = theme::selection_backdrop_alpha(
             cfg,
             self.config.alpha_mode,

@@ -9923,3 +9923,41 @@ fn rounded_surface_layer_grows_dynamically_above_default_capacity() {
     assert_eq!(after_cap, 0, "oversized batch past MAX_CAPACITY must fail closed");
 }
 }
+
+/// With `minimum-contrast` set, a static screen resolves each cell's colour
+/// once: the next frame finds every result the last one computed.
+#[test]
+fn minimum_contrast_results_last_across_frames() {
+    use std::io::Write;
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(640, 240) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    cfg.minimum_contrast = 4.5;
+    let mut bytes = Vec::new();
+    for i in 0..200u32 {
+        write!(
+            bytes,
+            "\x1b[38;2;{};{};90m\x1b[48;2;{};40;{}m\u{2580}",
+            i % 256,
+            (i * 3) % 256,
+            (i * 7) % 256,
+            (i * 11) % 256
+        )
+        .unwrap();
+    }
+    let snap = snapshot_of(40, 6, &bytes);
+    let panes = [pane(&snap, 640, 240)];
+    capture(&mut renderer, &cfg, &panes, &focused(false));
+    assert!(
+        renderer.minimum_contrast_cache.misses >= 200,
+        "the first frame resolves every cell: {}",
+        renderer.minimum_contrast_cache.misses
+    );
+    capture(&mut renderer, &cfg, &panes, &focused(false));
+    assert_eq!(
+        renderer.minimum_contrast_cache.misses, 0,
+        "the second frame resolved cells again"
+    );
+}
