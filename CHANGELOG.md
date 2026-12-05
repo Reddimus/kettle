@@ -20,6 +20,18 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- On Linux, Settings can now save a config file whose group Kettle cannot
+  keep, as can happen with a config created using `sudo`. The saved file
+  grants no group access in that case.
+- Kettle now reads its config when `~/.config/kettle` is your own symlink to
+  a folder of yours, as GNU Stow makes by default or
+  `ln -s ~/dotfiles/kettle ~/.config/kettle` does. Before, it ran on defaults
+  and `--check-config` reported an "untrusted symbolic-link ancestor";
+  Settings saved to the real file, but the next launch ignored it again, and
+  the session could not be saved or restored. The link must sit in a folder
+  only you can change and point straight at a folder of yours, not through
+  another link. Any other link above Kettle's files is still refused.
+
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the

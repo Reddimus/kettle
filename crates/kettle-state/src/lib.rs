@@ -15,6 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(all(test, unix))]
+std::thread_local! {
+    static FILE_GROUP_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 pub(crate) fn test_tempdir() -> kettle_test_support::PrivateTempDir {
     kettle_test_support::private_tempdir("kettle-state-test-")
@@ -64,33 +69,31 @@ pub fn remote_command_lock_path(path: &Path) -> PathBuf {
 }
 
 /// Policy for an atomic file replacement.
+///
+/// Atomic writes refuse symbolic-link destinations and Windows reparse points.
 #[derive(Clone, Copy, Debug)]
 pub struct AtomicWriteOptions {
     /// Unix mode for a new file, or for every replacement when
     /// `preserve_permissions` is false.
     pub unix_mode: u32,
-    /// Preserve permissions from an existing regular destination.
+    /// Preserve permissions from an existing regular destination. On Unix,
+    /// clear group permission bits if setting the original group returns `EPERM`.
     pub preserve_permissions: bool,
-    /// Refuse to replace a symbolic link itself.
-    pub reject_symlink: bool,
 }
 
 impl AtomicWriteOptions {
     /// Enforced private user state (`0600` on Unix; a protected current-user
     /// DACL on Windows), even when replacing a more permissive legacy file.
-    /// Rejects symbolic-link destinations.
     pub const PRIVATE: Self = Self {
         unix_mode: 0o600,
         preserve_permissions: false,
-        reject_symlink: true,
     };
 
     /// Preserve an existing regular file's permissions, while creating a new
-    /// file privately and rejecting symbolic-link destinations.
+    /// file privately.
     pub const PRESERVE_PERMISSIONS: Self = Self {
         unix_mode: 0o600,
         preserve_permissions: true,
-        reject_symlink: true,
     };
 }
 
@@ -161,7 +164,7 @@ fn atomic_replace_with_sync(
     let mut existing_group = None;
     let (destination_exists, mut existing_permissions) = match fs::symlink_metadata(destination) {
         Ok(metadata) => {
-            if options.reject_symlink && metadata_is_link_like(&metadata) {
+            if metadata_is_link_like(&metadata) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
@@ -248,12 +251,16 @@ fn atomic_replace_with_sync(
             private::apply_preserved_dacl(snapshot, &staged)?;
         }
         #[cfg(unix)]
-        if let Some(group) = existing_group {
-            use std::os::fd::AsRawFd as _;
-            // SAFETY: staged owns a live descriptor; -1 leaves its owner unchanged.
-            if unsafe { libc::fchown(staged.as_raw_fd(), !0, group) } != 0 {
-                return Err(io::Error::last_os_error());
+        if let (Some(group), Some(permissions)) = (existing_group, existing_permissions.as_mut())
+            && let Err(error) = set_file_group(&staged, group)
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            if error.raw_os_error() != Some(libc::EPERM) {
+                return Err(error);
             }
+            // The staged group must not inherit the original group's access.
+            permissions.set_mode(permissions.mode() & !0o070);
         }
         if let Some(permissions) = existing_permissions.as_ref() {
             staged.set_permissions(permissions.clone())?;
@@ -315,7 +322,7 @@ fn atomic_create_new_with_publish(
     private::create_private_parent_dirs(destination)?;
     match fs::symlink_metadata(destination) {
         Ok(metadata) => {
-            if options.reject_symlink && metadata_is_link_like(&metadata) {
+            if metadata_is_link_like(&metadata) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
@@ -1022,6 +1029,22 @@ pub fn is_retired_lock(error: &io::Error) -> bool {
 }
 
 #[cfg(unix)]
+fn set_file_group(file: &File, group: libc::gid_t) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    #[cfg(test)]
+    if let Some(errno) = FILE_GROUP_ERROR.with(std::cell::Cell::take) {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+
+    // SAFETY: file owns a live descriptor; -1 leaves its owner unchanged.
+    if unsafe { libc::fchown(file.as_raw_fd(), !0, group) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn set_unix_mode(file: &File, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     file.set_permissions(fs::Permissions::from_mode(mode))
@@ -1717,6 +1740,23 @@ mod tests {
             fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o640
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserved_group_that_cannot_be_set_still_replaces() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = crate::test_tempdir();
+        let path = dir.path().join("config");
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        FILE_GROUP_ERROR.with(|error| error.set(Some(libc::EPERM)));
+        atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o070, 0);
     }
 
     #[cfg(unix)]
