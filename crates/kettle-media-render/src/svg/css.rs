@@ -311,6 +311,7 @@ fn font(value: &str) -> Result<Vec<(String, String)>, FailureCode> {
         ("font-weight", "normal".to_owned()),
         ("font-stretch", "normal".to_owned()),
         ("font-kerning", "auto".to_owned()),
+        ("font-variation-settings", "normal".to_owned()),
     ];
     let mut rest = value.trim();
     loop {
@@ -571,6 +572,47 @@ mod tests {
                 "font-family".to_owned(),
                 "'Kettle Test Fallback'".to_owned()
             )));
+        }
+    }
+
+    #[test]
+    fn font_shorthand_resets_variations_at_its_cascade_position() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64">
+            <style>
+                .reset { font: 24px monospace; }
+                .later { font-variation-settings: 'wght' 700; }
+            </style>
+            <g font-variation-settings="'wght' 800">
+                <text id="inherited">A</text>
+                <text id="explicit" font-variation-settings="normal">A</text>
+                <text id="reset" class="reset">A</text>
+                <text id="bold" style="font: bold 24px monospace">A</text>
+                <text id="later-rule" class="reset later">A</text>
+                <text id="before" style="font-variation-settings: 'wght' 700; font: 24px monospace">A</text>
+                <text id="after" style="font: 24px monospace; font-variation-settings: 'wght' 700">A</text>
+            </g>
+        </svg>"#;
+        let svg = sanitize::write(&sanitize::parse(svg).unwrap()).unwrap();
+        let fonts = super::super::fonts::for_job(&[]).unwrap();
+        let tree = usvg::Tree::from_str(&svg, &super::super::options(&fonts)).unwrap();
+        for (id, weight) in [
+            ("inherited", 800.0),
+            ("explicit", 400.0),
+            ("reset", 400.0),
+            ("bold", 700.0),
+            ("later-rule", 700.0),
+            ("before", 400.0),
+            ("after", 700.0),
+        ] {
+            let Some(usvg::Node::Text(text)) = tree.node_by_id(id) else {
+                panic!("missing text node {id}");
+            };
+            let variations = text.chunks()[0].spans()[0].font().variations();
+            assert_eq!(
+                variations,
+                [usvg::FontVariation::new(*b"wght", weight)],
+                "{id}"
+            );
         }
     }
 }
