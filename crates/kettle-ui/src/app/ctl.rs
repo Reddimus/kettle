@@ -229,12 +229,6 @@ impl App {
         });
     }
 
-    /// Scan every pane's recent output for configured
-    /// trigger patterns. On the first match in this tick, raise the
-    /// OS window's attention indicator (taskbar flash / dock bounce
-    /// / WM_HINTS urgency) — but only if the window isn't focused,
-    /// AND throttle to one fire per 2 seconds so a build script
-    /// printing 100 error lines doesn't pulse the taskbar 100×.
     /// Agent-first A2: drain the control-server channel and
     /// dispatch each message on the main thread (the only place `ws.mux` is
     /// touched). Mirrors `drain_remote_commands` but with per-connection
@@ -3655,9 +3649,6 @@ mod screen_page_tests {
     }
 }
 
-/// A control request that only reads UI state, so it needs no frame. A
-/// frame would also end the Core Animation cursor blink `ui_geometry` is
-/// there to observe.
 /// `get_state`'s `caller`: whether the caller runs in one of this Kettle's
 /// panes. Verified means the pane's own child process is an ancestor of the
 /// connecting process; the nearest such pane wins. A hint from the caller's
@@ -3753,6 +3744,7 @@ pub(super) fn start_ctl_once(
     *ctl = start();
 }
 
+/// Pure reads need no redraw, which would disturb the cursor blink observed by ui_geometry.
 pub(super) fn ctl_method_is_pure_read(method: kettle_ctl::protocol::Method) -> bool {
     matches!(
         method,

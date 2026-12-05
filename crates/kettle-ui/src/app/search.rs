@@ -2027,19 +2027,6 @@ impl App {
     }
 }
 
-/// Terminator parity (`plugins/auto_theme.py`):
-/// pick the theme to switch to on `Action::ToggleLightDark`.
-///
-/// Rules (case-insensitive):
-///   - both `light` and `dark` set:
-///       - current matches `dark`  → return `light`
-///       - current matches `light` → return `dark`
-///       - otherwise               → return `dark` (default landing)
-///   - only one set: return that one (so a half-configured user
-///     still gets a one-way switch).
-///   - neither set: return `None`; dispatch logs a warn.
-///
-/// Pure — unit-testable without constructing a Config or App.
 /// Bridge from kettle-config's `SearchCaseSensitivity`
 /// to kettle-core's `CaseSensitivity`. Kept as a pure helper so
 /// the two crates don't grow a circular trait dependency.

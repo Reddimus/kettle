@@ -1442,7 +1442,6 @@ pub(super) fn terminal_animation_tick(
     (due, next_tick.map(|at| at.saturating_duration_since(now)))
 }
 
-/// The next search work turn, independent of animation and terminal output.
 /// How long the loop waits before polling deferred search work again once
 /// it is due. The redraw requested then wakes the loop as soon as the window
 /// can paint, and the work runs in it; this only paces the re-poll while a
@@ -1489,6 +1488,7 @@ pub(super) fn accessibility_poll(
     }
 }
 
+/// The next search work turn, independent of animation and terminal output.
 pub(super) fn search_work_deadline(
     search: &crate::search_input::SearchState,
     now: std::time::Instant,
