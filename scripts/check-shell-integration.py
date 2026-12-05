@@ -1919,6 +1919,8 @@ def codex_run(
         input=stdin.encode("utf-8"),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        # Interactive zsh can read /dev/tty even when stdin is a pipe.
+        start_new_session=True,
         timeout=20,
         check=False,
     )
