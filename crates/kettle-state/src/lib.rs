@@ -64,6 +64,8 @@ pub fn remote_command_lock_path(path: &Path) -> PathBuf {
 }
 
 /// Policy for an atomic file replacement.
+///
+/// Atomic writes refuse symbolic-link destinations and Windows reparse points.
 #[derive(Clone, Copy, Debug)]
 pub struct AtomicWriteOptions {
     /// Unix mode for a new file, or for every replacement when
@@ -71,26 +73,21 @@ pub struct AtomicWriteOptions {
     pub unix_mode: u32,
     /// Preserve permissions from an existing regular destination.
     pub preserve_permissions: bool,
-    /// Refuse to replace a symbolic link itself.
-    pub reject_symlink: bool,
 }
 
 impl AtomicWriteOptions {
     /// Enforced private user state (`0600` on Unix; a protected current-user
     /// DACL on Windows), even when replacing a more permissive legacy file.
-    /// Rejects symbolic-link destinations.
     pub const PRIVATE: Self = Self {
         unix_mode: 0o600,
         preserve_permissions: false,
-        reject_symlink: true,
     };
 
     /// Preserve an existing regular file's permissions, while creating a new
-    /// file privately and rejecting symbolic-link destinations.
+    /// file privately.
     pub const PRESERVE_PERMISSIONS: Self = Self {
         unix_mode: 0o600,
         preserve_permissions: true,
-        reject_symlink: true,
     };
 }
 
@@ -161,7 +158,7 @@ fn atomic_replace_with_sync(
     let mut existing_group = None;
     let (destination_exists, mut existing_permissions) = match fs::symlink_metadata(destination) {
         Ok(metadata) => {
-            if options.reject_symlink && metadata_is_link_like(&metadata) {
+            if metadata_is_link_like(&metadata) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
@@ -315,7 +312,7 @@ fn atomic_create_new_with_publish(
     private::create_private_parent_dirs(destination)?;
     match fs::symlink_metadata(destination) {
         Ok(metadata) => {
-            if options.reject_symlink && metadata_is_link_like(&metadata) {
+            if metadata_is_link_like(&metadata) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
