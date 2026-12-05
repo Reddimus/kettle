@@ -248,18 +248,19 @@ mod tests {
         let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             format!(
-                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                "<< /Type /Pages /Kids [{}] /Count {} /Resources << /Font << /F1 3 0 R >> >> >>",
                 (0..pages.len())
-                    .map(|page| format!("{} 0 R", 3 + 2 * page))
+                    .map(|page| format!("{} 0 R", 4 + 2 * page))
                     .collect::<Vec<_>>()
                     .join(" "),
                 pages.len()
             ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string(),
         ];
         for (page, content) in pages.iter().enumerate() {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents {} 0 R >>",
-                4 + 2 * page
+                5 + 2 * page
             ));
             objects.push(format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -287,13 +288,27 @@ mod tests {
         out
     }
 
+    const TEXT_PAGE: &str = "BT /F1 24 Tf 10 40 Td (Kettle) Tj ET";
+
+    #[test]
+    fn generated_pdf_pages_resolve_the_text_font() {
+        use hayro_syntax::{Pdf, object::Name};
+
+        let pdf = Pdf::new(document(&[TEXT_PAGE])).unwrap();
+        let font = pdf.pages()[0]
+            .resources()
+            .get_font(&Name::new_unescaped(b"F1"))
+            .expect("the font used by the text seed");
+        assert_eq!(font.get::<Name>(b"BaseFont").unwrap().as_ref(), b"Courier");
+    }
+
     /// PDFs for the sweeps: paths, text in a standard font, a gradient-free
     /// clip and transform, several pages, and upstream's nested object
     /// streams, which the vendored parser refuses.
     fn pdf_seeds() -> Vec<Vec<u8>> {
         vec![
             document(&["1 0 0 rg 0 0 100 100 re f"]),
-            document(&["BT /F1 24 Tf 10 40 Td (Kettle) Tj ET"]),
+            document(&[TEXT_PAGE]),
             document(&["q 0.5 0 0 0.5 50 25 cm 0 0 1 rg 0 0 200 100 re W n 0 0 100 50 re f Q"]),
             document(&["0 1 0 rg 0 0 50 50 re f", "1 1 0 rg 10 10 m 190 90 l S", ""]),
             include_bytes!("../tests/fixtures/pdf/nested_object_streams.pdf").to_vec(),
