@@ -198,16 +198,35 @@ pub(super) fn ctl_page_values_with_page(
     values: Vec<serde_json::Value>,
     page: kettle_ctl::protocol::PageRequest,
 ) -> kettle_ctl::protocol::Response {
+    ctl_page_items_with_page(req, key, values.iter(), page, |value| (*value).clone())
+}
+
+/// `ctl_page_values_with_page` over a collection that is not built whole:
+/// `items` yields it in order, and only the page's items become JSON values
+/// through `to_value`. The snapshot token is the one the whole collection,
+/// built as values, would have: the items are hashed as they serialize.
+pub(super) fn ctl_page_items_with_page<I>(
+    req: &kettle_ctl::protocol::Request,
+    key: &str,
+    items: I,
+    page: kettle_ctl::protocol::PageRequest,
+    mut to_value: impl FnMut(&I::Item) -> serde_json::Value,
+) -> kettle_ctl::protocol::Response
+where
+    I: Iterator + Clone,
+    I::Item: serde::Serialize,
+{
     use kettle_ctl::protocol::{Response, error_codes as ec};
 
-    if values.len() > MAX_CTL_COLLECTION_ITEMS {
+    let total = items.clone().count();
+    if total > MAX_CTL_COLLECTION_ITEMS {
         return Response::err(
             req.id,
             ec::RESPONSE_TOO_LARGE,
             "live-state collection exceeds the control enumeration budget",
         );
     }
-    let snapshot = ctl_snapshot(key, &values);
+    let snapshot = ctl_snapshot(key, &SerializedSeq(items.clone()));
     if page
         .snapshot
         .as_deref()
@@ -219,13 +238,14 @@ pub(super) fn ctl_page_values_with_page(
             "live state changed between pages; restart without cursor/snapshot",
         );
     }
-    let total = values.len();
     let (start, end, next_cursor, truncated) = page.bounds(total);
+    let values = items
+        .skip(start)
+        .take(end - start)
+        .map(|item| to_value(&item))
+        .collect();
     let mut result = serde_json::Map::new();
-    result.insert(
-        key.into(),
-        serde_json::Value::Array(values[start..end].to_vec()),
-    );
+    result.insert(key.into(), serde_json::Value::Array(values));
     result.insert("snapshot".into(), serde_json::Value::String(snapshot));
     result.insert("next_cursor".into(), next_cursor.into());
     result.insert("truncated".into(), truncated.into());
@@ -283,18 +303,29 @@ pub(super) fn ctl_cell_value(cell: &CtlCell) -> serde_json::Value {
 }
 
 /// The `read_cells` page `page` asks for over `snap`'s viewport, each
-/// cell made a JSON value by `to_value`.
+/// cell made a JSON value by `to_value`. Only the page's cells become
+/// values; the snapshot token still covers the whole viewport.
 pub(super) fn ctl_cells_page(
     req: &kettle_ctl::protocol::Request,
     snap: &kettle_render::PaneSnapshot,
     page: kettle_ctl::protocol::PageRequest,
     to_value: impl FnMut(&CtlCell) -> serde_json::Value,
 ) -> kettle_ctl::protocol::Response {
-    let mut to_value = to_value;
-    let cells = ctl_visible_cells(snap)
-        .map(|cell| to_value(&cell))
-        .collect();
-    ctl_page_values_with_page(req, "cells", cells, page)
+    ctl_page_items_with_page(req, "cells", ctl_visible_cells(snap), page, to_value)
+}
+
+/// A sequence serialized straight from a cloneable iterator, as the same
+/// items collected into a `Vec` would be.
+struct SerializedSeq<I>(I);
+
+impl<I> serde::Serialize for SerializedSeq<I>
+where
+    I: Iterator + Clone,
+    I::Item: serde::Serialize,
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
 }
 
 /// A confirmation as `ui_geometry` reports it: rectangles, flags and the

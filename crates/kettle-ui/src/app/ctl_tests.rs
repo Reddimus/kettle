@@ -556,3 +556,75 @@ fn ctl_and_hint_labels_do_not_index_rows() {
         }
     }
 }
+
+/// A `read_cells` page builds JSON only for its own cells, so a paged read
+/// of a large grid costs each page its size rather than the whole grid's.
+/// The snapshot token still covers every visible cell, is the token the
+/// whole viewport built as values has, and holds across pages.
+#[test]
+fn read_cells_builds_only_the_requested_page() {
+    use alacritty_terminal::{term::Config as TermConfig, vte::ansi::Processor};
+    use kettle_ctl::protocol::{PageRequest, Request};
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let proxy = kettle_core::EventProxy::new(tx, std::sync::Arc::new(|| {}));
+    let size = kettle_core::term::TermSize::new(200, 60);
+    let mut term = alacritty_terminal::Term::new(TermConfig::default(), &size, proxy);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, b"plain \x1b[4munder\x1b[0m \x1b[9mstruck\x1b[0m");
+    let mut snap = PaneSnapshot::default();
+    snap.capture(&term);
+    let request = |id, params: serde_json::Value| Request {
+        v: 1,
+        id,
+        method: "read_cells".into(),
+        params,
+        caller: None,
+    };
+    let built = std::cell::Cell::new(0usize);
+    let counted = |cell: &super::CtlCell| {
+        built.set(built.get() + 1);
+        super::ctl_cell_value(cell)
+    };
+    let all: Vec<serde_json::Value> = super::ctl_visible_cells(&snap)
+        .map(|cell| super::ctl_cell_value(&cell))
+        .collect();
+    assert_eq!(all.len(), 12_000);
+
+    let first = request(1, serde_json::json!({"limit": 10}));
+    let page = PageRequest::from_params(&first.params).unwrap();
+    let response = super::ctl_cells_page(&first, &snap, page, counted);
+    assert_eq!(built.get(), 10, "only the page's cells become JSON");
+    assert_eq!(response.result["total"], 12_000);
+    assert_eq!(response.result["cells"], serde_json::json!(all[..10]));
+    let snapshot = response.result["snapshot"].clone();
+    assert_eq!(snapshot, super::ctl_snapshot("cells", &all));
+
+    built.set(0);
+    let second = request(
+        2,
+        serde_json::json!({
+            "limit": 10,
+            "cursor": response.result["next_cursor"],
+            "snapshot": snapshot,
+        }),
+    );
+    let page = PageRequest::from_params(&second.params).unwrap();
+    let response = super::ctl_cells_page(&second, &snap, page, counted);
+    assert_eq!(built.get(), 10);
+    assert_eq!(response.result["snapshot"], snapshot);
+    assert_eq!(response.result["cells"], serde_json::json!(all[10..20]));
+    assert_eq!(response.result["cells"][0]["row"], 0);
+    assert_eq!(response.result["cells"][0]["col"], 10);
+    assert_eq!(response.result["cells"][0]["underline"], true);
+
+    let stale = request(
+        3,
+        serde_json::json!({"limit": 10, "cursor": "10", "snapshot": "stale"}),
+    );
+    let page = PageRequest::from_params(&stale.params).unwrap();
+    let response = super::ctl_cells_page(&stale, &snap, page, super::ctl_cell_value);
+    assert_eq!(
+        response.error.unwrap().code,
+        kettle_ctl::protocol::error_codes::STALE_SNAPSHOT
+    );
+}
