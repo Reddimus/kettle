@@ -2119,13 +2119,15 @@ pub fn next_value(cfg: &Config, field: &Field, dir: i32) -> String {
             // Where 0 means no limit, a decrease that overshoots stops on the
             // smallest limit, as an overshoot at the top stops on the bound;
             // only a decrease from there or below enters the sentinel.
-            let next =
-                if zero_sentinel_text(field.key).is_some() && delta < 0 && cur > *step && next <= 0
-                {
-                    *step
-                } else {
-                    next
-                };
+            let next = if zero_sentinel_text(field.key).is_some()
+                && delta < 0
+                && cur > *step
+                && next < *step
+            {
+                *step
+            } else {
+                next
+            };
             write_number(field.key, next, suffix)
         }
         // Keybinds don't change via ←/→: activating one enters capture mode in

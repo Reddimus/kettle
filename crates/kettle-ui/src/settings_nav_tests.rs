@@ -998,6 +998,13 @@ fn a_decrease_stops_at_the_smallest_limit_before_unlimited() {
     assert_eq!(next_value(&cfg, blink, -COARSE_STEPS), "5");
     assert_eq!(next_value(&cfg, blink, -1), "5");
 
+    // At the default 64 MB, single steps pass through 14 MB before reaching 10 MB.
+    let uneven = Config {
+        scrollback_bytes: 14_000_000,
+        ..Config::default()
+    };
+    assert_eq!(next_value(&uneven, bytes, -1), "10MB");
+
     // From the smallest limit, or below it, a decrease enters the sentinel.
     let at_step = Config {
         scrollback: 1_000,
