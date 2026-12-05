@@ -20,6 +20,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- A self-update download that took longer than 20 seconds failed, so a slow
+  connection could never update. Each download now gets 20 seconds plus one
+  second per 64 KiB of its signed size.
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the
