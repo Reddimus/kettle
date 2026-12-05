@@ -341,6 +341,38 @@ fn exec_rejects_an_explicit_missing_cwd_before_spawn() {
     assert!(!marker.exists(), "invalid --cwd still spawned the child");
 }
 
+#[cfg(unix)]
+#[test]
+fn exec_rejects_an_unsearchable_cwd_before_spawn() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipping unsearchable cwd test: root can search the directory");
+        return;
+    }
+    let scratch = tempfile::tempdir_in(private_test_scratch_root()).unwrap();
+    let blocked = scratch.path().join("unsearchable");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, out, err) = run_exec(
+        &["--cwd", blocked.to_str().unwrap()],
+        &["/usr/bin/true"],
+        None,
+    );
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(code, 125, "stdout={out:?}; stderr={err:?}");
+    let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        err.trim_end(),
+        format!(
+            "kettle exec: invalid --cwd: {}: {denied}",
+            blocked.display()
+        ),
+    );
+}
+
 const CWD_REPORT_ENV: &str = "KETTLE_EXEC_CWD_REPORT";
 
 #[test]
@@ -351,6 +383,42 @@ fn cwd_report_helper() {
     let cwd = std::env::current_dir().expect("read the child's directory");
     // Raw bytes, so a directory whose name is not UTF-8 can be reported too.
     std::fs::write(report, cwd.as_os_str().as_encoded_bytes()).expect("write cwd report");
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_accepts_a_relative_search_only_cwd() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = tempfile::tempdir_in(private_test_scratch_root()).unwrap();
+    let start = scratch.path().join("search-only");
+    let report = scratch.path().join("child-cwd");
+    std::fs::create_dir(&start).unwrap();
+    std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o100)).unwrap();
+    let output = kettle()
+        .current_dir(scratch.path())
+        .args(["exec", "--cwd", "search-only", "--timeout", "60", "--"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "cwd_report_helper"])
+        .env(CWD_REPORT_ENV, &report)
+        .stdin(Stdio::null())
+        .output();
+    std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output = output.expect("run kettle exec");
+
+    let err = String::from_utf8_lossy(&output.stderr);
+    if no_pty(output.status.code().unwrap_or(-1), &err) {
+        eprintln!("skipping exec_accepts_a_relative_search_only_cwd: no PTY");
+        return;
+    }
+    assert_eq!(output.status.code(), Some(0), "stderr={err:?}");
+    assert_eq!(
+        std::fs::read(&report).expect("child reported its directory"),
+        std::fs::canonicalize(&start)
+            .unwrap()
+            .as_os_str()
+            .as_encoded_bytes(),
+    );
 }
 
 /// Without `--cwd` the child must start where `kettle exec` was started. The
