@@ -1227,7 +1227,11 @@ impl Renderer {
                 let size_text = (!cfg.title_hide_sizetext)
                     .then(|| format!("{}x{}", pv.size_cols, pv.size_rows));
                 let bell = (cfg.icon_bell && pv.bell).then_some("\u{1F514}");
-                let budget = (rw / cw.max(1.0)).floor().max(1.0) as usize;
+                // Chrome text keeps its natural advance whatever `cell-width`
+                // does to the grid, so the budget is in its columns.
+                let budget = (rw / self.overlay_text_cell_width().max(1.0))
+                    .floor()
+                    .max(1.0) as usize;
                 let label = fit_pane_titlebar_title(
                     group,
                     pv.title_prefix,
@@ -2377,10 +2381,11 @@ impl Renderer {
                 // first, so nothing else is up there. A chip is cut to its
                 // pane, as its label is, so one at the last column never
                 // covers the next pane.
+                let text_cw = self.overlay_text_cell_width();
                 for (index, hint) in overlay.hint_labels.iter().enumerate() {
                     let (x0, y0, w, h) =
                         overlay.hint_bounds.get(index).copied().unwrap_or_else(|| {
-                            hint_label_rect(hint, pv.terminal, (cw, ch), (pad_x, pad_y))
+                            hint_label_rect(hint, pv.terminal, (cw, ch), text_cw, (pad_x, pad_y))
                         });
                     let (x1, y1) = (x0 + w, y0 + h);
                     if x1 > x0 && y1 > y0 {
@@ -4179,15 +4184,19 @@ impl Renderer {
             // current label count instead of pinning it at the peak.
             self.hint_buffers.truncate(overlay.hint_labels.len());
             self.hint_texts.truncate(overlay.hint_labels.len());
+            let text_cw = self.overlay_text_cell_width();
             for (i, hint) in overlay.hint_labels.iter().enumerate() {
                 let n = hint.label.chars().count().max(1) as f32;
                 let buf = &mut self.hint_buffers[i];
                 // Metrics/size stay outside the text gate (same DPI-change
                 // hazard as the resize chip above); both early-out when
                 // unchanged. The gate spares a ~100-label reshape on every
-                // blink-driven redraw while the overlay is open.
+                // blink-driven redraw while the overlay is open. The label
+                // keeps its natural advance on narrowed cells and never wraps
+                // below its chip.
                 buf.set_metrics(metrics);
-                buf.set_size(Some(n * cw + 2.0), Some(ch));
+                buf.set_size(Some(n * text_cw + 2.0), Some(ch));
+                buf.set_wrap(Wrap::None);
                 if self.hint_texts[i] != hint.label {
                     buf.set_text(
                         &hint.label,

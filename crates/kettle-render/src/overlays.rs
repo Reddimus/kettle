@@ -15,10 +15,13 @@ pub struct HintLabel {
 }
 
 /// Clipped chip bounds used by painting, AccessKit and control diagnostics.
+/// The chip starts at its grid `cell` and is wide enough for its label at
+/// `text_cw`, the chrome text advance, which narrowed cells do not shrink.
 pub fn hint_label_rect(
     hint: &HintLabel,
     pane: Rect4,
     cell: (f32, f32),
+    text_cw: f32,
     padding: (f32, f32),
 ) -> Rect4 {
     let origin = crate::pane_grid_origin(pane, padding);
@@ -28,7 +31,8 @@ pub fn hint_label_rect(
     (
         x.max(pane.0),
         y.max(pane.1),
-        (hint.label.chars().count().max(1) as f32 * cw).min((pane.0 + pane.2 - x).max(0.0)),
+        (hint.label.chars().count().max(1) as f32 * cw.max(text_cw))
+            .min((pane.0 + pane.2 - x).max(0.0)),
         ch.min((pane.1 + pane.3 - y).max(0.0)),
     )
 }
@@ -2815,4 +2819,26 @@ pub fn notification_geometry_with_notices(
     );
     result.toast = toast;
     result
+}
+
+#[cfg(test)]
+mod hint_chip_tests {
+    use super::*;
+
+    /// A label's chip covers it at the chrome text advance: narrowed cells
+    /// widen the chip past the label's cells, wider cells keep the cells.
+    #[test]
+    fn hint_chips_cover_their_label_at_any_cell_width() {
+        let hint = HintLabel {
+            row: 1,
+            col: 2,
+            label: "ab".into(),
+            dim: false,
+        };
+        let pane = (0.0, 0.0, 400.0, 200.0);
+        let narrowed = hint_label_rect(&hint, pane, (6.4, 16.0), 8.0, (0.0, 0.0));
+        assert_eq!(narrowed, (12.8, 16.0, 16.0, 16.0));
+        let widened = hint_label_rect(&hint, pane, (12.0, 16.0), 8.0, (0.0, 0.0));
+        assert_eq!(widened, (24.0, 16.0, 24.0, 16.0));
+    }
 }

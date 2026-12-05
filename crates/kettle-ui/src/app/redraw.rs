@@ -466,6 +466,7 @@ impl App {
                         label,
                         pane,
                         cell,
+                        self.overlay_text_cell_width(ws),
                         (self.cfg.padding_x, self.cfg.padding_y),
                     )
                 })

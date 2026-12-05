@@ -9961,3 +9961,84 @@ fn minimum_contrast_results_last_across_frames() {
         "the second frame resolved cells again"
     );
 }
+
+/// Narrowed cells (`cell-width = 0.8`) still show a quick-select label whole
+/// on one line: chrome text keeps its natural advance, so a buffer only as
+/// wide as the label's cells wrapped its last letter below the chip.
+#[test]
+fn hint_labels_stay_on_one_line_when_cells_are_narrowed() {
+    let _serialized = gpu_test_guard();
+    let mut cfg = gpu_test_config();
+    cfg.cell_width = 0.8;
+    let Some(mut renderer) =
+        crate::visual_parity_tests::renderer_with(&cfg, 400, 160, 1.0, false).unwrap()
+    else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let snap = snapshot_of(40, 6, b"https://example.com");
+    let mut overlay = focused(false);
+    overlay.hint_labels = vec![HintLabel {
+        row: 0,
+        col: 0,
+        label: "ab".into(),
+        dim: false,
+    }];
+    capture(&mut renderer, &cfg, &[pane(&snap, 400, 160)], &overlay);
+    let runs: Vec<usize> = renderer.hint_buffers[0]
+        .layout_runs()
+        .map(|run| run.glyphs.len())
+        .collect();
+    assert_eq!(runs, [2], "the label wrapped");
+}
+
+/// A pane title is fitted to its strip in the columns its text is drawn in,
+/// whatever `cell-width` does to the grid: never wider than the strip, and
+/// not shortened while it fits.
+#[test]
+fn pane_titlebar_title_fits_its_strip_at_any_cell_width() {
+    let _serialized = gpu_test_guard();
+    for cell_width in [0.5, 1.0, 1.5] {
+        let mut cfg = gpu_test_config();
+        cfg.cell_width = cell_width;
+        cfg.show_titlebar = true;
+        let Some(mut renderer) =
+            crate::visual_parity_tests::renderer_with(&cfg, 640, 200, 1.0, false).unwrap()
+        else {
+            eprintln!("no GPU adapter on this host; skipped");
+            return;
+        };
+        let columns = (320.0 / renderer.overlay_text_cell_width()).floor() as usize;
+        let snap = snapshot_of(20, 4, b"x");
+        // One title that fits with its size text, one far too long for it.
+        let fits = "t".repeat(columns - 12);
+        let long = "t".repeat(columns * 2);
+        for title in [fits.as_str(), long.as_str()] {
+            let mut view = pane(&snap, 640, 200);
+            view.rect = (0.0, 0.0, 320.0, 200.0);
+            view.titlebar = Some((0.0, 0.0, 320.0, 24.0));
+            view.terminal = (0.0, 24.0, 320.0, 176.0);
+            view.title = title;
+            view.size_cols = 80;
+            view.size_rows = 24;
+            capture(&mut renderer, &cfg, &[view], &focused(true));
+            let run = renderer.pane_titlebar_buffers[0]
+                .layout_runs()
+                .next()
+                .expect("the title is shaped");
+            assert!(
+                run.line_w <= 320.5,
+                "cell-width {cell_width}: {:?} is {} px in a 320 px strip",
+                run.text,
+                run.line_w
+            );
+            if title == fits {
+                assert!(
+                    run.text.contains(title) && run.text.contains("80x24"),
+                    "cell-width {cell_width}: {:?} was shortened",
+                    run.text
+                );
+            }
+        }
+    }
+}
