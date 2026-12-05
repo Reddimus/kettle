@@ -1270,6 +1270,9 @@ mod tests {
         });
     }
 
+    /// A client on `FAST` budgets, for a test that waits out a deadline. A
+    /// test whose fake answers at once uses `prompt`: on a loaded runner the
+    /// fake's threads can take longer than `FAST`'s 300 ms to run.
     fn client(fake: &Arc<Fake>) -> WorkerClient {
         WorkerClient::with(build_id(), Box::new(Arc::clone(fake)), FAST)
     }
@@ -1374,7 +1377,7 @@ mod tests {
         let mut job = job(1);
         job.kind = JobKind::Auto;
         assert_eq!(
-            client(&fake).render(&job),
+            prompt(&fake).render(&job),
             Err(FailureCode::WorkerUnavailable)
         );
         assert_eq!(fake.spawns.load(Ordering::SeqCst), 1);
@@ -1391,7 +1394,7 @@ mod tests {
         ]);
         let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
         assert_eq!(
-            client(&fake).render(&job(1)),
+            prompt(&fake).render(&job(1)),
             Err(FailureCode::WorkerUnavailable)
         );
         assert_eq!(fake.spawns.load(Ordering::SeqCst), 1);
@@ -1402,7 +1405,7 @@ mod tests {
         let other = BuildId::from_embedded("5.0.0", "cd34").unwrap();
         let fake = Fake::new(vec![Script::silent_with(ready(other))]);
         assert_eq!(
-            client(&fake).render(&job(1)),
+            prompt(&fake).render(&job(1)),
             Err(FailureCode::RestartRequired)
         );
         // Skew is never retried.
@@ -1413,7 +1416,7 @@ mod tests {
     fn a_reply_counts_once_the_worker_exits_cleanly() {
         let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
         let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
-        assert_eq!(client(&fake).render(&job(1)), Ok(rendered()));
+        assert_eq!(prompt(&fake).render(&job(1)), Ok(rendered()));
     }
 
     fn reaped_worker(shared: &Arc<Shared>, exit: WorkerExit) -> Running<'_> {
@@ -1500,7 +1503,7 @@ mod tests {
             (WorkerExit::Code(1), FailureCode::WorkerUnavailable),
         ] {
             let fake = Fake::new(vec![Script::replies(output.clone(), exit)]);
-            assert_eq!(client(&fake).render(&job(1)), Err(expected), "{exit:?}");
+            assert_eq!(prompt(&fake).render(&job(1)), Err(expected), "{exit:?}");
         }
     }
 
@@ -1511,7 +1514,7 @@ mod tests {
             let output = reply(&[ready(build_id()), rendered.clone(), extra]);
             let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
             assert_eq!(
-                client(&fake).render(&job(1)),
+                prompt(&fake).render(&job(1)),
                 Err(FailureCode::WorkerUnavailable)
             );
         }
@@ -1519,7 +1522,7 @@ mod tests {
         let output = reply(&[ready(build_id()), ready(build_id())]);
         let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
         assert_eq!(
-            client(&fake).render(&job(1)),
+            prompt(&fake).render(&job(1)),
             Err(FailureCode::WorkerUnavailable)
         );
     }
@@ -1608,7 +1611,7 @@ mod tests {
                     WorkerExit::Code(0),
                 ),
             ]);
-            let client = client(&fake);
+            let client = prompt(&fake);
             assert_eq!(
                 client.render(&job(1)),
                 Err(at_startup),
@@ -1640,7 +1643,7 @@ mod tests {
             ),
         ] {
             let fake = Fake::new(vec![script]);
-            assert_eq!(client(&fake).render(&job(1)), Err(expected));
+            assert_eq!(prompt(&fake).render(&job(1)), Err(expected));
         }
     }
 
@@ -1885,7 +1888,7 @@ mod tests {
             exits_when_measured: true,
             ..Script::replies(output, WorkerExit::Code(0))
         }]);
-        assert_eq!(client(&fake).render(&job(1)), Ok(rendered()));
+        assert_eq!(prompt(&fake).render(&job(1)), Ok(rendered()));
     }
 
     #[test]
@@ -1972,7 +1975,7 @@ mod tests {
     fn pipe_writes_are_guarded_before_the_first_write() {
         let output = reply(&[ready(build_id()), frame(&Frame::Rendered(rendered()))]);
         let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
-        assert_eq!(client(&fake).render(&job(1)), Ok(rendered()));
+        assert_eq!(prompt(&fake).render(&job(1)), Ok(rendered()));
         assert_eq!(fake.guarded.lock().unwrap().len(), 1);
         assert_eq!(fake.unguarded_writes.load(Ordering::SeqCst), 0);
     }
@@ -2006,7 +2009,7 @@ mod tests {
             (WorkerExit::Signal(11), FailureCode::RenderResource),
         ] {
             let fake = Fake::new(vec![Script::replies(vec![], exit)]);
-            assert_eq!(client(&fake).render(&job(1)), Err(expected), "{exit:?}");
+            assert_eq!(prompt(&fake).render(&job(1)), Err(expected), "{exit:?}");
             assert_eq!(fake.spawns.load(Ordering::SeqCst), 1);
         }
     }
