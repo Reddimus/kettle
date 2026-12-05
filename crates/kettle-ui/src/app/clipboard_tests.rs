@@ -291,6 +291,7 @@ fn osc52_policy_notices_are_once_per_direction_per_pane_and_accessible() {
                 geometry: kettle_render::persistent_notice_geometry(
                     (0.0, 0.0, 800.0, 600.0),
                     (8.0, 16.0),
+                    1.0,
                     3,
                     0,
                     10,
@@ -460,6 +461,7 @@ fn osc52_policy_notice_geometry_has_room_for_the_shared_word_wrapping() {
                 let geometry = kettle_render::persistent_notice_geometry(
                     (0.0, 0.0, width, 600.0),
                     cell,
+                    1.0,
                     rows,
                     0,
                     10,

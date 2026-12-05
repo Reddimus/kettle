@@ -284,6 +284,10 @@ impl App {
             self.overlay_text_cell_width(ws),
             self.overlay_text_line_height(ws),
         );
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
         let mut notices = Vec::new();
         for (id, partition) in self.pane_layout(ws, self.area(ws)) {
             let mouse_hint = ws.mouse_override_hint.pane() == Some(id);
@@ -324,7 +328,10 @@ impl App {
                         .to_string(),
                 )
             };
-            let columns = ((partition.terminal.2 - 12.0) / cell.0).floor().max(2.0) as usize - 1;
+            let columns = ((partition.terminal.2 - 12.0 * scale) / cell.0)
+                .floor()
+                .max(2.0) as usize
+                - 1;
             let rows = if pane.held {
                 2
             } else {
@@ -340,6 +347,7 @@ impl App {
             if let Some(geometry) = place(
                 partition.terminal,
                 cell,
+                scale,
                 rows,
                 details.width(),
                 close.width(),
@@ -362,7 +370,7 @@ impl App {
         }
         if let Some(message) = &self.config_notice {
             let area = self.area(ws);
-            let width = area.2.min(760.0);
+            let width = area.2.min(760.0 * scale);
             let rect = (area.0 + (area.2 - width) * 0.5, area.1, width, area.3);
             let close = self
                 .ui_text
@@ -372,11 +380,12 @@ impl App {
                 .ui_text
                 .text(kettle_i18n::Text::ConfigNoticeOpen)
                 .to_string();
-            let columns = ((width - 12.0) / cell.0).floor().max(2.0) as usize - 1;
+            let columns = ((width - 12.0 * scale) / cell.0).floor().max(2.0) as usize - 1;
             let rows = kettle_render::toast_text_rows(message, columns).unwrap_or(1);
             if let Some(geometry) = kettle_render::persistent_notice_geometry(
                 rect,
                 cell,
+                scale,
                 rows,
                 details.width(),
                 close.width(),
@@ -618,8 +627,15 @@ mod tests {
     use super::*;
 
     fn notice_geometry() -> UpdateToastGeometry {
-        kettle_render::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 2, 7, 5)
-            .unwrap()
+        kettle_render::persistent_notice_geometry(
+            (0.0, 0.0, 800.0, 600.0),
+            (8.0, 16.0),
+            1.0,
+            2,
+            7,
+            5,
+        )
+        .unwrap()
     }
 
     fn notice_source() -> ToastSource {
