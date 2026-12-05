@@ -41,8 +41,10 @@ every category, ignoring case and Spanish accents.
 | `Esc` | Clear search query, or close Settings |
 
 Every control also works with the mouse. Left-click toggles a switch or steps
-a value forward, and right-click steps it back; on a choice, clicking `‹` or `›`
-steps backward or forward. Clicking a text or shortcut row starts editing it.
+a value forward, and right-click steps it back; on a choice, `‹` and `›` step
+backward or forward under either button. Clicking the Theme row anywhere but
+its `‹` and `›` opens the Theme picker. Clicking a text or shortcut row starts
+editing it.
 The wheel scrolls the list when it is longer than the panel. When the list fits,
 the wheel steps a value only while the pointer is on its chip, and it never
 flips a switch. **Reset** restores the default, and clicking outside closes the
@@ -85,7 +87,7 @@ Set `font-family` in the [config file](CONFIG.md#keys).
 | Option | Config key | Notes |
 | --- | --- | --- |
 | Appearance | `theme-mode` | `Follow system` (default), `Light`, `Dark`, or `Fixed theme`. |
-| Theme | `theme`, `light-theme`, `dark-theme` | Cycle curated matching themes with `←`/`→`, or open the [Theme picker](#theme-picker) for all 500+ themes. |
+| Theme | `theme`, `light-theme`, `dark-theme` | Cycle curated matching themes with `←`/`→` or the row's `‹`/`›`, or open the [Theme picker](#theme-picker) for all 500+ themes. |
 | Minimum contrast | `minimum-contrast` | `Off` · `3` · `4.5` · `7`. Lifts terminal text colors to meet WCAG contrast against the background (custom values show until stepped). |
 | Font size | `font-size` | `6–72 px`. |
 

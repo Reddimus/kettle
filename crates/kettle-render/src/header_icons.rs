@@ -1,5 +1,5 @@
 //! The GNOME header's symbolic icons and the discs behind its window buttons,
-//! and the Settings Reset icon, drawn as coverage masks rather than shaped
+//! and the Settings Reset icon and step chevrons, drawn as coverage masks rather than shaped
 //! from a font, so their size and weight never depend on the installed fonts.
 //!
 //! The icons follow Adwaita's symbolic set: a 16-unit grid, strokes 2 units
@@ -23,6 +23,12 @@ pub(crate) enum HeaderIcon {
     TabNew,
     /// `pan-down-symbolic`: downward chevron for split dropdown buttons.
     ChevronDown,
+    /// `pan-start-symbolic`: a chevron pointing left, for Settings' step
+    /// back and category-strip arrows.
+    ChevronLeft,
+    /// `pan-end-symbolic`: a chevron pointing right, for Settings' step
+    /// forward and category-strip arrows.
+    ChevronRight,
     /// `open-menu-symbolic`: three bars with round ends.
     MainMenu,
     /// `edit-find-symbolic`: a magnifier.
@@ -121,6 +127,17 @@ fn icon_ink_styled(icon: HeaderIcon, x: f32, y: f32, yaru: bool) -> bool {
             let r = if yaru { 0.9 } else { 1.0 };
             segment_distance(p, (4.0, 6.0), (8.0, 10.0)) <= r
                 || segment_distance(p, (8.0, 10.0), (12.0, 6.0)) <= r
+        }
+        HeaderIcon::ChevronLeft | HeaderIcon::ChevronRight => {
+            // `pan-down` turned a quarter: the point at (6, 8) or (10, 8).
+            let r = if yaru { 0.9 } else { 1.0 };
+            let (tip, back) = if icon == HeaderIcon::ChevronLeft {
+                (6.0, 10.0)
+            } else {
+                (10.0, 6.0)
+            };
+            segment_distance(p, (back, 4.0), (tip, 8.0)) <= r
+                || segment_distance(p, (tip, 8.0), (back, 12.0)) <= r
         }
         HeaderIcon::MainMenu => {
             if yaru {
@@ -576,6 +593,31 @@ mod tests {
             header_icon_mask(HeaderIcon::Close, 16).as_slice()
         );
         assert_eq!(masks.masks.len(), 3);
+    }
+
+    /// The side chevrons are `pan-down` turned a quarter: mirror images of
+    /// each other, 8 points tall, pointing at the middle of their side.
+    #[test]
+    fn side_chevrons_mirror_each_other_and_point_outward() {
+        for scale in [1_u32, 2] {
+            let side = 16 * scale;
+            let left = header_icon_mask(HeaderIcon::ChevronLeft, side);
+            let right = header_icon_mask(HeaderIcon::ChevronRight, side);
+            let mirrored: Vec<u8> = right
+                .chunks(side as usize)
+                .flat_map(|row| row.iter().rev().copied())
+                .collect();
+            assert_eq!(left, mirrored, "{scale}x");
+            let (l, t, w, h) = ink_box(&left, side);
+            assert!(l + w <= side && t + h <= side, "{scale}x");
+            assert!(h >= 8 * scale && w >= 4 * scale, "{scale}x {w}x{h}");
+            let at = |mask: &[u8], x: f32, y: f32| {
+                mask[((y * scale as f32) as u32 * side + (x * scale as f32) as u32) as usize]
+            };
+            // The point, and the open side opposite it.
+            assert!(at(&left, 6.0, 8.0) >= 128 && at(&left, 10.5, 8.0) == 0);
+            assert!(at(&right, 10.0, 8.0) >= 128 && at(&right, 5.5, 8.0) == 0);
+        }
     }
 
     #[test]

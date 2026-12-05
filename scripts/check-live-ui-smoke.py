@@ -20366,8 +20366,9 @@ def run_theme_picker(kettle: str, root: Path) -> Path:
 
     The arrows step within the opening theme's appearance, so the row after a
     dark theme is dark. The Settings Theme row opens the picker over the panel,
-    which comes back when the picker closes, and the right-click menu offers
-    one "Theme…" row instead of a submenu of every theme.
+    which comes back when the picker closes, while its `‹` / `›` step the theme
+    without opening it, and the right-click menu offers one "Theme…" row
+    instead of a submenu of every theme.
     """
     out = root / f"theme-picker-{time.strftime('%Y%m%d-%H%M%S')}"
     out.mkdir(parents=True, mode=0o700, exist_ok=False)
@@ -20475,6 +20476,52 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
         geo = picker(live, "back-to-settings")
         if modal_open(geo, "theme_picker") or not modal_open(geo, "settings"):
             raise SystemExit("theme-picker smoke: Esc did not return to Settings")
+
+        # The Theme row's chevrons step the theme the way they point, under
+        # either button, and leave the picker closed; its middle opens it.
+        def theme_row(label: str) -> Dict[str, object]:
+            settings = picker(live, label).get("settings")
+            if not isinstance(settings, dict):
+                raise SystemExit(f"theme-picker smoke: Settings closed ({label})")
+            for row in settings.get("rows", []):
+                if isinstance(row, dict) and row.get("index") == settings.get("focused_row"):
+                    steps = row.get("step_rects")
+                    if isinstance(steps, list) and len(steps) == 2:
+                        return row
+            raise SystemExit(f"theme-picker smoke: the Theme row has no step zones ({label})")
+
+        def click_step(label: str, side: int, button: str = "left") -> str:
+            row = theme_row(label)
+            x, y = rect_center(row["step_rects"][side])  # type: ignore[index]
+            live.ctl("send_mouse", params={"event": "click", "x": x, "y": y, "button": button})
+            time.sleep(0.3)
+            geo = picker(live, f"{label}-after")
+            if modal_open(geo, "theme_picker") or not modal_open(geo, "settings"):
+                raise SystemExit(f"theme-picker smoke: a Theme chevron opened the picker ({label})")
+            return theme(live)
+
+        before = theme(live)
+        forward = click_step("theme-step-forward", 1)
+        if forward == before:
+            raise SystemExit(f"theme-picker smoke: › left the theme at {before!r}")
+        back = click_step("theme-step-back", 0)
+        if back != before:
+            raise SystemExit(f"theme-picker smoke: ‹ after › went to {back!r}, not {before!r}")
+        right = click_step("theme-step-right-click", 1, "right")
+        if right != forward:
+            raise SystemExit(
+                f"theme-picker smoke: a right click on › went to {right!r}, not {forward!r}"
+            )
+        click_step("theme-step-restore", 0)
+        mx, my = rect_center(theme_row("theme-row-middle")["chip_rect"])  # type: ignore[index]
+        live.ctl("send_mouse", params={"event": "click", "x": mx, "y": my, "button": "left"})
+        time.sleep(0.3)
+        geo = picker(live, "theme-row-middle-after")
+        if not modal_open(geo, "theme_picker"):
+            raise SystemExit("theme-picker smoke: a click on the Theme value did not open the picker")
+        keys(live, "escape")
+        if theme(live) != before:
+            raise SystemExit(f"theme-picker smoke: the chevron clicks left the theme at {theme(live)!r}")
         keys(live, "escape")
 
         surface = picker(live, "before-menu")["surface"]
@@ -20494,7 +20541,10 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
             raise SystemExit(f"theme-picker smoke: the Appearance submenu has no Theme… row: {labels}")
 
     (out / "analysis.json").write_text(
-        json.dumps({"stepped": stepped, "typed": typed}, indent=2) + "\n"
+        json.dumps(
+            {"stepped": stepped, "typed": typed, "chevron_forward": forward}, indent=2
+        )
+        + "\n"
     )
     return out
 

@@ -2522,3 +2522,60 @@ fn confirm_dialog_takes_vim_movement_letters() {
     assert_eq!(row(0, "q", M::CONTROL), O::Ignore);
     assert_eq!(row(0, "j", M::CONTROL), O::Ignore);
 }
+
+/// A click on the Settings Theme row opens the picker, but its chevrons
+/// step the theme the way they point, as any other choice's do, whichever
+/// button pressed them. A wheel steps a value only inside its chip and never
+/// flips a switch; keybind and text rows activate only on a click.
+#[test]
+fn settings_field_pointer_routes_chevrons_clicks_and_wheels() {
+    use super::{SettingsFieldPointer, settings_field_pointer_dir};
+    use crate::settings::{FieldKind, categories, is_keybind, is_text};
+    let cats = categories(&[]);
+    let fields: Vec<_> = cats.iter().flat_map(|cat| cat.fields.iter()).collect();
+    let field = |pick: &dyn Fn(&crate::settings::Field) -> bool| {
+        *fields.iter().find(|field| pick(field)).unwrap()
+    };
+    let theme = field(&|field| field.key == "theme");
+    let mode = field(&|field| field.key == "theme-mode");
+    let switch = field(&|field| matches!(field.kind, FieldKind::Toggle));
+    let keybind = field(&|field| is_keybind(field));
+    let text = field(&|field| is_text(field));
+    let click = |dir, choice_dir| SettingsFieldPointer {
+        is_click: true,
+        dir,
+        choice_dir,
+        chip_hit: true,
+    };
+    let wheel = |dir, chip_hit| SettingsFieldPointer {
+        is_click: false,
+        dir,
+        choice_dir: None,
+        chip_hit,
+    };
+    for (label, field, pointer, expected) in [
+        ("theme ›", theme, click(1, Some(1)), Some(1)),
+        ("theme ‹", theme, click(1, Some(-1)), Some(-1)),
+        ("theme › right click", theme, click(-1, Some(1)), Some(1)),
+        ("theme middle", theme, click(1, None), Some(0)),
+        ("theme middle right click", theme, click(-1, None), Some(0)),
+        ("theme wheel", theme, wheel(-1, true), Some(-1)),
+        ("theme wheel off chip", theme, wheel(1, false), None),
+        ("mode ‹", mode, click(1, Some(-1)), Some(-1)),
+        ("mode › right click", mode, click(-1, Some(1)), Some(1)),
+        ("mode middle", mode, click(1, None), Some(1)),
+        ("mode middle right click", mode, click(-1, None), Some(-1)),
+        ("switch click", switch, click(1, None), Some(1)),
+        ("switch wheel", switch, wheel(1, true), None),
+        ("keybind click", keybind, click(1, None), Some(0)),
+        ("keybind wheel", keybind, wheel(1, true), None),
+        ("text click", text, click(-1, None), Some(0)),
+        ("text wheel", text, wheel(1, true), None),
+    ] {
+        assert_eq!(
+            settings_field_pointer_dir(field, pointer),
+            expected,
+            "{label}"
+        );
+    }
+}

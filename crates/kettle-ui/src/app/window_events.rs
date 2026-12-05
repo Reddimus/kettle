@@ -774,7 +774,8 @@ impl App {
                 }
                 // The settings overlay is mouse-driven (click-to-cycle).
                 // Left-click a field cycles its value forward, right-click
-                // backward; clicking a category tab switches category; a click
+                // backward, and a choice's `‹` / `›` steps the way it points
+                // under either; clicking a category tab switches category; a click
                 // outside the panel closes settings. Handled before the generic
                 // modal swallow below so the click actually does something.
                 if ws.settings_nav.is_some()

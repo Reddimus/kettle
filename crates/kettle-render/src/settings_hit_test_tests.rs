@@ -228,19 +228,72 @@ fn settings_choice_chips_keep_both_arrows_when_values_are_shortened() {
     set.rows.truncate(1);
     set.rows[0].control = SettingsControl::Choice;
     set.rows[0].value = "A very long theme or GPU name that cannot fit in the chip ".repeat(3);
+    let theme = kettle_config::Theme::by_name("TokyoNight Night");
+    let mut colors = super::chrome::Colors::default();
     for surface in [(1280.0, 820.0), (560.0, 600.0)] {
         let layout = settings_layout(&set, (8.0, 16.0), surface, 8.0, 1.0);
+        let row = layout.rows.iter().find(|row| row.index == 0).unwrap();
         let items = super::settings::settings_text_items(&set, &layout, 8.0);
         let value = items
             .iter()
             .find(|item| item.kind == super::SettingsTextKind::Value(0))
             .unwrap();
+        assert!(value.text.contains('…'), "{}", value.text);
+        // The shortened value stays between the step zones, which keep
+        // their chevrons.
+        let (vx, _, vw, _) = row.choice_value_rect();
         assert!(
-            value.text.starts_with("‹ ") && value.text.ends_with(" ›"),
-            "{}",
-            value.text
+            value.rect.0 >= vx && value.rect.0 + value.rect.2 <= vx + vw + 0.01,
+            "{:?} outside {:?}",
+            value.rect,
+            row.choice_value_rect()
         );
-        assert!(value.text.contains('…'));
+        let (cx, cy, cw, ch) = row.chip_rect;
+        let chevrons: Vec<_> =
+            super::settings::settings_chevrons(&set, &layout, &theme, &mut colors)
+                .into_iter()
+                .map(|chevron| chevron.rect)
+                .filter(|&(x, y, w, h)| x >= cx && y >= cy && x + w <= cx + cw && y + h <= cy + ch)
+                .collect();
+        assert_eq!(
+            chevrons,
+            [row.choice_step_rect(-1), row.choice_step_rect(1)],
+            "{surface:?}"
+        );
+    }
+}
+
+/// A short stepped value such as "Off" keeps the padding any chip's value
+/// has between the step zones, so rounding in text shaping cannot shorten it
+/// to "O…" (the Linux CI capture of 2fab1d816 did).
+#[test]
+fn stepped_values_keep_room_between_the_step_zones() {
+    for (text_cw, scale) in [(8.0, 1.0), (8.4, 1.0), (16.8, 2.0)] {
+        let mut set = overlay();
+        set.rows.truncate(1);
+        set.rows[0].control = SettingsControl::Choice;
+        set.rows[0].value = "Off".into();
+        set.rows[0].value_cols = 3;
+        let layout = settings_layout(
+            &set,
+            (text_cw, 16.0 * scale),
+            (1280.0 * scale, 820.0 * scale),
+            text_cw,
+            scale,
+        );
+        let row = layout.rows.iter().find(|row| row.index == 0).unwrap();
+        let (_, _, well, _) = row.choice_value_rect();
+        let need = 3.0 * text_cw;
+        assert!(
+            well >= need + 20.0 * scale - 0.01,
+            "value well {well} for {need} at scale {scale}"
+        );
+        let items = super::settings::settings_text_items(&set, &layout, text_cw);
+        let value = items
+            .iter()
+            .find(|item| item.kind == super::SettingsTextKind::Value(0))
+            .unwrap();
+        assert_eq!(value.text, "Off");
     }
 }
 

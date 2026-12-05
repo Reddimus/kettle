@@ -73,6 +73,15 @@ artifact `ui-states-46500416221-1`, in the same environment: with
 because `q` now closes Settings. The previous baselines still passed the
 threshold; the refresh keeps them equal to what 6.0.0 draws.
 
+The eight `settings` captures were then replaced by PR #1014 from the Linux CI
+job in
+[run 47451774369](https://github.com/Reddimus/kettle/actions/runs/47451774369),
+artifact `ui-states-47451774369-1`, in the same environment: each choice chip's
+`‹` and `›` are chevron icons centred in a square step zone at each end, with
+the value centred between them, and the category strip's overflow arrow is
+the same icon, centred in its button. The PR description shows each before
+and after.
+
 The states pin these visible arrangements:
 
 | State | Expected content |

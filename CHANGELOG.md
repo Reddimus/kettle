@@ -28,6 +28,15 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   the pane, or just below the hovered link when the link fills the top row.
   Only when the link or the cursor blocks all of those does it keep its
   usual place, which never covers the link but can cover that row.
+- The Settings Theme row's `‹` and `›` now step the theme. Before, a click
+  on either opened the theme picker. On every choice row, the area a chevron
+  answers to is now a square as tall as the chip, with the chevron centred
+  in it. It used to be a third of the chip, with the chevron at its outer
+  edge, and on long values its hover covered part of the value. The
+  chevrons, and the category strip's `<` `>`, are now drawn as icons, so
+  they keep one size whatever the font, and the strip's arrow is centred in
+  its box. A right click on `‹` or `›` now steps the way the chevron points,
+  rather than always back.
 
 - Output at the scrollback line cap (`scrollback`, 10,000 lines by default) no
   longer re-parses a stored history block on every line feed. Once history was

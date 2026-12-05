@@ -6022,6 +6022,17 @@ impl Renderer {
                     );
                 }
             }
+            for chevron in settings::settings_chevrons(set, &layout, theme, &mut self.chrome_colors)
+            {
+                header_icons::push_header_icon(
+                    &mut menu_q,
+                    chevron.icon,
+                    chevron.rect,
+                    chevron.ink,
+                    self.scale,
+                    &mut self.header_icon_masks,
+                );
+            }
             for (_, r) in layout.groups.iter().skip(1) {
                 shape(
                     (r.0, r.1 + 8.0 * self.scale, r.2, self.scale),
