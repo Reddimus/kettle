@@ -1154,6 +1154,11 @@ pub struct Pane {
     /// and could drop a fast pane before its final bytes or `exit-action`
     /// policy are applied.
     pub exit_observed: bool,
+    /// When this pane's program was spawned.
+    pub(crate) spawned_at: std::time::Instant,
+    /// The delay `exit-action = restart` waited before spawning this pane,
+    /// when it did.
+    pub(crate) restart_backoff: Option<std::time::Duration>,
     /// Windows ConPTY close was started after the direct child exited but EOF
     /// did not arrive within the bounded drain window. Unix enforces the same
     /// bound in its pollable PTY pump.
@@ -2965,6 +2970,8 @@ impl Mux {
                 close_on_success: false,
                 held_child_reaped: false,
                 exit_observed: false,
+                spawned_at: std::time::Instant::now(),
+                restart_backoff: None,
                 #[cfg(windows)]
                 pty_output_close_phase: PtyOutputClosePhase::NotStarted,
                 last_output_generation: None,
