@@ -373,15 +373,18 @@ icns-smoke:
 build:
     cargo build --workspace --all-targets
 
+# Builds in ./target, where the recipes that use it read, whatever
+# CARGO_TARGET_DIR says.
 # Release build of just the binary crate — what gets shipped in the
 # release tarballs. Use this to test the same artifact CI would build.
 release:
-    cargo build --locked --release -p kettle
+    cargo build --locked --release -p kettle --target-dir target
 
+# Builds in ./target for the same reason as `release`.
 # Separate profile and invocation preserve worker unwinding and image features.
 [unix]
 media-worker:
-    cargo build --locked --profile media-worker -p kettle-media-worker
+    cargo build --locked --profile media-worker -p kettle-media-worker --target-dir target
 
 # === Verification gauntlet =========================================
 
@@ -427,6 +430,7 @@ script-fixture-self-test:
     python3 scripts/test-pre-commit.py
     python3 scripts/test-just-recipes.py
     python3 scripts/test-ci-linux-deps.py
+    python3 scripts/test-ci-workflows.py
     python3 scripts/perf/kettle-live-probes-self-test.py
     python3 scripts/test-pageup-stress.py
     python3 scripts/test-menu-screenshot.py
