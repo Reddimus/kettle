@@ -2551,6 +2551,9 @@ impl App {
         if self.activate_media_paste_receipt_at(ws, px, py, bcode) {
             return true;
         }
+        if self.press_completion_card(ws, px, py) {
+            return true;
+        }
         if self.press_pane_drag(ws, bcode) {
             return true;
         }
