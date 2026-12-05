@@ -19,7 +19,7 @@ pub(crate) const NSTARS: usize = 55;
 /// `>1`: slow near the centre, faster near the edge.
 const EASE: f32 = 1.7;
 /// Baked slow forward-flight, in cycles per second.
-const SPEED: f32 = 0.009;
+pub(super) const SPEED: f32 = 0.009;
 const FADE_IN_END: f32 = 0.30;
 const FADE_OUT_START: f32 = 0.92;
 /// Below this a star contributes nothing worth a loop iteration. Applied on

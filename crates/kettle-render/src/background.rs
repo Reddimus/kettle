@@ -150,7 +150,8 @@ pub(crate) fn starfield_time(
     if animation == kettle_config::BackgroundAnimation::Off {
         0.0
     } else {
-        elapsed.as_secs_f32()
+        // Keep sub-frame precision by discarding whole cycles before narrowing.
+        (elapsed.as_secs_f64() % (1.0 / f64::from(crate::starfield::SPEED))) as f32
     }
 }
 
