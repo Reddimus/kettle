@@ -9,6 +9,9 @@ kettle update --yes       Confirm non-interactively for scripts
 kettle --update           Convenience alias for interactive `kettle update`
 ```
 
+`--check-update` prints successful results to stdout. If a check fails, it
+prints the diagnostic to stderr and exits with status 1.
+
 Kettle omits `-u` to avoid accidental upgrades. Updates never restart running
 windows; open terminals keep running until closed:
 
@@ -164,8 +167,9 @@ stateDiagram-v2
   version confirms startup. One stuck entry never stops other files from
   rolling back; pending rollbacks resume automatically without blocking
   `--version`, `--help`, or `kettle ctl`, and `install.sh` / online installers
-  retire validated pending journals cleanly. All lock files live outside
-  `/Applications` in user-owned state directories (`$XDG_STATE_HOME/kettle`).
+  retire validated pending journals cleanly. macOS keeps per-install update
+  locks in `$XDG_STATE_HOME/kettle` (default `~/.local/state/kettle`),
+  outside `/Applications`. Linux uses `<prefix>/.kettle-update.lock`.
 - **macOS displaced bundles & leftovers:** The displaced `.kettle-update-previous-*`
   bundle holds an advisory directory lock and device/inode record so the next
   start reaps it safely without colliding with concurrent updates. Any

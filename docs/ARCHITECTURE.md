@@ -2525,8 +2525,10 @@ that starts hidden prints them at the end of its startup, without a first
 frame, and a startup that exits before any frame prints how far it got.
 
 A no-argument GUI launch first uses the private activation endpoint under the
-per-user runtime/state directory. One advisory lock elects a primary; the
-endpoint accepts only a versioned `open_window` request capped at 8 KiB and
+per-user runtime/state directory. One advisory lock elects a primary. The
+endpoint accepts versioned `open_window`, `focus_or_open`, and
+`toggle_quick_terminal` requests capped at 8 KiB. A quick-terminal toggle
+may carry a Wayland activation token of up to 4,096 bytes. The endpoint
 verifies same-user peers, while the connecting secondary authenticates the
 primary before sending its launch identity. Accepted clients run in independent
 workers (at most 16), and every frame read/write has a five-second deadline, so
