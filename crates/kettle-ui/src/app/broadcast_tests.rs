@@ -731,12 +731,8 @@ fn pane_broadcast_descriptions_name_the_role_in_both_languages() {
     );
 }
 
-/// The terminal nodes the AccessKit tree builds (`terminal_pane_node`, from
-/// the window's roles) carry the description while broadcast reaches each
-/// pane and none once it stops, and what each pane adds to the publish key
-/// (`hash_terminal_pane`) changes with the scope, so a scope change
-/// republishes the tree. A description, never a live region, so a scope
-/// change re-describes panes without announcing each one.
+/// Scope changes update the AccessKit descriptions and the publish key for
+/// the same panes. Descriptions clear when broadcast stops.
 #[test]
 fn terminal_nodes_are_described_from_the_roles_and_republished_on_change() {
     use kettle_render::PaneBroadcast::{Receiving, Sending};
@@ -751,11 +747,13 @@ fn terminal_nodes_are_described_from_the_roles_and_republished_on_change() {
             terminal_pane_node(format!("pane {pane}"), read_only, roles.of(pane), &tr)
         })
     };
+    // PTY output may arrive between scope changes. Compare roles against the same content.
+    let content = panes.map(|id| TerminalPaneContent::capture(&ws.mux.panes[&id]));
     let key = |ws: &WindowState| {
         let roles = BroadcastRoles::of_window(ws, None);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for pane in panes {
-            hash_terminal_pane(&mut hasher, &ws.mux.panes[&pane], roles.of(pane));
+        for (pane, content) in panes.into_iter().zip(&content) {
+            content.hash_with_role(roles.of(pane), &mut hasher);
         }
         hasher.finish()
     };
@@ -795,7 +793,9 @@ fn terminal_nodes_are_described_from_the_roles_and_republished_on_change() {
     assert!(source.contains(
         "letmutnode=terminal_pane_node(label,pane.read_only,broadcast_roles.of(pane_id),&self.ui_text,);"
     ));
-    assert!(source.contains("hash_terminal_pane(&muthasher,pane,broadcast_roles.of(pane_id));"));
+    assert!(source.contains(
+        "TerminalPaneContent::capture(pane).hash_with_role(broadcast_roles.of(pane_id),&muthasher);"
+    ));
 }
 
 /// Source with every whitespace run removed, for the few wiring checks an
