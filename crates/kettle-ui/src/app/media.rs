@@ -999,7 +999,7 @@ impl App {
     /// exited, their pane closed, or their item left the shelf or was
     /// replaced. Their text stays in the transcript and paints as unknown.
     pub(super) fn retire_cards(&mut self, ws: &mut WindowState) {
-        if self.media.cards.is_empty() {
+        if !self.media.cards.begin_sweep(std::time::Instant::now()) {
             return;
         }
         let owners = self.media.cards.owners();
