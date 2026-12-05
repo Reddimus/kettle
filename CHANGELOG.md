@@ -26,6 +26,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - An unusable update lock could stop a managed install from launching, even
   for `--version` or `kettle ctl`. Kettle now skips startup recovery when it
   cannot acquire the lock. `kettle update` still reports the lock error.
+- An empty or relative `TMPDIR` could put a fallback control socket in the
+  launch directory, where clients started elsewhere could not find it.
+  Kettle now uses its private directory under `/tmp` in that case.
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the
