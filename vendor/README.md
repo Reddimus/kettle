@@ -883,6 +883,8 @@ the `Restore` and `Disable` variants, so it does not build against an upstream
   would run, through the same `PATH` search, child working directory and
   access checks, so Kettle's shell startup inspects that same file. Relative
   and empty `PATH` entries count from the child's directory, as at spawn.
+  Relative executable paths with a slash, such as `scripts/build`, resolve
+  from the child's directory, just like `./scripts/build`.
   On Unix, dropping the master writer now closes only its duplicate descriptor
   and never writes a newline or VEOF byte into the terminal; deliberate EOF
   remains Kettle's live-termios `PtyStdin::try_signal_eof` path.
@@ -938,9 +940,9 @@ the `Restore` and `Disable` variants, so it does not build against an upstream
   the number in `ExitStatus::signal_number`. Upstream reports 1 for every
   signal, the same code as `exit 1`. On Windows, program lookup appends each
   `PATHEXT` entry to the requested name, so `foo.bar` finds `foo.bar.EXE` as
-  Windows does. It skips an empty entry and uses one that is not UTF-8 as it
-  is. Upstream replaces the name's extension instead, and panics on both
-  kinds of entry. `REG_EXPAND_SZ` environment values are decoded byte pair by
+  Windows does. It skips directories and empty extension entries and uses
+  non-UTF-8 entries as they are. Upstream replaces the name's extension and
+  panics on empty or non-UTF-8 entries. `REG_EXPAND_SZ` values are decoded byte pair by
   byte pair instead of through a misaligned `u16` slice, terminated before
   `ExpandEnvironmentStringsW` reads them, and kept unexpanded when expansion
   fails. `WinChild::kill` reads `TerminateProcess`'s result the right way

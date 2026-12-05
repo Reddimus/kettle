@@ -97,6 +97,9 @@ instead of the default shell. Everything after
 /
 .B \-\-exec
 is treated as the command and its arguments.
+A relative path such as
+.I scripts/build
+uses the tab's working directory.
 .TP
 .BI \-\-working-directory \ "DIR" \fR,\fP\fB\ \-d\ \fIDIR
 Set the initial working directory for the launched program.
@@ -536,7 +539,9 @@ motion.
 Run
 .I CMD
 under a real PTY, headlessly, and stream its output to stdout (the
-non-interactive counterpart to the GUI). Propagates the child's exit code;
+non-interactive counterpart to the GUI). A relative path such as
+.I scripts/build
+uses the child's working directory. Propagates the child's exit code;
 .B 74
 when stdout cannot accept the complete stream,
 .B 124

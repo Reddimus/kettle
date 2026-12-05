@@ -420,6 +420,8 @@ pub(crate) struct Cli {
     /// Run this command in the first tab instead of the shell, e.g.
     /// `kettle -e htop` or `kettle -e ssh box`. Consumes the rest of the
     /// arguments (hyphenated flags for the program are passed through).
+    /// On Unix, a relative path such as `scripts/build` uses the tab's
+    /// working directory.
     #[arg(short = 'e', long = "exec", num_args = 1.., allow_hyphen_values = true, value_name = "CMD")]
     pub(crate) exec: Vec<String>,
 
@@ -652,7 +654,8 @@ pub(crate) struct ExecArgs {
     /// Internal MCP transport: capture the bounded byte tail before emitting it.
     #[arg(long, hide = true, conflicts_with_all = ["json", "record"])]
     pub(crate) internal_capture_tail: bool,
-    /// The command (and its arguments) to run.
+    /// The command (and its arguments) to run. On Unix, a relative path such
+    /// as `scripts/build` uses the child's working directory.
     #[arg(required = true, num_args = 1.., allow_hyphen_values = true, value_name = "CMD", last = false, trailing_var_arg = true)]
     pub(crate) argv: Vec<String>,
 }
