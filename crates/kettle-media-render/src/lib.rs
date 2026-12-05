@@ -162,7 +162,37 @@ pub fn render_with(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use kettle_test_support::{code_only, production_source};
+
+    const GUARDED: &[(&str, &str)] = &[
+        ("animation.rs", include_str!("animation.rs")),
+        ("auto.rs", include_str!("auto.rs")),
+        ("container.rs", include_str!("container.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("markdown.rs", include_str!("markdown.rs")),
+        ("mermaid.rs", include_str!("mermaid.rs")),
+        ("mermaid/contrast.rs", include_str!("mermaid/contrast.rs")),
+        ("pdf.rs", include_str!("pdf.rs")),
+        ("raster.rs", include_str!("raster.rs")),
+        ("source.rs", include_str!("source.rs")),
+        ("still.rs", include_str!("still.rs")),
+        ("stills.rs", include_str!("stills.rs")),
+        ("svg/css.rs", include_str!("svg/css.rs")),
+        ("svg/fonts.rs", include_str!("svg/fonts.rs")),
+        ("svg/generated_css.rs", include_str!("svg/generated_css.rs")),
+        ("svg/layers.rs", include_str!("svg/layers.rs")),
+        ("svg/mod.rs", include_str!("svg/mod.rs")),
+        ("svg/sanitize.rs", include_str!("svg/sanitize.rs")),
+        ("svg/structure.rs", include_str!("svg/structure.rs")),
+        ("svg/text_cache.rs", include_str!("svg/text_cache.rs")),
+        ("svg/text_host.rs", include_str!("svg/text_host.rs")),
+        ("svg/text_metrics.rs", include_str!("svg/text_metrics.rs")),
+        ("svg/text_rows.rs", include_str!("svg/text_rows.rs")),
+        ("svg/text_wrap.rs", include_str!("svg/text_wrap.rs")),
+        ("thumbnail.rs", include_str!("thumbnail.rs")),
+    ];
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
@@ -185,24 +215,7 @@ mod tests {
     /// write, rename, removal or permission change anywhere in its code.
     #[test]
     fn media_loader_never_writes() {
-        for (name, source) in [
-            ("lib", include_str!("lib.rs")),
-            ("auto", include_str!("auto.rs")),
-            ("source", include_str!("source.rs")),
-            ("container", include_str!("container.rs")),
-            ("markdown", include_str!("markdown.rs")),
-            ("animation", include_str!("animation.rs")),
-            ("stills", include_str!("stills.rs")),
-            ("mermaid", include_str!("mermaid.rs")),
-            ("svg", include_str!("svg/mod.rs")),
-            ("svg/css", include_str!("svg/css.rs")),
-            ("svg/fonts", include_str!("svg/fonts.rs")),
-            ("svg/layers", include_str!("svg/layers.rs")),
-            ("svg/sanitize", include_str!("svg/sanitize.rs")),
-            ("svg/structure", include_str!("svg/structure.rs")),
-            ("raster", include_str!("raster.rs")),
-            ("pdf", include_str!("pdf.rs")),
-        ] {
+        for &(name, source) in GUARDED {
             let code = code_only(&production_source(source));
             for forbidden in [
                 "File::create",
@@ -224,5 +237,36 @@ mod tests {
                 assert!(!code.contains(forbidden), "{name} uses {forbidden}");
             }
         }
+    }
+
+    #[test]
+    fn media_loader_guard_lists_every_module() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root.clone()];
+        let mut missing = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let relative = path.strip_prefix(&root).unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    if entry.file_name() != "tests" {
+                        pending.push(path);
+                    }
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && entry.file_name() != "tests.rs"
+                    && relative != Path::new("fuzzing.rs")
+                    && !GUARDED.iter().any(|(name, _)| Path::new(name) == relative)
+                {
+                    missing.push(relative.display().to_string());
+                }
+            }
+        }
+        missing.sort_unstable();
+        assert!(
+            missing.is_empty(),
+            "unguarded modules: {}",
+            missing.join(", ")
+        );
     }
 }

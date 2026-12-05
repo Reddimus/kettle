@@ -115,15 +115,7 @@ fn private_temp_state_dir() -> PathBuf {
 
 #[cfg(unix)]
 fn private_temp_state_dir_from(temp: &std::path::Path) -> PathBuf {
-    let temp = if temp.is_absolute() {
-        temp
-    } else {
-        std::path::Path::new("/tmp")
-    };
-    temp
-        // SAFETY: geteuid has no preconditions.
-        .join(format!("kettle-{}", unsafe { libc::geteuid() }))
-        .join("state")
+    crate::private_temp_dir_from(temp).join("state")
 }
 
 #[cfg(windows)]

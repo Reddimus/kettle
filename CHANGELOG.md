@@ -20,6 +20,26 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- A self-update download that took longer than 20 seconds failed, so a slow
+  connection could never update. Each download now gets 20 seconds plus one
+  second per 64 KiB of its signed size.
+- An unusable update lock could stop a managed install from launching, even
+  for `--version` or `kettle ctl`. Kettle now skips startup recovery when it
+  cannot acquire the lock. `kettle update` still reports the lock error.
+- On Linux, a `kettle_run` call with an empty working directory returned
+  exit 2 without a diagnostic. It now returns exit 125 and reports the
+  invalid directory.
+- `kettle --check-update` used to print a failed check to stdout and exit
+  successfully. It now prints the diagnostic to stderr and exits with code 1.
+- The human-readable `kettle ctl list_tabs` and `list_panes` listings now
+  escape control characters in titles. Before, a title could emit terminal
+  controls or split a listing across extra lines.
+- An empty or relative `TMPDIR` could put a fallback control socket in the
+  launch directory, where clients started elsewhere could not find it.
+  Kettle now uses its private directory under `/tmp` in that case.
+- When a screenshot size was outside the CLI bounds, the completion message
+  omitted the requested size. It now shows both the requested and rendered
+  sizes whenever Kettle adjusts the grid.
 - Getting Started said `Cmd+W` closes a pane on macOS. It closes the tab, as
   the keybinding reference says; the shortcut table now lists Close tab on its
   own row.

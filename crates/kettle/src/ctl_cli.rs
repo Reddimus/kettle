@@ -167,8 +167,8 @@ fn pretty(method: &str, request_params: &Value, result: &Value) -> String {
                         p["tab"],
                         p["cols"],
                         p["rows"],
-                        visible_path(p["cwd"].as_str().unwrap_or("?")),
-                        p["title"].as_str().unwrap_or(""),
+                        visible_text(p["cwd"].as_str().unwrap_or("?")),
+                        visible_text(p["title"].as_str().unwrap_or("")),
                     ));
                 }
             }
@@ -187,7 +187,7 @@ fn pretty(method: &str, request_params: &Value, result: &Value) -> String {
                     out.push_str(&format!(
                         "{active} tab {:<2} {}\n",
                         t["index"],
-                        t["title"].as_str().unwrap_or(""),
+                        visible_text(t["title"].as_str().unwrap_or("")),
                     ));
                 }
             }
@@ -285,9 +285,9 @@ fn pretty(method: &str, request_params: &Value, result: &Value) -> String {
     }
 }
 
-fn visible_path(path: &str) -> String {
+fn visible_text(text: &str) -> String {
     let mut out = String::new();
-    for ch in path.chars() {
+    for ch in text.chars() {
         if ch.is_control() {
             out.extend(ch.escape_default());
         } else {
@@ -340,6 +340,30 @@ mod tests {
         assert!(!output.contains('\u{1b}'), "cwd emitted a terminal escape");
         assert_eq!(output.lines().count(), 1, "cwd injected an output line");
         assert!(output.contains(r"\u{1b}[2Jline\nnext"), "{output:?}");
+    }
+
+    #[test]
+    fn regression_tab_and_pane_titles_escape_terminal_controls() {
+        let title = "test\u{1b}\u{7}\nnext";
+        for (method, result) in [
+            (
+                "list_tabs",
+                serde_json::json!({"tabs": [{"index": 0, "title": title}]}),
+            ),
+            (
+                "list_panes",
+                serde_json::json!({"panes": [{
+                    "id": 1, "tab": 0, "cols": 80, "rows": 24, "cwd": "/tmp", "title": title
+                }]}),
+            ),
+        ] {
+            let output = pretty(method, &serde_json::json!({}), &result);
+            assert_eq!(output.lines().count(), 1, "{method}: {output:?}");
+            assert!(
+                output.ends_with("test\\u{1b}\\u{7}\\nnext\n"),
+                "{method}: {output:?}"
+            );
+        }
     }
 
     #[test]
