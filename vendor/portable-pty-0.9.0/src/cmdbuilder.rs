@@ -6,8 +6,6 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
-#[cfg(unix)]
-use std::path::Component;
 use std::path::Path;
 
 /// Used to deal with Windows having case-insensitive environment variables.
@@ -615,7 +613,8 @@ impl CommandBuilder {
             // If the requested executable is explicitly relative to cwd,
             // then check only there.
             if is_cwd_relative_path(exe_path) {
-                let abs_path = cwd.join(exe_path);
+                // The spawn changes to cwd before exec, so pass an absolute path.
+                let abs_path = std::path::absolute(cwd)?.join(exe_path);
 
                 if abs_path.is_dir() {
                     anyhow::bail!(
@@ -825,7 +824,7 @@ impl CommandBuilder {
             for path in std::env::split_paths(&path) {
                 // Check for exactly the user's string in this path dir
                 let candidate = path.join(exe);
-                if candidate.exists() {
+                if candidate.is_file() {
                     return candidate.into_os_string();
                 }
 
@@ -834,7 +833,7 @@ impl CommandBuilder {
                     let Some(candidate) = with_pathext(&path, exe, ext.as_os_str()) else {
                         continue;
                     };
-                    if candidate.exists() {
+                    if candidate.is_file() {
                         return candidate.into_os_string();
                     }
                 }
@@ -987,12 +986,9 @@ impl CommandBuilder {
 }
 
 #[cfg(unix)]
-/// Returns true if the path begins with `./` or `../`
-fn is_cwd_relative_path<P: AsRef<Path>>(p: P) -> bool {
-    matches!(
-        p.as_ref().components().next(),
-        Some(Component::CurDir | Component::ParentDir)
-    )
+fn is_cwd_relative_path(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    path.is_relative() && (bytes.contains(&b'/') || matches!(bytes, b"." | b".."))
 }
 
 #[cfg(test)]
@@ -1053,11 +1049,33 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_cwd_relative() {
-        assert!(is_cwd_relative_path("."));
-        assert!(is_cwd_relative_path("./foo"));
-        assert!(is_cwd_relative_path("../foo"));
-        assert!(!is_cwd_relative_path("foo"));
-        assert!(!is_cwd_relative_path("/foo"));
+        assert!(is_cwd_relative_path(Path::new(".")));
+        assert!(is_cwd_relative_path(Path::new("./foo")));
+        assert!(is_cwd_relative_path(Path::new("../foo")));
+        assert!(is_cwd_relative_path(Path::new("scripts/build")));
+        assert!(!is_cwd_relative_path(Path::new("foo")));
+        assert!(!is_cwd_relative_path(Path::new("/foo")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_program_with_a_separator_runs_from_the_child_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = ScratchDir::new("relative-command");
+        let script = scratch.0.join("scripts/build");
+        std::fs::create_dir(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, b"#!/bin/sh\nprintf 'built'\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut cmd = CommandBuilder::new("scripts/build");
+        cmd.cwd(&scratch.0);
+        cmd.env("PATH", "/usr/bin:/bin");
+
+        assert_eq!(cmd.resolve_program().unwrap(), script.as_os_str());
+        let output = cmd.as_command().unwrap().output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"built");
     }
 
     #[test]
@@ -1253,10 +1271,8 @@ mod tests {
 
     /// A scratch directory that removes itself, so these tests need no
     /// dev-dependency (adding one would churn the locked vendor workspace).
-    #[cfg(windows)]
     struct ScratchDir(std::path::PathBuf);
 
-    #[cfg(windows)]
     impl ScratchDir {
         fn new(tag: &str) -> Self {
             use std::sync::atomic::{AtomicU32, Ordering};
@@ -1271,11 +1287,38 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     impl Drop for ScratchDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn command_line_skips_directories_during_path_and_pathext_lookup() {
+        let scratch = ScratchDir::new("path-directories");
+        let earlier = scratch.0.join("earlier");
+        std::fs::create_dir_all(earlier.join("viewer")).unwrap();
+        std::fs::create_dir(earlier.join("viewer.exe")).unwrap();
+        let wanted = scratch.0.join("viewer.exe");
+        std::fs::write(&wanted, b"executable candidate").unwrap();
+
+        let mut cmd = CommandBuilder::new("viewer");
+        cmd.env(
+            "PATH",
+            std::env::join_paths([earlier, scratch.0.clone()]).unwrap(),
+        );
+        cmd.env("PATHEXT", ".exe");
+
+        let (application, _) = cmd.cmdline().unwrap();
+        assert_eq!(
+            application,
+            wanted
+                .as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
+        );
     }
 
     /// `PATHEXT` ending in `;` is ordinary — installers append entries without

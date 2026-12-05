@@ -1299,8 +1299,9 @@ table (text and image, image alone, local, remote and malformed file lists,
 `x-special/gnome-copied-files`), `paste-files = off` against the text copy of
 the paths, each read's cap against a source that never ends, a stalled source
 against the deadline, and reading and writing a PRIMARY channel. They run on
-macOS too. `wayland::uri_list` tests cover the local, foreign and malformed
-classes; `paste_image::source_tests` cover the PNG header read, the decode
+macOS too. The vendored arboard `file_uri_list` tests cover the local,
+foreign and malformed classes, and the Xvfb test reads a `localhost` URI
+from an X11 clipboard owner. `paste_image::source_tests` cover the PNG header read, the decode
 limits against an oversize header and a decompression bomb, re-encoding, and
 the `0600` file in its `0700` directory. On Linux, `wayland::native::selection`
 tests cover a bridge without the primary-selection protocol. These tests do
