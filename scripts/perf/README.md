@@ -58,15 +58,20 @@ step a video, which is
 why those presses are native. The sync error is E = t_video_display −
 t_audio_output, positive when the sound is early, and the target is
 −125 ms ≤ E ≤ +45 ms after ITU-R BT.1359-1's detectability thresholds. That
-target must hold for every pair from a segment's recovery onwards. A
-segment is the playback after the press, or after one of the seeks.
+target must hold for every pair from a segment's recovery onwards. Each play
+or seek starts a segment. Recovery begins at the first pair whose band and
+all later bands in that segment meet the target. At least five such pairs
+are required. An unmatched flash or click counts in the segment containing
+its onset and fails that segment if it occurs at or after recovery.
 
 Each E is a band, not a point. A click's output time is its time in the
 tap plus the output device's latency and stream latency. Where that tap
 time falls between the mix and its I/O, a safety offset and an I/O buffer
 apart, is not known. So each E spans that interval, at the device's rate,
-and a pass needs the whole band inside the target. The panel's own response
-is not in the flash's time.
+and a pass needs the whole band inside the target. A reported stream latency
+of zero is valid. If a latency component is unavailable, analysis stops
+before reporting a band for that capture or writing the batch summary.
+The panel's own response is not in the flash's time.
 
 At 30 frames a second on a 60 Hz display, each flash meets the same phase
 of the refresh until the next seek. A run therefore samples one phase per
