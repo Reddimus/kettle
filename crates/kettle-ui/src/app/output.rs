@@ -1,5 +1,44 @@
 use super::*;
 
+/// A pane that ran for less than this before `exit-action = restart`
+/// respawns it waits for its respawn, so a command that exits at once does
+/// not respawn in a loop.
+const QUICK_EXIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// The first wait after a quick exit, doubled for each quick exit after it.
+const RESTART_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest wait.
+const RESTART_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The wait before respawning a pane that ran for `lived`, when the
+/// respawn that spawned it waited `previous`: none after a run of a second
+/// or more, otherwise one second, doubling with each quick exit in a row
+/// up to thirty.
+pub(super) fn restart_delay(
+    lived: std::time::Duration,
+    previous: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    (lived < QUICK_EXIT).then(|| {
+        previous.map_or(RESTART_BACKOFF_MIN, |wait| {
+            wait.saturating_mul(2)
+                .clamp(RESTART_BACKOFF_MIN, RESTART_BACKOFF_MAX)
+        })
+    })
+}
+
+/// Hold an exited pane with its output and exit code showing.
+fn hold_exited_pane(pane: &mut Pane, close_on_success: bool) {
+    pane.held = true;
+    // `try_wait` is now safe: the ordered PTY exit (or the bounded
+    // fallback below) has finished consuming output. Cache the status
+    // and release the Unix zombie while the held grid stays visible.
+    pane.exit_code = pane.term.child_exit_code();
+    pane.held_child_reaped = pane.exit_code.is_some();
+    pane.close_on_success = close_on_success;
+    if pane.close_on_success && pane.exit_code == Some(0) {
+        pane.closed = true;
+    }
+}
+
 pub(super) fn apply_pane_exit_action(
     action: kettle_config::ExitAction,
     pane_id: u64,
@@ -12,33 +51,33 @@ pub(super) fn apply_pane_exit_action(
     pane.exit_observed = true;
     match action {
         kettle_config::ExitAction::Hold | kettle_config::ExitAction::CloseOnSuccess => {
-            pane.held = true;
-            // `try_wait` is now safe: the ordered PTY exit (or the bounded
-            // fallback below) has finished consuming output. Cache the status
-            // and release the Unix zombie while the held grid stays visible.
-            pane.exit_code = pane.term.child_exit_code();
-            pane.held_child_reaped = pane.exit_code.is_some();
-            pane.close_on_success = action == kettle_config::ExitAction::CloseOnSuccess;
-            if pane.close_on_success && pane.exit_code == Some(0) {
-                pane.closed = true;
-            }
+            hold_exited_pane(pane, action == kettle_config::ExitAction::CloseOnSuccess);
         }
         kettle_config::ExitAction::Restart => {
+            let lived = pane.spawned_at.elapsed();
+            let backoff = restart_delay(lived, pane.restart_backoff);
             if !pending_restarts
                 .iter()
                 .any(|restart| restart.pane == pane_id)
             {
                 pending_restarts.push(PendingPaneRestart {
                     pane: pane_id,
-                    due: std::time::Instant::now(),
-                    backoff: None,
+                    due: std::time::Instant::now() + backoff.unwrap_or_default(),
+                    backoff,
                 });
                 log::info!(
-                    "exit-action = restart: queued pane {pane_id}, which ran {:?}, for respawn",
-                    pane.spawned_at.elapsed()
+                    "exit-action = restart: queued pane {pane_id}, which ran {lived:?}, for \
+                     respawn in {:?}",
+                    backoff.unwrap_or_default()
                 );
             }
-            pane.closed = true;
+            if backoff.is_some() {
+                // The pane stays, its output and exit code showing, until
+                // the respawn is due; closing it first cancels the respawn.
+                hold_exited_pane(pane, false);
+            } else {
+                pane.closed = true;
+            }
         }
         kettle_config::ExitAction::Close => pane.closed = true,
     }
@@ -810,9 +849,17 @@ impl App {
             return;
         }
         let now = std::time::Instant::now();
+        let mux = &ws.mux;
         let (due, waiting): (Vec<PendingPaneRestart>, Vec<PendingPaneRestart>) =
             std::mem::take(&mut ws.pending_pane_restarts)
                 .into_iter()
+                // A pane held for a later respawn that the user closed, or
+                // restarted in place, respawns nothing.
+                .filter(|restart| {
+                    mux.panes.get(&restart.pane).is_some_and(|pane| {
+                        restart.backoff.is_none() || (pane.held && !pane.closed)
+                    })
+                })
                 .partition(|restart| restart.due <= now);
         ws.pending_pane_restarts = waiting;
         if due.is_empty() {
@@ -846,6 +893,10 @@ impl App {
                 ) {
                     log::warn!("exit-action = restart: spawn failed for pane {pane_id}: {error}");
                 } else {
+                    // A pane held for its respawn gives way to it.
+                    if let Some(pane) = ws.mux.panes.get_mut(&pane_id) {
+                        pane.closed = true;
+                    }
                     if let Some(pane) = ws
                         .mux
                         .active_focus()

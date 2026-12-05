@@ -462,11 +462,23 @@ impl App {
                         std::time::Duration::from_millis(500),
                     )
                 });
+        // A pane held for a later `exit-action = restart` respawn.
+        let pending_restart_wait = ws
+            .pending_pane_restarts
+            .iter()
+            .map(|restart| restart.due)
+            .min()
+            .map(|soonest| {
+                soonest
+                    .saturating_duration_since(now)
+                    .max(std::time::Duration::from_millis(1))
+            });
         let automation_wait = automation_wait
             .into_iter()
             .chain(screenshot_wait)
             .chain(screenshot_retirement_wait)
             .chain(pending_run_wait)
+            .chain(pending_restart_wait)
             .min();
         if self.window_close_pending(ws.seq) || self.quit_requested {
             return None;
