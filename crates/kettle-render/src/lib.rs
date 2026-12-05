@@ -615,6 +615,9 @@ pub struct Renderer {
     /// Ghostty parity: the transient resize chip's text buffer and its
     /// equality gate (re-shaped only when the grid size changes).
     scrollback_buffers: Vec<TextBuffer>,
+    /// Last text shaped into each `scrollback_buffers` slot; `None` until
+    /// one is, or after a font reload.
+    scrollback_shaped: Vec<Option<String>>,
     resize_overlay_buffer: TextBuffer,
     resize_overlay_text: String,
     update_toast_buffers: Vec<TextBuffer>,
@@ -667,6 +670,9 @@ pub struct Renderer {
     tab_peek_badge_texts: Vec<String>,
     hint_buffers: Vec<TextBuffer>,
     pane_status_buffers: Vec<TextBuffer>,
+    /// Last text shaped into each `pane_status_buffers` slot, gated like
+    /// `scrollback_shaped`.
+    pane_status_shaped: Vec<Option<String>>,
     /// One text buffer per row of the right-click context menu. Reused
     /// across openings to amortize allocation; trimmed when the row
     /// count shrinks for a smaller menu.
@@ -1101,6 +1107,12 @@ impl Renderer {
                 for label in &mut self.hint_texts {
                     label.clear();
                 }
+                self.scrollback_shaped
+                    .iter_mut()
+                    .for_each(|text| *text = None);
+                self.pane_status_shaped
+                    .iter_mut()
+                    .for_each(|text| *text = None);
                 self.context_menu_texts.clear();
                 self.context_menu_hint_texts.clear();
                 self.context_menu_description_texts.clear();
@@ -3458,17 +3470,29 @@ impl Renderer {
         while self.scrollback_buffers.len() < scrollback_texts.len() {
             self.scrollback_buffers
                 .push(TextBuffer::new(&mut self.font_system, metrics));
+            self.scrollback_shaped.push(None);
         }
         self.scrollback_buffers.truncate(scrollback_texts.len());
-        for (buffer, (text, height)) in self.scrollback_buffers.iter_mut().zip(&scrollback_texts) {
+        self.scrollback_shaped.truncate(scrollback_texts.len());
+        for ((buffer, shaped), (text, height)) in self
+            .scrollback_buffers
+            .iter_mut()
+            .zip(&mut self.scrollback_shaped)
+            .zip(&scrollback_texts)
+        {
             buffer.set_metrics(metrics);
             buffer.set_size(None, Some(*height));
-            buffer.set_text(
-                text,
-                &Attrs::new().family(Family::Name(&family)),
-                Shaping::Advanced,
-                None,
-            );
+            // `Buffer::set_text` re-shapes unconditionally, so gate it on
+            // text change: a chip shown while output streams costs nothing.
+            if shaped.as_deref() != Some(*text) {
+                buffer.set_text(
+                    text,
+                    &Attrs::new().family(Family::Name(&family)),
+                    Shaping::Advanced,
+                    None,
+                );
+                *shaped = Some((*text).to_owned());
+            }
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
 
@@ -4138,24 +4162,33 @@ impl Renderer {
 
         self.pane_status_buffers
             .truncate(overlay.pane_statuses.len());
+        self.pane_status_shaped
+            .truncate(overlay.pane_statuses.len());
         while self.pane_status_buffers.len() < overlay.pane_statuses.len() {
             self.pane_status_buffers
                 .push(TextBuffer::new(&mut self.font_system, metrics));
+            self.pane_status_shaped.push(None);
         }
-        for (status, buffer) in overlay
+        for ((status, buffer), shaped) in overlay
             .pane_statuses
             .iter()
             .zip(&mut self.pane_status_buffers)
+            .zip(&mut self.pane_status_shaped)
         {
             buffer.set_metrics(metrics);
             buffer.set_size(Some((status.rect.2 - 12.0).max(0.0)), Some(status.rect.3));
             buffer.set_wrap(Wrap::None);
-            buffer.set_text(
-                &status.text,
-                &Attrs::new().family(Family::Name(&family)),
-                Shaping::Advanced,
-                None,
-            );
+            // Gated like the scrollback chips: a link status shown while
+            // output streams or the cursor blinks is not reshaped.
+            if shaped.as_deref() != Some(status.text.as_str()) {
+                buffer.set_text(
+                    &status.text,
+                    &Attrs::new().family(Family::Name(&family)),
+                    Shaping::Advanced,
+                    None,
+                );
+                *shaped = Some(status.text.clone());
+            }
             buffer.shape_until_scroll(&mut self.font_system, false);
             menu_q.insert(
                 0,

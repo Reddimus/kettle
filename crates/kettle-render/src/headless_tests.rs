@@ -10042,3 +10042,57 @@ fn pane_titlebar_title_fits_its_strip_at_any_cell_width() {
         }
     }
 }
+
+/// A pane status and the scrollback chips keep their shaped text while it
+/// is unchanged, and a frame that only blinks the cursor prepares no text:
+/// a hovered link's status shown while output streams costs nothing.
+#[test]
+fn pane_status_is_not_reshaped_when_unchanged() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(640, 400) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let snap = history_snapshot(20, 10, 300, 100);
+    let panes = [pane(&snap, 640, 400)];
+    let status = PaneStatus {
+        rect: (0.0, 380.0, 300.0, 20.0),
+        text: "https://example.com/a/long/link".into(),
+        description: String::new(),
+        target: None,
+        link_bounds: None,
+        selection_hint: false,
+    };
+    let overlay = |cursor_visible| Overlay {
+        window_focused: true,
+        cursor_visible,
+        pane_statuses: vec![status.clone()],
+        ..Overlay::default()
+    };
+    capture(&mut renderer, &cfg, &panes, &overlay(true));
+    capture(&mut renderer, &cfg, &panes, &overlay(true));
+    assert!(
+        !renderer.scrollback_buffers.is_empty(),
+        "the scrolled-back pane shows its chips"
+    );
+    // A line keeps its metadata until `set_text` replaces it.
+    renderer.pane_status_buffers[0].lines[0].set_metadata(7);
+    for buffer in &mut renderer.scrollback_buffers {
+        buffer.lines[0].set_metadata(7);
+    }
+    let prepares = renderer.text_prepares;
+    capture(&mut renderer, &cfg, &panes, &overlay(false));
+    assert_eq!(
+        renderer.pane_status_buffers[0].lines[0].metadata(),
+        Some(7),
+        "the status was reshaped"
+    );
+    for buffer in &renderer.scrollback_buffers {
+        assert_eq!(
+            buffer.lines[0].metadata(),
+            Some(7),
+            "a scrollback chip was reshaped"
+        );
+    }
+    assert_eq!(renderer.text_prepares, prepares, "a blink prepared text");
+}
