@@ -376,3 +376,41 @@ fn text_values_start_where_their_editor_does() {
         );
     }
 }
+
+/// The Reset chip is sized for its whole word, so the word is drawn whole at
+/// every font size and scale, in English and Spanish: f32 rounding once
+/// left the room a hair short of its columns and drew "Res…".
+#[test]
+fn reset_word_is_whole_at_fractional_scales() {
+    for tr in [Translator::new(Language::En), Translator::new(Language::Es)] {
+        let set = overlay(&tr);
+        for font in 12..=20 {
+            for step in 0..=8 {
+                let scale = 1.0 + step as f32 * 0.25;
+                let cw = font as f32 * scale * 0.6;
+                let line = font as f32 * scale * 1.25;
+                let surface = (2000.0 * scale, 1000.0 * scale);
+                let layout = settings_layout(&set, (cw, line), surface, cw, scale);
+                let items = settings_text_items(&set, &layout, cw);
+                let mut words = 0;
+                for row in &layout.rows {
+                    if !row.reset.is_some_and(|reset| !reset.icon) {
+                        continue;
+                    }
+                    let word = items
+                        .iter()
+                        .find(|item| item.kind == SettingsTextKind::Reset(row.index))
+                        .expect("a word chip has its word");
+                    assert_eq!(
+                        word.text,
+                        set.reset_label,
+                        "{:?} font {font} at {scale}x",
+                        tr.language()
+                    );
+                    words += 1;
+                }
+                assert!(words > 0, "{:?} font {font} at {scale}x", tr.language());
+            }
+        }
+    }
+}
