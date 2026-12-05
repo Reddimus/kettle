@@ -445,13 +445,15 @@ fn is_kettle_owned_dir_name_in(path: &Path, bases: &[std::path::PathBuf]) -> boo
 ///
 /// This is the read-only counterpart to [`create_private_dirs`]. It reuses the
 /// same descriptor/handle-based parent-chain checks as the private-file APIs:
-/// Unix rejects untrusted ownership, writable directory edges and
-/// user-controlled symlink ancestors; macOS additionally rejects extended ACL
-/// mutation grants to principals other than this user, root, wheel, or local
-/// administrators; Windows rejects reparse points and DACLs that grant
-/// path/content mutation to an untrusted principal. The directory itself is
-/// the target edge, so an untrusted peer must not be able to replace files
-/// inside it.
+/// Unix rejects untrusted ownership, writable directory edges and ancestor
+/// symlinks other than platform root links and the user's own directory link
+/// (one link deep, in and to trusted directories that others cannot write,
+/// such as a dotfile manager's `~/.config/kettle`); macOS additionally
+/// rejects extended ACL mutation grants to principals other than this user,
+/// root, wheel, or local administrators; Windows rejects reparse points and
+/// DACLs that grant path/content mutation to an untrusted principal. The
+/// directory itself is the target edge, so an untrusted peer must not be able
+/// to replace files inside it.
 ///
 /// The synthetic leaf is never opened. It only lets the existing parent guard
 /// validate `directory` as the immediate parent while retaining the guard's
@@ -1810,26 +1812,22 @@ pub(crate) mod unix {
             cursor.push(name);
             match std::fs::symlink_metadata(&cursor) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
-                    // Permit only platform-managed root symlinks in a
-                    // root-owned, non-group/world-writable directory (for
-                    // example macOS /tmp and /var). User-controlled ancestor
-                    // symlinks are rejected before any mutation.
-                    let root_managed = metadata.uid() == 0
-                        && parent_metadata.uid() == 0
-                        && parent_metadata.mode() & 0o022 == 0;
+                    // Permit platform-managed root symlinks in a root-owned,
+                    // non-group/world-writable directory (for example macOS
+                    // /tmp and /var), and the user's own directory link. Any
+                    // other ancestor symlink is rejected before any mutation.
+                    let root_managed = is_root_managed_link(&metadata, &parent_metadata);
                     #[cfg(target_os = "linux")]
                     let held_self_fd =
                         is_proc_self_fd_directory_link(&cursor, &metadata, &parent_metadata);
                     #[cfg(not(target_os = "linux"))]
                     let held_self_fd = false;
                     if !root_managed && !held_self_fd {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            format!(
-                                "private path contains an untrusted symbolic-link ancestor: {}",
-                                cursor.display()
-                            ),
-                        ));
+                        if follows_namespace_link(metadata.uid(), current_user()) {
+                            parent_metadata = users_directory_link_target(&cursor)?;
+                            continue;
+                        }
+                        return Err(untrusted_symlink_ancestor(&cursor));
                     }
                     // `/proc/self/fd/<n>` is a kernel-managed capability to an
                     // already-open object, not a filesystem-controlled
@@ -1868,6 +1866,103 @@ pub(crate) mod unix {
         Ok(())
     }
 
+    fn is_root_managed_link(link: &std::fs::Metadata, parent: &std::fs::Metadata) -> bool {
+        link.uid() == 0 && parent.uid() == 0 && parent.mode() & 0o022 == 0
+    }
+
+    fn untrusted_symlink_ancestor(path: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "private path contains an untrusted symbolic-link ancestor: {}",
+                path.display()
+            ),
+        )
+    }
+
+    /// Follow the user's own directory link, such as a dotfile manager's
+    /// `~/.config/kettle`, and return its target's metadata. Only the user
+    /// can change such a link, so it grants nothing that editing the
+    /// directory would not. Beyond the checks on every trusted link, it must
+    /// belong to the effective user, and its target must reach a directory
+    /// with a trusted owner through trusted directories, crossing only
+    /// platform root links: a chain through a further link is refused.
+    fn users_directory_link_target(link: &Path) -> io::Result<std::fs::Metadata> {
+        let (target, guard, status) = read_trusted_link(link)?;
+        if !follows_namespace_link(status.st_uid, current_user()) {
+            return Err(untrusted_symlink_ancestor(link));
+        }
+        if target.as_os_str().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("directory link has an empty target: {}", link.display()),
+            ));
+        }
+        // The kernel resolves this target again when the path is
+        // canonicalized. A `..` after a name would step back out of a
+        // directory that is not on the checked path, where a swap would go
+        // unnoticed. Leading `..`, as GNU Stow writes, stays inside the
+        // verified chain of the link's own directory.
+        let mut named = false;
+        for component in target.components() {
+            match component {
+                Component::Normal(_) => named = true,
+                Component::ParentDir if named => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "directory link target steps back out of a named directory: {}",
+                            link.display()
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let resolved = resolve_trusted_file_path(&guard.path.join(&target), |candidate| {
+            let metadata = std::fs::symlink_metadata(candidate)?;
+            let parent = std::fs::metadata(candidate.parent().unwrap_or(Path::new("/")))?;
+            if is_root_managed_link(&metadata, &parent) {
+                return std::fs::read_link(candidate);
+            }
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "directory link {} leads through another symbolic link: {}",
+                    link.display(),
+                    candidate.display()
+                ),
+            ))
+        })?;
+        if !std::fs::symlink_metadata(&resolved)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                format!(
+                    "directory link does not lead to a directory: {}",
+                    link.display()
+                ),
+            ));
+        }
+        // Check every edge of the target now: a later canonicalization would
+        // follow a link swapped in through a writable directory without
+        // noticing that directory.
+        let (mut handles, _) = open_verified_parent_chain(&resolved)?;
+        let metadata = handles
+            .pop()
+            .expect("the verified chain always contains the root")
+            .metadata()?;
+        if !trusted_identity(metadata.uid()) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "directory link has a target owned by an untrusted user: {}",
+                    link.display()
+                ),
+            ));
+        }
+        Ok(metadata)
+    }
+
     fn split_path(path: &Path) -> io::Result<(PathBuf, OsString)> {
         reject_parent_components(path)?;
         let path = std::path::absolute(path)?;
@@ -1887,8 +1982,8 @@ pub(crate) mod unix {
             )
         })?;
         validate_symlink_ancestors(parent)?;
-        // Resolve legitimate platform-managed symlinks such as macOS
-        // `/tmp -> private/tmp` once, then perform every security-sensitive
+        // Resolve the ancestor links validated above, such as macOS
+        // `/tmp -> private/tmp`, once, then perform every security-sensitive
         // operation relative to the verified canonical directory handle.
         let parent = std::fs::canonicalize(parent)?;
         Ok((normalized_absolute(&parent)?, name))
@@ -3500,35 +3595,45 @@ pub(crate) mod unix {
         }
     }
 
+    /// Read the symbolic link at `requested` through its held, verified
+    /// parent. The link must have a trusted owner and one name, in a trusted
+    /// directory no one else can write. Returns its target, the held parent
+    /// and the link's status.
+    fn read_trusted_link(
+        requested: &Path,
+    ) -> io::Result<(PathBuf, PrivateParentGuard, libc::stat)> {
+        let guard = PrivateParentGuard::new(requested)?;
+        let before = entry_stat(guard.directory(), &guard.leaf)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "trusted link disappeared"))?;
+        if before.st_mode & libc::S_IFMT != libc::S_IFLNK {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "trusted symbolic link changed while it was resolved",
+            ));
+        }
+        require_trusted_symbolic_link(before.st_uid, before.st_nlink, requested)?;
+        guard.verify_trusted_directory()?;
+        let target = read_link_at(&guard, requested)?;
+        guard.verify_trusted_directory()?;
+        let after = entry_stat(guard.directory(), &guard.leaf)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::PermissionDenied, "trusted link disappeared")
+        })?;
+        if FileIdentity::from_stat(&before) != FileIdentity::from_stat(&after) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "trusted symbolic link changed while it was resolved",
+            ));
+        }
+        Ok((target, guard, before))
+    }
+
     pub(super) fn open_trusted_file_read_following_leaf(
         path: &Path,
     ) -> io::Result<(File, PathBuf)> {
         let mut links = Vec::new();
         let resolved = resolve_trusted_file_path(path, |requested| {
-            let guard = PrivateParentGuard::new(requested)?;
-            let before = entry_stat(guard.directory(), &guard.leaf)?.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "trusted link disappeared")
-            })?;
-            if before.st_mode & libc::S_IFMT != libc::S_IFLNK {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "trusted symbolic link changed while it was resolved",
-                ));
-            }
-            require_trusted_symbolic_link(before.st_uid, before.st_nlink, requested)?;
-            guard.verify_trusted_directory()?;
-            let target = read_link_at(&guard, requested)?;
-            guard.verify_trusted_directory()?;
-            let after = entry_stat(guard.directory(), &guard.leaf)?.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::PermissionDenied, "trusted link disappeared")
-            })?;
-            if FileIdentity::from_stat(&before) != FileIdentity::from_stat(&after) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "trusted symbolic link changed while it was resolved",
-                ));
-            }
-            links.push((guard, FileIdentity::from_stat(&before)));
+            let (target, guard, link) = read_trusted_link(requested)?;
+            links.push((guard, FileIdentity::from_stat(&link)));
             Ok(target)
         })?;
         let file = open_trusted_file_read(&resolved)?;
@@ -8395,20 +8500,147 @@ mod tests {
         assert_eq!(std::fs::read(target).unwrap(), b"unchanged");
     }
 
+    /// An ancestor link in a directory a group can write is refused before
+    /// anything is created through it, even when the user owns the link: a
+    /// group peer could have swapped it.
     #[cfg(unix)]
     #[test]
     fn private_helpers_reject_untrusted_symlink_ancestors_before_mutating() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         let dir = crate::test_tempdir();
+        let shared = dir.path().join("shared");
         let target = dir.path().join("target");
-        let link = dir.path().join("link");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).unwrap();
         std::fs::create_dir(&target).unwrap();
+        let link = shared.join("link");
         symlink(&target, &link).unwrap();
         let path = link.join("missing/private");
 
-        assert!(create_private_file_new(&path).is_err());
+        let error = create_private_file_new(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert!(validate_trusted_directory(&link).is_err());
         assert!(!target.join("missing").exists());
+    }
+
+    /// A dotfile manager's `~/.config/kettle` link, a relative one from GNU
+    /// Stow or an absolute one from `ln -s`, is the user's own link in a
+    /// directory no one else can write. Private state is read and written
+    /// through it, into the tracked directory, and the link is left as made.
+    #[cfg(unix)]
+    #[test]
+    fn private_file_apis_follow_the_users_own_directory_link() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let root = crate::test_tempdir();
+        let home = root.path().join("home");
+        let config = home.join(".config");
+        let tracked = home.join("dotfiles/kettle");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&tracked).unwrap();
+        for dir in [&home, &config, &home.join("dotfiles"), &tracked] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let namespace = config.join("kettle");
+
+        for link_target in [
+            tracked.clone(),
+            std::path::PathBuf::from("../dotfiles/kettle"),
+        ] {
+            symlink(&link_target, &namespace).unwrap();
+
+            validate_trusted_directory(&namespace).unwrap();
+            crate::atomic_replace(
+                &namespace.join("config"),
+                b"font-size = 17\n",
+                crate::AtomicWriteOptions::PRIVATE,
+            )
+            .unwrap();
+            let mut contents = String::new();
+            open_trusted_file_read(&namespace.join("config"))
+                .unwrap()
+                .read_to_string(&mut contents)
+                .unwrap();
+            assert_eq!(contents, "font-size = 17\n");
+            let mut session =
+                create_private_file_new(&namespace.join("state/session.json")).unwrap();
+            session.write_all(b"{}").unwrap();
+            drop(session);
+
+            assert_eq!(
+                std::fs::read(tracked.join("config")).unwrap(),
+                b"font-size = 17\n"
+            );
+            assert_eq!(
+                std::fs::read(tracked.join("state/session.json")).unwrap(),
+                b"{}"
+            );
+            assert_eq!(std::fs::read_link(&namespace).unwrap(), link_target);
+            std::fs::remove_file(&namespace).unwrap();
+            std::fs::remove_file(tracked.join("config")).unwrap();
+            std::fs::remove_dir_all(tracked.join("state")).unwrap();
+        }
+    }
+
+    /// The user's own directory link is followed only to a directory, one
+    /// link deep, through directories no one else can write, without a `..`
+    /// after a name, and only while it has one name. Anything else is refused
+    /// before it is written through. The `..` case resolves to a trusted
+    /// directory, but only by stepping back out of a group-writable one.
+    #[cfg(unix)]
+    #[test]
+    fn private_helpers_refuse_unsafe_targets_of_the_users_directory_link() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+
+        let root = crate::test_tempdir();
+        let config = root.path().join("config");
+        let tracked = root.path().join("tracked");
+        let shared = root.path().join("shared");
+        for dir in [&config, &tracked, &shared.join("kettle")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::fs::write(root.path().join("file"), b"").unwrap();
+        symlink(&tracked, root.path().join("hop")).unwrap();
+        let refused = |link: &Path| {
+            assert!(
+                validate_trusted_directory(link).is_err(),
+                "{}",
+                link.display()
+            );
+            assert!(
+                create_private_file_new(&link.join("state/session.json")).is_err(),
+                "{}",
+                link.display()
+            );
+        };
+
+        for (name, target) in [
+            ("to-a-file", root.path().join("file")),
+            ("chained", root.path().join("hop")),
+            ("behind-a-group-writable-directory", shared.join("kettle")),
+            (
+                "stepping-back-out-of-a-name",
+                std::path::PathBuf::from("../shared/kettle/../../tracked"),
+            ),
+        ] {
+            let link = config.join(name);
+            symlink(&target, &link).unwrap();
+            refused(&link);
+        }
+
+        let linked = config.join("hard-linked");
+        symlink(&tracked, &linked).unwrap();
+        std::fs::hard_link(&linked, root.path().join("second-name")).unwrap();
+        // Some platforms hard-link the target instead of the link itself.
+        if std::fs::symlink_metadata(&linked).unwrap().nlink() == 2 {
+            refused(&linked);
+        }
+
+        assert!(!tracked.join("state").exists());
+        assert!(!shared.join("kettle/state").exists());
     }
 
     #[cfg(unix)]

@@ -6920,7 +6920,6 @@ fn atomic_write(
         kettle_state::AtomicWriteOptions {
             unix_mode: unix_mode.unwrap_or(0o600),
             preserve_permissions: unix_mode.is_none(),
-            reject_symlink: true,
         },
     )
     .map_err(UpdateError::from)
