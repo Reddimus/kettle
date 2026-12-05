@@ -59,10 +59,22 @@ function __kettle_correlation_tab
     commandline --insert \t
     return $prior
 end
+function __kettle_correlation_inventory
+    begin
+        bind --mode default
+        bind --mode insert
+    end | string collect
+end
 function __kettle_correlation_install
     status is-interactive; or return 1
     if set -q fish_bind_mode; and not contains -- $fish_bind_mode default insert
         return 1
+    end
+    # This runs at every prompt. Maps still identical to the ones our last
+    # install left hold our bindings and no owner key in their family.
+    set -l inventory (__kettle_correlation_inventory)
+    if test -n "$__kettle_correlation_snapshot"; and test "$inventory" = "$__kettle_correlation_snapshot"
+        return 0
     end
     set -l reserved h 0 1 2 3 4 5 6 7 8 9 a b c d e f i j k
     set -l control_x \cx
@@ -149,11 +161,13 @@ function __kettle_correlation_install
         bind --mode $mode \cxj __kettle_correlation_newline
         bind --mode $mode \cxk __kettle_correlation_tab
     end
+    set -g __kettle_correlation_snapshot (__kettle_correlation_inventory)
 end
 set -g __kettle_pending_token ''
 set -g __kettle_command_token ''
 set -g __kettle_active_token ''
 set -g __kettle_correlation_enabled 0
+set -g __kettle_correlation_snapshot ''
 if __kettle_correlation_install
     set -g __kettle_correlation_enabled 1
 end

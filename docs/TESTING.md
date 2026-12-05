@@ -3573,6 +3573,13 @@ from shell callbacks: an owner macro containing the same text as the callback
 stays owned. The positive fixture installs the integration and revalidates it
 across repeated prompts; it fails with the old colon-rejecting guard.
 
+The re-scan fixture runs the Bash, Zsh and Fish prompt hooks three times with a
+counter around the shell's binding command. Unchanged bindings must not be
+installed again after the first prompt. An unrelated owner binding costs one
+reinstall, after which prompts skip it again, and a reserved chord the owner
+binds must bring `kettle=0` at the following prompt. Bash 3.2 has no `bind -X`
+and skips it.
+
 The PowerShell prompt-handler fixture counts `Where-Object` calls and
 key-handler reads through function proxies: one prompt reads the handlers
 once, filters none through a pipeline, and publishes key masks 0 to 3 for the
