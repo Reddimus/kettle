@@ -1898,6 +1898,27 @@ pub(crate) mod unix {
                 format!("directory link has an empty target: {}", link.display()),
             ));
         }
+        // The kernel resolves this target again when the path is
+        // canonicalized. A `..` after a name would step back out of a
+        // directory that is not on the checked path, where a swap would go
+        // unnoticed. Leading `..`, as GNU Stow writes, stays inside the
+        // verified chain of the link's own directory.
+        let mut named = false;
+        for component in target.components() {
+            match component {
+                Component::Normal(_) => named = true,
+                Component::ParentDir if named => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "directory link target steps back out of a named directory: {}",
+                            link.display()
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
         let resolved = resolve_trusted_file_path(&guard.path.join(&target), |candidate| {
             let metadata = std::fs::symlink_metadata(candidate)?;
             let parent = std::fs::metadata(candidate.parent().unwrap_or(Path::new("/")))?;
@@ -8563,8 +8584,10 @@ mod tests {
     }
 
     /// The user's own directory link is followed only to a directory, one
-    /// link deep, through directories no one else can write, and only while
-    /// it has one name. Anything else is refused before it is written through.
+    /// link deep, through directories no one else can write, without a `..`
+    /// after a name, and only while it has one name. Anything else is refused
+    /// before it is written through. The `..` case resolves to a trusted
+    /// directory, but only by stepping back out of a group-writable one.
     #[cfg(unix)]
     #[test]
     fn private_helpers_refuse_unsafe_targets_of_the_users_directory_link() {
@@ -8598,6 +8621,10 @@ mod tests {
             ("to-a-file", root.path().join("file")),
             ("chained", root.path().join("hop")),
             ("behind-a-group-writable-directory", shared.join("kettle")),
+            (
+                "stepping-back-out-of-a-name",
+                std::path::PathBuf::from("../shared/kettle/../../tracked"),
+            ),
         ] {
             let link = config.join(name);
             symlink(&target, &link).unwrap();

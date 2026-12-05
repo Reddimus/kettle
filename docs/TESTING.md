@@ -851,7 +851,7 @@ On Unix, `kettle-state`'s `private_file_apis_follow_the_users_own_directory_link
 reads and writes private files through a symlinked `~/.config/kettle`, absolute
 and relative. `private_helpers_refuse_unsafe_targets_of_the_users_directory_link`
 refuses such a link to a file, through a second link, behind a group-writable
-directory, or with two names;
+directory, stepping back out of one with `..`, or with two names;
 `private_helpers_reject_untrusted_symlink_ancestors_before_mutating` refuses one
 in a group-writable directory.
 

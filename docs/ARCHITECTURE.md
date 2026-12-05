@@ -572,8 +572,9 @@ A Unix private path refuses ancestor links except platform root links, such as
 macOS `/tmp`, and the user's own directory link, such as a dotfile manager's
 `~/.config/kettle`. That link must belong to the effective user, have one name,
 sit in a trusted directory others cannot write, and lead without a further link
-to a trusted directory whose every edge is checked before use. The config,
-`session.json` and other private state beside them then work through it.
+or a `..` after a name to a trusted directory whose every edge is checked
+before use. The config, `session.json` and other private state beside them then
+work through it.
 
 ### Where the App's code lives
 
