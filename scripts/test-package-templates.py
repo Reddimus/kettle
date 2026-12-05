@@ -18,29 +18,67 @@ ROOT = SCRIPT.parent.parent
 
 
 class PackageTemplateTests(unittest.TestCase):
-    def test_linux_archive_notice_carries_license_for_existing_updaters(self) -> None:
+    def assert_asset_notices(self, path: Path) -> None:
+        notice = path.read_bytes()
+        for relative in ("assets/themes/LICENSE", "assets/fonts/fira-sans/OFL.txt"):
+            original = (ROOT / relative).read_bytes()
+            # The combined NOTICE uses LF and omits upstream trailing spaces.
+            license_text = b"\n".join(line.rstrip() for line in original.splitlines()) + b"\n"
+            self.assertTrue(license_text in notice, f"missing {relative} in {path}")
+
+        self.assertIn(b'with Reserved Font Name "Fira".', notice)
+        self.assertIn(b"Copyright (c) 2014, Ryan L McIntyre (https://ryanlmcintyre.com).", notice)
+        # Nerd Fonts v3.4.0 patched-fonts/JetBrainsMono/Ligatures/{Regular,Bold,
+        # Italic,BoldItalic}/OFL.txt share this digest after whitespace normalization.
+        jetbrains_start = b"JetBrains Mono Nerd Font (OFL-1.1)\n\n"
+        jetbrains_end = b"\nFira Sans (OFL-1.1)\n"
+        self.assertIn(jetbrains_start, notice)
+        jetbrains = notice.split(jetbrains_start, 1)[1].split(jetbrains_end, 1)[0]
+        self.assertEqual(
+            hashlib.sha256(jetbrains).hexdigest(),
+            "60d55f23c6ce05a81099a762cb67ca2c9b6ea251c7912720998b4c89ebfd4faa",
+            f"JetBrains Mono Nerd Font license differs from upstream in {path}",
+        )
+
+    def stage_release_documents(
+        self, root: Path, job: str, destination: str, end: str, setup: str = ""
+    ) -> Path:
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        package = workflow.split("- name: Package (Linux)", 1)[1]
-        docs = package.split("cp LICENSE NOTICE README.md CHANGELOG.md dist/kettle/", 1)[1]
-        docs = docs.split("# Desktop integration assets", 1)[0]
+        package = workflow.split(f"- name: Package ({job})", 1)[1]
+        copy = "cp LICENSE NOTICE README.md CHANGELOG.md "
+        docs, _ = package.split(copy, 1)[1].split(end, 1)
+        staged = root / destination
+        staged.mkdir(parents=True, exist_ok=True)
+        for name in ("LICENSE", "NOTICE", "README.md", "CHANGELOG.md"):
+            shutil.copy2(ROOT / name, root / name)
+        shutil.copytree(ROOT / "docs/changelog", root / "docs/changelog")
+        shutil.copytree(ROOT / "docs/licenses", root / "docs/licenses")
+        result = subprocess.run(
+            ["bash", "-eu", "-c", setup + copy + docs], cwd=root,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((staged / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+        self.assert_installed_licenses(ROOT, staged)
+        self.assert_asset_notices(staged / "NOTICE")
+        return staged
+
+    def test_linux_archive_notice_carries_licenses_for_existing_updaters(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             (root / "dist/kettle/docs").mkdir(parents=True)
-            shutil.copy2(ROOT / "NOTICE", root / "dist/kettle/NOTICE")
-            # Use the actual document sources without copying the repository.
-            shutil.copytree(ROOT / "docs/changelog", root / "docs/changelog")
-            shutil.copytree(ROOT / "docs/licenses", root / "docs/licenses")
-            result = subprocess.run(
-                ["bash", "-e", "-c", docs], cwd=root,
-                capture_output=True, text=True, check=False,
+            staged = self.stage_release_documents(
+                root, "Linux", "dist/kettle", "# Desktop integration assets",
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
             expected = (ROOT / "docs/licenses/tokyonight.nvim/LICENSE").read_bytes()
-            self.assertTrue((root / "dist/kettle/NOTICE").read_bytes().endswith(expected))
-            for name in ("LICENSE", "README.md"):
-                relative = Path("docs/licenses/tokyonight.nvim") / name
-                self.assertEqual((root / "dist/kettle" / relative).read_bytes(),
-                                 (ROOT / relative).read_bytes())
+            self.assertTrue((staged / "NOTICE").read_bytes().endswith(expected))
+
+    def test_macos_bundle_notice_carries_asset_licenses(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            self.stage_release_documents(
+                Path(raw), "macOS .app bundle", "dist/kettle.app/Contents/Resources",
+                "# Shell-integration snippets", "APP=dist/kettle.app\n",
+            )
 
     def test_nix_installs_license_bytes_on_both_platforms(self) -> None:
         install = shutil.which("ginstall") or shutil.which("install")
@@ -69,6 +107,7 @@ class PackageTemplateTests(unittest.TestCase):
                 self.assertTrue(installed.is_file(), f"missing installed {relative}")
                 self.assertEqual(installed.read_bytes(), (ROOT / relative).read_bytes())
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
+            self.assert_asset_notices(prefix / "share/doc/kettle/NOTICE")
 
     def test_update_manual_describes_supported_layouts(self) -> None:
         manual = (ROOT / "packaging/linux/kettle.1").read_text(encoding="utf-8")
@@ -90,8 +129,10 @@ class PackageTemplateTests(unittest.TestCase):
     def seed_package(self, root: Path) -> Path:
         source = root / "source" / "kettle"
         source.mkdir(parents=True)
-        for name in ("kettle", "kettle-media-worker", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md"):
+        for name in ("kettle", "kettle-media-worker", "README.md", "CHANGELOG.md"):
             (source / name).write_text(name, encoding="utf-8")
+        for name in ("LICENSE", "NOTICE"):
+            shutil.copy2(ROOT / name, source / name)
         (source / "packaging/linux").mkdir(parents=True)
         for name in ("kettle.desktop", "kettle.svg", "kettle-256.png", "kettle.1"):
             (source / "packaging/linux" / name).write_text(name, encoding="utf-8")
@@ -105,11 +146,11 @@ class PackageTemplateTests(unittest.TestCase):
             (snippets / name).write_text(name, encoding="utf-8")
         return source
 
-    def assert_installed_licenses(self, source: Path, prefix: Path) -> None:
+    def assert_installed_licenses(self, source: Path, docs: Path) -> None:
         for original in sorted((source / "docs/licenses").rglob("*")):
             if original.is_file():
                 relative = original.relative_to(source)
-                installed = prefix / "share/doc/kettle" / relative
+                installed = docs / relative
                 self.assertTrue(installed.is_file(), f"missing installed {relative}")
                 self.assertEqual(installed.read_bytes(), original.read_bytes(), str(relative))
 
@@ -128,8 +169,12 @@ class PackageTemplateTests(unittest.TestCase):
                 check=False, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assert_installed_licenses(source, root / "package/usr")
-            snippets = root / "package/usr/share/doc/kettle/shell-integration"
+            docs = root / "package/usr/share/doc/kettle"
+            self.assert_installed_licenses(source, docs)
+            self.assertEqual((docs / "NOTICE").read_bytes(), (source / "NOTICE").read_bytes())
+            installed_license = root / "package/usr/share/licenses/kettle/LICENSE"
+            self.assertEqual(installed_license.read_bytes(), (source / "LICENSE").read_bytes())
+            snippets = docs / "shell-integration"
             self.assertEqual(
                 {path.name for path in snippets.iterdir()},
                 {"kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1"},
@@ -189,8 +234,10 @@ Kettle.new.install
                 cwd=source, check=False, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assert_installed_licenses(source, root / "prefix")
             docs = root / "prefix/share/doc/kettle"
+            self.assert_installed_licenses(source, docs)
+            for name in ("LICENSE", "NOTICE"):
+                self.assertEqual((docs / name).read_bytes(), (source / name).read_bytes())
             self.assertEqual(
                 {path.name for path in (docs / "shell-integration").iterdir()},
                 {"kettle.bash", "kettle.zsh", "kettle.fish", "kettle.ps1"},

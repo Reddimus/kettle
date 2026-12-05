@@ -1767,10 +1767,11 @@ A not-yet-published asset can skip that online part.
 Record that separately from the local install/uninstall result.
 
 `just package-templates` checks source rendering on a feature branch.
-Its hermetic tests compare installed license bytes for Homebrew, Arch, and the
-common Nix install hook, which also installs LICENSE and NOTICE. Nix's `tokyonight-license` flake check
-compares the final store files on both supported platforms. A Linux packaging
-fixture checks that NOTICE includes the complete license for existing updaters.
+Its fixtures check the complete theme and font licenses in the NOTICE staged
+for Linux, macOS, and the common Nix install hook. They compare installed
+license files for those layouts, Homebrew, and Arch. The Linux archive also
+includes the full TokyoNight license in NOTICE for existing updaters. Nix's
+`tokyonight-license` flake check compares that license in the final store files.
 Installer tests cover recorded license replacement and removal, and reject
 linked sources and destinations. The Linux updater transaction test compares
 installed license bytes with the verified archive and checks their provenance;
