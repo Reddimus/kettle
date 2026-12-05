@@ -748,6 +748,11 @@ fn rgba_pixel_bytes(width: u32, height: u32) -> Option<usize> {
         .ok()
 }
 
+/// What drawing `img` charges the GPU budget, or `None` when it cannot be
+/// drawn. Admission follows the producer's rule, decoded bytes within
+/// `image_limit`, so an image the terminal accepted is never refused here.
+/// The charge is the texture with its rows padded to 256 bytes, capped at
+/// `image_limit`, the most one reservation may take.
 fn valid_texture_bytes(img: &ImageData, max_dimension: u32, image_limit: usize) -> Option<usize> {
     if img.width == 0 || img.height == 0 || img.width > max_dimension || img.height > max_dimension
     {
@@ -757,8 +762,7 @@ fn valid_texture_bytes(img: &ImageData, max_dimension: u32, image_limit: usize) 
     if expected != img.byte_len() || expected > image_limit {
         return None;
     }
-    let bytes = rgba_texture_bytes(img.width, img.height)?;
-    (bytes <= image_limit).then_some(bytes)
+    Some(rgba_texture_bytes(img.width, img.height)?.min(image_limit))
 }
 
 /// The texture key `item` draws with: its image's allocation key when the
@@ -2250,5 +2254,22 @@ mod aba_guard_tests {
         super::record_draw(&mut draws, 10, true, 2);
         super::record_draw(&mut draws, 10, true, 3);
         assert_eq!(draws, vec![(10, false, 0, 2), (10, true, 2, 2)]);
+    }
+}
+
+#[cfg(test)]
+mod texture_admission_tests {
+    use kettle_core::ImageData;
+
+    /// A texture is admitted on the decoded size its producer checked, and
+    /// charged its padded rows up to the per-image cap: a 65x1 image is 260
+    /// bytes decoded and 512 with its row padded.
+    #[test]
+    fn texture_admission_follows_the_decoded_image_cap() {
+        let image = ImageData::new(65, 1, vec![0; 65 * 4]).unwrap();
+        assert_eq!(super::valid_texture_bytes(&image, 8192, 260), Some(260));
+        assert_eq!(super::valid_texture_bytes(&image, 8192, 1 << 20), Some(512));
+        assert_eq!(super::valid_texture_bytes(&image, 8192, 259), None);
+        assert_eq!(super::valid_texture_bytes(&image, 64, 1 << 20), None);
     }
 }
