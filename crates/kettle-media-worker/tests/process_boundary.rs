@@ -2576,13 +2576,13 @@ fn a_session_whose_first_frame_never_comes_times_out() {
 }
 
 /// On macOS a session plays an MP4's sound with its picture, confined:
-/// Opened says Ready, every frame comes in order, and the session ends once
-/// the sound has, about four seconds after Play. Muted, so a run makes no
-/// sound. A machine with no audio output says Unavailable and plays on
-/// silent; with `KETTLE_REQUIRE_AUDIO` set that is a failure.
+/// Opened says Ready, video advances in order, and the session ends with
+/// the sound about four seconds after Play. The sound is muted. A machine
+/// with no audio output skips playback unless `KETTLE_REQUIRE_AUDIO` is set.
 #[cfg(target_os = "macos")]
 #[test]
 fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
+    const LAST_PTS_MS: u64 = 3_900;
     let directory = kettle_test_support::private_tempdir("kettle-worker-session-");
     let clip = fixture_clip(directory.path(), "ticks.mp4");
     let mut child = grouped_worker();
@@ -2599,9 +2599,13 @@ fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
     };
     match opened.audio {
         kettle_media::AudioStatus::Ready => {}
-        kettle_media::AudioStatus::Unavailable
-            if std::env::var_os("KETTLE_REQUIRE_AUDIO").is_none() =>
-        {
+        kettle_media::AudioStatus::Unavailable => {
+            drop(child.stdin.take());
+            assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+            assert!(
+                std::env::var_os("KETTLE_REQUIRE_AUDIO").is_none(),
+                "no audio output, and KETTLE_REQUIRE_AUDIO is set"
+            );
             eprintln!("skipped: no audio output on this machine");
             return;
         }
@@ -2614,39 +2618,41 @@ fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
     );
     let played = Instant::now();
     command(&mut child, PlayCommand::Play);
+    assert_eq!(
+        frames.next(SECOND),
+        Some(Frame::PlayState(PlayState::Playing))
+    );
+    let deadline = played + 6 * SECOND;
     let mut shown = vec![0];
     loop {
-        match frames.next(5 * SECOND) {
+        match frames.next(deadline.saturating_duration_since(Instant::now())) {
             Some(Frame::VideoFrame(frame)) => {
-                if frame.pts_ms == 3_900 {
-                    assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+                if frame.pts_ms != LAST_PTS_MS {
+                    heartbeat_before_last_frame(&mut child, frame.pts_ms, LAST_PTS_MS);
                 }
                 shown.push(frame.pts_ms);
             }
-            Some(Frame::PlayState(PlayState::Playing)) => {}
             Some(Frame::PlayState(PlayState::Ended)) => break,
             other => panic!("unexpected {other:?}"),
         }
-        // Completion can be buffered before the test reads the last frame.
-        let _ = write_frame(
-            child.stdin.as_mut().unwrap(),
-            &Frame::PlayCommand(PlayCommand::Heartbeat),
-            Direction::ParentToWorker,
-        );
     }
     let elapsed = played.elapsed();
+    assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+    assert_eq!(frames.next(SECOND), None);
     assert!(
-        elapsed >= Duration::from_millis(3_500) && elapsed < Duration::from_secs(6),
+        (Duration::from_millis(3_500)..6 * SECOND).contains(&elapsed),
         "ended {elapsed:?} after Play"
     );
-    // In order, and the last frame shown.
-    // In order, each on the clip's own frames, the last among them; one
-    // the sound passed may be dropped on a busy machine, so most, not all.
-    assert!(shown.windows(2).all(|pair| pair[0] < pair[1]), "{shown:?}");
+    // The audio clock can drop late frames. Keep progress across the clip
+    // bounded to a second while leaving exact cadence to the clock tests.
+    assert!(
+        shown
+            .windows(2)
+            .all(|pair| pair[0] < pair[1] && pair[1] - pair[0] <= 1_000),
+        "expected ordered video progress at least once per second: {shown:?}"
+    );
     assert!(shown.iter().all(|pts| pts % 100 == 0), "{shown:?}");
-    assert!(shown.len() >= 30, "{} of 40 frames: {shown:?}", shown.len());
-    assert_eq!(shown.last(), Some(&3_900));
-    assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+    assert_eq!(shown.last(), Some(&LAST_PTS_MS));
 }
 
 /// On macOS a session plays an MP4 through Apple's decoder inside the
