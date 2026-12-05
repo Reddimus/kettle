@@ -15,6 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(all(test, unix))]
+std::thread_local! {
+    static FILE_GROUP_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 pub(crate) fn test_tempdir() -> kettle_test_support::PrivateTempDir {
     kettle_test_support::private_tempdir("kettle-state-test-")
@@ -64,33 +69,33 @@ pub fn remote_command_lock_path(path: &Path) -> PathBuf {
 }
 
 /// Policy for an atomic file replacement.
+///
+/// Atomic writes refuse symbolic-link destinations and Windows reparse points.
 #[derive(Clone, Copy, Debug)]
 pub struct AtomicWriteOptions {
     /// Unix mode for a new file, or for every replacement when
     /// `preserve_permissions` is false.
     pub unix_mode: u32,
-    /// Preserve permissions from an existing regular destination.
+    /// Preserve permissions from an existing regular destination. On Unix, if
+    /// setting its group returns `EPERM`, keep the staged group and owner rwx,
+    /// clear special mode bits, and give both non-owner classes only the rwx
+    /// bits shared by the original group and other classes.
     pub preserve_permissions: bool,
-    /// Refuse to replace a symbolic link itself.
-    pub reject_symlink: bool,
 }
 
 impl AtomicWriteOptions {
     /// Enforced private user state (`0600` on Unix; a protected current-user
     /// DACL on Windows), even when replacing a more permissive legacy file.
-    /// Rejects symbolic-link destinations.
     pub const PRIVATE: Self = Self {
         unix_mode: 0o600,
         preserve_permissions: false,
-        reject_symlink: true,
     };
 
-    /// Preserve an existing regular file's permissions, while creating a new
-    /// file privately and rejecting symbolic-link destinations.
+    /// Preserve an existing regular file's permissions according to
+    /// [`Self::preserve_permissions`], while creating a new file privately.
     pub const PRESERVE_PERMISSIONS: Self = Self {
         unix_mode: 0o600,
         preserve_permissions: true,
-        reject_symlink: true,
     };
 }
 
@@ -161,7 +166,7 @@ fn atomic_replace_with_sync(
     let mut existing_group = None;
     let (destination_exists, mut existing_permissions) = match fs::symlink_metadata(destination) {
         Ok(metadata) => {
-            if options.reject_symlink && metadata_is_link_like(&metadata) {
+            if metadata_is_link_like(&metadata) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
@@ -248,12 +253,18 @@ fn atomic_replace_with_sync(
             private::apply_preserved_dacl(snapshot, &staged)?;
         }
         #[cfg(unix)]
-        if let Some(group) = existing_group {
-            use std::os::fd::AsRawFd as _;
-            // SAFETY: staged owns a live descriptor; -1 leaves its owner unchanged.
-            if unsafe { libc::fchown(staged.as_raw_fd(), !0, group) } != 0 {
-                return Err(io::Error::last_os_error());
+        if let (Some(group), Some(permissions)) = (existing_group, existing_permissions.as_mut())
+            && let Err(error) = set_file_group(&staged, group)
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            if error.raw_os_error() != Some(libc::EPERM) {
+                return Err(error);
             }
+            // A non-owner can switch between group and other when the group changes.
+            let mode = permissions.mode();
+            let shared = (mode >> 3) & mode & 0o7;
+            permissions.set_mode((mode & 0o700) | (shared << 3) | shared);
         }
         if let Some(permissions) = existing_permissions.as_ref() {
             staged.set_permissions(permissions.clone())?;
@@ -315,7 +326,7 @@ fn atomic_create_new_with_publish(
     private::create_private_parent_dirs(destination)?;
     match fs::symlink_metadata(destination) {
         Ok(metadata) => {
-            if options.reject_symlink && metadata_is_link_like(&metadata) {
+            if metadata_is_link_like(&metadata) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
@@ -1022,6 +1033,22 @@ pub fn is_retired_lock(error: &io::Error) -> bool {
 }
 
 #[cfg(unix)]
+fn set_file_group(file: &File, group: libc::gid_t) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    #[cfg(test)]
+    if let Some(errno) = FILE_GROUP_ERROR.with(std::cell::Cell::take) {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+
+    // SAFETY: file owns a live descriptor; -1 leaves its owner unchanged.
+    if unsafe { libc::fchown(file.as_raw_fd(), !0, group) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn set_unix_mode(file: &File, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     file.set_permissions(fs::Permissions::from_mode(mode))
@@ -1707,16 +1734,73 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn preserves_existing_permissions() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let dir = crate::test_tempdir();
+        let path = dir.path().join("config");
+        fs::write(&path, b"old").unwrap();
+        let group = fs::metadata(&path).unwrap().gid();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o6754)).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o6754);
+
+        atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap();
+
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.gid(), group);
+        assert_eq!(metadata.mode() & 0o7777, 0o6754);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_preservation_eperm_restricts_non_owner_permissions() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let dir = crate::test_tempdir();
+        let path = dir.path().join("config");
+
+        for (original, expected) in [
+            (0o0604, 0o0600),
+            (0o0644, 0o0644),
+            (0o0640, 0o0600),
+            (0o4750, 0o0700),
+            (0o2755, 0o0755),
+            (0o1746, 0o0744),
+        ] {
+            fs::write(&path, b"old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(original)).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, original);
+
+            FILE_GROUP_ERROR.with(|error| error.set(Some(libc::EPERM)));
+            atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap();
+
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            let actual = fs::metadata(&path).unwrap().mode() & 0o7777;
+            assert_eq!(
+                actual, expected,
+                "mode {original:04o} became {actual:04o} (expected {expected:04o})",
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_preservation_eacces_aborts_replacement() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
         let dir = crate::test_tempdir();
         let path = dir.path().join("config");
         fs::write(&path, b"old").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap();
-        assert_eq!(
-            fs::metadata(path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+
+        FILE_GROUP_ERROR.with(|error| error.set(Some(libc::EACCES)));
+        let error =
+            atomic_replace(&path, b"new", AtomicWriteOptions::PRESERVE_PERMISSIONS).unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o640);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

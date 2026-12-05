@@ -847,6 +847,14 @@ tests report a skip when Windows does not grant the required privilege; the
 junction test still runs without that privilege. The supplementary-group query
 test simulates 257 groups without changing the process credentials.
 
+On Unix, `kettle-state`'s `private_file_apis_follow_the_users_own_directory_link`
+reads and writes private files through a symlinked `~/.config/kettle`, absolute
+and relative. `private_helpers_refuse_unsafe_targets_of_the_users_directory_link`
+refuses such a link to a file, through a second link, behind a group-writable
+directory, stepping back out of one with `..`, or with two names;
+`private_helpers_reject_untrusted_symlink_ancestors_before_mutating` refuses one
+in a group-writable directory.
+
 ### The account's control registry
 
 A Kettle with its control server on registers in the directory its
