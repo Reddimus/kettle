@@ -1164,6 +1164,31 @@ pub(crate) fn pane_titlebar_hit(
     None
 }
 
+/// The pane of `mux`'s active tab whose titlebar holds the point, with the
+/// panes laid out over `area` in `style`.
+pub(crate) fn pane_titlebar_at(
+    mux: &Mux,
+    area: Rect,
+    style: LayoutStyle,
+    px: f32,
+    py: f32,
+) -> Option<u64> {
+    let rects = mux.leaves(mux.active, area);
+    if rects.len() < 2 {
+        // Single-pane tab: titlebar isn't rendered (the renderer's
+        // titlebar gate requires `show_titlebar` and more than one pane).
+        return None;
+    }
+    let metrics = style.metrics(rects.len());
+    pane_titlebar_hit(
+        px,
+        py,
+        &rects,
+        metrics.title_at_bottom(),
+        metrics.titlebar(),
+    )
+}
+
 /// `pane`'s scrollbar as the renderer paints it this frame: wide while the
 /// pointer hovers it, or drags it in the focused pane.
 pub(super) fn pane_scrollbar(
@@ -2465,18 +2490,7 @@ impl App {
     /// Used by the click handler to dispatch EditPaneTitle on the
     /// clicked pane.
     fn pane_at_titlebar_click(&self, ws: &WindowState, px: f32, py: f32) -> Option<u64> {
-        if !self.cfg.show_titlebar {
-            return None;
-        }
-        let active = ws.mux.active;
-        let rects = ws.mux.leaves(active, self.area(ws));
-        if rects.len() < 2 {
-            // Single-pane tab: titlebar isn't rendered (the renderer's
-            // titlebar gate requires `show_titlebar` and more than one pane).
-            return None;
-        }
-        let bar_h = ws.renderer.as_ref().map(|r| r.cell_h + 6.0).unwrap_or(20.0);
-        pane_titlebar_hit(px, py, &rects, self.cfg.title_at_bottom, bar_h)
+        pane_titlebar_at(&ws.mux, self.area(ws), self.layout_style(ws), px, py)
     }
 
     /// `(row, col)` of the mouse within `rect`.
