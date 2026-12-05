@@ -97,9 +97,6 @@ fn a_font_reload_resets_the_hint_label_cache() {
         .expect("end of font reload invalidation")
         .0;
     assert!(reload.contains("for label in &mut self.hint_texts"));
-    // The status and scrollback chip gates hold their text across frames too.
-    assert!(reload.contains("self.scrollback_shaped.iter_mut()"));
-    assert!(reload.contains("self.pane_status_shaped.iter_mut()"));
 }
 
 /// Preview lanes draw above the terminal's text and cursor and below its

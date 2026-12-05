@@ -1107,12 +1107,8 @@ impl Renderer {
                 for label in &mut self.hint_texts {
                     label.clear();
                 }
-                self.scrollback_shaped
-                    .iter_mut()
-                    .for_each(|text| *text = None);
-                self.pane_status_shaped
-                    .iter_mut()
-                    .for_each(|text| *text = None);
+                self.scrollback_shaped.fill(None);
+                self.pane_status_shaped.fill(None);
                 self.context_menu_texts.clear();
                 self.context_menu_hint_texts.clear();
                 self.context_menu_description_texts.clear();

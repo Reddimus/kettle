@@ -10095,4 +10095,13 @@ fn pane_status_is_not_reshaped_when_unchanged() {
         );
     }
     assert_eq!(renderer.text_prepares, prepares, "a blink prepared text");
+    renderer.set_font_family("monospace".into());
+    capture(&mut renderer, &cfg, &panes, &overlay(false));
+    assert_eq!(renderer.pane_status_buffers[0].lines[0].metadata(), None);
+    assert!(
+        renderer
+            .scrollback_buffers
+            .iter()
+            .all(|b| b.lines[0].metadata().is_none())
+    );
 }
