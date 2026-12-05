@@ -108,7 +108,11 @@ def verify_estimates(results, combined):
                         rounds = [r['means_ms'][field] for r in runs]
                     actual = statistics.mean(rounds)
                 elif field in ('input_ms', 'output_ms'):
-                    values = [v for r in runs for v in r.get('inputs_ms' if field == 'input_ms' else 'outputs_ms', []) if v is not None]
+                    half = 'inputs_ms' if field == 'input_ms' else 'outputs_ms'
+                    values = [v for r in runs for v in r.get(half) or []
+                              if type(v) in (int, float) and math.isfinite(v)]
+                    if len(values) != per['metric_countable'][name]['keys']:
+                        raise ValueError('independent key count mismatch: ' + metric)
                     actual = statistics.median(values)
                 else:
                     values = [r[field] for r in runs if field in r and r[field] is not None]

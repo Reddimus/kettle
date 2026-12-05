@@ -142,9 +142,10 @@ Gate dispatch uses `aa_kind`. MiB never goes through a millisecond latency
 gate, including a memory field in the latency namespace. Signed diagnostics
 have no calibrated ratio gate or standing claim. Finite zero samples preserve
 the existing ratio gates and verdicts, including infinite derived intervals.
-An unbounded derived interval does not remove an A/A gate. Equal-zero controls
-keep their current tie semantics. Unsupported `statistics_policy`
-values fail instead of silently choosing a different estimator.
+Equal-zero ratio controls keep their current tie semantics. Latency difference
+controls require a finite mean difference and finite interval bounds.
+Unsupported `statistics_policy` values fail instead of silently choosing a
+different estimator.
 
 This document specifies the schema and statistical contract only; runner
 collectors, publication helpers, probe receipts, and native instrumentation are

@@ -120,11 +120,12 @@ and must never be pooled with 60 Hz.
 The control requires all declared paired rows, matching methods and identities.
 Scalar ratios must contain 1; benchmark family intervals govern the benchmark
 A/A pass. Their ordinary 95 percent half-width h still sets max(.03,2h).
-Block and cursor launch-mean differences must contain zero and have absolute
-mean shift <=1 ms. Improvement is at least max(1 ms,2*abs(control delta));
-external no-regression stays +1 ms. Product limits are additional constraints.
-Unbounded/all-zero controls remain uncalibrated. One whole-control rerun is
-allowed, with the failed run retained. A second failure stops gating and
+Block and cursor launch-mean differences need a finite interval containing
+zero and an absolute mean shift <=1 ms. Improvement is at least
+max(1 ms,2*abs(control delta)). External no-regression stays +1 ms. Product
+limits are additional constraints. Unbounded or all-zero ratio controls remain
+uncalibrated. One whole-control rerun is allowed, with the failed run
+retained. A second failure stops gating and
 publication. No per-metric favorable selection is allowed.
 
 ## Stamp observer control
@@ -165,6 +166,8 @@ statistics, source sessions and local failures. Publication cells
 in `publication-values.json` have unique IDs, units, source metric/sessions,
 current estimator, unrounded value, display, claim/rank, n, actual keys and
 caveat status. Values use the first three standing dates or two A/B dates.
+Total-latency counts include censored keys at the bound. Each input or output
+half reports the number of retained samples used for its median.
 A/B headlines use the session nearer no change; days are never pooled into a
 new experiment. Diagnostic distributions may use the matching launch-mean
 control but never acquire their own no-regression verdict. Native exit cells
