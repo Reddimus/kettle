@@ -2056,12 +2056,13 @@ function and an autoloadable user function, including the defining shell's
 own PID, stale inherited values, and export to sh children. It also checks
 that a zsh alias leaves an empty marker and a fish abbreviation does not
 suppress Kettle's function. Rust reader tests cover PID mismatches in child
-shells. Its fish checks run only when fish is installed; the CI fish job exercises
-Fish 3.7, 4.2 and 4.9, and the Linux build job also installs fish. A real ccx
-run and real card delivery end to end through a user wrapper are not part of
-CI. The [manual ccx acceptance](#ccx-entry-script-acceptance) records the
-verified entry recipe and tested versions; that scoped result does not make
-CI exercise the live integration.
+shells. The shell path tests verify that piped Codex fixtures cannot inherit
+the runner's controlling terminal. Fish checks run only when fish is installed.
+The CI fish job exercises Fish 3.7, 4.2 and 4.9, and the Linux build job also
+installs fish. A real ccx run and real card delivery end to end through a user
+wrapper are not part of CI. The [manual ccx acceptance](#ccx-entry-script-acceptance)
+records the verified entry recipe and tested versions; that scoped result does
+not make CI exercise the live integration.
 
 The drift guard classifies every option and subcommand in the captured Claude
 Code 2.1.317 `claude --help`, and reads each option's arity from its
