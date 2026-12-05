@@ -1101,6 +1101,32 @@ mod tests {
         )
     }
 
+    #[test]
+    fn architecture_documents_the_activation_actions() {
+        let architecture = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ARCHITECTURE.md"),
+        )
+        .unwrap();
+        let paragraph = architecture
+            .split("\n\n")
+            .find(|paragraph| paragraph.starts_with("A no-argument GUI launch"))
+            .expect("activation endpoint paragraph");
+        let open = request(None);
+        let identity = open.identity.clone();
+        for request in [
+            open,
+            ActivationRequest::for_reopen(None, identity.clone()),
+            ActivationRequest::for_quick_terminal(identity),
+        ] {
+            assert!(request.is_valid());
+            assert!(
+                paragraph.contains(&format!("`{}`", request.action)),
+                "missing activation action {}",
+                request.action
+            );
+        }
+    }
+
     /// A scratch directory that removes itself.
     ///
     /// `PrivateTempDir` owns a `TempDir`, so the directory goes away when the
