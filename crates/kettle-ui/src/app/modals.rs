@@ -3495,6 +3495,14 @@ pub(super) fn close_program_label(argv0: &str) -> Option<String> {
     // carry hundreds of combining marks in one column.
     const MAX_NAME_CHARS: usize = 64;
     let name = argv0.strip_prefix('-').unwrap_or(argv0);
+    // Rewritten process titles can contain paths and URLs after the name.
+    let name = name.split_once(": ").map_or(name, |(exe, _)| exe);
+    let first = name.split(char::is_whitespace).next().unwrap_or("");
+    let name = if first.contains(['/', '\\']) {
+        name.split_once(" (").map_or(name, |(exe, _)| exe)
+    } else {
+        first
+    };
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let name: String = super::title::sanitize_title(name)
         .chars()

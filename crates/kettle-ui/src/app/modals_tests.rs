@@ -1019,7 +1019,12 @@ fn confirm_close_decides_through_the_shared_policy() {
 #[test]
 fn close_program_label_keeps_only_a_safe_program_name() {
     let long = "x".repeat(200);
-    let cases: [(&str, Option<&str>); 8] = [
+    let cases = [
+        ("puma 6.4.2 (tcp://127.0.0.1:3000) [app]", Some("puma")),
+        ("php-fpm: master process (/etc/php/fpm.conf)", Some("php-fpm")),
+        ("sshd: alice@pts/0", Some("sshd")),
+        ("/Users/me/My Tools/bin/tool", Some("tool")),
+        ("/usr/bin/sshd: user@pts/0", Some("sshd")),
         ("/usr/bin/sleep", Some("sleep")),
         ("-zsh", Some("zsh")),
         ("C:\\x\\foo.exe", Some("foo.exe")),
