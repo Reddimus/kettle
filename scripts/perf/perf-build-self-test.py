@@ -206,7 +206,7 @@ exit 73
 
     @unittest.skipUnless(sys.platform == "darwin", "macos-avsync is a macOS just recipe")
     def test_avsync_uses_fresh_terminal_and_worker_with_separate_profiles(self):
-        shutil.copy2(HERE.parents[1] / "justfile", self.repo / "justfile")
+        shutil.copy2(HERE.parents[1] / "Justfile", self.repo / "Justfile")
         stale_worker = self.repo / "target" / "media-worker" / "kettle-media-worker"
         stale_worker.parent.mkdir()
         shutil.copy2(self.stale, stale_worker)

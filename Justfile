@@ -428,8 +428,8 @@ script-fixture-self-test:
     python3 scripts/test-pre-commit.py
     python3 scripts/test-just-recipes.py
     python3 scripts/test-ci-linux-deps.py
-    python3 scripts/perf/perf-build-self-test.py
     python3 scripts/perf/kettle-live-probes-self-test.py
+    python3 scripts/perf/perf-build-self-test.py
     python3 scripts/test-pageup-stress.py
     python3 scripts/test-menu-screenshot.py
     python3 scripts/check-stress-live.py --self-test
