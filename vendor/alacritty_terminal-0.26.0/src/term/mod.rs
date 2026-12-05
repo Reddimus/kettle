@@ -2773,7 +2773,12 @@ impl<T: EventListener> Term<T> {
         taken
     }
 
-    fn input_grapheme(&mut self, c: char, width: usize) {
+    fn input_grapheme(&mut self, scalar: grapheme::Scalar) {
+        let c = scalar.c;
+        let Some(width) = scalar.width else {
+            self.stop_grapheme();
+            return;
+        };
         if self.grapheme_anchor.is_some_and(|a| {
             a.after != self.grid.cursor.point || a.pending_wrap != self.grid.cursor.input_needs_wrap
         }) {
@@ -2789,18 +2794,18 @@ impl<T: EventListener> Term<T> {
         if grapheme::emoji_modifier(c) && !state.accepts_modifier() {
             state = Default::default();
         }
-        let boundary = state.advance(c) && !self.grapheme_width.joins_sinhala(c);
+        let boundary = state.advance_scalar(scalar) && !self.grapheme_width.joins_sinhala(c);
         let mut width_state = self.grapheme_width;
         let starts_cluster = boundary || self.grapheme_anchor.is_none();
         let base_seen = (!starts_cluster && self.grapheme_base_seen) || grapheme::is_base(c);
         if starts_cluster {
             width_state = Default::default();
-            let cluster_width = width_state.advance(c);
+            let cluster_width = width_state.advance(scalar);
             self.last_grapheme.clear();
             self.last_grapheme.push(c);
             self.grapheme_template = self.grid.cursor.template.clone();
             if cluster_width > 0 {
-                self.print_grapheme(grapheme::cluster_width(&self.last_grapheme));
+                self.print_grapheme(cluster_width);
             } else {
                 self.grapheme_anchor = Some(GraphemeAnchor {
                     point: self.grid.cursor.point,
@@ -2812,7 +2817,7 @@ impl<T: EventListener> Term<T> {
             }
         } else {
             let anchor = self.grapheme_anchor.unwrap();
-            let cluster_width = width_state.advance(c);
+            let cluster_width = width_state.advance(scalar);
             // Before the first shaping base, reserve its slot plus two tail
             // slots. The base then stays before every later tail replacement.
             let capacity = if base_seen {
@@ -2943,17 +2948,8 @@ impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
     #[inline(never)]
     fn input(&mut self, c: char) {
-        if self.grapheme_clustering && matches!(c, ' '..='~') {
-            // Printable ASCII is one cell and never emoji-presented.
-            self.input_grapheme(c, 1);
-            return;
-        }
         if self.grapheme_clustering {
-            if let Some(width) = grapheme::scalar_width(c) {
-                self.input_grapheme(c, width);
-            } else {
-                self.stop_grapheme();
-            }
+            self.input_grapheme(grapheme::Scalar::new(c));
         } else if let Some(width) = c.width() {
             self.input_char(c, width);
         }
@@ -2966,11 +2962,23 @@ impl<T: EventListener> Handler for Term<T> {
             }
             return;
         }
-        let text = self.last_grapheme.clone();
+        if let [c @ ' '..='~'] = self.last_grapheme[..] {
+            for _ in 0..count {
+                self.input_ascii_grapheme(c);
+            }
+            return;
+        }
+
+        let scalars: Vec<_> = self
+            .last_grapheme
+            .iter()
+            .copied()
+            .map(grapheme::Scalar::new)
+            .collect();
         for _ in 0..count {
             self.stop_grapheme();
-            for &c in &text {
-                self.input(c);
+            for &scalar in &scalars {
+                self.input_grapheme(scalar);
             }
         }
     }

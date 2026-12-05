@@ -74,11 +74,11 @@ pub(super) fn emoji_modifier(c: char) -> bool {
 }
 
 /// Mode-2027 scalar contribution, separate from shaping-base eligibility.
-pub(super) fn scalar_width(c: char) -> Option<usize> {
+fn scalar_width(c: char, class: Gcb) -> Option<usize> {
     use unicode_width::UnicodeWidthChar;
     if emoji_presentation(c) {
         Some(2)
-    } else if gcb(c) == Gcb::Prepend || matches!(c, '\u{ad}' | '\u{a8fa}' | '\u{17a4}' | '\u{17d8}')
+    } else if class == Gcb::Prepend || matches!(c, '\u{ad}' | '\u{a8fa}' | '\u{17a4}' | '\u{17d8}')
     {
         // Match the application-side width model for visible prefixes and the
         // dependency's explicitly tailored singletons, only in grapheme mode.
@@ -89,10 +89,11 @@ pub(super) fn scalar_width(c: char) -> Option<usize> {
 }
 
 /// Width of a single stored cluster; prefixes without a spacing base use one cell.
-pub(super) fn cluster_width(codepoints: &[char]) -> usize {
+#[cfg(test)]
+fn cluster_width(codepoints: &[char]) -> usize {
     let mut state = GraphemeWidth::default();
     for &c in codepoints {
-        state.advance(c);
+        state.advance(Scalar::new(c));
     }
     state.cells.max(1)
 }
@@ -112,7 +113,7 @@ pub(super) struct GraphemeWidth {
 
 impl GraphemeWidth {
     /// The context after printable ASCII `c` opened a cluster: what
-    /// `GraphemeWidth::default().advance(c)` leaves, without the lookups.
+    /// `GraphemeWidth::default().advance(Scalar::new(c))` leaves, without the lookups.
     pub(super) fn after_ascii(c: char) -> Self {
         debug_assert!(matches!(c, ' '..='~'));
         Self {
@@ -133,12 +134,13 @@ impl GraphemeWidth {
             && matches!(c, '\u{d9a}'..='\u{db1}' | '\u{db3}'..='\u{dbb}' | '\u{dbd}' | '\u{dc0}'..='\u{dc6}')
     }
 
-    pub(super) fn advance(&mut self, c: char) -> usize {
+    pub(super) fn advance(&mut self, scalar: Scalar) -> usize {
         use unicode_width::UnicodeWidthChar;
+        let c = scalar.c;
+        let width = scalar.width.unwrap_or(0);
 
         self.sinhala_linker =
-            c == '\u{dca}' || (self.sinhala_linker && matches!(gcb(c), Gcb::Extend | Gcb::Zwj));
-        let width = scalar_width(c).unwrap_or(0);
+            c == '\u{dca}' || (self.sinhala_linker && matches!(scalar.gcb, Gcb::Extend | Gcb::Zwj));
         let measured = width > 0;
         // VS15 narrows any two-cell variation base: emoji presentation and
         // East Asian Wide bases such as U+3030 alike.
@@ -208,6 +210,46 @@ fn is_scalar_base(c: char) -> bool {
     c.width().is_some_and(|width| width > 0) && gcb(c) != Gcb::Prepend
 }
 
+/// Intrinsic Unicode properties shared by all copies of a scalar in REP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Scalar {
+    pub c: char,
+    pub width: Option<usize>,
+    gcb: Gcb,
+    incb: InCb,
+    pictographic: bool,
+    modifier_base: bool,
+}
+
+impl Scalar {
+    pub(super) fn new(c: char) -> Self {
+        if matches!(c, ' '..='~') {
+            Self {
+                c,
+                width: Some(1),
+                gcb: Gcb::Other,
+                incb: InCb::None,
+                pictographic: false,
+                modifier_base: false,
+            }
+        } else {
+            Self::lookup(c)
+        }
+    }
+
+    fn lookup(c: char) -> Self {
+        let gcb = gcb(c);
+        Self {
+            c,
+            width: scalar_width(c, gcb),
+            gcb,
+            incb: incb(c),
+            pictographic: pictographic(c),
+            modifier_base: property(c, tables::EMOJI_MODIFIER_BASE),
+        }
+    }
+}
+
 /// Streaming UAX #29 state, independent of how much cell text is retained.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct GraphemeState {
@@ -241,10 +283,8 @@ impl GraphemeState {
     }
 
     /// Consume a scalar and report whether it begins a new extended grapheme.
-    pub(super) fn advance(&mut self, next: char) -> bool {
-        let after = gcb(next);
-        let next_incb = incb(next);
-        let next_pictographic = pictographic(next);
+    pub(super) fn advance_scalar(&mut self, next: Scalar) -> bool {
+        let after = next.gcb;
         let joins = self.previous.is_some_and(|before| {
             if before == Gcb::Cr && after == Gcb::Lf { return true; }
             if matches!(before, Gcb::Cr | Gcb::Lf | Gcb::Control)
@@ -255,8 +295,8 @@ impl GraphemeState {
                 || matches!(after, Gcb::Extend | Gcb::Zwj | Gcb::SpacingMark)
                 || before == Gcb::Prepend
                 // Unicode 18 GB9c: no initial consonant is required.
-                || (self.indic_linker && next_incb == InCb::Consonant)
-                || (self.pictographic_zwj && next_pictographic)
+                || (self.indic_linker && next.incb == InCb::Consonant)
+                || (self.pictographic_zwj && next.pictographic)
                 || (before == Gcb::RegionalIndicator && after == Gcb::RegionalIndicator && self.regional_odd)
         });
         if !joins {
@@ -266,10 +306,10 @@ impl GraphemeState {
         self.regional_odd = after == Gcb::RegionalIndicator && !self.regional_odd;
         self.pictographic_zwj = after == Gcb::Zwj && self.pictographic_extend;
         self.pictographic_extend =
-            next_pictographic || (after == Gcb::Extend && self.pictographic_extend);
-        self.modifier_base_extend = property(next, tables::EMOJI_MODIFIER_BASE)
-            || (after == Gcb::Extend && self.modifier_base_extend);
-        self.indic_linker = match next_incb {
+            next.pictographic || (after == Gcb::Extend && self.pictographic_extend);
+        self.modifier_base_extend =
+            next.modifier_base || (after == Gcb::Extend && self.modifier_base_extend);
+        self.indic_linker = match next.incb {
             InCb::Linker => true,
             InCb::Extend => self.indic_linker,
             _ => false,
@@ -282,18 +322,24 @@ impl GraphemeState {
 mod tests {
     use super::*;
 
+    impl GraphemeState {
+        fn advance(&mut self, c: char) -> bool {
+            self.advance_scalar(Scalar::lookup(c))
+        }
+    }
+
     #[test]
     fn mode_on_scalar_contributions_and_shaping_bases_stay_distinct() {
         for c in ['\u{d4e}', '\u{a8fa}', '\u{17a4}', '\u{17d8}', '\u{ad}'] {
-            assert_eq!(scalar_width(c), Some(1));
+            assert_eq!(Scalar::new(c).width, Some(1));
         }
         assert!(is_base('\u{a8fa}'));
         assert_eq!(shaping_base_offset("\u{d4e}\u{a8fa}"), '\u{d4e}'.len_utf8());
         assert!(!is_base('\u{d4e}'));
         assert!(!is_base('\u{600}'));
         assert!(!is_base('\u{ad}'));
-        assert_eq!(scalar_width('\u{301}'), Some(0));
-        assert_eq!(scalar_width('\u{80}'), None);
+        assert_eq!(Scalar::new('\u{301}').width, Some(0));
+        assert_eq!(Scalar::new('\u{80}').width, None);
     }
 
     #[test]
@@ -341,16 +387,17 @@ mod tests {
                 if state.advance(c) {
                     width = GraphemeWidth::default();
                 }
-                width.advance(c);
+                width.advance(Scalar::new(c));
             }
             for c in ' '..='~' {
+                assert_eq!(Scalar::new(c), Scalar::lookup(c));
                 let mut full = state;
                 let breaks = full.advance(c) && !width.joins_sinhala(c);
                 assert_eq!(breaks, state.ascii_breaks(), "{prefix:?} then {c:?}");
                 if breaks {
                     assert_eq!(full, GraphemeState::after_ascii(), "{prefix:?} then {c:?}");
                     let mut fresh = GraphemeWidth::default();
-                    assert_eq!(fresh.advance(c), 1);
+                    assert_eq!(fresh.advance(Scalar::lookup(c)), 1);
                     assert_eq!(fresh, GraphemeWidth::after_ascii(c));
                     assert_eq!(cluster_width(&[c]), 1);
                     assert!(!emoji_modifier(c) && !emoji_presentation(c));
