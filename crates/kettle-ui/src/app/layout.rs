@@ -766,8 +766,12 @@ impl App {
     pub(super) fn terminal_cursor_cell(&self, ws: &WindowState) -> Option<(usize, usize)> {
         let pane = ws.mux.active_focus().and_then(|id| ws.mux.panes.get(&id))?;
         let term = pane.term.term.lock().ok()?;
-        let point = term.renderable_content().cursor.point;
-        Some((point.line.0.max(0) as usize, point.column.0))
+        let content = term.renderable_content();
+        ime_cursor_cell(
+            content.cursor.point,
+            content.display_offset,
+            term.grid().screen_lines(),
+        )
     }
 
     pub(super) fn overlay_text_line_height(&self, ws: &WindowState) -> f32 {
@@ -783,4 +787,15 @@ impl App {
             .map(|renderer| renderer.overlay_text_cell_width())
             .unwrap_or(self.menu_cell(ws).0)
     }
+}
+
+/// `(row, column)` for IME composition and candidate placement of a cursor
+/// at grid `point`, in a view scrolled back `_display_offset` lines over
+/// `_screen_lines` rows.
+pub(super) fn ime_cursor_cell(
+    point: kettle_core::Point,
+    _display_offset: usize,
+    _screen_lines: usize,
+) -> Option<(usize, usize)> {
+    Some((point.line.0.max(0) as usize, point.column.0))
 }
