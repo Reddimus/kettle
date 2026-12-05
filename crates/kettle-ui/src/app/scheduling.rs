@@ -1302,30 +1302,15 @@ impl App {
                 }
             }
             if let Some(deadline) = search_work_deadline(&ws.search, now) {
-                let next = deadline
-                    .saturating_duration_since(now)
-                    .max(std::time::Duration::from_millis(1));
+                let (due, next) = search_work_poll(deadline, now);
                 wait = Some(wait.map_or(next, |current| current.min(next)));
-                if now >= deadline
-                    && let Some(window) = &ws.window
-                {
+                if due && let Some(window) = &ws.window {
                     window.request_redraw();
                 }
             }
         }
         if ws.accessibility_pending {
-            let remaining =
-                ws.accessibility_updated_at
-                    .map_or(std::time::Duration::ZERO, |updated| {
-                        ACCESSIBILITY_UPDATE_INTERVAL
-                            .saturating_sub(now.saturating_duration_since(updated))
-                    });
-            let due = remaining.is_zero();
-            let next = if due {
-                std::time::Duration::from_millis(1)
-            } else {
-                remaining.max(std::time::Duration::from_millis(1))
-            };
+            let (due, next) = accessibility_poll(ws.accessibility_updated_at, now);
             wait = Some(wait.map_or(next, |current| current.min(next)));
             if due && let Some(window) = &ws.window {
                 window.request_redraw();
@@ -1458,6 +1443,39 @@ pub(super) fn terminal_animation_tick(
 }
 
 /// The next search work turn, independent of animation and terminal output.
+/// Whether deferred search work, which runs in the redraw, is due at
+/// `deadline`, and how long to wait before polling it again.
+pub(super) fn search_work_poll(
+    deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> (bool, std::time::Duration) {
+    (
+        now >= deadline,
+        deadline
+            .saturating_duration_since(now)
+            .max(std::time::Duration::from_millis(1)),
+    )
+}
+
+/// Whether a pending accessibility update, published in the redraw and at
+/// most once per [`ACCESSIBILITY_UPDATE_INTERVAL`] after the last one at
+/// `updated_at`, is due, and how long to wait before polling it again.
+pub(super) fn accessibility_poll(
+    updated_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> (bool, std::time::Duration) {
+    let remaining = updated_at.map_or(std::time::Duration::ZERO, |updated| {
+        ACCESSIBILITY_UPDATE_INTERVAL.saturating_sub(now.saturating_duration_since(updated))
+    });
+    let due = remaining.is_zero();
+    let next = if due {
+        std::time::Duration::from_millis(1)
+    } else {
+        remaining.max(std::time::Duration::from_millis(1))
+    };
+    (due, next)
+}
+
 pub(super) fn search_work_deadline(
     search: &crate::search_input::SearchState,
     now: std::time::Instant,
