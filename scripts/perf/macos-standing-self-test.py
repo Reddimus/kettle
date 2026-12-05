@@ -7637,6 +7637,93 @@ class PublicationFreeze(unittest.TestCase):
             with mock.patch.object(standing.publication,'analyses',side_effect=changed):
                 self.assertEqual(self.control()['latency.mean_ms']['status'],'failed')
 
+    def test_single_latency_control_pair_cannot_certify_two_dates(self):
+        import copy
+        workloads = ('latency', 'latency-cursor')
+        sessions = []
+        for folder in self.ab:
+            raw = standing.publication.strict_json(folder / 'results.json')
+            for workload in workloads:
+                for row in raw['workloads'][workload]['kettle-b']:
+                    row['samples_ms'] = [v - 3 for v in row['samples_ms']]
+            sessions.append(self.save('faster-' + folder.name, raw))
+
+        def historical(folder):
+            raw = standing.publication.strict_json(folder / 'results.json')
+            del raw['evidence_contract']
+            return self.save('historical-' + folder.name, raw)
+
+        historical_sessions = [historical(folder) for folder in sessions]
+        for pairs in (1, 2):
+            control = copy.deepcopy(self.fixture)
+            for workload in workloads:
+                control['meta']['rounds'][workload] = pairs
+                for runs in control['workloads'][workload].values():
+                    del runs[pairs:]
+                    for row in runs:
+                        row['samples_ms'] = [0, 0]
+            aa = self.save('latency-aa', control)
+            combined = standing.combine(sessions, aa)
+            imported = standing.combine(historical_sessions, historical(aa))
+            cells = {c['id']: c for c in standing.publication.publication_values(combined)['cells']}
+            for workload in workloads:
+                with self.subTest(workload=workload, pairs=pairs):
+                    metric = workload + '.mean_ms'
+                    row = combined['rows'][metric]
+                    self.assertEqual(row['coverage']['pairs'], pairs)
+                    self.assertEqual(imported['rows'][metric]['verdict'], row['verdict'])
+                    if pairs == 1:
+                        self.assertEqual(row['coverage']['status'], 'uncalibrated')
+                        self.assertIsNone(row['coverage']['gate'])
+                        self.assertEqual(row['verdict'], {'verdict': 'A/A missing'})
+                        self.assertNotIn(metric + ':ab:headline_ms', cells)
+                        self.assertEqual(cells[workload + '.p95_ms:kettle-b:published']['status'], 'unavailable')
+                    else:
+                        self.assertEqual(row['coverage']['interval'], [0, 0])
+                        self.assertEqual(row['verdict']['verdict'], 'lower')
+                        self.assertEqual(cells[metric + ':ab:headline_ms']['value'], -3)
+
+    def test_published_half_counts_follow_each_retained_sample_pool(self):
+        import copy
+        sessions = []
+        for index, folder in enumerate([self.aa, *self.ab]):
+            raw = standing.publication.strict_json(folder / 'results.json')
+            for workload in ('latency', 'latency-cursor'):
+                raw['meta'][workload]['keys'] = 100
+                for runs in raw['workloads'][workload].values():
+                    for row in runs:
+                        row.update(keys=100, samples_ms=[10] * 100, inputs_ms=[0] * 100, outputs_ms=[10] * 100)
+                if index == 1:
+                    row = raw['workloads'][workload]['kettle-b'][0]
+                    row.update(censored=1, samples_ms=[10] * 99, inputs_ms=[0] * 99, outputs_ms=[10] * 99)
+                elif index == 2:
+                    row = raw['workloads'][workload]['kettle-a'][0]
+                    del row['outputs_ms']
+                    row['inputs_ms'][-2:] = [None, False]
+            sessions.append(self.save('half-' + folder.name, raw))
+        control, *dates = sessions
+        combined = standing.combine(dates, control)
+        cells = {c['id']: c for c in standing.publication.publication_values(combined)['cells']}
+        for workload in ('latency', 'latency-cursor'):
+            for field in ('mean_ms', 'median_ms', 'p95_ms', 'p99_ms', 'input_ms', 'output_ms'):
+                half = field in ('input_ms', 'output_ms')
+                for name, expected in [('kettle-a', [300, {'input_ms': 298, 'output_ms': 200}.get(field, 300)]),
+                                       ('kettle-b', [299 if half else 300, 300])]:
+                    cell = cells[f'{workload}.{field}:{name}:published']
+                    with self.subTest(id=cell['id']):
+                        self.assertEqual(cell['status'], 'available')
+                        self.assertEqual(cell['keys'], expected)
+                        self.assertEqual(cell['n'], [3, 3])
+        spec = importlib.util.spec_from_file_location('half_facts', HERE/'macos-standing/publication_factcheck.py')
+        facts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(facts)
+        results = [standing.publication.strict_json(folder / 'results.json') for folder in dates]
+        self.assertTrue(facts.verify_estimates(results, combined))
+        bad = copy.deepcopy(combined)
+        bad['rows']['latency.input_ms']['per_session'][0]['metric_countable']['kettle-b']['keys'] = 300
+        with self.assertRaisesRegex(ValueError, 'key count'):
+            facts.verify_estimates(results, bad)
+
     def test_first_dates_and_partial_keys_do_not_become_full_n(self):
         import copy
         items=[dict(label='later',started='2026-09-01T13:00:00',date='2026-09-01',countable=True),
