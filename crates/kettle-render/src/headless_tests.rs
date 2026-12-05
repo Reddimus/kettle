@@ -5679,6 +5679,11 @@ fn an_unfocused_window_hides_tab_hints_without_moving_titles() {
         boxes.push(glyph_ink(&frame, title, theme.background).expect("the title is painted"));
     }
     assert_eq!(boxes[0], boxes[1], "the title moved when focus changed");
+    for segment in &mut tabs.segments {
+        segment.hint = None;
+    }
+    capture_with_tabs(&mut renderer, &cfg, &[pane(&snap, 480, 160)], &focused(true), &tabs);
+    assert!(renderer.tab_hint_buffers.is_empty(), "ordinary tabs retained hint buffers");
 }
 }
 

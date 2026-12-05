@@ -665,7 +665,7 @@ pub struct Renderer {
     /// allocation; trimmed/grown alongside pane_buffers.
     pane_titlebar_buffers: Vec<TextBuffer>,
     tab_buffers: Vec<TextBuffer>,
-    tab_hint_buffers: Vec<TextBuffer>,
+    tab_hint_buffers: std::collections::HashMap<usize, TextBuffer>,
     tab_peek_badge_buffers: Vec<TextBuffer>,
     tab_peek_badge_texts: Vec<String>,
     hint_buffers: Vec<TextBuffer>,
@@ -3119,6 +3119,11 @@ impl Renderer {
         let close_ch = close_metrics.line_height;
         // Tab-bar text: one buffer per segment + the `+` button.
         let have_tabs = tabbar.height > 0.0 && !tabbar.segments.is_empty();
+        self.tab_hint_buffers.retain(|&index, _| {
+            have_tabs
+                && !tabbar.lone_title
+                && tabbar.segments.get(index).is_some_and(|s| s.hint.is_some())
+        });
         if have_tabs {
             while self.tab_buffers.len() < tabbar.segments.len() {
                 let b = TextBuffer::new(&mut self.font_system, metrics);
@@ -3134,11 +3139,6 @@ impl Renderer {
             // session's peak tab count (open 50, close to 5 → 50 shaped-text
             // buffers retained).
             self.tab_buffers.truncate(tabbar.segments.len());
-            while self.tab_hint_buffers.len() < tabbar.segments.len() {
-                self.tab_hint_buffers
-                    .push(TextBuffer::new(&mut self.font_system, metrics));
-            }
-            self.tab_hint_buffers.truncate(tabbar.segments.len());
             for (bi, s) in tabbar.segments.iter().enumerate() {
                 let (_, _, title_w, title_h) = s.title_rect;
                 // The GNOME header's lone title is the window's title, in
@@ -3153,7 +3153,10 @@ impl Renderer {
                     continue;
                 }
                 if let Some((hint_rect, hint)) = &s.hint {
-                    let buf = &mut self.tab_hint_buffers[bi];
+                    let buf = self
+                        .tab_hint_buffers
+                        .entry(bi)
+                        .or_insert_with(|| TextBuffer::new(&mut self.font_system, metrics));
                     buf.set_metrics(tab_metrics);
                     buf.set_size(Some(hint_rect.2), Some(hint_rect.3));
                     buf.set_text(
@@ -5229,7 +5232,7 @@ impl Renderer {
                 {
                     let hint_fg = self.chrome_colors.tab_hint(fg, tab_background, tab_backing);
                     areas.push(TextArea {
-                        buffer: &self.tab_hint_buffers[bi],
+                        buffer: &self.tab_hint_buffers[&bi],
                         left: hint_rect.0,
                         top: tab_title_rect.1 + ((tab_title_rect.3 - tab_ch) * 0.5).max(0.0),
                         scale: 1.0,

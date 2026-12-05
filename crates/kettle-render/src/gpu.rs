@@ -1320,7 +1320,7 @@ impl Renderer {
             ime_text: String::new(),
             pane_titlebar_buffers: Vec::new(),
             tab_buffers: Vec::new(),
-            tab_hint_buffers: Vec::new(),
+            tab_hint_buffers: Default::default(),
             tab_peek_badge_buffers: Vec::new(),
             tab_peek_badge_texts: Vec::new(),
             hint_buffers: Vec::new(),
