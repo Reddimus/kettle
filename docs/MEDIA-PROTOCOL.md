@@ -902,18 +902,20 @@ brands never make one, and a still's never make a video.
 Kettle's own code reads nothing of it but those brands. Only a confined
 worker draws one (`SandboxUnavailable` otherwise), with the platform's own
 decoder (`VideoDecoder::still_image`), from the bytes read under the raster
-cap. On macOS that is ImageIO, which declares the still's size before
+cap. On macOS that is ImageIO, which checks the primary image's size before
 decoding and draws it as a thumbnail no longer than the box's longer side,
 its EXIF orientation applied, in sRGB, within the base sandbox; a still it
 cannot read (AVIF before macOS 13) goes to the worker's trusted ffmpeg, as a
 video AVFoundation cannot read does. Elsewhere it is that ffmpeg alone, from
 7.1 (`CodecUnavailable` before, and for bytes with no file, which it never
-reads): ffprobe reads the still's coding,
-size, turn and whether it is a grid of tiles from a fresh descriptor of the
-held file, and ffmpeg draws it from another at exactly the size asked,
-turned by Kettle (`-noautorotate`, then `transpose`) and a grid as the one
-picture its tiles make (`-filter_complex [0:g:0]…`), contained as a video's
-decode is. Either way a still declaring an edge past 16384 pixels or more
+reads). FFprobe identifies the primary stream or tile grid by its default
+disposition and checks its dimensions. FFmpeg applies the display matrix its demuxer
+reports for that item, including reflections, before scaling. Multi-tile grids
+need FFmpeg 8.1 or later to assemble the tiles. FFprobe 9 or later reports the
+grid's display matrix. With an older probe, Kettle reads the oriented
+dimensions from the same grid graph's zero-frame header. FFmpeg before
+8.1 and unversioned builds return `CodecUnavailable` for grids, as do
+single-tile groups. Either way a still declaring an edge past 16384 pixels or more
 than 64 megapixels is `FileTooLarge` before anything decodes it
 (`video::still_size_drawn`), and it is drawn no larger than the box nor
 enlarged (`video::still_fit`). What comes back is

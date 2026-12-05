@@ -30,3 +30,22 @@ open("solid.png", "wb").write(
 The colour is far from grey on every channel, so a decoder that left it in
 video range, or swapped its channels, would move it well past the few
 levels lossy coding does.
+
+## Primary image and display transform
+
+`primary.heic` and `oriented-grid.heic` contain a 64x64 gray image followed
+by a 128x64 image with red and green upper quadrants and blue and yellow
+lower quadrants. The second image is primary. After a clockwise quarter
+turn and horizontal reflection it measures 64x128, with red and blue above
+green and yellow.
+
+Both files were encoded with libheif 1.23.7 from RGB PNGs at quality 90:
+
+```sh
+heif-enc -q 90 --rotate-cw 90 --flip-h gray.png corners.png -o primary.heic
+heif-enc -q 90 --cut-tiles 64 --rotate-cw 90 --flip-h gray.png corners.png -o oriented-grid.heic
+```
+
+Set the version-zero `pitm` box's 16-bit item ID to 2 in the first file
+and 3 in the second. FFprobe reports stream 1 and grid 1 as their respective
+defaults. The primary grid contains two side-by-side tiles.

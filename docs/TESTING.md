@@ -786,7 +786,10 @@ An adapter-less host can skip GPU coverage, so inspect the test output.
 A passing Cargo summary with a skip is reduced coverage.
 Real-decoder tests in `kettle-media-native` and `kettle-media-worker` pass
 without running when no trusted ffmpeg is installed. On Linux, the HEIF and
-AVIF still tests also need ffmpeg 7.1 or later.
+AVIF still tests need ffmpeg 7.1 or later. The two-image HEIF fixture checks
+primary selection, rotation and reflection by all four corners. The grid
+fixture checks whole-image assembly on ffmpeg 8.1 or later and the
+unsupported-decoder result on older releases.
 Native decoder deadline fixtures use isolated children with held input pipes
 and a 30-second fail-safe; the tested deadline remains 300 ms.
 
@@ -2778,8 +2781,8 @@ root-cause explanation for earlier unidentified intermittent failures.
   Show in Finder (macOS) or Show in Folder (GNOME) from its card's menu and the
   viewer's `↗`. The file manager must open its folder with that file selected.
 - [ ] Show an iPhone HEIC photo, which is a grid of tiles, and an AVIF: on
-  macOS, and on Linux with ffmpeg 7.1 or later. With an older ffmpeg each must
-  show as a file card whose viewer says which decoder is missing.
+  macOS, and on Linux with ffmpeg 8.1 or later. Older ffmpeg releases
+  show a file card for the grid. Untiled stills need ffmpeg 7.1 or later.
 
 ### Window system and appearance
 

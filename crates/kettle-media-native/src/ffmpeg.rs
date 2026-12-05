@@ -1302,22 +1302,29 @@ const MAX_STILL_PROBE_BYTES: usize = 256 * 1024;
 /// The most `ffmpeg -version` says.
 const MAX_VERSION_BYTES: usize = 64 * 1024;
 
-/// What ffprobe says of a HEIF or AVIF still: its coding; the size it is
-/// shown at, a grid of tiles' own size, turned as it is shown; how far it is
-/// turned to be shown, clockwise, in quarter turns' degrees; and whether it
-/// is a grid.
+/// An absolute stream or stream group index in the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StillItem {
+    Stream(u32),
+    Grid(u32),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct StillProbe {
     codec: String,
     width: u32,
     height: u32,
-    turn: u32,
-    grid: bool,
+    item: StillItem,
 }
 
-/// What ffprobe is asked of a still: its first stream, its turn, and the
-/// grid of tiles it is made of, if it is.
-fn still_probe_args() -> Vec<String> {
+fn still_probe_args(group_matrix: bool) -> Vec<String> {
+    let mut entries = "stream=index,codec_type,codec_name,width,height:stream_side_data=rotation:\
+        stream_disposition=default:stream_group=index,type:stream_group_disposition=default:\
+        stream_group_component=nb_tiles,coded_width,coded_height,width,height"
+        .to_string();
+    if group_matrix {
+        entries.push_str(":stream_group_side_data=rotation");
+    }
     [
         "-v",
         "error",
@@ -1326,9 +1333,10 @@ fn still_probe_args() -> Vec<String> {
         "file",
         "-f",
         "mov",
+        "-select_streams",
+        "v",
         "-show_entries",
-        "stream=codec_type,codec_name,width,height:stream_side_data=rotation:\
-         stream_group=type:stream_group_components",
+        &entries,
         "-of",
         "flat",
         INPUT,
@@ -1337,83 +1345,116 @@ fn still_probe_args() -> Vec<String> {
     .to_vec()
 }
 
-/// Read ffprobe's answer for a still. A turn is ffmpeg's own reading of the
-/// display matrix, rounded to a quarter: the matrix says how far it turns
-/// counterclockwise, which is shown turned the other way.
+/// The MOV demuxer marks the primary HEIF item with the default disposition.
+/// A group's member streams also appear inside its description.
 fn parse_still_probe(text: &str) -> Result<StillProbe, FailureCode> {
-    let (mut codec, mut width, mut height, mut rotation) = (None, None, None, None);
-    let (mut grid, mut grid_codec, mut grid_width, mut grid_height) = (false, None, None, None);
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim_matches('"');
-        match key {
-            "streams.stream.0.codec_name" => codec = Some(value.to_string()),
-            "streams.stream.0.width" => width = value.parse::<u32>().ok(),
-            "streams.stream.0.height" => height = value.parse::<u32>().ok(),
-            "stream_groups.stream_group.0.type" => grid = value == "Tile Grid",
-            "stream_groups.stream_group.0.streams.stream.0.codec_name" => {
-                grid_codec = Some(value.to_string());
+    let fields = || text.lines().filter_map(|line| line.split_once('='));
+    let mut primary = fields().filter_map(|(key, value)| {
+        let path = key.strip_suffix(".disposition.default")?;
+        let (section, ordinal) = path.rsplit_once('.')?;
+        (value == "1"
+            && matches!(section, "streams.stream" | "stream_groups.stream_group")
+            && ordinal.parse::<u32>().is_ok())
+        .then_some((path, section))
+    });
+    let (path, section) = match (primary.next(), primary.next()) {
+        (Some(item), None) => item,
+        // A lone video stream has no other picture it could stand for.
+        (None, None) if !text.lines().any(|line| line.starts_with("stream_groups.")) => {
+            let mut videos = fields().filter_map(|(key, value)| {
+                let path = key.strip_suffix(".codec_type")?;
+                (value == "\"video\"" && path.starts_with("streams.stream.")).then_some(path)
+            });
+            match (videos.next(), videos.next()) {
+                (Some(path), None) => (path, "streams.stream"),
+                _ => return Err(FailureCode::RenderParse),
             }
-            "stream_groups.stream_group.0.components.component.0.width" => {
-                grid_width = value.parse::<u32>().ok();
-            }
-            "stream_groups.stream_group.0.components.component.0.height" => {
-                grid_height = value.parse::<u32>().ok();
-            }
-            _ if key.starts_with("streams.stream.0.side_data_list.")
-                && key.ends_with(".rotation")
-                && rotation.is_none() =>
-            {
-                rotation = value.parse::<f64>().ok();
-            }
-            _ => {}
+        }
+        _ => return Err(FailureCode::RenderParse),
+    };
+    let prefix = format!("{path}.");
+    let selected = || {
+        fields()
+            .filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?, value.trim_matches('"'))))
+    };
+    let field = |name| {
+        selected()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+    };
+    let number = |name| {
+        field(name)
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or(FailureCode::RenderParse)
+    };
+    let index = number("index")?;
+    let (item, codec, mut width, mut height) = if section == "stream_groups.stream_group" {
+        if field("type") != Some("Tile Grid") {
+            return Err(FailureCode::CodecUnavailable);
+        }
+        let width = number("components.component.0.width")?;
+        let height = number("components.component.0.height")?;
+        let coded_width = number("components.component.0.coded_width")?;
+        let coded_height = number("components.component.0.coded_height")?;
+        if !still_size_drawn(coded_width, coded_height) {
+            return Err(FailureCode::FileTooLarge);
+        }
+        if width > coded_width || height > coded_height {
+            return Err(FailureCode::RenderParse);
+        }
+        // FFmpeg's automatic assembly graph requires at least two tiles.
+        if number("components.component.0.nb_tiles")? < 2 {
+            return Err(FailureCode::CodecUnavailable);
+        }
+        (
+            StillItem::Grid(index),
+            field("streams.stream.0.codec_name"),
+            width,
+            height,
+        )
+    } else {
+        if field("codec_type") != Some("video") {
+            return Err(FailureCode::RenderParse);
+        }
+        (
+            StillItem::Stream(index),
+            field("codec_name"),
+            number("width")?,
+            number("height")?,
+        )
+    };
+    if let Some((_, rotation)) = selected().find(|(key, _)| {
+        // FFprobe 9.0 nests grid side data under the component. 9.1
+        // reports it on the group. A member stream's matrix belongs to its tile.
+        let key = key.strip_prefix("components.component.0.").unwrap_or(key);
+        key.starts_with("side_data_list.side_data.") && key.ends_with(".rotation")
+    }) {
+        let degrees = rotation
+            .parse::<f64>()
+            .ok()
+            .filter(|d| d.is_finite())
+            .ok_or(FailureCode::RenderParse)?;
+        if (degrees / 90.0).round() as i64 % 2 != 0 {
+            std::mem::swap(&mut width, &mut height);
         }
     }
-    let (codec, width, height) = if grid {
-        (grid_codec, grid_width, grid_height)
-    } else {
-        (codec, width, height)
-    };
-    let (Some(codec), Some(width), Some(height)) = (codec, width, height) else {
-        return Err(FailureCode::RenderParse);
-    };
-    let turn = match rotation {
-        None => 0,
-        Some(degrees) if degrees.is_finite() => {
-            ((-degrees / 90.0).round() as i64).rem_euclid(4) as u32 * 90
-        }
-        Some(_) => return Err(FailureCode::RenderParse),
-    };
-    let (width, height) = if turn % 180 == 90 {
-        (height, width)
-    } else {
-        (width, height)
-    };
     Ok(StillProbe {
-        codec,
+        codec: codec.ok_or(FailureCode::RenderParse)?.to_owned(),
         width,
         height,
-        turn,
-        grid,
+        item,
     })
 }
 
-/// The decode of a still, turned as it is shown and drawn at exactly
-/// `width` by `height`: a grid of tiles as the one picture they make. ffmpeg
-/// turns nothing itself, so the size is the one asked for. Its filter graph
-/// and encoder get one thread each, as a video frame's decode does.
-fn still_args(grid: bool, turn: u32, width: u32, height: u32) -> Vec<String> {
-    let turned = match turn {
-        90 => "transpose=clock,",
-        180 => "hflip,vflip,",
-        270 => "transpose=cclock,",
-        _ => "",
-    };
-    let filters = format!("{turned}scale={width}:{height}:flags=area,setsar=1");
+/// FFmpeg applies the selected item's full display matrix before scaling.
+/// A zero-frame grid request returns the assembled graph's dimensions.
+fn still_args(item: StillItem, size: Option<(u32, u32)>) -> Vec<String> {
+    let filters = size.map_or_else(
+        || "null".to_string(),
+        |(width, height)| format!("scale={width}:{height}:flags=area,setsar=1"),
+    );
     // A grid's graph is a complex one, which has its own thread count.
-    let filter_threads = if grid {
+    let filter_threads = if matches!(item, StillItem::Grid(_)) {
         "-filter_complex_threads"
     } else {
         "-filter_threads"
@@ -1429,7 +1470,6 @@ fn still_args(grid: bool, turn: u32, width: u32, height: u32) -> Vec<String> {
         THREADS,
         filter_threads,
         "1",
-        "-noautorotate",
         "-f",
         "mov",
         "-i",
@@ -1437,31 +1477,37 @@ fn still_args(grid: bool, turn: u32, width: u32, height: u32) -> Vec<String> {
     ]
     .map(str::to_string)
     .to_vec();
-    if grid {
-        args.extend([
+    match item {
+        StillItem::Grid(index) => args.extend([
             "-filter_complex".to_string(),
-            format!("[0:g:0]{filters}[still]"),
+            format!("[0:g:{index}]{filters}[still]"),
             "-map".to_string(),
             "[still]".to_string(),
-        ]);
-    } else {
-        args.extend([
+        ]),
+        StillItem::Stream(index) => args.extend([
             "-map".to_string(),
-            "0:v:0".to_string(),
+            format!("0:{index}"),
             "-vf".to_string(),
             filters,
-        ]);
+        ]),
     }
+    let (frames, format) = if size.is_some() {
+        ("1", "rawvideo")
+    } else {
+        ("0", "framecrc")
+    };
     args.extend(
         [
             "-frames:v",
-            "1",
+            frames,
             "-pix_fmt",
             "rgba",
             "-threads:v",
             "1",
-            "-f",
+            "-c:v",
             "rawvideo",
+            "-f",
+            format,
             "pipe:1",
         ]
         .map(str::to_string),
@@ -1469,30 +1515,27 @@ fn still_args(grid: bool, turn: u32, width: u32, height: u32) -> Vec<String> {
     args
 }
 
-/// Whether ffmpeg's first `-version` line names a release that reads HEIF
-/// and AVIF stills whole, a grid of tiles as one picture: 7.1 or later. A
-/// build named by its commit (`N-…`) is a recent one.
-fn reads_stills(version_line: &str) -> bool {
-    let Some(rest) = version_line.strip_prefix("ffmpeg version ") else {
-        return false;
-    };
-    let version = rest.split_whitespace().next().unwrap_or_default();
+/// A release's major and minor version. Development snapshots do not name
+/// a release, so use the oldest supported still path for them.
+fn still_version(line: &str) -> Option<(u32, u32)> {
+    let version = line
+        .strip_prefix("ffmpeg version ")?
+        .split_whitespace()
+        .next()?;
     if version.starts_with('N') {
-        return true;
+        return Some((7, 1));
     }
-    let version = version.strip_prefix('n').unwrap_or(version);
-    let mut numbers = version
-        .split(|c: char| !c.is_ascii_digit())
-        .map(|part| part.parse::<u32>().ok());
-    match (numbers.next().flatten(), numbers.next().flatten()) {
-        (Some(major), minor) => (major, minor.unwrap_or(0)) >= (7, 1),
-        (None, _) => false,
-    }
+    let mut parts = version
+        .trim_start_matches('n')
+        .split(|c: char| !c.is_ascii_digit());
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+    ))
 }
 
 impl Ffmpeg {
-    /// Whether this ffmpeg reads HEIF and AVIF stills, by its version.
-    fn reads_stills(&self, deadline: Instant) -> Result<bool, FailureCode> {
+    fn still_version(&self, deadline: Instant) -> Result<(u32, u32), FailureCode> {
         let ran = run(
             &self.ffmpeg,
             &["-hide_banner", "-version"],
@@ -1502,7 +1545,9 @@ impl Ffmpeg {
         )
         .map_err(failure)?;
         let text = String::from_utf8_lossy(&ran.stdout);
-        Ok(ran.success && reads_stills(text.lines().next().unwrap_or_default()))
+        still_version(text.lines().next().unwrap_or_default())
+            .filter(|v| ran.success && !ran.overran && *v >= (7, 1))
+            .ok_or(FailureCode::CodecUnavailable)
     }
 }
 
@@ -1520,17 +1565,25 @@ impl VideoDecoder for Ffmpeg {
         let Some((file, identity)) = input.file else {
             return Err(FailureCode::CodecUnavailable);
         };
-        if !self.reads_stills(deadline)? {
-            return Err(FailureCode::CodecUnavailable);
+        let version = self.still_version(deadline)?;
+        let query = |group_matrix| {
+            run(
+                &self.ffprobe,
+                &still_probe_args(group_matrix),
+                Some(reopen(file, identity)?),
+                MAX_STILL_PROBE_BYTES,
+                deadline,
+            )
+            .map_err(failure)
+        };
+        let mut group_matrix = version >= (9, 0);
+        let mut ran = query(group_matrix)?;
+        if group_matrix && !ran.success && !ran.overran {
+            // A sibling ffprobe can come from an older package that lacks
+            // stream_group_side_data. Its grid can still be measured below.
+            group_matrix = false;
+            ran = query(false)?;
         }
-        let ran = run(
-            &self.ffprobe,
-            &still_probe_args(),
-            Some(reopen(file, identity)?),
-            MAX_STILL_PROBE_BYTES,
-            deadline,
-        )
-        .map_err(failure)?;
         if ran.overran {
             return Err(FailureCode::RenderResource);
         }
@@ -1543,11 +1596,42 @@ impl VideoDecoder for Ffmpeg {
         if !still_size_drawn(probe.width, probe.height) {
             return Err(FailureCode::FileTooLarge);
         }
-        let (width, height) = still_fit(probe.width, probe.height, max_edge);
+        let grid = matches!(probe.item, StillItem::Grid(_));
+        // Older CLIs interpret a group label as its first matching stream.
+        if grid && version < (8, 1) {
+            return Err(FailureCode::CodecUnavailable);
+        }
+        let (source_width, source_height) = if grid && !group_matrix && probe.width != probe.height
+        {
+            // ffprobe 8.1 does not expose the group's display matrix. Ask
+            // the same graph that assembles, crops and orients the picture.
+            let header = run(
+                &self.ffmpeg,
+                &still_args(probe.item, None),
+                Some(reopen(file, identity)?),
+                4096,
+                deadline,
+            )
+            .map_err(failure)?;
+            if !header.success || header.overran {
+                return Err(FailureCode::RenderParse);
+            }
+            let dimensions = std::str::from_utf8(&header.stdout).ok().and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("#dimensions 0: "))
+            });
+            [(probe.width, probe.height), (probe.height, probe.width)]
+                .into_iter()
+                .find(|(w, h)| dimensions == Some(&format!("{w}x{h}")))
+                .ok_or(FailureCode::RenderParse)?
+        } else {
+            (probe.width, probe.height)
+        };
+        let (width, height) = still_fit(source_width, source_height, max_edge);
         let size = width as usize * height as usize * 4;
         let ran = run(
             &self.ffmpeg,
-            &still_args(probe.grid, probe.turn, width, height),
+            &still_args(probe.item, Some((width, height))),
             Some(reopen(file, identity)?),
             size,
             deadline,
@@ -1558,8 +1642,8 @@ impl VideoDecoder for Ffmpeg {
                 width,
                 height,
                 rgba: ran.stdout,
-                source_width: probe.width,
-                source_height: probe.height,
+                source_width,
+                source_height,
             });
         }
         // The decoder failed or framed its output wrong: its codec missing
@@ -1801,119 +1885,80 @@ mod tests {
     }
 
     #[test]
-    fn still_rotation_belongs_to_the_selected_image() {
-        let plain = "streams.stream.0.codec_name=\"av1\"\n\
-                     streams.stream.0.width=640\nstreams.stream.0.height=480\n";
-        for other in [
-            "streams.stream.1.side_data_list.side_data.0.rotation=-90\n",
-            "stream_groups.stream_group.1.streams.stream.0.side_data_list.side_data.0.rotation=-90\n",
-        ] {
-            let probe = parse_still_probe(&format!("{plain}{other}")).unwrap();
-            assert_eq!((probe.width, probe.height, probe.turn), (640, 480, 0));
+    fn still_metadata_and_map_belong_to_the_same_primary() {
+        let plain = include_str!("../tests/fixtures/ffmpeg-8.0.1/primary.heic.txt");
+        let probe = parse_still_probe(plain).unwrap();
+        assert_eq!(probe.item, StillItem::Stream(1));
+        assert_eq!((probe.width, probe.height), (64, 128));
+        let grid = include_str!("../tests/fixtures/ffmpeg-8.0.1/oriented-grid.heic.txt");
+        let probe = parse_still_probe(grid).unwrap();
+        assert_eq!(probe.item, StillItem::Grid(1));
+        assert_eq!((probe.width, probe.height), (128, 64));
+        for matrix in ["side_data_list", "components.component.0.side_data_list"] {
+            let text =
+                format!("{grid}stream_groups.stream_group.1.{matrix}.side_data.0.rotation=-90\n");
+            let shown = parse_still_probe(&text).unwrap();
+            assert_eq!((shown.width, shown.height), (64, 128));
         }
-    }
-
-    /// A still is read from its first stream, or from the grid of tiles it
-    /// is made of; a turn of a quarter swaps the size it is shown at; and an
-    /// answer without a coding or a size is a broken still.
-    #[test]
-    fn still_probes_say_what_is_shown() {
-        let plain = "streams.stream.0.codec_name=\"av1\"\nstreams.stream.0.codec_type=\"video\"\n\
-                     streams.stream.0.width=640\nstreams.stream.0.height=480\n";
+        let lone = include_str!("../tests/fixtures/ffmpeg-8.0.1/solid.avif.txt")
+            .replace(".default=1", ".default=0");
+        assert_eq!(parse_still_probe(&lone).unwrap().item, StillItem::Stream(0));
+        let selected = "streams.stream.1.side_data_list.side_data.0.rotation=-90";
+        for (rotation, shape) in [(0, (128, 64)), (180, (128, 64)), (90, (64, 128))] {
+            let text = plain.replace(selected, &selected.replace("-90", &rotation.to_string()));
+            let probe = parse_still_probe(&text).unwrap();
+            assert_eq!((probe.width, probe.height), shape);
+        }
         assert_eq!(
-            parse_still_probe(plain),
-            Ok(StillProbe {
-                codec: "av1".into(),
-                width: 640,
-                height: 480,
-                turn: 0,
-                grid: false,
-            })
-        );
-        let turned = format!("{plain}streams.stream.0.side_data_list.side_data.0.rotation=-90\n");
-        let probe = parse_still_probe(&turned).unwrap();
-        assert_eq!((probe.width, probe.height, probe.turn), (480, 640, 90));
-        let back = format!("{plain}streams.stream.0.side_data_list.side_data.0.rotation=90\n");
-        assert_eq!(parse_still_probe(&back).unwrap().turn, 270);
-        let half = format!("{plain}streams.stream.0.side_data_list.side_data.0.rotation=180\n");
-        let probe = parse_still_probe(&half).unwrap();
-        assert_eq!((probe.width, probe.height, probe.turn), (640, 480, 180));
-        let grid = "stream_groups.stream_group.0.type=\"Tile Grid\"\n\
-                    stream_groups.stream_group.0.components.component.0.nb_tiles=54\n\
-                    stream_groups.stream_group.0.components.component.0.coded_width=8064\n\
-                    stream_groups.stream_group.0.components.component.0.coded_height=6144\n\
-                    stream_groups.stream_group.0.components.component.0.width=8064\n\
-                    stream_groups.stream_group.0.components.component.0.height=6048\n\
-                    stream_groups.stream_group.0.streams.stream.0.codec_name=\"hevc\"\n\
-                    stream_groups.stream_group.0.streams.stream.0.width=896\n\
-                    stream_groups.stream_group.0.streams.stream.0.height=1024\n\
-                    streams.stream.0.codec_name=\"hevc\"\nstreams.stream.0.width=896\n\
-                    streams.stream.0.height=1024\n";
-        assert_eq!(
-            parse_still_probe(grid),
-            Ok(StillProbe {
-                codec: "hevc".into(),
-                width: 8064,
-                height: 6048,
-                turn: 0,
-                grid: true,
-            })
-        );
-        assert_eq!(
-            parse_still_probe("streams.stream.0.width=640\n"),
+            parse_still_probe(&plain.replace(selected, &selected.replace("-90", "nan"))),
             Err(FailureCode::RenderParse)
         );
-        let nan = format!("{plain}streams.stream.0.side_data_list.side_data.0.rotation=nan\n");
-        assert_eq!(parse_still_probe(&nan), Err(FailureCode::RenderParse));
+        assert_eq!(
+            parse_still_probe(&plain.replace(".default=1", ".default=0")),
+            Err(FailureCode::RenderParse)
+        );
+        assert_eq!(
+            parse_still_probe(&plain.replace(".default=0", ".default=1")),
+            Err(FailureCode::RenderParse)
+        );
+        assert_eq!(
+            parse_still_probe(&grid.replace(".coded_width=128", ".coded_width=100000")),
+            Err(FailureCode::FileTooLarge)
+        );
     }
 
-    /// A still decodes its first stream, or its grid through a graph of its
-    /// own, turned by Kettle and never by ffmpeg, at exactly the size asked.
     #[test]
     fn stills_decode_at_exactly_the_size_asked() {
-        let plain = still_args(false, 0, 64, 48);
         let at = |args: &[String], flag: &str| {
             args.iter()
                 .position(|arg| arg == flag)
-                .map(|index| args[index + 1].clone())
+                .map(|i| args[i + 1].clone())
         };
-        assert!(plain.iter().any(|arg| arg == "-noautorotate"));
-        assert!(
-            plain.iter().position(|arg| arg == "-noautorotate")
-                < plain.iter().position(|arg| arg == "-i")
-        );
-        assert_eq!(at(&plain, "-map").as_deref(), Some("0:v:0"));
+        let plain = still_args(StillItem::Stream(3), Some((32, 64)));
+        assert_eq!(at(&plain, "-map").as_deref(), Some("0:3"));
         assert_eq!(
             at(&plain, "-vf").as_deref(),
-            Some("scale=64:48:flags=area,setsar=1")
+            Some("scale=32:64:flags=area,setsar=1")
         );
-        assert_eq!(at(&plain, "-pix_fmt").as_deref(), Some("rgba"));
-        assert_eq!(plain.last().map(String::as_str), Some("pipe:1"));
-        let turned = still_args(false, 90, 48, 64);
-        assert_eq!(
-            at(&turned, "-vf").as_deref(),
-            Some("transpose=clock,scale=48:64:flags=area,setsar=1")
-        );
-        let grid = still_args(true, 270, 64, 48);
+        let grid = still_args(StillItem::Grid(2), Some((64, 32)));
         assert_eq!(
             at(&grid, "-filter_complex").as_deref(),
-            Some("[0:g:0]transpose=cclock,scale=64:48:flags=area,setsar=1[still]")
+            Some("[0:g:2]scale=64:32:flags=area,setsar=1[still]")
         );
         assert_eq!(at(&grid, "-map").as_deref(), Some("[still]"));
-        assert!(!grid.iter().any(|arg| arg == "-vf"));
-        // One thread for the graph, simple or complex, and one for the
-        // encoder, however many processors ffmpeg counts.
         for (args, graph) in [
             (&plain, "-filter_threads"),
             (&grid, "-filter_complex_threads"),
         ] {
-            assert_eq!(at(args, graph).as_deref(), Some("1"), "{graph}");
-            assert_eq!(at(args, "-threads:v").as_deref(), Some("1"), "{graph}");
+            assert!(!args.iter().any(|arg| arg == "-noautorotate"));
+            assert_eq!(at(args, graph).as_deref(), Some("1"));
+            assert_eq!(at(args, "-threads:v").as_deref(), Some("1"));
+            assert_eq!(at(args, "-pix_fmt").as_deref(), Some("rgba"));
+            assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
         }
     }
 
-    /// Only a release that reads stills whole, 7.1 or later, or a build
-    /// named by its commit, is asked for one.
+    /// Untiled stills need FFmpeg 7.1 or later, or a development build.
     #[test]
     fn only_a_recent_ffmpeg_reads_stills() {
         for (line, reads) in [
@@ -1935,7 +1980,11 @@ mod tests {
             ("ffprobe version 8.0.1", false),
             ("", false),
         ] {
-            assert_eq!(reads_stills(line), reads, "{line}");
+            assert_eq!(
+                still_version(line).is_some_and(|v| v >= (7, 1)),
+                reads,
+                "{line}"
+            );
         }
     }
 
@@ -1947,7 +1996,10 @@ mod tests {
     #[test]
     fn ffmpeg_8_answers_read_as_recorded() {
         let version = include_str!("../tests/fixtures/ffmpeg-8.0.1/version.txt");
-        assert!(reads_stills(version.lines().next().unwrap_or_default()));
+        assert_eq!(
+            still_version(version.lines().next().unwrap_or_default()),
+            Some((8, 0))
+        );
         for (text, codec, (width, height), grid) in [
             (
                 include_str!("../tests/fixtures/ffmpeg-8.0.1/solid.heic.txt"),
@@ -1974,8 +2026,11 @@ mod tests {
                     codec: codec.into(),
                     width,
                     height,
-                    turn: 0,
-                    grid,
+                    item: if grid {
+                        StillItem::Grid(0)
+                    } else {
+                        StillItem::Stream(0)
+                    },
                 }),
                 "{codec} {width}x{height}"
             );

@@ -32,6 +32,7 @@ unsafe extern "C" {
         options: Option<&CFDictionary>,
     ) -> Option<NonNull<CGImageSource>>;
     fn CGImageSourceGetCount(source: NonNull<CGImageSource>) -> usize;
+    fn CGImageSourceGetPrimaryImageIndex(source: NonNull<CGImageSource>) -> usize;
     fn CGImageSourceCopyPropertiesAtIndex(
         source: NonNull<CGImageSource>,
         index: usize,
@@ -109,11 +110,13 @@ pub(crate) fn decode(
     // as a CFType releases it when this returns.
     let _owned = unsafe { CFRetained::<CFType>::from_raw(source.cast()) };
     // SAFETY: `source` is a live image source.
-    if unsafe { CGImageSourceGetCount(source) } == 0 {
+    let primary = unsafe { CGImageSourceGetPrimaryImageIndex(source) };
+    // SAFETY: the same source owns the index and the image count.
+    if primary >= unsafe { CGImageSourceGetCount(source) } {
         return Err(FailureCode::RenderParse);
     }
-    // SAFETY: as above; index 0 exists.
-    let properties = unsafe { CGImageSourceCopyPropertiesAtIndex(source, 0, None) }
+    // SAFETY: the primary index is in bounds.
+    let properties = unsafe { CGImageSourceCopyPropertiesAtIndex(source, primary, None) }
         .ok_or(FailureCode::RenderParse)?;
     // SAFETY: a Copy function's result is owned by the caller.
     let properties = unsafe { CFRetained::from_raw(properties) };
@@ -154,7 +157,7 @@ pub(crate) fn decode(
         ])
     }?;
     // SAFETY: `source` is live and the options outlive the call.
-    let image = unsafe { CGImageSourceCreateThumbnailAtIndex(source, 0, &options) }
+    let image = unsafe { CGImageSourceCreateThumbnailAtIndex(source, primary, &options) }
         .ok_or(FailureCode::RenderParse)?;
     // SAFETY: a Create function's result is owned by the caller.
     let image = unsafe { CFRetained::from_raw(image) };
