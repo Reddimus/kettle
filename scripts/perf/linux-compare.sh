@@ -10,10 +10,15 @@ runs=5
 warmup=1
 out_dir="target/perf-results/linux-local"
 build_release=1
+kettle_bin="${KETTLE_BIN:-}"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/perf/linux-compare.sh [--runs N] [--warmup N] [--out-dir DIR] [--no-build]
+Usage: scripts/perf/linux-compare.sh [--runs N] [--warmup N] [--out-dir DIR]
+        [--kettle-bin PATH | --no-build]
+
+Use --kettle-bin (or KETTLE_BIN) to measure an existing executable. With
+--no-build alone, use target/release/kettle from the checkout.
 
 Runs Linux desktop probes:
   - startup: launch a terminal, run /bin/true, close
@@ -50,6 +55,10 @@ while [ "$#" -gt 0 ]; do
     --no-build)
       build_release=0
       shift
+      ;;
+    --kettle-bin)
+      kettle_bin="${2:?--kettle-bin requires a path}"
+      shift 2
       ;;
     -h|--help)
       usage
@@ -98,16 +107,16 @@ for cmd in terminator ghostty; do
   fi
 done
 
-if [ "$build_release" -eq 1 ]; then
-  cargo build --release -p kettle
+if [ -z "$kettle_bin" ]; then
+  if [ "$build_release" -eq 1 ]; then
+    kettle_bin="$(python3 scripts/perf/cargo_artifact.py kettle)"
+  else
+    kettle_bin="$PWD/target/release/kettle"
+  fi
+elif [[ "$kettle_bin" != /* ]]; then
+  kettle_bin="$PWD/$kettle_bin"
 fi
-
-if [ -n "${KETTLE_BIN:-}" ]; then
-  kettle_bin="$KETTLE_BIN"
-else
-  kettle_bin="$PWD/target/release/kettle"
-fi
-if [ ! -x "$kettle_bin" ]; then
+if [ ! -f "$kettle_bin" ] || [ ! -x "$kettle_bin" ]; then
   echo "linux-compare.sh: Kettle binary is not executable: $kettle_bin" >&2
   echo "Set KETTLE_BIN=/path/to/kettle or omit --no-build." >&2
   exit 1
