@@ -3578,7 +3578,8 @@ counter around the shell's binding command. Unchanged bindings must not be
 installed again after the first prompt. An unrelated owner binding costs one
 reinstall, after which prompts skip it again, and a reserved chord the owner
 binds must bring `kettle=0` at the following prompt. Bash 3.2 has no `bind -X`
-and skips it.
+and skips it. Zsh also restores a deleted or replaced Kettle widget on the
+next prompt, even when its key binding is unchanged.
 
 The PowerShell prompt-handler fixture counts `Where-Object` calls and
 key-handler reads through function proxies: one prompt reads the handlers

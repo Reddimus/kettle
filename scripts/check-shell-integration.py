@@ -583,6 +583,14 @@ builtin bindkey -M emacs '^O' beginning-of-line
 __kettle_precmd; second=$binds
 __kettle_precmd
 (( second > first && binds == second )) || { print -rn -- "KETTLE_REFRESH=$first/$second/$binds"; exit 5; }
+widget=__kettle_correlation_arm
+zle -D "$widget" || exit 6
+__kettle_precmd >/dev/null
+[[ $(zle -lL "$widget") == "zle -N $widget" ]] || { print -rn KETTLE_WIDGET_NOT_RESTORED; exit 7; }
+replacement_widget() { :; }
+zle -N "$widget" replacement_widget || exit 8
+__kettle_precmd >/dev/null
+[[ $(zle -lL "$widget") == "zle -N $widget" ]] || { print -rn KETTLE_WIDGET_NOT_RESET; exit 9; }
 builtin bindkey -M emacs '^Xa' self-insert
 print -rn KETTLE_CHANGED
 __kettle_precmd
