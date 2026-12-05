@@ -4093,7 +4093,9 @@ context vector and mark vectors retain their capacity between captures.
 
 The additional context cost is O(columns) with a fixed 26-row bound,
 independent of scrollback depth. Viewport collection takes priority under the
-shared 4,096-cell and 32,768-mark caps. Registries are capped at 64 entries;
+shared 4,096-cell and 32,768-mark caps. If visible marks overflow, capture
+keeps complete runs of placeholder rows starting with the lowest. The label
+and caption separate adjacent card bodies. Registries are capped at 64 entries;
 recognition groups collected marks once, rather than walking terminal history
 for every registration. Adjacent fallback cells with the same background
 share a quad, clipped to their pane and terminal grid.

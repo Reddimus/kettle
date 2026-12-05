@@ -24,12 +24,13 @@ impl CardMarks {
         self.marks.clear();
     }
 
-    pub(crate) fn collect(&mut self, snapshot_index: usize, base: char, marks: &[char]) {
+    /// False when a candidate did not fit the snapshot budget.
+    pub(crate) fn collect(&mut self, snapshot_index: usize, base: char, marks: &[char]) -> bool {
         if base != PLACEHOLDER || marks.len() <= 4 {
-            return;
+            return true;
         }
         if self.cells.len() == MAX_CELLS || marks.len() > MAX_MARKS - self.marks.len() {
-            return;
+            return false;
         }
         let start = self.marks.len();
         self.marks.extend_from_slice(marks);
@@ -37,6 +38,33 @@ impl CardMarks {
             snapshot_index,
             marks: start..self.marks.len(),
         });
+        true
+    }
+
+    /// On overflow, prefer the lowest complete runs of placeholder rows.
+    /// A card's label and caption separate its body from adjacent cards.
+    pub(crate) fn collect_newest<'a>(
+        &mut self,
+        candidates: impl Iterator<Item = (usize, i32, &'a [char])>,
+    ) {
+        self.clear();
+        let mut last_line: Option<i32> = None;
+        let mut start = (0, 0);
+        let mut fits = true;
+        for (index, line, marks) in candidates {
+            if last_line.is_none_or(|last| last.saturating_sub(line) > 1) {
+                start = (self.cells.len(), self.marks.len());
+                fits = true;
+            }
+            last_line = Some(line);
+            if fits && !self.collect(index, PLACEHOLDER, marks) {
+                self.cells.truncate(start.0);
+                self.marks.truncate(start.1);
+                fits = false;
+            }
+        }
+        // Recognition binary-searches visible cell indices.
+        self.cells.reverse();
     }
 
     /// Complete collected sequences remain usable when later cells do not fit.
