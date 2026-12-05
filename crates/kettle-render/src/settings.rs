@@ -1249,13 +1249,10 @@ pub fn settings_layout(
                 inner.2 * 0.48
             } else {
                 let label_need = display_width(&row.label) as f32 * text_cw;
-                // A stepping choice adds a square step zone at each end.
-                let pad = if row.steps() {
-                    2.0 * (control_h + CHOICE_VALUE_PAD)
-                } else {
-                    20.0
-                };
-                (row.chip_cols() as f32 * text_cw + pad)
+                // A stepping choice adds a square step zone at each end to
+                // the padding every chip's value has.
+                let zones = if row.steps() { 2.0 * control_h } else { 0.0 };
+                (row.chip_cols() as f32 * text_cw + 20.0 + zones)
                     .max(8.0 * text_cw + 20.0)
                     .min((inner.2 - 18.0 - label_need).max(inner.2 * 0.48))
             };

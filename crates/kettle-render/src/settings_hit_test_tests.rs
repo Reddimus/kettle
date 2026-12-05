@@ -263,6 +263,40 @@ fn settings_choice_chips_keep_both_arrows_when_values_are_shortened() {
     }
 }
 
+/// A short stepped value such as "Off" keeps the padding any chip's value
+/// has between the step zones, so rounding in text shaping cannot shorten it
+/// to "O…" (the Linux CI capture of 2fab1d816 did).
+#[test]
+fn stepped_values_keep_room_between_the_step_zones() {
+    for (text_cw, scale) in [(8.0, 1.0), (8.4, 1.0), (16.8, 2.0)] {
+        let mut set = overlay();
+        set.rows.truncate(1);
+        set.rows[0].control = SettingsControl::Choice;
+        set.rows[0].value = "Off".into();
+        set.rows[0].value_cols = 3;
+        let layout = settings_layout(
+            &set,
+            (text_cw, 16.0 * scale),
+            (1280.0 * scale, 820.0 * scale),
+            text_cw,
+            scale,
+        );
+        let row = layout.rows.iter().find(|row| row.index == 0).unwrap();
+        let (_, _, well, _) = row.choice_value_rect();
+        let need = 3.0 * text_cw;
+        assert!(
+            well >= need + 20.0 * scale - 0.01,
+            "value well {well} for {need} at scale {scale}"
+        );
+        let items = super::settings::settings_text_items(&set, &layout, text_cw);
+        let value = items
+            .iter()
+            .find(|item| item.kind == super::SettingsTextKind::Value(0))
+            .unwrap();
+        assert_eq!(value.text, "Off");
+    }
+}
+
 #[test]
 fn short_settings_windows_keep_the_focused_row_editable() {
     for surface in [
