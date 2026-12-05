@@ -115,9 +115,8 @@ mod tests {
             .collect()
     }
 
-    /// Every frame kind's golden bytes behind each direction byte, and a
-    /// session's frames, mutated: nothing panics, holds past its budget, or
-    /// decodes without encoding back.
+    /// Try the golden frames in every direction and include encoded playback
+    /// frames. Check allocation bounds and round-trip each accepted frame.
     #[test]
     fn mutated_frames_never_break_the_decoder() {
         let goldens = [
@@ -199,15 +198,31 @@ mod tests {
     /// length the file is said to have.
     #[test]
     fn mutated_prefixes_never_break_the_sniff() {
+        use crate::video::{VideoContainer, sniff_video_container};
+
         let mp4: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2\x00\x00\x00\x08free";
-        let webm: &[u8] = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\x82\x84webm";
+        let webm: &[u8] = b"\x1a\x45\xdf\xa3\x8f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\x82\x84webm";
         let avi: &[u8] = b"RIFF\x24\x00\x00\x00AVI LIST";
-        let ts: &[u8] = &[0x47, 0x40, 0x00, 0x10, 0x00, 0x00, 0xb0, 0x0d];
+        // Three complete 188-byte MPEG-TS null packets.
+        let mut ts = [[0xff; 188]; 3];
+        for (index, packet) in ts.iter_mut().enumerate() {
+            packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10 | index as u8]);
+        }
+        let seeds = [mp4, webm, avi, ts.as_flattened()];
+        assert_eq!(
+            seeds.map(|prefix| sniff_video_container(prefix, u64::MAX)),
+            [
+                Some(VideoContainer::IsoBmff),
+                Some(VideoContainer::WebM),
+                Some(VideoContainer::Avi),
+                Some(VideoContainer::MpegTransportStream),
+            ]
+        );
         // An atom of size zero runs to the end of the file: a short file
         // holds the brand, a long one does not yet.
         sniff(b"\0\0\0\0ftypisom\0\0\0\0");
-        save_seeds("sniff", &[mp4, webm, avi, ts]);
-        for case in cases(&[mp4, webm, avi, ts], 4000, 0x5eed_0003) {
+        save_seeds("sniff", &seeds);
+        for case in cases(&seeds, 4000, 0x5eed_0003) {
             sniff(&case);
         }
     }
