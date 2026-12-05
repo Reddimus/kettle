@@ -177,10 +177,12 @@ impl Metrics {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn titlebar(self) -> f32 {
         self.titlebar
     }
 
+    #[cfg(test)]
     pub(crate) fn title_at_bottom(self) -> bool {
         self.title_at_bottom
     }

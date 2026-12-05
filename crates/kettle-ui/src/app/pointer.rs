@@ -1140,32 +1140,10 @@ pub(crate) struct PaneDrag {
 /// it's easy to hit with the mouse without pixel-perfect aim.
 const SPLIT_SEAM_TOL: f32 = 5.0;
 
-/// Per-pane titlebar hit test (Terminator parity): returns the id of the pane
-/// whose titlebar band contains the click, or `None`. Pure so the hit test
-/// behind `App::pane_at_titlebar_click` can be drift-guarded.
-#[allow(clippy::type_complexity)]
-pub(crate) fn pane_titlebar_hit(
-    px: f32,
-    py: f32,
-    pane_rects: &[(u64, (f32, f32, f32, f32))],
-    title_at_bottom: bool,
-    bar_h: f32,
-) -> Option<u64> {
-    for (id, (rx, ry, rw, rh)) in pane_rects {
-        let (bar_top, bar_bot) = if title_at_bottom {
-            (*ry + *rh - bar_h, *ry + *rh)
-        } else {
-            (*ry + 1.0, *ry + 1.0 + bar_h)
-        };
-        if px >= *rx && px < *rx + *rw && py >= bar_top && py < bar_bot {
-            return Some(*id);
-        }
-    }
-    None
-}
-
 /// The pane of `mux`'s active tab whose titlebar holds the point, with the
-/// panes laid out over `area` in `style`.
+/// panes laid out over `area` in `style`: the strip [`Mux::layout`] gives
+/// the painter, so a zoomed pane of a split, which keeps its titlebar, takes
+/// presses on it too.
 pub(crate) fn pane_titlebar_at(
     mux: &Mux,
     area: Rect,
@@ -1173,20 +1151,12 @@ pub(crate) fn pane_titlebar_at(
     px: f32,
     py: f32,
 ) -> Option<u64> {
-    let rects = mux.leaves(mux.active, area);
-    if rects.len() < 2 {
-        // Single-pane tab: titlebar isn't rendered (the renderer's
-        // titlebar gate requires `show_titlebar` and more than one pane).
-        return None;
-    }
-    let metrics = style.metrics(rects.len());
-    pane_titlebar_hit(
-        px,
-        py,
-        &rects,
-        metrics.title_at_bottom(),
-        metrics.titlebar(),
-    )
+    mux.layout(mux.active, area, style)
+        .into_iter()
+        .find_map(|(id, partition)| {
+            let (x, y, w, h) = partition.titlebar?;
+            (px >= x && px < x + w && py >= y && py < y + h).then_some(id)
+        })
 }
 
 /// `pane`'s scrollbar as the renderer paints it this frame: wide while the
@@ -2481,14 +2451,9 @@ impl App {
         }
     }
 
-    /// Content area for panes (excludes the tab bar, status bar, and
-    /// passive update banner), in physical pixels.
-    /// Terminator parity: hit-test for a click in any pane's per-pane titlebar region.
-    /// Returns the pane id whose titlebar was clicked, or None if
-    /// the click fell outside titlebar regions. Honors the
-    /// `cfg.show_titlebar` gate + the `cfg.title_at_bottom` flip.
-    /// Used by the click handler to dispatch EditPaneTitle on the
-    /// clicked pane.
+    /// The pane whose titlebar holds the point, as the painter lays it out
+    /// (see [`pane_titlebar_at`]); `None` off every titlebar, and always
+    /// with `show-titlebar` off.
     fn pane_at_titlebar_click(&self, ws: &WindowState, px: f32, py: f32) -> Option<u64> {
         pane_titlebar_at(&ws.mux, self.area(ws), self.layout_style(ws), px, py)
     }
