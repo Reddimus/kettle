@@ -15,13 +15,13 @@ const MIN_RETAINED: usize = 1024;
 /// A memo of pure results kept in two generations: what this frame used and
 /// what the frame before it used. A hit in the older generation moves the
 /// entry forward, and [`Self::end_frame`] drops whatever the last frame did
-/// not touch. A static screen therefore costs one hit per cell however many
-/// distinct keys it shows, and memory follows what is on screen.
+/// not touch. A static screen within the generation cap therefore costs one hit
+/// per cell, and memory follows what is on screen.
 pub(crate) struct FrameCache<K, V> {
     current: HashMap<K, V>,
     previous: HashMap<K, V>,
     cap: usize,
-    /// Lookups that found nothing, for tests and diagnostics.
+    /// Misses counted by test builds.
     pub(crate) misses: usize,
 }
 
@@ -41,10 +41,11 @@ impl<K: Copy + Eq + Hash, V: Copy> FrameCache<K, V> {
         if let Some(value) = self.current.get(key) {
             return Some(*value);
         }
-        let Some(value) = self.previous.remove(key) else {
+        let previous = self.previous.remove(key);
+        if cfg!(test) && previous.is_none() {
             self.misses += 1;
-            return None;
-        };
+        }
+        let value = previous?;
         self.insert(*key, value);
         Some(value)
     }
