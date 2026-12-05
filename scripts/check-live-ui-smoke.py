@@ -2978,7 +2978,8 @@ def missing_commands(*commands: str) -> List[str]:
     return [command for command in commands if shutil.which(command) is None]
 
 
-def read_rgba_png(path: Path) -> Tuple[int, int, List[bytes]]:
+def read_rgba_png_scanlines(path: Path) -> Tuple[int, int, bytes]:
+    """Validate a Kettle screenshot and decompress its still-filtered rows."""
     max_encoded_bytes = 64 * 1024 * 1024
     with path.open("rb") as source:
         data = source.read(max_encoded_bytes + 1)
@@ -2999,19 +3000,27 @@ def read_rgba_png(path: Path) -> Tuple[int, int, List[bytes]]:
         if n > len(data) - pos - 4:
             raise SystemExit(f"{path}: truncated PNG chunk")
         chunk = data[pos : pos + n]
+        if struct.unpack_from(">I", data, pos + n)[0] != zlib.crc32(chunk, zlib.crc32(typ)):
+            raise SystemExit(f"{path}: invalid PNG chunk checksum")
         pos += n + 4
+        if width is None and typ != b"IHDR":
+            raise SystemExit(f"{path}: missing initial IHDR")
         if typ == b"IHDR":
-            if len(chunk) != 13:
+            if width is not None or len(chunk) != 13:
                 raise SystemExit(f"{path}: invalid IHDR")
-            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(
+            width, height, bit_depth, color_type, compression, filtering, interlace = struct.unpack(
                 ">IIBBBBB", chunk
             )
-            if (bit_depth, color_type, interlace) != (8, 6, 0):
+            if (bit_depth, color_type, compression, filtering, interlace) != (8, 6, 0, 0, 0):
                 raise SystemExit(f"{path}: expected non-interlaced 8-bit RGBA PNG")
         elif typ == b"IDAT":
             raw.extend(chunk)
         elif typ == b"IEND":
+            if n or pos != len(data):
+                raise SystemExit(f"{path}: invalid PNG end")
             break
+    else:
+        raise SystemExit(f"{path}: missing PNG end")
     if width is None or height is None:
         raise SystemExit(f"{path}: missing IHDR")
 
@@ -3027,6 +3036,13 @@ def read_rgba_png(path: Path) -> Tuple[int, int, List[bytes]]:
     if (len(decoded) != expected_bytes or not decoder.eof
             or decoder.unconsumed_tail or decoder.unused_data):
         raise SystemExit(f"{path}: invalid decoded PNG size")
+    if max(decoded[::1 + width * 4]) > 4:
+        raise SystemExit(f"{path}: unsupported PNG filter")
+    return width, height, decoded
+
+
+def read_rgba_png(path: Path) -> Tuple[int, int, List[bytes]]:
+    width, height, decoded = read_rgba_png_scanlines(path)
     bpp = 4
     stride = width * bpp
     rows: List[bytes] = []

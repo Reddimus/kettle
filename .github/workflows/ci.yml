@@ -750,19 +750,11 @@ jobs:
         # picker) in English and Spanish, captured through kettle ctl from a
         # fresh isolated Kettle each, so a pull request that changes the UI
         # carries its images. Kettle uses CPU/wl_shm and Weston uses llvmpipe.
-        # Committed baselines under tests/ui-states/linux
-        # are compared when present.
         timeout-minutes: 20
         run: |
-          compare=()
-          if [ -d tests/ui-states/linux ]; then
-            compare=(--compare tests/ui-states/linux)
-          else
-            echo 'UI states: capture only; final merged-build Linux baselines are still required.'
-          fi
           python3 scripts/run-ui-states-wayland.py \
             --kettle ./target/release/kettle --out target/ui-states \
-            --diagnostics target/ui-wayland-environment "${compare[@]}"
+            --diagnostics target/ui-wayland-environment --compare tests/ui-states/linux
       - name: Upload UI states
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -775,11 +767,12 @@ jobs:
           retention-days: 14
       - name: UI state geometry (macOS)
         if: runner.os == 'macOS'
+        # The hosted 1024x768 display constrains an 820 px client area.
         timeout-minutes: 20
         run: |
           launchctl asuser "$(id -u)" python3 scripts/capture-ui-states.py \
             --kettle ./target/release/kettle --out target/ui-state-geometry \
-            --geometry-only --languages en,es --themes dark,light --sizes default,narrow
+            --geometry-only --geometry-height 640 --languages en,es --themes dark,light --sizes default,narrow
       - name: Upload UI state geometry
         if: runner.os == 'macOS' && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

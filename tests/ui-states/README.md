@@ -32,7 +32,7 @@ artifact `ui-states-43527358684-1`, in the same environment: Settings control
 outlines now keep 3:1 against the panel, and the footer separates its hint
 groups with "·". The PR description shows each before and after.
 
-The 16 `settings` and `theme-picker` captures were last replaced by PR #857
+The 16 `settings` and `theme-picker` captures were replaced by PR #857
 from the Linux CI job in
 [run 43529693080](https://github.com/Reddimus/kettle/actions/runs/43529693080),
 artifact `ui-states-43529693080-1`, in the same environment: the theme picker
@@ -73,14 +73,22 @@ artifact `ui-states-46500416221-1`, in the same environment: with
 because `q` now closes Settings. The previous baselines still passed the
 threshold; the refresh keeps them equal to what 6.0.0 draws.
 
-The eight `settings` captures were then replaced by PR #1014 from the Linux CI
-job in
-[run 47451774369](https://github.com/Reddimus/kettle/actions/runs/47451774369),
-artifact `ui-states-47451774369-1`, in the same environment: each choice chip's
-`‹` and `›` are chevron icons centred in a square step zone at each end, with
-the value centred between them, and the category strip's overflow arrow is
-the same icon, centred in its button. The PR description shows each before
-and after.
+Three other refreshes account for 24 of the current PNGs:
+
+| Current captures | Source |
+| --- | --- |
+| 4 narrow `splits` and 4 narrow English `search-matches` / `search-nomatch` | Resting scrollbar channel, commit `ae85987dd`, [run 43575181401](https://github.com/Reddimus/kettle/actions/runs/43575181401). That commit also refreshed the four narrow Spanish search images. |
+| All 8 Spanish `search-matches` / `search-nomatch` | Reviewed Spanish search text, commit `5ad350864`, [run 43610239746](https://github.com/Reddimus/kettle/actions/runs/43610239746). |
+| All 8 `theme-picker` | Commit `32e819565` refreshed these and the eight Settings images during the [6.0.0 release qualification](https://github.com/Reddimus/kettle/pull/823). |
+
+PR #1014 replaced the eight Settings PNGs from `32e819565` with the choice
+chip and category-strip chevrons in `c5e85202e`. They match the archived PNGs
+byte for byte. Artifact `ui-states-47451774369-1` records checkout
+`787774b941fbd5c4e0ee1e5e17ec1c864a274216`, Weston 14.0.2 headless/GL
+at scale 1, Mesa `26.2.4-1ubuntu1~26.04.1` llvmpipe (LLVM 22.1.2),
+Kettle CPU/`wl_shm` and the eight bundled fonts. Three Settings images
+exceeded the previous pixel threshold in that run.
+[CI run 47451774369](https://github.com/Reddimus/kettle/actions/runs/47451774369)
 
 The states pin these visible arrangements:
 

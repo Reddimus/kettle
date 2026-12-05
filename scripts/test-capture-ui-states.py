@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -218,7 +219,7 @@ class PathSafetyTests(unittest.TestCase):
             baseline.mkdir()
             saved = baseline / "default.en.dark.default.png"
             saved.write_bytes(b"saved")
-            def shot(_smoke, _kettle, directory, *_args):
+            def shot(_smoke, _kettle, directory, *_args, **_kwargs):
                 path = directory / saved.name
                 path.write_bytes(b"different")
                 return path
@@ -232,7 +233,7 @@ class PathSafetyTests(unittest.TestCase):
                 self.assertEqual(capture.main(), 1)
             self.assertFalse((out / "stale").exists())
             self.assertEqual(saved.read_bytes(), b"saved")
-            compare.assert_called_once_with(out / saved.name, saved, 24, 0.5)
+            compare.assert_called_once_with(out / saved.name, saved, (1280, 820), 24, 0.5)
             self.assertEqual(json.loads((out / "ui-states.json").read_text())[0]["result"],
                              "no baseline")
 
@@ -263,17 +264,18 @@ def move_reset_to_another_row(geometry):
     rows[0].update(reset_rect=None, reset_enabled=None)
 
 
-def geometry_fixture(name, scale=1, narrow=False):
-    width = 640 if narrow else 1280
+def geometry_fixture(name, scale=1, narrow=False, height=820):
+    width = (640 if narrow else 1280) / scale
+    height /= scale
     def rect(x, y, w, h):
         return dict(x=x * scale, y=y * scale, width=w * scale, height=h * scale)
-    content = rect(0, 28, width, 792)
+    content = rect(0, 28, width, height - 28)
     pane = dict(id=1, focused=True, rect=content.copy(), terminal=content.copy())
     modal = ("palette" if name.startswith("palette-") else
              "search" if name.startswith("search-") else
              name if name in ("settings", "theme-picker") else None)
     modal = "theme_picker" if modal == "theme-picker" else modal
-    g = dict(surface=dict(width=width * scale, height=820 * scale), scale_factor=scale,
+    g = dict(surface=dict(width=int(width * scale), height=int(height * scale)), scale_factor=scale,
              content=content, panes=[pane], fullscreen=False,
              modals={key: key == modal for key in
                      ("palette", "search", "settings", "theme_picker")},
@@ -283,32 +285,42 @@ def geometry_fixture(name, scale=1, narrow=False):
                           new_tab_menu=rect(width - 56, 0, 28, 28),
                           segments=[dict(rect=rect(78, 0, 100, 28), active=True)]))
     if name == "tabs":
-        g["tab_bar"]["segments"] = [dict(rect=rect(78 + i * 100, 0, 100, 28),
+        tab_width = min(100, (width - 78 - 56) / 3)
+        g["tab_bar"]["segments"] = [dict(rect=rect(78 + i * tab_width, 0, tab_width, 28),
                                          active=i == 2) for i in range(3)]
     if name == "splits":
+        half = (height - 28) / 2
         g["panes"] = [dict(id=i, focused=i == 2, rect=r, terminal=r.copy())
-                      for i, r in enumerate((rect(0, 28, width / 2, 792),
-                                             rect(width / 2, 28, width / 2, 396),
-                                             rect(width / 2, 424, width / 2, 396)))]
+                      for i, r in enumerate((rect(0, 28, width / 2, 2 * half),
+                                             rect(width / 2, 28, width / 2, half),
+                                             rect(width / 2, 28 + half, width / 2, half)))]
     if modal in ("palette", "theme_picker"):
-        g["picker"] = dict(rect=rect(40, 80, width - 80, 300),
-                           rows_rect=rect(48, 130, width - 96, 240),
+        g["picker"] = dict(rect=rect(40, 80, width - 80, height - 100),
+                           rows_rect=rect(48, 130, width - 96, height - 160),
                            rows=[dict(rect=rect(48, 130, width - 96, 30),
                                       enabled=name != "palette-nomatch")])
+        if name == "palette-query":
+            g["picker"]["rows"].append(dict(rect=rect(48, 160, width - 96, 30), enabled=True))
     if modal == "settings":
-        g["settings"] = dict(rect=rect(20, 40, width - 40, 700),
-                             content_rect=rect(30, 100, width - 60, 600),
+        g["settings"] = dict(rect=rect(20, 40, width - 40, height - 60),
+                             content_rect=rect(30, 100, width - 60, height - 130),
                              search_rect=rect(30, 50, width - 60, 30),
                              focused_row=0,
                              groups=[dict(first_row=0, rect=rect(30, 100, width - 60, 24))],
                              rows=[dict(index=0, rect=rect(30, 130, width - 60, 30),
+                                        chip_rect=rect(width - 125, 131, 92, 24),
+                                        step_rects=[rect(width - 125, 131, 24, 24),
+                                                    rect(width - 57, 131, 24, 24)],
                                         reset_rect=rect(width - 200, 132, 60, 26),
                                         reset_enabled=True),
                                    dict(index=1, rect=rect(30, 160, width - 60, 30),
+                                        chip_rect=rect(width - 125, 161, 92, 24),
+                                        step_rects=[rect(width - 125, 161, 24, 24),
+                                                    rect(width - 57, 161, 24, 24)],
                                         reset_rect=None, reset_enabled=None)])
     if modal == "search":
-        g["search"] = dict(rect=rect(0, 790, width, 30), has_match=name == "search-matches",
-                           controls=[dict(name=key, rect=rect(i * 40, 790, 40, 30))
+        g["search"] = dict(rect=rect(0, height - 30, width, 30), has_match=name == "search-matches",
+                           controls=[dict(name=key, rect=rect(i * 40, height - 30, 40, 30))
                                      for i, key in enumerate(("editor", "previous", "next", "wrap",
                                                               "case", "regex", "invert", "close"))])
         g["content"]["height"] -= 30 * scale
@@ -318,7 +330,7 @@ def geometry_fixture(name, scale=1, narrow=False):
 
 
 class GeometryTests(unittest.TestCase):
-    def run_fixture(self, name, geometry, raw):
+    def run_fixture(self, name, geometry, raw, size="default", height=None):
         directory = Path(raw)
         out = directory / "output"
         events = []
@@ -336,7 +348,8 @@ class GeometryTests(unittest.TestCase):
                                 live_shell_command=lambda *_args, **_kwargs: None)
         temporary_directory = tempfile.TemporaryDirectory
         with patch("sys.argv", ["capture-ui-states.py", "--out", str(out),
-                                "--states", name, "--geometry-only"]), \
+                                "--states", name, "--geometry-only", "--sizes", size,
+                                *(["--geometry-height", str(height)] if height else [])]), \
                 patch.object(capture, "load_live_smoke", return_value=smoke), \
                 patch.object(capture.time, "sleep"), \
                 patch.object(capture.tempfile, "TemporaryDirectory",
@@ -344,7 +357,9 @@ class GeometryTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
             status = capture.main()
-        evidence = out / f"{name}.en.dark.default.geometry.json"
+        evidence = out / f"{name}.en.dark.{size}.geometry.json"
+        self.assertIn(("resize_window", {"width": capture.SIZES[size][0],
+                                         "height": height or 820}), events)
         self.assertEqual(json.loads(evidence.read_text()), geometry)
         self.assertEqual(list(out.glob("*.png")), [])
         self.assertEqual(sum(method == "ui_geometry" for method, _ in events), 1)
@@ -356,7 +371,9 @@ class GeometryTests(unittest.TestCase):
                 for narrow in (False, True):
                     with self.subTest(name=name, scale=scale, narrow=narrow), \
                             tempfile.TemporaryDirectory(dir=ROOT) as raw:
-                        status, results = self.run_fixture(name, geometry_fixture(name, scale, narrow), raw)
+                        geometry = geometry_fixture(name, scale, narrow, height=640)
+                        status, results = self.run_fixture(name, geometry, raw,
+                                                           "narrow" if narrow else "default", height=640)
                         self.assertEqual(status, 0)
                         self.assertEqual(results[0]["result"], "geometry ok")
 
@@ -364,9 +381,11 @@ class GeometryTests(unittest.TestCase):
         for scale in (1, 2):
             for narrow in (False, True):
                 good = geometry_fixture("settings", scale, narrow)
-                capture.assert_geometry(good, "settings")
+                dimensions = capture.SIZES["narrow" if narrow else "default"]
+                capture.assert_geometry(good, "settings", dimensions)
                 for mutate in (
                     lambda g: g["settings"].pop("groups"),
+                    lambda g: g["settings"].update(groups=[]),
                     lambda g: g["settings"]["groups"][0].update(first_row=99),
                     lambda g: g["settings"]["groups"][0]["rect"].update(x=-10),
                     lambda g: g["settings"]["groups"][0]["rect"].update(y=130 * scale),
@@ -375,11 +394,13 @@ class GeometryTests(unittest.TestCase):
                     bad = copy.deepcopy(good)
                     mutate(bad)
                     with self.assertRaises((AssertionError, KeyError)):
-                        capture.assert_geometry(bad, "settings")
+                        capture.assert_geometry(bad, "settings", dimensions)
 
     def test_bad_geometry_fails_and_keeps_diagnostics(self):
         cases = (
             ("default", lambda g: g["surface"].update(width=0)),
+            ("default", lambda g: g["surface"].update(width=2560, height=1640)),
+            ("default", lambda g: g["surface"].update(height=819)),
             ("default", lambda g: g.update(scale_factor=-1)),
             ("default", lambda g: g["panes"][0]["terminal"].update(width=2000)),
             ("default", lambda g: g["panes"][0].update(focused=False)),
@@ -392,9 +413,16 @@ class GeometryTests(unittest.TestCase):
             ("splits", lambda g: g["panes"][1].update(rect=g["panes"][0]["rect"].copy())),
             ("palette-empty", lambda g: g["modals"].update(palette=False)),
             ("palette-query", lambda g: g["picker"]["rect"].update(x=-10)),
+            ("palette-query", lambda g: g["picker"]["rows"].pop()),
             ("palette-empty", lambda g: g["picker"].update(rows=[])),
             ("palette-nomatch", lambda g: g["picker"]["rows"][0].update(enabled=True)),
             ("settings", lambda g: g["settings"]["search_rect"].update(y=800)),
+            ("settings", lambda g: g["settings"]["rows"][0].pop("step_rects")),
+            ("settings", lambda g: g["settings"]["rows"][1].update(step_rects=None)),
+            ("settings", lambda g: g["settings"]["rows"][0]["step_rects"].pop()),
+            ("settings", lambda g: g["settings"]["rows"][0]["step_rects"].reverse()),
+            ("settings", lambda g: g["settings"]["rows"][0]["step_rects"][1].update(
+                g["settings"]["rows"][0]["step_rects"][0])),
             ("settings", lambda g: g["settings"]["rows"][0]["reset_rect"].update(x=-10)),
             ("settings", lambda g: g["settings"]["rows"][0].update(reset_rect=None)),
             # The changed Appearance row's chip is there but dimmed.
@@ -418,8 +446,98 @@ class GeometryTests(unittest.TestCase):
         geometry = geometry_fixture("tabs", scale=2, narrow=True)
         geometry["tab_bar"]["segments"][0]["rect"]["x"] = -100000
         with tempfile.TemporaryDirectory(dir=ROOT) as raw:
-            status, _ = self.run_fixture("tabs", geometry, raw)
+            status, _ = self.run_fixture("tabs", geometry, raw, "narrow")
             self.assertEqual(status, 0)
+
+    def test_requested_width_is_physical_at_both_scales(self):
+        for scale in (1, 2):
+            geometry = geometry_fixture("default", scale)
+            with self.subTest(scale=scale), tempfile.TemporaryDirectory() as raw:
+                status, rows = self.run_fixture("default", geometry, raw, size="narrow")
+                self.assertEqual(status, 1)
+                self.assertIn("surface (1280, 820) != requested (640, 820)", rows[0]["result"])
+
+    def test_single_visible_settings_row_can_omit_heading_and_value_rows_have_no_steps(self):
+        geometry = geometry_fixture("settings")
+        settings = geometry["settings"]
+        settings["rows"][1].update(index=3, step_rects=None)
+        capture.assert_geometry(geometry, "settings", (1280, 820))
+        settings["rows"].pop()
+        settings["groups"].clear()
+        capture.assert_geometry(geometry, "settings", (1280, 820))
+
+
+class ScreenshotTests(unittest.TestCase):
+    def test_png_verdicts_through_the_capture_command(self):
+        smoke = capture.load_live_smoke()
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            ref = root / "base" / "default.en.dark.default.png"
+            ref.parent.mkdir()
+            smoke.write_image_receipt_fixture(ref, 20, 10)
+            png = ref.read_bytes()
+            out = root / "out"
+            class Live:
+                def json_ctl(self, *_args):
+                    pass
+                def screenshot(self, path):
+                    if payload is not None:
+                        path.write_bytes(payload)
+
+            for label, payload, expected, baseline, verdict in (
+                ("bring-up", png, (20, 10), None, "captured"),
+                ("no output", None, (20, 10), None, "invalid screenshot"),
+                ("text", b"fixture", (20, 10), None, "not a PNG"),
+                ("header only", png[:33], (20, 10), None, "missing PNG end"),
+                ("no end", png[:-12], (20, 10), None, "missing PNG end"),
+                ("bad checksum", png[:-1] + bytes([png[-1] ^ 1]), (20, 10), None, "checksum"),
+                ("both wrong size", png, (40, 10), ref.parent, "!= requested"),
+                ("missing baseline directory", png, (20, 10), root / "absent", "no baseline"),
+            ):
+                argv = ["capture", "--states", "default", "--out", str(out)]
+                if baseline:
+                    argv.extend(["--compare", str(baseline)])
+                with self.subTest(label=label), patch("sys.argv", argv), \
+                        patch.dict(capture.SIZES, default=expected), patch.object(capture.time, "sleep"), \
+                        patch.object(smoke, "LiveKettle", return_value=contextlib.nullcontext(Live())), \
+                        patch.object(smoke, "live_shell_command"), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(capture.main(smoke_loader=lambda: smoke), int(verdict != "captured"))
+                    row, = json.loads((out / "ui-states.json").read_text())
+                    self.assertIn(verdict, row["result"])
+                    self.assertEqual(row["file"], ref.name)
+            self.assertFalse((root / "absent").exists())
+
+    @unittest.skipIf(os.name == "nt", "CI capture steps run on Unix")
+    def test_linux_step_requests_comparison_with_or_without_baselines(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: UI states (Linux)\n")[1].split("      - name:")[0]
+        self.assertIn("if: runner.os == 'Linux'", step)
+        shell = step.split("        run: |\n")[1]
+        with tempfile.TemporaryDirectory() as raw:
+            baseline = Path(raw) / "tests/ui-states/linux"
+            for present in (False, True):
+                if present:
+                    baseline.mkdir(parents=True)
+                result = subprocess.run(["bash", "-ec", 'python3() { printf "%s\\n" "$@"; }\n' + shell],
+                                        cwd=raw, capture_output=True, text=True, check=True)
+                args = result.stdout.splitlines()
+                self.assertIn("scripts/run-ui-states-wayland.py", args)
+                self.assertEqual(args[args.index("--compare") + 1], "tests/ui-states/linux")
+
+    @unittest.skipIf(os.name == "nt", "CI geometry step runs on macOS")
+    def test_macos_step_requests_native_geometry(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: UI state geometry (macOS)\n")[1].split("      - name:")[0]
+        self.assertIn("if: runner.os == 'macOS'", step)
+        shell = step.split("        run: |\n")[1]
+        result = subprocess.run(["bash", "-ec", 'launchctl() { printf "%s\\n" "$@"; }\n' + shell],
+                                capture_output=True, text=True, check=True)
+        args = result.stdout.splitlines()
+        self.assertIn("scripts/capture-ui-states.py", args)
+        self.assertIn("--geometry-only", args)
+        self.assertEqual(args[args.index("--geometry-height") + 1], "640")
+        self.assertNotIn("--compare", args)
 
 
 if __name__ == "__main__":
