@@ -224,8 +224,9 @@ launcher. See [Recording](RECORDING.md) for limits and retention, and
 GIF, APNG and animated WebP need no external decoder. macOS also reads MP4 and
 QuickTime through AVFoundation, and HEIF and AVIF stills through ImageIO. Other
 video formats, HEIF and AVIF stills on Linux, and AVIF before macOS 13 need
-FFmpeg and ffprobe (7.1 or later for untiled stills, 8.1 or later for
-multi-tile grids):
+FFmpeg and ffprobe. Untiled stills need version 7.1 or later and multi-tile
+grids need 8.1 or later. For a single-tile grid, use version 9 or later of
+both tools. The tile must fill the picture with no crop, offset or transform.
 
 ```sh
 brew install ffmpeg          # macOS

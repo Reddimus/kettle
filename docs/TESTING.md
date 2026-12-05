@@ -789,7 +789,10 @@ without running when no trusted ffmpeg is installed. On Linux, the HEIF and
 AVIF still tests need ffmpeg 7.1 or later. The two-image HEIF fixture checks
 primary selection, rotation and reflection by all four corners. The grid
 fixture checks whole-image assembly on ffmpeg 8.1 or later and the
-unsupported-decoder result on older releases.
+unsupported-decoder result on older releases. Two single-tile fixtures
+check a 64x64 full-frame tile and a cropped, transformed tile. ImageIO draws
+both. FFmpeg draws the full-frame tile when the probe supports grid
+transforms and returns `CodecUnavailable` for the cropped fixture.
 Native decoder deadline fixtures use isolated children with held input pipes
 and a 30-second fail-safe; the tested deadline remains 300 ms.
 

@@ -1311,20 +1311,23 @@ enum StillItem {
 
 #[derive(Debug, PartialEq, Eq)]
 struct StillProbe {
+    single_tile: bool,
     codec: String,
     width: u32,
     height: u32,
     item: StillItem,
 }
 
-fn still_probe_args(group_matrix: bool) -> Vec<String> {
-    let mut entries = "stream=index,codec_type,codec_name,width,height:stream_side_data=rotation:\
-        stream_disposition=default:stream_group=index,type:stream_group_disposition=default:\
-        stream_group_component=nb_tiles,coded_width,coded_height,width,height"
-        .to_string();
-    if group_matrix {
-        entries.push_str(":stream_group_side_data=rotation");
-    }
+const STILL_ENTRIES: &str = "stream=index,codec_type,codec_name,width,height:stream_side_data=rotation:\
+    stream_disposition=default:stream_group=index,type:stream_group_disposition=default:\
+    stream_group_component=nb_tiles,coded_width,coded_height,width,height";
+
+const TILE_ENTRIES: &str = "stream=index,width,height:stream_side_data=side_data_type:\
+    stream_group=index,nb_streams:stream_group_side_data=side_data_type:\
+    stream_group_component=nb_tiles,width,height,coded_width,coded_height,horizontal_offset,vertical_offset:\
+    subcomponent=stream_index,tile_horizontal_offset,tile_vertical_offset";
+
+fn still_probe_args(selector: &str, entries: &str) -> Vec<String> {
     [
         "-v",
         "error",
@@ -1334,15 +1337,25 @@ fn still_probe_args(group_matrix: bool) -> Vec<String> {
         "-f",
         "mov",
         "-select_streams",
-        "v",
+        selector,
         "-show_entries",
-        &entries,
+        entries,
         "-of",
         "flat",
         INPUT,
     ]
     .map(str::to_string)
     .to_vec()
+}
+
+fn still_probe_text(ran: &Ran) -> Result<&str, FailureCode> {
+    if ran.overran {
+        return Err(FailureCode::RenderResource);
+    }
+    if !ran.success {
+        return Err(FailureCode::RenderParse);
+    }
+    std::str::from_utf8(&ran.stdout).map_err(|_| FailureCode::RenderParse)
 }
 
 /// The MOV demuxer marks the primary HEIF item with the default disposition.
@@ -1388,6 +1401,7 @@ fn parse_still_probe(text: &str) -> Result<StillProbe, FailureCode> {
             .ok_or(FailureCode::RenderParse)
     };
     let index = number("index")?;
+    let mut single_tile = false;
     let (item, codec, mut width, mut height) = if section == "stream_groups.stream_group" {
         if field("type") != Some("Tile Grid") {
             return Err(FailureCode::CodecUnavailable);
@@ -1402,9 +1416,10 @@ fn parse_still_probe(text: &str) -> Result<StillProbe, FailureCode> {
         if width > coded_width || height > coded_height {
             return Err(FailureCode::RenderParse);
         }
-        // FFmpeg's automatic assembly graph requires at least two tiles.
-        if number("components.component.0.nb_tiles")? < 2 {
-            return Err(FailureCode::CodecUnavailable);
+        match number("components.component.0.nb_tiles")? {
+            0 => return Err(FailureCode::RenderParse),
+            1 => single_tile = true,
+            _ => {}
         }
         (
             StillItem::Grid(index),
@@ -1439,11 +1454,82 @@ fn parse_still_probe(text: &str) -> Result<StillProbe, FailureCode> {
         }
     }
     Ok(StillProbe {
+        single_tile,
         codec: codec.ok_or(FailureCode::RenderParse)?.to_owned(),
         width,
         height,
         item,
     })
+}
+
+/// FFmpeg bypasses assembly for one tile. Its stream is the finished picture
+/// only when it fills the visible canvas and neither item has a display matrix.
+fn identity_tile_stream(text: &str, group: u32, width: u32, height: u32) -> Option<u32> {
+    let ordinal = text.lines().find_map(|line| {
+        let (ordinal, field) = line
+            .strip_prefix("stream_groups.stream_group.")?
+            .split_once('.')?;
+        let index = field.strip_prefix("index=")?.parse::<u32>().ok()?;
+        (index == group).then_some(ordinal)
+    })?;
+    let prefix = format!("stream_groups.stream_group.{ordinal}.");
+    let fields = || {
+        text.lines()
+            .filter_map(|line| line.strip_prefix(&prefix)?.split_once('='))
+    };
+    let number = |name: &str| {
+        fields()
+            .find(|(key, _)| *key == name)?
+            .1
+            .parse::<u32>()
+            .ok()
+    };
+    let has_matrix = |(key, value): (&str, &str)| {
+        key.ends_with(".side_data_type") && value == "\"Display Matrix\""
+    };
+    // The detail probe selects only this group's member streams. FFprobe
+    // also exposes each member's side data in the top-level stream list.
+    if fields().any(has_matrix)
+        || text
+            .lines()
+            .filter_map(|line| line.strip_prefix("streams.stream.")?.split_once('='))
+            .any(has_matrix)
+    {
+        return None;
+    }
+    for (key, expected) in [
+        ("nb_streams", 1),
+        ("components.component.0.nb_tiles", 1),
+        ("components.component.0.width", width),
+        ("components.component.0.height", height),
+        ("components.component.0.coded_width", width),
+        ("components.component.0.coded_height", height),
+        ("streams.stream.0.width", width),
+        ("streams.stream.0.height", height),
+        ("components.component.0.horizontal_offset", 0),
+        ("components.component.0.vertical_offset", 0),
+        (
+            "components.component.0.subcomponents.subcomponent.0.stream_index",
+            0,
+        ),
+        (
+            "components.component.0.subcomponents.subcomponent.0.tile_horizontal_offset",
+            0,
+        ),
+        (
+            "components.component.0.subcomponents.subcomponent.0.tile_vertical_offset",
+            0,
+        ),
+    ] {
+        if number(key) != Some(expected) {
+            return None;
+        }
+    }
+    let member = number("streams.stream.0.index")?;
+    let stream = text
+        .lines()
+        .find_map(|line| line.strip_prefix("streams.stream.0.index="))?;
+    (stream.parse::<u32>().ok()? == member).then_some(member)
 }
 
 /// FFmpeg applies the selected item's full display matrix before scaling.
@@ -1566,10 +1652,10 @@ impl VideoDecoder for Ffmpeg {
             return Err(FailureCode::CodecUnavailable);
         };
         let version = self.still_version(deadline)?;
-        let query = |group_matrix| {
+        let query = |selector: &str, entries: &str| {
             run(
                 &self.ffprobe,
-                &still_probe_args(group_matrix),
+                &still_probe_args(selector, entries),
                 Some(reopen(file, identity)?),
                 MAX_STILL_PROBE_BYTES,
                 deadline,
@@ -1577,24 +1663,37 @@ impl VideoDecoder for Ffmpeg {
             .map_err(failure)
         };
         let mut group_matrix = version >= (9, 0);
-        let mut ran = query(group_matrix)?;
+        let mut ran = if group_matrix {
+            query(
+                "v",
+                &format!("{STILL_ENTRIES}:stream_group_side_data=rotation"),
+            )?
+        } else {
+            query("v", STILL_ENTRIES)?
+        };
         if group_matrix && !ran.success && !ran.overran {
             // A sibling ffprobe can come from an older package that lacks
             // stream_group_side_data. Its grid can still be measured below.
             group_matrix = false;
-            ran = query(false)?;
+            ran = query("v", STILL_ENTRIES)?;
         }
-        if ran.overran {
-            return Err(FailureCode::RenderResource);
-        }
-        if !ran.success {
-            return Err(FailureCode::RenderParse);
-        }
-        let probe = parse_still_probe(
-            &String::from_utf8(ran.stdout).map_err(|_| FailureCode::RenderParse)?,
-        )?;
+        let mut probe = parse_still_probe(still_probe_text(&ran)?)?;
         if !still_size_drawn(probe.width, probe.height) {
             return Err(FailureCode::FileTooLarge);
+        }
+        if let StillItem::Grid(index) = probe.item
+            && probe.single_tile
+        {
+            if !group_matrix {
+                return Err(FailureCode::CodecUnavailable);
+            }
+            // Query tile offsets only for a single-tile primary so large
+            // grids keep the compact probe and its existing byte limit.
+            let detail = query(&format!("g:{index}"), TILE_ENTRIES)?;
+            let stream =
+                identity_tile_stream(still_probe_text(&detail)?, index, probe.width, probe.height)
+                    .ok_or(FailureCode::CodecUnavailable)?;
+            probe.item = StillItem::Stream(stream);
         }
         let grid = matches!(probe.item, StillItem::Grid(_));
         // Older CLIs interpret a group label as its first matching stream.
@@ -1928,6 +2027,39 @@ mod tests {
     }
 
     #[test]
+    fn a_single_tile_must_fill_the_visible_picture_without_a_transform() {
+        let text = include_str!("../tests/fixtures/still/single-tile.ffprobe.txt");
+        let path = "stream_groups.stream_group.0";
+        let member = |text: &str| identity_tile_stream(text, 0, 64, 64);
+        assert_eq!(identity_tile_stream(text, 1, 64, 64), None);
+        let renumbered = text.replace("stream_group.0.", "stream_group.3.");
+        assert_eq!(member(&renumbered), Some(0));
+        assert_eq!(member(text), Some(0));
+        for (key, value) in [
+            ("coded_width=64", "coded_width=72"),
+            ("tile_horizontal_offset=0", "tile_horizontal_offset=2"),
+            (".vertical_offset=0", ".vertical_offset=1"),
+            ("stream_index=0", "stream_index=1"),
+            ("nb_streams=1", "nb_streams=2"),
+            ("\nstreams.stream.0.index=0", "\nstreams.stream.0.index=3"),
+            ("tile_vertical_offset=0", ""),
+        ] {
+            assert!(text.contains(key));
+            assert_eq!(member(&text.replace(key, value)), None, "{key}");
+        }
+        for parent in [
+            path.to_owned(),
+            format!("{path}.components.component.0"),
+            "streams.stream.0".to_owned(),
+        ] {
+            let matrix = format!(
+                "{text}{parent}.side_data_list.side_data.0.side_data_type=\"Display Matrix\"\n"
+            );
+            assert_eq!(member(&matrix), None, "{parent}");
+        }
+    }
+
+    #[test]
     fn stills_decode_at_exactly_the_size_asked() {
         let at = |args: &[String], flag: &str| {
             args.iter()
@@ -2023,6 +2155,7 @@ mod tests {
             assert_eq!(
                 parse_still_probe(text),
                 Ok(StillProbe {
+                    single_tile: false,
                     codec: codec.into(),
                     width,
                     height,

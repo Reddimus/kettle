@@ -914,8 +914,12 @@ reports for that item, including reflections, before scaling. Multi-tile grids
 need FFmpeg 8.1 or later to assemble the tiles. FFprobe 9 or later reports the
 grid's display matrix. With an older probe, Kettle reads the oriented
 dimensions from the same grid graph's zero-frame header. FFmpeg before
-8.1 and unversioned builds return `CodecUnavailable` for grids, as do
-single-tile groups. Either way a still declaring an edge past 16384 pixels or more
+8.1 and unversioned builds return `CodecUnavailable` for grids.
+FFmpeg bypasses grid assembly for a single tile. Kettle maps the member
+stream directly only when ffprobe can report grid transforms and confirms
+one member covering the entire picture, zero offsets, and no grid or member
+display matrix. Other single-tile grids return `CodecUnavailable`. A
+still declaring an edge past 16384 pixels or more
 than 64 megapixels is `FileTooLarge` before anything decodes it
 (`video::still_size_drawn`), and it is drawn no larger than the box nor
 enlarged (`video::still_fit`). What comes back is

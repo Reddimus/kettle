@@ -622,7 +622,9 @@ worker:
 | Linux with an older ffmpeg (Ubuntu 22.04 and 24.04) or none | file card | file card |
 
 The external decoder needs FFmpeg 8.1 or later for multi-tile photos.
-Single-tile groups require ImageIO.
+FFmpeg 9 and later can preview a single tile that fills the picture when
+ffprobe can verify its geometry and the absence of a display transform.
+ImageIO also handles cropped and transformed single-tile groups.
 
 Clicking an inline card opens that card's item in the configured preview
 presentation (`media-open-mode`). A card

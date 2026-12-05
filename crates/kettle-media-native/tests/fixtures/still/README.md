@@ -49,3 +49,19 @@ heif-enc -q 90 --cut-tiles 64 --rotate-cw 90 --flip-h gray.png corners.png -o or
 Set the version-zero `pitm` box's 16-bit item ID to 2 in the first file
 and 3 in the second. FFprobe reports stream 1 and grid 1 as their respective
 defaults. The primary grid contains two side-by-side tiles.
+
+## Single-tile grids
+
+`single-tile.heic` contains a 64x64 tile with red and green quadrants above
+blue and yellow. The tile fills the grid. `cropped-single-tile.heic` uses
+the 128x64 quadrant image above inside a 128x128 tile. Its grid crops the
+padding and applies the clockwise quarter turn and horizontal reflection.
+
+```sh
+heif-enc -q 90 --cut-tiles 64 square-corners.png -o single-tile.heic
+heif-enc -q 90 --cut-tiles 128 --rotate-cw 90 --flip-h corners.png -o cropped-single-tile.heic
+```
+
+Both files were encoded with libheif 1.23.7. `single-tile.ffprobe.txt`
+records FFprobe 9.1's flat output for the full-frame fixture with
+`-select_streams g:0` and the decoder's single-tile field selection.

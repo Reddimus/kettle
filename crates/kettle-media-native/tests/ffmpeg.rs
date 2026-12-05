@@ -735,7 +735,7 @@ fn real_ffmpeg_draws_heif_and_avif_stills() {
     }
 }
 
-/// Both files have a gray first image and the same second image as primary.
+/// Check the four quadrants after fitting the selected picture to 64 pixels.
 fn corner_fixture(decoder: &dyn VideoDecoder, name: &str) -> Result<(), FailureCode> {
     use kettle_media::video::{StillImage, StillInput};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -753,19 +753,22 @@ fn corner_fixture(decoder: &dyn VideoDecoder, name: &str) -> Result<(), FailureC
         64,
         later(),
     )?;
-    assert_eq!(
-        (drawn.source_width, drawn.source_height),
-        (64, 128),
-        "{name}"
-    );
-    assert_eq!((drawn.width, drawn.height), (32, 64), "{name}");
-    for (x, y, rgb) in [
-        (2, 2, [240, 20, 20]),
-        (29, 2, [20, 20, 235]),
-        (2, 61, [20, 235, 20]),
-        (29, 61, [235, 235, 20]),
-    ] {
-        let pixel = &drawn.rgba[4 * (y * 32 + x)..][..4];
+    let single = name == "single-tile.heic";
+    let red = [240, 20, 20];
+    let green = [20, 235, 20];
+    let blue = [20, 20, 235];
+    let yellow = [235, 235, 20];
+    let (source, picture, colors) = if single {
+        ((64, 64), (64, 64), [red, green, blue, yellow])
+    } else {
+        ((64, 128), (32, 64), [red, blue, green, yellow])
+    };
+    assert_eq!((drawn.source_width, drawn.source_height), source, "{name}");
+    assert_eq!((drawn.width, drawn.height), picture, "{name}");
+    let (right, bottom) = (drawn.width - 3, drawn.height - 3);
+    let corners = [(2, 2), (right, 2), (2, bottom), (right, bottom)];
+    for ((x, y), rgb) in corners.into_iter().zip(colors) {
+        let pixel = &drawn.rgba[4 * (y * drawn.width + x) as usize..][..4];
         assert!(
             pixel[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 12) && pixel[3] == 255,
             "{name} ({x}, {y}): {pixel:?}"
@@ -777,7 +780,12 @@ fn corner_fixture(decoder: &dyn VideoDecoder, name: &str) -> Result<(), FailureC
 #[cfg(all(target_os = "macos", feature = "avfoundation"))]
 #[test]
 fn imageio_draws_the_oriented_primary() {
-    for name in ["primary.heic", "oriented-grid.heic"] {
+    for name in [
+        "primary.heic",
+        "oriented-grid.heic",
+        "single-tile.heic",
+        "cropped-single-tile.heic",
+    ] {
         corner_fixture(&kettle_media_native::avfoundation::AvFoundation, name).unwrap();
     }
 }
@@ -804,6 +812,23 @@ fn real_ffmpeg_draws_the_oriented_primary() {
         .next()
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
+    let sections = Command::new(decoder.programs()[1])
+        .args(["-v", "error", "-sections"])
+        .output()
+        .unwrap();
+    assert!(sections.status.success());
+    let single = corner_fixture(&decoder, "single-tile.heic");
+    if major >= 9
+        && String::from_utf8_lossy(&sections.stdout).contains("/stream_group_side_data_list")
+    {
+        single.unwrap();
+    } else {
+        assert_eq!(single, Err(FailureCode::CodecUnavailable));
+    }
+    assert_eq!(
+        corner_fixture(&decoder, "cropped-single-tile.heic"),
+        Err(FailureCode::CodecUnavailable)
+    );
     if major >= 8 {
         corner_fixture(&decoder, "primary.heic").unwrap();
     }
