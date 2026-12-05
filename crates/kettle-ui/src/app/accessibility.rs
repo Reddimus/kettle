@@ -1939,6 +1939,7 @@ pub(super) enum BoundTarget {
     Link = 2,
     PickerChoose = 3,
     SettingsChange = 4,
+    CommandMark = 5,
 }
 
 /// The id of the node of `class` bound to `key`. Different keys share an id
@@ -4649,14 +4650,24 @@ pub(super) fn scrollback_bar_scroll(
     }
 }
 
-/// The node id of each of a pane's command `marks`, in order.
+/// The node id of each of a pane's command `marks`, in order: bound to the
+/// pane, the mark's stable row and how many marks before it share that row,
+/// so a tick keeps its id for as long as its row stays in history, as the
+/// text rows keep theirs, however often output rebuilds the tree.
 pub(super) fn command_mark_accessibility_ids(
-    _pane_id: u64,
+    pane_id: u64,
     marks: &[kettle_core::term::CommandMark],
 ) -> Vec<NodeId> {
+    let mut seen = std::collections::HashMap::<u64, usize>::new();
     marks
         .iter()
-        .map(|_| next_terminal_accessibility_row_id())
+        .map(|mark| {
+            let earlier = seen.entry(mark.row).or_default();
+            let id =
+                accessibility_bound_id(BoundTarget::CommandMark, (pane_id, mark.row, *earlier));
+            *earlier += 1;
+            id
+        })
         .collect()
 }
 
