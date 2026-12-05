@@ -20,7 +20,11 @@ fn a_custom_file_handler_is_reaped_after_exit() {
     .unwrap();
     std::fs::set_permissions(&handler, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    super::open_checked_file(&pid_file, Some(handler.to_str().unwrap()));
+    super::open_checked_file(
+        &pid_file,
+        Some(handler.to_str().unwrap()),
+        kettle_i18n::Translator::new(kettle_i18n::Language::En),
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     let pid: libc::pid_t = loop {
         let text = std::fs::read_to_string(&pid_file).unwrap();
@@ -241,7 +245,7 @@ fn file_links_are_checked_off_the_ui_thread_before_any_opener() {
     let thread = opener.find(".spawn(move ||").expect("its own thread");
     let check = opener.find("check_file_link(&path)").expect("the check");
     let open = opener
-        .find("open_checked_file(&resolved, handler.as_deref())")
+        .find("open_checked_file(&resolved, handler.as_deref(), tr)")
         .expect("the open");
     assert!(thread < check && check < open);
 

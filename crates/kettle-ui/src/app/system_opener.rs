@@ -20,21 +20,43 @@ pub(super) fn open(target: impl AsRef<OsStr>, report: impl Fn(io::Error) + Send 
     );
 }
 
-pub(super) fn open_custom(cmd: &str, target: &str) {
+pub(super) fn open_custom(cmd: &str, target: &str, tr: kettle_i18n::Translator) {
     let cmd = cmd.to_owned();
     let _ = spawn_with(
         &OPENERS,
         MAX_OPENERS,
         target.into(),
-        move |target| match super::spawn_custom_url_handler(&cmd, &target.to_string_lossy()) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                log::warn!("custom-url-handler {cmd:?}: {error}; falling through to system");
-                open::that_detached(target)
-            }
+        move |target| {
+            let launch = super::spawn_custom_url_handler(&cmd, &target.to_string_lossy());
+            custom_or_fallback(&cmd, launch, || open::that_detached(target))
         },
-        |error| log::warn!("failed to open a terminal-supplied URL: {error}"),
+        move |error| report_link_error(tr, error),
     );
+}
+
+pub(super) fn custom_or_fallback(
+    cmd: &str,
+    launch: io::Result<()>,
+    fallback: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    match launch {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
+        Err(error) => {
+            log::warn!("custom-url-handler {cmd:?}: {error}; falling through to system");
+            fallback()
+        }
+    }
+}
+
+pub(super) fn report_link_error(tr: kettle_i18n::Translator, error: io::Error) {
+    log::warn!("failed to open a terminal-supplied link: {error}");
+    if error.kind() == io::ErrorKind::WouldBlock {
+        super::fire_notify(
+            tr.text(kettle_i18n::Text::NotifyTitleLinkNotOpened),
+            tr.text(kettle_i18n::Text::NotifyBodyLinkOpenerBusy),
+        );
+    }
 }
 
 fn spawn_with(
@@ -75,6 +97,27 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
+
+    #[test]
+    fn custom_handler_capacity_never_opens_a_different_application() {
+        for (kind, expected_calls) in [
+            (None, 0),
+            (Some(io::ErrorKind::WouldBlock), 0),
+            (Some(io::ErrorKind::NotFound), 1),
+        ] {
+            let mut calls = 0;
+            let launch = kind.map_or(Ok(()), |k| Err(io::Error::from(k)));
+            let result = custom_or_fallback("handler", launch, || {
+                calls += 1;
+                Ok(())
+            });
+            assert_eq!(calls, expected_calls, "{kind:?}");
+            assert_eq!(
+                result.err().map(|e| e.kind()),
+                kind.filter(|k| *k == io::ErrorKind::WouldBlock)
+            );
+        }
+    }
 
     #[test]
     fn blocked_launcher_leaves_caller_free_and_bounds_concurrency() {
