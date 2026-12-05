@@ -338,7 +338,9 @@ impl App {
                     ),
                 ));
                 let column = (bar.track_rect.0, bar.track_rect.2);
-                for mark in pane.term.command_marks() {
+                let marks = pane.term.command_marks();
+                let ids = command_mark_accessibility_ids(pane_id, &marks);
+                for (mark, id) in marks.into_iter().zip(ids) {
                     if let Some(rect) = kettle_core::scrollbar::command_tick_rect(
                         partition.terminal,
                         column,
@@ -347,7 +349,6 @@ impl App {
                         total,
                         mark,
                     ) {
-                        let id = next_terminal_accessibility_row_id();
                         pane_children.push(id);
                         nodes.push((
                             id,
@@ -4646,6 +4647,17 @@ pub(super) fn scrollback_bar_scroll(
         }
         _ => None,
     }
+}
+
+/// The node id of each of a pane's command `marks`, in order.
+pub(super) fn command_mark_accessibility_ids(
+    _pane_id: u64,
+    marks: &[kettle_core::term::CommandMark],
+) -> Vec<NodeId> {
+    marks
+        .iter()
+        .map(|_| next_terminal_accessibility_row_id())
+        .collect()
 }
 
 pub(super) fn command_mark_accessibility_node(
