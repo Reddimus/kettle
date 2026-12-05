@@ -233,6 +233,70 @@ pub(super) fn ctl_page_values_with_page(
     Response::ok(req.id, serde_json::Value::Object(result))
 }
 
+/// One visible cell as `read_cells` reports it.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(super) struct CtlCell {
+    row: i32,
+    col: usize,
+    ch: char,
+    underline: bool,
+    double_underline: bool,
+    undercurl: bool,
+    dotted_underline: bool,
+    dashed_underline: bool,
+    any_underline: bool,
+    strikeout: bool,
+    underline_color: bool,
+}
+
+/// The cells of `snap`'s viewport, in grid order, as `read_cells` reports
+/// them. A card's placeholder cells read as blanks.
+pub(super) fn ctl_visible_cells(
+    snap: &kettle_render::PaneSnapshot,
+) -> impl Iterator<Item = CtlCell> + Clone + '_ {
+    let display_off = snap.display_offset as i32;
+    snap.cells.iter().filter_map(move |sc| {
+        let row = sc.line + display_off;
+        if row < 0 || row >= snap.screen_lines as i32 {
+            return None;
+        }
+        let flags = sc.flags.bits();
+        Some(CtlCell {
+            row,
+            col: sc.col,
+            ch: if sc.is_card_placeholder() { ' ' } else { sc.c },
+            underline: flags & CELL_FLAG_UNDERLINE != 0,
+            double_underline: flags & CELL_FLAG_DOUBLE_UNDERLINE != 0,
+            undercurl: flags & CELL_FLAG_UNDERCURL != 0,
+            dotted_underline: flags & CELL_FLAG_DOTTED_UNDERLINE != 0,
+            dashed_underline: flags & CELL_FLAG_DASHED_UNDERLINE != 0,
+            any_underline: flags & CELL_FLAG_ALL_UNDERLINES != 0,
+            strikeout: flags & CELL_FLAG_STRIKEOUT != 0,
+            underline_color: sc.underline_color.is_some(),
+        })
+    })
+}
+
+/// A cell's JSON object in a `read_cells` page.
+pub(super) fn ctl_cell_value(cell: &CtlCell) -> serde_json::Value {
+    serde_json::to_value(cell).unwrap_or_default()
+}
+
+/// The `read_cells` page `page` asks for over `snap`'s viewport, each
+/// cell made a JSON value by `to_value`.
+pub(super) fn ctl_cells_page(
+    req: &kettle_ctl::protocol::Request,
+    snap: &kettle_render::PaneSnapshot,
+    page: kettle_ctl::protocol::PageRequest,
+    to_value: impl FnMut(&CtlCell) -> serde_json::Value,
+) -> kettle_ctl::protocol::Response {
+    let mut to_value = to_value;
+    let cells = ctl_visible_cells(snap)
+        .map(|cell| to_value(&cell))
+        .collect();
+    ctl_page_values_with_page(req, "cells", cells, page)
+}
+
 /// A confirmation as `ui_geometry` reports it: rectangles, flags and the
 /// fixed labels of its buttons and link. The heading, the body, and a paste
 /// question's preview, counts, findings and policy text are derived from

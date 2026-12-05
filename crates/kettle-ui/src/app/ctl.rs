@@ -873,29 +873,7 @@ impl App {
         snap.capture(&t);
         drop(t);
 
-        let mut cells = Vec::with_capacity(snap.cells.len());
-        let display_off = snap.display_offset as i32;
-        for sc in &snap.cells {
-            let row = sc.line + display_off;
-            if row < 0 || row >= snap.screen_lines as i32 {
-                continue;
-            }
-            let flags = sc.flags.bits();
-            cells.push(serde_json::json!({
-                "row": row,
-                "col": sc.col,
-                "ch": if sc.is_card_placeholder() { ' ' } else { sc.c }.to_string(),
-                "underline": flags & CELL_FLAG_UNDERLINE != 0,
-                "double_underline": flags & CELL_FLAG_DOUBLE_UNDERLINE != 0,
-                "undercurl": flags & CELL_FLAG_UNDERCURL != 0,
-                "dotted_underline": flags & CELL_FLAG_DOTTED_UNDERLINE != 0,
-                "dashed_underline": flags & CELL_FLAG_DASHED_UNDERLINE != 0,
-                "any_underline": flags & CELL_FLAG_ALL_UNDERLINES != 0,
-                "strikeout": flags & CELL_FLAG_STRIKEOUT != 0,
-                "underline_color": sc.underline_color.is_some(),
-            }));
-        }
-        let mut response = ctl_page_values_with_page(req, "cells", cells, page);
+        let mut response = ctl_cells_page(req, &snap, page, ctl_cell_value);
         if let Some(result) = response.result.as_object_mut() {
             result.insert("pane".into(), pane.into());
             result.insert("cols".into(), snap.columns.into());
