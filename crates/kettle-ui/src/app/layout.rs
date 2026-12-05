@@ -789,13 +789,17 @@ impl App {
     }
 }
 
-/// `(row, column)` for IME composition and candidate placement of a cursor
-/// at grid `point`, in a view scrolled back `_display_offset` lines over
-/// `_screen_lines` rows.
+/// The viewport `(row, column)` for IME composition and candidate placement
+/// of a cursor at grid `point`, in a view scrolled back `display_offset`
+/// lines over `screen_lines` rows: its grid line moved by the offset, or
+/// `None` while the view is scrolled far enough that its row is out of it.
 pub(super) fn ime_cursor_cell(
     point: kettle_core::Point,
-    _display_offset: usize,
-    _screen_lines: usize,
+    display_offset: usize,
+    screen_lines: usize,
 ) -> Option<(usize, usize)> {
-    Some((point.line.0.max(0) as usize, point.column.0))
+    let row = point.line.0 + display_offset as i32;
+    (0..screen_lines as i32)
+        .contains(&row)
+        .then_some((row as usize, point.column.0))
 }

@@ -266,3 +266,36 @@ fn cancelled_modal_composition_allows_fresh_commit_only_input() {
         );
     }
 }
+
+/// The preedit and the OS candidate window sit on the cursor's row in the
+/// view the user sees: scrolled back, that row is the cursor's grid line
+/// moved down by the scrollback offset, and once the view is scrolled past
+/// the cursor there is no row to place them on.
+#[test]
+fn ime_area_follows_the_scrolled_view() {
+    use alacritty_terminal::{
+        Term, event::VoidListener, term::Config as TermConfig, vte::ansi::Processor,
+    };
+    use kettle_core::{Dimensions as _, Scroll};
+    let size = kettle_core::term::TermSize::new(20, 10);
+    let mut term = Term::new(TermConfig::default(), &size, VoidListener);
+    let mut parser: Processor = Processor::new();
+    for line in 0..40 {
+        parser.advance(&mut term, format!("history {line}\r\n").as_bytes());
+    }
+    let cell = |term: &Term<VoidListener>| {
+        let content = term.renderable_content();
+        super::ime_cursor_cell(
+            content.cursor.point,
+            content.display_offset,
+            term.grid().screen_lines(),
+        )
+    };
+    // Row 6, column 3 (1-based): grid line 5, column 2.
+    parser.advance(&mut term, b"\x1b[6;3H");
+    assert_eq!(cell(&term), Some((5, 2)));
+    term.scroll_display(Scroll::Delta(3));
+    assert_eq!(cell(&term), Some((8, 2)));
+    term.scroll_display(Scroll::Delta(10));
+    assert_eq!(cell(&term), None);
+}
