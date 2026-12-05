@@ -100,6 +100,16 @@ pub(crate) enum Stopped {
     OverFootprint,
 }
 
+impl Stopped {
+    pub(crate) fn failure(self) -> FailureCode {
+        match self {
+            Self::Exited(exit) => exit_failure(exit),
+            Self::OverFootprint => FailureCode::RenderResource,
+            Self::Killed | Self::Stuck => FailureCode::WorkerUnavailable,
+        }
+    }
+}
+
 enum Work<'a> {
     Render(&'a Job),
     Facts(&'a crate::FileFactsRequest),
@@ -466,9 +476,7 @@ pub(crate) fn refusal(code: FailureCode) -> FailureCode {
 pub(crate) fn startup_refusal_end(code: FailureCode, stopped: Stopped) -> FailureCode {
     match stopped {
         Stopped::Exited(WorkerExit::Code(_)) => startup_refusal(code),
-        Stopped::Exited(exit) => exit_failure(exit),
-        Stopped::OverFootprint => FailureCode::RenderResource,
-        Stopped::Killed | Stopped::Stuck => FailureCode::WorkerUnavailable,
+        stopped => stopped.failure(),
     }
 }
 
@@ -478,9 +486,7 @@ pub(crate) fn startup_refusal_end(code: FailureCode, stopped: Stopped) -> Failur
 pub(crate) fn refusal_end(code: FailureCode, stopped: Stopped) -> FailureCode {
     match stopped {
         Stopped::Exited(WorkerExit::Code(0)) => refusal(code),
-        Stopped::Exited(exit) => exit_failure(exit),
-        Stopped::OverFootprint => FailureCode::RenderResource,
-        Stopped::Killed | Stopped::Stuck => FailureCode::WorkerUnavailable,
+        stopped => stopped.failure(),
     }
 }
 
@@ -708,11 +714,7 @@ impl<'a> Running<'a> {
     /// [`Self::stop`] after something went wrong: the failure its exit names,
     /// or `WorkerUnavailable` when it had to be killed.
     pub(crate) fn stop_failure(&mut self) -> FailureCode {
-        match self.stop() {
-            Stopped::Exited(exit) => exit_failure(exit),
-            Stopped::OverFootprint => FailureCode::RenderResource,
-            Stopped::Killed | Stopped::Stuck => FailureCode::WorkerUnavailable,
-        }
+        self.stop().failure()
     }
 
     /// Kill the worker's process group now and reap it. One that will not
