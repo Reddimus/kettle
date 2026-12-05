@@ -694,15 +694,19 @@ type names:
 |---|---|---|
 | a file list of local files | `paste-files = on` | their quoted paths |
 | a file list of local files | `paste-files = off` | nothing |
-| a file list that is not all local files | either | the offer's text, if any |
+| a list of links or remote files | either | the offer's text, if any |
+| a list of local files mixed with links or remote files | `paste-files = on` | the offer's text, if any |
+| a list of local files mixed with links or remote files | `paste-files = off` | nothing |
 | a malformed or oversize file list | `paste-files = on` | nothing, and a notice |
 | a malformed or oversize file list | `paste-files = off` | nothing, and no notice |
 | a text type | | the text, through paste protection |
 | `image/png` and no text type | `paste-images = on` | the path of a re-encoded PNG |
 
 `text/uri-list` is read in preference to `x-special/gnome-copied-files`, which
-is the same list after a `copy` or `cut` line. `wayland::uri_list` holds the
-one rule a drop and a paste share. A list is *malformed*, and refused whole,
+is the same list after a `copy` or `cut` line. The vendored arboard URI
+classifier serves X11 clipboard lists, Wayland offers and Wayland drops.
+It accepts empty and `localhost` authorities for local paths. A received
+list is *malformed*, and refused whole,
 when it is not UTF-8, exceeds 1 MiB, has an entry over 16 KiB or one that is
 not a URI, has a local `file:` URI that is not exactly one absolute path (a
 bad escape, an encoded `/` or NUL, a `..` segment, a query, a fragment, user
@@ -728,12 +732,11 @@ Where and for how long a paste reads depends on the backend:
   deadline and no more, and a result that arrives late is dropped.
 - **X11.** arboard is asked on the window thread, one format after another:
   the file list, the text, then the image. Each read has its own two-second
-  deadline, and a text or image read that times out ends the paste, so a
-  stalling owner can hold the window for two of them, four seconds. A
-  file-list read that fails is treated as no list and the
-  paste goes on to the text, because on X11 a failure does not show a list
-  exists: xclip answers every request with its own type, and an owner may
-  leave a request it cannot serve unanswered.
+  deadline. A text or image timeout ends the paste. A failed file-list
+  transfer falls through to text because xclip answers every request with
+  its own type and other owners may leave unsupported requests unanswered.
+  When the URI list is received, its classification follows the offer
+  table above.
 - **macOS and Windows.** arboard is created and asked on the clipboard
   worker thread (`clipboard::worker`), in the same order. The formats of one
   paste share its deadline, two seconds, and once it has passed no further

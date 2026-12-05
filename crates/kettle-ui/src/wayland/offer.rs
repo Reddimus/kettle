@@ -9,7 +9,9 @@
 //! |---|---|---|
 //! | a file list of local files | `paste-files = on` | their paths |
 //! | a file list of local files | `paste-files = off` | nothing, not even the text copy of the paths |
-//! | a file list that is not all local files | either | the offer's text, if it has any |
+//! | a list of links or remote files | either | the offer's text, if it has any |
+//! | local files mixed with links or remote files | `paste-files = on` | the offer's text, if it has any |
+//! | local files mixed with links or remote files | `paste-files = off` | nothing |
 //! | a malformed or oversize file list | `paste-files = on` | a refusal |
 //! | a malformed or oversize file list | `paste-files = off` | nothing, and nothing is said |
 //! | a text type | | the text |
@@ -298,23 +300,15 @@ pub(crate) fn paste<O: Offered>(
         Held::Empty => return PasteContent::Text(Err(arboard::Error::ContentNotAvailable)),
     };
     if kinds.uri_list || kinds.gnome_copied_files {
-        match (file_list(&offer, kinds, transfer), want.files) {
-            (Ok(UriList::Local(paths)), true) => return PasteContent::Files(paths),
-            // The copied files are not pasted, and neither is the plain-text
-            // copy of their paths that a file manager adds beside the list.
-            (Ok(UriList::Local(_) | UriList::Foreign { local: true }), false) => {
-                return PasteContent::FilesOff;
-            }
-            // Links, remote files or nothing: not a file list to Kettle.
-            (Ok(UriList::Foreign { .. } | UriList::Empty), _) => {}
-            (Err(error), _) if error.kind() == ErrorKind::TimedOut => {
+        let list = match file_list(&offer, kinds, transfer) {
+            Ok(list) => list,
+            Err(error) if error.kind() == ErrorKind::TimedOut => {
                 return PasteContent::Text(Err(arboard::Error::Timeout));
             }
-            (Ok(UriList::Malformed) | Err(_), true) => {
-                return PasteContent::Refused(PasteRefusal::Files);
-            }
-            // Nothing is said about a list that would not have been pasted.
-            (Ok(UriList::Malformed) | Err(_), false) => return PasteContent::FilesOff,
+            Err(_) => UriList::Malformed,
+        };
+        if let Some(content) = crate::clipboard::uri_list_for_paste(list, want.files) {
+            return content;
         }
     }
     if kinds.text.is_some() {

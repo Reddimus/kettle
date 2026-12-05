@@ -16,7 +16,7 @@ use std::{
 	borrow::Cow,
 	cell::RefCell,
 	collections::{hash_map::Entry, HashMap},
-	path::{Path, PathBuf},
+	path::Path,
 	sync::{
 		atomic::{AtomicBool, Ordering},
 		Arc,
@@ -48,12 +48,12 @@ use x11rb::{
 #[cfg(feature = "image-data")]
 use super::{decode_pasted_png, encode_as_png};
 use super::{
-	into_unknown, paths_from_uri_list, paths_to_uri_list, LinuxClipboardKind, WaitConfig,
-	KDE_EXCLUSION_HINT, KDE_EXCLUSION_MIME,
+	into_unknown, paths_to_uri_list, LinuxClipboardKind, WaitConfig, KDE_EXCLUSION_HINT,
+	KDE_EXCLUSION_MIME,
 };
 #[cfg(feature = "image-data")]
 use crate::ImageData;
-use crate::{common::ScopeGuard, Error};
+use crate::{classify_file_uri_list, common::ScopeGuard, Error, FileUriList};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -1115,12 +1115,15 @@ impl Clipboard {
 		self.inner.write(data, selection, wait)
 	}
 
-	pub(crate) fn get_file_list(&self, selection: LinuxClipboardKind) -> Result<Vec<PathBuf>> {
+	pub(crate) fn get_classified_file_list(
+		&self,
+		selection: LinuxClipboardKind,
+	) -> Result<FileUriList> {
 		let result = read_paste(PasteFormat::Files, |bounds| {
 			self.inner.read_inner(&[self.inner.atoms.URI_LIST], selection, bounds)
 		})?;
 
-		Ok(paths_from_uri_list(result.bytes))
+		Ok(classify_file_uri_list(&result.bytes))
 	}
 
 	pub(crate) fn set_file_list(
@@ -1281,7 +1284,10 @@ fn read_property(
 mod incr_tests {
 	use super::*;
 	use std::io::Write;
+	use std::path::PathBuf;
 	use std::process::{Child, Command, Stdio};
+
+	static SELECTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 	/// Kills and reaps the clipboard owner however the test ends.
 	struct Owner(Child);
@@ -1308,6 +1314,7 @@ mod incr_tests {
 			eprintln!("SKIP: set KETTLE_X11_CLIPBOARD_TEST=1 on a private X server");
 			return;
 		}
+		let _selection = SELECTION.lock().unwrap();
 		// Far past any server's INCR threshold, so every request is INCR.
 		let text = "kettle paste line\n".repeat((16 << 20) / 18);
 		let mut owner = Owner(
@@ -1324,7 +1331,7 @@ mod incr_tests {
 		let clipboard = Clipboard::new().expect("X11 clipboard");
 
 		let started = Instant::now();
-		let files = clipboard.get_file_list(LinuxClipboardKind::Clipboard);
+		let files = clipboard.get_classified_file_list(LinuxClipboardKind::Clipboard);
 		let read = clipboard.get_text(LinuxClipboardKind::Clipboard);
 		let elapsed = started.elapsed();
 		drop(owner);
@@ -1332,5 +1339,27 @@ mod incr_tests {
 		assert!(files.is_err(), "text is not a file list");
 		assert_eq!(read.expect("the text after the refused file list").len(), text.len());
 		assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+	}
+
+	#[test]
+	fn an_x11_file_copy_reads_localhost_as_an_absolute_path() {
+		if std::env::var_os("KETTLE_X11_CLIPBOARD_TEST").as_deref() != Some("1".as_ref()) {
+			eprintln!("SKIP: set KETTLE_X11_CLIPBOARD_TEST=1 on a private X server");
+			return;
+		}
+		let _selection = SELECTION.lock().unwrap();
+		let mut owner = Owner(
+			Command::new("xclip")
+				.args(["-selection", "clipboard", "-quiet", "-t", "text/uri-list"])
+				.stdin(Stdio::piped())
+				.stdout(Stdio::null())
+				.stderr(Stdio::null())
+				.spawn()
+				.expect("start xclip"),
+		);
+		owner.0.stdin.take().unwrap().write_all(b"file://localhost/tmp/report.pdf\r\n").unwrap();
+		std::thread::sleep(Duration::from_millis(500));
+		let mut clipboard = crate::Clipboard::new().unwrap();
+		assert_eq!(clipboard.get().file_list().unwrap(), [PathBuf::from("/tmp/report.pdf")]);
 	}
 }

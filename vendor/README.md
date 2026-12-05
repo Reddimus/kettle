@@ -1014,10 +1014,13 @@ them.
 - Local changes (2026-11-17): disable default features only for the `env_logger`
   dev-dependency to remove unmaintained `humantime` (RUSTSEC-2026-0542) from the
   vendor validation graph; the retained tests need no logger features.
-- Patch: strip a URI-list line's CR terminator before percent decoding. Nautilus
-  supplies CRLF, which otherwise becomes an extra filename byte and triggers a
-  multiline paste prompt. Encoded `%0D` filename bytes remain intact.
-  The Linux and macOS image readers also use the current `image::ImageReader`
+- Patch: share Kettle's URI-list classifier across Linux clipboard backends
+  and native Wayland drops. `file://localhost` names an absolute local path,
+  foreign lists return no paths, and a received list is refused whole if
+  malformed or over the 1 MiB, 32-path, or 16 KiB-per-URI limit. CRLF line
+  endings are removed before decoding, and encoded `%0D` stays in the name.
+  The classifier uses the same `url` crate as the product.
+- Patch: the Linux and macOS image readers use the current `image::ImageReader`
   name for the same type, avoiding deprecated aliases in warnings-denied builds.
   macOS uses the current typed Core Graphics constructors and removes only
   redundant unsafe blocks; pixel layout and ownership remain unchanged.
@@ -1056,9 +1059,9 @@ them.
 - Validation: `just vendor-clipboard-check` formats and lints on the current OS.
   macOS round-trips native image pixels and text on a private named pasteboard
   without touching the clipboard.
-  Linux also runs the display-free CRLF/encoded-CR and pasted-PNG limit tests,
-  and the INCR regression against real xclip under `xvfb-run` when both tools are installed (PR CI
-  installs them). Nautilus copy/paste remains a separate native GNOME check.
+  Linux runs display-free URI and PNG limit tests, plus X11 local-file and
+  INCR regressions against xclip under `xvfb-run`. PR CI installs both tools.
+  Nautilus copy/paste remains a separate native GNOME check.
 
 Remove this copy and its root patch entry when a released arboard includes the
 CRLF decoder correction and reads INCR segments of any type, and Kettle bounds

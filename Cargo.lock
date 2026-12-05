@@ -324,6 +324,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
+ "url",
  "windows-sys 0.59.0",
  "x11rb",
 ]
