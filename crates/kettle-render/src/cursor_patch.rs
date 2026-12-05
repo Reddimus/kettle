@@ -1372,7 +1372,7 @@ fn cursor_glyph_ink(
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
             let physical = glyph.physical((left, top), 1.0);
-            let Some(image) = swash.get_image(fonts, physical.cache_key).as_ref() else {
+            let Some(image) = swash.get_image_uncached(fonts, physical.cache_key) else {
                 continue;
             };
             let placement = image.placement;
@@ -1440,6 +1440,7 @@ mod tests {
         assert_eq!(shifted.x1, original.x1);
         assert_eq!(shifted.y0, original.y0 + 12);
         assert_eq!(shifted.y1, original.y1 + 12);
+        assert!(swash.image_cache.is_empty(), "cursor ink retained a bitmap");
     }
 
     fn production_source() -> String {
