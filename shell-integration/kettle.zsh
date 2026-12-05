@@ -141,14 +141,32 @@ __kettle_correlation_arm() {
 }
 __kettle_correlation_newline() { LBUFFER+=$'\n'; }
 __kettle_correlation_tab() { LBUFFER+=$'\t'; }
+__kettle_correlation_inventory() {
+  local map
+  bindkey -lL main
+  for map in emacs viins vicmd; do bindkey -M "$map"; done
+}
+__kettle_correlation_register_widgets() {
+  zle -N __kettle_correlation_begin
+  zle -N __kettle_correlation_nibble
+  zle -N __kettle_correlation_arm
+  zle -N __kettle_correlation_newline
+  zle -N __kettle_correlation_tab
+}
 __kettle_correlation_install() {
   emulate -L zsh
   [[ -o interactive && -o zle ]] || return 1
-  case "$(bindkey -lL main)" in
+  local map digit binding expected inventory
+  inventory=$(__kettle_correlation_inventory)
+  case "${inventory%%$'\n'*}" in
     ('bindkey -A emacs main'|'bindkey -A viins main') ;;
     (*) return 1 ;;
   esac
-  local map digit binding expected
+  if [[ -n $__kettle_correlation_snapshot && $inventory == "$__kettle_correlation_snapshot" ]]; then
+    # ZLE widgets can be deleted or replaced without changing the keymap.
+    __kettle_correlation_register_widgets
+    return 0
+  fi
   for map in emacs viins vicmd; do
     # An enclosing range can occupy Ctrl+X without its inventory starting there.
     binding=$(bindkey -M "$map" $'\C-x')
@@ -169,11 +187,7 @@ __kettle_correlation_install() {
       fi
     done
   done
-  zle -N __kettle_correlation_begin
-  zle -N __kettle_correlation_nibble
-  zle -N __kettle_correlation_arm
-  zle -N __kettle_correlation_newline
-  zle -N __kettle_correlation_tab
+  __kettle_correlation_register_widgets
   for map in emacs viins vicmd; do
     bindkey -M "$map" $'\C-xh' __kettle_correlation_begin
     for digit in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
@@ -183,8 +197,10 @@ __kettle_correlation_install() {
     bindkey -M "$map" $'\C-xj' __kettle_correlation_newline
     bindkey -M "$map" $'\C-xk' __kettle_correlation_tab
   done
+  typeset -g __kettle_correlation_snapshot="$(__kettle_correlation_inventory)"
 }
 typeset -g __kettle_pending_token='' __kettle_command_token='' __kettle_active_token=''
+typeset -g __kettle_correlation_snapshot=''
 typeset -gi __kettle_correlation_enabled=0
 if __kettle_correlation_install; then __kettle_correlation_enabled=1; fi
 autoload -Uz add-zsh-hook

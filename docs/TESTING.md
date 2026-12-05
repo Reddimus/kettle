@@ -3581,6 +3581,19 @@ from shell callbacks: an owner macro containing the same text as the callback
 stays owned. The positive fixture installs the integration and revalidates it
 across repeated prompts; it fails with the old colon-rejecting guard.
 
+The re-scan fixture runs the Bash, Zsh and Fish prompt hooks three times with a
+counter around the shell's binding command. Unchanged bindings must not be
+installed again after the first prompt. An unrelated owner binding costs one
+reinstall, after which prompts skip it again, and a reserved chord the owner
+binds must bring `kettle=0` at the following prompt. Bash 3.2 has no `bind -X`
+and skips it. Zsh also restores a deleted or replaced Kettle widget on the
+next prompt, even when its key binding is unchanged.
+
+The PowerShell prompt-handler fixture counts `Where-Object` calls and
+key-handler reads through function proxies: one prompt reads the handlers
+once, filters none through a pipeline, and publishes key masks 0 to 3 for the
+four Tab and Shift+Tab ownership combinations.
+
 The Bash widget fixture runs a `bind -x` key at the prompt and then a command,
 and requires the one 133;C to come with the command. It starts the shell with
 `READLINE_LINE` in its environment, as Bash exports it to a shell a widget
