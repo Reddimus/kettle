@@ -14515,6 +14515,34 @@ split_horiz = <Control><Shift>j
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// GNU Stow and a manual `ln -s` make `~/.config/kettle` itself a link
+    /// into a dotfiles repository. The implicit config is read through it
+    /// rather than silently replaced by defaults.
+    #[cfg(unix)]
+    #[test]
+    fn config_load_follows_a_symlinked_config_directory() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let root = tempdir_for("config-directory-link");
+        let tracked = root.join("dotfiles/kettle");
+        let config_home = root.join(".config");
+        std::fs::create_dir_all(&tracked).unwrap();
+        std::fs::create_dir_all(&config_home).unwrap();
+        for dir in [&root.join("dotfiles"), &tracked, &config_home] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        write_private_fixture(&tracked.join("config"), "font-size = 17\n");
+        let namespace = config_home.join("kettle");
+        symlink("../dotfiles/kettle", &namespace).unwrap();
+        let path = namespace.join("config");
+
+        let loaded =
+            super::Config::read_from_with_trust(&path, super::ConfigTrust::VerifyDirectory)
+                .expect("the user's own config-directory link must be followed");
+        assert_eq!(loaded.config.font_size, 17.0);
+        assert_eq!(super::Config::load_from(&path).font_size, 17.0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn implicit_config_rejects_an_untrusted_directory_but_explicit_path_loads() {
