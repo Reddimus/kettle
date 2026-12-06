@@ -64,6 +64,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   records again, so 100,000 short lines took 3.78 s in a release build. They
   now take 0.014 s, close to the 0.010 s of history with no cap.
 
+- Terminal and tab text render on OpenGL 3.3 drivers that expose compute
+  shaders, including NVIDIA and Mesa.
+
 - The theme picker no longer hangs Kettle when a configured theme name
   contains an emoji such as U+2764 U+FE0F (❤️). The status line shortened
   names by a different width measure than the one that checked the fit, so a

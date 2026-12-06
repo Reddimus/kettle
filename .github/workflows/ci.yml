@@ -132,6 +132,14 @@ jobs:
       - run: cargo build --locked --workspace --all-targets
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
+      - name: OpenGL 3.3 glyph atlas bindings
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          MESA_GL_VERSION_OVERRIDE: "3.3"
+          MESA_GLSL_VERSION_OVERRIDE: "330"
+          KETTLE_REQUIRE_GPU: "1"
+        run: cargo test --locked -p kettle-render --lib capture::gl_capture_renders_grid_and_tab_text -- --exact --nocapture
       # The media protocol's stub worker is a feature-gated test fixture, so
       # the workspace commands above neither build nor exercise it. One
       # command per step: Windows runs steps in PowerShell, where a failing

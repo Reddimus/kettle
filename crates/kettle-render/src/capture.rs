@@ -288,6 +288,43 @@ pub fn capture_png_with_annotation(
     })
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn gl_capture_renders_grid_and_tab_text() {
+    let _guard = crate::gpu_tests::gpu_test_guard();
+    let instance = crate::gpu::gpu_instance_for_backends(wgpu::Backends::GL);
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        crate::headless_tests::no_gpu_adapter();
+        return;
+    };
+    eprintln!("GL screenshot adapter: {:?}", adapter.get_info());
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: live_device_limits(adapter.limits()),
+        ..Default::default()
+    }))
+    .expect("GL screenshot device");
+
+    let dir = kettle_test_support::private_tempdir("kettle-gl-glyphs-");
+    for (text_renderer, scene) in [
+        (TextRendererMode::Grid, "gl-grid-text"),
+        (TextRendererMode::Legacy, "gl-legacy-text"),
+    ] {
+        let cfg = Config {
+            text_renderer,
+            ..Config::default()
+        };
+        let shot = |name, dev| {
+            let out = dir.path().join(name);
+            capture_scene(&cfg, 96, 28, &out, DebugScene::Default, None, dev)
+                .expect("capture the default scene");
+            image::open(out).expect("screenshot PNG").to_rgba8()
+        };
+        let gpu = shot("gl.png", DeviceRef::gpu(&device, &queue));
+        let cpu = shot("cpu.png", DeviceRef::Cpu);
+        assert!(crate::visual_parity_tests::compare(scene, 1, &gpu, &cpu));
+    }
+}
+
 /// A `QuadPipeline::new` on `device`'s backend: a blending quad layer.
 fn quad_layer(device: DeviceRef<'_>, format: wgpu::TextureFormat) -> QuadLayer {
     match device {

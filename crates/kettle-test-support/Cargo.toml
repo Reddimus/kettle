@@ -17,4 +17,6 @@ log.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+hex = "0.4"
+sha2 = "0.11"
 toml.workspace = true
