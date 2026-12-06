@@ -522,9 +522,9 @@ fn a_videos_stills_come_from_the_decoder_the_parent_named() {
     );
 
     // With no external decoder: Linux has none; macOS tries Apple's, which
-    // cannot read this stand-in file.
+    // rejects this stand-in MP4 when loading its asset keys.
     let without = failure(if cfg!(target_os = "macos") {
-        FailureCode::UnsupportedContainer
+        FailureCode::RenderParse
     } else {
         FailureCode::BackendUnavailable
     });
@@ -847,8 +847,15 @@ fn audio_is_never_drawn() {
     let mut opus = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x13".to_vec();
     opus.extend(b"OpusHead\x01\x01\x38\x01\x80\xbb\x00\x00\x00\x00\x00");
     let dir = kettle_test_support::private_tempdir("kettle-worker-audio-");
-    // In a video's container, with no decoder to look inside.
-    let contained = if cfg!(target_os = "macos") {
+    // In a video's container, with no decoder to look inside: macOS tries
+    // AVFoundation on ISO BMFF (which rejects the stand-in M4A as unparseable)
+    // and leaves Ogg unsupported; Linux has no decoder for either.
+    let m4a_code = if cfg!(target_os = "macos") {
+        FailureCode::RenderParse
+    } else {
+        FailureCode::BackendUnavailable
+    };
+    let opus_code = if cfg!(target_os = "macos") {
         FailureCode::UnsupportedContainer
     } else {
         FailureCode::BackendUnavailable
@@ -857,8 +864,8 @@ fn audio_is_never_drawn() {
         ("tone.wav", wav, FailureCode::UnsupportedMedia),
         ("tone.mp3", mp3, FailureCode::UnsupportedMedia),
         ("tone.flac", flac, FailureCode::UnsupportedMedia),
-        ("tone.m4a", m4a, contained),
-        ("tone.opus", opus, contained),
+        ("tone.m4a", m4a, m4a_code),
+        ("tone.opus", opus, opus_code),
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, &bytes).unwrap();
@@ -2186,9 +2193,10 @@ fn a_session_needs_a_decoder_and_a_video() {
     let mut child = grouped_worker();
     handshake(&mut child);
     send(&mut child, &play_open(&clip, (64, 64), 0));
-    // macOS tries Apple's decoder, which cannot read the stand-in file.
+    // macOS tries Apple's decoder, which rejects the stand-in MP4 when loading
+    // its asset keys.
     let without = failure(if cfg!(target_os = "macos") {
-        FailureCode::UnsupportedContainer
+        FailureCode::RenderParse
     } else {
         FailureCode::BackendUnavailable
     });
