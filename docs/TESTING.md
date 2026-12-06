@@ -612,7 +612,7 @@ Use these to isolate a failure or validate the area you changed:
 | `just native-titlebar-self-test` | Native checker admission and diagnostic fixtures | Python; no desktop |
 | `just wayland-first-frame-self-test` | First-frame trace classification | Python; no compositor |
 | `just vm-launcher-test` | QEMU launcher's command and network boundary | Python; no guest disk |
-| `just script-fixture-self-test` | Live-probe timing and menu-capture ownership fixtures | Unix and Python; no desktop |
+| `just script-fixture-self-test` | Live-probe timing, menu-capture ownership, and CI workflow fixtures | Unix and Python; no desktop |
 | `just deny` | License, source, and ban policy for both lock graphs | cargo-deny |
 | `just audit` | RustSec scans of the product, vendor and fuzz graphs | cargo-audit and advisory database access |
 | `just lru-scope` | Reviewed dependency path for the advisory exception | Python, Cargo metadata |
@@ -2924,7 +2924,8 @@ It validates Justfile parsing and current-platform recipe visibility.
 It runs portable-pty tests/Clippy on each native OS, shell snippets in installed
 native interpreters, and the live-helper and Wayland-trace self-tests.
 
-The `build` job allows 60 minutes on Linux and Windows and 90 minutes on macOS.
+The `build` job allows 75 minutes on Linux, 60 minutes on Windows, and 90 minutes
+on macOS.
 The macOS budget covers cold-cache compilation, native helper suites and both
 optimized binaries. Its agent CLI smoke uses the release binary already built
 in that job, invoking the same script as `just agent-cli-smoke` without a second
