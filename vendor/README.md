@@ -1076,5 +1076,7 @@ The crates.io archive `wgpu-hal-30.0.2.crate` has SHA-256
 `a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff`.
 The published library sources, build script and licenses are retained.
 The examples, their manifest entries and the package lockfile are omitted.
+`src/auxil/renderdoc.rs` also guards `RENDERDOC_GetAPI`'s out-pointer against
+null before dereferencing it.
 The product workspace exercises the patch in
 `kettle-render`'s `gl_capture_renders_grid_and_tab_text` test.

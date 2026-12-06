@@ -84,11 +84,16 @@ impl RenderDoc {
             };
         let mut obj = ptr::null_mut();
         match unsafe { get_api(10401, &mut obj) } {
-            1 => RenderDoc::Available {
+            1 if !obj.is_null() => RenderDoc::Available {
                 api: RenderDocApi {
                     api: unsafe { *obj.cast::<renderdoc_sys::RENDERDOC_API_1_4_1>() },
                     lib: renderdoc_lib,
                 },
+            },
+            1 => RenderDoc::NotAvailable {
+                reason: format!(
+                    "Unable to get API from renderdoc library '{renderdoc_filename}': null API pointer"
+                ),
             },
             return_value => RenderDoc::NotAvailable {
                 reason: format!(
