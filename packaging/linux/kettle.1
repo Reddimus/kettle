@@ -270,7 +270,8 @@ regression tests in CI.
 .BI \-\-cols \ "N\fR, \fP\fB\-\-rows \ N"
 Override the rendered grid size (in cells) for
 .BR \-\-screenshot " / " \-\-screenshot-menu .
-Default 96x28.
+Default 96x28. The completion message shows the actual and requested sizes
+when the bounds or GPU texture limit affect the result.
 .TP
 .BI \-\-tab\-handoff \ PATH
 .B Deprecated
@@ -319,8 +320,9 @@ over-limit batch before dispatching any prefix.
 .BI \-\-remote\-file \ PATH
 Override the IPC drop path used by
 .B \-\-remote\-send " / " \-\-toggle .
-Default is the per-user state dir; useful when running multiple
-kettle instances each with their own remote-control endpoint.
+Default is
+.IR <config-dir>/remote.cmd .
+Give each kettle instance its own path when running multiple receivers.
 .TP
 .B \-\-toggle
 Show or hide the running kettle window. Bind a compositor, desktop, or OS
@@ -498,7 +500,8 @@ semantics.
 .TP
 .B \-\-check\-update
 Check the authenticated stable release feed once for a newer kettle version,
-print the result, and exit. This explicit command bypasses the background
+print the result to stdout, and exit. On failure, print the diagnostic to
+stderr and exit with status 1. This explicit command bypasses the background
 throttle and update policy.
 .TP
 .B \-\-update
@@ -534,12 +537,16 @@ Run
 .I CMD
 under a real PTY, headlessly, and stream its output to stdout (the
 non-interactive counterpart to the GUI). Propagates the child's exit code;
+.B 74
+when stdout cannot accept the complete stream,
 .B 124
 on a completed
 .BR \-\-timeout ,
 .B 125
 on an internal error or unverified teardown. On Unix, SIGTERM and SIGINT request
-bounded command-tree teardown and return 130 when verified (125 otherwise).
+bounded command-tree teardown and return
+.B 130
+when verified (125 otherwise).
 Normal completion preserves descendants that deliberately left the PTY
 session. Options:
 .B \-\-cols

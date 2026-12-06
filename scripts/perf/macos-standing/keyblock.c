@@ -144,9 +144,12 @@ int main(int argc, char **argv) {
 	char buf[64];
 	for (;;) {
         if (cursor) {
-            if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) return 1;
+            uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (now >= deadline) return 1;
+            // Wake by the deadline: a whole second's poll could overrun it.
+            uint64_t left_ms = (deadline - now + 999999) / 1000000;
             struct pollfd fds[] = {{control, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
-            int rc = poll(fds, 2, 1000);
+            int rc = poll(fds, 2, left_ms < 1000 ? (int)left_ms : 1000);
             if (rc < 0 && errno == EINTR) continue;
             if (rc < 0 || fds[0].revents & (POLLERR | POLLNVAL)
                 || fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;

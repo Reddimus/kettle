@@ -22,9 +22,11 @@ on:
 permissions:
   contents: read
 
+# Each event type queues on its own so weekly and manual runs do not cancel
+# each other. Only a pull request's newer push cancels its older run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   coverage:

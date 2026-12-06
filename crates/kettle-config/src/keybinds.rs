@@ -2379,6 +2379,85 @@ mod tests {
     }
 
     #[test]
+    fn getting_started_shortcuts_match_defaults() {
+        use Action::*;
+
+        let guide = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/GETTING-STARTED.md"
+        ));
+        let (_, table) = guide
+            .split_once("| Action | Shortcut |\n| --- | --- |\n")
+            .expect("Getting Started lost its shortcut table");
+        let rows = table
+            .lines()
+            .map(str::trim)
+            .take_while(|row| row.starts_with('|'));
+        assert!(rows.clone().next().is_some(), "shortcut table is empty");
+        let bindings = defaults();
+
+        for row in rows {
+            let (label, shortcuts) = row
+                .trim_matches('|')
+                .split_once('|')
+                .unwrap_or_else(|| panic!("invalid shortcut row: {row}"));
+            let label = label.trim();
+            let actions: &[Action] = match label {
+                "Split left / right" => &[SplitRight],
+                "Split top / bottom" => &[SplitDown],
+                "New tab" => &[NewTab],
+                "Close pane" => &[ClosePane],
+                "Close tab" => &[CloseTab],
+                "Focus pane in direction (Linux)" | "Focus pane in direction (macOS)" => {
+                    &[FocusUp, FocusDown, FocusLeft, FocusRight]
+                }
+                "Cycle panes" => &[FocusNext, FocusPrev],
+                "Resize focused split" => &[ResizeUp, ResizeDown, ResizeLeft, ResizeRight],
+                "Next / previous tab" => &[NextTab, PrevTab],
+                "Search screen + scrollback" => &[StartSearch],
+                "Settings" => &[OpenSettings],
+                "Command palette" => &[CommandPalette],
+                _ => panic!("no action mapping for shortcut row: {row}"),
+            };
+
+            for group in shortcuts.split(", or ") {
+                let platform = if label.ends_with("(macOS)") || group.contains("(macOS)") {
+                    "macos"
+                } else {
+                    "linux"
+                };
+                // defaults() selects the native keymap. CI runs both platforms.
+                let chords: Vec<_> = group.split('`').skip(1).step_by(2).collect();
+                let check = |chord: &str, action: &Action| {
+                    let trigger = parse_trigger(chord)
+                        .unwrap_or_else(|| panic!("invalid chord {chord} in {row}"));
+                    if std::env::consts::OS == platform {
+                        assert_eq!(bindings.get(&trigger), Some(action), "{chord} in {row}");
+                    }
+                };
+                if actions.len() == 4 {
+                    assert!(!chords.is_empty(), "missing arrow chord in {row}");
+                    for chord in chords {
+                        let prefix = chord
+                            .strip_suffix("Arrow")
+                            .unwrap_or_else(|| panic!("expected arrow chord in {row}"));
+                        for (direction, action) in
+                            ["Up", "Down", "Left", "Right"].into_iter().zip(actions)
+                        {
+                            check(&format!("{prefix}{direction}"), action);
+                        }
+                    }
+                } else {
+                    assert_eq!(chords.len(), actions.len(), "wrong chord count in {row}");
+                    for (chord, action) in chords.into_iter().zip(actions) {
+                        check(chord, action);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn readme_still_documents_how_to_move_between_panes() {
         // Complement to `readme_documented_chords_are_actually_bound`: catch
         // deleted pane-navigation rows inside the "Common keys" table itself.

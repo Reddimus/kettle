@@ -14,6 +14,18 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def cargo_recording_environment(directory, log):
+    cargo = directory / "cargo"
+    cargo.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['KETTLE_TEST_LOG']).write_text(json.dumps(sys.argv[1:]))\n"
+    )
+    cargo.chmod(0o755)
+    return {**os.environ, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
+            "KETTLE_TEST_LOG": str(log), "TEMP": str(directory)}
+
+
 @unittest.skipUnless(shutil.which("just"), "requires just")
 class JustRecipeTests(unittest.TestCase):
     def test_windows_titlebar_check_uses_python(self):
@@ -39,15 +51,7 @@ class JustRecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw)
             log = directory / "arguments.json"
-            cargo = directory / "cargo"
-            cargo.write_text(
-                f"#!{sys.executable}\nimport json, os, sys\n"
-                "from pathlib import Path\n"
-                "Path(os.environ['KETTLE_TEST_LOG']).write_text(json.dumps(sys.argv[1:]))\n"
-            )
-            cargo.chmod(0o755)
-            environment = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}",
-                           "KETTLE_TEST_LOG": str(log), "TEMP": raw}
+            environment = cargo_recording_environment(directory, log)
             for shell in ("sh", "pwsh"):
                 if not shutil.which(shell):
                     continue
@@ -68,6 +72,26 @@ class JustRecipeTests(unittest.TestCase):
                             )
                             self.assertEqual(result.returncode, 0, result.stderr)
                             self.assertEqual(json.loads(log.read_text())[-2:], [flag, output])
+
+    @unittest.skipUnless(os.name == "posix", "media-worker is a Unix recipe")
+    def test_release_artifacts_build_in_repo_target(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            log = directory / "arguments.json"
+            environment = cargo_recording_environment(directory, log)
+            environment["CARGO_TARGET_DIR"] = str(directory / "custom-target")
+            for recipe in ("release", "media-worker"):
+                with self.subTest(recipe=recipe):
+                    log.unlink(missing_ok=True)
+                    result = subprocess.run(
+                        ["just", recipe], cwd=ROOT, env=environment,
+                        capture_output=True, text=True, check=False, timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    arguments = json.loads(log.read_text())
+                    self.assertIn("--target-dir", arguments)
+                    start = arguments.index("--target-dir")
+                    self.assertEqual(arguments[start:start + 2], ["--target-dir", "target"])
 
 
 if __name__ == "__main__":

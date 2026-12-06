@@ -50,8 +50,18 @@ pub(crate) fn unix_socket_path_fits(path: &std::path::Path) -> bool {
 
 #[cfg(unix)]
 pub(crate) fn private_temp_socket_dir() -> std::path::PathBuf {
+    private_temp_dir_from(&std::env::temp_dir())
+}
+
+#[cfg(unix)]
+fn private_temp_dir_from(temp: &std::path::Path) -> std::path::PathBuf {
+    let temp = if temp.is_absolute() {
+        temp
+    } else {
+        std::path::Path::new("/tmp")
+    };
     // SAFETY: geteuid has no preconditions.
-    std::env::temp_dir().join(format!("kettle-{}", unsafe { libc::geteuid() }))
+    temp.join(format!("kettle-{}", unsafe { libc::geteuid() }))
 }
 
 #[cfg(unix)]
@@ -60,16 +70,13 @@ pub(crate) fn length_safe_unix_socket_path(
     private_temp_dir: &std::path::Path,
 ) -> std::path::PathBuf {
     let candidate = private_temp_dir.join(file);
-    if unix_socket_path_fits(&candidate) {
+    if candidate.is_absolute() && unix_socket_path_fits(&candidate) {
         return candidate;
     }
 
     // TMPDIR is user-controlled and can itself be too long. Both activation
     // and discovery use this fixed, uid-private second fallback.
-    let short = std::path::PathBuf::from("/tmp")
-        // SAFETY: geteuid has no preconditions.
-        .join(format!("kettle-{}", unsafe { libc::geteuid() }))
-        .join(file);
+    let short = private_temp_dir_from(std::path::Path::new("/tmp")).join(file);
     assert!(
         unix_socket_path_fits(&short),
         "built-in Unix socket fallback exceeds sun_path"
@@ -543,9 +550,36 @@ mod private_dir_chain_umask_tests {
 #[cfg(all(test, unix))]
 mod endpoint_dir_safety_tests {
     use super::unix_dir_is_safe_for_endpoint;
+    use std::path::Path;
 
     const STICKY_WORLD_WRITABLE: u32 = 0o41777;
     const PLAIN_WORLD_WRITABLE: u32 = 0o40777;
+
+    #[test]
+    fn socket_fallback_is_absolute_when_tmpdir_is_relative_or_empty() {
+        // SAFETY: geteuid has no preconditions.
+        let namespace = format!("kettle-{}", unsafe { libc::geteuid() });
+        let expected = Path::new("/tmp").join(&namespace);
+        for temp in ["", "rel/tmp"] {
+            assert_eq!(super::private_temp_dir_from(Path::new(temp)), expected);
+        }
+        assert_eq!(
+            super::private_temp_dir_from(Path::new("/custom/tmp")),
+            Path::new("/custom/tmp").join(namespace)
+        );
+    }
+
+    #[test]
+    fn socket_fallback_rejects_a_relative_candidate_that_fits() {
+        let socket = "ctl-test.sock";
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let expected = Path::new("/tmp").join(format!("kettle-{uid}")).join(socket);
+        assert_eq!(
+            super::length_safe_unix_socket_path(socket, Path::new("rel/tmp")),
+            expected
+        );
+    }
 
     #[test]
     fn an_existing_writable_endpoint_directory_is_rejected() {
