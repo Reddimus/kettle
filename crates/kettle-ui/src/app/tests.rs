@@ -84,6 +84,7 @@ use kettle_render::{ContextMenuRow, FrameOutcome, PaneSnapshot};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 pub(super) fn title_test_config() -> kettle_config::Config {
     kettle_config::Config {
@@ -105,32 +106,104 @@ pub(super) fn title_test_argv() -> Vec<String> {
     }
 }
 
-pub(super) fn title_test_split_mux() -> (Mux, u64, u64) {
+fn retry_fixture_pty_open(
+    mut open: impl FnMut() -> anyhow::Result<()>,
+    delays: impl IntoIterator<Item = Duration>,
+) -> anyhow::Result<()> {
+    for delay in delays {
+        let Err(error) = open() else { return Ok(()) };
+        // portable-pty embeds the Debug form of the OS error in its openpty error.
+        let enxio = std::io::Error::from_raw_os_error(6); // Darwin ENXIO
+        if error.root_cause().to_string() != format!("failed to openpty: {enxio:?}") {
+            return Err(error);
+        }
+        eprintln!("retrying fixture pane open after {delay:?}: {error:#}");
+        std::thread::sleep(delay);
+    }
+    open()
+}
+
+/// Open a fixture tab, or split the focused pane in the given direction.
+#[track_caller]
+pub(super) fn spawn_test_pane(mux: &mut Mux, split: Option<Dir>) -> u64 {
     let cfg = title_test_config();
     let argv = title_test_argv();
     let waker: kettle_core::Waker = Arc::new(|| {});
+    let retries = if cfg!(target_os = "macos") { 8 } else { 0 };
+    let delays = (0..retries).map(|i| Duration::from_millis(20 << i));
+    retry_fixture_pty_open(
+        || match split {
+            Some(dir) => {
+                mux.split_with(dir, &cfg, 80, 24, 8, 16, waker.clone(), argv.clone(), None)
+            }
+            None => mux.new_tab_with(&cfg, 80, 24, 8, 16, waker.clone(), &argv, None),
+        },
+        delays,
+    )
+    .expect("spawn fixture pane");
+    mux.active_focus().expect("new fixture pane id")
+}
+
+#[test]
+fn fixture_pty_open_recovers_from_enxio_and_propagates_other_failures() {
+    fn failure(operation: &str, errno: i32) -> anyhow::Error {
+        anyhow::anyhow!(
+            "{operation}: {:?}",
+            std::io::Error::from_raw_os_error(errno)
+        )
+    }
+    let delays = [Duration::ZERO; 2];
+    let mut attempts = 0;
+    retry_fixture_pty_open(
+        || {
+            attempts += 1;
+            if attempts <= 2 {
+                Err(failure("failed to openpty", 6))
+            } else {
+                Ok(())
+            }
+        },
+        delays,
+    )
+    .unwrap();
+    assert_eq!(attempts, 3);
+
+    for (operation, errno, expected_attempts) in [
+        ("failed to openpty", 6, 3),
+        ("failed to openpty", 13, 1),
+        ("failed to spawn child", 6, 1),
+    ] {
+        let mut attempts = 0;
+        let error = retry_fixture_pty_open(
+            || {
+                attempts += 1;
+                Err(failure(operation, errno).context(format!("attempt {attempts}")))
+            },
+            delays,
+        )
+        .unwrap_err();
+        assert_eq!(attempts, expected_attempts);
+        assert_eq!(error.to_string(), format!("attempt {expected_attempts}"));
+        assert_eq!(
+            error.root_cause().to_string(),
+            failure(operation, errno).to_string()
+        );
+    }
+}
+
+pub(super) fn title_test_split_mux() -> (Mux, u64, u64) {
     let mut mux = Mux::new();
-    mux.new_tab_with(&cfg, 80, 24, 8, 16, waker.clone(), &argv, None)
-        .expect("spawn title target pane");
-    let target = mux.active_focus().expect("target pane id");
-    mux.split_with(Dir::Horizontal, &cfg, 80, 24, 8, 16, waker, argv, None)
-        .expect("spawn title sibling pane");
-    let sibling = mux.active_focus().expect("sibling pane id");
+    let target = spawn_test_pane(&mut mux, None);
+    let sibling = spawn_test_pane(&mut mux, Some(Dir::Horizontal));
     assert!(mux.focus_pane(target));
     (mux, target, sibling)
 }
 
 pub(super) fn title_test_tab_mux(count: usize) -> (Mux, Vec<u64>) {
-    let cfg = title_test_config();
-    let argv = title_test_argv();
-    let waker: kettle_core::Waker = Arc::new(|| {});
     let mut mux = Mux::new();
-    let mut panes = Vec::new();
-    for _ in 0..count {
-        mux.new_tab_with(&cfg, 80, 24, 8, 16, waker.clone(), &argv, None)
-            .expect("spawn title test tab");
-        panes.push(mux.active_focus().expect("tab pane id"));
-    }
+    let panes = (0..count)
+        .map(|_| spawn_test_pane(&mut mux, None))
+        .collect();
     (mux, panes)
 }
 
