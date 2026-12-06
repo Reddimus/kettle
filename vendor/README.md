@@ -5,7 +5,7 @@ here only when a released dependency has a correctness defect on Kettle's
 supported path and no fixed upstream release is available.
 
 The patched packages remain outside the product workspace, but
-`vendor/Cargo.toml` groups them, except `cosmic-text` (see its section),
+`vendor/Cargo.toml` groups them, except `cosmic-text` and `wgpu-hal` (see their sections),
 into a validation-only workspace.
 `vendor/Cargo.lock` is committed so direct package tests never resolve a fresh
 dependency graph; package-local `Cargo.lock` files and `target/` directories
@@ -1061,3 +1061,22 @@ them.
 Remove this copy and its root patch entry when a released arboard includes the
 CRLF decoder correction and reads INCR segments of any type, and Kettle bounds
 the paste reads and the PNG decode on its own side.
+
+## `wgpu-hal` 30.0.2
+
+The OpenGL backend must assign texture units after linking when Naga emits
+GLSL without explicit resource bindings. OpenGL 3.3 drivers can advertise
+`GL_ARB_compute_shader` while using GLSL 330. Inferring binding support from
+that extension leaves the grid and tab text sampling the color atlas for mask
+glyphs. The local change uses Naga's own GLSL version check. As of
+2026-12-05, upstream 31.0.1 still uses the compute check. Remove the patch
+once the resolved release uses the emitted shader's binding capabilities.
+
+The crates.io archive `wgpu-hal-30.0.2.crate` has SHA-256
+`a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff`.
+The published library sources, build script and licenses are retained.
+The examples, their manifest entries and the package lockfile are omitted.
+`src/auxil/renderdoc.rs` also guards `RENDERDOC_GetAPI`'s out-pointer against
+null before dereferencing it.
+The product workspace exercises the patch in
+`kettle-render`'s `gl_capture_renders_grid_and_tab_text` test.

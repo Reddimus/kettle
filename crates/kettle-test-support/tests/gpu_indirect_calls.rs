@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 /// Whether `ident` names an indirect wgpu call: `draw_indirect`,
 /// `draw_indexed_indirect`, `dispatch_workgroups_indirect`, or one of the
 /// `multi_draw_*` calls, `_count` variants included.
@@ -52,6 +54,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn no_crate_issues_an_indirect_gpu_call() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = Vec::new();
+    let hal = root.join("vendor/wgpu-hal-30.0.2");
+    let mut hal_implementations = Sha256::new();
     for tree in ["crates", "vendor"] {
         let mut files = Vec::new();
         rust_files(&root.join(tree), &mut files);
@@ -60,10 +64,23 @@ fn no_crate_issues_an_indirect_gpu_call() {
             "{tree}/ has only {} Rust files; the scan is not looking at the workspace",
             files.len()
         );
+        files.sort();
         for file in files {
             let src = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-            for (line, ident) in indirect_calls(&src) {
+            let calls = indirect_calls(&src);
+            if !calls.is_empty()
+                && let Ok(path) = file.strip_prefix(&hal)
+            {
+                // The HAL implements the indirect API. Pin every matching source
+                // to the published crate so additions and edits still fail.
+                hal_implementations.update(path.to_str().unwrap().replace('\\', "/"));
+                hal_implementations.update([0]);
+                hal_implementations.update(src.as_bytes());
+                hal_implementations.update([0]);
+                continue;
+            }
+            for (line, ident) in calls {
                 found.push(format!(
                     "{}:{line}: {ident}",
                     file.strip_prefix(&root).unwrap_or(&file).display()
@@ -71,6 +88,11 @@ fn no_crate_issues_an_indirect_gpu_call() {
             }
         }
     }
+    assert_eq!(
+        hex::encode(hal_implementations.finalize()),
+        "b6045a4bd72015cbd4c3eea969712e2770b50d0b61c3bfc55cf4f7925aab71c3",
+        "the HAL sources naming indirect GPU calls differ from wgpu-hal 30.0.2",
+    );
     assert!(
         found.is_empty(),
         "indirect GPU calls need wgpu's VALIDATION_INDIRECT_CALL back on in \

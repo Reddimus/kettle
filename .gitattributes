@@ -41,3 +41,7 @@ docs/licenses/merman/*/LICENSE* -text
 docs/licenses/merman/*/LICENSES/** -text
 docs/licenses/merman/*/THIRD_PARTY_NOTICES.md -text
 docs/licenses/merman/*/THIRD_PARTY_LICENSES/** -text
+
+# Preserve upstream line endings for the vendored Vulkan source and GLES shaders.
+vendor/wgpu-hal-30.0.2/src/vulkan/descriptor.rs -text whitespace=cr-at-eol
+vendor/wgpu-hal-30.0.2/src/gles/shaders/* -text
