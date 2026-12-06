@@ -44,10 +44,16 @@ updates:
       pdf-renderer-family:
         patterns:
           - "hayro*"
+      # Keep the renderer and usvg's exact-pinned companion crates together.
       svg-renderer-family:
         patterns:
           - "resvg"
           - "usvg"
+          - "roxmltree"
+          - "xmlwriter"
+          - "skrifa"
+          - "unicode-script"
+          - "simplecss"
       # Bundle non-breaking bumps so a slow review week doesn't pile up
       # 15 PRs. Major bumps stay on their own so we can weigh each one.
       cargo-patch-and-minor:
@@ -63,6 +69,11 @@ updates:
           - "hayro*"
           - "resvg"
           - "usvg"
+          - "roxmltree"
+          - "xmlwriter"
+          - "skrifa"
+          - "unicode-script"
+          - "simplecss"
         update-types:
           - patch
           - minor

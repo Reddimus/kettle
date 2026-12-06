@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::tests::spawn_test_pane;
+use crate::mux::Dir;
 use kettle_config::BroadcastDefault;
 
 const DEFAULTS: [BroadcastDefault; 3] = [
@@ -523,26 +525,9 @@ fn the_right_click_menu_has_the_broadcast_submenu() {
 /// One window: a tab of three panes (the focused `sender`, `grouped` in
 /// "fleet" and `loose` in no group) and a second tab with `other`.
 fn broadcast_role_window() -> (WindowState, [u64; 4]) {
-    let cfg = crate::app::tests::title_test_config();
-    let argv = crate::app::tests::title_test_argv();
-    let waker: kettle_core::Waker = std::sync::Arc::new(|| {});
     let (mut mux, sender, grouped) = crate::app::tests::title_test_split_mux();
-    mux.split_with(
-        crate::mux::Dir::Vertical,
-        &cfg,
-        80,
-        24,
-        8,
-        16,
-        waker.clone(),
-        argv.clone(),
-        None,
-    )
-    .expect("spawn a third pane");
-    let loose = mux.active_focus().expect("third pane id");
-    mux.new_tab_with(&cfg, 80, 24, 8, 16, waker, &argv, None)
-        .expect("spawn a second tab");
-    let other = mux.active_focus().expect("second tab's pane id");
+    let loose = spawn_test_pane(&mut mux, Some(Dir::Vertical));
+    let other = spawn_test_pane(&mut mux, None);
     assert!(mux.focus_pane(sender));
     mux.panes.get_mut(&grouped).unwrap().group_name = Some("fleet".into());
     (WindowState::new(1, mux), [sender, grouped, loose, other])
@@ -854,17 +839,7 @@ fn the_reach_of_a_group_broadcast_changes_with_every_event_that_moves_outlines()
     let (focused, [sender, _, _, _]) = broadcast_role_window();
     let (mut mux, member, bystander) = crate::app::tests::title_test_split_mux();
     // A second tab stays behind when the split tab moves away.
-    mux.new_tab_with(
-        &crate::app::tests::title_test_config(),
-        80,
-        24,
-        8,
-        16,
-        std::sync::Arc::new(|| {}),
-        &crate::app::tests::title_test_argv(),
-        None,
-    )
-    .expect("spawn a second tab");
+    spawn_test_pane(&mut mux, None);
     let other = WindowState::new(2, mux);
     let (mux, _) = crate::app::tests::title_test_tab_mux(1);
     let third = WindowState::new(3, mux);
@@ -952,9 +927,6 @@ fn the_reach_of_a_group_broadcast_changes_with_every_event_that_moves_outlines()
 #[test]
 fn the_outlined_panes_are_the_panes_broadcast_input_reaches() {
     use std::collections::HashSet;
-    let cfg = crate::app::tests::title_test_config();
-    let argv = crate::app::tests::title_test_argv();
-    let waker: kettle_core::Waker = std::sync::Arc::new(|| {});
     let visible = |ws: &WindowState| -> HashSet<u64> {
         ws.mux
             .layout(
@@ -1015,20 +987,7 @@ fn the_outlined_panes_are_the_panes_broadcast_input_reaches() {
         ws.mux.panes.get_mut(&other).unwrap().group_name = Some("fleet".into());
         ws.mux.broadcast = scope.clone();
         check(&mut ws, "the first layout");
-        ws.mux
-            .split_with(
-                crate::mux::Dir::Horizontal,
-                &cfg,
-                80,
-                24,
-                8,
-                16,
-                waker.clone(),
-                argv.clone(),
-                None,
-            )
-            .expect("split");
-        let split = ws.mux.active_focus().expect("the new pane");
+        let split = spawn_test_pane(&mut ws.mux, Some(Dir::Horizontal));
         check(&mut ws, "a split");
         ws.mux.panes.get_mut(&split).unwrap().group_name = Some("fleet".into());
         check(&mut ws, "a group-name edit");
