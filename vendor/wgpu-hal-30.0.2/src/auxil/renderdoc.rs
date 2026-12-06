@@ -83,22 +83,26 @@ impl RenderDoc {
                 }
             };
         let mut obj = ptr::null_mut();
-        match unsafe { get_api(10401, &mut obj) } {
-            1 if !obj.is_null() => RenderDoc::Available {
-                api: RenderDocApi {
-                    api: unsafe { *obj.cast::<renderdoc_sys::RENDERDOC_API_1_4_1>() },
-                    lib: renderdoc_lib,
-                },
-            },
-            1 => RenderDoc::NotAvailable {
-                reason: format!(
-                    "Unable to get API from renderdoc library '{renderdoc_filename}': null API pointer"
-                ),
-            },
-            return_value => RenderDoc::NotAvailable {
+        let return_value = unsafe { get_api(10401, &mut obj) };
+        if return_value != 1 {
+            return RenderDoc::NotAvailable {
                 reason: format!(
                     "Unable to get API from renderdoc library '{renderdoc_filename}': {return_value}"
                 ),
+            };
+        }
+        let Some(&api) = (unsafe { obj.cast::<renderdoc_sys::RENDERDOC_API_1_4_1>().as_ref() })
+        else {
+            return RenderDoc::NotAvailable {
+                reason: format!(
+                    "Unable to get API from renderdoc library '{renderdoc_filename}': null API pointer"
+                ),
+            };
+        };
+        RenderDoc::Available {
+            api: RenderDocApi {
+                api,
+                lib: renderdoc_lib,
             },
         }
     }
