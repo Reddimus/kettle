@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kettle_config::UpdatePolicy;
 use kettle_update::decision::{Decision, Latest, Policy, decide};
-use kettle_update::{CheckOutcome, FeedClient, InstallSnapshot};
+use kettle_update::{CheckOutcome, FeedClient, InstallSnapshot, UpdateError};
 use serde::{Deserialize, Serialize};
 use winit::event_loop::EventLoopProxy;
 
@@ -798,8 +798,15 @@ pub fn record_dismissed(tag: &str) {
         });
 }
 
-pub fn run_blocking_check(current: &str) -> String {
-    match FeedClient::new().check(current) {
+pub fn run_blocking_check(current: &str) -> Result<String, String> {
+    check_report(FeedClient::new().check(current), current)
+}
+
+fn check_report(
+    outcome: Result<CheckOutcome, UpdateError>,
+    current: &str,
+) -> Result<String, String> {
+    match outcome {
         Ok(CheckOutcome::UpdateAvailable(update)) => {
             with_locked_cache(|cache| {
                 cache.last_check = now_secs();
@@ -812,13 +819,13 @@ pub fn run_blocking_check(current: &str) -> String {
             } else {
                 "update through the package manager or installer that owns this executable"
             };
-            format!(
+            Ok(format!(
                 "update available: {} (you have {current}) - {guidance}\n  {}",
                 update.tag, update.release_url
-            )
+            ))
         }
-        Ok(CheckOutcome::UpToDate { .. }) => format!("kettle {current} is up to date"),
-        Err(error) => format!("could not check for updates: {error}"),
+        Ok(CheckOutcome::UpToDate { .. }) => Ok(format!("kettle {current} is up to date")),
+        Err(error) => Err(format!("could not check for updates: {error}")),
     }
 }
 
@@ -834,6 +841,15 @@ mod tests {
 
     /// The daily default (`update-check-interval-hours = 24`) in seconds.
     const DAY: u64 = 24 * 60 * 60;
+
+    #[test]
+    fn check_update_failure_is_an_error() {
+        let error = super::check_report(Err(UpdateError::InvalidSignature), "1.0.0").unwrap_err();
+        assert_eq!(
+            error,
+            "could not check for updates: the update manifest signature is invalid"
+        );
+    }
 
     #[test]
     fn queued_update_uses_dismissal_recorded_after_the_check() {

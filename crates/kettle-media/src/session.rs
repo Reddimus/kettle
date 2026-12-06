@@ -443,9 +443,7 @@ fn end(inner: &Inner, worker: &mut Running<'_>, event: Result<Said, Wait>) {
                     *state = PlayState::Ended;
                 }
             }),
-            Stopped::Exited(exit) => inner.fail(lifecycle::exit_failure(exit)),
-            Stopped::OverFootprint => inner.fail(FailureCode::RenderResource),
-            Stopped::Killed | Stopped::Stuck => inner.fail(FailureCode::WorkerUnavailable),
+            stopped => inner.fail(stopped.failure()),
         },
         Ok(Said::Refused(code)) => inner.fail(lifecycle::refusal_end(code, worker.stop())),
         Err(Wait::OverFootprint) => {

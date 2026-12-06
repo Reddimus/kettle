@@ -612,7 +612,7 @@ Use these to isolate a failure or validate the area you changed:
 | `just native-titlebar-self-test` | Native checker admission and diagnostic fixtures | Python; no desktop |
 | `just wayland-first-frame-self-test` | First-frame trace classification | Python; no compositor |
 | `just vm-launcher-test` | QEMU launcher's command and network boundary | Python; no guest disk |
-| `just script-fixture-self-test` | Live-probe timing and menu-capture ownership fixtures | Unix and Python; no desktop |
+| `just script-fixture-self-test` | Live-probe timing, menu-capture ownership, and CI workflow fixtures | Unix and Python; no desktop |
 | `just deny` | License, source, and ban policy for both lock graphs | cargo-deny |
 | `just audit` | RustSec scans of the product, vendor and fuzz graphs | cargo-audit and advisory database access |
 | `just lru-scope` | Reviewed dependency path for the advisory exception | Python, Cargo metadata |
@@ -846,6 +846,14 @@ checks a junction replaceable through an Everyone-writable parent. File-symlink
 tests report a skip when Windows does not grant the required privilege; the
 junction test still runs without that privilege. The supplementary-group query
 test simulates 257 groups without changing the process credentials.
+
+On Unix, `kettle-state`'s `private_file_apis_follow_the_users_own_directory_link`
+reads and writes private files through a symlinked `~/.config/kettle`, absolute
+and relative. `private_helpers_refuse_unsafe_targets_of_the_users_directory_link`
+refuses such a link to a file, through a second link, behind a group-writable
+directory, stepping back out of one with `..`, or with two names;
+`private_helpers_reject_untrusted_symlink_ancestors_before_mutating` refuses one
+in a group-writable directory.
 
 ### The account's control registry
 
@@ -2916,7 +2924,8 @@ It validates Justfile parsing and current-platform recipe visibility.
 It runs portable-pty tests/Clippy on each native OS, shell snippets in installed
 native interpreters, and the live-helper and Wayland-trace self-tests.
 
-The `build` job allows 60 minutes on Linux and Windows and 90 minutes on macOS.
+The `build` job allows 75 minutes on Linux, 60 minutes on Windows, and 90 minutes
+on macOS.
 The macOS budget covers cold-cache compilation, native helper suites and both
 optimized binaries. Its agent CLI smoke uses the release binary already built
 in that job, invoking the same script as `just agent-cli-smoke` without a second

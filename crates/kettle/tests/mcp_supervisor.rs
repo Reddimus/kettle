@@ -97,6 +97,23 @@ impl Drop for Peer {
 }
 
 #[test]
+fn kettle_run_empty_cwd_is_an_internal_error_with_diagnostic() {
+    let mut peer = Peer::new();
+    peer.run(1, json!({"command": ["true"], "cwd": ""}));
+    let reply = peer.reply();
+    let result = &reply["result"];
+    assert_eq!(result["structuredContent"]["exit_code"], 125, "{reply}");
+    assert_eq!(result["isError"], true, "{reply}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("invalid --cwd"),
+        "{reply}"
+    );
+}
+
+#[test]
 fn mcp_capture_matches_internal_in_process_capture() {
     let mut peer = Peer::new();
     let directory = tempfile::tempdir().unwrap();
