@@ -527,6 +527,16 @@ struct PtyInputQueue {
     waker: Waker,
 }
 
+fn write_when_room(stdin: &mut kettle_core::PtyStdin, bytes: &[u8]) -> Result<usize> {
+    let written = stdin.try_write(bytes)?;
+    if written != 0 {
+        return Ok(written);
+    }
+    // Readiness wakes the writer as soon as the child drains its input.
+    stdin.wait_writable(Duration::from_millis(25))?;
+    stdin.try_write(bytes)
+}
+
 impl PtyInputQueue {
     fn new(term: &Terminal, waker: Waker) -> Result<Self> {
         let (user_tx, user_rx) =
@@ -552,15 +562,7 @@ impl PtyInputQueue {
                     &worker_stop,
                     &worker_waker,
                     &worker_backpressured,
-                    |bytes| {
-                        // Retry when the PTY has room, up to the worker's 1 ms backoff.
-                        let written = pty_stdin.try_write(bytes)?;
-                        if written != 0 {
-                            return Ok(written);
-                        }
-                        pty_stdin.wait_writable(Duration::from_millis(1))?;
-                        pty_stdin.try_write(bytes)
-                    },
+                    |bytes| write_when_room(&mut pty_stdin, bytes),
                 );
             })
             .context("cannot spawn PTY input worker")?;
@@ -1154,6 +1156,11 @@ pub struct Pane {
     /// and could drop a fast pane before its final bytes or `exit-action`
     /// policy are applied.
     pub exit_observed: bool,
+    /// When this pane's program was spawned.
+    pub(crate) spawned_at: std::time::Instant,
+    /// The delay `exit-action = restart` waited before spawning this pane,
+    /// when it did.
+    pub(crate) restart_backoff: Option<std::time::Duration>,
     /// Windows ConPTY close was started after the direct child exited but EOF
     /// did not arrive within the bounded drain window. Unix enforces the same
     /// bound in its pollable PTY pump.
@@ -2965,6 +2972,8 @@ impl Mux {
                 close_on_success: false,
                 held_child_reaped: false,
                 exit_observed: false,
+                spawned_at: std::time::Instant::now(),
+                restart_backoff: None,
                 #[cfg(windows)]
                 pty_output_close_phase: PtyOutputClosePhase::NotStarted,
                 last_output_generation: None,
@@ -7878,6 +7887,72 @@ mod node_tests {
 
         drop(user_rx);
         drop(reply_rx);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_pty_waits_for_capacity_before_retrying() {
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let term = Terminal::new(
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                "stty raw -echo && : > \"$1\" && exec sleep 30".into(),
+                "sh".into(),
+                ready.to_str().unwrap().into(),
+            ],
+            None,
+            0,
+            80,
+            24,
+            8,
+            16,
+            false,
+            CursorShape::Block,
+            None,
+            tx,
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        let mut stdin = term.stdin_handle().unwrap();
+        let start = Instant::now();
+        while !ready.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "raw PTY setup timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let bytes = [b'x'; 4096];
+        // Wait through early readiness while the kernel moves bytes from
+        // the master into the slave's line discipline.
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "PTY did not fill"
+            );
+            if stdin.try_write(&bytes).unwrap() == 0 {
+                let at = Instant::now();
+                stdin.wait_writable(Duration::from_millis(50)).unwrap();
+                if at.elapsed() >= Duration::from_millis(45) {
+                    break;
+                }
+            }
+        }
+        let at = Instant::now();
+        let n = write_when_room(&mut stdin, &bytes).unwrap();
+        let elapsed = at.elapsed();
+        drop(stdin);
+        term.kill().unwrap();
+        assert_eq!(n, 0);
+        assert!(
+            elapsed >= Duration::from_millis(20),
+            "stalled write retried after {elapsed:?}"
+        );
     }
 
     #[test]

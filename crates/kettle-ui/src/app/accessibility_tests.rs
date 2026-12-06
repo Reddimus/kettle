@@ -4500,3 +4500,31 @@ fn the_accessibility_key_follows_what_picker_rows_are_bound_to() {
         assert!(source.contains(part), "{part}");
     }
 }
+
+/// A command mark's tick keeps its node id while its row stays in history,
+/// however often output rebuilds the tree, as the text rows keep theirs:
+/// an assistive-technology cursor on a tick does not lose its place. Ids
+/// are unique within a pane, also for marks that share a row, and differ
+/// between panes.
+#[test]
+fn command_mark_nodes_keep_their_ids_across_output() {
+    use super::accessibility::command_mark_accessibility_ids;
+    use kettle_core::term::CommandMark;
+    let marks = [
+        CommandMark { row: 3, exit_code: 0 },
+        CommandMark { row: 9, exit_code: 1 },
+        CommandMark { row: 9, exit_code: 2 },
+        CommandMark { row: 14, exit_code: 0 },
+    ];
+    let first = command_mark_accessibility_ids(7, &marks);
+    assert_eq!(first, command_mark_accessibility_ids(7, &marks));
+    assert_eq!(
+        first.iter().collect::<HashSet<_>>().len(),
+        marks.len(),
+        "{first:?}"
+    );
+    // The oldest mark leaving history leaves the others' ids as they were.
+    assert_eq!(command_mark_accessibility_ids(7, &marks[1..]), first[1..]);
+    let other = command_mark_accessibility_ids(8, &marks);
+    assert!(other.iter().all(|id| !first.contains(id)), "{other:?}");
+}

@@ -229,12 +229,6 @@ impl App {
         });
     }
 
-    /// Scan every pane's recent output for configured
-    /// trigger patterns. On the first match in this tick, raise the
-    /// OS window's attention indicator (taskbar flash / dock bounce
-    /// / WM_HINTS urgency) — but only if the window isn't focused,
-    /// AND throttle to one fire per 2 seconds so a build script
-    /// printing 100 error lines doesn't pulse the taskbar 100×.
     /// Agent-first A2: drain the control-server channel and
     /// dispatch each message on the main thread (the only place `ws.mux` is
     /// touched). Mirrors `drain_remote_commands` but with per-connection
@@ -873,29 +867,7 @@ impl App {
         snap.capture(&t);
         drop(t);
 
-        let mut cells = Vec::with_capacity(snap.cells.len());
-        let display_off = snap.display_offset as i32;
-        for sc in &snap.cells {
-            let row = sc.line + display_off;
-            if row < 0 || row >= snap.screen_lines as i32 {
-                continue;
-            }
-            let flags = sc.flags.bits();
-            cells.push(serde_json::json!({
-                "row": row,
-                "col": sc.col,
-                "ch": if sc.is_card_placeholder() { ' ' } else { sc.c }.to_string(),
-                "underline": flags & CELL_FLAG_UNDERLINE != 0,
-                "double_underline": flags & CELL_FLAG_DOUBLE_UNDERLINE != 0,
-                "undercurl": flags & CELL_FLAG_UNDERCURL != 0,
-                "dotted_underline": flags & CELL_FLAG_DOTTED_UNDERLINE != 0,
-                "dashed_underline": flags & CELL_FLAG_DASHED_UNDERLINE != 0,
-                "any_underline": flags & CELL_FLAG_ALL_UNDERLINES != 0,
-                "strikeout": flags & CELL_FLAG_STRIKEOUT != 0,
-                "underline_color": sc.underline_color.is_some(),
-            }));
-        }
-        let mut response = ctl_page_values_with_page(req, "cells", cells, page);
+        let mut response = ctl_cells_page(req, &snap, page, ctl_cell_value);
         if let Some(result) = response.result.as_object_mut() {
             result.insert("pane".into(), pane.into());
             result.insert("cols".into(), snap.columns.into());
@@ -2573,6 +2545,9 @@ impl App {
         if self.activate_media_paste_receipt_at(ws, px, py, bcode) {
             return true;
         }
+        if self.press_completion_card(ws, px, py) {
+            return true;
+        }
         if self.press_pane_drag(ws, bcode) {
             return true;
         }
@@ -3674,9 +3649,6 @@ mod screen_page_tests {
     }
 }
 
-/// A control request that only reads UI state, so it needs no frame. A
-/// frame would also end the Core Animation cursor blink `ui_geometry` is
-/// there to observe.
 /// `get_state`'s `caller`: whether the caller runs in one of this Kettle's
 /// panes. Verified means the pane's own child process is an ancestor of the
 /// connecting process; the nearest such pane wins. A hint from the caller's
@@ -3772,6 +3744,7 @@ pub(super) fn start_ctl_once(
     *ctl = start();
 }
 
+/// Pure reads need no redraw, which would disturb the cursor blink observed by ui_geometry.
 pub(super) fn ctl_method_is_pure_read(method: kettle_ctl::protocol::Method) -> bool {
     matches!(
         method,

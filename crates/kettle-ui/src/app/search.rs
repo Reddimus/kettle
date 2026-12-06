@@ -94,7 +94,7 @@ impl App {
             ws.search.visible_scan = None;
             ws.search.visible_turn_pending = false;
             // Empty and rejected patterns have no deferred work. Leaving a due retry armed makes
-            // about_to_wait request a 1 ms redraw forever even though every frame exits here.
+            // about_to_wait request a redraw forever even though every frame exits here.
             ws.search.background = None;
             ws.search.unlimited_retry_at = None;
             ws.search.quiet_retry_pending = false;
@@ -2027,19 +2027,6 @@ impl App {
     }
 }
 
-/// Terminator parity (`plugins/auto_theme.py`):
-/// pick the theme to switch to on `Action::ToggleLightDark`.
-///
-/// Rules (case-insensitive):
-///   - both `light` and `dark` set:
-///       - current matches `dark`  → return `light`
-///       - current matches `light` → return `dark`
-///       - otherwise               → return `dark` (default landing)
-///   - only one set: return that one (so a half-configured user
-///     still gets a one-way switch).
-///   - neither set: return `None`; dispatch logs a warn.
-///
-/// Pure — unit-testable without constructing a Config or App.
 /// Bridge from kettle-config's `SearchCaseSensitivity`
 /// to kettle-core's `CaseSensitivity`. Kept as a pure helper so
 /// the two crates don't grow a circular trait dependency.

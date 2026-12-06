@@ -716,6 +716,7 @@ pub(super) fn pick_next_profile(current: Option<&str>, names: &[String], forward
     names[next_idx].clone()
 }
 
+/// Switch from dark to light, otherwise to dark. A single configured theme always wins.
 pub(super) fn pick_light_dark_target(current: &str, light: &str, dark: &str) -> Option<String> {
     let cur = current.trim().to_ascii_lowercase();
     let l = light.trim();

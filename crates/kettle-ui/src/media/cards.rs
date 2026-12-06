@@ -44,6 +44,7 @@ pub(crate) enum CardLimit {
 
 #[derive(Debug, Default)]
 pub(crate) struct CardLedger {
+    next_sweep: Option<Instant>,
     cards: HashMap<InlineNonce, CardRecord>,
     /// Recent registrations, oldest first, at most one second's worth per
     /// owner.
@@ -107,6 +108,7 @@ impl CardLedger {
 
     /// Note a registered card, charged to its owner at `now`.
     pub(crate) fn record(&mut self, nonce: InlineNonce, card: CardRecord, now: Instant) {
+        self.next_sweep.get_or_insert(now);
         self.recent.push_back((card.owner, now));
         self.cards.insert(nonce, card);
     }
@@ -144,6 +146,9 @@ impl CardLedger {
                 true
             }
         });
+        if self.cards.is_empty() {
+            self.next_sweep = None;
+        }
         retired
     }
 
@@ -155,8 +160,17 @@ impl CardLedger {
         owners
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.cards.is_empty()
+    pub(crate) fn next_sweep(&self) -> Option<Instant> {
+        self.next_sweep
+    }
+
+    /// All windows share this deadline, including turns driven by pointer motion.
+    pub(crate) fn begin_sweep(&mut self, now: Instant) -> bool {
+        if self.next_sweep.is_none_or(|due| now < due) {
+            return false;
+        }
+        self.next_sweep = Some(now + Duration::from_millis(250));
+        true
     }
 
     #[cfg(test)]
@@ -219,6 +233,22 @@ mod tests {
 
     fn nonce(n: u8) -> InlineNonce {
         InlineNonce::new([0, 0, 0, 0, 0, n]).unwrap()
+    }
+
+    #[test]
+    fn card_owner_sweeps_share_one_deadline_across_turns() {
+        let mut ledger = CardLedger::default();
+        let now = Instant::now();
+        assert!(!ledger.begin_sweep(now));
+        ledger.record(nonce(1), card(1, 7), now);
+        assert!(ledger.begin_sweep(now));
+        ledger.record(nonce(2), card(2, 8), now);
+        for ms in 0..250 {
+            assert!(!ledger.begin_sweep(now + Duration::from_millis(ms)));
+        }
+        assert!(ledger.begin_sweep(ledger.next_sweep().unwrap()));
+        ledger.retire(|_| true);
+        assert_eq!(ledger.next_sweep(), None);
     }
 
     #[test]

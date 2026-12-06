@@ -768,7 +768,8 @@ fn bound_only_palette_lists_every_bound_command_with_its_shortcut() {
 
 /// Enter in the keyboard-shortcut list runs the row painted at the selection,
 /// for every selection and query: a command with a shortcut, the label and
-/// hint the list shows there. Past the last row it runs nothing.
+/// hint the list shows there. Past the last row it runs the last row, which
+/// is where the highlight is painted.
 #[test]
 fn enter_in_the_shortcut_list_runs_the_selected_bound_row() {
     let bindings = kettle_config::keybinds::defaults();
@@ -795,7 +796,7 @@ fn enter_in_the_shortcut_list_runs_the_selected_bound_row() {
             assert_eq!(list.rows.len(), matched, "{query:?}");
             assert_eq!(
                 super::palette_enter_action(query, matched, &entries, &tr),
-                None
+                super::palette_enter_action(query, matched - 1, &entries, &tr),
             );
         }
         // The full palette at the same selections runs commands without a
@@ -2593,4 +2594,28 @@ fn pickers_route_list_keys_through_the_shared_table() {
             .unwrap_or_else(|| panic!("{name} Tab arm"));
         assert!(tab.contains("!ws.mods.shift_key()"), "{name}");
     }
+}
+
+/// A selection past the last row, left there when a config reload drops
+/// rows under it, is painted on the last row, and Enter runs that row's
+/// command rather than closing the palette with nothing run.
+#[test]
+fn palette_enter_runs_the_highlighted_row_past_the_end() {
+    let bindings = kettle_config::keybinds::defaults();
+    let tr = EN_TEXT;
+    let entries = super::palette_view_entries(
+        None,
+        &tr,
+        Some(&[]),
+        kettle_config::BroadcastDefault::default(),
+        &bindings,
+        true,
+    );
+    let ranked = kettle_config::palette::rank_entries("", &entries, &tr);
+    let last = entries[*ranked.last().unwrap()].action.clone();
+    assert_eq!(
+        super::palette_enter_action("", entries.len() + 5, &entries, &tr),
+        Some(last)
+    );
+    assert_eq!(super::palette_enter_action("qqzzxx", 3, &entries, &tr), None);
 }

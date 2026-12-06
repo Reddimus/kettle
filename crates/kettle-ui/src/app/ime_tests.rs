@@ -266,3 +266,66 @@ fn cancelled_modal_composition_allows_fresh_commit_only_input() {
         );
     }
 }
+
+/// The preedit and the OS candidate window sit on the cursor's row in the
+/// view the user sees: scrolled back, that row is the cursor's grid line
+/// moved down by the scrollback offset, and once the view is scrolled past
+/// the cursor there is no row to place them on.
+#[test]
+fn ime_area_follows_the_scrolled_view() {
+    use alacritty_terminal::{
+        Term, event::VoidListener, term::Config as TermConfig, vte::ansi::Processor,
+    };
+    use kettle_core::{Dimensions as _, Scroll};
+    let size = kettle_core::term::TermSize::new(20, 10);
+    let mut term = Term::new(TermConfig::default(), &size, VoidListener);
+    let mut parser: Processor = Processor::new();
+    for line in 0..40 {
+        parser.advance(&mut term, format!("history {line}\r\n").as_bytes());
+    }
+    let cell = |term: &Term<VoidListener>| {
+        let content = term.renderable_content();
+        super::ime_cursor_cell(
+            content.cursor.point,
+            content.display_offset,
+            term.grid().screen_lines(),
+        )
+    };
+    // Row 6, column 3 (1-based): grid line 5, column 2.
+    parser.advance(&mut term, b"\x1b[6;3H");
+    assert_eq!(cell(&term), Some((5, 2)));
+    term.scroll_display(Scroll::Delta(3));
+    assert_eq!(cell(&term), Some((8, 2)));
+    term.scroll_display(Scroll::Delta(10));
+    assert_eq!(cell(&term), None);
+}
+
+/// Composed text marks the focused pane as being typed in, which holds back
+/// the screen reader's announcement of its output, only once the text was
+/// queued to that pane. Text committed into the palette, the find bar or
+/// another modal, or dropped, leaves the pane's output announced.
+#[test]
+fn ime_commit_into_a_modal_leaves_the_pane_announcing() {
+    let src = production_source();
+    let commit_arm = src
+        .split("winit::event::Ime::Commit(text) => {")
+        .nth(1)
+        .and_then(|rest| rest.split("winit::event::Ime::Disabled").next())
+        .expect("the IME commit arm");
+    assert!(
+        !commit_arm.contains("note_accessibility_input("),
+        "the commit arm must not mark the pane before the text is routed"
+    );
+    let body = src
+        .split("fn commit_ime_text(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("commit_ime_text body");
+    let last_modal = body.find("} else if ws.search.open {").expect("search arm");
+    let write = body
+        .find("if self.write_terminal_input(ws, text.as_bytes()).is_queued()")
+        .expect("the terminal arm checks the write was queued");
+    let note = body.find("note_accessibility_input(").expect("typing noted");
+    assert!(last_modal < write && write < note);
+    assert_eq!(body.matches("note_accessibility_input(").count(), 1);
+}

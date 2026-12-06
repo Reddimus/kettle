@@ -189,7 +189,18 @@ impl App {
             self.search_key(ws, &key, None, Some(text), None);
         } else {
             ws.mods = latched_mods;
-            let _ = self.write_terminal_input(ws, text.as_bytes());
+            // Composed text that reached the pane is typing, like a key's.
+            // Text a modal took, or dropped, leaves the pane's output read.
+            if self.write_terminal_input(ws, text.as_bytes()).is_queued()
+                && let Some(pane) = ws.mux.active_focus()
+            {
+                Self::note_accessibility_input(
+                    ws,
+                    &[pane],
+                    &Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+                    Some(text),
+                );
+            }
             if let Some(window) = &ws.window {
                 window.request_redraw();
             }

@@ -732,6 +732,12 @@ context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is th
 [messages.notify_title_lua_not_queued]
 context = "crates/kettle-ui/src/app.rs: desktop notification title. kettle is the product name, kept lowercase."
 
+[messages.notify_title_link_not_opened]
+context = "Desktop notification title when the configured link opener is busy."
+
+[messages.notify_body_link_opener_busy]
+context = "Desktop notification body when Kettle has reached its limit of concurrent link handlers."
+
 [messages.notify_title_program_not_opened]
 context = "crates/kettle-ui/src/app.rs open_url: desktop notification title when a clicked terminal link names a program or shortcut. kettle is the product name, kept lowercase."
 
