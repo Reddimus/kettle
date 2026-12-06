@@ -2622,7 +2622,7 @@ class StartupPhases(unittest.TestCase):
         self.assertIn("-29.0 ms", text)
 
 
-KEYBLOCK_SHA256 = "57720778868c53a6aa982ebc5cc720ed7cd3092bd009b59ec0efb021d2333150"
+KEYBLOCK_SHA256 = "b921cf1ade3dfab5f3ccbac9b33b33402541688fc840f16c0e31c4d76eb8f4ba"
 
 
 def latency_run(samples, censored=0, refresh=60, keys=None, **extra):
@@ -7313,9 +7313,11 @@ class CursorLatency(unittest.TestCase):
         import socket,select,tempfile
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);source=root/'socket-payload.c';binary=root/'socket-payload'
-            source.write_text('#include <fcntl.h>\n#include <termios.h>\n#include <unistd.h>\n'
+            source.write_text('#include <poll.h>\n#include <stdio.h>\n#include <fcntl.h>\n#include <termios.h>\n#include <unistd.h>\n'
                 'int scratch_open(const char*,int,...);\nint scratch_get(int,struct termios*);\nint scratch_set(int,int,const struct termios*);\n'
                 'int scratch_isatty(int);\npid_t scratch_sid(int);\n'
+                'static int traced_poll(struct pollfd *fds,nfds_t n,int ms){'
+                'fprintf(stderr,"%d\\n",ms);return poll(fds,n,ms);}' '\n#define poll traced_poll\n'
                 '#define open scratch_open\n#define tcgetattr scratch_get\n#define tcsetattr scratch_set\n'
                 '#define isatty scratch_isatty\n#define tcgetsid scratch_sid\n'
                 '#define main payload_main\n#include '+_json.dumps(str(HERE/'macos-standing/keyblock.c'))+
@@ -7332,11 +7334,12 @@ class CursorLatency(unittest.TestCase):
             def frame(on):
                 return b''.join(f'\x1b[{r};53H\x1b[{7 if on else 27}m'.encode()+b' '*16 for r in range(17,21))+b'\x1b[0m'
             init=b'\x1b[?25l\x1b[2 q\x1b[0m\x1b[2J\x1b[H'+frame(False)
-            for case in ['enable','early','duplicate','missing','torn']:
+            for case in ['enable','early','duplicate','missing','torn','idle']:
                 with self.subTest(case=case):
                     fifo=root/(case+'.fifo');ack=root/(case+'.ack');log=root/(case+'.log')
                     os.mkfifo(fifo,0o600);parent,child=socket.socketpair();parent.settimeout(3)
-                    process=subprocess.Popen([str(binary),str(log),'cursor',str(fifo),str(ack),'1800'],
+                    deadline_ms = 300 if case == 'idle' else 1800
+                    process=subprocess.Popen([str(binary),str(log),'cursor',str(fifo),str(ack),str(deadline_ms)],
                         stdin=child,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                     child.close()
                     def receive(expected):
@@ -7348,6 +7351,15 @@ class CursorLatency(unittest.TestCase):
                         self.assertEqual(actual,expected)
                     try:
                         receive(init)
+                        if case == 'idle':
+                            self.assertEqual(process.wait(timeout=3), 1)
+                            # Inspect the native poll budget independently of scheduler delays.
+                            waits = [int(line) for line in process.stderr]
+                            self.assertTrue(waits)
+                            for milliseconds in waits:
+                                self.assertGreater(milliseconds, 0)
+                                self.assertLessEqual(milliseconds, deadline_ms)
+                            continue
                         for i in range(5 if case=='early' else 6):
                             parent.sendall(b'j');receive(frame(i%2==0))
                         self.assertFalse(select.select([parent],[],[],.05)[0], 'read six must stay hidden')

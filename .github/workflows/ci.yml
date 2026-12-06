@@ -87,8 +87,9 @@ jobs:
     # hung test or runaway loop would burn six hours before failing.
     # macOS also runs native helper suites and builds both optimized binaries.
     # A cold-cache run reached the final CLI smoke at the old 60-minute limit.
-    # Keep Linux/Windows at 60 minutes and allow macOS 90 for the complete gate.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 60 }}
+    # Linux took 29.5-52.3 min (median 38.4), with two cancellations at 60 min.
+    # Windows takes about 28-29 min and keeps its 60-minute budget.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || matrix.os == 'windows-latest' && 60 || 75 }}
     strategy:
       fail-fast: false
       matrix:

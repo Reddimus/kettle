@@ -75,15 +75,87 @@ fn contract(manifest: &toml::Value, lock: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn actual_media_family_manifest_and_lock_stay_at_the_reviewed_versions() {
+fn manifest_and_lock() -> (toml::Value, toml::Value) {
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest: toml::Value =
         toml::from_str(&std::fs::read_to_string(crate_root.join("Cargo.toml")).unwrap()).unwrap();
     let lock: toml::Value =
         toml::from_str(&std::fs::read_to_string(crate_root.join("../../Cargo.lock")).unwrap())
             .unwrap();
+    (manifest, lock)
+}
+
+#[test]
+fn actual_media_family_manifest_and_lock_stay_at_the_reviewed_versions() {
+    let (manifest, lock) = manifest_and_lock();
     contract(&manifest, &lock).unwrap();
+}
+
+fn dependabot_patterns<'a>(config: &'a str, group: &str, key: &str) -> Vec<&'a str> {
+    let (_, group) = config
+        .split_once(&format!("\n      {group}:\n"))
+        .unwrap_or_else(|| panic!("missing Dependabot group {group}"));
+    group
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .take_while(|line| line.starts_with("        "))
+        .skip_while(|line| line.trim() != format!("{key}:"))
+        .skip(1)
+        .map_while(|line| line.strip_prefix("          - "))
+        .map(|pattern| pattern.trim_matches(['\'', '"']))
+        .collect()
+}
+
+#[test]
+fn usvg_companions_match_usvg() {
+    let (mut manifest, lock) = manifest_and_lock();
+    let dependencies = dependencies(&mut manifest);
+    let packages = lock["package"].as_array().unwrap();
+    let usvg = packages
+        .iter()
+        .find(|package| package["name"].as_str() == Some("usvg"))
+        .expect("usvg is missing from Cargo.lock");
+    let usvg_dependencies = usvg["dependencies"].as_array().unwrap();
+    let config = include_str!("../../../.github/dependabot.yml");
+    let patterns = dependabot_patterns(config, "svg-renderer-family", "patterns");
+    let excludes = dependabot_patterns(config, "cargo-patch-and-minor", "exclude-patterns");
+
+    for name in [
+        "roxmltree",
+        "xmlwriter",
+        "skrifa",
+        "unicode-script",
+        "simplecss",
+    ] {
+        let mut entry = usvg_dependencies
+            .iter()
+            .map(|dep| dep.as_str().unwrap().split_whitespace())
+            .find(|fields| fields.clone().next() == Some(name))
+            .unwrap_or_else(|| panic!("usvg does not depend on {name}"));
+        let locked_version = entry.nth(1);
+        let mut versions = packages
+            .iter()
+            .filter(|package| package["name"].as_str() == Some(name))
+            .map(|package| package["version"].as_str().unwrap())
+            .filter(|version| locked_version.is_none_or(|locked| locked == *version));
+        let version = versions
+            .next()
+            .unwrap_or_else(|| panic!("missing lock entry for usvg's {name}"));
+        assert!(versions.next().is_none(), "ambiguous lock entry for {name}");
+        assert_eq!(
+            dependencies[name].as_str(),
+            Some(format!("={version}").as_str()),
+            "{name} must be pinned to usvg's version"
+        );
+        assert!(
+            patterns.contains(&name),
+            "{name} is missing from svg-renderer-family"
+        );
+        assert!(
+            excludes.contains(&name),
+            "{name} is missing from cargo-patch-and-minor exclusions"
+        );
+    }
 }
 
 fn fixture() -> (toml::Value, toml::Value) {
