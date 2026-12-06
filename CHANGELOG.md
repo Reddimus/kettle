@@ -40,6 +40,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - When a screenshot size was outside the CLI bounds, the completion message
   omitted the requested size. It now shows both the requested and rendered
   sizes whenever Kettle adjusts the grid.
+- Getting Started said `Cmd+W` closes a pane on macOS. It closes the tab, as
+  the keybinding reference says; the shortcut table now lists Close tab on its
+  own row.
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the
@@ -48,6 +51,18 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   the pane, or just below the hovered link when the link fills the top row.
   Only when the link or the cursor blocks all of those does it keep its
   usual place, which never covers the link but can cover that row.
+
+- On Unix, Settings can now save a config file whose group Kettle cannot
+  keep, as can happen with a config created using `sudo`. The replacement
+  may have [more restrictive permissions](docs/CONFIG.md#editing-the-config-from-inside-kettle-preferences-submenu).
+- Kettle now reads its config when `~/.config/kettle` is your own symlink to
+  a folder of yours, as GNU Stow makes by default or
+  `ln -s ~/dotfiles/kettle ~/.config/kettle` does. Before, it ran on defaults
+  and `--check-config` reported an "untrusted symbolic-link ancestor";
+  Settings saved to the real file, but the next launch ignored it again, and
+  the session could not be saved or restored. The link must sit in a folder
+  only you can change and point straight at a folder of yours, not through
+  another link. Any other link above Kettle's files is still refused.
 - The Settings Theme row's `‹` and `›` now step the theme. Before, a click
   on either opened the theme picker. On every choice row, the area a chevron
   answers to is now a square as tall as the chip, with the chevron centred
