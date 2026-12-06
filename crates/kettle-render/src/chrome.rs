@@ -1,3 +1,4 @@
+use crate::frame_cache::FrameCache;
 use crate::{MinimumContrastCache, color, color::STEM_COVERAGE, dim_blend};
 use kettle_config::Rgb;
 
@@ -22,7 +23,9 @@ pub(crate) struct Colors {
     secondary: std::collections::HashMap<(u32, u32), Rgb>,
     surfaces: std::collections::HashMap<([u32; 2], u64, bool), Rgb>,
     completion: Option<([u32; 5], crate::CompletionPalette)>,
-    inactive: std::collections::HashMap<([u32; 3], u32, bool), Rgb>,
+    /// Per cell of an unfocused pane, so it keeps a whole frame of distinct
+    /// cells from one frame to the next.
+    inactive: FrameCache<([u32; 3], u32, bool), Rgb>,
     markers: std::collections::HashMap<([u32; 2], bool), Rgb>,
     backed: std::collections::HashMap<([u32; 3], u64, bool), Rgb>,
     pub(crate) pill: Option<PillColors>,
@@ -346,7 +349,7 @@ impl Colors {
             linear,
         );
         if let Some(color) = self.inactive.get(&key) {
-            return *color;
+            return color;
         }
         let background = color::over(bg, target, f64::from(amount), linear);
         let muted = color::over(fg, target, f64::from(amount), linear);
@@ -365,18 +368,18 @@ impl Colors {
         } else {
             covered
         };
-        if self.inactive.len() >= 4096 {
-            self.inactive.clear();
-        }
         self.inactive.insert(key, resolved);
         resolved
     }
 
     fn resolve(&mut self, fg: Rgb, bg: Rgb, minimum: f64) -> Rgb {
-        if self.cache.entries.len() >= 4096 {
-            self.cache.clear();
-        }
         self.cache.resolve(fg, bg, minimum)
+    }
+
+    /// Called once per frame; see [`FrameCache`].
+    pub(crate) fn end_frame(&mut self) {
+        self.cache.end_frame();
+        self.inactive.end_frame();
     }
 }
 
@@ -1289,5 +1292,99 @@ mod tab_chrome_tests {
                 .collect::<Vec<_>>()
                 .join("; ")
         );
+    }
+}
+
+#[cfg(test)]
+mod inactive_cache_tests {
+    use super::*;
+
+    /// An unfocused 120x60 pane of truecolor half-blocks: a distinct
+    /// (fg, cell bg) pair in every cell.
+    pub(super) fn half_block_pane() -> Vec<(Rgb, Rgb)> {
+        (0..120 * 60u32)
+            .map(|i| {
+                (
+                    Rgb::new((i & 0xff) as u8, (i >> 8) as u8, 0xc8),
+                    Rgb::new(((i * 7) & 0xff) as u8, 0x1e, ((i >> 8) * 3) as u8),
+                )
+            })
+            .collect()
+    }
+
+    /// The cache holds a whole frame of distinct cells, so the next pass
+    /// over the same pane hits instead of resolving every cell again.
+    #[test]
+    fn inactive_cache_holds_a_frame_of_distinct_cells() {
+        let pairs = half_block_pane();
+        let mut colors = Colors::default();
+        for &(fg, bg) in &pairs {
+            colors.inactive(fg, bg, bg, 0.3, false);
+        }
+        assert_eq!(colors.inactive.len(), pairs.len());
+    }
+}
+
+#[cfg(test)]
+mod inactive_cache_frame_tests {
+    use super::inactive_cache_tests::half_block_pane;
+    use super::*;
+
+    /// A static unfocused pane costs one cache hit per cell on every later
+    /// frame.
+    #[test]
+    fn a_static_unfocused_pane_resolves_each_cell_once() {
+        let pairs = half_block_pane();
+        let mut colors = Colors::default();
+        let frame = |colors: &mut Colors| -> Vec<Rgb> {
+            pairs
+                .iter()
+                .map(|&(fg, bg)| colors.inactive(fg, bg, bg, 0.3, false))
+                .collect()
+        };
+        let first = frame(&mut colors);
+        assert_eq!(colors.inactive.misses, pairs.len());
+        for _ in 0..3 {
+            colors.end_frame();
+            colors.inactive.misses = 0;
+            assert_eq!(frame(&mut colors), first);
+            assert_eq!(colors.inactive.misses, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "release-mode diagnostic benchmark"]
+    fn inactive_cache_benchmark() {
+        let pairs = half_block_pane();
+        let mut colors = Colors::default();
+        for frame in 0..3 {
+            colors.inactive.misses = 0;
+            let started = std::time::Instant::now();
+            for &(fg, bg) in &pairs {
+                std::hint::black_box(colors.inactive(fg, bg, bg, 0.3, false));
+            }
+            eprintln!(
+                "inactive frame {frame}: {} cells, misses={}, entries={}, elapsed={:?}",
+                pairs.len(),
+                colors.inactive.misses,
+                colors.inactive.len(),
+                started.elapsed()
+            );
+            colors.end_frame();
+        }
+        let mut cache = MinimumContrastCache::default();
+        for frame in 0..3 {
+            let started = std::time::Instant::now();
+            for &(fg, bg) in &pairs {
+                std::hint::black_box(cache.resolve(fg, bg, 4.5));
+            }
+            eprintln!(
+                "minimum-contrast frame {frame}: {} cells, misses={}, elapsed={:?}",
+                pairs.len(),
+                cache.misses,
+                started.elapsed()
+            );
+            cache.end_frame();
+        }
     }
 }

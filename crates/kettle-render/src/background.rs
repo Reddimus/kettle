@@ -8,8 +8,9 @@ pub(crate) struct BgImageAnim {
     pub(crate) path: String,
     /// The blur radius this was decoded with (cache key part 2).
     pub(crate) blur: u32,
-    /// Arc-shared pixels keyed by identity in imgpipe's texture cache.
-    /// Repeated displays can reuse the uploaded texture.
+    /// Arc-shared pixels keyed by identity in imgpipe's texture cache. A
+    /// frame's texture lives while it is drawn, so each frame change uploads
+    /// the frame shown next.
     pub(crate) frames: Vec<kettle_core::ImageData>,
     /// Whether every source texel in each parallel frame has alpha 255.
     /// Computed once when the decoded result enters the cache, not by scanning
@@ -149,7 +150,8 @@ pub(crate) fn starfield_time(
     if animation == kettle_config::BackgroundAnimation::Off {
         0.0
     } else {
-        elapsed.as_secs_f32()
+        // Keep sub-frame precision by discarding whole cycles before narrowing.
+        (elapsed.as_secs_f64() % (1.0 / f64::from(crate::starfield::SPEED))) as f32
     }
 }
 

@@ -5679,6 +5679,11 @@ fn an_unfocused_window_hides_tab_hints_without_moving_titles() {
         boxes.push(glyph_ink(&frame, title, theme.background).expect("the title is painted"));
     }
     assert_eq!(boxes[0], boxes[1], "the title moved when focus changed");
+    for segment in &mut tabs.segments {
+        segment.hint = None;
+    }
+    capture_with_tabs(&mut renderer, &cfg, &[pane(&snap, 480, 160)], &focused(true), &tabs);
+    assert!(renderer.tab_hint_buffers.is_empty(), "ordinary tabs retained hint buffers");
 }
 }
 
@@ -6566,6 +6571,16 @@ fn menu_shortcut_hints_read_clearly_and_dim_with_disabled_rows() {
             "{what}: label {label:.2}:1 quieter than its hint {hint:.2}:1"
         );
     }
+    // A fixed panel keeps its shortcut ink in the same place as the grid narrows.
+    let hint = |frame: &image::RgbaImage| {
+        image::imageops::crop_imm(frame, 200, (ay + 2.0 * row_h + 1.0) as u32, 158,
+            (row_h - 2.0) as u32).to_image()
+    };
+    let mut narrow = cfg.clone();
+    narrow.cell_width = 0.5;
+    renderer.set_cell_scale(0.5, cfg.cell_height);
+    let narrowed = capture(&mut renderer, &narrow, &[pane(&snap, 480, 200)], &overlay);
+    assert!(hint(&frame) == hint(&narrowed), "the shortcut moved when grid cells narrowed");
     // On the same panel a disabled row's hint stays well below an enabled
     // one; the loop proved both are drawn in these colours.
     let panel = theme.background;
@@ -9922,4 +9937,186 @@ fn rounded_surface_layer_grows_dynamically_above_default_capacity() {
         .map_or(0, |items| items.count());
     assert_eq!(after_cap, 0, "oversized batch past MAX_CAPACITY must fail closed");
 }
+}
+
+/// With `minimum-contrast` set, a static screen resolves each cell's colour
+/// once: the next frame finds every result the last one computed.
+#[test]
+fn minimum_contrast_results_last_across_frames() {
+    use std::io::Write;
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, mut cfg)) = renderer(640, 240) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    cfg.minimum_contrast = 4.5;
+    let mut bytes = Vec::new();
+    for i in 0..200u32 {
+        write!(
+            bytes,
+            "\x1b[38;2;{};{};90m\x1b[48;2;{};40;{}m\u{2580}",
+            i % 256,
+            (i * 3) % 256,
+            (i * 7) % 256,
+            (i * 11) % 256
+        )
+        .unwrap();
+    }
+    let snap = snapshot_of(40, 6, &bytes);
+    let panes = [pane(&snap, 640, 240)];
+    capture(&mut renderer, &cfg, &panes, &focused(false));
+    assert!(
+        renderer.minimum_contrast_cache.misses >= 200,
+        "the first frame resolves every cell: {}",
+        renderer.minimum_contrast_cache.misses
+    );
+    capture(&mut renderer, &cfg, &panes, &focused(false));
+    assert_eq!(
+        renderer.minimum_contrast_cache.misses, 0,
+        "the second frame resolved cells again"
+    );
+}
+
+/// Narrowed cells (`cell-width = 0.8`) still show a quick-select label whole
+/// on one line: chrome text keeps its natural advance, so a buffer only as
+/// wide as the label's cells wrapped its last letter below the chip.
+#[test]
+fn hint_labels_stay_on_one_line_when_cells_are_narrowed() {
+    let _serialized = gpu_test_guard();
+    let mut cfg = gpu_test_config();
+    cfg.cell_width = 0.8;
+    let Some(mut renderer) =
+        crate::visual_parity_tests::renderer_with(&cfg, 400, 160, 1.0, false).unwrap()
+    else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let snap = snapshot_of(40, 6, b"https://example.com");
+    let mut overlay = focused(false);
+    overlay.hint_labels = vec![HintLabel {
+        row: 0,
+        col: 0,
+        label: "ab".into(),
+        dim: false,
+    }];
+    capture(&mut renderer, &cfg, &[pane(&snap, 400, 160)], &overlay);
+    let runs: Vec<usize> = renderer.hint_buffers[0]
+        .layout_runs()
+        .map(|run| run.glyphs.len())
+        .collect();
+    assert_eq!(runs, [2], "the label wrapped");
+}
+
+/// A pane title is fitted to its strip in the columns its text is drawn in,
+/// whatever `cell-width` does to the grid: never wider than the strip, and
+/// not shortened while it fits.
+#[test]
+fn pane_titlebar_title_fits_its_strip_at_any_cell_width() {
+    let _serialized = gpu_test_guard();
+    for cell_width in [0.5, 1.0, 1.5] {
+        let mut cfg = gpu_test_config();
+        cfg.cell_width = cell_width;
+        cfg.show_titlebar = true;
+        let Some(mut renderer) =
+            crate::visual_parity_tests::renderer_with(&cfg, 640, 200, 1.0, false).unwrap()
+        else {
+            eprintln!("no GPU adapter on this host; skipped");
+            return;
+        };
+        let columns = (320.0 / renderer.overlay_text_cell_width()).floor() as usize;
+        let snap = snapshot_of(20, 4, b"x");
+        // One title that fits with its size text, one far too long for it.
+        let fits = "t".repeat(columns - 12);
+        let long = "t".repeat(columns * 2);
+        for title in [fits.as_str(), long.as_str()] {
+            let mut view = pane(&snap, 640, 200);
+            view.rect = (0.0, 0.0, 320.0, 200.0);
+            view.titlebar = Some((0.0, 0.0, 320.0, 24.0));
+            view.terminal = (0.0, 24.0, 320.0, 176.0);
+            view.title = title;
+            view.size_cols = 80;
+            view.size_rows = 24;
+            capture(&mut renderer, &cfg, &[view], &focused(true));
+            let run = renderer.pane_titlebar_buffers[0]
+                .layout_runs()
+                .next()
+                .expect("the title is shaped");
+            assert!(
+                run.line_w <= 320.5,
+                "cell-width {cell_width}: {:?} is {} px in a 320 px strip",
+                run.text,
+                run.line_w
+            );
+            if title == fits {
+                assert!(
+                    run.text.contains(title) && run.text.contains("80x24"),
+                    "cell-width {cell_width}: {:?} was shortened",
+                    run.text
+                );
+            }
+        }
+    }
+}
+
+/// A pane status and the scrollback chips keep their shaped text while it
+/// is unchanged, and a frame that only blinks the cursor prepares no text:
+/// a hovered link's status shown while output streams costs nothing.
+#[test]
+fn pane_status_is_not_reshaped_when_unchanged() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(640, 400) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let snap = history_snapshot(20, 10, 300, 100);
+    let panes = [pane(&snap, 640, 400)];
+    let status = PaneStatus {
+        rect: (0.0, 380.0, 300.0, 20.0),
+        text: "https://example.com/a/long/link".into(),
+        description: String::new(),
+        target: None,
+        link_bounds: None,
+        selection_hint: false,
+    };
+    let overlay = |cursor_visible| Overlay {
+        window_focused: true,
+        cursor_visible,
+        pane_statuses: vec![status.clone()],
+        ..Overlay::default()
+    };
+    capture(&mut renderer, &cfg, &panes, &overlay(true));
+    capture(&mut renderer, &cfg, &panes, &overlay(true));
+    assert!(
+        !renderer.scrollback_buffers.is_empty(),
+        "the scrolled-back pane shows its chips"
+    );
+    // A line keeps its metadata until `set_text` replaces it.
+    renderer.pane_status_buffers[0].lines[0].set_metadata(7);
+    for buffer in &mut renderer.scrollback_buffers {
+        buffer.lines[0].set_metadata(7);
+    }
+    let prepares = renderer.text_prepares;
+    capture(&mut renderer, &cfg, &panes, &overlay(false));
+    assert_eq!(
+        renderer.pane_status_buffers[0].lines[0].metadata(),
+        Some(7),
+        "the status was reshaped"
+    );
+    for buffer in &renderer.scrollback_buffers {
+        assert_eq!(
+            buffer.lines[0].metadata(),
+            Some(7),
+            "a scrollback chip was reshaped"
+        );
+    }
+    assert_eq!(renderer.text_prepares, prepares, "a blink prepared text");
+    renderer.set_font_family("monospace".into());
+    capture(&mut renderer, &cfg, &panes, &overlay(false));
+    assert_eq!(renderer.pane_status_buffers[0].lines[0].metadata(), None);
+    assert!(
+        renderer
+            .scrollback_buffers
+            .iter()
+            .all(|b| b.lines[0].metadata().is_none())
+    );
 }

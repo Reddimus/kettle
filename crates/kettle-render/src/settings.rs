@@ -1544,8 +1544,10 @@ pub(crate) fn settings_text_items(
         );
     }
     // Centred text: fitted to `room`, then given a rect just its own width.
+    // A room sized for whole columns can come back a hair short of them
+    // after scaling, so allow for f32 rounding as the status text does.
     let centred = |items: &mut Vec<SettingsTextItem>, text: &str, room: Rect4, kind| {
-        let cols = (room.2 / cw.max(1.0)).floor().max(0.0) as usize;
+        let cols = ((room.2 + 0.01) / cw.max(1.0)).floor().max(0.0) as usize;
         let text = fit_single_line_label(text, cols);
         let width = (display_width(&text) as f32 * cw).min(room.2);
         items.push(SettingsTextItem {

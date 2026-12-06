@@ -11,6 +11,24 @@ const MAX_BG_ENCODED_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_BG_ANIM_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_BG_FRAMES: usize = 128;
 const MIN_BG_FRAME_GAP_MS: u32 = 20;
+/// How long a GIF frame of less than 20 ms is shown, as browsers and the
+/// media viewer show it.
+const GIF_SHORT_DELAY_MS: u32 = 100;
+/// How long a frame with no delay is shown in an APNG or WebP.
+const ZERO_DELAY_MS: u32 = 100;
+
+/// A frame's dwell time from its stored delay, by the media viewer's rule
+/// (`kettle-media-render`'s animation timeline): a GIF delay under 20 ms and
+/// a zero delay show for 100 ms, and any other delay is kept above the floor.
+fn frame_gap_ms(gif: bool, (numer, denom): (u32, u32)) -> u32 {
+    if gif && u64::from(numer) < 20 * u64::from(denom) {
+        GIF_SHORT_DELAY_MS
+    } else if numer == 0 || denom == 0 {
+        ZERO_DELAY_MS
+    } else {
+        (numer / denom).max(MIN_BG_FRAME_GAP_MS)
+    }
+}
 
 /// Decoded RGBA image ready for texture upload. Width/height in
 /// pixels; data is tightly-packed RGBA8 (4 bytes per pixel).
@@ -371,6 +389,7 @@ pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
     ) {
         return single_frame(path);
     }
+    let gif = format == Some(ImageFormat::Gif);
     let inner = reader.into_inner();
     // Build the format-specific animation frame iterator. A still PNG/WebP (or
     // a PNG the decoder rejects) takes the single-frame path; a still GIF
@@ -481,11 +500,7 @@ pub fn decode_bg_image_frames(path: &str) -> Option<Vec<BgFrame>> {
                 break;
             }
         };
-        let (numer, denom) = fr.delay().numer_denom_ms();
-        let gap = numer
-            .checked_div(denom)
-            .unwrap_or(numer)
-            .max(MIN_BG_FRAME_GAP_MS);
+        let gap = frame_gap_ms(gif, fr.delay().numer_denom_ms());
         let buf = fr.into_buffer();
         let (w, h) = buf.dimensions();
         if w > MAX_BG_IMAGE_DIM || h > MAX_BG_IMAGE_DIM {

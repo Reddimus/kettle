@@ -175,7 +175,7 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
     let notices = notice
         .into_iter()
         .map(|rect| UpdateToastOverlay {
-            geometry: kettle_render::persistent_notice_geometry(rect, (8.0, 16.0), 1, 0, 7)
+            geometry: kettle_render::persistent_notice_geometry(rect, (8.0, 16.0), 1.0, 1, 0, 7)
                 .unwrap(),
             message: "notice".into(),
             details: String::new(),
@@ -389,9 +389,15 @@ fn scrollback_receipt_hit_a_covered_jump_button_is_neither_hovered_nor_pressed()
     // A short pane: the notice across the window's top and the search bar
     // across its bottom both reach its button.
     let (short, on_short) = (60.0, (740.0, 43.0));
-    let notice =
-        kettle_render::persistent_notice_geometry((0.0, 0.0, 800.0, 192.0), (8.0, 16.0), 1, 0, 7)
-            .expect("a notice");
+    let notice = kettle_render::persistent_notice_geometry(
+        (0.0, 0.0, 800.0, 192.0),
+        (8.0, 16.0),
+        1.0,
+        1,
+        0,
+        7,
+    )
+    .expect("a notice");
     let bar = kettle_render::search_bar_geometry(1600.0, short, 8.0, 18.0, &tr);
     let (tall, on_tall) = (192.0, (740.0, 170.0));
     let receipt = placement(tall, true, Some((0.0, 0.0, 800.0, tall)));
