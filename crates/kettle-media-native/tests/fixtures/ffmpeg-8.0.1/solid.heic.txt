@@ -1,4 +1,6 @@
+streams.stream.0.index=0
 streams.stream.0.codec_name="hevc"
 streams.stream.0.codec_type="video"
 streams.stream.0.width=640
 streams.stream.0.height=480
+streams.stream.0.disposition.default=1
