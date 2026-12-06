@@ -40,6 +40,9 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - When a screenshot size was outside the CLI bounds, the completion message
   omitted the requested size. It now shows both the requested and rendered
   sizes whenever Kettle adjusts the grid.
+- Getting Started said `Cmd+W` closes a pane on macOS. It closes the tab, as
+  the keybinding reference says; the shortcut table now lists Close tab on its
+  own row.
 - A hovered link's status (its destination and open gesture) no longer cuts
   into the prompt. It sits at the bottom of the pane, and where the last row
   leaves it too little room, it used to cover part of that row, clipping the

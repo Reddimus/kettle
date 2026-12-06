@@ -99,7 +99,8 @@ See [Configuration](CONFIG.md#keys) for more font options.
 | Split left / right | `Ctrl+Shift+E`, or `Cmd+D` (macOS) |
 | Split top / bottom | `Ctrl+Shift+O`, or `Shift+Cmd+D` (macOS) |
 | New tab | `Ctrl+Shift+T`, or `Cmd+T` (macOS) |
-| Close pane | `Ctrl+Shift+W`, or `Cmd+W` (macOS) |
+| Close pane | `Ctrl+Shift+W` |
+| Close tab | `Cmd+W` (macOS) |
 | Focus pane in direction (Linux) | `Alt+Arrow` |
 | Focus pane in direction (macOS) | `Cmd+Opt+Arrow` or `Ctrl+Cmd+Arrow` |
 | Cycle panes | `Ctrl+Shift+N` / `Ctrl+Shift+P` |
