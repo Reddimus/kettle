@@ -643,6 +643,64 @@ mod tests {
     }
 
     #[test]
+    fn native_html_wrap_and_merman_svg_agree_at_numeric_hyphens() {
+        use merman::svg::foreign_object_label_fallback_svg_text;
+
+        let host = fixture();
+        let family = &host.fonts.family;
+        let style = TextStyle {
+            font_family: Some(family.clone()),
+            font_size: 24.0,
+            ..TextStyle::default()
+        };
+        let advance = |text: &str| {
+            host.advance(text, &style, TextWhitespace::Preserve)
+                .unwrap()
+        };
+        let limit = advance("DOC-").max(advance("12345")).ceil();
+        let fallback_host = host.clone();
+        let measurer =
+            DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
+                fallback_host
+                    .advance(text, style, TextWhitespace::Preserve)
+                    .unwrap()
+            });
+        for (label, expected_rows) in [
+            ("DOC-12345", ["DOC-", "12345"].as_slice()),
+            ("-12345", ["-12345"].as_slice()),
+        ] {
+            let full_width = advance(label);
+            assert!(full_width > limit, "{label} must exceed the wrap width");
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" style="font-size:24px;font-family:{family}"><foreignObject width="{limit}" height="72"><div style="white-space:break-spaces;width:{limit}px">{label}</div></foreignObject></svg>"#
+            );
+            let svg = foreign_object_label_fallback_svg_text(&svg, measurer.as_ref());
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let rows: Vec<_> = document
+                .descendants()
+                .filter(|node| node.has_tag_name("text"))
+                .map(|node| node.text().unwrap())
+                .collect();
+            assert_eq!(rows, expected_rows, "{label}");
+
+            let mut request = request(TextMeasurementOperation::WrappedWithRawWidth, label, &style);
+            request.wrap_mode = WrapMode::HtmlLike;
+            request.max_width = Some(limit);
+            let HostTextMeasurement::WrappedWithRawWidth { metrics, raw_width } =
+                host.measure(request).unwrap().unwrap()
+            else {
+                panic!("wrapped/raw");
+            };
+            assert_eq!(metrics.line_count, rows.len(), "{label}");
+            assert_eq!(metrics.height, rows.len() as f64 * 36.0, "{label}");
+            let row_width = rows.into_iter().map(advance).fold(limit, f64::max);
+            assert_eq!(metrics.width, row_width, "{label}");
+            assert_eq!(raw_width, Some(full_width), "{label}");
+        }
+        host.finish().unwrap();
+    }
+
+    #[test]
     fn canvas_preparation_preserves_space_runs_and_non_ascii_whitespace() {
         let host = fixture();
         let style = TextStyle::default();
