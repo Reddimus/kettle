@@ -434,6 +434,7 @@ script-fixture-self-test: quick-terminal-portal-self-test vm-launcher-test
     python3 scripts/test-ci-workflows.py
     python3 scripts/perf/kettle-live-probes-self-test.py
     python3 scripts/perf/perf-build-self-test.py
+    python3 scripts/perf/gate-self-test.py
     python3 scripts/test-pageup-stress.py
     python3 scripts/test-menu-screenshot.py
     python3 scripts/check-stress-live.py --self-test
@@ -649,6 +650,15 @@ cli-smoke:
 [unix]
 bench:
     ./scripts/bench.sh
+
+# The CI performance gate (perf-gate.yml): callgrind instruction counts and
+# allocation counts of the hot-path workloads and the bench.sh probes,
+# against scripts/perf/gate-baseline.json. Needs Linux and valgrind; pass
+# `--no-valgrind` elsewhere for allocation counts and timings only, and see
+# docs/TESTING.md ("Performance gate") before passing `--update`.
+[unix]
+perf-gate *ARGS:
+    python3 scripts/perf/gate.py {{ARGS}}
 
 # Compare Kettle against installed Linux peer terminals using Hyperfine.
 # Terminator and Ghostty are required, Alacritty is included when present.

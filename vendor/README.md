@@ -803,8 +803,9 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   default preserves legacy scalar repetition while Kettle can repeat a cell's
   complete retained cluster.
   Ground-state text goes out in runs: `Perform::print_ascii` receives each
-  run of printable ASCII (`0x20..=0x7e`) found via an 8-byte word scan, and
-  `Handler::input_ascii` takes it
+  run of printable ASCII (`0x20..=0x7e`) found via an 8-byte word scan, which
+  ends the run at the lowest flagged byte of the word without a byte loop,
+  and `Handler::input_ascii` takes it
   from the ANSI performer. Both default to the old character-at-a-time
   `print`/`input`, so other performers and handlers see no change.
   SGR 53 and 55 dispatch explicit Overline and CancelOverline attributes.

@@ -3370,7 +3370,13 @@ fn advance_terminal_bytes_with_commit_hook(
     after_text_commit: impl FnOnce(&GraphicsEventBatch),
 ) -> AdvanceOutcome {
     let (batch, pruner_key) = {
-        let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut term = {
+            crate::profile_span!("term_lock");
+            term.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        // The VT parser and the grid updates it drives, interleaved: each
+        // parsed control or run of text is applied before the next is read.
+        crate::profile_span!("vt_parse", bytes = bytes.len());
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
         }
@@ -3392,6 +3398,7 @@ fn advance_terminal_bytes_with_commit_hook(
         );
         (term.take_graphics_events(), key)
     };
+    crate::profile_span!("graphics_apply");
     after_text_commit(&batch);
     let graphics_touched = batch.overflowed
         || !batch.events.is_empty()
@@ -7134,6 +7141,9 @@ impl Terminal {
                                         (reader_progress.load().generation, Vec::new(), 0, false)
                                     }
                                 };
+                                // One PTY read, or local output, through the
+                                // extractor, the parser and graphics.
+                                crate::profile_span!("pty_output", bytes = n, child = from_child);
                                 // Track control state even without a writer, so enabling
                                 // stripped logging mid-sequence cannot expose its payload.
                                 // Local output never reaches the log or recorder.

@@ -219,5 +219,13 @@ opt-level = 3
 inherits = "release"
 panic = "unwind"
 
+# Benchmarks keep their symbols, which the release profile strips, so a
+# profiler can name their functions and the perf gate's callgrind runs can
+# find the measured region (`scripts/perf/gate.py`). Symbols and line tables
+# do not change the generated code.
+[profile.bench]
+strip = "none"
+debug = "line-tables-only"
+
 [profile.dev]
 opt-level = 1

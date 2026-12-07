@@ -11,6 +11,9 @@
 # spread across runs is visible at a glance. Pipe to a file or
 # /tmp/bench.txt for a snapshot to attach to a PR.
 #
+# CI gates the same three runs by instruction and heap counts instead,
+# which do not vary between runs: scripts/perf/gate.py.
+#
 # Requires GNU `time` (on macOS, `brew install gnu-time` provides `gtime`).
 # Uses the repo-root `target/release/kettle` if present; otherwise builds it
 # via `cargo build --release -p kettle`.

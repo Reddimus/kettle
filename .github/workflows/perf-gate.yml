@@ -1,0 +1,104 @@
+# Performance gate: exact instruction and allocation counts for the hot paths
+# (VT extraction and parsing, the terminal grid, pane snapshots and CPU
+# frames) and for the scripts/bench.sh probes, compared with
+# scripts/perf/gate-baseline.json. Callgrind counts are the same on every run
+# of the same binary, so the gate holds a tolerance of a few percent on a
+# shared runner; wall-clock time is reported beside them but never gated.
+# docs/TESTING.md ("Performance gate") explains the tolerances and how to
+# refresh the baseline.
+#
+# Not a required check. It runs when a change touches the measured crates,
+# the engines vendored under them, or the gate itself.
+name: perf gate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/perf-gate.yml"
+      - "scripts/perf/gate.py"
+      - "scripts/perf/gate-baseline.json"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/kettle/**"
+      - "crates/kettle-config/**"
+      - "crates/kettle-core/**"
+      - "crates/kettle-i18n/**"
+      - "crates/kettle-render/**"
+      - "crates/kettle-state/**"
+      - "crates/kettle-test-support/**"
+      - "crates/kettle-vt/**"
+      - "vendor/**"
+  pull_request:
+    paths:
+      - ".github/workflows/perf-gate.yml"
+      - "scripts/perf/gate.py"
+      - "scripts/perf/gate-baseline.json"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/kettle/**"
+      - "crates/kettle-config/**"
+      - "crates/kettle-core/**"
+      - "crates/kettle-i18n/**"
+      - "crates/kettle-render/**"
+      - "crates/kettle-state/**"
+      - "crates/kettle-test-support/**"
+      - "crates/kettle-vt/**"
+      - "vendor/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    name: perf gate (instructions and allocations)
+    runs-on: ubuntu-24.04
+    # Optimized builds of the three gate benches and the release binary, then
+    # about 25 callgrind and DHAT runs.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Counts depend on the generated code, so the toolchain is pinned. A
+      # change to it refreshes the baseline in the same pull request.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+      # Every Kettle process loads libX11 and libX11-xcb when it starts, and
+      # the probes count that work, so both are named here rather than left to
+      # whatever the runner image happens to carry.
+      - name: Linux deps
+        timeout-minutes: 10
+        run: |
+          scripts/install-ci-linux-deps.sh valgrind pkg-config libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libx11-xcb1 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf-gate
+      - name: Gate
+        run: >-
+          python3 scripts/perf/gate.py
+          --out target/perf-gate/result.json
+          --propose target/perf-gate/gate-baseline.json
+          --keep-profiles target/perf-gate/profiles
+      # The proposed baseline is this run's counts with the committed
+      # tolerances: after an intended change, copy it over
+      # scripts/perf/gate-baseline.json. The profiles explain a difference:
+      # callgrind_annotate reads the .callgrind files, DHAT's viewer the
+      # .dhat.json ones.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: perf-gate-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/perf-gate
+          if-no-files-found: ignore
+          retention-days: 30

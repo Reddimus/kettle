@@ -24,6 +24,12 @@ path = "src/bin/kettle-console.rs"
 [lints]
 workspace = true
 
+[features]
+# Spans on the path from PTY output to a presented frame, recorded to a
+# Chrome trace with `KETTLE_TRACE=<path>`; see docs/PERFORMANCE.md
+# ("Profiling"). Never in a release build.
+profiling = ["dep:tracing", "kettle-ui/profiling"]
+
 [dependencies]
 anyhow.workspace = true
 clap = { version = "4.6.1", features = ["derive"] }
@@ -58,6 +64,9 @@ base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 kettle-update.workspace = true
 kettle-ui.workspace = true
 tracing-subscriber.workspace = true
+# Only with `profiling`, for the trace layer. Already in the graph through
+# tracing-subscriber.
+tracing = { version = "0.1.44", optional = true, default-features = false, features = ["std"] }
 log.workspace = true
 serde.workspace = true
 # `kettle exec --json` NDJSON event stream; also
