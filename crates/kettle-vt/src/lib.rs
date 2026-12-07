@@ -54,7 +54,7 @@ pub use extract::{
     Chunk, ChunkRef, DeferredGraphics, Extractor, PrivateOutputFilter, Progress, PromptKind,
 };
 pub use graphics_limits::{GraphicsBudget, GraphicsLimits, GraphicsReservation};
-pub use image::{ImageData, ImageRefusal, PixelBuffer, Placed, PlacementParams};
+pub use image::{ImageData, ImageRefusal, PixelBuffer, Placed, PlacementGeometry, PlacementParams};
 
 #[cfg(test)]
 mod tests {

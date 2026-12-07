@@ -30,11 +30,17 @@ pub struct Placed {
     /// Kitty placement id (`p=`). Zero means an anonymous placement.
     pub placement_id: u32,
     pub z: i32,
-    /// Kitty source/destination geometry. `None` preserves the legacy
-    /// Sixel/iTerm2 placement and cursor policy.
-    pub params: Option<PlacementParams>,
+    pub geometry: PlacementGeometry,
     /// Pending command completion; consumed before retaining a core placement.
     pub completion: Option<crate::kitty::PlacementCompletion>,
+}
+
+/// Geometry to resolve at the cursor when this image reaches the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementGeometry {
+    Natural,
+    Iterm(crate::iterm::ImageSize),
+    Kitty(PlacementParams),
 }
 
 /// Raw Kitty placement geometry, resolved against live cell/pixel dimensions
@@ -65,7 +71,7 @@ impl Placed {
             id: None,
             placement_id: 0,
             z: 0,
-            params: None,
+            geometry: PlacementGeometry::Natural,
             completion: None,
         }
     }
