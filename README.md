@@ -205,6 +205,7 @@ See [Contributing](CONTRIBUTING.md) for crate ownership and workflow guidelines,
 - **Setup:** [Getting started](docs/GETTING-STARTED.md) ·
   [Installation](docs/INSTALL.md) · [Updates](docs/UPDATES.md) ·
   [Troubleshooting](docs/GETTING-STARTED.md#6-troubleshooting)
+- **Help:** [Support](SUPPORT.md)
 - **Customization:** [Configuration](docs/CONFIG.md) ·
   [Settings](docs/SETTINGS.md) · [Clipboard and paste](docs/CLIPBOARD-AND-PASTE.md)
 - **Power features:** [Shell integration](docs/SHELL-INTEGRATION.md) ·
