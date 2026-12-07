@@ -673,6 +673,12 @@ scissor clipping, translucent text and Spanish Settings strings. The CJK,
 Arabic and emoji cases need the host's Noto faces when `KETTLE_REQUIRE_GPU` is
 set. Run them with `cargo test -p kettle-render --lib backend::`.
 
+On Linux, `gl_capture_renders_grid_and_tab_text` compares the default
+screenshot in grid and legacy text modes on OpenGL and CPU with the normal
+per-channel limit of 2. Linux CI also runs it under desktop GLSL 330. To
+repeat that check with Mesa, run
+`MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330 KETTLE_REQUIRE_GPU=1 cargo test -p kettle-render --lib gl_capture_renders_grid_and_tab_text -- --nocapture`.
+
 `backend::cpu_parity_tests` renders whole scenes (grid text with colours and
 box drawing, a selection, a translucent window, the starfield) on both
 backends through `headless_tests::capture` and fails when any channel differs
@@ -1106,7 +1112,8 @@ Examples worth finding before a refactor:
   test-only source cannot satisfy a production source guard.
 - `crates/kettle-test-support/tests/gpu_indirect_calls.rs` fails when code in
   `crates/` or `vendor/` names an indirect wgpu draw or dispatch, which
-  Kettle's instances no longer validate.
+  Kettle's instances no longer validate. It fingerprints the published
+  wgpu-hal files implementing that API and fails if their paths or bytes change.
 
 Core and UI also pin lifecycle ordering, nonblocking teardown, input routing,
 and redraw paths with source guards near their behavioral tests.
