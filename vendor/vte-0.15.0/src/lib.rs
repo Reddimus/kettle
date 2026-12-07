@@ -910,30 +910,24 @@ pub trait Perform {
 
 /// Length of the leading run of printable ASCII bytes (`0x20..=0x7e`).
 ///
-/// Scans an 8-byte word at a time when possible: for each byte `b` in the
-/// word, bit 7 of `b | (b.wrapping_sub(0x20)) | (b.wrapping_add(0x01))`
-/// is clear if and only if every preceding lane and `b` are in `0x20..=0x7e`,
-/// so any non-printable byte in the word makes `non_printable != 0`.
+/// Scans an 8-byte word at a time: bit 7 of each byte of
+/// `w | w.wrapping_sub(0x20..) | w.wrapping_add(0x01..)` is set when that
+/// byte is outside `0x20..=0x7e`. A borrow or carry only ever spills into a
+/// byte above one that is already flagged, so the lowest flag is exactly the
+/// first non-printable byte, and the run ends there without a byte loop.
 #[inline]
 fn printable_ascii_prefix_len(bytes: &[u8]) -> usize {
     let mut checked = 0;
-    while checked + 8 <= bytes.len() {
-        let w = u64::from_ne_bytes([
-            bytes[checked],
-            bytes[checked + 1],
-            bytes[checked + 2],
-            bytes[checked + 3],
-            bytes[checked + 4],
-            bytes[checked + 5],
-            bytes[checked + 6],
-            bytes[checked + 7],
-        ]);
+    while let Some(word) = bytes.get(checked..checked + 8) {
+        let mut lanes = [0; 8];
+        lanes.copy_from_slice(word);
+        let w = u64::from_le_bytes(lanes);
         let non_printable = (w
             | w.wrapping_sub(0x2020_2020_2020_2020)
             | w.wrapping_add(0x0101_0101_0101_0101))
             & 0x8080_8080_8080_8080;
         if non_printable != 0 {
-            break;
+            return checked + (non_printable.trailing_zeros() / 8) as usize;
         }
         checked += 8;
     }
@@ -1672,6 +1666,33 @@ mod tests {
                     expected,
                     "offset={offset} byte={byte:#04x}"
                 );
+            }
+        }
+    }
+
+    /// A stop's borrow or carry can flag a later byte of the same word; the
+    /// run must still end at the first stop, for every pair of byte values.
+    #[test]
+    fn printable_ascii_prefix_len_ends_at_the_first_of_two_stops() {
+        let mut buf = [b'x'; 16];
+        for first in 0..8 {
+            for second in first + 1..10 {
+                for a in 0u8..=u8::MAX {
+                    for b in 0u8..=u8::MAX {
+                        buf.fill(b'x');
+                        buf[first] = a;
+                        buf[second] = b;
+                        let expected = buf
+                            .iter()
+                            .position(|byte| !(0x20..=0x7E).contains(byte))
+                            .unwrap_or(buf.len());
+                        assert_eq!(
+                            printable_ascii_prefix_len(&buf),
+                            expected,
+                            "{first}={a:#04x} {second}={b:#04x}"
+                        );
+                    }
+                }
             }
         }
     }
