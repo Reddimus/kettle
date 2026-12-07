@@ -50,6 +50,10 @@ in wire order before a following DA1 reply. A query answers immediately during
 DEC 2026 synchronized output; the engine can hold the DA1 reply until the
 update ends.
 
+The other queries in the table are held with a synchronized update's output.
+They are answered in order when it ends, or at the 150 ms timeout, from the
+state at their place in the stream. DECRQM 2026 answers `1` there.
+
 What the answers change:
 
 - Claude Code probes DECRQM 2026 only after XTVERSION answers, and then draws

@@ -1982,12 +1982,56 @@ fn synchronized_output_applies_content() {
 #[test]
 fn decrqm_reports_synchronized_output_mode() {
     let (mut t, mut p, rx) = harness_rx(8, 2);
-    feed(&mut t, &mut p, b"\x1b[?2026$p"); // DECRQM query of mode 2026
-    let reply = drain_pty(&rx);
-    assert!(
-        reply.contains("2026;") && reply.ends_with("$y"),
-        "DECRPM should report mode 2026, got {reply:?}"
-    );
+    feed(&mut t, &mut p, b"\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), "\x1b[?2026;2$y", "no update is open");
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l");
+    assert_eq!(drain_pty(&rx), "\x1b[?2026;1$y", "asked inside the update");
+    feed(&mut t, &mut p, b"\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), "\x1b[?2026;2$y", "the update ended");
+}
+
+/// The parser holds everything inside a synchronized update, queries
+/// included, so a query is answered when the update ends: at ESU, at the
+/// timeout, or when the buffer cap forces it. The reply describes the state
+/// where the query sat in the stream: mode 2026 set, and the held output
+/// before the query already applied.
+#[test]
+fn queries_inside_a_synchronized_update_answer_from_their_place_in_the_stream() {
+    let set = "\x1b[?2026;1$y";
+    for (input, reply) in [
+        (&b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l"[..], set.to_string()),
+        (b"\x1b[?2026hAB\x1b[6n\x1b[?2026l", "\x1b[1;3R".to_string()),
+        (b"\x1b[?2026h\x1b[c\x1b[?2026l", "\x1b[?6;4;52c".to_string()),
+        (
+            b"\x1b[?2026h\x1b[?2026$pA\x1b[6n\x1b[c\x1b[?2026l\x1b[?2026$p",
+            format!("{set}\x1b[1;2R\x1b[?6;4;52c\x1b[?2026;2$y"),
+        ),
+    ] {
+        let (mut t, mut p, rx) = harness_rx(8, 2);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            drain_pty(&rx),
+            reply,
+            "{:?}",
+            String::from_utf8_lossy(input)
+        );
+    }
+
+    // Without ESU the text and the reply wait together.
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$pABC");
+    assert_eq!(drain_pty(&rx), "");
+    assert_eq!(row_text(&t, 0), "", "held text stays off the grid");
+    p.stop_sync(&mut t); // what the reader does at the timeout
+    assert_eq!(drain_pty(&rx), set);
+    assert_eq!(row_text(&t, 0), "ABC");
+
+    // The buffer cap forces the same replay.
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p");
+    feed(&mut t, &mut p, &vec![0; 2 * 1024 * 1024]);
+    assert!(p.sync_timeout().sync_timeout().is_none(), "cap ended it");
+    assert_eq!(drain_pty(&rx), set);
 }
 
 #[test]
