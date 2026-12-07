@@ -2963,7 +2963,9 @@ Linux adds these checks inside `build`:
 
 macOS adds these checks inside `build`:
 
-- Comparator scoring, standing-method, and A/V-sync self-tests.
+- Comparator scoring, standing-method, and A/V-sync self-tests. The
+  [A/V-sync fixtures](../scripts/perf/README.md#macos-av-sync) cover missing
+  clicks and flashes at seek boundaries and unavailable output latency.
 - Release AppIcon compilation through the Xcode-selection helper.
 - Update-manifest and release-script fixtures, including native-only cases.
 - Package-manifest and media-installation fixtures.
