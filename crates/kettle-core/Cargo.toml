@@ -88,3 +88,12 @@ harness = false
 [[bench]]
 name = "diagram_copy"
 harness = false
+
+[[bench]]
+name = "stream"
+harness = false
+
+# The performance gate's workloads (`scripts/perf/gate.py`).
+[[bench]]
+name = "gate"
+harness = false
