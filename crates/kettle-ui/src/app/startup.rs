@@ -739,10 +739,11 @@ impl App {
         };
         let mut windows = std::collections::BTreeMap::new();
         let mut initial_window = WindowState::new(1, mux);
+        initial_window.is_quick_terminal = startup.quick_terminal;
         #[cfg(target_os = "macos")]
         {
             // The quick terminal is borderless; it never hosts titlebar tabs.
-            initial_window.macos_titlebar_tabs = !startup.quick_terminal
+            initial_window.macos_titlebar_tabs = !initial_window.is_quick_terminal
                 && macos_titlebar_policy(&initial_cfg) == MacosTitlebarPolicy::Tabs;
         }
         initial_window.cursor_exit_log = crate::cursor_exit_log::CursorExitLog::from_env(1);
@@ -1244,7 +1245,7 @@ impl App {
         // hidden` remains hidden.
         ws.window_shown = !should_reveal_after_renderer_init(initial_window_state);
         ws.startup_window = true;
-        let mut attrs = self.window_attributes(initial_window_state, monitor);
+        let mut attrs = self.window_attributes(initial_window_state, monitor, ws.is_quick_terminal);
         if let Some((width, height)) = startup_surface {
             attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(width, height));
         }
@@ -1285,11 +1286,12 @@ impl App {
                 other.mux.set_osc52_copy_allowed(allowed);
             }
         }
-        self.apply_post_create(&window);
-        if self.startup.quick_terminal {
-            crate::quick_terminal::native::configure(&window);
-        }
-        self.correct_startup_titlebar_size(&window, startup_titlebar_band, monitor);
+        self.apply_post_create(
+            &window,
+            ws.is_quick_terminal,
+            startup_titlebar_band,
+            monitor,
+        );
 
         ws.native_fullscreen = Some(crate::native_fullscreen::NativeFullscreen::install(
             &window,

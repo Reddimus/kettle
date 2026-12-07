@@ -607,7 +607,7 @@ fn manual_redocking_releases_the_closed_windows_toast() {
         .rsplit_once("if torn.mux.tabs.is_empty() {")
         .unwrap()
         .1;
-    assert!(close.contains("self.close_update_toast_window(torn.seq);"));
+    assert!(close.contains("self.close_window_notifications(torn.seq);"));
 }
 
 #[test]
