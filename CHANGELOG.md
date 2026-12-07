@@ -27,6 +27,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   showed the typo as the active theme while Kettle drew Catppuccin Mocha,
   the fallback. It now shows Catppuccin Mocha, as it already did for an
   unknown `theme`.
+- An out-of-range value in a semicolon-separated RGB color no longer resets
+  colors or changes text styling.
 - HEIF and AVIF previews now use the designated primary picture and apply
   the rotation and reflection reported for it. The FFmpeg decoder needs
   version 8.1 or later for multi-tile photos. Older releases could stretch

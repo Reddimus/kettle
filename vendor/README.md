@@ -801,6 +801,7 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   from the ANSI performer. Both default to the old character-at-a-time
   `print`/`input`, so other performers and handlers see no change.
   SGR 53 and 55 dispatch explicit Overline and CancelOverline attributes.
+  Semicolon-delimited RGB colors consume all three channels before validation.
   XTMODKEYS tells restore from disable. Upstream's `ModifyOtherKeys::Reset` is
   split in two. `Restore` covers `CSI > 4 m` and a parameterless `CSI > m`,
   which the parser reads as `CSI > 0 m`. `Disable` covers `CSI > 4 ; 0 m`.
