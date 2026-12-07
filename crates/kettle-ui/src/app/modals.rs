@@ -882,7 +882,10 @@ impl App {
         let active = &cats[cat];
         let tr = &self.ui_text;
         let (label_cols, value_cols) = crate::settings::column_widths(&self.cfg, &cats, tr);
-        let fld = nav.field.min(active.fields.len().saturating_sub(1));
+        let fields = nav.visible_fields_for(&cats, &self.cfg, tr);
+        let focused = nav.focused_result(&cats, &fields);
+        let focused_field = focused.map(|(_, field)| field);
+        let focused_key = focused_field.map(|f| f.key);
         let blur = ws
             .native_material
             .as_ref()
@@ -911,10 +914,10 @@ impl App {
                 .to_string(),
             no_matches: tr.text(kettle_i18n::Text::SettingsNoMatches).to_string(),
             scroll_offset: nav.scroll_offset,
-            rows: nav
-                .visible_fields_for(&cats, &self.cfg, tr)
+            rows: fields
                 .iter()
-                .map(|&(category, i)| {
+                .enumerate()
+                .map(|(index, &(category, i))| {
                     let f = &cats[category].fields[i];
                     // An open inline text edit for this field shows its
                     // editable buffer + a caret instead of the stored value.
@@ -927,7 +930,7 @@ impl App {
                             .to_string()
                     } else if editing {
                         String::new()
-                    } else if category == cat && i == fld && nav.capturing {
+                    } else if nav.capturing && focused.is_some_and(|(row, _)| row == index) {
                         // Capture prompt on the focused keybind row, or why
                         // its last key was refused.
                         tr.text(if nav.capture_refused {
@@ -997,27 +1000,16 @@ impl App {
                     }
                 })
                 .collect(),
-            focused_row: nav
-                .visible_fields_for(&cats, &self.cfg, tr)
-                .iter()
-                .position(|&identity| identity == (cat, fld))
-                .unwrap_or(0),
+            focused_row: focused.map_or(0, |(index, _)| index),
             title: settings_title(tr, active.name, nav.filter_query()),
             hints: settings_hints(tr, self.cfg.vim_menu_nav),
             reset_label: tr.text(kettle_i18n::Text::SettingsResetButton).to_string(),
             // Only the painter shows hover (`settings_hover`).
             hover: None,
-            reset_name: active
-                .fields
-                .get(fld)
-                .filter(|f| crate::settings::reset_state(&self.cfg, f).is_some())
-                .and_then(|f| {
-                    crate::settings::default_display(f, tr)
-                        .map(|value| tr.settings_a11y_reset(tr.text(f.label), &value))
-                })
-                .unwrap_or_default(),
+            reset_name: settings_reset_name(tr, &self.cfg, focused_field),
             footer_note: {
-                let graphics = active.name == kettle_i18n::Text::SettingsCategoryGraphics;
+                let graphics =
+                    focused.is_some() && active.name == kettle_i18n::Text::SettingsCategoryGraphics;
                 let cpu_presenter = ws
                     .renderer
                     .as_ref()
@@ -1045,7 +1037,7 @@ impl App {
                 settings_footer_note(
                     tr,
                     active_gpu.as_deref(),
-                    active.fields.get(fld).map(|f| f.key),
+                    focused_key,
                     blur_unavailable,
                     crate::settings::pending_apply(
                         self.running_graphics.as_ref(),
@@ -1054,7 +1046,7 @@ impl App {
                             .lacks_for(&self.cfg, blur != crate::settings::BlurState::Unavailable),
                     ),
                     self.language_change_pending(),
-                    match active.fields.get(fld).map(|f| f.key) {
+                    match focused_key {
                         Some("agent-display-claude-code") => Some(claude_code_note(
                             self.agent_previews_live(),
                             crate::agent_plugin::refusal(),
@@ -2115,10 +2107,11 @@ impl App {
             ws.settings_nav = None;
             return;
         }
-        let (mut cat, mut fld, capturing) = match &ws.settings_nav {
-            Some(n) => (n.category.min(cats.len() - 1), n.field, n.capturing),
-            None => return,
+        let Some(nav) = ws.settings_nav.as_mut() else {
+            return;
         };
+        let mut cat = nav.category.min(cats.len() - 1);
+        let mut fld = nav.field;
         let field_count = cats[cat].fields.len();
         if field_count == 0 {
             return;
@@ -2126,6 +2119,14 @@ impl App {
         if fld >= field_count {
             fld = field_count - 1;
         }
+        if nav.capturing && !nav.filter_query().is_empty() {
+            let fields = nav.visible_fields_for(&cats, &self.cfg, &self.ui_text);
+            if nav.focused_result(&cats, &fields).is_none() {
+                nav.capturing = false;
+                nav.capture_refused = false;
+            }
+        }
+        let capturing = nav.capturing;
 
         // Chord-capture mode — the focused Keybind field is waiting
         // for the user to press a chord. Esc cancels. A bare modifier press maps

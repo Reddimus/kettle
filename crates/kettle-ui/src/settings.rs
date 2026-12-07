@@ -861,6 +861,17 @@ impl SettingsNav {
         }
     }
 
+    pub(crate) fn focused_result<'a>(
+        &self,
+        cats: &'a [Category],
+        fields: &[(usize, usize)],
+    ) -> Option<(usize, &'a Field)> {
+        let index = fields
+            .iter()
+            .position(|&identity| identity == (self.category, self.field))?;
+        Some((index, &cats[self.category].fields[self.field]))
+    }
+
     /// Pointer row indices always refer to the visible projection, including search.
     pub fn focus_result(
         &mut self,

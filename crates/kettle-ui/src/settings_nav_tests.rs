@@ -14,6 +14,55 @@ fn focused(cats: &[Category], nav: &SettingsNav) -> &'static str {
     cats[nav.category].fields[nav.field].key
 }
 
+#[test]
+fn empty_settings_results_cancel_capture_and_swallow_row_keys() {
+    use kettle_config::{Action, Key as BindingKey, Mods, Trigger};
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let cats = categories(&[]);
+    let mut cfg = Config {
+        vim_menu_nav: true,
+        ..Default::default()
+    };
+    let trigger = Trigger::new(Mods::CTRL | Mods::SHIFT, BindingKey::Char('x'));
+    cfg.keybinds.insert(trigger, Action::HintMode);
+    let mut nav = SettingsNav::default();
+    assert!(nav.focus_key(&cats, "hint_mode"));
+    nav.query = trigger.label().into();
+    nav.reconcile(&cats, &cfg, &EN);
+    let identity = (nav.category, nav.field);
+    assert_eq!(focused(&cats, &nav), "hint_mode");
+    assert!(nav.visible_fields_for(&cats, &cfg, &EN).contains(&identity));
+    nav.capturing = true;
+    nav.capture_refused = true;
+
+    // Removing the matched chord in another window invalidates this capture.
+    cfg.keybinds.remove(&trigger);
+    nav.reconcile(&cats, &cfg, &EN);
+    assert!(nav.visible_fields_for(&cats, &cfg, &EN).is_empty());
+    assert!(!nav.capturing);
+    assert!(!nav.capture_refused);
+    assert!(!nav.search_focused);
+    for key in [
+        Key::Named(NamedKey::Enter),
+        Key::Named(NamedKey::ArrowDown),
+        Key::Named(NamedKey::Delete),
+        Key::Named(NamedKey::Backspace),
+        Key::Character("j".into()),
+        Key::Character("k".into()),
+        Key::Character("h".into()),
+        Key::Character("l".into()),
+    ] {
+        assert_eq!(
+            nav.search_key(&cats, &cfg, &EN, &key, ModifiersState::empty(), false),
+            SearchRoute::Handled,
+            "{key:?}"
+        );
+        assert_eq!((nav.category, nav.field), identity);
+        assert!(!nav.capturing);
+    }
+}
+
 /// `G`, `Ctrl+D` and `Ctrl+U` skip rows that do not apply, as ↑/↓ do:
 /// "Stop blinking after" while the cursor does not blink, and the wallpaper
 /// rows behind a solid background.

@@ -20,6 +20,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- Settings search clears the previous row's footer note and accessible Reset
+  label when the query matches nothing.
 - A config line with an empty key, such as `= 14`, was dropped without a
   diagnostic, so `kettle --check-config` reported no issues. It is now
   reported as `missing key`, like a line with no `=`.
