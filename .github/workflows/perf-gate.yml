@@ -73,11 +73,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.100.1
+      # Every Kettle process loads libX11 and libX11-xcb when it starts, and
+      # the probes count that work, so both are named here rather than left to
+      # whatever the runner image happens to carry.
       - name: Linux deps
         timeout-minutes: 10
         run: |
           scripts/install-ci-linux-deps.sh valgrind pkg-config libfontconfig1-dev libfreetype6-dev \
-            libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev
+            libx11-dev libx11-xcb1 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: perf-gate
@@ -86,9 +89,12 @@ jobs:
           python3 scripts/perf/gate.py
           --out target/perf-gate/result.json
           --propose target/perf-gate/gate-baseline.json
+          --keep-profiles target/perf-gate/profiles
       # The proposed baseline is this run's counts with the committed
       # tolerances: after an intended change, copy it over
-      # scripts/perf/gate-baseline.json.
+      # scripts/perf/gate-baseline.json. The profiles explain a difference:
+      # callgrind_annotate reads the .callgrind files, DHAT's viewer the
+      # .dhat.json ones.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

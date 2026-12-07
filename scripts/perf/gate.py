@@ -12,6 +12,11 @@ are measured too, natively, and only reported.
 
 Every process runs on one CPU: the CPU renderer bands large draws across the
 available parallelism, and one band keeps the counts independent of the host.
+The probes are hermetic too: a copy of the binary at a fixed-length path, run
+from a fixed-length working directory with a fixed environment and nothing
+inherited, so process start does the same work on every host. What they still
+read from the host is its shared libraries: every Kettle process loads libX11
+and libX11-xcb when it starts, so the job installs both.
 
 The baseline (`scripts/perf/gate-baseline.json`) holds counts from one
 environment: the CI job's Linux image, toolchain and valgrind. A run in any
@@ -52,7 +57,7 @@ CACHE_GEOMETRY = ("--I1=32768,8,64", "--D1=32768,8,64", "--LL=8388608,16,64")
 WORKLOAD_METRICS = ("instructions", "allocs", "alloc_bytes", "peak_live_bytes")
 PROBE_METRICS = ("instructions", "heap_blocks", "heap_bytes", "heap_peak_bytes")
 # Reported beside the gated metrics and kept in the baseline for context.
-REPORTED_METRICS = ("estimated_cycles",)
+REPORTED_METRICS = ("estimated_cycles", "loader_instructions")
 
 DEFAULT_TOLERANCE = {
     "instructions": {"rel": 0.02, "abs": 0},
@@ -94,6 +99,43 @@ def parse_callgrind(text: str) -> dict[str, int]:
     for event in events:
         counts.setdefault(event, 0)
     return counts
+
+
+def self_cost_by_object(text: str) -> dict[str, int]:
+    """Instructions (the first event) each object file executed itself, from
+    a callgrind output file written with `--compress-strings=no`. A cost line
+    after `calls=` is the callee's inclusive cost, so it is skipped."""
+    costs: dict[str, int] = {}
+    names: dict[str, str] = {}
+    current = function_object = "???"
+    after_call = False
+    for line in text.splitlines():
+        if line.startswith("ob="):
+            spec = line[3:].strip()
+            match = re.match(r"\((\d+)\)\s*(.*)", spec)
+            if match:
+                if match[2]:
+                    names[match[1]] = match[2]
+                current = names.get(match[1], match[2])
+            else:
+                current = spec
+        elif line.startswith("fn="):
+            function_object = current
+        elif line.startswith("calls="):
+            after_call = True
+        elif line[:1].isdigit() or line[:1] in "+-*":
+            if after_call:
+                after_call = False
+                continue
+            fields = line.split()
+            if len(fields) >= 2:
+                costs[function_object] = costs.get(function_object, 0) + int(fields[1])
+    return costs
+
+
+def is_dynamic_loader(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return name.startswith(("ld-linux", "ld64.so", "ld.so"))
 
 
 def estimated_cycles(counts: dict[str, int]) -> int | None:
@@ -281,17 +323,19 @@ def markdown(result: dict, rows: list[dict], compared: bool, note: str = "") -> 
                      f"| {time_text} | {throughput} |")
     if result.get("probes"):
         lines += ["", "### `scripts/bench.sh` probes", "",
-                  "| Probe | Instructions | Heap blocks | Heap bytes | Peak heap | Wall (median) "
-                  "| Max RSS (median) |",
-                  "|---|---:|---:|---:|---:|---:|---:|"]
+                  "| Probe | Instructions | Loader (reported) | Heap blocks | Heap bytes | Peak heap "
+                  "| Wall (median) | Max RSS (median) |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|"]
         for name, p in sorted(result["probes"].items()):
             wall = "-" if p.get("wall_ms") is None else f"{p['wall_ms']:.1f} ms"
             rss = "-" if p.get("max_rss_kib") is None else f"{p['max_rss_kib'] / 1024:.1f} MiB"
-            lines.append(f"| `{name}` | {fmt_count(p.get('instructions'))} | {fmt_count(p.get('heap_blocks'))} "
+            lines.append(f"| `{name}` | {fmt_count(p.get('instructions'))} "
+                         f"| {fmt_count(p.get('loader_instructions'))} | {fmt_count(p.get('heap_blocks'))} "
                          f"| {fmt_count(p.get('heap_bytes'))} | {fmt_count(p.get('heap_peak_bytes'))} "
                          f"| {wall} | {rss} |")
         if result.get("binary_bytes"):
-            lines += ["", f"Release `kettle` binary: {result['binary_bytes']:,} bytes (reported, not gated)."]
+            lines += ["", f"Release `kettle` binary, symbols kept: {result['binary_bytes']:,} bytes "
+                      "(reported, not gated)."]
     lines += ["", "Instruction and allocation counts are gated; time, throughput and RSS are "
               "measured natively on a shared runner and only reported."]
     return "\n".join(lines) + "\n"
@@ -381,15 +425,19 @@ def build_gate_binaries(cargo_env: dict, packages: tuple[str, ...]) -> list[tupl
 
 
 def build_kettle(cargo_env: dict) -> Path:
+    # The release profile with its symbols kept, so a kept profile names
+    # Kettle's functions; symbols do not change the code that runs.
     built = run(["cargo", "build", "--locked", "--release", "-p", "kettle", "--bin", "kettle",
-                 "--message-format=json-render-diagnostics"], cwd=ROOT, env=cargo_env, pin=False)
+                 "--message-format=json-render-diagnostics"], cwd=ROOT,
+                env={**cargo_env, "CARGO_PROFILE_RELEASE_STRIP": "none"}, pin=False)
     found = [path for _, path in cargo_executables(built.stdout, "kettle")]
     if len(found) != 1:
         raise GateError(f"expected one kettle executable, Cargo built {found}")
     return found[0]
 
 
-def callgrind(valgrind: str, cmd: list, scratch: Path, *, toggle: bool, env=None) -> dict[str, int]:
+def callgrind(valgrind: str, cmd: list, scratch: Path, *, toggle: bool, env=None,
+              keep: Path | None = None) -> dict[str, int]:
     out = scratch / "callgrind.out"
     out.unlink(missing_ok=True)
     args = [valgrind, "--tool=callgrind", f"--callgrind-out-file={out}", "--dump-instr=no",
@@ -397,18 +445,34 @@ def callgrind(valgrind: str, cmd: list, scratch: Path, *, toggle: bool, env=None
             *CACHE_GEOMETRY]
     if toggle:
         args.append(f"--toggle-collect=*{MEASURED_FUNCTION}*")
-    result = run([*args, *cmd], env=env)
-    counts = parse_callgrind(out.read_text(encoding="utf-8"))
+    result = run([*args, *cmd], env=env, cwd=scratch)
+    keep_file(out, keep)
+    text = out.read_text(encoding="utf-8", errors="replace")
+    counts = parse_callgrind(text)
+    counts["_loader"] = sum(ir for path, ir in self_cost_by_object(text).items()
+                            if is_dynamic_loader(path))
     counts["_stdout"] = result.stdout
     return counts
 
 
+def keep_file(path: Path, keep: Path | None):
+    """Copy a profile to `keep`, when the run keeps them."""
+    if keep is not None:
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, keep)
+
+
+def profile_name(name: str) -> str:
+    return name.replace("/", "__")
+
+
 def measure_workload(binary: Path, workload: dict, valgrind: str | None, scratch: Path,
-                     samples: int, env: dict) -> dict:
+                     samples: int, env: dict, keep: Path | None = None) -> dict:
     entry = dict(workload)
     if valgrind:
+        kept = keep / f"{profile_name(workload['name'])}.callgrind" if keep else None
         counts = callgrind(valgrind, [binary, "--run", workload["name"]], scratch, toggle=True,
-                           env=env)
+                           env=env, keep=kept)
         if counts.get("Ir", 0) == 0:
             raise GateError(f"callgrind counted no instructions in {MEASURED_FUNCTION} for "
                             f"{workload['name']}; was the function renamed or inlined?")
@@ -418,7 +482,8 @@ def measure_workload(binary: Path, workload: dict, valgrind: str | None, scratch
         entry.update({key: reported[key] for key in ("allocs", "alloc_bytes", "peak_live_bytes",
                                                      "retained_bytes")})
     if samples:
-        native = run([binary, "--run", workload["name"], "--samples", samples], env=env)
+        native = run([binary, "--run", workload["name"], "--samples", samples], env=env,
+                     cwd=scratch)
         reported = json.loads(native.stdout.strip().splitlines()[-1])
         entry["best_ns"] = reported["best_ns"]
         for key in ("allocs", "alloc_bytes", "peak_live_bytes", "retained_bytes"):
@@ -426,11 +491,19 @@ def measure_workload(binary: Path, workload: dict, valgrind: str | None, scratch
     return entry
 
 
-def clean_env(scratch: Path) -> dict:
-    """A clean, private environment for every measured process: no user
-    config, no display, and a fontconfig file that names one empty
-    directory, so the renderer loads Kettle's bundled fonts and nothing from
-    the runner's image."""
+def scratch_root() -> tempfile.TemporaryDirectory:
+    """A private directory whose path has the same length on every host:
+    `/tmp/kettle-perf-gate-` and eight random characters, whatever TMPDIR
+    says. Every path a measured process sees is built under it."""
+    base = "/tmp" if os.path.isdir("/tmp") else None
+    return tempfile.TemporaryDirectory(prefix="kettle-perf-gate-", dir=base)
+
+
+def hermetic_env(scratch: Path) -> dict:
+    """The whole environment of every measured process, inherited from
+    nothing: no user config, no display, a fixed PATH and locale, and a
+    fontconfig file that names one empty directory, so the renderer loads
+    Kettle's bundled fonts and nothing from the runner's image."""
     home = scratch / "home"
     fonts = scratch / "fonts"
     for directory in (home, fonts, scratch / "config", scratch / "data", scratch / "cache",
@@ -440,19 +513,20 @@ def clean_env(scratch: Path) -> dict:
     conf = scratch / "fonts.conf"
     conf.write_text(f'<?xml version="1.0"?>\n<fontconfig><dir>{fonts}</dir></fontconfig>\n',
                     encoding="utf-8")
-    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home),
+    return {"PATH": "/usr/bin:/bin", "HOME": str(home),
             "XDG_CONFIG_HOME": str(scratch / "config"), "XDG_DATA_HOME": str(scratch / "data"),
             "XDG_CACHE_HOME": str(scratch / "cache"), "XDG_RUNTIME_DIR": str(scratch / "runtime"),
             "FONTCONFIG_FILE": str(conf), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 
 
-def native_probe(cmd: list, env: dict, samples: int) -> tuple[float, int]:
+def native_probe(cmd: list, env: dict, samples: int, cwd: Path) -> tuple[float, int]:
     """Median wall-clock milliseconds and median max RSS (KiB) over `samples` runs."""
     walls, rss = [], []
     for _ in range(samples):
         start = time.perf_counter()
-        child = subprocess.Popen([str(part) for part in cmd], env=env, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, preexec_fn=pin_to_one_cpu)
+        child = subprocess.Popen([str(part) for part in cmd], env=env, cwd=cwd,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 preexec_fn=pin_to_one_cpu)
         _, status, usage = os.wait4(child.pid, 0)
         walls.append((time.perf_counter() - start) * 1e3)
         child.returncode = os.waitstatus_to_exitcode(status)
@@ -463,20 +537,34 @@ def native_probe(cmd: list, env: dict, samples: int) -> tuple[float, int]:
     return statistics.median(walls), int(statistics.median(rss))
 
 
-def measure_probes(kettle: Path, valgrind: str | None, scratch: Path, samples: int,
-                   env: dict) -> dict:
+def measure_probes(built: Path, valgrind: str | None, scratch: Path, samples: int,
+                   env: dict, keep: Path | None = None) -> dict:
+    # Process start reads the executable's own path (`current_exe`, the
+    # install check), so the probes run a copy at a fixed-length path.
+    kettle = scratch / "exe" / "kettle"
+    kettle.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, kettle)
     probes = {}
     for name, args in PROBES:
         cmd = [kettle, *(arg.format(tmp=scratch) for arg in args)]
         entry = {}
         if valgrind:
-            counts = callgrind(valgrind, cmd, scratch, toggle=False, env=env)
-            entry["instructions"] = counts["Ir"]
+            counts = callgrind(valgrind, cmd, scratch, toggle=False, env=env,
+                               keep=keep / f"{name}.callgrind" if keep else None)
+            # The dynamic loader maps and relocates the host's shared
+            # libraries (libX11 and its dependencies at every start): its
+            # count follows their builds, not Kettle, so it is reported and
+            # left out of the gated count.
+            entry["instructions"] = counts["Ir"] - counts["_loader"]
+            entry["loader_instructions"] = counts["_loader"]
             entry["estimated_cycles"] = estimated_cycles(counts)
-            dhat = run([valgrind, "--tool=dhat", f"--dhat-out-file={scratch / 'dhat.out'}", *cmd], env=env)
+            dhat_out = scratch / "dhat.out"
+            dhat = run([valgrind, "--tool=dhat", f"--dhat-out-file={dhat_out}", *cmd], env=env,
+                       cwd=scratch)
+            keep_file(dhat_out, keep / f"{name}.dhat.json" if keep else None)
             entry.update(parse_dhat(dhat.stderr))
         if samples:
-            entry["wall_ms"], entry["max_rss_kib"] = native_probe(cmd, env, samples)
+            entry["wall_ms"], entry["max_rss_kib"] = native_probe(cmd, env, samples, scratch)
         probes[name] = entry
     return probes
 
@@ -496,6 +584,9 @@ def main(argv=None) -> int:
                         help="native allocation counts and timings only; reports, never compares")
     parser.add_argument("--samples", type=int, default=5,
                         help="native timing samples per workload and probe; 0 skips timing")
+    parser.add_argument("--keep-profiles", type=Path,
+                        help="keep each callgrind and DHAT profile here, for callgrind_annotate "
+                             "or DHAT's viewer")
     args = parser.parse_args(argv)
 
     valgrind = None if args.no_valgrind else shutil.which("valgrind")
@@ -506,9 +597,10 @@ def main(argv=None) -> int:
     cargo_env = dict(os.environ)
     try:
         result = {"schema": SCHEMA, "environment": environment(valgrind), "workloads": {}, "probes": {}}
-        with tempfile.TemporaryDirectory(prefix="kettle-perf-gate-") as raw:
+        with scratch_root() as raw:
             scratch = Path(raw)
-            env = clean_env(scratch / "env")
+            env = hermetic_env(scratch)
+            keep = args.keep_profiles.resolve() if args.keep_profiles else None
             for _, binary in build_gate_binaries(cargo_env, packages_for(args.only)):
                 listed = run([binary, "--list"]).stdout
                 for workload in parse_workload_list(listed):
@@ -516,14 +608,16 @@ def main(argv=None) -> int:
                         continue
                     started = time.monotonic()
                     result["workloads"][workload["name"]] = measure_workload(
-                        binary, workload, valgrind, scratch, args.samples, env)
+                        binary, workload, valgrind, scratch, args.samples, env,
+                        keep / "workloads" if keep else None)
                     print(f"gate: {workload['name']} ({time.monotonic() - started:.1f} s)",
                           file=sys.stderr, flush=True)
             if not args.skip_probes and not args.only and platform.system() == "Linux":
                 kettle = build_kettle(cargo_env)
                 result["binary_bytes"] = kettle.stat().st_size
                 started = time.monotonic()
-                result["probes"] = measure_probes(kettle, valgrind, scratch, args.samples, env)
+                result["probes"] = measure_probes(kettle, valgrind, scratch, args.samples, env,
+                                                  keep / "probes" if keep else None)
                 print(f"gate: probes ({time.monotonic() - started:.1f} s)", file=sys.stderr, flush=True)
     except (GateError, OSError, subprocess.SubprocessError) as error:
         print(f"gate.py: {error}", file=sys.stderr)

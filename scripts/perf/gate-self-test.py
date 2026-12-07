@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import unittest
+import unittest.mock
 
 
 HERE = Path(__file__).resolve().parent
@@ -55,6 +56,37 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.parse_callgrind("events: Ir\n")
 
+    def test_self_cost_is_summed_per_object_without_call_costs(self):
+        text = """events: Ir
+ob=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+fn=_dl_relocate_object
+0 700
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfn=memcpy
+calls=3 0
+0 50
+0 25
+ob=/tmp/kettle-perf-gate-abcdefgh/exe/kettle
+fn=main
+0 200
+ob=/usr/lib/x86_64-linux-gnu/libc.so.6
+fn=memcpy
+0 50
+summary: 1025
+"""
+        costs = gate.self_cost_by_object(text)
+        self.assertEqual(costs["/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"], 725)
+        self.assertEqual(costs["/tmp/kettle-perf-gate-abcdefgh/exe/kettle"], 200)
+        self.assertEqual(costs["/usr/lib/x86_64-linux-gnu/libc.so.6"], 50)
+        self.assertEqual(sum(costs.values()), gate.parse_callgrind(text)["Ir"] - 50)
+        self.assertTrue(gate.is_dynamic_loader("/lib64/ld-linux-x86-64.so.2"))
+        self.assertTrue(gate.is_dynamic_loader("/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"))
+        self.assertFalse(gate.is_dynamic_loader("/usr/lib/x86_64-linux-gnu/libc.so.6"))
+
+    def test_compressed_object_names_are_resolved(self):
+        text = "events: Ir\nob=(1) /lib/ld-linux-x86-64.so.2\nfn=(1) a\n0 5\nob=(2) /k\nfn=(2) b\n0 7\nob=(1)\nfn=(3) c\n0 1\n"
+        self.assertEqual(gate.self_cost_by_object(text), {"/lib/ld-linux-x86-64.so.2": 6, "/k": 7})
+
     def test_estimated_cycles_weights_cache_levels(self):
         counts = gate.parse_callgrind(CALLGRIND)
         # 1500 accesses, 35 L1 misses of which 6 reach memory.
@@ -94,6 +126,27 @@ class ParseTests(unittest.TestCase):
             ("kettle-core", Path("/t/release/deps/gate-2")),
             ("kettle-render", Path("/t/release/deps/gate-4")),
         ])
+
+
+class HermeticTests(unittest.TestCase):
+    def test_the_environment_inherits_nothing(self):
+        with gate.scratch_root() as raw:
+            env = gate.hermetic_env(Path(raw))
+            self.assertEqual(env["PATH"], "/usr/bin:/bin")
+            self.assertEqual(set(env), {"PATH", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                                        "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "FONTCONFIG_FILE",
+                                        "LANG", "LC_ALL"})
+            for key, value in env.items():
+                if key not in ("PATH", "LANG", "LC_ALL"):
+                    self.assertTrue(value.startswith(raw), key)
+
+    def test_the_scratch_path_has_one_length_whatever_tmpdir_says(self):
+        import os
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": "/nonexistent/longer/tmpdir"}):
+            with gate.scratch_root() as first, gate.scratch_root() as second:
+                self.assertEqual(len(first), len(second))
+                if os.path.isdir("/tmp"):
+                    self.assertTrue(first.startswith("/tmp/kettle-perf-gate-"))
 
 
 class SelectionTests(unittest.TestCase):
@@ -227,7 +280,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| `vt/a` | instructions | 1,000 | 1,100 | +10.00% | regressed |", report)
         self.assertIn("| `vt/a` | 4 | 275 |", report)
         self.assertIn("MiB/s", report)
-        self.assertIn("| `startup` | 500 |", report)
+        self.assertIn("| `startup` | 500 | - |", report)
 
 
 if __name__ == "__main__":

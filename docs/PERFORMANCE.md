@@ -12,7 +12,7 @@ frame.
 | VT parser over a 1 MiB ASCII flood (extractor + state machine) | Ubuntu 24.04 x86_64, the CI job's image, under callgrind on one CPU | 4.6 million instructions per MiB | gated: +2% instructions, allocations exact | [gated workloads](#the-gated-workloads) |
 | Output into a 187x51 grid with full scrollback (ASCII, coloured, CJK and emoji, log, full-screen redraw) | same | 122.0 million instructions per MiB of ASCII | gated: +2% instructions, allocations exact | [gated workloads](#the-gated-workloads) |
 | CPU-renderer frame, 1600x1000: all rows changed, one line scrolled, nothing changed | same | 102.6 million, 26.8 million and 42.6 million instructions per frame | gated: +2% instructions, allocations exact | [gated workloads](#the-gated-workloads) |
-| `kettle --version`, `--screenshot`, `--screenshot-menu` (the `just bench` probes) | same | 1.9 million, 457.0 million and 442.1 million instructions; 6.4 MiB peak heap for `--screenshot` | gated: +2% instructions, +1% heap | [gated workloads](#the-gated-workloads) |
+| `kettle --version`, `--screenshot`, `--screenshot-menu` (the `just bench` probes) | same | 0.5 million, 455.7 million and 440.8 million instructions after loading; 6.4 MiB peak heap for `--screenshot` | gated: +2% instructions, +1% heap | [gated workloads](#the-gated-workloads) |
 | 1,000,000 lines of output into scrollback | i9-10900K, Ubuntu 26.04, headless GNOME | 0.69 s, +15.0 MiB (15.8 B/line), 24.6 ms to narrow; 6.0.0 before cold storage: 1.47 s, +2,367 MiB | measured, 6 runs | [cold scrollback storage](#v600--cold-scrollback-storage-and-lazy-reflow-linux) |
 | 16 MiB paste into a bracketed-paste reader | i9-10900K, Ubuntu 26.04 | 209.7 ms (76 MiB/s); Ghostty 389.7 ms | measured, 3 runs | [large pastes](#v600--large-pastes-and-full-screen-redraw-linux) |
 | Full-screen redraw 60 times a second for 5 s | i9-10900K, CPU renderer | 224 frames shown of 300 updates; before: 111 | measured, 3 runs | [full-screen redraw](#a-full-screen-redraw-60-times-a-second) |
@@ -48,33 +48,36 @@ time them with statistics.
 | `vt/extract/osc_spam` | 1 MiB of title, cwd and prompt OSCs | 86,475,099 | 82.5 | 92,355 | 33,834,213 |
 | `vt/extract/plain_flood` | 1 MiB ASCII lines | 1,192,775 | 1.1 | 54 | 1,077,952 |
 | `vt/extract/sgr_heavy` | 1 MiB of SGR-coloured words | 27,763,667 | 26.5 | 253 | 2,372,152 |
-| `vt/kitty_delete/max_depth_relative_chain` | delete the root of the deepest relative chain | 670,171 |  | 287 | 52,216 |
+| `vt/kitty_delete/max_depth_relative_chain` | delete the root of the deepest relative chain | 669,751 |  | 287 | 52,216 |
 | `vt/parse/full_redraw` | 100 repaints of 187x51 | 20,643,759 | 19.0 | 17 | 4,216 |
 | `vt/parse/non_ascii_flood` | 1 MiB CJK, emoji, Cyrillic | 37,599,047 | 35.9 | 17 | 4,216 |
 | `vt/parse/plain_flood` | 1 MiB ASCII lines | 4,609,259 | 4.4 | 17 | 4,216 |
 | `vt/parse/sgr_heavy` | 1 MiB of SGR-coloured words | 100,403,773 | 95.8 | 47 | 528,488 |
 | `core/diagram_copy/directives_64k` | 64 KiB of directive blocks | 22,328,465 | 340.7 | 16,428 | 3,243,867 |
 | `core/diagram_copy/front_matter_64k` | 64 KiB of front-matter openers | 112,763,029 | 1720.7 | 189,967 | 5,973,425 |
-| `core/kitty_delete/core_registry_max_depth_relative_chain` | cascade from the chain's root | 838,452 |  | 279 | 55,368 |
-| `core/stream/full_redraw` | 100 repaints of 187x51 | 46,046,658 | 42.3 | 17 | 4,216 |
-| `core/stream/log` | 12,000 coloured log lines | 127,683,624 | 171.1 | 12,650 | 5,733,700 |
+| `core/kitty_delete/core_registry_max_depth_relative_chain` | cascade from the chain's root | 838,292 |  | 279 | 55,368 |
+| `core/stream/full_redraw` | 100 repaints of 187x51 | 46,046,679 | 42.3 | 17 | 4,216 |
+| `core/stream/log` | 12,000 coloured log lines | 127,685,333 | 171.1 | 12,650 | 5,733,700 |
 | `core/stream/non_ascii_flood` | 1 MiB CJK, emoji, Cyrillic | 534,475,105 | 509.7 | 14,500 | 8,769,506 |
 | `core/stream/plain_flood` | 1 MiB ASCII lines | 121,987,021 | 116.3 | 19,720 | 8,692,018 |
-| `core/stream/sgr_heavy` | 1 MiB of SGR-coloured words | 300,112,777 | 286.2 | 2,345 | 3,847,114 |
-| `render/frame/full_redraw` | 1600x1000, every row changed | 102,634,018 |  | 582 | 283,964 |
-| `render/frame/scroll` | 1600x1000, one line scrolled | 26,755,162 |  | 1,878 | 765,380 |
-| `render/frame/unchanged` | 1600x1000, nothing changed | 42,647,982 |  | 21 | 10,847 |
+| `core/stream/sgr_heavy` | 1 MiB of SGR-coloured words | 300,112,781 | 286.2 | 2,345 | 3,847,114 |
+| `render/frame/full_redraw` | 1600x1000, every row changed | 102,647,994 |  | 582 | 283,964 |
+| `render/frame/scroll` | 1600x1000, one line scrolled | 26,755,494 |  | 1,878 | 765,380 |
+| `render/frame/unchanged` | 1600x1000, nothing changed | 42,647,997 |  | 21 | 10,847 |
 | `render/snapshot/full_screen` | capture a coloured 187x51 screen | 2,191,043 |  | 0 | 0 |
 
-The probes run the release binary with an empty home directory and only
-Kettle's bundled fonts. Heap figures are DHAT's: every block allocated, and
-the most live at once.
+The probes run a copy of the release binary (symbols kept) at a fixed path,
+with a fixed environment and only Kettle's bundled fonts. Their gated
+instructions leave out the dynamic loader's own, listed beside them: mapping
+and relocating the host's shared libraries, which follows those libraries'
+builds rather than Kettle's code. Heap figures are DHAT's: every block
+allocated, and the most live at once.
 
-| Probe | Command | Instructions | Heap blocks | Heap bytes | Peak heap |
-|---|---|---:|---:|---:|---:|
-| `startup` | `kettle --version` | 1,915,124 | 465 | 258,560 | 168,323 |
-| `screenshot` | `kettle --screenshot` | 457,020,435 | 2,488 | 9,240,891 | 6,738,658 |
-| `screenshot_menu` | `kettle --screenshot-menu` | 442,141,767 | 2,787 | 10,056,901 | 6,784,595 |
+| Probe | Command | Instructions | Dynamic loader (reported) | Heap blocks | Heap bytes | Peak heap |
+|---|---|---:|---:|---:|---:|---:|
+| `startup` | `kettle --version` | 538,219 | 1,396,356 | 459 | 261,784 | 181,992 |
+| `screenshot` | `kettle --screenshot` | 455,653,026 | 1,397,156 | 2,481 | 9,243,975 | 6,752,270 |
+| `screenshot_menu` | `kettle --screenshot-menu` | 440,759,389 | 1,397,170 | 2,780 | 10,059,985 | 6,798,207 |
 
 How to read them together:
 

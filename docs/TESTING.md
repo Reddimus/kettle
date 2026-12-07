@@ -1633,8 +1633,9 @@ hot code and the `just bench` probes, and compares them with
 |---|---|---|
 | Instructions in each workload's measured iterations | callgrind, `--toggle-collect` on the measured region | yes, +2% |
 | Allocations, allocated bytes and peak live bytes in that region | a counting global allocator in the gate binary | allocations exact; bytes +1% |
-| Instructions of `kettle --version`, `--screenshot`, `--screenshot-menu` | callgrind over the whole process | yes, +2% |
+| Instructions of `kettle --version`, `--screenshot`, `--screenshot-menu` | callgrind over the whole process, less the dynamic loader's own | yes, +2% |
 | Heap blocks, heap bytes and peak heap of those probes | DHAT | yes, +1% |
+| The dynamic loader's instructions in those probes | callgrind, per object file | reported |
 | Estimated cycles (simulated caches of fixed size) | callgrind `--cache-sim` | reported |
 | Time per iteration, throughput, probe wall time and peak RSS | native runs, best or median of 5 | reported |
 | Release binary size | file size | reported |
@@ -1643,12 +1644,27 @@ hot code and the `just bench` probes, and compares them with
 so the same binary gives the same counts on any runner. The gate removes the
 other sources of variation: every process runs on one CPU, so the CPU
 renderer draws in one band and spawns no threads; the cache simulation uses
-fixed cache sizes; every process runs with an empty home directory and a
-fontconfig file naming an empty directory, so the renderer loads Kettle's
-bundled fonts and none of the runner's; and the toolchain is pinned. Across
-repeated runs of one build, on x86_64 and on arm64, instruction counts were
-identical for most workloads and moved at most 0.05% where a randomly seeded
-hash map is in the measured path; allocation and heap counts were identical.
+fixed cache sizes; and the toolchain is pinned. Every process also runs
+hermetically: a fixed environment that inherits nothing (`PATH=/usr/bin:/bin`,
+`LANG=C.UTF-8`, a private home), a working directory and scratch paths of
+the same length on every host, and, for the probes, a copy of the binary at a
+fixed path, since process start reads the executable's own path. A
+fontconfig file naming an empty directory means the renderer loads Kettle's
+bundled fonts and none of the runner's. Across repeated runs of one build, on
+x86_64 and on arm64, instruction counts were identical for most workloads and
+moved at most 0.05% where a randomly seeded hash map is in the measured path;
+allocation and heap counts were identical.
+
+What the probes still take from the host is its shared libraries. Every
+Kettle process loads libX11 and libX11-xcb as it starts (a constructor in
+`tiny-xlib`, which kettle-render uses to query X11 visuals). Whether
+`libX11-xcb.so.1` is installed changes `kettle --version` by 7 allocations
+and 13 KiB of peak heap, so the job installs both libraries explicitly, and
+a local measurement needs them too. Mapping and relocating those libraries is
+the dynamic loader's work, about 1.4 million instructions in every probe
+and most of `kettle --version`, and it follows the builds of the host's
+libraries rather than Kettle's code. The gate leaves the loader's own
+instructions out of the probes' gated count and reports them beside it.
 
 The baseline records the environment it was measured in: OS, architecture,
 `rustc` and valgrind. A run anywhere else prints its counts and does not
@@ -1662,8 +1678,14 @@ just perf-gate                        # build, measure, compare
 just perf-gate --only core/stream     # some workloads; no probes
 just perf-gate --skip-probes          # skip the release build
 just perf-gate --no-valgrind          # any OS: allocation counts and timings, not compared
+just perf-gate --keep-profiles DIR    # also keep every callgrind and DHAT profile in DIR
 cargo bench -p kettle-core --bench gate   # one crate's workloads, timed natively
 ```
+
+To find what moved a count, compare profiles: CI keeps them in its artifact
+(`profiles/`). `callgrind_annotate` reads a `.callgrind` file, and DHAT's
+viewer (`dh_view.html`, shipped with valgrind) opens a `.dhat.json` one. The
+probe binary keeps its symbols for this; that changes no code that runs.
 
 The report is a Markdown table on stdout (and in the job summary in CI). A
 row appears for every count outside its tolerance: `regressed` fails, and
@@ -1676,8 +1698,8 @@ take them from CI's environment: every run of `perf-gate.yml` uploads
 tolerances), as the `perf-gate-<sha>-<attempt>` artifact. Copy that file over
 `scripts/perf/gate-baseline.json`. To measure it locally instead, use the
 job's environment: an `ubuntu:24.04` container on an x86_64 host, with
-valgrind and the workflow's Linux packages from apt and the workflow's Rust
-toolchain from rustup, then `just perf-gate --update`. Bumping the pinned
+valgrind and the workflow's Linux packages (libX11-xcb included) from apt and
+the workflow's Rust toolchain from rustup, then `just perf-gate --update`. Bumping the pinned
 toolchain needs a refreshed baseline in the same pull request.
 
 Tolerances live in the baseline's `tolerance` object, per metric as a
