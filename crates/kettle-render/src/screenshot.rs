@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::{GpuFault, Renderer, Result, latch_gpu_fault, srgb, srgb_encode};
 
 /// A queued screenshot request. Phase 4 of the terminalshot design
@@ -1397,19 +1399,109 @@ impl Renderer {
 /// A fully transparent texel carries no colour to recover, so it stays zeroed;
 /// a fully opaque one is already straight and is left untouched.
 pub(crate) fn unpremultiply_rgba8(pixels: &mut [u8], srgb_encoded: bool) {
+    static SRGB: OnceLock<UnpremultiplyTable> = OnceLock::new();
+    static UNORM: OnceLock<UnpremultiplyTable> = OnceLock::new();
+
+    let table = if srgb_encoded { &SRGB } else { &UNORM };
+    let mut rows = table.get();
     for texel in pixels.as_chunks_mut::<4>().0 {
         match texel[3] {
             0 => texel[..3].fill(0),
             u8::MAX => {}
-            a => {
-                let a = a as f64 / 255.0;
+            alpha => {
+                let rows = rows.get_or_insert_with(|| {
+                    table.get_or_init(|| build_unpremultiply_table(srgb_encoded))
+                });
+                let row = &rows[usize::from(alpha)];
                 for channel in &mut texel[..3] {
-                    *channel = if srgb_encoded {
-                        srgb_encode(srgb(*channel) / a)
-                    } else {
-                        (*channel as f64 / a).round().clamp(0.0, 255.0) as u8
-                    };
+                    *channel = row[usize::from(*channel)];
                 }
+            }
+        }
+    }
+}
+
+type UnpremultiplyTable = [[u8; 256]; 256];
+
+fn build_unpremultiply_table(srgb_encoded: bool) -> UnpremultiplyTable {
+    let channels: [f64; 256] = std::array::from_fn(|channel| {
+        if srgb_encoded {
+            srgb(channel as u8)
+        } else {
+            channel as f64
+        }
+    });
+    let mut rows = [[0; 256]; 256];
+    // The pixel loop handles alphas 0 and 255 without a lookup.
+    for (alpha, row) in rows.iter_mut().enumerate().take(255).skip(1) {
+        let alpha = alpha as f64 / 255.0;
+        for (output, channel) in row.iter_mut().zip(&channels) {
+            let straight = channel / alpha;
+            *output = if srgb_encoded {
+                srgb_encode(straight)
+            } else {
+                straight.round().clamp(0.0, 255.0) as u8
+            };
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod unpremultiply_tests {
+    use super::*;
+
+    fn unpremultiply_reference(pixels: &mut [u8], srgb_encoded: bool) {
+        for texel in pixels.as_chunks_mut::<4>().0 {
+            match texel[3] {
+                0 => texel[..3].fill(0),
+                u8::MAX => {}
+                a => {
+                    let a = a as f64 / 255.0;
+                    for channel in &mut texel[..3] {
+                        *channel = if srgb_encoded {
+                            srgb_encode(srgb(*channel) / a)
+                        } else {
+                            (*channel as f64 / a).round().clamp(0.0, 255.0) as u8
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unpremultiply_matches_reference_for_every_channel_and_alpha() {
+        for srgb_encoded in [true, false] {
+            for alpha in 0..=u8::MAX {
+                for channel in 0..=u8::MAX {
+                    let mut actual = [channel, channel.wrapping_add(85), 255 - channel, alpha];
+                    let mut expected = actual;
+                    unpremultiply_reference(&mut expected, srgb_encoded);
+                    unpremultiply_rgba8(&mut actual, srgb_encoded);
+                    assert_eq!(
+                        actual, expected,
+                        "sRGB: {srgb_encoded}, alpha: {alpha}, channel: {channel}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unpremultiply_matches_reference_for_pixel_buffers() {
+        for srgb_encoded in [true, false] {
+            for pixels in [
+                &[][..],
+                &[2, 3, 4, 0, 100, 101, 102, 255],
+                &[2, 3, 4, 0, 16, 32, 64, 128, 100, 101, 102, 255],
+                &[255, 22, 0, 1, 0, 160, 9, 254, 9, 77, 255],
+            ] {
+                let mut actual = pixels.to_vec();
+                let mut expected = pixels.to_vec();
+                unpremultiply_reference(&mut expected, srgb_encoded);
+                unpremultiply_rgba8(&mut actual, srgb_encoded);
+                assert_eq!(actual, expected, "sRGB: {srgb_encoded}, pixels: {pixels:?}");
             }
         }
     }

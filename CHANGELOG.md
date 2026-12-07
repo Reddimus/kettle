@@ -8,6 +8,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Changed
 
+- Screenshots of translucent windows are faster.
+
 - The desktop notification for ignored config values now lists only the lines
   with an invalid value or no `=`, under its own heading. Unknown keys stay in
   the in-app config notice. The notification quotes no text from the file
