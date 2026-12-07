@@ -23,7 +23,7 @@ pub(super) fn read_paste<T>(
 	let max_bytes = match format {
 		// One sentinel byte past the cap: an image that reaches it is refused.
 		PasteFormat::Image => PASTE_IMAGE_MAX_BYTES + 1,
-		PasteFormat::Files => 1024 * 1024 + 1,
+		PasteFormat::Files => crate::common::FILE_URI_LIST_MAX_BYTES + 1,
 	};
 	read(Some(crate::common::ReadBounds {
 		max_bytes,

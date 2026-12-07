@@ -77,6 +77,9 @@ optional = true
 [target.'cfg(all(unix, not(any(target_os="macos", target_os="android", target_os="emscripten"))))'.dependencies.x11rb]
 version = "0.13"
 
+[target.'cfg(unix)'.dependencies.url]
+version = "2.5"
+
 [target.'cfg(target_os = "macos")'.dependencies.image]
 version = "0.25"
 features = ["tiff"]

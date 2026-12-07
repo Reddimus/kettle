@@ -116,6 +116,7 @@ jobs:
         run: |
           cargo test --locked --manifest-path vendor/Cargo.toml --workspace --exclude arboard
           cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib platform::linux::
+          cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib file_uri_list::tests::
 
   package:
     name: package (${{ matrix.os }})
@@ -178,6 +179,7 @@ jobs:
           cargo test --locked --manifest-path vendor/Cargo.toml --workspace --exclude arboard
           if [ "$RUNNER_OS" = Linux ]; then
             cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib platform::linux::
+            cargo test --locked --manifest-path vendor/Cargo.toml -p arboard --lib file_uri_list::tests::
           fi
       # Build: macOS gets a universal2 binary (x86_64 + aarch64 via lipo) to
       # match the `kettle-macos-universal.zip` artifact name.

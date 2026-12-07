@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check the vendored clipboard patches.
 
-The URI-list tests need no display. The X11 INCR test needs one and xclip, so
-it runs under `xvfb-run` when both are installed and is skipped otherwise.
+The URI-list parser tests need no display. The live X11 tests run under
+`xvfb-run` when both it and xclip are installed.
 """
 
 import platform
@@ -24,13 +24,15 @@ def main():
         "--target-dir", "target/vendor-check", "-p", "arboard",
     ]
     if platform.system() != "Linux":
-        print("SKIP: clipboard URI and INCR tests require Linux")
+        print("SKIP: live X11 clipboard tests require Linux")
         if platform.system() == "Darwin":
+            run("test", *common, "--lib", "file_uri_list::tests::")
             run("test", *common, "--lib", "platform::osx::tests::")
         run("clippy", *common, "--all-targets", "--", "-D", "warnings")
         return
     run("test", *common, "--lib", "platform::linux::")
-    # The INCR test takes the clipboard, so it runs only on a private X
+    run("test", *common, "--lib", "file_uri_list::tests::")
+    # The X11 tests take the clipboard, so they run only on a private X
     # server; on a desktop the run above skips it.
     if shutil.which("xvfb-run") and shutil.which("xclip"):
         subprocess.run(
