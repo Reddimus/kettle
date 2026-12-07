@@ -178,6 +178,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   name, and it lists the handshake-free MCP 2026-07-28 revision the server
   answers.
 
+### Security
+
+- Updated `serde_json` from `1.0.154` to `1.0.157` (`RUSTSEC-2026-0649`,
+  `RUSTSEC-2026-0650`). The fixed release validates a `RawValue` read from a
+  map and bounds the stack depth when parsing a `Value`.
+
 ## [6.0.0] — 2026-12-02
 
 ### Added
