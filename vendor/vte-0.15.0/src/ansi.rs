@@ -2541,11 +2541,15 @@ fn handle_colon_rgb(params: &[u16]) -> Option<Color> {
 /// Parse a color specifier from list of attributes.
 fn parse_sgr_color(params: &mut dyn Iterator<Item = u16>) -> Option<Color> {
     match params.next() {
-        Some(2) => Some(Color::Spec(Rgb {
-            r: u8::try_from(params.next()?).ok()?,
-            g: u8::try_from(params.next()?).ok()?,
-            b: u8::try_from(params.next()?).ok()?,
-        })),
+        Some(2) => {
+            // Consume all three channels before validation so they cannot act as SGR codes.
+            let (r, g, b) = (params.next()?, params.next()?, params.next()?);
+            Some(Color::Spec(Rgb {
+                r: u8::try_from(r).ok()?,
+                g: u8::try_from(g).ok()?,
+                b: u8::try_from(b).ok()?,
+            }))
+        },
         Some(5) => Some(Color::Indexed(u8::try_from(params.next()?).ok()?)),
         _ => None,
     }
