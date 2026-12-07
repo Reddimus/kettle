@@ -2325,7 +2325,34 @@ pub struct ConfigDiagnostic {
 pub enum ConfigDiagnosticKind {
     UnknownKey { suggestion: Option<&'static str> },
     InvalidValue { expected: Option<ConfigValueForm> },
-    MalformedLine { missing_equals: bool },
+    MalformedLine(ConfigLineError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigLineError {
+    MissingEquals,
+    MissingKey,
+    NulByte,
+}
+
+fn malformed_config_lines(text: &str) -> impl Iterator<Item = (usize, &str, ConfigLineError)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    text.lines().enumerate().filter_map(|(index, raw)| {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || parse::section_header(line).is_some() {
+            return None;
+        }
+        let reason = if line.contains('\0') {
+            ConfigLineError::NulByte
+        } else if line.starts_with('=') {
+            ConfigLineError::MissingKey
+        } else if !line.contains('=') {
+            ConfigLineError::MissingEquals
+        } else {
+            return None;
+        };
+        Some((index + 1, line, reason))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2438,30 +2465,16 @@ impl LoadedConfig {
                 });
             }
         }
-        for (index, raw) in self
-            .text
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&self.text)
-            .lines()
-            .enumerate()
-        {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || parse::section_header(line).is_some() {
-                continue;
-            }
-            if line.contains('\0') || !line.contains('=') {
-                let key = line.split_once('=').map_or_else(
-                    || line.split_whitespace().next().unwrap_or(line),
-                    |(key, _)| key.trim(),
-                );
-                result.push(ConfigDiagnostic {
-                    line: index + 1,
-                    key: key.to_owned(),
-                    kind: ConfigDiagnosticKind::MalformedLine {
-                        missing_equals: !line.contains('='),
-                    },
-                });
-            }
+        for (number, line, reason) in malformed_config_lines(&self.text) {
+            let key = line.split_once('=').map_or_else(
+                || line.split_whitespace().next().unwrap_or(line),
+                |(key, _)| key.trim(),
+            );
+            result.push(ConfigDiagnostic {
+                line: number,
+                key: key.to_owned(),
+                kind: ConfigDiagnosticKind::MalformedLine(reason),
+            });
         }
         result.sort_by_key(|diagnostic| diagnostic.line);
         result
@@ -2506,12 +2519,11 @@ pub fn ignored_settings_summary(entries: &[ConfigDiagnostic]) -> Option<String> 
                 }
                 None => out.push_str("invalid value"),
             },
-            ConfigDiagnosticKind::MalformedLine {
-                missing_equals: true,
-            } => out.push_str("has no `=`"),
-            ConfigDiagnosticKind::MalformedLine {
-                missing_equals: false,
-            } => out.push_str("contains a NUL byte"),
+            ConfigDiagnosticKind::MalformedLine(reason) => out.push_str(match reason {
+                ConfigLineError::MissingEquals => "has no `=`",
+                ConfigLineError::MissingKey => "has no key",
+                ConfigLineError::NulByte => "contains a NUL byte",
+            }),
         }
     }
     if entries.len() > MAX_LOGGED_DIAGNOSTICS {
@@ -4661,39 +4673,19 @@ impl Config {
     /// expected numeric / enum form — those would silently fall back to
     /// the default in `parse_collect`, leaving the user thinking their
     /// `font-size = 14px` (or `scrollback = lots`, etc.) took effect.
-    /// Returns `"<key> = <value>"` strings; surfaced by `kettle
-    /// --check-config` so the user sees the typo. Keeps the scan
-    /// independent of the apply loop so adding a new validated key is
-    /// one line here, not a touch on every parse arm.
+    /// Includes malformed assignments the tokenizer drops. The strings
+    /// are surfaced by `kettle --check-config`.
     pub fn detect_malformed_values(text: &str) -> Vec<String> {
-        let mut bad = Vec::new();
-        // `parse::parse` strips the UTF-8 BOM, but the raw line scan below
-        // does not, so strip it here too. Otherwise a BOM-prefixed first line
-        // missing its `=` would be reported with the invisible BOM in it.
-        let lines = text.strip_prefix('\u{feff}').unwrap_or(text);
-        // The tokenizer drops every non-comment, non-empty line that lacks an
-        // `=` (`parse::parse`), so a typo like `font-family Jetbrains Mono`
-        // would disappear with no warning. Report the offending line
-        // verbatim. Comment lines (`#`) and blanks are skipped by the same
-        // rules `parse::parse` applies.
-        for raw in lines.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            // An INI section header (Terminator's config is sectioned) is
-            // structure, not a malformed assignment. Recognize it with the
-            // tokenizer's own helper so the two cannot disagree about what a
-            // header looks like.
-            if parse::section_header(line).is_some() {
-                continue;
-            }
-            if line.contains('\0') {
-                bad.push(format!("contains a NUL byte: {line:?}"));
-            } else if !line.contains('=') {
-                bad.push(format!("missing `=` separator: {line:?}"));
-            }
-        }
+        let mut bad: Vec<_> = malformed_config_lines(text)
+            .map(|(_, line, reason)| {
+                let reason = match reason {
+                    ConfigLineError::MissingEquals => "missing `=` separator",
+                    ConfigLineError::MissingKey => "missing key",
+                    ConfigLineError::NulByte => "contains a NUL byte",
+                };
+                format!("{reason}: {line:?}")
+            })
+            .collect();
         // The entries come from the whole text: the tokenizer strips the one
         // BOM itself, and a second one stays in the key, as the loader reads it.
         bad.extend(
@@ -11219,6 +11211,37 @@ split_horiz = <Control><Shift>j
     }
 
     #[test]
+    fn detect_malformed_values_flags_empty_keys() {
+        for (text, malformed, font_size) in [
+            ("= 14", "= 14", Config::default().font_size),
+            ("   =   ", "=", Config::default().font_size),
+            ("=", "=", Config::default().font_size),
+            (
+                "# = comment\n\n= 14\nfont-size = 20\nbackground = \"#123456\"\n",
+                "= 14",
+                20.0,
+            ),
+        ] {
+            assert_eq!(
+                Config::detect_malformed_values(text),
+                [format!("missing key: {malformed:?}")],
+                "{text:?}"
+            );
+            let (cfg, unknown) = Config::parse_collect(text);
+            assert!(unknown.is_empty(), "{unknown:?}");
+            assert_eq!(cfg.font_size, font_size);
+        }
+        assert_eq!(
+            Config::detect_malformed_values("= \"#value\""),
+            ["missing key: \"= \\\"#value\\\"\""]
+        );
+        assert_eq!(
+            Config::detect_malformed_values("= \0"),
+            ["contains a NUL byte: \"= \\0\""]
+        );
+    }
+
+    #[test]
     fn detect_malformed_values_catches_bad_font_feature_and_ssh_host() {
         // `font-feature` silently drops bad tokens (the parser returns
         // None and the apply loop just skips). A comma-list with one
@@ -15739,9 +15762,7 @@ mod chrome_state_tests {
         );
         assert_eq!(
             entries[3].kind,
-            ConfigDiagnosticKind::MalformedLine {
-                missing_equals: true
-            }
+            ConfigDiagnosticKind::MalformedLine(ConfigLineError::MissingEquals)
         );
         assert_eq!(entries[4].kind, entries[0].kind);
         assert_eq!(
@@ -15756,9 +15777,7 @@ mod chrome_state_tests {
         );
         assert_eq!(
             entries[8].kind,
-            ConfigDiagnosticKind::MalformedLine {
-                missing_equals: false
-            }
+            ConfigDiagnosticKind::MalformedLine(ConfigLineError::NulByte)
         );
         let debug = format!("{entries:?}");
         assert!(!debug.contains(secret));
@@ -15787,7 +15806,8 @@ mod chrome_state_tests {
                  env = {secret}\n\
                  {secret}Zm9v=\n\
                  {secret} pasted line\n\
-                 font-sise = {secret}\n"
+                 font-sise = {secret}\n\
+                 = {secret}\n"
             ),
         )
         .unwrap();
@@ -15800,10 +15820,10 @@ mod chrome_state_tests {
         assert!(!line.contains(secret), "{line}");
         assert!(
             line.ends_with(
-                ": 6 config setting(s) ignored: line 1 invalid value for font-size; \
+                ": 7 config setting(s) ignored: line 1 invalid value for font-size; \
                  line 2 invalid value for trigger; line 3 invalid value for env; \
                  line 4 unknown key; line 5 has no `=`; \
-                 line 6 unknown key (did you mean font-size?). \
+                 line 6 unknown key (did you mean font-size?); line 7 has no key. \
                  `kettle --check-config`, with the same `--config` or `--profile`, \
                  lists them."
             ),

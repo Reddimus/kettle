@@ -186,3 +186,29 @@ fn check_config_labels_font_size_in_logical_pixels() {
         .unwrap();
     assert_eq!(font, "font:    JetBrainsMono Nerd Font 14px");
 }
+
+#[test]
+fn check_config_reports_empty_key_and_keeps_valid_settings() {
+    use std::io::Write as _;
+    let root = kettle_test_support::private_tempdir("kettle-check-config-");
+    let path = root.path().join("config");
+    create_config_file(&path)
+        .write_all(b"= 14\n   =   \nfont-size = 20\n")
+        .unwrap();
+
+    let output = check_config_command(root.path())
+        .arg("--config")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    for line in [
+        "font:    JetBrainsMono Nerd Font 20px",
+        "status:  2 issue(s):",
+        "  - malformed value: missing key: \"= 14\"",
+        "  - malformed value: missing key: \"=\"",
+    ] {
+        assert!(stdout.lines().any(|found| found == line), "{stdout}");
+    }
+}
