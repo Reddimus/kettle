@@ -2,19 +2,18 @@
 
 ## Quick start
 
-- Run `just gauntlet` for everyday changes before opening a pull request.
-- Run `just gauntlet-strict` on Unix for releases, supply-chain changes,
-  and the additional repository checks used in CI.
-- Run `cargo test -p <crate>` to test one crate, for example `cargo test -p kettle-config`.
+- `cargo test -p <crate>` while working on one crate.
+- `just gauntlet` before opening a pull request.
+- `just gauntlet-strict` (Unix) for releases, supply-chain edits and the
+  extra repository checks CI runs.
+- `just gauntlet-full` for the required native desktop and GPU gates on your
+  current OS.
 
-For platform-specific checks, see [GPU rendering](#renderer-backends),
-[Live UI smokes](#live-ui-smokes), and [Installers and packages](#real-packages-and-published-assets).
-
-Run `just gauntlet` before opening a pull request, `just gauntlet-strict` for
-release or supply-chain edits, and `just gauntlet-full` to run required native
-desktop and GPU gates on your current OS. CI covers the remaining platforms,
-Rust 1.95 MSRV builds, packaging, scheduled dependency audits, and extended
-fuzz runs. Always note any skipped checks and the reason.
+CI covers the remaining platforms, Rust 1.95 MSRV builds, packaging, scheduled
+dependency audits and extended fuzz runs. Always note any skipped check and
+the reason. Platform-specific checks: [GPU rendering](#renderer-backends),
+[live UI smokes](#live-ui-smokes) and
+[installers and packages](#real-packages-and-published-assets).
 
 ## Overview
 
