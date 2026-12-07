@@ -115,6 +115,7 @@ def check_no_inline_completion_fallbacks() -> None:
 
 def check_zsh(executable: str) -> None:
     check_correlation_binding_ownership(executable, "zsh")
+    check_correlation_rescan_skips_unchanged_bindings(executable, "zsh")
     selection = run(
         [executable, "-f", str(FIXTURES / "zsh-completion-selection.zsh"),
          str(INTEGRATION / "kettle.zsh")],
@@ -541,6 +542,102 @@ def check_bash_correlation_revalidation(executable: str) -> None:
     )
 
 
+def check_correlation_rescan_skips_unchanged_bindings(executable: str, shell: str) -> None:
+    """Prompts with unchanged key bindings must not re-scan and rebind them.
+
+    The program wraps the shell's binding command in a counter that sees only
+    calls installing Kettle's correlation keys, not listings. An unrelated
+    owner binding costs one reinstall, after which prompts skip it again; a
+    reserved chord the owner binds must still withdraw correlation.
+    """
+    integration = str(INTEGRATION / ("kettle." + shell))
+    if shell == "bash":
+        program = r"""PS1=''
+bind -X >/dev/null 2>&1 || { printf KETTLE_RESCAN_UNSUPPORTED; exit 0; }
+source "$1"
+[[ $__kettle_correlation_enabled == 1 ]] || exit 3
+binds=0
+bind() { case "$*" in *__kettle_correlation_*) (( ++binds )) ;; esac; builtin bind "$@"; }
+__kettle_pc; first=$binds
+__kettle_pc; __kettle_pc
+(( binds == first )) || { printf 'KETTLE_REBINDS=%s/%s' "$first" "$binds"; exit 4; }
+builtin bind -m emacs-standard '"\C-o": beginning-of-line'
+__kettle_pc; second=$binds
+__kettle_pc
+(( second > first && binds == second )) || { printf 'KETTLE_REFRESH=%s/%s/%s' "$first" "$second" "$binds"; exit 5; }
+builtin bind -m emacs-standard '"\C-x\C-ka": beginning-of-line'
+printf KETTLE_CHANGED
+__kettle_pc
+"""
+        command = [executable, "--noprofile", "--norc", "-ic", program, "fixture", integration]
+    elif shell == "zsh":
+        program = r"""PROMPT=''
+source "$1"
+(( __kettle_correlation_enabled == 1 )) || exit 3
+integer binds=0 first second
+bindkey() { [[ "$*" == *__kettle_correlation_* ]] && (( ++binds )); builtin bindkey "$@"; }
+__kettle_precmd; first=$binds
+__kettle_precmd; __kettle_precmd
+(( binds == first )) || { print -rn -- "KETTLE_REBINDS=$first/$binds"; exit 4; }
+builtin bindkey -M emacs '^O' beginning-of-line
+__kettle_precmd; second=$binds
+__kettle_precmd
+(( second > first && binds == second )) || { print -rn -- "KETTLE_REFRESH=$first/$second/$binds"; exit 5; }
+widget=__kettle_correlation_arm
+zle -D "$widget" || exit 6
+__kettle_precmd >/dev/null
+[[ $(zle -lL "$widget") == "zle -N $widget" ]] || { print -rn KETTLE_WIDGET_NOT_RESTORED; exit 7; }
+replacement_widget() { :; }
+zle -N "$widget" replacement_widget || exit 8
+__kettle_precmd >/dev/null
+[[ $(zle -lL "$widget") == "zle -N $widget" ]] || { print -rn KETTLE_WIDGET_NOT_RESET; exit 9; }
+builtin bindkey -M emacs '^Xa' self-insert
+print -rn KETTLE_CHANGED
+__kettle_precmd
+"""
+        command = [executable, "-f", "-i", "-c", program, "fixture", integration]
+    else:
+        # `\cxa` is `ctrl-x,a`; Fish 3.7 accepts only the escape spelling.
+        program = r"""source $argv[1]
+test $__kettle_correlation_enabled -eq 1; or exit 3
+set -g binds 0
+function bind
+    string match --quiet -- '*__kettle_correlation_*' $argv; and set -g binds (math $binds + 1)
+    builtin bind $argv
+end
+__kettle_prompt; set -l first $binds
+__kettle_prompt; __kettle_prompt
+test $binds -eq $first; or begin; printf 'KETTLE_REBINDS=%s/%s' $first $binds; exit 4; end
+builtin bind \co beginning-of-line
+__kettle_prompt; set -l second $binds
+__kettle_prompt
+test $second -gt $first; and test $binds -eq $second; or begin; printf 'KETTLE_REFRESH=%s/%s/%s' $first $second $binds; exit 5; end
+builtin bind \cxa 'commandline --insert owner'
+printf KETTLE_CHANGED
+__kettle_prompt
+"""
+        command = [executable, "--no-config", "--interactive", "-c", program, integration]
+    label = f"{shell} correlation re-scan skips unchanged bindings"
+    output = run(
+        command,
+        label,
+        announce=False,
+        environment={"HISTFILE": os.devnull, "INPUTRC": os.devnull, "fish_history": ""},
+        timeout=15,
+    )
+    if b"KETTLE_RESCAN_UNSUPPORTED" in output:
+        print(f"{label}: SKIP (no bind -X; correlation is never installed)")
+        return
+    before, changed, after = output.partition(b"KETTLE_CHANGED")
+    enabled = b"\x1b]133;A;kettle=1;shell=" + shell.encode("ascii") + b"\x07"
+    if not changed or before.count(enabled) != 5 or after.count(OSC_A) != 1 or enabled in after:
+        raise RuntimeError(
+            f"{label}: unchanged prompts must keep kettle=1 and an owner "
+            f"chord must withdraw it: {output!r}"
+        )
+    print(f"{label}: PASS")
+
+
 def check_bash_readline_line_cleanup(executable: str) -> None:
     """Loading the integration drops an inherited READLINE_LINE only.
 
@@ -709,6 +806,7 @@ def check_bash_widget_command_marks(executable: str) -> None:
 
 def check_bash(executable: str, require_32: bool) -> None:
     check_bash_correlation_revalidation(executable)
+    check_correlation_rescan_skips_unchanged_bindings(executable, "bash")
     check_correlation_binding_ownership(executable, "bash")
     check_bash_widget_command_marks(executable)
     check_bash_readline_line_cleanup(executable)
@@ -842,6 +940,7 @@ def username_completion_prefix(executable: str, user: str) -> str | None:
 
 def check_fish(executable: str) -> None:
     check_correlation_binding_ownership(executable, "fish")
+    check_correlation_rescan_skips_unchanged_bindings(executable, "fish")
     with tempfile.TemporaryDirectory(prefix="kettle fish ") as temporary:
         cwd = Path(temporary) / "kt test" / "\u00fcn\u00efcode"
         cwd.mkdir(parents=True)
@@ -1800,6 +1899,18 @@ def check_powershell(executable: str) -> None:
             f"{prompt_output!r}"
         )
 
+    handlers_output = run(
+        [
+            *common,
+            str(FIXTURES / "powershell-prompt-handlers.ps1"),
+            "-IntegrationPath",
+            str(INTEGRATION / "kettle.ps1"),
+        ],
+        f"{Path(executable).name} prompt key-handler fixture",
+    )
+    if b"KETTLE_POWERSHELL_PROMPT_HANDLERS_OK" not in handlers_output:
+        raise RuntimeError("PowerShell prompt key-handler fixture omitted its success sentinel")
+
     enter_output = run(
         [
             *common,
@@ -2083,11 +2194,13 @@ def main() -> int:
         check_zsh("/bin/zsh")
         check_codex_zsh("/bin/zsh")
         check_bash("/bin/bash", require_32=True)
-        # The shipped 3.2 skips the widget check; a newer Bash on PATH runs it.
+        # The shipped 3.2 skips the widget and re-scan checks; a newer Bash on
+        # PATH runs them.
         newer_bash = shutil.which("bash")
         if newer_bash is not None and Path(newer_bash).resolve() != Path("/bin/bash"):
             check_bash_widget_command_marks(newer_bash)
             check_bash_readline_line_cleanup(newer_bash)
+            check_correlation_rescan_skips_unchanged_bindings(newer_bash, "bash")
     elif os.name != "nt":
         zsh = shutil.which("zsh")
         if zsh is None:
