@@ -2244,7 +2244,7 @@ impl App {
             &self.ui_text,
             self.update_notice().as_ref(),
             surface,
-            self.menu_cell(ws),
+            self.menu_layout_cell(ws),
             (
                 self.overlay_text_cell_width(ws),
                 self.overlay_text_line_height(ws),
@@ -2261,7 +2261,7 @@ impl App {
             ws.picker_scrollbar_drag = None;
             return false;
         }
-        let cell = self.menu_cell(ws);
+        let cell = self.menu_layout_cell(ws);
         let Some(menu) = self.picker_menu(ws) else {
             ws.picker_scrollbar_drag = None;
             return false;
@@ -2287,7 +2287,7 @@ impl App {
         if ws.context_menu.is_some() {
             return false;
         }
-        let cell = self.menu_cell(ws);
+        let cell = self.menu_layout_cell(ws);
         let Some(menu) = self.picker_menu(ws) else {
             return false;
         };

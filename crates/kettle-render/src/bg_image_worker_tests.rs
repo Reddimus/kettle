@@ -97,3 +97,27 @@ fn worker_reports_busy_for_a_second_submit_before_the_first_completes() {
     }
     assert!(seen >= 1, "at least the first submitted job must complete");
 }
+
+/// A background GIF plays at the speed browsers and the media viewer play
+/// it: a frame delay of 0 or under 20 ms shows for 100 ms, not 20.
+#[test]
+fn zero_and_short_gif_delays_show_for_100_ms() {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, RgbaImage};
+    let dir = kettle_test_support::private_tempdir("kettle-bg-delays-");
+    let path = dir.path().join("delays.gif");
+    {
+        let file = std::fs::File::create(&path).expect("create gif");
+        let mut encoder = GifEncoder::new(file);
+        encoder.set_repeat(Repeat::Infinite).expect("loop");
+        for (shade, delay) in [(40u8, 0), (120, 10), (200, 50)] {
+            let pixels = RgbaImage::from_raw(4, 4, vec![shade; 4 * 4 * 4]).expect("rgba");
+            let frame = Frame::from_parts(pixels, 0, 0, Delay::from_numer_denom_ms(delay, 1));
+            encoder.encode_frame(frame).expect("encode frame");
+        }
+    }
+    let frames =
+        crate::bg_image::decode_bg_image_frames(path.to_str().expect("UTF-8")).expect("decode");
+    let gaps: Vec<u32> = frames.iter().map(|frame| frame.gap_ms).collect();
+    assert_eq!(gaps, [100, 100, 50]);
+}

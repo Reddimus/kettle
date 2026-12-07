@@ -2301,7 +2301,8 @@ impl App {
                 .window
                 .as_ref()
                 .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
-            let sb = kettle_render::picker_scrollbar_geometry(&menu, self.menu_cell(ws), scale)?;
+            let sb =
+                kettle_render::picker_scrollbar_geometry(&menu, self.menu_layout_cell(ws), scale)?;
             Some(rect_contains(sb.hit_track, cursor_x, cursor_y))
         })
         .flatten()
@@ -2338,8 +2339,13 @@ impl App {
             && ws.native_pointer.is_some())
         .then(|| {
             let menu = self.picker_menu(ws)?;
-            super::pickers::theme_footer_hover(&menu, &self.ui_text, self.menu_cell(ws), ws.cursor)
-                .map(|_| CursorIcon::Pointer)
+            super::pickers::theme_footer_hover(
+                &menu,
+                &self.ui_text,
+                self.menu_layout_cell(ws),
+                ws.cursor,
+            )
+            .map(|_| CursorIcon::Pointer)
         })
         .flatten();
         // A settled card under the pointer takes a click: the pointing hand.

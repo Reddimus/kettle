@@ -284,6 +284,43 @@ fn toast_shaped_layout_covers_localized_narrow_and_large_font_notices() {
 }
 
 #[test]
+fn persistent_notice_scales_with_its_controls() {
+    let layout = |scale| {
+        super::persistent_notice_geometry(
+            (0.0, 0.0, 800.0 * scale, 600.0 * scale),
+            (8.0 * scale, 16.0 * scale),
+            scale,
+            2,
+            15,
+            11,
+        )
+        .unwrap()
+    };
+    let base = layout(1.0);
+    for scale in [1.25, 2.0] {
+        let g = layout(scale);
+        assert_eq!(g.radius, base.radius * scale);
+        assert_eq!(g.unit, scale);
+        for (actual, logical) in [
+            (g.rect, base.rect),
+            (g.message, base.message),
+            (g.details, base.details),
+            (g.close, base.close),
+        ] {
+            assert_eq!(
+                actual,
+                (
+                    logical.0 * scale,
+                    logical.1 * scale,
+                    logical.2 * scale,
+                    logical.3 * scale
+                )
+            );
+        }
+    }
+}
+
+#[test]
 fn persistent_notices_keep_both_click_targets_inside_the_owning_pane() {
     for cell in [(8.0, 16.0), (14.0, 28.0), (24.0, 48.0)] {
         for rect in [
@@ -291,7 +328,7 @@ fn persistent_notices_keep_both_click_targets_inside_the_owning_pane() {
             (231.0, 94.0, 200.0, 120.0),
             (0.0, 0.0, 70.0, 32.0),
         ] {
-            let geometry = super::persistent_notice_geometry(rect, cell, 2, 15, 11).unwrap();
+            let geometry = super::persistent_notice_geometry(rect, cell, 1.0, 2, 15, 11).unwrap();
             for control in [geometry.message, geometry.details, geometry.close] {
                 assert!(control.0 >= rect.0 && control.1 >= rect.1);
                 assert!(control.0 + control.2 <= rect.0 + rect.2 + 0.01);
@@ -314,9 +351,9 @@ fn persistent_notices_keep_both_click_targets_inside_the_owning_pane() {
 #[test]
 fn bottom_persistent_notices_end_at_the_pane_bottom_with_the_same_layout() {
     for rect in [(0.0, 0.0, 800.0, 600.0), (231.0, 94.0, 200.0, 120.0)] {
-        let top = super::persistent_notice_geometry(rect, (8.0, 16.0), 2, 15, 11).unwrap();
+        let top = super::persistent_notice_geometry(rect, (8.0, 16.0), 1.0, 2, 15, 11).unwrap();
         let bottom =
-            super::persistent_notice_geometry_at_bottom(rect, (8.0, 16.0), 2, 15, 11).unwrap();
+            super::persistent_notice_geometry_at_bottom(rect, (8.0, 16.0), 1.0, 2, 15, 11).unwrap();
         assert!((bottom.rect.1 + bottom.rect.3 - (rect.1 + rect.3)).abs() < 0.01);
         let shift = bottom.rect.1 - top.rect.1;
         assert!(shift >= 0.0);

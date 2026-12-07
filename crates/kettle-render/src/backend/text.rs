@@ -44,7 +44,7 @@ use glyphon::{
 
 use super::cpu::CpuDraw;
 use super::{DeviceRef, ScenePass};
-use crate::cpu_raster::glyphpipe::{GlyphAtlases, draw_glyphs};
+use crate::cpu_raster::glyphpipe::{GlyphAtlases, draw_glyph_batch};
 use crate::cpu_raster::{CpuTarget, CpuTextureFormat, CpuTextureView, MAX_SIDE, PixelRect};
 use crate::glyphpipe::GlyphInstance;
 
@@ -767,7 +767,10 @@ pub(crate) fn draw_cpu_text(
     glyphs: &[CpuTextGlyph],
     _atlas: &CpuTextAtlas,
 ) {
-    // The atlas a glyph does not sample, which `draw_glyphs` still binds.
+    if glyphs.is_empty() {
+        return;
+    }
+    // The atlas a glyph does not sample.
     static UNUSED_MASK: [u8; 1] = [0];
     static UNUSED_COLOR: [u8; 4] = [0; 4];
     let (Some(unused_mask), Some(unused_color)) = (
@@ -776,13 +779,11 @@ pub(crate) fn draw_cpu_text(
     ) else {
         return;
     };
-    for glyph in glyphs {
+    let batch = glyphs.iter().filter_map(|glyph| {
         if glyph.dim[0] == 0 || glyph.dim[1] == 0 {
-            continue;
+            return None;
         }
-        let Some(view) = glyph.raster.view() else {
-            continue;
-        };
+        let view = glyph.raster.view()?;
         let size = [f32::from(glyph.dim[0]), f32::from(glyph.dim[1])];
         let (atlases, color, kind) = if glyph.raster.color {
             // Sampled as is: `mix(_, texel, 1.0)` in the grid shader.
@@ -814,14 +815,9 @@ pub(crate) fn draw_cpu_text(
             kind,
             _pad: [0],
         };
-        draw_glyphs(
-            target,
-            screen,
-            std::slice::from_ref(&instance),
-            atlases,
-            Some(scissor),
-        );
-    }
+        Some((instance, atlases))
+    });
+    draw_glyph_batch(target, screen, batch, Some(scissor));
 }
 
 #[cfg(test)]
@@ -1017,6 +1013,7 @@ mod tests {
                 raster: emoji,
             },
         ];
+        let setups = crate::cpu_raster::glyphpipe::MASK_STATES.get();
         draw_cpu_text(
             &mut fb.target(),
             [3.0, 1.0],
@@ -1025,6 +1022,7 @@ mod tests {
             &CpuTextAtlas::default(),
         );
         let px: Vec<_> = fb.pixels().iter().map(|&p| unpack(p)).collect();
+        assert_eq!(crate::cpu_raster::glyphpipe::MASK_STATES.get() - setups, 1);
         // 128/255 white over black is 0.502 linear: 188 in sRGB.
         assert_eq!(
             px,

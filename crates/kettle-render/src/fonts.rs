@@ -321,7 +321,7 @@ pub(crate) fn emoji_cursor_transform(
             return None;
         }
         let physical = glyph.physical((0.0, 0.0), 1.0);
-        if let Some(image) = swash.get_image(fonts, physical.cache_key).as_ref()
+        if let Some(image) = swash.get_image_uncached(fonts, physical.cache_key)
             && image.placement.width > 0
             && image.placement.height > 0
         {

@@ -254,16 +254,31 @@ impl PaneSnapshot {
         self.card_marks_collected = collect_cards;
         self.cells
             .reserve(self.columns.saturating_mul(self.screen_lines));
+        let mut marks_fit = true;
         for indexed in content.display_iter {
             let cell = indexed.cell;
-            if collect_cards {
-                self.card_marks.collect(
+            if collect_cards && marks_fit {
+                marks_fit = self.card_marks.collect(
                     self.cells.len(),
                     cell.c,
                     cell.zerowidth().unwrap_or_default(),
                 );
             }
             self.cells.push(SnapCell::from_grid(indexed.point, cell));
+        }
+        if !marks_fit {
+            let newest = self
+                .cells
+                .iter()
+                .enumerate()
+                .rev()
+                .filter_map(|(index, cell)| {
+                    if !cell.is_card_placeholder() {
+                        return None;
+                    }
+                    Some((index, cell.line, grid[cell.point()].zerowidth()?))
+                });
+            self.card_marks.collect_newest(newest);
         }
         if collect_cards && let (Some(first), Some(last)) = (self.cells.first(), self.cells.last())
         {
@@ -544,6 +559,43 @@ mod tests {
         proc.advance(&mut term, b"\rX");
         snap.capture_with_card_marks(&term, true);
         assert!(snap.card_marks.cells().len() == 0);
+    }
+
+    #[test]
+    fn a_full_viewport_mark_budget_preserves_the_newest_whole_cards() {
+        use crate::inline_cards::{CardHarness, CardSpec, InlineCards, cli_card_text};
+        use kettle_core::InlineNonce;
+
+        let (mut term, mut proc) = test_term(120, 53);
+        let mut cards = InlineCards::default();
+        let nonces = [1, 2, 3, 4, 5].map(|n| InlineNonce::new([0, 0, 0, 0, 0, n]).unwrap());
+        for nonce in nonces {
+            cards
+                .insert(
+                    nonce,
+                    CardSpec {
+                        rows: 8,
+                        columns: 107,
+                        harness: CardHarness::Cli,
+                        caption: "chart".into(),
+                        poster: None,
+                        duration_ms: None,
+                    },
+                )
+                .unwrap();
+            let text = cli_card_text(nonce, (8, 107), "chart", 0).unwrap();
+            proc.advance(&mut term, text.as_bytes());
+        }
+        let mut snap = PaneSnapshot::default();
+        snap.capture_with_card_marks(&term, true);
+        let drawn: Vec<_> = cards
+            .placements(&snap)
+            .into_iter()
+            .map(|p| p.nonce)
+            .collect();
+        assert_eq!(drawn, nonces[1..]);
+        assert_eq!(snap.card_marks.cells().len(), 4 * 8 * 107);
+        assert!(snap.card_marks.cells().map(|(index, _)| index).is_sorted());
     }
 
     #[test]

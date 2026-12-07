@@ -1,4 +1,5 @@
 use super::{Config, GColor, PaneView, Renderer, Rgb, chrome, color};
+use crate::frame_cache::FrameCache;
 
 /// Disabled and secondary menu text: 45% foreground over the panel
 /// background, so it reads as about 55% transparent without alpha-blending
@@ -379,14 +380,17 @@ pub(crate) fn attributed_foreground(
     }
 }
 
+/// Contrast results keyed by every colour they depend on, so they hold across
+/// frames and theme changes alike: a static screen resolves each cell once.
 #[derive(Default)]
 pub(crate) struct MinimumContrastCache {
-    pub(crate) entries: std::collections::HashMap<(u32, u32, u64), Rgb>,
+    entries: FrameCache<(u32, u32, u64), Rgb>,
+    /// Contrast resolutions computed since the frame began.
     pub(crate) misses: usize,
-    highlight_ink: std::collections::HashMap<[u32; 6], Rgb>,
-    active_fills: std::collections::HashMap<[u32; 6], Rgb>,
-    inactive_fills: std::collections::HashMap<[u32; 6], Rgb>,
-    selection_pairs: std::collections::HashMap<[u32; 6], (Rgb, Rgb)>,
+    highlight_ink: FrameCache<[u32; 6], Rgb>,
+    active_fills: FrameCache<[u32; 6], Rgb>,
+    inactive_fills: FrameCache<[u32; 6], Rgb>,
+    selection_pairs: FrameCache<[u32; 6], (Rgb, Rgb)>,
 }
 
 impl MinimumContrastCache {
@@ -400,7 +404,7 @@ impl MinimumContrastCache {
         }
         let key = (Self::color_key(fg), Self::color_key(bg), minimum.to_bits());
         if let Some(resolved) = self.entries.get(&key) {
-            return *resolved;
+            return resolved;
         }
         let resolved = color::with_min_contrast(fg, bg, minimum);
         self.entries.insert(key, resolved);
@@ -408,6 +412,17 @@ impl MinimumContrastCache {
         resolved
     }
 
+    /// Called once per frame: results the last two frames used stay.
+    pub(crate) fn end_frame(&mut self) {
+        self.entries.end_frame();
+        self.highlight_ink.end_frame();
+        self.active_fills.end_frame();
+        self.inactive_fills.end_frame();
+        self.selection_pairs.end_frame();
+        self.misses = 0;
+    }
+
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.highlight_ink.clear();
@@ -521,7 +536,7 @@ pub(crate) fn selection_fill_against(
         MinimumContrastCache::color_key(theme.background),
     ];
     let (active, inactive) = if let Some(pair) = cache.selection_pairs.get(&key) {
-        *pair
+        pair
     } else {
         let old_active = legacy_selection_fill_against(theme, background, target, true, cache);
         let old_inactive = legacy_selection_fill_against(theme, background, target, false, cache);
@@ -591,7 +606,7 @@ fn legacy_selection_fill_against(
         MinimumContrastCache::color_key(theme.background),
     ];
     let active = match cache.active_fills.get(&key) {
-        Some(fill) => *fill,
+        Some(fill) => fill,
         None => {
             let base = color::with_min_contrast_same_hue(
                 theme.selection_background,
@@ -611,7 +626,7 @@ fn legacy_selection_fill_against(
         return active;
     }
     if let Some(fill) = cache.inactive_fills.get(&key) {
-        return *fill;
+        return fill;
     }
     let fill = neutral_selection(theme, active, background, target);
     cache.inactive_fills.insert(key, fill);
@@ -961,7 +976,7 @@ pub(crate) fn highlight_ink_cached(
         MinimumContrastCache::color_key(theme.background),
     ];
     if let Some(fg) = cache.highlight_ink.get(&key) {
-        return *fg;
+        return fg;
     }
     let fg = highlight_ink_with_minimum(explicit, theme, foreground, bg, minimum);
     cache.highlight_ink.insert(key, fg);

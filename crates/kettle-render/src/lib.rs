@@ -261,6 +261,8 @@ mod cursor_marks;
 
 mod cursor_patch;
 
+mod frame_cache;
+
 mod cursor_policy;
 
 mod builtin_glyphs;
@@ -613,6 +615,9 @@ pub struct Renderer {
     /// Ghostty parity: the transient resize chip's text buffer and its
     /// equality gate (re-shaped only when the grid size changes).
     scrollback_buffers: Vec<TextBuffer>,
+    /// Last text shaped into each `scrollback_buffers` slot; `None` until
+    /// one is, or after a font reload.
+    scrollback_shaped: Vec<Option<String>>,
     resize_overlay_buffer: TextBuffer,
     resize_overlay_text: String,
     update_toast_buffers: Vec<TextBuffer>,
@@ -660,11 +665,14 @@ pub struct Renderer {
     /// allocation; trimmed/grown alongside pane_buffers.
     pane_titlebar_buffers: Vec<TextBuffer>,
     tab_buffers: Vec<TextBuffer>,
-    tab_hint_buffers: Vec<TextBuffer>,
+    tab_hint_buffers: std::collections::HashMap<usize, TextBuffer>,
     tab_peek_badge_buffers: Vec<TextBuffer>,
     tab_peek_badge_texts: Vec<String>,
     hint_buffers: Vec<TextBuffer>,
     pane_status_buffers: Vec<TextBuffer>,
+    /// Last text shaped into each `pane_status_buffers` slot, gated like
+    /// `scrollback_shaped`.
+    pane_status_shaped: Vec<Option<String>>,
     /// One text buffer per row of the right-click context menu. Reused
     /// across openings to amortize allocation; trimmed when the row
     /// count shrinks for a smaller menu.
@@ -1065,6 +1073,7 @@ impl Renderer {
             } else {
                 0.0
             };
+        let menu_cw = self.overlay_text_cell_width();
         // The chrome-label caches below compare TEXT only, which is sound while
         // the font family is stable, so invalidate them all once when it
         // changes (config reload with a new `font-family`).
@@ -1099,6 +1108,8 @@ impl Renderer {
                 for label in &mut self.hint_texts {
                     label.clear();
                 }
+                self.scrollback_shaped.fill(None);
+                self.pane_status_shaped.fill(None);
                 self.context_menu_texts.clear();
                 self.context_menu_hint_texts.clear();
                 self.context_menu_description_texts.clear();
@@ -1225,7 +1236,11 @@ impl Renderer {
                 let size_text = (!cfg.title_hide_sizetext)
                     .then(|| format!("{}x{}", pv.size_cols, pv.size_rows));
                 let bell = (cfg.icon_bell && pv.bell).then_some("\u{1F514}");
-                let budget = (rw / cw.max(1.0)).floor().max(1.0) as usize;
+                // Chrome text keeps its natural advance whatever `cell-width`
+                // does to the grid, so the budget is in its columns.
+                let budget = (rw / self.overlay_text_cell_width().max(1.0))
+                    .floor()
+                    .max(1.0) as usize;
                 let label = fit_pane_titlebar_title(
                     group,
                     pv.title_prefix,
@@ -2025,7 +2040,10 @@ impl Renderer {
         // Reset the focused-cursor glyph; the focused pane's `build_pane` re-sets
         // it this frame if a solid block cursor is visible.
         self.pending_cursor_glyph = None;
-        self.minimum_contrast_cache.clear();
+        // Colour results stay while the last two frames used them, so a
+        // static pane resolves each distinct cell once, not every frame.
+        self.minimum_contrast_cache.end_frame();
+        self.chrome_colors.end_frame();
         self.selection_backdrop_alpha = theme::selection_backdrop_alpha(
             cfg,
             self.config.alpha_mode,
@@ -2372,10 +2390,11 @@ impl Renderer {
                 // first, so nothing else is up there. A chip is cut to its
                 // pane, as its label is, so one at the last column never
                 // covers the next pane.
+                let text_cw = self.overlay_text_cell_width();
                 for (index, hint) in overlay.hint_labels.iter().enumerate() {
                     let (x0, y0, w, h) =
                         overlay.hint_bounds.get(index).copied().unwrap_or_else(|| {
-                            hint_label_rect(hint, pv.terminal, (cw, ch), (pad_x, pad_y))
+                            hint_label_rect(hint, pv.terminal, (cw, ch), text_cw, (pad_x, pad_y))
                         });
                     let (x1, y1) = (x0 + w, y0 + h);
                     if x1 > x0 && y1 > y0 {
@@ -3101,6 +3120,11 @@ impl Renderer {
         let close_ch = close_metrics.line_height;
         // Tab-bar text: one buffer per segment + the `+` button.
         let have_tabs = tabbar.height > 0.0 && !tabbar.segments.is_empty();
+        self.tab_hint_buffers.retain(|&index, _| {
+            have_tabs
+                && !tabbar.lone_title
+                && tabbar.segments.get(index).is_some_and(|s| s.hint.is_some())
+        });
         if have_tabs {
             while self.tab_buffers.len() < tabbar.segments.len() {
                 let b = TextBuffer::new(&mut self.font_system, metrics);
@@ -3116,11 +3140,6 @@ impl Renderer {
             // session's peak tab count (open 50, close to 5 → 50 shaped-text
             // buffers retained).
             self.tab_buffers.truncate(tabbar.segments.len());
-            while self.tab_hint_buffers.len() < tabbar.segments.len() {
-                self.tab_hint_buffers
-                    .push(TextBuffer::new(&mut self.font_system, metrics));
-            }
-            self.tab_hint_buffers.truncate(tabbar.segments.len());
             for (bi, s) in tabbar.segments.iter().enumerate() {
                 let (_, _, title_w, title_h) = s.title_rect;
                 // The GNOME header's lone title is the window's title, in
@@ -3135,7 +3154,10 @@ impl Renderer {
                     continue;
                 }
                 if let Some((hint_rect, hint)) = &s.hint {
-                    let buf = &mut self.tab_hint_buffers[bi];
+                    let buf = self
+                        .tab_hint_buffers
+                        .entry(bi)
+                        .or_insert_with(|| TextBuffer::new(&mut self.font_system, metrics));
                     buf.set_metrics(tab_metrics);
                     buf.set_size(Some(hint_rect.2), Some(hint_rect.3));
                     buf.set_text(
@@ -3448,17 +3470,29 @@ impl Renderer {
         while self.scrollback_buffers.len() < scrollback_texts.len() {
             self.scrollback_buffers
                 .push(TextBuffer::new(&mut self.font_system, metrics));
+            self.scrollback_shaped.push(None);
         }
         self.scrollback_buffers.truncate(scrollback_texts.len());
-        for (buffer, (text, height)) in self.scrollback_buffers.iter_mut().zip(&scrollback_texts) {
+        self.scrollback_shaped.truncate(scrollback_texts.len());
+        for ((buffer, shaped), (text, height)) in self
+            .scrollback_buffers
+            .iter_mut()
+            .zip(&mut self.scrollback_shaped)
+            .zip(&scrollback_texts)
+        {
             buffer.set_metrics(metrics);
             buffer.set_size(None, Some(*height));
-            buffer.set_text(
-                text,
-                &Attrs::new().family(Family::Name(&family)),
-                Shaping::Advanced,
-                None,
-            );
+            // `Buffer::set_text` re-shapes unconditionally, so gate it on
+            // text change: a chip shown while output streams costs nothing.
+            if shaped.as_deref() != Some(*text) {
+                buffer.set_text(
+                    text,
+                    &Attrs::new().family(Family::Name(&family)),
+                    Shaping::Advanced,
+                    None,
+                );
+                *shaped = Some((*text).to_owned());
+            }
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
 
@@ -3642,7 +3676,7 @@ impl Renderer {
                 // The App's clamped width is authoritative when present; all
                 // render passes share this helper so text, chrome, and hit testing
                 // cannot drift by a fractional cell after ellipsis.
-                let panel_w = context_menu_panel_width(menu, cw);
+                let panel_w = context_menu_panel_width(menu, menu_cw);
                 let accent = self.ui_accent(cfg, theme);
                 let linear = self.config.format.is_srgb();
                 self.context_menu_match_keys.resize(row_count, 0);
@@ -3766,7 +3800,7 @@ impl Renderer {
                 .and_then(|menu| {
                     Some((
                         menu.picker_footer.as_ref()?,
-                        menu.picker_footer_layout(&overlay.tr, (cw, ch))?,
+                        menu.picker_footer_layout(&overlay.tr, (menu_cw, ch))?,
                     ))
                 })
                 .map(|(footer, layout)| {
@@ -4128,24 +4162,33 @@ impl Renderer {
 
         self.pane_status_buffers
             .truncate(overlay.pane_statuses.len());
+        self.pane_status_shaped
+            .truncate(overlay.pane_statuses.len());
         while self.pane_status_buffers.len() < overlay.pane_statuses.len() {
             self.pane_status_buffers
                 .push(TextBuffer::new(&mut self.font_system, metrics));
+            self.pane_status_shaped.push(None);
         }
-        for (status, buffer) in overlay
+        for ((status, buffer), shaped) in overlay
             .pane_statuses
             .iter()
             .zip(&mut self.pane_status_buffers)
+            .zip(&mut self.pane_status_shaped)
         {
             buffer.set_metrics(metrics);
             buffer.set_size(Some((status.rect.2 - 12.0).max(0.0)), Some(status.rect.3));
             buffer.set_wrap(Wrap::None);
-            buffer.set_text(
-                &status.text,
-                &Attrs::new().family(Family::Name(&family)),
-                Shaping::Advanced,
-                None,
-            );
+            // Gated like the scrollback chips: a link status shown while
+            // output streams or the cursor blinks is not reshaped.
+            if shaped.as_deref() != Some(status.text.as_str()) {
+                buffer.set_text(
+                    &status.text,
+                    &Attrs::new().family(Family::Name(&family)),
+                    Shaping::Advanced,
+                    None,
+                );
+                *shaped = Some(status.text.clone());
+            }
             buffer.shape_until_scroll(&mut self.font_system, false);
             menu_q.insert(
                 0,
@@ -4174,15 +4217,19 @@ impl Renderer {
             // current label count instead of pinning it at the peak.
             self.hint_buffers.truncate(overlay.hint_labels.len());
             self.hint_texts.truncate(overlay.hint_labels.len());
+            let text_cw = self.overlay_text_cell_width();
             for (i, hint) in overlay.hint_labels.iter().enumerate() {
                 let n = hint.label.chars().count().max(1) as f32;
                 let buf = &mut self.hint_buffers[i];
                 // Metrics/size stay outside the text gate (same DPI-change
                 // hazard as the resize chip above); both early-out when
                 // unchanged. The gate spares a ~100-label reshape on every
-                // blink-driven redraw while the overlay is open.
+                // blink-driven redraw while the overlay is open. The label
+                // keeps its natural advance on narrowed cells and never wraps
+                // below its chip.
                 buf.set_metrics(metrics);
-                buf.set_size(Some(n * cw + 2.0), Some(ch));
+                buf.set_size(Some(n * text_cw + 2.0), Some(ch));
+                buf.set_wrap(Wrap::None);
                 if self.hint_texts[i] != hint.label {
                     buf.set_text(
                         &hint.label,
@@ -5186,7 +5233,7 @@ impl Renderer {
                 {
                     let hint_fg = self.chrome_colors.tab_hint(fg, tab_background, tab_backing);
                     areas.push(TextArea {
-                        buffer: &self.tab_hint_buffers[bi],
+                        buffer: &self.tab_hint_buffers[&bi],
                         left: hint_rect.0,
                         top: tab_title_rect.1 + ((tab_title_rect.3 - tab_ch) * 0.5).max(0.0),
                         scale: 1.0,
@@ -5670,13 +5717,13 @@ impl Renderer {
                     menu,
                     theme,
                     accent,
-                    (cw, ch),
+                    (menu_cw, ch),
                     self.scale,
                     &mut self.chrome_colors,
                     linear,
                 );
                 if overlay.picker_scrollbar_active
-                    && overlays::picker_scroll_thumb(menu, (cw, ch), self.scale).is_some()
+                    && overlays::picker_scroll_thumb(menu, (menu_cw, ch), self.scale).is_some()
                     && let Some(thumb) = surfaces.last_mut()
                 {
                     let c = self.chrome_colors.icon(theme.foreground, theme.background);
@@ -5694,21 +5741,24 @@ impl Renderer {
                 menu,
                 theme,
                 accent,
-                cw,
+                menu_cw,
                 ch,
                 &mut self.chrome_colors,
             ));
             let swatches_start = menu_swatches.len() as u32;
             let room = overlays::MENU_SWATCH_SURFACES.saturating_sub(menu_swatches.len());
             menu_swatches.extend(
-                overlays::menu_swatch_surfaces([menu], theme, cw, ch)
+                overlays::menu_swatch_surfaces([menu], theme, menu_cw, ch)
                     .into_iter()
                     .take(room),
             );
             // The theme picker's footer: its divider and underline are flat
             // chrome; its card, squares and marks draw with the swatches.
             let footer_layout = menu.picker_footer.as_ref().and_then(|footer| {
-                Some((footer, menu.picker_footer_layout(&overlay.tr, (cw, ch))?))
+                Some((
+                    footer,
+                    menu.picker_footer_layout(&overlay.tr, (menu_cw, ch))?,
+                ))
             });
             if let Some((footer, layout)) = &footer_layout {
                 let fc =
@@ -5732,9 +5782,10 @@ impl Renderer {
                 swatches: swatches_start..menu_swatches.len() as u32,
             });
             // Row labels, laid out by the same row walk as the chrome.
-            let panel_w = context_menu_panel_width(menu, cw);
+            let panel_w = context_menu_panel_width(menu, menu_cw);
             let mut areas = Vec::new();
-            for (i, (ax, row_y, _, row_h)) in overlays::context_menu_row_rects(menu, (cw, ch)) {
+            for (i, (ax, row_y, _, row_h)) in overlays::context_menu_row_rects(menu, (menu_cw, ch))
+            {
                 let row = &menu.rows[i];
                 if row.separator {
                     continue;
@@ -5771,7 +5822,7 @@ impl Renderer {
                 });
                 // A description, whole or not at all, after the label in the
                 // hint's colour.
-                if let Some(left) = overlays::menu_row_description_left(row, ax, panel_w, cw) {
+                if let Some(left) = overlays::menu_row_description_left(row, ax, panel_w, menu_cw) {
                     let description_fg = if row.enabled {
                         self.chrome_colors.secondary(theme.foreground, background)
                     } else {
@@ -5800,7 +5851,7 @@ impl Renderer {
                         self.chrome_colors.muted(theme.foreground, background)
                     };
                     let hint_w =
-                        unicode_width::UnicodeWidthStr::width(row.hint.as_str()) as f32 * cw;
+                        unicode_width::UnicodeWidthStr::width(row.hint.as_str()) as f32 * menu_cw;
                     areas.push(TextArea {
                         buffer: &self.context_menu_hint_buffers[menu_row_base + i],
                         left: overlays::menu_hint_left(ax, panel_w, hint_w),

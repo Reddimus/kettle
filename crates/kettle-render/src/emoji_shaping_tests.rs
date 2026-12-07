@@ -41,7 +41,7 @@ fn emoji_presentation_fills_its_inset_row_with_repo_font_and_preserves_text_pres
     // (text by default). No system fallback participates in these raster tests.
     for text in ["\u{26a1}", "\u{a9}\u{fe0f}"] {
         let buf = buffer(&mut fonts, text, &attrs);
-        let before = ink(&buf, &mut fonts, &mut swash);
+        let before = ink(&buf, &mut fonts, &mut SwashCache::new());
         let baseline = buf.layout_runs().next().unwrap().line_y;
         let (x, y, scale) = super::fonts::emoji_cursor_transform(
             &buf,
@@ -50,6 +50,7 @@ fn emoji_presentation_fills_its_inset_row_with_repo_font_and_preserves_text_pres
             (100.0, 50.0, 80.0, 32.0),
         )
         .expect("emoji needs a fitted transform");
+        assert!(swash.image_cache.is_empty(), "cursor fit retained a bitmap");
         assert!(scale > 1.0);
         // The 32 px row less the emoji's margin above and below.
         let height = 32.0 - 2.0 * super::fonts::emoji_inset(32.0);

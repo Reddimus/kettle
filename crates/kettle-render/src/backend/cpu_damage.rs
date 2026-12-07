@@ -460,6 +460,8 @@ impl DamageTracker {
 fn changed_rects(a: &TileHashes, b: &TileHashes) -> Vec<PixelRect> {
     let (cols, width, height) = (b.cols as usize, b.width, b.height);
     let mut rects: Vec<PixelRect> = Vec::new();
+    let mut all: Option<PixelRect> = None;
+    let mut scattered = false;
     for (ty, (ra, rb)) in a.hashes.chunks(cols).zip(b.hashes.chunks(cols)).enumerate() {
         let mut tx = 0;
         while tx < cols {
@@ -475,6 +477,12 @@ fn changed_rects(a: &TileHashes, b: &TileHashes) -> Vec<PixelRect> {
             let y = ty as u32 * TILE;
             let w = (tx as u32 * TILE).min(width) - x;
             let h = (y + TILE).min(height) - y;
+            let run = PixelRect::new(x, y, w, h);
+            all = Some(all.map_or(run, |all| bounds(&all, &run)));
+            // Past the limit only the bounding box is kept.
+            if scattered {
+                continue;
+            }
             // Merge with the run directly above when it spans the same
             // columns: the rectangle grows down.
             if let Some(above) = rects
@@ -484,13 +492,14 @@ fn changed_rects(a: &TileHashes, b: &TileHashes) -> Vec<PixelRect> {
             {
                 above.h += h;
             } else {
-                rects.push(PixelRect::new(x, y, w, h));
+                rects.push(run);
             }
-            if rects.len() > COALESCE_LIMIT {
-                // Scattered damage becomes its bounding box anyway.
-                return vec![PixelRect::new(0, 0, width, height)];
-            }
+            scattered = rects.len() > COALESCE_LIMIT;
         }
+    }
+    if scattered {
+        // Scattered damage becomes its bounding box.
+        return all.into_iter().collect();
     }
     coalesce(rects, MAX_RECTS)
 }
@@ -743,5 +752,56 @@ mod tests {
             },
         );
         assert_eq!(tracker.damage(), Some(vec![PixelRect::new(0, 0, 70, 40)]));
+    }
+}
+
+#[cfg(test)]
+mod scattered_damage_tests {
+    use super::*;
+    use crate::quad::QuadInstance;
+
+    fn sign(tracker: &mut DamageTracker, quads: &[QuadInstance]) -> Option<Vec<PixelRect>> {
+        let tiles = tracker.begin(2048, 2048);
+        tiles.draw(
+            [2048.0, 2048.0],
+            PixelRect::new(0, 0, 2048, 2048),
+            0,
+            &CpuDraw::Quads {
+                replace: false,
+                instances: quads,
+            },
+        );
+        let damage = tracker.damage();
+        tracker.commit();
+        damage
+    }
+
+    /// Damage too scattered to keep as runs is repainted as its bounding
+    /// box, not the whole frame: a busy pane does not repaint an idle one.
+    #[test]
+    fn scattered_damage_stays_within_its_bounds() {
+        let quad =
+            |pos: [f32; 2], size: [f32; 2], color: [f32; 4]| QuadInstance { pos, size, color };
+        let base = [quad([0.0, 0.0], [2048.0, 2048.0], [0.1, 0.1, 0.1, 1.0])];
+        let mut tracker = DamageTracker::new(false);
+        assert_eq!(sign(&mut tracker, &base), None, "the first frame is full");
+        // A checkerboard of changed tiles inside (0, 0, 1024, 512), its phase
+        // flipped on each tile row, so no run stacks on the one above.
+        let mut busy = base.to_vec();
+        for ty in 0..512 / TILE {
+            for tx in 0..1024 / TILE {
+                if (tx + ty) % 2 == 0 {
+                    busy.push(quad(
+                        [(tx * TILE) as f32 + 4.0, (ty * TILE) as f32 + 4.0],
+                        [8.0, 8.0],
+                        [1.0, 1.0, 1.0, 1.0],
+                    ));
+                }
+            }
+        }
+        assert_eq!(
+            sign(&mut tracker, &busy),
+            Some(vec![PixelRect::new(0, 0, 1024, 512)])
+        );
     }
 }

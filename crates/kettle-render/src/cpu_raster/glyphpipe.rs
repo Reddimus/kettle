@@ -50,13 +50,28 @@ pub(crate) fn draw_glyphs(
     atlases: GlyphAtlases<'_>,
     scissor: Option<PixelRect>,
 ) {
+    draw_glyph_batch(
+        target,
+        screen,
+        glyphs.iter().map(|&g| (g, atlases)),
+        scissor,
+    );
+}
+
+/// Overlay glyphs have individual rasters; grid glyphs share two atlases.
+pub(crate) fn draw_glyph_batch<'a>(
+    target: &mut CpuTarget<'_>,
+    screen: [f32; 2],
+    glyphs: impl Iterator<Item = (GlyphInstance, GlyphAtlases<'a>)>,
+    scissor: Option<PixelRect>,
+) {
     let Some(clip) = target.clip(scissor) else {
         return;
     };
     let t = tables();
     let viewport = target.viewport();
     let mut state = MaskState::new(t);
-    for g in glyphs {
+    for (g, atlases) in glyphs {
         let Some(r) = rasterize(&viewport, screen, g.pos, g.size, clip) else {
             continue;
         };
@@ -68,11 +83,11 @@ pub(crate) fn draw_glyphs(
         if atlas.format() != expected_format(g.kind) {
             continue;
         }
-        let map = TexelMap::new(&r, g, atlas);
+        let map = TexelMap::new(&r, &g, atlas);
         if g.kind == 0 {
-            draw_color(t, target, &r, &map, g, atlas);
+            draw_color(t, target, &r, &map, &g, atlas);
         } else {
-            draw_mask(t, target, &r, &map, g, atlas, &mut state);
+            draw_mask(t, target, &r, &map, &g, atlas, &mut state);
         }
     }
 }
@@ -218,8 +233,15 @@ struct MaskState {
     generation: u32,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MASK_STATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl MaskState {
     fn new(t: &SrgbTables) -> Self {
+        #[cfg(test)]
+        MASK_STATES.set(MASK_STATES.get() + 1);
         Self {
             fg: [0; 4],
             ink: MaskInk::new(t, [0.0; 4]),

@@ -46,3 +46,11 @@ fn a_held_background_clock_stops_where_it_was() {
     assert_eq!(background_clock(Some(started), held), Duration::ZERO);
     assert!(background_clock(None, started) < Duration::from_secs(3));
 }
+
+#[test]
+fn starfield_keeps_frame_precision_after_weeks() {
+    let at = Duration::from_secs(30 * 24 * 3600 + 12);
+    let frame = |at| starfield_time(BackgroundAnimation::Always, at);
+    let step = frame(at + Duration::from_millis(16)) - frame(at);
+    assert!((step - 0.016).abs() < 0.001, "frame advanced {step} s");
+}

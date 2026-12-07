@@ -213,3 +213,28 @@ fn offscreen_relative_children_do_not_consume_the_visible_placement_quota() {
     );
     assert_eq!(selected.len(), 2);
 }
+
+/// An image as large as the per-image cap allows draws: the CPU layer admits
+/// what the terminal admitted, though its padded texture rows would exceed
+/// the cap. A 65x1 image is 260 bytes decoded and 512 padded.
+#[test]
+fn an_image_at_the_decoded_cap_is_drawn() {
+    use crate::imgpipe::{CpuImageLayer, ImageItem};
+    use kettle_core::{GraphicsBudget, GraphicsLimits};
+    let budget = GraphicsBudget::independent(GraphicsLimits {
+        image_bytes: 260,
+        ..GraphicsLimits::default()
+    })
+    .expect("valid limits");
+    let mut layer = CpuImageLayer::new(budget, 1).expect("CPU layer");
+    let image = ImageData::new(65, 1, vec![255; 65 * 4]).expect("pixels");
+    let pane = [0.0, 0.0, 65.0, 1.0];
+    layer.upload(&[ImageItem::placement(
+        [0.0, 0.0, 65.0, 1.0],
+        image,
+        None,
+        None,
+        pane,
+    )]);
+    assert_eq!(layer.drawn_item_indices().count(), 1);
+}

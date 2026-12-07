@@ -1551,7 +1551,7 @@ fn persistent_notice_accessibility_matches_both_control_rectangles() {
     let geometry = kettle_render::persistent_notice_geometry(
         (41.0, 70.0, 500.0, 300.0),
         (8.0, 16.0),
-        2,
+        1.0, 2,
         15,
         11,
     )
@@ -1605,7 +1605,7 @@ fn config_notice_exposes_open_config_and_dismiss_with_the_shared_hit_rects() {
         let close = tr.text(kettle_i18n::Text::NoticeDismiss).to_owned();
         let toast = kettle_render::UpdateToastOverlay {
             geometry: kettle_render::persistent_notice_geometry(
-                (0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 4,
+                (0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 1.0, 4,
                 details.width(), close.width(),
             ).unwrap(),
             message: tr.config_notice("kettle.cfg:1"),
