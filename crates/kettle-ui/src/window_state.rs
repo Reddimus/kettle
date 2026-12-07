@@ -1832,9 +1832,10 @@ pub(crate) struct WindowState {
     /// "follow the format", which is how clearing the field restores automatic
     /// titles.
     pub(crate) window_title_override: Option<String>,
-    /// Pane ids whose shell exited + cfg.exit_action requested
-    /// restart. Drained AFTER drain_events; dedup'd on push.
-    pub(crate) pending_pane_restarts: Vec<u64>,
+    /// Panes whose shell exited + cfg.exit_action requested restart, each
+    /// respawned once its `due` passes. Drained AFTER drain_events; dedup'd
+    /// on push.
+    pub(crate) pending_pane_restarts: Vec<PendingPaneRestart>,
     /// Whether a visible-state window has already been shown. Startup creates
     /// the OS window hidden during renderer init, then reveals visible states
     /// once the surface is configured; `window_state = hidden` keeps this true
@@ -3459,4 +3460,13 @@ mod surface_caps_tests {
     fn a_window_state_without_a_window_assumes_no_capabilities() {
         assert!(SurfaceCaps::default().lacks_for(&config(0.5, false), true));
     }
+}
+
+/// A pane `exit-action = restart` respawns, in a new tab, once `due` passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingPaneRestart {
+    pub(crate) pane: u64,
+    pub(crate) due: std::time::Instant,
+    /// The delay this respawn waits, handed to the pane it spawns.
+    pub(crate) backoff: Option<std::time::Duration>,
 }

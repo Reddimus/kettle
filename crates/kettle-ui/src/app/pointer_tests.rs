@@ -284,6 +284,33 @@ fn ctl_mouse_press_handles_app_chrome_before_panes() {
         body.contains("tab_bar_pointer_region_contains(&bar, px, py)"),
         "ctl_mouse_press must use the full vertical tab-bar band, not only its first row"
     );
+    // A press on the completion card dismisses it before anything under
+    // the card can act on the press, as natively.
+    let card = body
+        .find("if self.press_completion_card(ws, px, py) {")
+        .expect("ctl_mouse_press must offer the press to the completion card");
+    for later in [
+        "self.press_pane_drag(ws, bcode)",
+        "self.press_split_divider(ws, bcode)",
+        "self.send_mouse(ws, bcode, true, false)",
+        "self.begin_or_extend_mouse_selection(ws, area)",
+    ] {
+        assert!(card < body.find(later).expect(later), "{later}");
+    }
+    let native = src
+        .split("WindowEvent::MouseInput {")
+        .nth(1)
+        .expect("native mouse input");
+    let native_card = native
+        .find("if self.press_completion_card(ws, px, py) {")
+        .expect("the native press offers itself to the completion card");
+    assert!(native_card < native.find("self.press_pane_drag(ws,").expect("pane drag"));
+    assert_eq!(
+        src.matches("completion_overlay_hit_test(overlay.completion.as_ref()")
+            .count(),
+        1,
+        "one completion-card press test serves both mouse paths"
+    );
     assert_eq!(
         src.matches("tab_bar_pointer_region_contains(&bar, px, py)")
             .count(),

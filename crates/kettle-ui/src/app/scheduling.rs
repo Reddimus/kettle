@@ -462,11 +462,23 @@ impl App {
                         std::time::Duration::from_millis(500),
                     )
                 });
+        // A pane held for a later `exit-action = restart` respawn.
+        let pending_restart_wait = ws
+            .pending_pane_restarts
+            .iter()
+            .map(|restart| restart.due)
+            .min()
+            .map(|soonest| {
+                soonest
+                    .saturating_duration_since(now)
+                    .max(std::time::Duration::from_millis(1))
+            });
         let automation_wait = automation_wait
             .into_iter()
             .chain(screenshot_wait)
             .chain(screenshot_retirement_wait)
             .chain(pending_run_wait)
+            .chain(pending_restart_wait)
             .min();
         if self.window_close_pending(ws.seq) || self.quit_requested {
             return None;
@@ -1290,30 +1302,15 @@ impl App {
                 }
             }
             if let Some(deadline) = search_work_deadline(&ws.search, now) {
-                let next = deadline
-                    .saturating_duration_since(now)
-                    .max(std::time::Duration::from_millis(1));
+                let (due, next) = search_work_poll(deadline, now);
                 wait = Some(wait.map_or(next, |current| current.min(next)));
-                if now >= deadline
-                    && let Some(window) = &ws.window
-                {
+                if due && let Some(window) = &ws.window {
                     window.request_redraw();
                 }
             }
         }
         if ws.accessibility_pending {
-            let remaining =
-                ws.accessibility_updated_at
-                    .map_or(std::time::Duration::ZERO, |updated| {
-                        ACCESSIBILITY_UPDATE_INTERVAL
-                            .saturating_sub(now.saturating_duration_since(updated))
-                    });
-            let due = remaining.is_zero();
-            let next = if due {
-                std::time::Duration::from_millis(1)
-            } else {
-                remaining.max(std::time::Duration::from_millis(1))
-            };
+            let (due, next) = accessibility_poll(ws.accessibility_updated_at, now);
             wait = Some(wait.map_or(next, |current| current.min(next)));
             if due && let Some(window) = &ws.window {
                 window.request_redraw();
@@ -1443,6 +1440,52 @@ pub(super) fn terminal_animation_tick(
         *next_tick = Some(now + std::time::Duration::from_millis(33));
     }
     (due, next_tick.map(|at| at.saturating_duration_since(now)))
+}
+
+/// How long the loop waits before polling deferred search work again once
+/// it is due. The redraw requested then wakes the loop as soon as the window
+/// can paint, and the work runs in it; this only paces the re-poll while a
+/// compositor withholds frames (a hidden Wayland window), which a 1 ms wait
+/// turned into a busy loop.
+pub(super) const SEARCH_WORK_REPOLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether deferred search work, which runs in the redraw, is due at
+/// `deadline`, and how long to wait before polling it again: until the
+/// deadline, or [`SEARCH_WORK_REPOLL`] once it has passed.
+pub(super) fn search_work_poll(
+    deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> (bool, std::time::Duration) {
+    if now >= deadline {
+        (true, SEARCH_WORK_REPOLL)
+    } else {
+        (
+            false,
+            deadline
+                .saturating_duration_since(now)
+                .max(std::time::Duration::from_millis(1)),
+        )
+    }
+}
+
+/// Whether a pending accessibility update, published in the redraw and at
+/// most once per [`ACCESSIBILITY_UPDATE_INTERVAL`] after the last one at
+/// `updated_at`, is due, and how long to wait before polling it again. Once
+/// due, the redraw requested then wakes the loop as soon as the window can
+/// paint; the wait of one interval only paces the re-poll while a
+/// compositor withholds frames (a hidden Wayland window).
+pub(super) fn accessibility_poll(
+    updated_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> (bool, std::time::Duration) {
+    let remaining = updated_at.map_or(std::time::Duration::ZERO, |updated| {
+        ACCESSIBILITY_UPDATE_INTERVAL.saturating_sub(now.saturating_duration_since(updated))
+    });
+    if remaining.is_zero() {
+        (true, ACCESSIBILITY_UPDATE_INTERVAL)
+    } else {
+        (false, remaining.max(std::time::Duration::from_millis(1)))
+    }
 }
 
 /// The next search work turn, independent of animation and terminal output.

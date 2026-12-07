@@ -539,3 +539,70 @@ fn unix_exit_behavior_test_module_is_absent_on_windows() {
         "Unix-only fixtures must not leave unused imports in Windows test builds"
     );
 }
+
+/// `exit-action = restart` backs off a command that exits at once instead
+/// of respawning it in a loop: the pane is held, its output showing, and its
+/// respawn waits a second, doubling with each quick exit in a row up to
+/// thirty. A pane that ran for a second or more respawns at once.
+#[cfg(unix)]
+#[test]
+fn quick_exit_restart_is_delayed() {
+    use std::time::{Duration, Instant};
+    let cfg = kettle_config::Config {
+        shell_integration: false,
+        login_shell: false,
+        ..kettle_config::Config::default()
+    };
+    let geometry = kettle_core::PtyGeometry::from_cell_size(80, 24, 8, 16);
+    let mut mux = Mux::new();
+    mux.new_tab_with_geometry(
+        &cfg,
+        geometry,
+        Arc::new(|| {}),
+        &["/bin/sh".into(), "-c".into(), "exit 1".into()],
+        None,
+    )
+    .unwrap();
+    let id = mux.active_focus().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !mux.panes[&id].term.take_exited() {
+        assert!(Instant::now() < deadline, "ordered PTY exit timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let restart = |mux: &mut Mux, lived: Duration, previous: Option<u64>| {
+        let pane = mux.panes.get_mut(&id).unwrap();
+        pane.exit_observed = false;
+        pane.held = false;
+        pane.closed = false;
+        pane.spawned_at = Instant::now() - lived;
+        pane.restart_backoff = previous.map(Duration::from_secs);
+        let mut pending = Vec::new();
+        let before = Instant::now();
+        super::output::apply_pane_exit_action(
+            kettle_config::ExitAction::Restart,
+            id,
+            pane,
+            &mut pending,
+        );
+        assert_eq!(pending.len(), 1);
+        let waited = pending[0].due.saturating_duration_since(before);
+        (waited, pending[0].backoff, pane.held, pane.closed)
+    };
+    let quick = Duration::from_millis(10);
+    let (waited, backoff, held, closed) = restart(&mut mux, quick, None);
+    assert!(waited >= Duration::from_secs(1), "{waited:?}");
+    assert_eq!(backoff, Some(Duration::from_secs(1)));
+    assert!(held && !closed, "the pane holds its output until the respawn");
+    for (previous, next) in [(1, 2), (16, 30), (30, 30)] {
+        let (waited, backoff, ..) = restart(&mut mux, quick, Some(previous));
+        let next = Duration::from_secs(next);
+        assert!(waited >= next && waited < next + Duration::from_secs(1), "{waited:?}");
+        assert_eq!(backoff, Some(next));
+    }
+    let (waited, backoff, held, closed) =
+        restart(&mut mux, Duration::from_secs(2), Some(30));
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    assert_eq!(backoff, None);
+    assert!(closed && !held, "a pane that ran a while respawns at once");
+    mux.kill_children();
+}

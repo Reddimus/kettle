@@ -281,7 +281,7 @@ fn full_tool_specs() -> Vec<Value> {
                     "crop_y": {"type": "number", "minimum": 0, "description": "window-relative physical-pixel crop y; requires all four crop fields"},
                     "crop_width": {"type": "number", "exclusiveMinimum": 0, "description": "physical-pixel crop width; requires all four crop fields"},
                     "crop_height": {"type": "number", "exclusiveMinimum": 0, "description": "physical-pixel crop height; requires all four crop fields"},
-                    "path": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "new output PNG leaf beneath an already-existing parent; existing leaves are never overwritten (default: cache/kettle/shots/kettle-<time>-<pid>.png)"}
+                    "path": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "new output PNG leaf beneath an already-existing parent; existing leaves are never overwritten (default: cache/kettle/shots/kettle-<unix-secs>-<pid>-<sequence>.png)"}
                 },
                 "additionalProperties": false
             }
@@ -2333,6 +2333,7 @@ mod tests {
                 && path_description.contains("never overwritten"),
             "the MCP schema must disclose the screenshot path's creation semantics"
         );
+        assert!(path_description.contains("kettle-<unix-secs>-<pid>-<sequence>.png"));
         assert_eq!(
             screenshot["inputSchema"]["properties"]["path"]["pattern"], "\\S",
             "schema-valid screenshot paths must contain a non-whitespace character"

@@ -1359,3 +1359,35 @@ fn cursor_layer_handoff_defers_for_toasts_media_and_osc52_timers() {
         );
     }
 }
+
+/// Once a pending accessibility update or deferred search work is due, the
+/// loop requests a redraw and waits a whole interval before polling again,
+/// not 1 ms: a compositor that withholds frames from a hidden Wayland window
+/// would otherwise spin the event loop a thousand times a second. Before it
+/// is due, the loop waits only until it is.
+#[test]
+fn accessibility_poll_waits_the_interval_once_due() {
+    use super::ACCESSIBILITY_UPDATE_INTERVAL;
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let (due, wait) = super::accessibility_poll(None, now);
+    assert!(due);
+    assert!(wait >= ACCESSIBILITY_UPDATE_INTERVAL, "{wait:?}");
+    let (due, wait) =
+        super::accessibility_poll(Some(now - ACCESSIBILITY_UPDATE_INTERVAL * 3), now);
+    assert!(due);
+    assert!(wait >= ACCESSIBILITY_UPDATE_INTERVAL, "{wait:?}");
+    let (due, wait) = super::accessibility_poll(Some(now - Duration::from_millis(40)), now);
+    assert!(!due);
+    assert_eq!(wait, ACCESSIBILITY_UPDATE_INTERVAL - Duration::from_millis(40));
+
+    let (due, wait) = super::search_work_poll(now, now);
+    assert!(due);
+    assert!(wait >= Duration::from_millis(50), "{wait:?}");
+    let (due, wait) = super::search_work_poll(now - Duration::from_secs(1), now);
+    assert!(due);
+    assert!(wait >= Duration::from_millis(50), "{wait:?}");
+    let (due, wait) = super::search_work_poll(now + Duration::from_millis(30), now);
+    assert!(!due);
+    assert_eq!(wait, Duration::from_millis(30));
+}

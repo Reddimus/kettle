@@ -1886,15 +1886,15 @@ pub fn read(cfg: &Config, field: &Field, tr: &Translator) -> String {
             }),
         FieldKind::Number { suffix, .. } => {
             let value = read_number(cfg, field.key);
-            // Both scrollback rows have a zero sentinel. Showing it as a
-            // quantity invites users to impose a finite cap without realising
-            // what they give up.
-            if field.key == "scrollback" && value == 0 {
-                tr.text(T::SettingsValueInfinite).to_string()
-            } else if field.key == "cursor-blink-timeout" && value == 0 {
-                tr.text(T::SettingsValueNever).to_string()
-            } else if field.key == "scrollback-bytes" && cfg.scrollback_bytes == 0 {
-                tr.text(T::SettingsValueNoCap).to_string()
+            let zero = if field.key == "scrollback-bytes" {
+                cfg.scrollback_bytes == 0
+            } else {
+                value == 0
+            };
+            // Showing a zero sentinel as a quantity invites users to impose
+            // a finite cap without realising what they give up.
+            if let Some(sentinel) = zero_sentinel_text(field.key).filter(|_| zero) {
+                tr.text(sentinel).to_string()
             } else if field.key == "scrollback-bytes" && cfg.scrollback_bytes < 1_000_000 {
                 // A comparison and a unit symbol: the same in every language.
                 "<1 MB".to_string()
@@ -2115,6 +2115,18 @@ pub fn next_value(cfg: &Config, field: &Field, dir: i32) -> String {
                 stepped.clamp(*min, *max)
             } else {
                 stepped
+            };
+            // Where 0 means no limit, a decrease that overshoots stops on the
+            // smallest limit, as an overshoot at the top stops on the bound;
+            // only a decrease from there or below enters the sentinel.
+            let next = if zero_sentinel_text(field.key).is_some()
+                && delta < 0
+                && cur > *step
+                && next < *step
+            {
+                *step
+            } else {
+                next
             };
             write_number(field.key, next, suffix)
         }
@@ -2610,6 +2622,18 @@ fn read_number(cfg: &Config, key: &str) -> i64 {
         "update-check-interval-hours" => cfg.update_check_interval_hours as i64,
         "cursor-blink-timeout" => cfg.cursor_blink_timeout as i64,
         _ => 0,
+    }
+}
+
+/// What a number row shows for 0 where 0 is not a quantity but no limit at
+/// all: infinite scrollback, no byte cap, a cursor that blinks for ever.
+/// `None` on rows whose 0 is an ordinary value.
+fn zero_sentinel_text(key: &str) -> Option<Text> {
+    match key {
+        "scrollback" => Some(Text::SettingsValueInfinite),
+        "scrollback-bytes" => Some(Text::SettingsValueNoCap),
+        "cursor-blink-timeout" => Some(Text::SettingsValueNever),
+        _ => None,
     }
 }
 

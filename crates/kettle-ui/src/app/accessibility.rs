@@ -338,7 +338,9 @@ impl App {
                     ),
                 ));
                 let column = (bar.track_rect.0, bar.track_rect.2);
-                for mark in pane.term.command_marks() {
+                let marks = pane.term.command_marks();
+                let ids = command_mark_accessibility_ids(pane_id, &marks);
+                for (mark, id) in marks.into_iter().zip(ids) {
                     if let Some(rect) = kettle_core::scrollbar::command_tick_rect(
                         partition.terminal,
                         column,
@@ -347,7 +349,6 @@ impl App {
                         total,
                         mark,
                     ) {
-                        let id = next_terminal_accessibility_row_id();
                         pane_children.push(id);
                         nodes.push((
                             id,
@@ -1939,6 +1940,7 @@ pub(super) enum BoundTarget {
     Link = 2,
     PickerChoose = 3,
     SettingsChange = 4,
+    CommandMark = 5,
 }
 
 /// The id of the node of `class` bound to `key`. Different keys share an id
@@ -4661,6 +4663,27 @@ pub(super) fn scrollback_bar_scroll(
         }
         _ => None,
     }
+}
+
+/// The node id of each of a pane's command `marks`, in order: bound to the
+/// pane, the mark's stable row and how many marks before it share that row,
+/// so a tick keeps its id for as long as its row stays in history, as the
+/// text rows keep theirs, however often output rebuilds the tree.
+pub(super) fn command_mark_accessibility_ids(
+    pane_id: u64,
+    marks: &[kettle_core::term::CommandMark],
+) -> Vec<NodeId> {
+    let mut seen = std::collections::HashMap::<u64, usize>::new();
+    marks
+        .iter()
+        .map(|mark| {
+            let earlier = seen.entry(mark.row).or_default();
+            let id =
+                accessibility_bound_id(BoundTarget::CommandMark, (pane_id, mark.row, *earlier));
+            *earlier += 1;
+            id
+        })
+        .collect()
 }
 
 pub(super) fn command_mark_accessibility_node(

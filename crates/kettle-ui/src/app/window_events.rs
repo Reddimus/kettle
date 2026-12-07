@@ -921,27 +921,7 @@ impl App {
                 if self.activate_media_paste_receipt_at(ws, px, py, bcode) {
                     return;
                 }
-                // The detached card covers terminal cells but is not a shell
-                // editor. A press dismisses it and stops here so selecting text,
-                // opening a link, or forwarding mouse tracking cannot act on
-                // content the card hid.
-                let completion_hit = {
-                    let overlay = self.overlay(ws, true);
-                    completion_overlay_hit_test(
-                        overlay.completion.as_ref(),
-                        self.menu_cell(ws),
-                        (px, py),
-                    )
-                };
-                if completion_hit {
-                    if let Some(pane_id) = ws.mux.active_focus()
-                        && let Some(pane) = ws.mux.panes.get(&pane_id)
-                    {
-                        pane.term.clear_completion();
-                    }
-                    if let Some(window) = &ws.window {
-                        window.request_redraw();
-                    }
+                if self.press_completion_card(ws, px, py) {
                     return;
                 }
                 // Ctrl/Cmd + left-click opens a hyperlink under the cursor.
@@ -1714,17 +1694,6 @@ impl App {
                     winit::event::Ime::Commit(text) => {
                         let redraw = ws.ime_preedit.is_some() || !text.is_empty();
                         if take_ime_commit(ws) {
-                            if let Some(pane) = ws.mux.active_focus() {
-                                // Composed text is typing, like a key's.
-                                Self::note_accessibility_input(
-                                    ws,
-                                    &[pane],
-                                    &winit::keyboard::Key::Unidentified(
-                                        winit::keyboard::NativeKey::Unidentified,
-                                    ),
-                                    Some(&text),
-                                );
-                            }
                             self.commit_ime_text(ws, &text, event_loop);
                         }
                         redraw

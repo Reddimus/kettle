@@ -198,16 +198,35 @@ pub(super) fn ctl_page_values_with_page(
     values: Vec<serde_json::Value>,
     page: kettle_ctl::protocol::PageRequest,
 ) -> kettle_ctl::protocol::Response {
+    ctl_page_items_with_page(req, key, values.iter(), page, |value| (*value).clone())
+}
+
+/// `ctl_page_values_with_page` over a collection that is not built whole:
+/// `items` yields it in order, and only the page's items become JSON values
+/// through `to_value`. The snapshot token is the one the whole collection,
+/// built as values, would have: the items are hashed as they serialize.
+pub(super) fn ctl_page_items_with_page<I>(
+    req: &kettle_ctl::protocol::Request,
+    key: &str,
+    items: I,
+    page: kettle_ctl::protocol::PageRequest,
+    mut to_value: impl FnMut(&I::Item) -> serde_json::Value,
+) -> kettle_ctl::protocol::Response
+where
+    I: Iterator + Clone,
+    I::Item: serde::Serialize,
+{
     use kettle_ctl::protocol::{Response, error_codes as ec};
 
-    if values.len() > MAX_CTL_COLLECTION_ITEMS {
+    let total = items.clone().count();
+    if total > MAX_CTL_COLLECTION_ITEMS {
         return Response::err(
             req.id,
             ec::RESPONSE_TOO_LARGE,
             "live-state collection exceeds the control enumeration budget",
         );
     }
-    let snapshot = ctl_snapshot(key, &values);
+    let snapshot = ctl_snapshot(key, &SerializedSeq(items.clone()));
     if page
         .snapshot
         .as_deref()
@@ -219,18 +238,94 @@ pub(super) fn ctl_page_values_with_page(
             "live state changed between pages; restart without cursor/snapshot",
         );
     }
-    let total = values.len();
     let (start, end, next_cursor, truncated) = page.bounds(total);
+    let values = items
+        .skip(start)
+        .take(end - start)
+        .map(|item| to_value(&item))
+        .collect();
     let mut result = serde_json::Map::new();
-    result.insert(
-        key.into(),
-        serde_json::Value::Array(values[start..end].to_vec()),
-    );
+    result.insert(key.into(), serde_json::Value::Array(values));
     result.insert("snapshot".into(), serde_json::Value::String(snapshot));
     result.insert("next_cursor".into(), next_cursor.into());
     result.insert("truncated".into(), truncated.into());
     result.insert("total".into(), total.into());
     Response::ok(req.id, serde_json::Value::Object(result))
+}
+
+/// One visible cell as `read_cells` reports it.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(super) struct CtlCell {
+    row: i32,
+    col: usize,
+    ch: char,
+    underline: bool,
+    double_underline: bool,
+    undercurl: bool,
+    dotted_underline: bool,
+    dashed_underline: bool,
+    any_underline: bool,
+    strikeout: bool,
+    underline_color: bool,
+}
+
+/// The cells of `snap`'s viewport, in grid order, as `read_cells` reports
+/// them. A card's placeholder cells read as blanks.
+pub(super) fn ctl_visible_cells(
+    snap: &kettle_render::PaneSnapshot,
+) -> impl Iterator<Item = CtlCell> + Clone + '_ {
+    let display_off = snap.display_offset as i32;
+    snap.cells.iter().filter_map(move |sc| {
+        let row = sc.line + display_off;
+        if row < 0 || row >= snap.screen_lines as i32 {
+            return None;
+        }
+        let flags = sc.flags.bits();
+        Some(CtlCell {
+            row,
+            col: sc.col,
+            ch: if sc.is_card_placeholder() { ' ' } else { sc.c },
+            underline: flags & CELL_FLAG_UNDERLINE != 0,
+            double_underline: flags & CELL_FLAG_DOUBLE_UNDERLINE != 0,
+            undercurl: flags & CELL_FLAG_UNDERCURL != 0,
+            dotted_underline: flags & CELL_FLAG_DOTTED_UNDERLINE != 0,
+            dashed_underline: flags & CELL_FLAG_DASHED_UNDERLINE != 0,
+            any_underline: flags & CELL_FLAG_ALL_UNDERLINES != 0,
+            strikeout: flags & CELL_FLAG_STRIKEOUT != 0,
+            underline_color: sc.underline_color.is_some(),
+        })
+    })
+}
+
+/// A cell's JSON object in a `read_cells` page.
+pub(super) fn ctl_cell_value(cell: &CtlCell) -> serde_json::Value {
+    serde_json::to_value(cell).unwrap_or_default()
+}
+
+/// The `read_cells` page `page` asks for over `snap`'s viewport, each
+/// cell made a JSON value by `to_value`. Only the page's cells become
+/// values; the snapshot token still covers the whole viewport.
+pub(super) fn ctl_cells_page(
+    req: &kettle_ctl::protocol::Request,
+    snap: &kettle_render::PaneSnapshot,
+    page: kettle_ctl::protocol::PageRequest,
+    to_value: impl FnMut(&CtlCell) -> serde_json::Value,
+) -> kettle_ctl::protocol::Response {
+    ctl_page_items_with_page(req, "cells", ctl_visible_cells(snap), page, to_value)
+}
+
+/// A sequence serialized straight from a cloneable iterator, as the same
+/// items collected into a `Vec` would be.
+struct SerializedSeq<I>(I);
+
+impl<I> serde::Serialize for SerializedSeq<I>
+where
+    I: Iterator + Clone,
+    I::Item: serde::Serialize,
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
 }
 
 /// A confirmation as `ui_geometry` reports it: rectangles, flags and the

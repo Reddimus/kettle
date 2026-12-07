@@ -574,6 +574,9 @@ the font, whatever `keybind-yield` says; `Ctrl+-` and `Cmd+-` still are. To
 shrink with them again, add `keybind = ctrl+shift+minus=decrease_font_size`
 and `keybind = ctrl+shift+_=decrease_font_size`.
 
+DEC mode 1005 sends mouse buttons and coordinates as UTF-8, up to column
+and row 2015. Mode 1006 sends SGR mouse reports.
+
 The pointer works the same way. While a program has mouse reporting on, it
 gets your clicks. Plain motion, for a program that asks for it (DEC 1003), is
 reported only while the pointer is over the program's pane: over the tab bar,

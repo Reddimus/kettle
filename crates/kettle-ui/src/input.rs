@@ -44,8 +44,21 @@ pub fn motion_is_reported(track: MouseTracking, button_held: bool) -> bool {
 /// hovers.
 pub const MOUSE_NO_BUTTON: u8 = 3;
 
-pub fn mouse_tracking(mode: TermMode) -> (MouseTracking, bool) {
-    let sgr = mode.contains(TermMode::SGR_MOUSE);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseEncoding {
+    Legacy,
+    Utf8,
+    Sgr,
+}
+
+pub fn mouse_tracking(mode: TermMode) -> (MouseTracking, MouseEncoding) {
+    let encoding = if mode.contains(TermMode::SGR_MOUSE) {
+        MouseEncoding::Sgr
+    } else if mode.contains(TermMode::UTF8_MOUSE) {
+        MouseEncoding::Utf8
+    } else {
+        MouseEncoding::Legacy
+    };
     let t = if mode.contains(TermMode::MOUSE_MOTION) {
         MouseTracking::Motion
     } else if mode.contains(TermMode::MOUSE_DRAG) {
@@ -55,7 +68,7 @@ pub fn mouse_tracking(mode: TermMode) -> (MouseTracking, bool) {
     } else {
         MouseTracking::Off
     };
-    (t, sgr)
+    (t, encoding)
 }
 
 /// Scrollback lines per physical wheel detent at `scroll-multiplier = 1.0`.
@@ -311,7 +324,7 @@ pub fn alternate_scroll_key(lines: i32, mode: TermMode) -> Option<Vec<u8>> {
 /// 65=wheel-down. `col`/`row` are 0-based grid coordinates.
 #[allow(clippy::too_many_arguments)]
 pub fn mouse_encode(
-    sgr: bool,
+    encoding: MouseEncoding,
     btn: u8,
     pressed: bool,
     motion: bool,
@@ -319,8 +332,8 @@ pub fn mouse_encode(
     row: usize,
     mods: ModifiersState,
 ) -> Vec<u8> {
-    let x = col + 1;
-    let y = row + 1;
+    let x = col.saturating_add(1);
+    let y = row.saturating_add(1);
     // Build the modifier/motion bitfield onto a per-mode button base. SGR
     // always reports the real button and marks press/release with the M/m
     // final byte. Legacy X10 has no release final byte, so a release replaces
@@ -349,10 +362,18 @@ pub fn mouse_encode(
         }
         cb
     };
-    if sgr {
+    if encoding == MouseEncoding::Sgr {
         let cb = bits(base(false));
         let kind = if pressed { 'M' } else { 'm' };
         format!("\x1b[<{cb};{x};{y}{kind}").into_bytes()
+    } else if encoding == MouseEncoding::Utf8 {
+        // DEC 1005 extends each biased X10 field to a two-byte UTF-8 scalar.
+        let mut report = String::from("\x1b[M");
+        for value in [bits(base(true)) as usize, x, y] {
+            let scalar = value.min(2015) as u32 + 32;
+            report.push(char::from_u32(scalar).unwrap());
+        }
+        report.into_bytes()
     } else {
         // Legacy X10: clamp to the 1..223 representable range.
         let cb = bits(base(true));
@@ -3896,23 +3917,23 @@ mod tests {
         use kettle_core::TermMode;
         assert!(matches!(
             mouse_tracking(TermMode::empty()),
-            (MouseTracking::Off, false)
+            (MouseTracking::Off, MouseEncoding::Legacy)
         ));
         assert!(matches!(
             mouse_tracking(TermMode::MOUSE_REPORT_CLICK),
-            (MouseTracking::Click, false)
+            (MouseTracking::Click, MouseEncoding::Legacy)
         ));
         assert!(matches!(
             mouse_tracking(TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE),
-            (MouseTracking::Click, true)
+            (MouseTracking::Click, MouseEncoding::Sgr)
         ));
         assert!(matches!(
             mouse_tracking(TermMode::MOUSE_DRAG),
-            (MouseTracking::Drag, false)
+            (MouseTracking::Drag, MouseEncoding::Legacy)
         ));
         assert!(matches!(
             mouse_tracking(TermMode::MOUSE_MOTION),
-            (MouseTracking::Motion, false)
+            (MouseTracking::Motion, MouseEncoding::Legacy)
         ));
     }
 
@@ -3976,7 +3997,7 @@ mod tests {
     #[test]
     fn hovering_motion_reports_the_no_button_code() {
         let seq = mouse_encode(
-            true,
+            MouseEncoding::Sgr,
             MOUSE_NO_BUTTON,
             true,
             true,
@@ -4484,35 +4505,49 @@ mod tests {
         let none = ModifiersState::empty();
         // SGR: left press at grid (0,0) -> 1-based coords, 'M' = press.
         assert_eq!(
-            mouse_encode(true, 0, true, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Sgr, 0, true, false, 0, 0, none),
             b"\x1b[<0;1;1M"
         );
         // Release uses 'm'.
         assert_eq!(
-            mouse_encode(true, 0, false, false, 2, 3, none),
+            mouse_encode(MouseEncoding::Sgr, 0, false, false, 2, 3, none),
             b"\x1b[<0;3;4m"
         );
         // Wheel-up (btn 64) is always a press.
         assert_eq!(
-            mouse_encode(true, 64, true, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Sgr, 64, true, false, 0, 0, none),
             b"\x1b[<64;1;1M"
         );
         // Side buttons. Back = SGR 128, Forward = 129 — press 'M'
         // at grid (0,0), release 'm'. Pins the xterm 8–11 button encoding the
         // app forwards for XBUTTON1/2.
         assert_eq!(
-            mouse_encode(true, 128, true, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Sgr, 128, true, false, 0, 0, none),
             b"\x1b[<128;1;1M"
         );
         assert_eq!(
-            mouse_encode(true, 129, false, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Sgr, 129, false, false, 0, 0, none),
             b"\x1b[<129;1;1m"
         );
         // Legacy X10: ESC [ M then (32+btn)(32+col+1)(32+row+1).
         assert_eq!(
-            mouse_encode(false, 0, true, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Legacy, 0, true, false, 0, 0, none),
             vec![0x1b, b'[', b'M', 32, 33, 33]
         );
+    }
+
+    #[test]
+    fn utf8_mouse_encodes_button_and_coordinates() {
+        let (_, enc) = mouse_tracking(TermMode::MOUSE_REPORT_CLICK | TermMode::UTF8_MOUSE);
+        let encode = |btn, pressed, x, y| {
+            mouse_encode(enc, btn, pressed, false, x, y, ModifiersState::empty())
+        };
+        assert_eq!(encode(0, true, 94, 95), "\x1b[M \u{7f}\u{80}".as_bytes());
+        assert_eq!(
+            encode(128, true, 2014, 2015),
+            "\x1b[M\u{a0}\u{7ff}\u{7ff}".as_bytes()
+        );
+        assert_eq!(encode(0, false, 0, 0), b"\x1b[M#!!");
     }
 
     #[test]
@@ -4520,12 +4555,12 @@ mod tests {
         // Ctrl adds 16, motion adds 32 to the SGR button code.
         let ctrl = ModifiersState::CONTROL;
         assert_eq!(
-            mouse_encode(true, 0, true, true, 0, 0, ctrl),
+            mouse_encode(MouseEncoding::Sgr, 0, true, true, 0, 0, ctrl),
             b"\x1b[<48;1;1M" // 0 + 32 (motion) + 16 (ctrl)
         );
         let shift = ModifiersState::SHIFT;
         assert_eq!(
-            mouse_encode(true, 0, true, false, 0, 0, shift),
+            mouse_encode(MouseEncoding::Sgr, 0, true, false, 0, 0, shift),
             b"\x1b[<4;1;1M" // 0 + 4 (shift)
         );
     }
@@ -4540,35 +4575,35 @@ mod tests {
         let none = ModifiersState::empty();
         // Left (btn 0) release at grid (0,0): ESC [ M (32+3) (32+1) (32+1).
         assert_eq!(
-            mouse_encode(false, 0, false, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Legacy, 0, false, false, 0, 0, none),
             vec![0x1b, 0x5b, 0x4d, 0x23, 0x21, 0x21] // 0x23 = 32+3
         );
         // Middle (1) and right (2) releases ALSO collapse to the `3` sentinel —
         // legacy mode cannot distinguish which normal button was released.
         assert_eq!(
-            mouse_encode(false, 1, false, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Legacy, 1, false, false, 0, 0, none),
             vec![0x1b, 0x5b, 0x4d, 0x23, 0x21, 0x21]
         );
         assert_eq!(
-            mouse_encode(false, 2, false, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Legacy, 2, false, false, 0, 0, none),
             vec![0x1b, 0x5b, 0x4d, 0x23, 0x21, 0x21]
         );
         // A legacy PRESS still reports the real button (unchanged).
         assert_eq!(
-            mouse_encode(false, 2, true, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Legacy, 2, true, false, 0, 0, none),
             vec![0x1b, 0x5b, 0x4d, 32 + 2, 0x21, 0x21]
         );
         // Modifier/motion bits still ride on top of the `3` sentinel on release
         // (the sentinel replaces only the button base, before the +32/+bits).
         let ctrl = ModifiersState::CONTROL;
         assert_eq!(
-            mouse_encode(false, 0, false, false, 0, 0, ctrl),
+            mouse_encode(MouseEncoding::Legacy, 0, false, false, 0, 0, ctrl),
             vec![0x1b, 0x5b, 0x4d, (3 + 16 + 32) as u8, 0x21, 0x21] // 3 + ctrl(16) + 32
         );
         // Wheel/extended buttons (btn >= 64) are press-only notches with no
         // release semantics, so they keep their real code even when !pressed.
         assert_eq!(
-            mouse_encode(false, 64, false, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Legacy, 64, false, false, 0, 0, none),
             vec![0x1b, 0x5b, 0x4d, 32 + 64, 0x21, 0x21]
         );
     }
@@ -4579,7 +4614,7 @@ mod tests {
         // the REAL button number — it must NOT be rewritten to the `3` sentinel.
         let none = ModifiersState::empty();
         // Right-button (2) release: button 2, trailing 'm', not '3'.
-        let p = mouse_encode(true, 2, false, false, 0, 0, none);
+        let p = mouse_encode(MouseEncoding::Sgr, 2, false, false, 0, 0, none);
         assert_eq!(p, b"\x1b[<2;1;1m");
         assert!(p.ends_with(b"m"), "SGR release must use the 'm' final byte");
         assert!(
@@ -4588,7 +4623,7 @@ mod tests {
         );
         // Middle (1) release likewise keeps button 1.
         assert_eq!(
-            mouse_encode(true, 1, false, false, 0, 0, none),
+            mouse_encode(MouseEncoding::Sgr, 1, false, false, 0, 0, none),
             b"\x1b[<1;1;1m"
         );
     }

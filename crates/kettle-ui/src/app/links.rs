@@ -299,7 +299,9 @@ fn spawn_file_link_opener(
                         &tr.notify_body_file_link_not_found(&name),
                     );
                 }
-                FileLinkCheck::Open(resolved) => open_checked_file(&resolved, handler.as_deref()),
+                FileLinkCheck::Open(resolved) => {
+                    open_checked_file(&resolved, handler.as_deref(), tr)
+                }
             }
         });
     if let Err(e) = spawned {
@@ -351,17 +353,21 @@ pub(super) fn spawn_custom_url_handler(cmd: &str, target: &str) -> std::io::Resu
 /// built from the resolved path, falling back to the system opener, which
 /// takes the path itself. Neither sees the link's own text, so neither can
 /// read a different path out of it.
-pub(super) fn open_checked_file(resolved: &std::path::Path, handler: Option<&str>) {
-    if let (Some(cmd), Some(url)) = (handler, kettle_core::links::file_url_for_path(resolved)) {
-        match spawn_custom_url_handler(cmd, &url) {
-            Ok(_) => return,
-            Err(e) => {
-                log::warn!("custom-url-handler {cmd:?}: {e}; opening the file with the system")
-            }
-        }
-    }
-    if let Err(e) = open::that_detached(resolved) {
-        log::warn!("failed to open a terminal-supplied file link: {e}");
+pub(super) fn open_checked_file(
+    resolved: &std::path::Path,
+    handler: Option<&str>,
+    tr: kettle_i18n::Translator,
+) {
+    let open_file = || open::that_detached(resolved);
+    let result = if let (Some(cmd), Some(url)) =
+        (handler, kettle_core::links::file_url_for_path(resolved))
+    {
+        system_opener::custom_or_fallback(cmd, spawn_custom_url_handler(cmd, &url), open_file)
+    } else {
+        open_file()
+    };
+    if let Err(error) = result {
+        system_opener::report_link_error(tr, error);
     }
 }
 
@@ -1153,7 +1159,7 @@ impl App {
         }
         if self.cfg.use_custom_url_handler && !self.cfg.custom_url_handler.is_empty() {
             let cmd = self.cfg.custom_url_handler.clone();
-            system_opener::open_custom(&cmd, uri);
+            system_opener::open_custom(&cmd, uri, self.ui_text);
             return;
         }
         system_opener::open(uri, |e| {
