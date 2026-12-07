@@ -21,6 +21,51 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
+@unittest.skipUnless(os.name == "posix", "controlling terminals require Unix")
+class CodexStartupTests(unittest.TestCase):
+    def test_piped_startup_cannot_inherit_controlling_terminal(self):
+        import pty
+
+        master, slave = pty.openpty()
+
+        # Keep stdio redirected as it would be in a shell check logged from tmux.
+        probe = r"""
+import fcntl
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import termios
+
+with open(sys.argv[2], "r+b", buffering=0) as terminal:
+    fcntl.ioctl(terminal, termios.TIOCSCTTY, 0)
+open("/dev/tty", "rb").close()
+
+codex_run = runpy.run_path(sys.argv[1])["codex_run"]
+with tempfile.TemporaryDirectory() as home:
+    output, _ = codex_run(
+        ["/bin/sh", "-c", 'if (: </dev/tty) 2>/dev/null; then echo inherited-tty; fi; cat'],
+        Path(home), {}, "piped input\n",
+    )
+sys.stdout.write(output)
+"""
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", probe, str(SCRIPT), os.ttyname(slave)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                start_new_session=True,
+                timeout=30,
+            )
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "piped input\n")
+
+
 @unittest.skipUnless(os.name == "posix" and shutil.which("fish"), "Unix Fish required")
 class FishIntegrationPathTests(unittest.TestCase):
     def test_fish3_leaves_literal_shift_tab_unbound(self):
