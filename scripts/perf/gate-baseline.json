@@ -1,0 +1,259 @@
+{
+  "schema": 1,
+  "environment": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "valgrind": "valgrind-3.22.0",
+    "libc": "glibc 2.39",
+    "one_cpu": true
+  },
+  "tolerance": {
+    "instructions": {
+      "rel": 0.02,
+      "abs": 0
+    },
+    "estimated_cycles": {
+      "rel": 0.02,
+      "abs": 0
+    },
+    "allocs": {
+      "rel": 0.0,
+      "abs": 0
+    },
+    "alloc_bytes": {
+      "rel": 0.01,
+      "abs": 0
+    },
+    "peak_live_bytes": {
+      "rel": 0.01,
+      "abs": 0
+    },
+    "heap_blocks": {
+      "rel": 0.01,
+      "abs": 0
+    },
+    "heap_bytes": {
+      "rel": 0.01,
+      "abs": 0
+    },
+    "heap_peak_bytes": {
+      "rel": 0.01,
+      "abs": 0
+    }
+  },
+  "workloads": {
+    "core/diagram_copy/directives_64k": {
+      "iterations": 4,
+      "bytes": 65530,
+      "instructions": 89313860,
+      "allocs": 65712,
+      "alloc_bytes": 12975468,
+      "peak_live_bytes": 1343515,
+      "estimated_cycles": 128173319
+    },
+    "core/diagram_copy/front_matter_64k": {
+      "iterations": 4,
+      "bytes": 65532,
+      "instructions": 451052118,
+      "allocs": 759868,
+      "alloc_bytes": 23893700,
+      "peak_live_bytes": 865297,
+      "estimated_cycles": 630785843
+    },
+    "core/kitty_delete/core_registry_max_depth_relative_chain": {
+      "iterations": 10,
+      "bytes": 0,
+      "instructions": 8384529,
+      "allocs": 2790,
+      "alloc_bytes": 553680,
+      "peak_live_bytes": 32684,
+      "estimated_cycles": 10731527
+    },
+    "core/stream/full_redraw": {
+      "iterations": 2,
+      "bytes": 1087300,
+      "instructions": 92093316,
+      "allocs": 34,
+      "alloc_bytes": 8432,
+      "peak_live_bytes": 248,
+      "estimated_cycles": 132947831
+    },
+    "core/stream/log": {
+      "iterations": 2,
+      "bytes": 746382,
+      "instructions": 255367249,
+      "allocs": 25300,
+      "alloc_bytes": 11467400,
+      "peak_live_bytes": 162383,
+      "estimated_cycles": 382227619
+    },
+    "core/stream/non_ascii_flood": {
+      "iterations": 2,
+      "bytes": 1048576,
+      "instructions": 1068950210,
+      "allocs": 28999,
+      "alloc_bytes": 17539012,
+      "peak_live_bytes": 151688,
+      "estimated_cycles": 1526098152
+    },
+    "core/stream/plain_flood": {
+      "iterations": 2,
+      "bytes": 1048576,
+      "instructions": 243974043,
+      "allocs": 39440,
+      "alloc_bytes": 17384035,
+      "peak_live_bytes": 149363,
+      "estimated_cycles": 366035347
+    },
+    "core/stream/sgr_heavy": {
+      "iterations": 2,
+      "bytes": 1048576,
+      "instructions": 600225554,
+      "allocs": 4690,
+      "alloc_bytes": 7694228,
+      "peak_live_bytes": 339492,
+      "estimated_cycles": 841104975
+    },
+    "render/frame/full_redraw": {
+      "iterations": 4,
+      "bytes": 0,
+      "instructions": 410536073,
+      "allocs": 2329,
+      "alloc_bytes": 1135856,
+      "peak_live_bytes": 266318,
+      "estimated_cycles": 650201620
+    },
+    "render/frame/scroll": {
+      "iterations": 4,
+      "bytes": 0,
+      "instructions": 107020649,
+      "allocs": 7513,
+      "alloc_bytes": 3061522,
+      "peak_live_bytes": 681471,
+      "estimated_cycles": 185174636
+    },
+    "render/frame/unchanged": {
+      "iterations": 4,
+      "bytes": 0,
+      "instructions": 170591931,
+      "allocs": 85,
+      "alloc_bytes": 43388,
+      "peak_live_bytes": 7904,
+      "estimated_cycles": 260312012
+    },
+    "render/snapshot/full_screen": {
+      "iterations": 20,
+      "bytes": 0,
+      "instructions": 43820876,
+      "allocs": 0,
+      "alloc_bytes": 0,
+      "peak_live_bytes": 0,
+      "estimated_cycles": 75204351
+    },
+    "vt/extract/non_ascii_flood": {
+      "iterations": 16,
+      "bytes": 1048576,
+      "instructions": 19084816,
+      "allocs": 864,
+      "alloc_bytes": 17247968,
+      "peak_live_bytes": 66856,
+      "estimated_cycles": 56536691
+    },
+    "vt/extract/osc_spam": {
+      "iterations": 1,
+      "bytes": 1048576,
+      "instructions": 86475099,
+      "allocs": 92355,
+      "alloc_bytes": 33834213,
+      "peak_live_bytes": 1058511,
+      "estimated_cycles": 127370334
+    },
+    "vt/extract/plain_flood": {
+      "iterations": 16,
+      "bytes": 1048576,
+      "instructions": 19084400,
+      "allocs": 864,
+      "alloc_bytes": 17247232,
+      "peak_live_bytes": 66856,
+      "estimated_cycles": 56536115
+    },
+    "vt/extract/sgr_heavy": {
+      "iterations": 4,
+      "bytes": 1048576,
+      "instructions": 111054668,
+      "allocs": 1012,
+      "alloc_bytes": 9488608,
+      "peak_live_bytes": 132392,
+      "estimated_cycles": 151528979
+    },
+    "vt/kitty_delete/max_depth_relative_chain": {
+      "iterations": 10,
+      "bytes": 0,
+      "instructions": 6701712,
+      "allocs": 2870,
+      "alloc_bytes": 522160,
+      "peak_live_bytes": 33224,
+      "estimated_cycles": 8713556
+    },
+    "vt/parse/full_redraw": {
+      "iterations": 2,
+      "bytes": 1087300,
+      "instructions": 41287518,
+      "allocs": 34,
+      "alloc_bytes": 8432,
+      "peak_live_bytes": 248,
+      "estimated_cycles": 54045943
+    },
+    "vt/parse/non_ascii_flood": {
+      "iterations": 2,
+      "bytes": 1048576,
+      "instructions": 75198094,
+      "allocs": 34,
+      "alloc_bytes": 8432,
+      "peak_live_bytes": 248,
+      "estimated_cycles": 82558673
+    },
+    "vt/parse/plain_flood": {
+      "iterations": 2,
+      "bytes": 1048576,
+      "instructions": 9218518,
+      "allocs": 34,
+      "alloc_bytes": 8432,
+      "peak_live_bytes": 248,
+      "estimated_cycles": 10898987
+    },
+    "vt/parse/sgr_heavy": {
+      "iterations": 2,
+      "bytes": 1048576,
+      "instructions": 200807546,
+      "allocs": 94,
+      "alloc_bytes": 1056976,
+      "peak_live_bytes": 65784,
+      "estimated_cycles": 268316901
+    }
+  },
+  "probes": {
+    "screenshot": {
+      "instructions": 457020435,
+      "heap_blocks": 2488,
+      "heap_bytes": 9240891,
+      "heap_peak_bytes": 6738658,
+      "estimated_cycles": 594598291
+    },
+    "screenshot_menu": {
+      "instructions": 442141767,
+      "heap_blocks": 2787,
+      "heap_bytes": 10056901,
+      "heap_peak_bytes": 6784595,
+      "estimated_cycles": 577112815
+    },
+    "startup": {
+      "instructions": 1915124,
+      "heap_blocks": 465,
+      "heap_bytes": 258560,
+      "heap_peak_bytes": 168323,
+      "estimated_cycles": 4297732
+    }
+  }
+}
