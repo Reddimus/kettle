@@ -17,6 +17,8 @@ workspace = true
 # speaks English and carries no state, so production code must list every
 # field; without this feature it cannot build one from a default at all.
 test-defaults = []
+# `tracing` spans on the frame path; see `kettle_core::profile_span!`.
+profiling = ["kettle-core/profiling"]
 
 [dependencies]
 alacritty_terminal = "0.26.0"

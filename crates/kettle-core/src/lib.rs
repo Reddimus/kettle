@@ -29,6 +29,39 @@
 //!   placements).
 //! - [`scrollbar`] — scrollbar thumb geometry, drag mapping and tick rectangles.
 
+/// Open a `tracing` span named `$name` (target `kettle::profile`, level
+/// TRACE) that lasts until the end of the enclosing block, when the
+/// `profiling` feature is on. With the feature off, the macro expands to
+/// nothing: no code, and field expressions are never evaluated.
+///
+/// kettle-render and kettle-ui use this macro too, so the spans on the path
+/// from a PTY read to a presented frame turn on together. `docs/PERFORMANCE.md`
+/// ("Profiling") lists them and how to record a trace.
+#[cfg(feature = "profiling")]
+#[macro_export]
+macro_rules! profile_span {
+    ($name:literal $(, $field:ident = $value:expr)* $(,)?) => {
+        let _profile_span = $crate::__profiling::trace_span!(
+            target: "kettle::profile",
+            $name
+            $(, $field = $value)*
+        )
+        .entered();
+    };
+}
+
+/// See the `profiling` build of this macro; with the feature off it expands
+/// to nothing.
+#[cfg(not(feature = "profiling"))]
+#[macro_export]
+macro_rules! profile_span {
+    ($name:literal $(, $field:ident = $value:expr)* $(,)?) => {};
+}
+
+#[cfg(feature = "profiling")]
+#[doc(hidden)]
+pub use tracing as __profiling;
+
 pub mod bidi;
 mod diagram_copy;
 pub use diagram_copy::{

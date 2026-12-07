@@ -107,6 +107,9 @@ mod mcp;
 mod mcp_display;
 mod mcp_tools;
 mod media_platform;
+// `KETTLE_TRACE`: the output path's spans as a Chrome trace.
+#[cfg(feature = "profiling")]
+mod profiling;
 mod update_cli;
 
 /// `sysexits.h`'s temporary-failure status. A staged Windows update cannot
@@ -142,6 +145,21 @@ fn init_logging() {
     use tracing_subscriber::EnvFilter;
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    #[cfg(feature = "profiling")]
+    if let Some(trace) = profiling::from_env() {
+        use tracing_subscriber::prelude::*;
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_target(true)
+                    .with_writer(std::io::stderr)
+                    .with_ansi(std::io::stderr().is_terminal())
+                    .with_filter(filter),
+            )
+            .with(trace)
+            .init();
+        return;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)

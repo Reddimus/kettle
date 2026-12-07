@@ -18,6 +18,10 @@ workspace = true
 name = "macos_menu_native"
 harness = false
 
+[features]
+# `tracing` spans on the redraw path; see `kettle_core::profile_span!`.
+profiling = ["kettle-core/profiling", "kettle-render/profiling"]
+
 [dependencies]
 accesskit = "0.25.2"
 accesskit_winit = "0.34.2"

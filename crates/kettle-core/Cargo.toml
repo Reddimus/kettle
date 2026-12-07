@@ -23,6 +23,10 @@ asciicast = ["dep:serde_json", "dep:fs4"]
 fuzzing = ["alacritty_terminal/fuzzing"]
 # Deterministic persistence stalls for downstream regression tests only.
 test-recording = ["asciicast"]
+# `tracing` spans on the output path (`profile_span!`); see
+# docs/PERFORMANCE.md ("Profiling"). Off by default: without it the spans
+# compile to nothing.
+profiling = ["dep:tracing"]
 
 [dependencies]
 unicode-bidi.workspace = true
@@ -46,6 +50,8 @@ fs4 = { version = "1.1", optional = true }
 # disabled.
 log.workspace = true
 serde_json = { workspace = true, optional = true }
+# Only with `profiling`. Already in the graph through tracing-subscriber.
+tracing = { version = "0.1.44", optional = true, default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

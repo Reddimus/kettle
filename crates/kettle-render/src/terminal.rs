@@ -792,6 +792,8 @@ impl Renderer {
         card_base: &mut Vec<QuadInstance>,
         card_cursors: &mut Vec<QuadInstance>,
     ) -> bool {
+        // One pane's quads, and its rows shaped or reused.
+        kettle_core::profile_span!("build_pane", pane = pv.id);
         let starts = (
             quads.len(),
             pane_bases.len(),
@@ -2410,6 +2412,7 @@ impl Renderer {
         out: &mut Vec<GlyphInstance>,
         clips: &mut Vec<GlyphClip>,
     ) {
+        kettle_core::profile_span!("emit_pane_glyphs");
         let pad_x = cfg.padding_x;
         let pad_y = cfg.padding_y;
         // Split `*self` into disjoint field borrows so the glyph pipeline (mut),
