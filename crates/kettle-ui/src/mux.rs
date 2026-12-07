@@ -7928,24 +7928,20 @@ mod node_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let bytes = [b'x'; 4096];
-        // Wait through early readiness while the kernel moves bytes from
-        // the master into the slave's line discipline.
-        loop {
+        // Fill through Linux's async flip-buffer transfers into the slave line
+        // discipline until `write_when_room` itself observes a full stall.
+        let (n, elapsed) = loop {
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "PTY did not fill"
             );
-            if stdin.try_write(&bytes).unwrap() == 0 {
-                let at = Instant::now();
-                stdin.wait_writable(Duration::from_millis(50)).unwrap();
-                if at.elapsed() >= Duration::from_millis(45) {
-                    break;
-                }
+            let at = Instant::now();
+            let n = write_when_room(&mut stdin, &bytes).unwrap();
+            let elapsed = at.elapsed();
+            if n == 0 {
+                break (n, elapsed);
             }
-        }
-        let at = Instant::now();
-        let n = write_when_room(&mut stdin, &bytes).unwrap();
-        let elapsed = at.elapsed();
+        };
         drop(stdin);
         term.kill().unwrap();
         assert_eq!(n, 0);
