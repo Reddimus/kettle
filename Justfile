@@ -427,7 +427,7 @@ macos-avsync-self-test:
 # GUI-free checks for the live-probe timing rules and menu-screenshot's
 # window ownership, with fake tools standing in for the desktop.
 [unix]
-script-fixture-self-test:
+script-fixture-self-test: quick-terminal-portal-self-test vm-launcher-test
     python3 scripts/test-pre-commit.py
     python3 scripts/test-just-recipes.py
     python3 scripts/test-ci-linux-deps.py
@@ -439,8 +439,6 @@ script-fixture-self-test:
     python3 scripts/check-stress-live.py --self-test
     python3 scripts/check-cursor-blink-layer-smoke-self-test.py
     python3 scripts/check-lane-media-smoke.py --self-test
-    python3 scripts/check-quick-terminal-portal.py --self-test
-    python3 scripts/test-vm-launcher.py
     python3 scripts/test-script-regressions.py
     python3 scripts/test-qualify-live-ui.py
     python3 scripts/test-linux-checks.py

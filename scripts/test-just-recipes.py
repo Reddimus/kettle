@@ -93,6 +93,26 @@ class JustRecipeTests(unittest.TestCase):
                     start = arguments.index("--target-dir")
                     self.assertEqual(arguments[start:start + 2], ["--target-dir", "target"])
 
+    @unittest.skipUnless(os.name == "posix", "script-fixture-self-test is a Unix recipe")
+    def test_script_fixture_shared_dependencies_run_once_in_strict_and_full_gauntlets(self):
+        for recipe in ("script-fixture-self-test", "gauntlet-strict", "gauntlet-full"):
+            with self.subTest(recipe=recipe):
+                result = subprocess.run(
+                    ["just", "--justfile", str(ROOT / "Justfile"), "--dry-run", recipe],
+                    cwd=ROOT, capture_output=True, text=True, check=False, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = (result.stdout + "\n" + result.stderr).splitlines()
+                for target in (
+                    "scripts/check-quick-terminal-portal.py --self-test",
+                    "scripts/test-vm-launcher.py",
+                ):
+                    matches = [line for line in lines if target in line]
+                    self.assertEqual(
+                        len(matches), 1,
+                        f"{recipe} should invoke {target!r} exactly once, got {len(matches)}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

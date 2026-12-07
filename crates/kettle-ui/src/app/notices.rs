@@ -146,7 +146,9 @@ fn config_notice_lines(
         .iter()
         .take(3)
         .map(|entry| {
-            use kettle_config::{ConfigDiagnosticKind as Kind, ConfigValueForm as Form};
+            use kettle_config::{
+                ConfigDiagnosticKind as Kind, ConfigLineError, ConfigValueForm as Form,
+            };
             use kettle_i18n::Text as T;
             let key = notice_token(&entry.key);
             let reason = match &entry.kind {
@@ -161,14 +163,12 @@ fn config_notice_lines(
                     expected: Some(Form::Boolean),
                 } => tr.text(T::ConfigNoticeBoolean).into(),
                 Kind::InvalidValue { expected: None } => tr.text(T::ConfigNoticeInvalid).into(),
-                Kind::MalformedLine {
-                    missing_equals: true,
-                } => tr.text(T::ConfigNoticeMissingEquals).into(),
-                Kind::MalformedLine {
-                    missing_equals: false,
-                } => tr.text(T::ConfigNoticeMalformed).into(),
+                Kind::MalformedLine(ConfigLineError::MissingEquals) => {
+                    tr.text(T::ConfigNoticeMissingEquals).into()
+                }
+                Kind::MalformedLine(_) => tr.text(T::ConfigNoticeMalformed).into(),
             };
-            if !line_words && matches!(entry.kind, Kind::MalformedLine { .. }) {
+            if !line_words && matches!(entry.kind, Kind::MalformedLine(_)) {
                 return format!("{file}:{}  {reason}", entry.line);
             }
             format!("{file}:{}  {key}: {reason}", entry.line)

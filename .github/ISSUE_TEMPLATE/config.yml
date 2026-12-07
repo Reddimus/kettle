@@ -8,8 +8,8 @@ contact_links:
     about: >-
       Please report security issues privately via GitHub's advisory form
       (see SECURITY.md). Do not open a public issue.
-  - name: Question / discussion
-    url: https://github.com/Reddimus/kettle/discussions
+  - name: Getting started and troubleshooting
+    url: https://github.com/Reddimus/kettle/blob/main/docs/GETTING-STARTED.md#6-troubleshooting
     about: >-
-      For usage questions, "how do I configure …", and design discussion
-      use Discussions instead of an issue.
+      Check setup, shortcuts, configuration, and common fixes in the
+      getting-started guide before opening a question.

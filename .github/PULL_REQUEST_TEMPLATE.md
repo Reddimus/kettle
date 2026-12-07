@@ -30,12 +30,9 @@ or flow changes faster to follow.
 ## Verification
 
 - [ ] `cargo fmt --all --check`
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `cargo build --workspace --all-targets`
-- [ ] `cargo test --workspace`
-- [ ] Manually exercised the change end-to-end (describe what you ran)
-- [ ] Docs updated (README / docs/ROADMAP.md / docs/CONFIG.md /
-      CHANGELOG.md as applicable)
+- [ ] `just gauntlet` (run `just gauntlet-strict` for release, CI, or supply-chain edits)
+- [ ] Recorded exact verification commands run and any skipped platform, GPU, installer, or live-UI checks with reasons
+- [ ] Updated docs, assets, and `[Unreleased]` in `CHANGELOG.md` as applicable
 
 ## Cycle metadata
 
