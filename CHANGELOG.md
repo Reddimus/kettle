@@ -20,6 +20,13 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- A config line with an empty key, such as `= 14`, was dropped without a
+  diagnostic, so `kettle --check-config` reported no issues. It is now
+  reported as `missing key`, like a line with no `=`.
+- With an unknown `dark-theme` or `light-theme` name, `kettle --check-config`
+  showed the typo as the active theme while Kettle drew Catppuccin Mocha,
+  the fallback. It now shows Catppuccin Mocha, as it already did for an
+  unknown `theme`.
 - HEIF and AVIF previews now use the designated primary picture and apply
   the rotation and reflection reported for it. The FFmpeg decoder needs
   version 8.1 or later for multi-tile photos. Older releases could stretch
