@@ -373,6 +373,17 @@ pub(crate) trait SelectionFallback {
     ) -> Result<String, arboard::Error>;
     /// The CLIPBOARD file list; empty when it holds none.
     fn files(&mut self) -> Result<Vec<PathBuf>, arboard::Error>;
+
+    fn files_for_paste(&mut self, enabled: bool) -> Option<PasteContent> {
+        let paths = self.files().ok()?;
+        if paths.is_empty() {
+            None
+        } else if enabled {
+            Some(PasteContent::Files(paths))
+        } else {
+            Some(PasteContent::FilesOff)
+        }
+    }
     /// The CLIPBOARD bitmap, decoded.
     fn image(&mut self) -> Result<arboard::ImageData<'static>, arboard::Error>;
 }
@@ -410,8 +421,33 @@ impl SelectionFallback for arboard::Clipboard {
         self.get().file_list()
     }
 
+    #[cfg(target_os = "linux")]
+    fn files_for_paste(&mut self, enabled: bool) -> Option<PasteContent> {
+        use arboard::GetExtLinux;
+
+        uri_list_for_paste(self.get().classified_file_list().ok()?, enabled)
+    }
+
     fn image(&mut self) -> Result<arboard::ImageData<'static>, arboard::Error> {
         self.get_image()
+    }
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) fn uri_list_for_paste(
+    list: arboard::FileUriList,
+    enabled: bool,
+) -> Option<PasteContent> {
+    use arboard::FileUriList;
+
+    match (list, enabled) {
+        (FileUriList::Local(paths), true) => Some(PasteContent::Files(paths)),
+        (FileUriList::Local(_) | FileUriList::Foreign { local: true }, false) => {
+            Some(PasteContent::FilesOff)
+        }
+        (FileUriList::Malformed, true) => Some(PasteContent::Refused(PasteRefusal::Files)),
+        (FileUriList::Malformed, false) => Some(PasteContent::FilesOff),
+        (FileUriList::Foreign { .. } | FileUriList::Empty, _) => None,
     }
 }
 
@@ -427,19 +463,11 @@ fn fallback_paste(
     wanted: &dyn Fn() -> bool,
 ) -> PasteContent {
     // The list is read with `paste-files` off as well: copied files must
-    // then paste nothing, rather than the text copy of their paths. A list
-    // read that fails is treated as no list. On X11 a failure does not show
-    // that a list exists: xclip answers every request with its own type, an
-    // owner may leave a request it cannot serve unanswered, and both still
-    // have text to paste.
-    if let Ok(paths) = clipboard.files()
-        && !paths.is_empty()
-    {
-        return if want.files {
-            PasteContent::Files(paths)
-        } else {
-            PasteContent::FilesOff
-        };
+    // then suppress the text copy of their paths. On X11 an unsuccessful
+    // format request can still leave text to paste: xclip answers requests
+    // with its own type and other owners may leave them unanswered.
+    if let Some(content) = clipboard.files_for_paste(want.files) {
+        return content;
     }
     let text = match text_by {
         _ if !wanted() => Err(arboard::Error::Timeout),

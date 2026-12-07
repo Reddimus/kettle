@@ -118,7 +118,9 @@ chrome-background = auto
 
 **Performance.** Decoded animations are capped at 128 MiB and 128 frames;
 longer animations retain only the frames that fit. Frames decode once per
-load, and the renderer caches their textures. `when-focused` stops
+load, and each is uploaded to the GPU when it is shown. A GIF frame delay
+under 20 ms, and a zero delay in any format, shows for 100 ms, as browsers
+show it. `when-focused` stops
 animation-driven redraws while unfocused; other repaints can still advance
 the displayed frame. Slower loops need fewer animation wakeups.
 

@@ -507,6 +507,11 @@ date. Recheck that before upgrading a crate or dropping a patch.
   surviving line by rows (`Grid::forget_oldest_rows` takes a 64-bit count);
   a block's parsed layout outlives whole-line evictions from its front as an
   offset view, so the line feeds at the cap do not each parse it again;
+  pinned views decode only blocks containing the requested cells. A line's
+  last record owns its rows, so `line_start` skips intervening zero-row blocks
+  by their row index. When the stored line state is available, a row read
+  stops once the prefix covers the requested rows. The open block seals
+  when a pinned view starts reading its cells or its multi-record layout;
   head-trimming a multi-block line (`trim_sealed_line_prefix` and
   `trim_open_line_prefix`) walks only the leading prefix segments needed to
   reach the cut, and sealing a continuing open line caches its reflow end
@@ -584,7 +589,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `grid/cold_store_tests.rs` runs grids with the store (hot rings of 1 to 8
   rows, caps from one cell up) against grids without it on random output,
   resizes, view scrolls, line caps, clears, links and screens, comparing every
-  row, count, reader and link charge after every step, and tests each part of
+  row, count, reader and link charge after every step and checking block row
+  ownership every 16 steps. It tests pinned reads and reflowed navigation
+  against the ordinary grid, and tests each part of
   the store, including history memory line by line against the grid without
   the store (counted by the test binary's allocator), fixed store footprint,
   and read memory for a 300 x 100 view of rows with 30 combining marks a cell;
@@ -883,6 +890,8 @@ the `Restore` and `Disable` variants, so it does not build against an upstream
   would run, through the same `PATH` search, child working directory and
   access checks, so Kettle's shell startup inspects that same file. Relative
   and empty `PATH` entries count from the child's directory, as at spawn.
+  Relative executable paths with a slash, such as `scripts/build`, resolve
+  from the child's directory, just like `./scripts/build`.
   On Unix, dropping the master writer now closes only its duplicate descriptor
   and never writes a newline or VEOF byte into the terminal; deliberate EOF
   remains Kettle's live-termios `PtyStdin::try_signal_eof` path.
@@ -938,9 +947,9 @@ the `Restore` and `Disable` variants, so it does not build against an upstream
   the number in `ExitStatus::signal_number`. Upstream reports 1 for every
   signal, the same code as `exit 1`. On Windows, program lookup appends each
   `PATHEXT` entry to the requested name, so `foo.bar` finds `foo.bar.EXE` as
-  Windows does. It skips an empty entry and uses one that is not UTF-8 as it
-  is. Upstream replaces the name's extension instead, and panics on both
-  kinds of entry. `REG_EXPAND_SZ` environment values are decoded byte pair by
+  Windows does. It skips directories and empty extension entries and uses
+  non-UTF-8 entries as they are. Upstream replaces the name's extension and
+  panics on empty or non-UTF-8 entries. `REG_EXPAND_SZ` values are decoded byte pair by
   byte pair instead of through a misaligned `u16` slice, terminated before
   `ExpandEnvironmentStringsW` reads them, and kept unexpanded when expansion
   fails. `WinChild::kill` reads `TerminateProcess`'s result the right way
@@ -1012,10 +1021,13 @@ them.
 - Local changes (2026-11-17): disable default features only for the `env_logger`
   dev-dependency to remove unmaintained `humantime` (RUSTSEC-2026-0542) from the
   vendor validation graph; the retained tests need no logger features.
-- Patch: strip a URI-list line's CR terminator before percent decoding. Nautilus
-  supplies CRLF, which otherwise becomes an extra filename byte and triggers a
-  multiline paste prompt. Encoded `%0D` filename bytes remain intact.
-  The Linux and macOS image readers also use the current `image::ImageReader`
+- Patch: share Kettle's URI-list classifier across Linux clipboard backends
+  and native Wayland drops. `file://localhost` names an absolute local path,
+  foreign lists return no paths, and a received list is refused whole if
+  malformed or over the 1 MiB, 32-path, or 16 KiB-per-URI limit. CRLF line
+  endings are removed before decoding, and encoded `%0D` stays in the name.
+  The classifier uses the same `url` crate as the product.
+- Patch: the Linux and macOS image readers use the current `image::ImageReader`
   name for the same type, avoiding deprecated aliases in warnings-denied builds.
   macOS uses the current typed Core Graphics constructors and removes only
   redundant unsafe blocks; pixel layout and ownership remain unchanged.
@@ -1054,9 +1066,9 @@ them.
 - Validation: `just vendor-clipboard-check` formats and lints on the current OS.
   macOS round-trips native image pixels and text on a private named pasteboard
   without touching the clipboard.
-  Linux also runs the display-free CRLF/encoded-CR and pasted-PNG limit tests,
-  and the INCR regression against real xclip under `xvfb-run` when both tools are installed (PR CI
-  installs them). Nautilus copy/paste remains a separate native GNOME check.
+  Linux runs display-free URI and PNG limit tests, plus X11 local-file and
+  INCR regressions against xclip under `xvfb-run`. PR CI installs both tools.
+  Nautilus copy/paste remains a separate native GNOME check.
 
 Remove this copy and its root patch entry when a released arboard includes the
 CRLF decoder correction and reads INCR segments of any type, and Kettle bounds

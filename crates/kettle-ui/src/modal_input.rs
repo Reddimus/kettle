@@ -33,10 +33,6 @@ pub(crate) fn push_text(buf: &mut crate::text_editor::TextEditor, text: &str) ->
     buf.type_text(text, MAX_MODAL_INPUT_BYTES).changed
 }
 
-pub(crate) fn backspace(buf: &mut crate::text_editor::TextEditor) -> bool {
-    buf.backspace()
-}
-
 /// Whether this chord is the platform's Paste shortcut — `⌘V` on macOS,
 /// `Ctrl+V` elsewhere. Mirrors the `shortcut` predicate in `App::search_key`.
 pub(crate) fn is_paste_chord(text_key: Option<&str>, mods: ModifiersState) -> bool {
@@ -165,29 +161,6 @@ mod tests {
         assert_eq!(accept_text(Some("\u{1}"), ModifiersState::empty()), None);
         assert_eq!(accept_text(Some(""), ModifiersState::empty()), None);
         assert_eq!(accept_text(None, ModifiersState::empty()), None);
-    }
-
-    #[test]
-    fn backspace_removes_a_whole_grapheme_cluster() {
-        // One Backspace on "👩‍🚀" must remove it whole. String::pop takes only
-        // the rocket and leaves "👩\u{200d}" behind.
-        let mut buf = crate::text_editor::TextEditor::from("ab\u{1f469}\u{200d}\u{1f680}");
-        assert!(backspace(&mut buf));
-        assert_eq!(buf.text(), "ab", "no dangling zero-width joiner");
-
-        let mut accented = crate::text_editor::TextEditor::from("cafe\u{301}");
-        assert!(backspace(&mut accented));
-        assert_eq!(
-            accented.text(),
-            "caf",
-            "the accent leaves with its base letter"
-        );
-
-        let mut empty = crate::text_editor::TextEditor::default();
-        assert!(
-            !backspace(&mut empty),
-            "backspace on empty reports no change"
-        );
     }
 
     #[test]

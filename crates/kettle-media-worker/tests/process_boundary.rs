@@ -522,9 +522,9 @@ fn a_videos_stills_come_from_the_decoder_the_parent_named() {
     );
 
     // With no external decoder: Linux has none; macOS tries Apple's, which
-    // cannot read this stand-in file.
+    // rejects this stand-in MP4 when loading its asset keys.
     let without = failure(if cfg!(target_os = "macos") {
-        FailureCode::UnsupportedContainer
+        FailureCode::RenderParse
     } else {
         FailureCode::BackendUnavailable
     });
@@ -847,8 +847,15 @@ fn audio_is_never_drawn() {
     let mut opus = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x13".to_vec();
     opus.extend(b"OpusHead\x01\x01\x38\x01\x80\xbb\x00\x00\x00\x00\x00");
     let dir = kettle_test_support::private_tempdir("kettle-worker-audio-");
-    // In a video's container, with no decoder to look inside.
-    let contained = if cfg!(target_os = "macos") {
+    // In a video's container, with no decoder to look inside: macOS tries
+    // AVFoundation on ISO BMFF (which rejects the stand-in M4A as unparseable)
+    // and leaves Ogg unsupported; Linux has no decoder for either.
+    let m4a_code = if cfg!(target_os = "macos") {
+        FailureCode::RenderParse
+    } else {
+        FailureCode::BackendUnavailable
+    };
+    let opus_code = if cfg!(target_os = "macos") {
         FailureCode::UnsupportedContainer
     } else {
         FailureCode::BackendUnavailable
@@ -857,8 +864,8 @@ fn audio_is_never_drawn() {
         ("tone.wav", wav, FailureCode::UnsupportedMedia),
         ("tone.mp3", mp3, FailureCode::UnsupportedMedia),
         ("tone.flac", flac, FailureCode::UnsupportedMedia),
-        ("tone.m4a", m4a, contained),
-        ("tone.opus", opus, contained),
+        ("tone.m4a", m4a, m4a_code),
+        ("tone.opus", opus, opus_code),
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, &bytes).unwrap();
@@ -2186,9 +2193,10 @@ fn a_session_needs_a_decoder_and_a_video() {
     let mut child = grouped_worker();
     handshake(&mut child);
     send(&mut child, &play_open(&clip, (64, 64), 0));
-    // macOS tries Apple's decoder, which cannot read the stand-in file.
+    // macOS tries Apple's decoder, which rejects the stand-in MP4 when loading
+    // its asset keys.
     let without = failure(if cfg!(target_os = "macos") {
-        FailureCode::UnsupportedContainer
+        FailureCode::RenderParse
     } else {
         FailureCode::BackendUnavailable
     });
@@ -2576,13 +2584,13 @@ fn a_session_whose_first_frame_never_comes_times_out() {
 }
 
 /// On macOS a session plays an MP4's sound with its picture, confined:
-/// Opened says Ready, every frame comes in order, and the session ends once
-/// the sound has, about four seconds after Play. Muted, so a run makes no
-/// sound. A machine with no audio output says Unavailable and plays on
-/// silent; with `KETTLE_REQUIRE_AUDIO` set that is a failure.
+/// Opened says Ready, video advances in order, and the session ends with
+/// the sound about four seconds after Play. The sound is muted. A machine
+/// with no audio output skips playback unless `KETTLE_REQUIRE_AUDIO` is set.
 #[cfg(target_os = "macos")]
 #[test]
 fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
+    const LAST_PTS_MS: u64 = 3_900;
     let directory = kettle_test_support::private_tempdir("kettle-worker-session-");
     let clip = fixture_clip(directory.path(), "ticks.mp4");
     let mut child = grouped_worker();
@@ -2599,9 +2607,13 @@ fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
     };
     match opened.audio {
         kettle_media::AudioStatus::Ready => {}
-        kettle_media::AudioStatus::Unavailable
-            if std::env::var_os("KETTLE_REQUIRE_AUDIO").is_none() =>
-        {
+        kettle_media::AudioStatus::Unavailable => {
+            drop(child.stdin.take());
+            assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+            assert!(
+                std::env::var_os("KETTLE_REQUIRE_AUDIO").is_none(),
+                "no audio output, and KETTLE_REQUIRE_AUDIO is set"
+            );
             eprintln!("skipped: no audio output on this machine");
             return;
         }
@@ -2614,39 +2626,41 @@ fn apples_decoder_plays_a_session_with_its_sound_in_the_worker() {
     );
     let played = Instant::now();
     command(&mut child, PlayCommand::Play);
+    assert_eq!(
+        frames.next(SECOND),
+        Some(Frame::PlayState(PlayState::Playing))
+    );
+    let deadline = played + 6 * SECOND;
     let mut shown = vec![0];
     loop {
-        match frames.next(5 * SECOND) {
+        match frames.next(deadline.saturating_duration_since(Instant::now())) {
             Some(Frame::VideoFrame(frame)) => {
-                if frame.pts_ms == 3_900 {
-                    assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+                if frame.pts_ms != LAST_PTS_MS {
+                    heartbeat_before_last_frame(&mut child, frame.pts_ms, LAST_PTS_MS);
                 }
                 shown.push(frame.pts_ms);
             }
-            Some(Frame::PlayState(PlayState::Playing)) => {}
             Some(Frame::PlayState(PlayState::Ended)) => break,
             other => panic!("unexpected {other:?}"),
         }
-        // Completion can be buffered before the test reads the last frame.
-        let _ = write_frame(
-            child.stdin.as_mut().unwrap(),
-            &Frame::PlayCommand(PlayCommand::Heartbeat),
-            Direction::ParentToWorker,
-        );
     }
     let elapsed = played.elapsed();
+    assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+    assert_eq!(frames.next(SECOND), None);
     assert!(
-        elapsed >= Duration::from_millis(3_500) && elapsed < Duration::from_secs(6),
+        (Duration::from_millis(3_500)..6 * SECOND).contains(&elapsed),
         "ended {elapsed:?} after Play"
     );
-    // In order, and the last frame shown.
-    // In order, each on the clip's own frames, the last among them; one
-    // the sound passed may be dropped on a busy machine, so most, not all.
-    assert!(shown.windows(2).all(|pair| pair[0] < pair[1]), "{shown:?}");
+    // The audio clock can drop late frames. Keep progress across the clip
+    // bounded to a second while leaving exact cadence to the clock tests.
+    assert!(
+        shown
+            .windows(2)
+            .all(|pair| pair[0] < pair[1] && pair[1] - pair[0] <= 1_000),
+        "expected ordered video progress at least once per second: {shown:?}"
+    );
     assert!(shown.iter().all(|pts| pts % 100 == 0), "{shown:?}");
-    assert!(shown.len() >= 30, "{} of 40 frames: {shown:?}", shown.len());
-    assert_eq!(shown.last(), Some(&3_900));
-    assert_eq!(exit_code(&mut child, 5 * SECOND), 0);
+    assert_eq!(shown.last(), Some(&LAST_PTS_MS));
 }
 
 /// On macOS a session plays an MP4 through Apple's decoder inside the

@@ -7,11 +7,11 @@ use std::{
 
 #[cfg(feature = "wayland-data-control")]
 use log::{trace, warn};
-use percent_encoding::{percent_decode, percent_encode, AsciiSet, CONTROLS};
+use percent_encoding::{percent_encode, AsciiSet, CONTROLS};
 
 #[cfg(feature = "image-data")]
 use crate::ImageData;
-use crate::{common::private, Error};
+use crate::{common::private, Error, FileUriList};
 
 // Magic strings used in `Set::exclude_from_history()` on linux
 const KDE_EXCLUSION_MIME: &str = "x-kde-passwordManagerHint";
@@ -80,16 +80,6 @@ fn encode_as_png(image: &ImageData) -> Result<Vec<u8>, Error> {
 		.map_err(|_| Error::ConversionFailure)?;
 
 	Ok(png_bytes)
-}
-
-fn paths_from_uri_list(uri_list: Vec<u8>) -> Vec<PathBuf> {
-	uri_list
-		.split(|char| *char == b'\n')
-		.map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-		.filter_map(|line| line.strip_prefix(b"file://"))
-		.filter_map(|s| percent_decode(s).decode_utf8().ok())
-		.map(|decoded| PathBuf::from(decoded.as_ref()))
-		.collect()
 }
 
 fn paths_to_uri_list(file_list: &[impl AsRef<Path>]) -> Result<String, Error> {
@@ -225,10 +215,18 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	pub(crate) fn file_list(self) -> Result<Vec<PathBuf>, Error> {
+		match self.classified_file_list()? {
+			FileUriList::Local(paths) => Ok(paths),
+			FileUriList::Foreign { .. } | FileUriList::Empty => Ok(Vec::new()),
+			FileUriList::Malformed => Err(Error::ConversionFailure),
+		}
+	}
+
+	fn classified_file_list(self) -> Result<FileUriList, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_file_list(self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_classified_file_list(self.selection),
 			#[cfg(feature = "wayland-data-control")]
-			Clipboard::WlDataControl(clipboard) => clipboard.get_file_list(self.selection),
+			Clipboard::WlDataControl(clipboard) => clipboard.get_classified_file_list(self.selection),
 		}
 	}
 }
@@ -240,9 +238,17 @@ pub trait GetExtLinux: private::Sealed {
 	/// If wayland support is enabled and available, attempting to use the Secondary clipboard will
 	/// return an error.
 	fn clipboard(self, selection: LinuxClipboardKind) -> Self;
+
+	/// Read and classify the file URI list, keeping format read errors separate
+	/// from a list that was received but could not be used as local paths.
+	fn classified_file_list(self) -> Result<FileUriList, Error>;
 }
 
 impl GetExtLinux for crate::Get<'_> {
+	fn classified_file_list(self) -> Result<FileUriList, Error> {
+		self.platform.classified_file_list()
+	}
+
 	fn clipboard(mut self, selection: LinuxClipboardKind) -> Self {
 		self.platform.selection = selection;
 		self
@@ -479,48 +485,6 @@ pub trait ClearExtLinux: private::Sealed {
 impl ClearExtLinux for crate::Clear<'_> {
 	fn clipboard(self, selection: LinuxClipboardKind) -> Result<(), Error> {
 		self.platform.clear_inner(selection)
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn test_decoding_uri_list() {
-		// Test that paths_from_uri_list correctly decodes
-		// differents percent encoded characters
-		let file_list = [
-			"file:///tmp/bar.log",
-			"file:///tmp/test%5C.txt",
-			"file:///tmp/foo%3F.png",
-			"file:///tmp/white%20space.txt",
-		];
-
-		let paths = vec![
-			PathBuf::from("/tmp/bar.log"),
-			PathBuf::from("/tmp/test\\.txt"),
-			PathBuf::from("/tmp/foo?.png"),
-			PathBuf::from("/tmp/white space.txt"),
-		];
-		assert_eq!(paths_from_uri_list(file_list.join("\n").into()), paths);
-	}
-}
-
-#[cfg(test)]
-mod uri_list_tests {
-	use super::*;
-
-	#[test]
-	fn crlf_terminators_are_removed_before_decoding_filename_bytes() {
-		let paths = paths_from_uri_list(
-			b"file:///tmp/a%20b.png\r\nfile:///tmp/encoded%0D.txt\r\n".to_vec(),
-		);
-		assert_eq!(paths, [PathBuf::from("/tmp/a b.png"), PathBuf::from("/tmp/encoded\r.txt")]);
-		assert_eq!(
-			paths_from_uri_list(b"file:///tmp/a.png\nfile:///tmp/b.png".to_vec()),
-			[PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.png")]
-		);
 	}
 }
 

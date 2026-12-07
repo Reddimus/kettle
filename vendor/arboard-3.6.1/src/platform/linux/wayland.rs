@@ -1,8 +1,4 @@
-use std::{
-	borrow::Cow,
-	io::Read,
-	path::{Path, PathBuf},
-};
+use std::{borrow::Cow, io::Read, path::Path};
 
 use wl_clipboard_rs::{
 	copy::{self, Error as CopyError, MimeSource, MimeType, Options, Source},
@@ -13,12 +9,13 @@ use wl_clipboard_rs::{
 #[cfg(feature = "image-data")]
 use super::encode_as_png;
 use super::{
-	into_unknown, paths_from_uri_list, paths_to_uri_list, LinuxClipboardKind, WaitConfig,
-	KDE_EXCLUSION_HINT, KDE_EXCLUSION_MIME,
+	into_unknown, paths_to_uri_list, LinuxClipboardKind, WaitConfig, KDE_EXCLUSION_HINT,
+	KDE_EXCLUSION_MIME,
 };
 use crate::common::Error;
 #[cfg(feature = "image-data")]
 use crate::common::ImageData;
+use crate::{classify_file_uri_list, FileUriList};
 
 #[cfg(feature = "image-data")]
 const MIME_PNG: &str = "image/png";
@@ -260,12 +257,12 @@ impl Clipboard {
 		opts.copy_multi(sources).map_err(handle_copy_error)
 	}
 
-	pub(crate) fn get_file_list(
+	pub(crate) fn get_classified_file_list(
 		&mut self,
 		selection: LinuxClipboardKind,
-	) -> Result<Vec<PathBuf>, Error> {
+	) -> Result<FileUriList, Error> {
 		handle_clipboard_read(selection, paste::MimeType::Specific(MIME_URI), |contents| {
-			Ok(paths_from_uri_list(contents))
+			Ok(classify_file_uri_list(&contents))
 		})
 	}
 

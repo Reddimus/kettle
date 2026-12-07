@@ -746,7 +746,7 @@ impl App {
         let mut items = grouped_terminal_menu(items, tr);
         let shift_over_tracking = shift_menu_hint_due(ws, offer_copied, in_focused_pane, &self.cfg);
         let (sw, _) = self.context_menu_surface(ws);
-        let (cw, _) = self.menu_cell(ws);
+        let cw = self.overlay_text_cell_width(ws);
         let info_columns = context_menu_info_columns(sw, cw);
         prepend_mouse_override_row(&mut items, shift_over_tracking, info_columns, tr);
         self.show_context_menu(ws, items, px, py);
@@ -843,7 +843,7 @@ impl App {
 
         let items = filter_disabled(items);
         let highlight = items.iter().position(item_is_dispatchable).unwrap_or(0);
-        let (cw, ch) = self.menu_cell(ws);
+        let (cw, ch) = self.menu_layout_cell(ws);
         let row_h = kettle_render::menu::row_height(ch);
         let sep_h = kettle_render::menu::SEP_H;
         let natural_h: f32 = items
@@ -1000,6 +1000,11 @@ impl App {
             .as_ref()
             .map(|r| (r.cell_w, r.cell_h))
             .unwrap_or((8.0, 16.0))
+    }
+
+    /// Menu glyphs keep their natural advance; rows use the grid height.
+    pub(super) fn menu_layout_cell(&self, ws: &WindowState) -> (f32, f32) {
+        (self.overlay_text_cell_width(ws), self.menu_cell(ws).1)
     }
 
     /// Per-row shortcut hints for a menu, from the
@@ -1771,7 +1776,7 @@ impl App {
         menu: &ContextMenuState,
         root: bool,
     ) -> Option<((f32, f32), (f32, f32))> {
-        let (cw, ch) = self.menu_cell(ws);
+        let (cw, ch) = self.menu_layout_cell(ws);
         let row_h = kettle_render::menu::row_height(ch);
         let sep_h = kettle_render::menu::SEP_H;
         // Natural height: sum every row + separator.
@@ -1917,7 +1922,7 @@ impl App {
             .context_menu_level_geometry(ws, menu, root)
             .map(|(_, panel)| panel)
             .unwrap_or((0.0, 0.0));
-        let (cell_w, _) = self.menu_cell(ws);
+        let cell_w = self.overlay_text_cell_width(ws);
         let max_row_columns = kettle_render::menu::panel_columns(panel_w_clamped, cell_w);
         for row in &mut rows {
             fit_context_menu_row(row, max_row_columns);

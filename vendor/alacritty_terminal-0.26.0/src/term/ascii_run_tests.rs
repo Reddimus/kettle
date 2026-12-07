@@ -1,4 +1,4 @@
-//! The ASCII run writer must leave exactly what printing the run one
+//! Run and repeat writes must leave exactly what printing the text one
 //! character at a time leaves: cells, cursor and grapheme state.
 use super::*;
 use crate::event::VoidListener;
@@ -78,6 +78,10 @@ fn assert_same(fast: &Term<VoidListener>, slow: &Term<VoidListener>, input: &str
     assert_eq!(fast.grapheme_state, slow.grapheme_state, "{input:?}");
     assert_eq!(fast.grapheme_width, slow.grapheme_width, "{input:?}");
     assert_eq!(fast.grapheme_anchor, slow.grapheme_anchor, "{input:?}");
+    assert_eq!(
+        fast.grapheme_base_seen, slow.grapheme_base_seen,
+        "{input:?}"
+    );
     assert_eq!(fast.last_grapheme, slow.last_grapheme, "{input:?}");
     assert_eq!(fast.grapheme_template, slow.grapheme_template, "{input:?}");
 }
@@ -109,6 +113,41 @@ fn ascii_runs_match_character_at_a_time_printing() {
             fast_parser.advance(&mut fast, "\u{301}".as_bytes());
             slow_parser.advance(&mut slow, "\u{301}".as_bytes());
             assert_same(&fast, &slow, &input);
+        }
+    }
+}
+
+#[test]
+fn rep_matches_fresh_clusters_at_the_margin() {
+    for mode in ["", "\x1b[4h", "\x1b[?7l", "\x1b[?69h\x1b[3;15s", "\x1b(0"] {
+        for (cluster, suffix) in [
+            ("q", "\u{301}"),
+            ("e\u{302}", "\u{301}ng"),
+            ("界", "面"),
+            ("\u{1f469}\u{200d}\u{1f4bb}", "!"),
+            ("\u{1f1ef}", "\u{1f1f5}"),
+            ("\u{915}\u{93e}", "\u{902}"),
+            ("\u{231a}\u{fe0e}", "!"),
+        ] {
+            let mut repeated = term(true, true);
+            let mut written = term(true, true);
+            let mut parser: Processor = Processor::new();
+            let mut reference: Processor = Processor::new();
+            let setup = format!("Title\r\n{mode}\x1b[3;12H{cluster}\x1b[1;34m");
+            parser.advance(&mut repeated, setup.as_bytes());
+            reference.advance(&mut written, setup.as_bytes());
+
+            parser.advance(&mut repeated, b"\x1b[4b");
+            for _ in 0..4 {
+                written.stop_grapheme();
+                for c in cluster.chars() {
+                    written.input(c);
+                }
+            }
+            assert_same(&repeated, &written, &setup);
+            parser.advance(&mut repeated, suffix.as_bytes());
+            reference.advance(&mut written, suffix.as_bytes());
+            assert_same(&repeated, &written, &setup);
         }
     }
 }

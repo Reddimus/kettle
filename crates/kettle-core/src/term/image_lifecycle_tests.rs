@@ -122,6 +122,95 @@ fn ordinary_reply_bytes(harness: &SyncGraphicsHarness) -> Vec<String> {
 }
 
 #[test]
+fn iterm_inline_box_controls_render_extent_and_following_text() {
+    // A 30 x 12 RGB PNG. The pane has 10 x 20 pixel cells.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAMCAIAAAD6TJplAAAAGklEQVR4nGMoV2KgEaKVuaNGjxo9avQgMhoAqdHXKYanVEwAAAAASUVORK5CYII=";
+    for (args, cells, drawn) in [
+        ("width=8;height=auto", (8, 2), (8.0, 1.6)),
+        ("height=45px", (12, 3), (11.25, 2.25)),
+        ("width=100px", (10, 2), (10.0, 2.0)),
+        (
+            "width=120%;height=5;preserveAspectRatio=0",
+            (18, 5),
+            (18.0, 4.5),
+        ),
+        (
+            "width=4;height=512;preserveAspectRatio=0",
+            (2, 256),
+            (2.0, 256.0),
+        ),
+        ("width=25%;height=50%", (5, 6), (5.0, 1.0)),
+        (
+            "width=25%;height=50%;preserveAspectRatio=0",
+            (5, 6),
+            (5.0, 6.0),
+        ),
+        ("width=15;height=1", (15, 1), (5.0, 1.0)),
+        ("width=65px;preserveAspectRatio=0", (7, 2), (6.5, 1.3)),
+        ("width=auto;height=auto", (3, 1), (3.0, 0.6)),
+        ("", (3, 1), (3.0, 0.6)),
+    ] {
+        for synchronized in [false, true] {
+            let rows = 12.max(cells.1 + 1);
+            let mut pane = SyncGraphicsHarness::sized(20, rows, TermConfig::default(), true);
+            pane.geometry.lock().unwrap().geometry = PtyGeometry::from_cell_size(20, rows, 10, 20);
+            pane.feed(b"  ");
+            let osc = format!("\x1b]1337;File=inline=1;{args}:{png}\x07");
+            if synchronized {
+                pane.feed(b"\x1b[?2026h");
+                pane.feed(osc.as_bytes());
+                assert!(pane.images.lock().unwrap().is_empty());
+                pane.feed(b"\x1b[?2026l");
+            } else {
+                let placed = pane
+                    .extractor
+                    .feed(osc.as_bytes())
+                    .into_iter()
+                    .find_map(|chunk| {
+                        if let Chunk::Image(placed) = chunk {
+                            Some(placed)
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("OSC image");
+                super::place_image(
+                    &pane.term,
+                    &pane.images,
+                    &pane.relatives,
+                    &pane.geometry,
+                    &mut pane.processor,
+                    placed,
+                    &mut pane.extractor,
+                )
+                .unwrap();
+            }
+            let images = pane.images.lock().unwrap();
+            let [placed] = images.as_slice() else {
+                panic!("expected one image for {args}")
+            };
+            assert_eq!((placed.col, placed.abs_line), (2, 0));
+            assert_eq!((placed.cell_cols, placed.cell_rows), cells, "{args}");
+            close(placed.display_cols, drawn.0);
+            close(placed.display_rows, drawn.1);
+            assert_eq!(
+                (placed.img.width, placed.img.height, placed.img.byte_len()),
+                (30, 12, 1440)
+            );
+            drop(images);
+
+            pane.feed(b"X");
+            let term = pane.term.lock().unwrap();
+            assert_eq!(
+                term.grid()[Line(cells.1 as i32)][Column(0)].c,
+                'X',
+                "{args}"
+            );
+        }
+    }
+}
+
+#[test]
 fn ordinary_graphics_no_cursor_movement_is_an_accepted_placement() {
     for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();

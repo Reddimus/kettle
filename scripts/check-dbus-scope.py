@@ -3,8 +3,9 @@
 
 RUSTSEC-2026-0370/0371/0372 report the zbus 5 family's move to zbus 6.
 Review every resolved consumer and registry version before retaining these
-exceptions. No patched compatible release is available through the current
-accessibility and desktop notification dependencies. See #633, #634, #635.
+exceptions. The accessibility dependencies have no release on zbus 6, and
+Kettle's own Linux D-Bus code stays on their zbus 5 rather than build both.
+See #633, #634, #635 and docs/AUDIT-DEFERRED.md.
 """
 
 import json
@@ -29,7 +30,6 @@ EXPECTED_EDGES = {
     ("atspi-common", "zbus-lockstep"),
     ("zbus", "zvariant"),
     ("zbus_names", "zvariant"),
-    ("notify-rust", "zbus"),
     ("zbus-lockstep", "zbus_xml"),
     ("zbus-lockstep-macros", "zvariant"),
     ("zbus", "zbus_macros"),
@@ -42,7 +42,6 @@ EXPECTED_EDGES = {
     ("accesskit_unix", "zbus"),
     ("zbus-lockstep", "zvariant"),
     ("kettle-ui", "zbus"),
-    ("kettle-ui", "notify-rust"),
     ("accesskit_atspi_common", "atspi-common"),
     ("zbus_xml", "zvariant"),
     ("atspi-common", "zvariant"),
@@ -60,7 +59,6 @@ REVIEWED_VERSIONS = {
     "atspi-proxies": {"0.13.0"},
     "zvariant": {"5.15.1"},
     "atspi-common": {"0.13.0"},
-    "notify-rust": {"4.18.2"},
     "accesskit_unix": {"0.24.1"},
     "zbus-lockstep-macros": {"0.5.2"},
     "zbus_macros": {"5.19.0"},
@@ -77,7 +75,6 @@ REVIEWED_SOURCES = {
     "atspi-proxies": {"registry+https://github.com/rust-lang/crates.io-index"},
     "zvariant": {"registry+https://github.com/rust-lang/crates.io-index"},
     "atspi-common": {"registry+https://github.com/rust-lang/crates.io-index"},
-    "notify-rust": {"registry+https://github.com/rust-lang/crates.io-index"},
     "kettle-ui": {None},
     "accesskit_unix": {"registry+https://github.com/rust-lang/crates.io-index"},
     "kettle": {None},

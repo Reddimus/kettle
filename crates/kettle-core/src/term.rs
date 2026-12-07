@@ -32,7 +32,7 @@ use kettle_vt::kitty::{Delete as KittyDelete, DeleteTarget as KittyDeleteTarget,
 use kettle_vt::placeholder::{self, CellDiacritics, RawCell};
 use kettle_vt::{
     Chunk, ChunkRef, CompletionList, CompletionUpdate, DeferredGraphics, Extractor,
-    PrivateOutputFilter, Progress, PromptKind,
+    PlacementGeometry, PrivateOutputFilter, Progress, PromptKind,
 };
 use portable_pty::{CommandBuilder, PtySize};
 
@@ -1625,7 +1625,7 @@ fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> usize
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ResolvedKittyPlacement {
+struct ResolvedPlacement {
     source_rect: Option<ImageSourceRect>,
     cell_cols: usize,
     cell_rows: usize,
@@ -1633,6 +1633,72 @@ struct ResolvedKittyPlacement {
     y_offset_cells: f32,
     display_cols: f32,
     display_rows: f32,
+}
+
+// CR/LF reservation for Sixel and OSC 1337 is bounded on both dispatch paths.
+const MAX_IMAGE_LINE_ADVANCE: usize = 256;
+
+fn resolve_iterm_placement(
+    image: &crate::ImageData,
+    size: kettle_vt::iterm::ImageSize,
+    geometry: PtyGeometry,
+    column: usize,
+) -> Option<ResolvedPlacement> {
+    use kettle_vt::iterm::Dimension;
+
+    if geometry.columns == 0
+        || geometry.rows == 0
+        || geometry.pixel_width == 0
+        || geometry.pixel_height == 0
+    {
+        return None;
+    }
+    let cells_per_x = geometry.columns as f64 / f64::from(geometry.pixel_width);
+    let cells_per_y = geometry.rows as f64 / f64::from(geometry.pixel_height);
+    let natural_cols = f64::from(image.width) * cells_per_x;
+    let natural_rows = f64::from(image.height) * cells_per_y;
+    let cells = |dim, cells_per_pixel, pane_cells: usize| match dim {
+        Dimension::Auto => None,
+        Dimension::Cells(n) => Some(f64::from(n.get())),
+        Dimension::Pixels(n) => Some(f64::from(n.get()) * cells_per_pixel),
+        Dimension::Percent(n) => Some(pane_cells as f64 * f64::from(n.get().min(100)) / 100.0),
+    };
+    let (cols, rows) = match (
+        cells(size.width, cells_per_x, geometry.columns),
+        cells(size.height, cells_per_y, geometry.rows),
+    ) {
+        (None, None) => (natural_cols, natural_rows),
+        (Some(cols), None) => (cols, cols * natural_rows / natural_cols),
+        (None, Some(rows)) => (rows * natural_cols / natural_rows, rows),
+        (Some(cols), Some(rows)) => (cols, rows),
+    };
+
+    // Fit the box on this line and within the row reservation before deriving
+    // the painted rectangle. Only the original image owns pixel storage.
+    let available_cols = geometry.columns.saturating_sub(column).max(1) as f64;
+    let scale = 1.0_f64
+        .min(available_cols / cols)
+        .min(MAX_IMAGE_LINE_ADVANCE as f64 / rows);
+    let cols = (cols * scale).min(available_cols);
+    let rows = (rows * scale).min(MAX_IMAGE_LINE_ADVANCE as f64);
+    let (display_cols, display_rows) = if size.preserve_aspect_ratio {
+        let fit = (cols / natural_cols).min(rows / natural_rows);
+        (natural_cols * fit, natural_rows * fit)
+    } else {
+        (cols, rows)
+    };
+
+    // Round to the renderer's cell precision before counting lines. A ratio
+    // such as 100px * 12/30 can otherwise land just above a whole-cell edge.
+    Some(ResolvedPlacement {
+        source_rect: None,
+        cell_cols: (cols as f32).ceil() as usize,
+        cell_rows: (rows as f32).ceil() as usize,
+        x_offset_cells: 0.0,
+        y_offset_cells: 0.0,
+        display_cols: display_cols as f32,
+        display_rows: display_rows as f32,
+    })
 }
 
 /// Resolve Kitty's raw placement rectangle against the current cell geometry.
@@ -1646,7 +1712,7 @@ fn resolve_kitty_placement(
     image: &crate::ImageData,
     params: PlacementParams,
     geometry: PtyGeometry,
-) -> Option<ResolvedKittyPlacement> {
+) -> Option<ResolvedPlacement> {
     let source_x = params.source_x.min(image.width);
     let source_y = params.source_y.min(image.height);
     let available_width = image.width.saturating_sub(source_x);
@@ -1753,7 +1819,7 @@ fn resolve_kitty_placement(
             width: source_width as f32,
             height: source_height as f32,
         });
-    Some(ResolvedKittyPlacement {
+    Some(ResolvedPlacement {
         source_rect,
         cell_cols,
         cell_rows,
@@ -11559,28 +11625,42 @@ fn insert_image_at_cursor(
         id,
         placement_id,
         z,
-        params,
+        geometry: request,
         completion: _,
     } = placed;
-    let resolved = if let Some(params) = params {
-        resolve_kitty_placement(&data, params, geometry)
-            .ok_or(GraphicsAdmissionError::InvalidGeometry)?
-    } else {
-        let cell_cols = image_cells_for_pixels(data.width, geometry.columns, geometry.pixel_width);
-        let cell_rows = image_cells_for_pixels(data.height, geometry.rows, geometry.pixel_height);
-        ResolvedKittyPlacement {
-            source_rect: None,
-            cell_cols,
-            cell_rows,
-            x_offset_cells: 0.0,
-            y_offset_cells: 0.0,
-            display_cols: cell_cols as f32,
-            display_rows: cell_rows as f32,
+    let cursor = term.grid().cursor.point;
+    let (resolved, params) = match request {
+        PlacementGeometry::Kitty(params) => (
+            resolve_kitty_placement(&data, params, geometry)
+                .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
+            Some(params),
+        ),
+        PlacementGeometry::Iterm(size) => (
+            resolve_iterm_placement(&data, size, geometry, cursor.column.0)
+                .ok_or(GraphicsAdmissionError::InvalidGeometry)?,
+            None,
+        ),
+        PlacementGeometry::Natural => {
+            let cell_cols =
+                image_cells_for_pixels(data.width, geometry.columns, geometry.pixel_width);
+            let cell_rows =
+                image_cells_for_pixels(data.height, geometry.rows, geometry.pixel_height);
+            (
+                ResolvedPlacement {
+                    source_rect: None,
+                    cell_cols,
+                    cell_rows,
+                    x_offset_cells: 0.0,
+                    y_offset_cells: 0.0,
+                    display_cols: cell_cols as f32,
+                    display_rows: cell_rows as f32,
+                },
+                None,
+            )
         }
     };
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
-    let cursor = term.grid().cursor.point;
     let abs_line = stable_grid_line_id(
         term.grid().history_origin(),
         term.grid().history_size(),
@@ -11656,7 +11736,7 @@ fn place_image_during_sync(
             term.move_down(down);
         }
     } else {
-        for _ in 0..cell_rows.clamp(1, 256) {
+        for _ in 0..cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE) {
             term.carriage_return();
             term.linefeed();
         }
@@ -11691,7 +11771,7 @@ fn place_image(
         }
     } else {
         // Legacy iTerm2/Sixel policy: reserve rows by emitting line breaks.
-        let nl = "\r\n".repeat(cell_rows.clamp(1, 256));
+        let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
         processor.advance(&mut *t, nl.as_bytes());
         advanced = true;
     }

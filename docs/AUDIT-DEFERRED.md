@@ -13,16 +13,18 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   vulnerability. Reassess these exceptions when the guarded Linux desktop
   integration dependencies change. The vendor-validation and fuzz graphs have no
   waiver.
-  Moving to zbus 6 is blocked upstream. Checked 2026-11-20: zbus is at 6.4.0
+  Moving to zbus 6 is blocked upstream. Checked 2026-12-05: zbus is at 6.6.0
   and no longer depends on the three crates, but the newest `accesskit_unix`
   (0.24.1, also AccessKit's `main`) requires zbus 5.19 and `atspi` 0.29, and
   `atspi` 0.30 (also its `main`) still requires zbus 5; neither project has an
-  open change that moves. `notify-rust`, the third consumer in the audited
-  all-target graph (`Cargo.lock` has 4.18.2), builds on zbus 6 from 4.19.0
-  (2026-11-08). Moving Kettle's own zbus or `notify-rust` alone would add a
-  second zbus and leave all three crates in the graph through
-  `accesskit_unix`, so it closes nothing. Close when an `accesskit_unix`
-  release builds on zbus 6: move it, `notify-rust` and Kettle's own zbus
+  open change that moves, and AccessKit ignores the three notices instead
+  (AccessKit/accesskit#834). `notify-rust` 4.19.0 builds on zbus 6 and has
+  left the audited graph: Kettle uses it only off Linux, and its zbus is for
+  other Unix targets, so no shipped target builds a second zbus. Moving
+  Kettle's own zbus alone would build zbus 5 and 6 into the Linux binary and
+  keep all three crates through `accesskit_unix`, and it needs `dbus_bound`
+  ported to zbus 6's transport, so it closes nothing. Close when an
+  `accesskit_unix` release builds on zbus 6: move it and Kettle's own zbus
   together, and once the three crates are gone from the audited graph remove
   the three audit ignores and `scripts/check-dbus-scope.py`.
 
@@ -36,6 +38,23 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   still requires `lru 0.16.2`, and the change that would move it
   (grovesNL/glyphon pull request 182, "Update `lru` to `0.18.2`", opened
   2026-08-12) is still open. `lru` itself is at 0.19.0.
+- **Mermaid renderer family held at 0.9.4.** `kettle-media-render` pins merman
+  0.9.4 from upstream's `release/0.9.x` line, which takes compatible and
+  security fixes. Merman 0.10 and 0.11 bring newer Mermaid syntax and
+  rendering fixes but no bound Kettle lacks: they drop the Presentation and
+  host-theme API that Kettle's diagram colors use, move the semantic JSON that
+  the label contrast check reads behind a `compat-json` feature the dependency
+  contract does not admit, add three merman crates, and grow merman-render
+  from about 235,000 to 470,000 lines. Merman 0.12.0 (2026-12-04) reports
+  replacing recursive and quadratic work in its parsers, layouts and
+  sanitizer with bounded, non-recursive work, and changes the theme format
+  again. 0.9.4's constrained resource policy already refuses deep nesting:
+  checked 2026-12-05, 32 nested subgraphs, 64 nested states, a 340-deep
+  mindmap and 30,000 nested label brackets each return `RenderResource`
+  within 200 ms, and the worker's deadline, watchdog and CPU and
+  address-space limits stay behind it. Close by moving the family to a
+  reviewed 0.12 or later release, together with its license notices and
+  `dependency_contract.rs`.
 - **`setsid()` descendants on macOS.** macOS has no child subreaper, so
   `kettle exec` and the in-process MCP `kettle_run` path cannot adopt
   descendants that leave the PTY session, and a timeout or cancellation can
@@ -266,10 +285,10 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   accessibility-bus connections that `accesskit_unix` 0.24.1 opens for the
   screen-reader tree: it builds them inside the crate with zbus's own transport,
   so Kettle cannot put a reader in front of them without vendoring
-  `accesskit_unix` or zbus. Checked 2026-11-20: zbus 6.4.0 still allocates a
+  `accesskit_unix` or zbus. Checked 2026-12-05: zbus 6.6.0 still allocates a
   long message's declared length up front (`src/runtime/io/reader.rs`) and has
-  no receive limit to configure, and `accesskit_unix` exposes no way to supply
-  the connection. Close when zbus reads against a configurable limit and
+  no receive limit to configure, and `accesskit_unix` 0.24.1 exposes no way to
+  supply the connection. Close when zbus reads against a configurable limit and
   `accesskit_unix` uses it, or when `accesskit_unix` accepts a caller's
   connection.
 

@@ -1,0 +1,14 @@
+streams.stream.0.index=0
+streams.stream.0.codec_name="hevc"
+streams.stream.0.codec_type="video"
+streams.stream.0.width=64
+streams.stream.0.height=64
+streams.stream.0.disposition.default=0
+streams.stream.0.side_data_list.side_data.0.rotation=-90
+streams.stream.1.index=1
+streams.stream.1.codec_name="hevc"
+streams.stream.1.codec_type="video"
+streams.stream.1.width=128
+streams.stream.1.height=64
+streams.stream.1.disposition.default=1
+streams.stream.1.side_data_list.side_data.0.rotation=-90

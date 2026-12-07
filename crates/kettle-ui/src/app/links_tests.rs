@@ -187,7 +187,7 @@ fn custom_url_handler_failure_falls_back_to_system_open() {
         .nth(1)
         .and_then(|s| s.split("\n    }\n").next())
         .expect("open_url helper present");
-    assert!(open_url.contains("system_opener::open_custom(&cmd, uri);\n            return;"));
+    assert!(open_url.contains("system_opener::open_custom(&cmd, uri, self.ui_text);\n            return;"));
     let checked = src
         .split("fn open_checked_file(")
         .nth(1)
@@ -212,23 +212,8 @@ fn custom_url_handler_failure_falls_back_to_system_open() {
         .next()
         .unwrap();
     assert!(custom.contains("spawn_with("));
-    assert!(
-        custom.contains("Ok(()) => Ok(()),"),
-        "a successful handler owns the URL"
-    );
-    let fallback = custom.split("Err(error) => {").nth(1).unwrap();
-    assert!(
-        fallback.contains("falling through to system")
-            && fallback.contains("open::that_detached(target)"),
-        "a failed custom handler must fall back on its worker"
-    );
-    assert!(
-        !fallback
-            .split("open::that_detached(target)")
-            .next()
-            .unwrap()
-            .contains("return;")
-    );
+    assert!(custom.contains("custom_or_fallback(&cmd, launch, || open::that_detached(target))"));
+    assert!(checked.contains("system_opener::custom_or_fallback("));
 }
 
 #[test]
@@ -242,7 +227,7 @@ fn custom_url_launch_uses_the_bounded_opener_worker() {
         .next()
         .unwrap();
     assert!(
-        open_url.contains("system_opener::open_custom(&cmd, uri)"),
+        open_url.contains("system_opener::open_custom(&cmd, uri, self.ui_text)"),
         "custom URL process creation must run on the bounded opener worker"
     );
 }

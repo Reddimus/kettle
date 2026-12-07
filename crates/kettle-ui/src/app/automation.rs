@@ -899,6 +899,7 @@ impl App {
         let _ = self.poll_pending_remote_commands(ws, std::time::Instant::now());
     }
 
+    /// Scan recent output in an unfocused window, firing at most once every two seconds.
     pub(super) fn run_triggers(&mut self, ws: &mut WindowState) {
         if self.compiled_triggers.is_empty() {
             return;

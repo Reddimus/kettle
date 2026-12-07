@@ -420,9 +420,9 @@ fn accessibility_key_tracks_each_visible_panes_scroll_offset() {
         .unwrap()
         .1;
     let flat: String = panes.split_whitespace().collect();
-    assert!(flat.contains("hash_terminal_pane(&muthasher,pane,broadcast_roles.of(pane_id));"));
+    assert!(flat.contains("TerminalPaneContent::capture(pane).hash_with_role(broadcast_roles.of(pane_id),&muthasher);"));
     let pane = src
-        .split_once("fn hash_terminal_pane(")
+        .split_once("impl<'a> TerminalPaneContent<'a> {")
         .unwrap()
         .1
         .split("\n}\n")
@@ -430,7 +430,7 @@ fn accessibility_key_tracks_each_visible_panes_scroll_offset() {
         .unwrap();
     let flat: String = pane.split_whitespace().collect();
     assert!(
-        flat.contains("pane.term.term.lock().ok().map(|term|term.grid().display_offset()).hash(hasher);")
+        flat.contains("display_offset:pane.term.term.lock().ok().map(|term|term.grid().display_offset()),")
     );
 }
 
@@ -1551,7 +1551,7 @@ fn persistent_notice_accessibility_matches_both_control_rectangles() {
     let geometry = kettle_render::persistent_notice_geometry(
         (41.0, 70.0, 500.0, 300.0),
         (8.0, 16.0),
-        2,
+        1.0, 2,
         15,
         11,
     )
@@ -1605,7 +1605,7 @@ fn config_notice_exposes_open_config_and_dismiss_with_the_shared_hit_rects() {
         let close = tr.text(kettle_i18n::Text::NoticeDismiss).to_owned();
         let toast = kettle_render::UpdateToastOverlay {
             geometry: kettle_render::persistent_notice_geometry(
-                (0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 4,
+                (0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 1.0, 4,
                 details.width(), close.width(),
             ).unwrap(),
             message: tr.config_notice("kettle.cfg:1"),
@@ -4499,4 +4499,32 @@ fn the_accessibility_key_follows_what_picker_rows_are_bound_to() {
     ] {
         assert!(source.contains(part), "{part}");
     }
+}
+
+/// A command mark's tick keeps its node id while its row stays in history,
+/// however often output rebuilds the tree, as the text rows keep theirs:
+/// an assistive-technology cursor on a tick does not lose its place. Ids
+/// are unique within a pane, also for marks that share a row, and differ
+/// between panes.
+#[test]
+fn command_mark_nodes_keep_their_ids_across_output() {
+    use super::accessibility::command_mark_accessibility_ids;
+    use kettle_core::term::CommandMark;
+    let marks = [
+        CommandMark { row: 3, exit_code: 0 },
+        CommandMark { row: 9, exit_code: 1 },
+        CommandMark { row: 9, exit_code: 2 },
+        CommandMark { row: 14, exit_code: 0 },
+    ];
+    let first = command_mark_accessibility_ids(7, &marks);
+    assert_eq!(first, command_mark_accessibility_ids(7, &marks));
+    assert_eq!(
+        first.iter().collect::<HashSet<_>>().len(),
+        marks.len(),
+        "{first:?}"
+    );
+    // The oldest mark leaving history leaves the others' ids as they were.
+    assert_eq!(command_mark_accessibility_ids(7, &marks[1..]), first[1..]);
+    let other = command_mark_accessibility_ids(8, &marks);
+    assert!(other.iter().all(|id| !first.contains(id)), "{other:?}");
 }

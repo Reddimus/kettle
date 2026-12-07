@@ -805,8 +805,8 @@ fn window_constructors_size_through_the_shared_startup_rule() {
     );
     assert!(
         src.contains(
-            "let monitor = startup_monitor(event_loop);\n        let mut attrs = self.window_attributes(state, monitor);"
-        ) && src.contains("self.window_attributes(initial_window_state, monitor)"),
+            "let monitor = startup_monitor(event_loop);\n        let mut attrs = self.window_attributes(state, monitor, is_quick);"
+        ) && src.contains("self.window_attributes(initial_window_state, monitor, ws.is_quick_terminal)"),
         "both constructors must pass the startup monitor"
     );
     assert_eq!(
@@ -1279,16 +1279,18 @@ fn measured_startup_titlebar_correction_precedes_size_read_and_reveal() {
         let body = finding_body(source, name);
         let created = body.find("event_loop.create_window(attrs)").unwrap();
         let correction = body
-            .find("self.correct_startup_titlebar_size(")
+            .find("self.apply_post_create(")
             .expect("correct the measured titlebar while the new window is hidden");
         let size = body.find("let size = window.inner_size();").unwrap();
         let reveal = body.find("set_visible(true)").unwrap();
         assert!(created < correction && correction < size && correction < reveal);
         assert_eq!(
-            body.matches("self.correct_startup_titlebar_size(").count(),
+            body.matches("self.apply_post_create(").count(),
             1
         );
     }
+    let post_create = finding_body(include_str!("windowing.rs"), "apply_post_create");
+    assert!(post_create.contains("if is_quick {\n            crate::quick_terminal::native::configure(window);\n        } else {\n            self.correct_startup_titlebar_size("));
     let helper = finding_body(include_str!("titlebar.rs"), "correct_startup_titlebar_size");
     let measured = helper.find("native::measure(window)").unwrap();
     let corrected = helper

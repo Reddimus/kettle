@@ -732,6 +732,47 @@ struct CachedTexture {
     repeat_bind_group: wgpu::BindGroup,
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum TextureRefusal {
+    Invalid,
+    Budget,
+}
+
+/// Only failed placements from this upload and the previous one are tracked.
+/// A weak pin keeps an allocation key unique without retaining its pixels.
+#[derive(Default)]
+struct TextureWarnings {
+    previous: HashMap<(usize, TextureRefusal), Weak<PixelBuffer>>,
+    current: HashMap<(usize, TextureRefusal), Weak<PixelBuffer>>,
+}
+
+impl TextureWarnings {
+    fn begin_upload(&mut self) {
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
+    }
+
+    fn report(&mut self, image: &ImageData, reason: TextureRefusal) {
+        let key = (image.allocation_key(), reason);
+        self.current.entry(key).or_insert_with(|| {
+            self.previous.remove(&key).unwrap_or_else(|| {
+                match reason {
+                    TextureRefusal::Invalid => log::warn!(
+                        "skipping {}x{} image: {} bytes exceeds or mismatches texture limits",
+                        image.width,
+                        image.height,
+                        image.byte_len()
+                    ),
+                    TextureRefusal::Budget => {
+                        log::warn!("skipping image texture: graphics budget exhausted")
+                    }
+                }
+                Arc::downgrade(&image.rgba)
+            })
+        });
+    }
+}
+
 type ReusableTextures = HashMap<[u32; 2], Vec<CachedTexture>>;
 
 fn rgba_texture_bytes(width: u32, height: u32) -> Option<usize> {
@@ -748,6 +789,7 @@ fn rgba_pixel_bytes(width: u32, height: u32) -> Option<usize> {
         .ok()
 }
 
+/// Check the decoded image cap and return its full padded GPU charge.
 fn valid_texture_bytes(img: &ImageData, max_dimension: u32, image_limit: usize) -> Option<usize> {
     if img.width == 0 || img.height == 0 || img.width > max_dimension || img.height > max_dimension
     {
@@ -757,8 +799,7 @@ fn valid_texture_bytes(img: &ImageData, max_dimension: u32, image_limit: usize) 
     if expected != img.byte_len() || expected > image_limit {
         return None;
     }
-    let bytes = rgba_texture_bytes(img.width, img.height)?;
-    (bytes <= image_limit).then_some(bytes)
+    rgba_texture_bytes(img.width, img.height)
 }
 
 /// The texture key `item` draws with: its image's allocation key when the
@@ -1131,6 +1172,7 @@ pub struct ImagePipeline {
     /// instead of every frame of a steady-state overflow. `None` once the
     /// backlog clears (or on startup).
     last_dropped_warn: Option<usize>,
+    texture_warnings: TextureWarnings,
     retained_key: Option<u64>,
     screen_held: RetainedBytes,
     instances_held: RetainedBytes,
@@ -1218,6 +1260,7 @@ impl ImagePipeline {
             budget,
             max_instances,
             last_dropped_warn: None,
+            texture_warnings: TextureWarnings::default(),
             retained_key: None,
             screen_held: RetainedBytes::default(),
             instances_held: RetainedBytes::default(),
@@ -1255,12 +1298,7 @@ impl ImagePipeline {
             device.limits().max_texture_dimension_2d,
             self.budget.limits().image_bytes,
         ) else {
-            log::warn!(
-                "skipping {}x{} image: {} bytes exceeds/mismatches GPU dimensions or texture budget",
-                img.width,
-                img.height,
-                img.byte_len()
-            );
+            self.texture_warnings.report(img, TextureRefusal::Invalid);
             return None;
         };
         let key = img.allocation_key();
@@ -1278,8 +1316,8 @@ impl ImagePipeline {
         }
         // Reserve before creating or uploading. The cache's RAII token keeps
         // both per-window and process GPU counters charged until eviction.
-        let Some(gpu_reservation) = self.budget.reserve_gpu(texture_bytes) else {
-            log::warn!("skipping image texture: GPU graphics budget exhausted");
+        let Some(gpu_reservation) = self.budget.reserve_retained_gpu(texture_bytes) else {
+            self.texture_warnings.report(img, TextureRefusal::Budget);
             return None;
         };
         let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -1389,6 +1427,7 @@ impl ImagePipeline {
         screen: [f32; 2],
         items: &[ImageItem],
     ) -> bool {
+        self.texture_warnings.begin_upload();
         // Local ownership releases unused handoff textures on every return,
         // including empty frames and instance-buffer admission failures.
         let mut reusable = std::mem::take(&mut self.reusable);
@@ -1591,6 +1630,7 @@ pub(crate) struct CpuImageLayer {
     textures: HashMap<usize, (ImageData, GraphicsReservation)>,
     draws: Vec<(usize, bool, u32, u32)>,
     last_dropped_warn: Option<usize>,
+    texture_warnings: TextureWarnings,
     retained_key: Option<u64>,
 }
 
@@ -1615,6 +1655,7 @@ impl CpuImageLayer {
             textures: HashMap::new(),
             draws: Vec::new(),
             last_dropped_warn: None,
+            texture_warnings: TextureWarnings::default(),
             retained_key: None,
         })
     }
@@ -1653,6 +1694,7 @@ impl CpuImageLayer {
     /// [`ImagePipeline::upload_inner`], with an image's pixels as its
     /// texture.
     fn upload_inner(&mut self, items: &[ImageItem]) -> bool {
+        self.texture_warnings.begin_upload();
         self.draws.clear();
         if items.is_empty() {
             self.last_dropped_warn = None;
@@ -1722,18 +1764,13 @@ impl CpuImageLayer {
             crate::backend::CPU_MAX_TEXTURE_DIMENSION,
             self.budget.limits().image_bytes,
         ) else {
-            log::warn!(
-                "skipping {}x{} image: {} bytes exceeds/mismatches texture dimensions or budget",
-                img.width,
-                img.height,
-                img.byte_len()
-            );
+            self.texture_warnings.report(img, TextureRefusal::Invalid);
             return None;
         };
         let key = img.allocation_key();
         if !self.textures.contains_key(&key) {
-            let Some(reservation) = self.budget.reserve_gpu(texture_bytes) else {
-                log::warn!("skipping image texture: graphics budget exhausted");
+            let Some(reservation) = self.budget.reserve_retained_gpu(texture_bytes) else {
+                self.texture_warnings.report(img, TextureRefusal::Budget);
                 return None;
             };
             self.textures.insert(key, (img.clone(), reservation));
@@ -1821,6 +1858,51 @@ mod clipped_reservation_tests {
             ImageData::new(1, 1, vec![255, 0, 0, 255]).unwrap(),
             ImageData::new(1, 1, vec![0, 0, 255, 255]).unwrap(),
         )
+    }
+
+    #[test]
+    fn near_cap_image_charges_the_full_padded_texture() {
+        let overhead = std::mem::size_of::<Screen>() + std::mem::size_of::<Inst>();
+        for (available, should_draw) in [(511, false), (512, true)] {
+            let budget = GraphicsBudget::independent(GraphicsLimits {
+                image_bytes: 260,
+                retained_bytes: overhead + available,
+                process_gpu_bytes: overhead + available,
+                ..GraphicsLimits::default()
+            })
+            .unwrap();
+            let mut layer = CpuImageLayer::new(budget.clone(), 1).unwrap();
+            let image = ImageData::new(65, 1, vec![0; 260]).unwrap();
+            let item = ImageItem::placement(PANE, image, None, None, PANE);
+            assert_eq!(layer.upload_retained(SCREEN, &[item]), should_draw);
+            assert_eq!(layer.has_draws(), should_draw);
+            if should_draw {
+                assert!(budget.reserve_gpu(1).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_texture_refusals_warn_once_and_retry() {
+        let mut layer = CpuImageLayer::new(one_texture_budget(), MAX_INSTANCES).unwrap();
+        let (old, new) = images();
+        let [_, second] = scene(&old, &new);
+        let both = [
+            ImageItem::placement(PANE, old, None, None, PANE),
+            ImageItem::placement(PANE, new, None, None, PANE),
+        ];
+        let mut upload = |items: &[ImageItem]| {
+            layer.prepare_frame(items);
+            let (complete, messages) = kettle_test_support::lines_logged(
+                |target| target == "kettle_render::imgpipe",
+                || layer.upload_retained(SCREEN, items),
+            );
+            (complete, messages.len())
+        };
+        assert_eq!(upload(&both), (false, 1));
+        assert_eq!(upload(&both), (false, 0));
+        assert_eq!(upload(&second), (true, 0));
+        assert_eq!(upload(&both), (false, 1));
     }
 
     #[test]
@@ -2250,5 +2332,22 @@ mod aba_guard_tests {
         super::record_draw(&mut draws, 10, true, 2);
         super::record_draw(&mut draws, 10, true, 3);
         assert_eq!(draws, vec![(10, false, 0, 2), (10, true, 2, 2)]);
+    }
+}
+
+#[cfg(test)]
+mod texture_admission_tests {
+    use kettle_core::ImageData;
+
+    /// A texture is admitted on the decoded size its producer checked, and
+    /// charged its full padded rows: a 65x1 image is 260
+    /// bytes decoded and 512 with its row padded.
+    #[test]
+    fn texture_admission_follows_the_decoded_image_cap() {
+        let image = ImageData::new(65, 1, vec![0; 65 * 4]).unwrap();
+        assert_eq!(super::valid_texture_bytes(&image, 8192, 260), Some(512));
+        assert_eq!(super::valid_texture_bytes(&image, 8192, 1 << 20), Some(512));
+        assert_eq!(super::valid_texture_bytes(&image, 8192, 259), None);
+        assert_eq!(super::valid_texture_bytes(&image, 64, 1 << 20), None);
     }
 }

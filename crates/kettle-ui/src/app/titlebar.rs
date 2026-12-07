@@ -246,7 +246,10 @@ impl App {
         });
         #[cfg(target_os = "linux")]
         let corrected = estimated
-            .filter(|_| linux_custom_titlebar(&self.cfg, window))
+            .filter(|_| {
+                LinuxFrame::for_backend(&self.cfg, false, window_is_wayland(window))
+                    == LinuxFrame::Header
+            })
             .map(|estimated| {
                 linux_startup_surface_with_header(
                     &self.cfg,
@@ -284,11 +287,10 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         if let Some(window) = &ws.window {
-            let custom = linux_custom_titlebar(&self.cfg, window);
-            // Kettle's header replaces winit's frame; any other case keeps
-            // winit's or the compositor's frame, including X11 sessions that
-            // inherited WAYLAND_DISPLAY and config reloads either way.
-            if !self.cfg.borderless && window.is_decorated() == custom {
+            let frame =
+                LinuxFrame::for_backend(&self.cfg, ws.is_quick_terminal, window_is_wayland(window));
+            let custom = frame == LinuxFrame::Header;
+            if frame != LinuxFrame::Borderless && window.is_decorated() == custom {
                 window.set_decorations(!custom);
             }
             ws.linux_titlebar = custom;

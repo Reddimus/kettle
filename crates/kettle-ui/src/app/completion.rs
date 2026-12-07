@@ -24,6 +24,30 @@ pub(super) fn completion_anchor_col(cursor_col: usize, input_prefix: &str) -> us
 }
 
 impl App {
+    /// A press on the detached completion card. The card covers terminal
+    /// cells but is not a shell editor: a press dismisses it and goes no
+    /// further, so selecting text, opening a link, or forwarding mouse
+    /// tracking cannot act on content the card hid. `true` when the press
+    /// hit the card.
+    pub(super) fn press_completion_card(&self, ws: &mut WindowState, px: f32, py: f32) -> bool {
+        let hit = {
+            let overlay = self.overlay(ws, true);
+            completion_overlay_hit_test(overlay.completion.as_ref(), self.menu_cell(ws), (px, py))
+        };
+        if !hit {
+            return false;
+        }
+        if let Some(pane_id) = ws.mux.active_focus()
+            && let Some(pane) = ws.mux.panes.get(&pane_id)
+        {
+            pane.term.clear_completion();
+        }
+        if let Some(window) = &ws.window {
+            window.request_redraw();
+        }
+        true
+    }
+
     pub(super) fn completion_overlay_projection(
         &self,
         ws: &WindowState,

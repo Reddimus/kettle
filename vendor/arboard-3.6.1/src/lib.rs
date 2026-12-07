@@ -21,6 +21,14 @@ pub use common::ImageData;
 
 mod platform;
 
+#[cfg(unix)]
+mod file_uri_list;
+
+#[cfg(any(test, unix))]
+pub use common::FILE_URI_LIST_MAX_BYTES;
+#[cfg(unix)]
+pub use file_uri_list::{classify_file_uri_list, FileUriList};
+
 #[cfg(all(
 	unix,
 	not(any(target_os = "macos", target_os = "android", target_os = "emscripten")),

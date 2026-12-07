@@ -159,7 +159,7 @@ mod tests {
         let theme = kettle_config::Theme::default();
         let palette = palette(&theme, theme.foreground, &mut chrome::Colors::default());
         let geometry =
-            crate::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 2, 0, 7)
+            crate::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 1.0, 2, 0, 7)
                 .unwrap();
         assert_eq!(geometry.details.2, 0.0);
         assert_eq!(
@@ -168,7 +168,7 @@ mod tests {
         );
         // The shared painter also rejects empty labels with stale/nonempty geometry.
         let geometry =
-            crate::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 2, 12, 7)
+            crate::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 1.0, 2, 12, 7)
                 .unwrap();
         let mut toast = crate::UpdateToastOverlay {
             geometry,
@@ -195,7 +195,7 @@ mod tests {
         let theme = kettle_config::Theme::default();
         let palette = palette(&theme, theme.palette[4], &mut chrome::Colors::default());
         let geometry =
-            crate::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 2, 12, 7)
+            crate::persistent_notice_geometry((0.0, 0.0, 800.0, 600.0), (8.0, 16.0), 1.0, 2, 12, 7)
                 .unwrap();
         let mut toast = crate::UpdateToastOverlay {
             geometry,

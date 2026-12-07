@@ -1728,6 +1728,19 @@ fn usable_directory(cwd: &Path) -> Result<PathBuf, String> {
     if !metadata.is_dir() {
         return Err(format!("{} is not a directory", cwd.display()));
     }
+    #[cfg(unix)]
+    {
+        let path = std::ffi::CString::new(cwd.as_os_str().as_encoded_bytes())
+            .map_err(|error| format!("{}: {error}", cwd.display()))?;
+        // SAFETY: path is a live NUL-terminated string. X_OK checks directory
+        // search permission under the effective credentials used by spawn.
+        if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) }
+            != 0
+        {
+            let error = std::io::Error::last_os_error();
+            return Err(format!("{}: {error}", cwd.display()));
+        }
+    }
     Ok(cwd.to_owned())
 }
 

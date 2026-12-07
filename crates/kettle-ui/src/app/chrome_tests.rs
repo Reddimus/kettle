@@ -1959,6 +1959,7 @@ fn toast_and_notice_buttons_light_under_the_pointer() {
     let geometry = kettle_render::persistent_notice_geometry(
         (0.0, 0.0, 800.0, 600.0),
         (8.0, 16.0),
+        1.0,
         2,
         12,
         7,
@@ -2101,6 +2102,7 @@ fn an_actionable_toast_body_lights_under_the_pointer() {
     let geometry = kettle_render::persistent_notice_geometry(
         (0.0, 0.0, 800.0, 600.0),
         (8.0, 16.0),
+        1.0,
         2,
         12,
         7,

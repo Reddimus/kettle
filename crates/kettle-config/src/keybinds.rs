@@ -705,7 +705,7 @@ pub enum Action {
     ToggleLightDark,
     /// Terminator parity (`plugins/logger.py`):
     /// toggle the focused pane's per-pane session log. When off,
-    /// opens a new file at `<cache>/kettle/logs/kettle-<secs>-<pid>.log`
+    /// opens a new file at `<cache>/kettle/logs/kettle-<unix-secs>-<pid>-<sequence>.log`
     /// and starts tee-ing PTY bytes to it. The log is raw for exact replay
     /// unless `log-strip-ansi` is set.
     /// When on, closes the file. Per-pane state (per-tab and
@@ -713,7 +713,7 @@ pub enum Action {
     ToggleSessionLog,
     /// Capture the focused pane through the live offscreen-scene screenshot pipeline.
     /// PNG lands at `session_screenshot_path`
-    /// (`<cache_dir>/kettle/shots/kettle-<unix>-<pid>.png`).
+    /// (`<cache_dir>/kettle/shots/kettle-<unix-secs>-<pid>-<sequence>.png`).
     TakeScreenshot,
     /// Prompt for a broadcast-group name for the focused pane.
     /// `create_group` is Terminator's name for "prompt for a

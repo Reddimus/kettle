@@ -3,20 +3,52 @@ use kettle_render::WindowControl as C;
 
 #[test]
 fn linux_header_policy_preserves_native_and_borderless_choices() {
+    let frame = |cfg: &Config| LinuxFrame::for_desktop(cfg, false, true, Some("GNOME"));
     let mut cfg = Config::default();
-    assert!(linux_titlebar_policy(&cfg));
+    assert_eq!(frame(&cfg), LinuxFrame::Header);
     cfg.linux_titlebar_style = kettle_config::LinuxTitlebarStyle::Native;
-    assert!(!linux_titlebar_policy(&cfg));
+    assert_eq!(frame(&cfg), LinuxFrame::Native);
     cfg.linux_titlebar_style = kettle_config::LinuxTitlebarStyle::Tabs;
     cfg.borderless = true;
-    assert!(!linux_titlebar_policy(&cfg));
+    assert_eq!(frame(&cfg), LinuxFrame::Borderless);
     cfg.borderless = false;
     cfg.tab_bar = TabBarMode::Off;
-    assert!(!linux_titlebar_policy(&cfg));
+    assert_eq!(frame(&cfg), LinuxFrame::Native);
     cfg.tab_bar = TabBarMode::Auto;
     for pos in [TabBarPos::Left, TabBarPos::Right, TabBarPos::Bottom] {
         cfg.tab_bar_pos = pos;
-        assert!(!linux_titlebar_policy(&cfg));
+        assert_eq!(frame(&cfg), LinuxFrame::Native);
+    }
+}
+
+#[test]
+fn quick_terminal_keeps_its_borderless_frame_on_every_linux_desktop() {
+    for style in [
+        kettle_config::LinuxTitlebarStyle::Tabs,
+        kettle_config::LinuxTitlebarStyle::Native,
+    ] {
+        let cfg = Config {
+            linux_titlebar_style: style,
+            ..Default::default()
+        };
+        for (wayland, desktop) in [(true, "GNOME"), (true, "KDE"), (false, "GNOME")] {
+            assert_eq!(
+                LinuxFrame::for_desktop(&cfg, true, wayland, Some(desktop)),
+                LinuxFrame::Borderless
+            );
+            let normal = if wayland
+                && desktop == "GNOME"
+                && style == kettle_config::LinuxTitlebarStyle::Tabs
+            {
+                LinuxFrame::Header
+            } else {
+                LinuxFrame::Native
+            };
+            assert_eq!(
+                LinuxFrame::for_desktop(&cfg, false, wayland, Some(desktop)),
+                normal
+            );
+        }
     }
 }
 
@@ -315,7 +347,7 @@ fn linux_header_winit_extension_preserves_ssd_negotiation_and_avoids_text_render
     // decorations only where the desktop has no server-side frame.
     let windowing = include_str!("windowing.rs");
     assert!(windowing.contains("attrs = attrs.with_decorations(false);"));
-    assert!(windowing.contains("desktop_lacks_server_decorations("));
+    assert!(windowing.contains(") == LinuxFrame::Header"));
 }
 
 #[test]

@@ -242,7 +242,7 @@ def ordered_pairs(flashes: Sequence[int], clicks: Sequence[int], offset: int,
     return rows[-1][-1][2]
 
 
-def pair(flashes: Sequence[int], clicks: Sequence[int]) -> Tuple[List[Tuple[int, int]], List[int]]:
+def pair(flashes: Sequence[int], clicks: Sequence[int]) -> Tuple[List[Tuple[int, int]], List[int], List[int]]:
     """Identify one offset from the interval pattern, then match in order.
 
     At least five anchors within 25 ms must identify a unique correspondence;
@@ -270,17 +270,22 @@ def pair(flashes: Sequence[int], clicks: Sequence[int]) -> Tuple[List[Tuple[int,
     matches = ordered_pairs(flashes, clicks, offset, PAIR_WINDOW_NS)
     if len(flashes) - len(matches) > 1 or len(clicks) - len(matches) > 1:
         raise ValueError("A/V correspondence exceeds one missing event per leg")
-    paired = {flash for flash, _ in matches}
-    return matches, [flash for flash in flashes if flash not in paired]
+    paired_flashes = {flash for flash, _ in matches}
+    paired_clicks = {click for _, click in matches}
+    return (matches, [flash for flash in flashes if flash not in paired_flashes],
+            [click for click in clicks if click not in paired_clicks])
 
 
 def latency_parts_ns(latency: Dict) -> Tuple[float, float]:
     """(always added, the band's width) in ns: device and stream latency,
     and the safety offset and I/O buffer."""
     rate = latency.get("nominal_rate")
-    if not rate or not all(k in latency for k in ("device_latency_frames", "safety_offset_frames", "buffer_frames")):
-        raise ValueError(f"the output device's latency is unknown: {latency}")
-    fixed = latency["device_latency_frames"] + latency.get("stream_latency_frames", 0)
+    if rate is None or rate <= 0:
+        raise ValueError(f"the output device's nominal rate is unknown: {rate}")
+    for key in ("device_latency_frames", "stream_latency_frames", "safety_offset_frames", "buffer_frames"):
+        if latency.get(key) is None:
+            raise ValueError(f"the output device's latency is unknown: missing {key}")
+    fixed = latency["device_latency_frames"] + latency["stream_latency_frames"]
     width = latency["safety_offset_frames"] + latency["buffer_frames"]
     return fixed * 1e9 / rate, width * 1e9 / rate
 
@@ -298,7 +303,7 @@ class Sample:
 def judge(capture: Capture, play_ns: Optional[int], seeks_ns: Sequence[int] = ()) -> Dict:
     flashes, dark, bright = flash_onsets(capture.frames)
     clicks, loudest = click_onsets(capture.samples, capture.buffers, capture.rate)
-    pairs, lone = pair(flashes, clicks)
+    pairs, lone_flashes, lone_clicks = pair(flashes, clicks)
     latency = capture.run["output_latency"]
     if "changed_to" in latency:
         raise ValueError("the output device changed during the capture")
@@ -313,7 +318,8 @@ def judge(capture: Capture, play_ns: Optional[int], seeks_ns: Sequence[int] = ()
     for i, (label, start) in enumerate(events):
         end = events[i + 1][1] if i + 1 < len(events) else math.inf
         inside = [s for s in samples if start <= s.flash_ns < end]
-        unpaired = [f for f in lone if start <= f < end]
+        unpaired_flashes = [f for f in lone_flashes if start <= f < end]
+        unpaired_clicks = [c for c in lone_clicks if start <= c < end]
         # Recovery: the first sample from which every later one is inside.
         recovered = None
         for j in range(len(inside)):
@@ -325,7 +331,8 @@ def judge(capture: Capture, play_ns: Optional[int], seeks_ns: Sequence[int] = ()
             "from": label,
             "pairs": len(inside),
             "out_of_target_pairs": sum(not s.inside() for s in inside),
-            "unpaired_flashes": len(unpaired),
+            "unpaired_flashes": len(unpaired_flashes),
+            "unpaired_clicks": len(unpaired_clicks),
             "recovery_ms": None if recovered is None else round((inside[recovered].flash_ns - start) / 1e6, 1),
             "steady_pairs": len(steady),
             "steady_low_ms": round(min(s.low_ms for s in steady), 1) if steady else None,
@@ -338,7 +345,7 @@ def judge(capture: Capture, play_ns: Optional[int], seeks_ns: Sequence[int] = ()
         }
         segment["pass"] = (
             len(steady) >= MIN_STEADY_PAIRS
-            and not [f for f in unpaired if recovered is not None and f >= inside[recovered].flash_ns]
+            and all(t < steady[0].flash_ns for t in unpaired_flashes + unpaired_clicks)
         )
         segments.append(segment)
     return {
@@ -599,6 +606,8 @@ def summarize(results: Sequence[Dict]) -> Dict:
         "runs": len(results),
         "segments": len(segments),
         "pairs": sum(segment["pairs"] for segment in segments),
+        "unpaired_flashes": sum(segment["unpaired_flashes"] for segment in segments),
+        "unpaired_clicks": sum(segment["unpaired_clicks"] for segment in segments),
         "out_of_target_pairs": sum(segment["out_of_target_pairs"] for segment in segments),
         "steady_low_ms": min((s["steady_low_ms"] for s in steady), default=None),
         "steady_high_ms": max((s["steady_high_ms"] for s in steady), default=None),
@@ -644,7 +653,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def synthetic(offsets_ms: Sequence[float], frame_ns: int = 8_333_333, rate: float = 48_000.0,
-              latency: Optional[Dict] = None, mute: bool = False) -> Capture:
+              latency: Optional[Dict] = None, mute: bool = False, *,
+              missing_flash: Optional[int] = None, missing_click: Optional[int] = None) -> Capture:
     """The fixture's nonperiodic flashes; each click lands offsets_ms[i] after
     its flash (negative: before), before device latency."""
     start = 10_000_000_000
@@ -652,13 +662,18 @@ def synthetic(offsets_ms: Sequence[float], frame_ns: int = 8_333_333, rate: floa
     # Each flash on a frame, as a display shows it.
     flash_times = [start + round((1 + n / 30) * 1e9 / frame_ns) * frame_ns
                    for n in fixture_frames()[:len(offsets_ms)]]
+    visible = flash_times.copy()
+    if missing_flash is not None:
+        del visible[missing_flash]
     seconds = math.ceil((flash_times[-1] - start) / 1e9 + 2)
     t = start
     while t < start + seconds * 1_000_000_000:
-        lit = any(f <= t < f + 66_000_000 for f in flash_times)
+        lit = any(f <= t < f + 66_000_000 for f in visible)
         frames.append((t, 0.95 if lit else 0.05))
         t += frame_ns
     click_starts = [f + int(o * 1e6) for f, o in zip(flash_times, offsets_ms)]
+    if missing_click is not None:
+        del click_starts[missing_click]
     per = 960
     n = int(seconds * rate)
     for b in range(0, n, per):
@@ -724,15 +739,31 @@ def self_test() -> int:
     # Too few steady pairs after a seek fails.
     short = synthetic([-1.0] * 8 + [-300.0] * 8 + [-1.0] * 2)
     check(not judge(short, short.frames[0][0], [seek_ns])["pass"], "two steady pairs are too few")
-    # A dropped click after recovery fails.
-    drop = synthetic([-1.0] * 12)
-    lone_flash = flash_onsets(drop.frames)[0][5]
-    for b, (pts, count, offset) in enumerate(drop.buffers):
-        for i in range(count):
-            at = pts + round(i * 1e9 / drop.rate)
-            if lone_flash - 10_000_000 <= at < lone_flash + 30_000_000:
-                drop.samples[offset + i] = 0.0
-    check(not judge(drop, drop.frames[0][0])["pass"], "a flash with no click fails")
+    # Five pairs before the orphan and six after it can each establish recovery.
+    no_flash = synthetic([-1.0] * 12, rate=1000, missing_flash=5)
+    no_click = synthetic([-1.0] * 12, rate=1000, missing_click=5)
+    lone_click = click_onsets(no_flash.samples, no_flash.buffers, no_flash.rate)[0][5]
+    lone_flash = flash_onsets(no_click.frames)[0][5]
+    for drop, orphan, field in ((no_flash, lone_click, "unpaired_clicks"), (no_click, lone_flash, "unpaired_flashes")):
+        start = drop.frames[0][0]
+        result = judge(drop, start)
+        summary = summarize([result])
+        check(not result["pass"] and not summary["pass"] and summary["pairs"] == 11
+              and summary[field] == 1, f"steady {field} fail the run and summary: {summary}")
+        at_seek = judge(drop, start, [orphan])
+        check(at_seek["pass"] and [s[field] for s in at_seek["segments"]] == [0, 1],
+              f"{field} at the seek precede recovery in the new segment")
+        before_seek = judge(drop, start, [orphan + 1])["segments"]
+        check([s["pass"] for s in before_seek] == [False, True] and [s[field] for s in before_seek] == [1, 0],
+              f"{field} just before the seek fail the previous steady segment")
+        result = judge(drop, orphan + 1)
+        check(result["pass"] and result["segments"][0][field] == 0, f"pre-play {field} excluded")
+    # Equal totals can still hide a missing click and a missing flash on different seeks.
+    drop = synthetic([-1.0] * 20, rate=1000, missing_click=8, missing_flash=13)
+    flashes = flash_onsets(drop.frames)[0]
+    segments = judge(drop, drop.frames[0][0], [flashes[6], flashes[12]])["segments"]
+    check([(s["unpaired_flashes"], s["unpaired_clicks"], s["pass"]) for s in segments]
+          == [(0, 0, True), (1, 0, False), (0, 1, False)], "each steady omission fails its own seek")
     # Muted or not playing: refused, never a pass.
     for bad, why in ((synthetic([-1.0] * 5, mute=True), "no click"),):
         try:
@@ -746,6 +777,16 @@ def self_test() -> int:
         failures.append("unknown latency must be refused")
     except ValueError:
         pass
+    stream = synthetic([-1.0] * 6, rate=1000)
+    latency = stream.run["output_latency"]
+    latency["stream_latency_frames"] = 96
+    check(judge(stream, None)["added_latency_ms"] == 3.0, "reported stream latency adds to device latency")
+    del latency["stream_latency_frames"]
+    try:
+        judge(stream, None)
+        failures.append("missing stream latency must withhold the band")
+    except ValueError as error:
+        check("stream_latency_frames" in str(error), "name the unavailable latency component")
     changed = synthetic([-1.0] * 6)
     changed.run["output_latency"]["changed_to"] = {}
     try:

@@ -4364,9 +4364,8 @@ fn user_pastes_can_wait_for_the_clipboard_and_input_drops_the_wait() {
     assert!(body("paste_clipboard").contains(".paste_for_user("));
     assert!(body("paste_clipboard").contains("PasteDestination::capture(ws, self.broadcast_recipients(ws))"));
     assert!(body("search_paste").contains(".text_for_user()"));
-    assert!(body("modal_clipboard_text").contains(".text_for_user()"));
     assert!(body("modal_editor_key").contains("edit_modal_field(ws, key, self.clipboard.as_mut())"));
-    for name in ["paste_clipboard", "search_paste", "modal_clipboard_text"] {
+    for name in ["paste_clipboard", "search_paste"] {
         assert!(
             body(name).contains("if ws.clipboard_wait.is_some() {"),
             "{name} must not ask again while a paste waits"

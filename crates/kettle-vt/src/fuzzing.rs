@@ -344,7 +344,7 @@ fn images_with(data: &[u8], mut visit: impl FnMut(&ImageData, &GraphicsLimits)) 
         }
         1 => {
             if let Some(decoded) = text.and_then(|body| iterm::decode_with_budget(body, &budget)) {
-                visit(&decoded, &limits);
+                visit(&decoded.img, &limits);
             }
         }
         2 => {

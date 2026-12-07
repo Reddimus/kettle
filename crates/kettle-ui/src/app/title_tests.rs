@@ -501,32 +501,80 @@ fn pane_title_badges_compose_from_state() {
     );
 }
 
+/// A press hits a pane's titlebar over exactly the strip the layout gives
+/// the painter, at the top or the bottom of each pane.
 #[test]
 fn pane_titlebar_hit_geometry() {
-    use super::pane_titlebar_hit;
-    // 800x600 surface with 2 panes side-by-side, 24px titlebar.
-    // Left pane:  (0, 0, 400, 600)
-    // Right pane: (400, 0, 400, 600)
-    let rects = vec![
-        (1u64, (0.0_f32, 0.0_f32, 400.0_f32, 600.0_f32)),
-        (2u64, (400.0_f32, 0.0_f32, 400.0_f32, 600.0_f32)),
-    ];
-    // Top titlebar: y-band [1, 25).
-    // Click inside left pane's titlebar:
-    assert_eq!(pane_titlebar_hit(50.0, 12.0, &rects, false, 24.0), Some(1));
-    // Click inside right pane's titlebar:
-    assert_eq!(pane_titlebar_hit(500.0, 12.0, &rects, false, 24.0), Some(2));
-    // Click below the titlebar (in cell content) → no hit.
-    assert_eq!(pane_titlebar_hit(50.0, 100.0, &rects, false, 24.0), None);
-    // Click ABOVE the bar (y < 1) → no hit.
-    assert_eq!(pane_titlebar_hit(50.0, 0.5, &rects, false, 24.0), None);
-    // Bottom titlebar: y-band [576, 600).
-    assert_eq!(pane_titlebar_hit(50.0, 580.0, &rects, true, 24.0), Some(1));
-    assert_eq!(pane_titlebar_hit(500.0, 580.0, &rects, true, 24.0), Some(2));
-    // Click at top-of-pane with title_at_bottom=true → no hit.
-    assert_eq!(pane_titlebar_hit(50.0, 12.0, &rects, true, 24.0), None);
-    // Click in cell content with title_at_bottom=true → no hit.
-    assert_eq!(pane_titlebar_hit(50.0, 300.0, &rects, true, 24.0), None);
+    use super::pane_titlebar_at;
+    use crate::mux::Node;
+    use crate::pane_partition::LayoutStyle;
+    let area = (0.0, 0.0, 800.0, 600.0);
+    let mut mux = Mux::new();
+    let mut tab = fake_tab(1);
+    tab.root = Node::Split {
+        dir: Dir::Horizontal,
+        ratio: 0.5,
+        a: Box::new(Node::Leaf(1)),
+        b: Box::new(Node::Leaf(2)),
+    };
+    mux.tabs.push(tab);
+    for at_bottom in [false, true] {
+        let style = LayoutStyle::new((8.0, 16.0), (0.0, 0.0), Some(24.0), at_bottom).unwrap();
+        let layout = mux.layout(0, area, style);
+        assert_eq!(layout.len(), 2);
+        for (id, partition) in &layout {
+            let (x, y, w, h) = partition.titlebar.expect("a split shows titlebars");
+            let hit = |px: f32, py: f32| pane_titlebar_at(&mux, area, style, px, py);
+            let mid = x + w / 2.0;
+            // The painted strip's first and last pixel rows take the press;
+            // the rows either side of it do not.
+            assert_eq!(hit(mid, y), Some(*id), "bottom={at_bottom}");
+            assert_eq!(hit(mid, y + h - 0.5), Some(*id), "bottom={at_bottom}");
+            assert_eq!(hit(mid, y + h), None, "bottom={at_bottom}");
+            assert_eq!(hit(mid, y - 0.5), None, "bottom={at_bottom}");
+            let terminal = partition.terminal;
+            assert_eq!(
+                hit(mid, terminal.1 + terminal.3 / 2.0),
+                None,
+                "the terminal is not titlebar (bottom={at_bottom})"
+            );
+        }
+    }
+    // A lone pane shows no titlebar, and neither does any pane with
+    // titlebars off.
+    let lone = fake_tabs(&[3]);
+    let style = LayoutStyle::new((8.0, 16.0), (0.0, 0.0), Some(24.0), false).unwrap();
+    assert_eq!(pane_titlebar_at(&lone, area, style, 400.0, 12.0), None);
+    let off = LayoutStyle::new((8.0, 16.0), (0.0, 0.0), None, false).unwrap();
+    assert_eq!(pane_titlebar_at(&mux, area, off, 200.0, 12.0), None);
+}
+
+/// A zoomed pane of a split keeps and paints its titlebar, so the titlebar
+/// takes the press as any split's does, rather than passing it to the
+/// terminal.
+#[test]
+fn a_zoomed_pane_titlebar_takes_the_press() {
+    use super::pane_titlebar_at;
+    use crate::mux::Node;
+    use crate::pane_partition::LayoutStyle;
+    let style = LayoutStyle::new((9.0, 18.0), (4.0, 2.0), Some(24.0), false).unwrap();
+    let area = (0.0, 0.0, 1200.0, 800.0);
+    let mut mux = Mux::new();
+    let mut tab = fake_tab(1);
+    tab.root = Node::Split {
+        dir: Dir::Horizontal,
+        ratio: 0.5,
+        a: Box::new(Node::Leaf(1)),
+        b: Box::new(Node::Leaf(2)),
+    };
+    tab.zoomed = true;
+    mux.tabs.push(tab);
+    let layout = mux.layout(0, area, style);
+    let (x, y, w, h) = layout[0].1.titlebar.expect("a zoomed split pane shows its titlebar");
+    assert_eq!(
+        pane_titlebar_at(&mux, area, style, x + w / 2.0, y + h / 2.0),
+        Some(1)
+    );
 }
 
 /// A titlebar the layout carves off the top moves row zero down by its

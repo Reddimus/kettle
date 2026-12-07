@@ -338,7 +338,9 @@ impl App {
                     ),
                 ));
                 let column = (bar.track_rect.0, bar.track_rect.2);
-                for mark in pane.term.command_marks() {
+                let marks = pane.term.command_marks();
+                let ids = command_mark_accessibility_ids(pane_id, &marks);
+                for (mark, id) in marks.into_iter().zip(ids) {
                     if let Some(rect) = kettle_core::scrollbar::command_tick_rect(
                         partition.terminal,
                         column,
@@ -347,7 +349,6 @@ impl App {
                         total,
                         mark,
                     ) {
-                        let id = next_terminal_accessibility_row_id();
                         pane_children.push(id);
                         nodes.push((
                             id,
@@ -1149,7 +1150,8 @@ impl App {
                 }
             }
             if let Some(pane) = ws.mux.panes.get(&pane_id) {
-                hash_terminal_pane(&mut hasher, pane, broadcast_roles.of(pane_id));
+                TerminalPaneContent::capture(pane)
+                    .hash_with_role(broadcast_roles.of(pane_id), &mut hasher);
             }
         }
         hasher.finish()
@@ -1938,6 +1940,7 @@ pub(super) enum BoundTarget {
     Link = 2,
     PickerChoose = 3,
     SettingsChange = 4,
+    CommandMark = 5,
 }
 
 /// The id of the node of `class` bound to `key`. Different keys share an id
@@ -2340,25 +2343,39 @@ pub(crate) fn terminal_pane_node(
     node
 }
 
-/// What a visible terminal pane adds to the accessibility key: everything
-/// its node shows (`terminal_pane_node` and its text rows), so a change to
-/// any of it, a broadcast scope change among them, republishes the tree.
-pub(crate) fn hash_terminal_pane(
-    hasher: &mut impl std::hash::Hasher,
-    pane: &Pane,
-    broadcast: kettle_render::PaneBroadcast,
-) {
-    use std::hash::Hash;
-    pane.title.hash(hasher);
-    pane.read_only.hash(hasher);
-    pane.term.output_generation().hash(hasher);
-    pane.term
-        .term
-        .lock()
-        .ok()
-        .map(|term| term.grid().display_offset())
-        .hash(hasher);
-    broadcast.hash(hasher);
+/// The pane content sampled for one accessibility publish key.
+#[derive(Hash)]
+pub(super) struct TerminalPaneContent<'a> {
+    title: &'a str,
+    read_only: bool,
+    output_generation: u64,
+    display_offset: Option<usize>,
+}
+
+impl<'a> TerminalPaneContent<'a> {
+    pub(super) fn capture(pane: &'a Pane) -> Self {
+        Self {
+            title: &pane.title,
+            read_only: pane.read_only,
+            output_generation: pane.term.output_generation(),
+            display_offset: pane
+                .term
+                .term
+                .lock()
+                .ok()
+                .map(|term| term.grid().display_offset()),
+        }
+    }
+
+    pub(super) fn hash_with_role(
+        &self,
+        broadcast: kettle_render::PaneBroadcast,
+        hasher: &mut impl std::hash::Hasher,
+    ) {
+        use std::hash::Hash;
+        self.hash(hasher);
+        broadcast.hash(hasher);
+    }
 }
 
 /// What a screen reader hears for a preview lane: its name, with the item's
@@ -4646,6 +4663,27 @@ pub(super) fn scrollback_bar_scroll(
         }
         _ => None,
     }
+}
+
+/// The node id of each of a pane's command `marks`, in order: bound to the
+/// pane, the mark's stable row and how many marks before it share that row,
+/// so a tick keeps its id for as long as its row stays in history, as the
+/// text rows keep theirs, however often output rebuilds the tree.
+pub(super) fn command_mark_accessibility_ids(
+    pane_id: u64,
+    marks: &[kettle_core::term::CommandMark],
+) -> Vec<NodeId> {
+    let mut seen = std::collections::HashMap::<u64, usize>::new();
+    marks
+        .iter()
+        .map(|mark| {
+            let earlier = seen.entry(mark.row).or_default();
+            let id =
+                accessibility_bound_id(BoundTarget::CommandMark, (pane_id, mark.row, *earlier));
+            *earlier += 1;
+            id
+        })
+        .collect()
 }
 
 pub(super) fn command_mark_accessibility_node(

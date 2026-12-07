@@ -149,6 +149,7 @@ def main():
             # workspace suite runs.
             ('decoder', executable(args.decoder_tests_json, 'ffmpeg'),
              ['--skip', 'real_ffmpeg_draws_heif_and_avif_stills',
+              '--skip', 'real_ffmpeg_draws_the_oriented_primary',
               '--skip', 'real_ffmpeg_decodes_within_the_worker_address_space_on_many_processors'], 31),
             ('playback', native, ['--ignored', '--skip', stalled_case], 5),
             ('broker', executable(args.worker_tests_json, 'process_boundary'),

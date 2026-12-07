@@ -366,6 +366,31 @@ fn color_scheme_snapshot_subscription_and_owner_loss() {
     stop(watch);
 }
 
+#[test]
+fn failed_portal_workers_release_pending_motion_to_the_system_fallback() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = wakes.clone();
+    let wake: kettle_core::Waker = Arc::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+    let unavailable = || Err(std::io::Error::other("thread unavailable"));
+    let reduced: Watch = Watch::with_worker(wake.clone(), |_, _, _| unavailable());
+    let animations = AnimationsWatch::with_worker(wake, |_, _, _| unavailable());
+    assert_eq!(reduced.reading(), Reading::Unavailable);
+    assert_eq!(animations.reading(), Reading::Unavailable);
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    for (local, expected) in [
+        (Reading::Value(false), Preference::Reduced),
+        (Reading::Value(true), Preference::Normal),
+        (Reading::Unavailable, Preference::Unknown),
+    ] {
+        assert_eq!(
+            Preference::linux(reduced.reading(), || animations.reading(), || local),
+            expected
+        );
+    }
+}
+
 async fn animations_signal(connection: &Connection, enabled: bool) {
     connection
         .emit_signal(

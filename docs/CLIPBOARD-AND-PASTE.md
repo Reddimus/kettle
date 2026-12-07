@@ -99,8 +99,11 @@ read deadline:
 | Format | Limit and fallback behavior |
 | --- | --- |
 | Text | `paste-max-bytes`: 64 MiB by default, 256 MiB at most. |
-| Copied files | 1 MiB and 32 local paths max. HTTP/SFTP links and remote `file:` URIs fall back to plain text; malformed or oversized lists paste nothing and show a notice when `paste-files = on`. |
+| Copied files | 1 MiB, 32 local paths, and 16 KiB per URI. `file:///` and `file://localhost/` name local paths. Lists with links or remote `file:` URIs use the clipboard's text. With `paste-files = off`, a mixed list that also names local files pastes nothing. A malformed list that Kettle receives pastes nothing and shows a notice when `paste-files = on`. |
 | PNG | 64 MiB encoded, capped before pixel allocation at 16,384 px per side and 256 MiB decoded. Images are re-encoded cleanly without source metadata. Unreadable images paste nothing and show a notice. |
+
+If an X11 file-list request fails, Kettle still tries the text format. An X11
+owner may answer a request for any format with its own type.
 
 ### Large pastes
 

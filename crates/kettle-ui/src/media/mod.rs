@@ -543,6 +543,7 @@ impl MediaService {
             .next_deadline()
             .into_iter()
             .chain(self.facts.as_ref().and_then(FactsLane::next_deadline))
+            .chain(self.cards.next_sweep())
             .min()
     }
 

@@ -1294,6 +1294,8 @@ pub(crate) struct WindowState {
     /// Exposed to agents via the ctl API and used as the map key. Never
     /// reused, so an agent holding a seq can't be aliased onto a new window.
     pub(crate) seq: u64,
+    /// Known at creation, before an in-process quick terminal is registered.
+    pub(crate) is_quick_terminal: bool,
     /// Declared BEFORE `window`: the renderer owns the wgpu `Surface` created
     /// from this window, and struct fields drop in declaration order — the
     /// surface must go before the `Arc<Window>` it borrows from.
@@ -1830,9 +1832,10 @@ pub(crate) struct WindowState {
     /// "follow the format", which is how clearing the field restores automatic
     /// titles.
     pub(crate) window_title_override: Option<String>,
-    /// Pane ids whose shell exited + cfg.exit_action requested
-    /// restart. Drained AFTER drain_events; dedup'd on push.
-    pub(crate) pending_pane_restarts: Vec<u64>,
+    /// Panes whose shell exited + cfg.exit_action requested restart, each
+    /// respawned once its `due` passes. Drained AFTER drain_events; dedup'd
+    /// on push.
+    pub(crate) pending_pane_restarts: Vec<PendingPaneRestart>,
     /// Whether a visible-state window has already been shown. Startup creates
     /// the OS window hidden during renderer init, then reveals visible states
     /// once the surface is configured; `window_state = hidden` keeps this true
@@ -2206,6 +2209,7 @@ impl WindowState {
     pub(crate) fn new(seq: u64, mux: Mux) -> Self {
         Self {
             seq,
+            is_quick_terminal: false,
             renderer: None,
             startup_cell: None,
             startup_scale: 1.0,
@@ -3456,4 +3460,13 @@ mod surface_caps_tests {
     fn a_window_state_without_a_window_assumes_no_capabilities() {
         assert!(SurfaceCaps::default().lacks_for(&config(0.5, false), true));
     }
+}
+
+/// A pane `exit-action = restart` respawns, in a new tab, once `due` passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingPaneRestart {
+    pub(crate) pane: u64,
+    pub(crate) due: std::time::Instant,
+    /// The delay this respawn waits, handed to the pane it spawns.
+    pub(crate) backoff: Option<std::time::Duration>,
 }

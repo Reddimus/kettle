@@ -222,9 +222,20 @@ class SessionTests(unittest.TestCase):
                     raise RuntimeError('fixture startup failed')
                 return self
 
+            def json_ctl(self, method, params):
+                if method == 'resize_window':
+                    self.width, self.height = params['width'], params['height']
+                    if live_error == 'fontdb-fallback':
+                        with self.log.open('a') as log:
+                            log.write('Fallback to loading from known font dir paths.\n')
+                    if live_error == 'changed-adapter':
+                        self.log.write_text('renderer: GPU\n')
+                    if live_error == 'capture':
+                        raise runner.DeadlineExpired('fixture capture deadline')
+
             def screenshot(self, path):
-                # A native screenshot would happen here. This fake never writes a PNG.
                 events.append(('screenshot', path.name))
+                smoke.write_image_receipt_fixture(path, self.width, self.height)
                 if live_error == 'during-screenshot':
                     self.log.write_text(CPU_WL_SHM + 'renderer: GPU\n')
 
@@ -237,31 +248,19 @@ class SessionTests(unittest.TestCase):
                 if hasattr(native, 'fixture_exited'):
                     native.fixture_exited()
 
-        smoke = SimpleNamespace(LiveKettle=FakeLive, live_shell_command=lambda *args, **kw: None)
+        smoke = capture.load_live_smoke()
+        smoke.LiveKettle = FakeLive
+        smoke.live_shell_command = lambda *args, **kw: None
         environment = runner.make_environment(capture, session)
         manifest = diagnostics / 'manifest.json'
-
-        def fake_capture(smoke, binary, out, name, language, theme, size, geometry_only=False):
-            cfg = session / 'fixture.cfg'
-            capture.write_config(cfg, language, theme, session / 'shell.sh')
-            with smoke.LiveKettle(binary, cfg, session / 'fixture.log',
-                                  extra_env=capture.private_env(Path(environment['HOME']))) as live:
-                if live_error == 'fontdb-fallback':
-                    with live.log.open('a') as log:
-                        log.write('Fallback to loading from known font dir paths.\n')
-                if live_error == 'changed-adapter':
-                    live.log.write_text('renderer: GPU\n')
-                if live_error == 'capture':
-                    raise runner.DeadlineExpired('fixture capture deadline')
-                live.screenshot(out / f'{name}.{language}.{theme}.{size}.fixture')
-            return out / f'{name}.{language}.{theme}.{size}.fixture'
 
         argv = ['--out', str(root / 'captures'), '--languages', 'en,es',
                 '--themes', 'dark,light', '--sizes', 'default,narrow']
         error = None
         before_env = dict(os.environ)
         before_argv = sys.argv
-        with patch.object(capture, 'capture_state', side_effect=fake_capture), \
+        with patch.dict(capture.SIZES, default=(32, 20), narrow=(16, 20)), \
+                patch.object(capture.time, 'sleep'), \
                 patch.object(runner, 'bounded', lambda seconds: contextlib.nullcontext()), \
                 patch.object(runner, 'file_limit', contextlib.nullcontext), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -273,7 +272,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(dict(os.environ), before_env)
         self.assertIs(sys.argv, before_argv)
         self.assertTrue(native.cleaned)
-        self.assertFalse(list(root.rglob('*.png')))
+        self.assertEqual(len(list((root / 'captures').glob('*.png'))),
+                         sum(event == 'screenshot' for event, _ in events))
         return native, events, json.loads(manifest.read_text()), error, diagnostics
 
     def test_verified_session_reaches_all_80_fixtures_and_retains_native_provenance(self):

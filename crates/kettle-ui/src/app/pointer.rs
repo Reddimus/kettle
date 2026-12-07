@@ -764,7 +764,7 @@ impl App {
         let mode = self
             .pane_mode(ws, pane_id)
             .unwrap_or(kettle_core::TermMode::empty());
-        let (track, sgr) = input::mouse_tracking(mode);
+        let (track, encoding) = input::mouse_tracking(mode);
         if track == input::MouseTracking::Off {
             return MouseReport::Declined;
         }
@@ -803,7 +803,7 @@ impl App {
         if !Self::motion_should_report(motion, last, (row, col)) {
             return MouseReport::Swallowed;
         }
-        let seq = input::mouse_encode(sgr, btn, pressed, motion, col, row, ws.mods);
+        let seq = input::mouse_encode(encoding, btn, pressed, motion, col, row, ws.mods);
         let Some(pane) = ws.mux.panes.get(&pane_id) else {
             return MouseReport::Declined;
         };
@@ -1140,28 +1140,23 @@ pub(crate) struct PaneDrag {
 /// it's easy to hit with the mouse without pixel-perfect aim.
 const SPLIT_SEAM_TOL: f32 = 5.0;
 
-/// Per-pane titlebar hit test (Terminator parity): returns the id of the pane
-/// whose titlebar band contains the click, or `None`. Pure so the hit test
-/// behind `App::pane_at_titlebar_click` can be drift-guarded.
-#[allow(clippy::type_complexity)]
-pub(crate) fn pane_titlebar_hit(
+/// The pane of `mux`'s active tab whose titlebar holds the point, with the
+/// panes laid out over `area` in `style`: the strip [`Mux::layout`] gives
+/// the painter, so a zoomed pane of a split, which keeps its titlebar, takes
+/// presses on it too.
+pub(crate) fn pane_titlebar_at(
+    mux: &Mux,
+    area: Rect,
+    style: LayoutStyle,
     px: f32,
     py: f32,
-    pane_rects: &[(u64, (f32, f32, f32, f32))],
-    title_at_bottom: bool,
-    bar_h: f32,
 ) -> Option<u64> {
-    for (id, (rx, ry, rw, rh)) in pane_rects {
-        let (bar_top, bar_bot) = if title_at_bottom {
-            (*ry + *rh - bar_h, *ry + *rh)
-        } else {
-            (*ry + 1.0, *ry + 1.0 + bar_h)
-        };
-        if px >= *rx && px < *rx + *rw && py >= bar_top && py < bar_bot {
-            return Some(*id);
-        }
-    }
-    None
+    mux.layout(mux.active, area, style)
+        .into_iter()
+        .find_map(|(id, partition)| {
+            let (x, y, w, h) = partition.titlebar?;
+            (px >= x && px < x + w && py >= y && py < y + h).then_some(id)
+        })
 }
 
 /// `pane`'s scrollbar as the renderer paints it this frame: wide while the
@@ -1797,16 +1792,8 @@ pub(super) fn selection_kind(clicks: u8, alt: bool) -> kettle_core::SelectionTyp
     }
 }
 
-/// Pixel distance a held per-pane-titlebar press must move before it becomes a
-/// pane drag rather than a click.
-///
-/// A flat constant, unlike [`tab_reorder_drag_threshold_px`], because the
-/// competing gesture is different: a tab press competes with a reorder along a
-/// strip whose height sets the natural scale, while a titlebar press competes
-/// with "click again to rename". Renaming is the destructive-to-undo one, so the
-/// slop is generous enough that ordinary hand jitter during a double click never
-/// picks the pane up.
-const PANE_DRAG_THRESHOLD_PX: f32 = 12.0;
+/// A titlebar press can drift this many logical points before it starts a drag.
+const PANE_DRAG_THRESHOLD_PT: f32 = 12.0;
 
 pub(super) fn update_pane_drag(ws: &mut WindowState, area: Rect) -> bool {
     if ws.pane_drag.is_none() {
@@ -1815,8 +1802,12 @@ pub(super) fn update_pane_drag(ws: &mut WindowState, area: Rect) -> bool {
     let (cx, cy) = (ws.cursor.x as f32, ws.cursor.y as f32);
     let (ox, oy) = ws.pane_drag.as_ref().map(|d| d.origin).unwrap_or((cx, cy));
     let (dx, dy) = (cx - ox, cy - oy);
+    let scale = ws
+        .window
+        .as_ref()
+        .map_or(ws.startup_scale, |window| window.scale_factor() as f32);
     let live = ws.pane_drag.as_ref().is_some_and(|d| d.live)
-        || (dx * dx + dy * dy).sqrt() > PANE_DRAG_THRESHOLD_PX;
+        || (dx * dx + dy * dy).sqrt() > PANE_DRAG_THRESHOLD_PT * scale;
     let moving = ws.pane_drag.as_ref().map(|d| d.pane);
     // Computed before the &mut borrow below: `pane_rect_at`
     // needs `&ws.mux` and the write needs `&mut ws.pane_drag`.
@@ -2301,7 +2292,8 @@ impl App {
                 .window
                 .as_ref()
                 .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
-            let sb = kettle_render::picker_scrollbar_geometry(&menu, self.menu_cell(ws), scale)?;
+            let sb =
+                kettle_render::picker_scrollbar_geometry(&menu, self.menu_layout_cell(ws), scale)?;
             Some(rect_contains(sb.hit_track, cursor_x, cursor_y))
         })
         .flatten()
@@ -2338,8 +2330,13 @@ impl App {
             && ws.native_pointer.is_some())
         .then(|| {
             let menu = self.picker_menu(ws)?;
-            super::pickers::theme_footer_hover(&menu, &self.ui_text, self.menu_cell(ws), ws.cursor)
-                .map(|_| CursorIcon::Pointer)
+            super::pickers::theme_footer_hover(
+                &menu,
+                &self.ui_text,
+                self.menu_layout_cell(ws),
+                ws.cursor,
+            )
+            .map(|_| CursorIcon::Pointer)
         })
         .flatten();
         // A settled card under the pointer takes a click: the pointing hand.
@@ -2456,27 +2453,11 @@ impl App {
         }
     }
 
-    /// Content area for panes (excludes the tab bar, status bar, and
-    /// passive update banner), in physical pixels.
-    /// Terminator parity: hit-test for a click in any pane's per-pane titlebar region.
-    /// Returns the pane id whose titlebar was clicked, or None if
-    /// the click fell outside titlebar regions. Honors the
-    /// `cfg.show_titlebar` gate + the `cfg.title_at_bottom` flip.
-    /// Used by the click handler to dispatch EditPaneTitle on the
-    /// clicked pane.
+    /// The pane whose titlebar holds the point, as the painter lays it out
+    /// (see [`pane_titlebar_at`]); `None` off every titlebar, and always
+    /// with `show-titlebar` off.
     fn pane_at_titlebar_click(&self, ws: &WindowState, px: f32, py: f32) -> Option<u64> {
-        if !self.cfg.show_titlebar {
-            return None;
-        }
-        let active = ws.mux.active;
-        let rects = ws.mux.leaves(active, self.area(ws));
-        if rects.len() < 2 {
-            // Single-pane tab: titlebar isn't rendered (the renderer's
-            // titlebar gate requires `show_titlebar` and more than one pane).
-            return None;
-        }
-        let bar_h = ws.renderer.as_ref().map(|r| r.cell_h + 6.0).unwrap_or(20.0);
-        pane_titlebar_hit(px, py, &rects, self.cfg.title_at_bottom, bar_h)
+        pane_titlebar_at(&ws.mux, self.area(ws), self.layout_style(ws), px, py)
     }
 
     /// `(row, col)` of the mouse within `rect`.

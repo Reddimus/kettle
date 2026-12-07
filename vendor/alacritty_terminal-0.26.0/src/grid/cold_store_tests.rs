@@ -663,6 +663,13 @@ fn run(seed: u64, steps: usize) -> Reach {
         step(&mut rng, &mut pair, &mut reach);
         let full = pair.step % 16 == 0;
         compare(&pair, full);
+        if full {
+            for grid in [pair.model.grid(), pair.model.primary_grid()] {
+                if let Some(store) = grid.cold_store() {
+                    store.check_invariants();
+                }
+            }
+        }
         let grid = pair.model.primary_grid();
         let cold = grid.cold_store().map_or(0, ColdStore::rows);
         reach.cold_rows_seen += cold;
@@ -896,6 +903,92 @@ fn eviction_at_the_line_cap_parses_a_block_once() {
         stats.layouts_parsed <= 2 * stats.blocks_sealed,
         "a parse per evicted row: {stats:?}"
     );
+}
+
+/// Each output row advances a pinned window through full history. Repeated
+/// reads of the same blocks must stay within the layout and decode budgets.
+#[test]
+fn a_view_pinned_to_the_top_reads_each_new_row_alone() {
+    let cases: [(&str, usize, usize, Caps, bool); 3] = [
+        ("a long line", 100, 1_500, Caps::PRODUCT, true),
+        ("a long line in small blocks", 20, 300, TINY, true),
+        ("short lines", 80, 300, Caps::PRODUCT, false),
+    ];
+    let lines = 4;
+    let mut costly = Vec::new();
+    for (what, columns, history, caps, long) in cases {
+        let mut t = terms(columns, lines, history, 8, caps);
+        let fill: String = (0..history).map(|i| format!("{i}\r\n")).collect();
+        feed(&mut t, &fill);
+        t.0.scroll_display(Scroll::Top);
+        t.1.scroll_display(Scroll::Top);
+        let before = store(&t.1).stats();
+        let rows = 2 * history;
+        for i in 0..rows {
+            let row = if long {
+                format!("{i:x<columns$}")
+            } else {
+                format!("{i} ordinary log entry\r\n")
+            };
+            feed(&mut t, &row);
+        }
+        let s = store(&t.1).stats();
+        let (decoded, parsed, sealed, window) = (
+            s.blocks_decoded - before.blocks_decoded,
+            s.layouts_parsed - before.layouts_parsed,
+            s.blocks_sealed - before.blocks_sealed,
+            s.window_rows - before.window_rows,
+        );
+        let ctx = format!(
+            "{what}: {rows} rows, {window} read by the view, {decoded} blocks decoded, \
+             {parsed} layouts parsed, {sealed} blocks sealed"
+        );
+        assert_eq!(
+            t.1.grid().display_offset(),
+            t.1.grid().history_size(),
+            "{ctx}"
+        );
+        assert!(window >= rows as u64 / 2, "{ctx}");
+        eprintln!("{ctx}");
+        assert!(sealed <= rows as u64 / 2 + 2, "{ctx}");
+        if decoded > sealed + 2 || parsed > 2 * sealed + 2 {
+            costly.push(ctx);
+        }
+        same(&t, what);
+        store(&t.1).check_invariants();
+    }
+    assert!(
+        costly.is_empty(),
+        "blocks decoded or parsed again for each row: {costly:#?}"
+    );
+}
+
+/// Read distinctive rows across block and line boundaries, then reflow the
+/// same history and check the new row numbers against the ordinary grid.
+#[test]
+fn navigating_wrapped_cold_lines_after_reflow() {
+    let mut t = terms(17, 5, 120, 4, TINY);
+    for section in 0..3 {
+        let text: String = (0..75).map(|i| format!(" {section}.{i}\u{754c}")).collect();
+        feed(&mut t, &text);
+        feed(&mut t, "\r\n");
+    }
+    assert!(store(&t.1).stats().blocks_sealed > 16);
+    for width in [17, 11, 23] {
+        t.0.resize(TermSize::new(width, 5));
+        t.1.resize(TermSize::new(width, 5));
+        for scroll in [
+            Scroll::Top,
+            Scroll::PageDown,
+            Scroll::Delta(-19),
+            Scroll::PageUp,
+            Scroll::Bottom,
+        ] {
+            t.0.scroll_display(scroll);
+            t.1.scroll_display(scroll);
+            same(&t, &format!("width {width}, {scroll:?}"));
+        }
+    }
 }
 
 /// A head trim keeps a link whose last cell is the first one left, and

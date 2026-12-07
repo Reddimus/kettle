@@ -168,19 +168,31 @@ impl<S: SettingState> Watch<S> {
         address: Option<String>,
         key: &'static str,
     ) -> Self {
+        Self::with_worker(wake, |state, wake, stopped| {
+            std::thread::Builder::new()
+                .name(format!("kettle-{key}"))
+                .spawn(move || {
+                    future::block_on(future::or(
+                        watch(address.as_deref(), state.as_ref(), &wake, key),
+                        async {
+                            let _ = stopped.recv().await;
+                        },
+                    ));
+                })
+        })
+    }
+
+    fn with_worker(
+        wake: kettle_core::Waker,
+        spawn: impl FnOnce(
+            Arc<S>,
+            kettle_core::Waker,
+            async_channel::Receiver<()>,
+        ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Self {
         let state = Arc::new(S::initial());
-        let worker_state = state.clone();
         let (stop, stopped) = async_channel::bounded(1);
-        let worker = std::thread::Builder::new()
-            .name(format!("kettle-{key}"))
-            .spawn(move || {
-                future::block_on(future::or(
-                    watch(address.as_deref(), worker_state.as_ref(), &wake, key),
-                    async {
-                        let _ = stopped.recv().await;
-                    },
-                ));
-            });
+        let worker = spawn(state.clone(), wake.clone(), stopped);
         match worker {
             Ok(worker) => Self {
                 state,
@@ -189,6 +201,7 @@ impl<S: SettingState> Watch<S> {
             },
             Err(error) => {
                 log::debug!("system appearance setting watcher unavailable: {error}");
+                state.clear(&wake);
                 Self {
                     state,
                     stop: None,

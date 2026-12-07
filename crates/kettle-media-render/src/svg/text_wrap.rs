@@ -12,6 +12,7 @@ const MAX_PROBE_BYTES: usize = 1024 * 1024;
 fn html_segments(text: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0;
+    let bytes = text.as_bytes();
     for (end, opportunity) in unicode_linebreak::linebreaks(text) {
         // Merman's CSS line breaker keeps slash-separated URI/path components
         // together and adds a break after every preserved ASCII space.
@@ -21,8 +22,14 @@ fn html_segments(text: &str) -> Vec<&str> {
         }
         let mut part = start;
         for (offset, c) in text[start..end].char_indices() {
-            if c == ' ' {
-                let next = start + offset + 1;
+            let index = start + offset;
+            // Match Merman's ASCII identifier break and keep numeric signs attached.
+            let numeric_hyphen = c == '-'
+                && index > 0
+                && bytes[index - 1].is_ascii_alphanumeric()
+                && bytes.get(index + 1).is_some_and(u8::is_ascii_digit);
+            if c == ' ' || numeric_hyphen {
+                let next = index + 1;
                 segments.push(&text[part..next]);
                 part = next;
             }
@@ -292,7 +299,7 @@ mod tests {
     fn html_native_failure_unwinds_before_another_token_or_probe() {
         let mut probes = 0;
         let result = html_line(
-            "a b c d e",
+            "A-1-2",
             Some(2.0),
             true,
             |text| {
@@ -311,6 +318,16 @@ mod tests {
             html_line("", None, false, width, || Err(FailureCode::RenderTimeout)),
             Err(FailureCode::RenderTimeout)
         );
+    }
+
+    #[test]
+    fn numeric_hyphen_rows_obey_the_html_row_limit() {
+        let rows = |count| {
+            let label = format!("A-{}12", "1-".repeat(count - 2));
+            html_line(&label, Some(1.0), true, width, || Ok(()))
+        };
+        assert_eq!(rows(MAX_ROWS).unwrap().len(), MAX_ROWS);
+        assert_eq!(rows(MAX_ROWS + 1), Err(FailureCode::RenderResource));
     }
 
     #[test]

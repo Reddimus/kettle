@@ -139,32 +139,48 @@ __kettle_correlation_arm() {
   fi
   return "$__kettle_status"
 }
+# Readline prints every binding line starting with a quote or `#`, so the
+# marker line cannot be one.
+__kettle_correlation_inventory() {
+  bind -m emacs-standard -p; bind -m emacs-standard -s
+  printf '@@X\n'
+  bind -m emacs-standard -X
+}
 __kettle_correlation_install() {
-  local __kettle_map=emacs-standard __kettle_bindings __kettle_binding
+  local __kettle_map=emacs-standard __kettle_bindings __kettle_binding __kettle_keys __kettle_handlers
   [[ $- == *i* ]] || return 1
   [[ -o emacs && ! -o vi ]] || return 1
   # Older Readline cannot enumerate bind -x handlers without replacing them.
   bind -X >/dev/null 2>&1 || return 1
+  # This runs at every prompt. A keymap still identical to the one our last
+  # install left holds our binding and no owner key in its family.
+  __kettle_bindings=$(__kettle_correlation_inventory)
+  if [[ -n $__kettle_correlation_snapshot && $__kettle_bindings == "$__kettle_correlation_snapshot" ]]; then
+    return 0
+  fi
+  # Split outside double quotes, where $'...' needs no extquote.
+  __kettle_keys=${__kettle_bindings%%$'\n'@@X*}
+  __kettle_handlers=${__kettle_bindings#*$'\n'@@X}
   # Macros can have the same text as our callback. Only bind -X proves
   # that the entry invokes shell code, rather than inserting owner text.
-  __kettle_bindings=$(bind -m "$__kettle_map" -p; bind -m "$__kettle_map" -s)
   while IFS= read -r __kettle_binding; do
     case "$__kettle_binding" in
       '"\C-x"'*|'"\C-x\C-k'*) return 1 ;;
     esac
-  done <<< "$__kettle_bindings"
-  __kettle_bindings=$(bind -m "$__kettle_map" -X)
+  done <<< "$__kettle_keys"
   while IFS= read -r __kettle_binding; do
     case "$__kettle_binding" in
       '"\C-x\C-k" "__kettle_correlation_arm"'|'"\C-x\C-k": "__kettle_correlation_arm"') ;;
       '"\C-x"'*|'"\C-x\C-k'*) return 1 ;;
     esac
-  done <<< "$__kettle_bindings"
-  bind -m "$__kettle_map" -x '"\C-x\C-k":__kettle_correlation_arm'
+  done <<< "$__kettle_handlers"
+  bind -m "$__kettle_map" -x '"\C-x\C-k":__kettle_correlation_arm' || return
+  __kettle_correlation_snapshot=$(__kettle_correlation_inventory)
 }
 __kettle_command_token=''
 __kettle_active_token=''
 __kettle_correlation_enabled=0
+__kettle_correlation_snapshot=''
 if __kettle_correlation_install 2>/dev/null; then __kettle_correlation_enabled=1; fi
 __kettle_command_begin() {
   __kettle_active_token=${__kettle_command_token-}

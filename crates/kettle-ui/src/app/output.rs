@@ -1,10 +1,49 @@
 use super::*;
 
-fn apply_pane_exit_action(
+/// A pane that ran for less than this before `exit-action = restart`
+/// respawns it waits for its respawn, so a command that exits at once does
+/// not respawn in a loop.
+const QUICK_EXIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// The first wait after a quick exit, doubled for each quick exit after it.
+const RESTART_BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest wait.
+const RESTART_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The wait before respawning a pane that ran for `lived`, when the
+/// respawn that spawned it waited `previous`: none after a run of a second
+/// or more, otherwise one second, doubling with each quick exit in a row
+/// up to thirty.
+pub(super) fn restart_delay(
+    lived: std::time::Duration,
+    previous: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    (lived < QUICK_EXIT).then(|| {
+        previous.map_or(RESTART_BACKOFF_MIN, |wait| {
+            wait.saturating_mul(2)
+                .clamp(RESTART_BACKOFF_MIN, RESTART_BACKOFF_MAX)
+        })
+    })
+}
+
+/// Hold an exited pane with its output and exit code showing.
+fn hold_exited_pane(pane: &mut Pane, close_on_success: bool) {
+    pane.held = true;
+    // `try_wait` is now safe: the ordered PTY exit (or the bounded
+    // fallback below) has finished consuming output. Cache the status
+    // and release the Unix zombie while the held grid stays visible.
+    pane.exit_code = pane.term.child_exit_code();
+    pane.held_child_reaped = pane.exit_code.is_some();
+    pane.close_on_success = close_on_success;
+    if pane.close_on_success && pane.exit_code == Some(0) {
+        pane.closed = true;
+    }
+}
+
+pub(super) fn apply_pane_exit_action(
     action: kettle_config::ExitAction,
     pane_id: u64,
     pane: &mut Pane,
-    pending_restarts: &mut Vec<u64>,
+    pending_restarts: &mut Vec<PendingPaneRestart>,
 ) {
     if pane.exit_observed {
         return;
@@ -12,23 +51,33 @@ fn apply_pane_exit_action(
     pane.exit_observed = true;
     match action {
         kettle_config::ExitAction::Hold | kettle_config::ExitAction::CloseOnSuccess => {
-            pane.held = true;
-            // `try_wait` is now safe: the ordered PTY exit (or the bounded
-            // fallback below) has finished consuming output. Cache the status
-            // and release the Unix zombie while the held grid stays visible.
-            pane.exit_code = pane.term.child_exit_code();
-            pane.held_child_reaped = pane.exit_code.is_some();
-            pane.close_on_success = action == kettle_config::ExitAction::CloseOnSuccess;
-            if pane.close_on_success && pane.exit_code == Some(0) {
-                pane.closed = true;
-            }
+            hold_exited_pane(pane, action == kettle_config::ExitAction::CloseOnSuccess);
         }
         kettle_config::ExitAction::Restart => {
-            if !pending_restarts.contains(&pane_id) {
-                pending_restarts.push(pane_id);
-                log::info!("exit-action = restart: queued pane {pane_id} for respawn");
+            let lived = pane.spawned_at.elapsed();
+            let backoff = restart_delay(lived, pane.restart_backoff);
+            if !pending_restarts
+                .iter()
+                .any(|restart| restart.pane == pane_id)
+            {
+                pending_restarts.push(PendingPaneRestart {
+                    pane: pane_id,
+                    due: std::time::Instant::now() + backoff.unwrap_or_default(),
+                    backoff,
+                });
+                log::info!(
+                    "exit-action = restart: queued pane {pane_id}, which ran {lived:?}, for \
+                     respawn in {:?}",
+                    backoff.unwrap_or_default()
+                );
             }
-            pane.closed = true;
+            if backoff.is_some() {
+                // The pane stays, its output and exit code showing, until
+                // the respawn is due; closing it first cancels the respawn.
+                hold_exited_pane(pane, false);
+            } else {
+                pane.closed = true;
+            }
         }
         kettle_config::ExitAction::Close => pane.closed = true,
     }
@@ -310,7 +359,7 @@ pub(super) struct PaneEventBatch {
     command_finished_local: Vec<(u64, kettle_core::CommandFinished)>,
     correlated_command_finished_local: Vec<(u64, kettle_core::CorrelatedCommandFinished)>,
     protocol_notifications_local: Vec<(u64, kettle_core::ProtocolNotification)>,
-    pending_restarts_local: Vec<u64>,
+    pending_restarts_local: Vec<PendingPaneRestart>,
     /// A pane's DEC mode 12 (`CSI ?12 h/l`) flipped. The drain has no blink
     /// interval, so its caller restarts the phase.
     cursor_blinking_changed: bool,
@@ -347,7 +396,7 @@ pub(super) fn drain_pane_events(
     // = Restart. Queued during the drain; appended to
     // ws.pending_pane_restarts after the iteration so the
     // post-drain handler can process them with a fresh borrow.
-    let mut pending_restarts_local: Vec<u64> = Vec::new();
+    let mut pending_restarts_local: Vec<PendingPaneRestart> = Vec::new();
     for (&pane_id, pane) in ws.mux.panes.iter_mut() {
         if !pane.held && pane.pty_input_failed() {
             log::error!("closing pane {pane_id}: its PTY input transport failed");
@@ -786,6 +835,11 @@ impl App {
         // process it with a fresh &mut ws.mux borrow. The pane loop above holds a
         // &mut iterator into ws.mux.panes, so spawn_pane can't run there.
         if !pending_restarts_local.is_empty() {
+            ws.pending_pane_restarts.retain(|queued| {
+                !pending_restarts_local
+                    .iter()
+                    .any(|restart| restart.pane == queued.pane)
+            });
             ws.pending_pane_restarts.extend(pending_restarts_local);
         }
     }
@@ -794,11 +848,32 @@ impl App {
         if ws.pending_pane_restarts.is_empty() {
             return;
         }
-        let pane_ids: Vec<u64> = std::mem::take(&mut ws.pending_pane_restarts);
+        let now = std::time::Instant::now();
+        let mux = &ws.mux;
+        let (due, waiting): (Vec<PendingPaneRestart>, Vec<PendingPaneRestart>) =
+            std::mem::take(&mut ws.pending_pane_restarts)
+                .into_iter()
+                // A pane held for a later respawn that the user closed, or
+                // restarted in place, respawns nothing.
+                .filter(|restart| {
+                    mux.panes.get(&restart.pane).is_some_and(|pane| {
+                        restart.backoff.is_none() || (pane.held && !pane.closed)
+                    })
+                })
+                .partition(|restart| restart.due <= now);
+        ws.pending_pane_restarts = waiting;
+        if due.is_empty() {
+            return;
+        }
         let waker = self.waker();
         let (cols, rows) = self.grid_of(ws, self.area(ws));
         let geometry = self.pty_geometry_for_grid(ws, cols, rows);
-        for pane_id in pane_ids {
+        for PendingPaneRestart {
+            pane: pane_id,
+            backoff,
+            ..
+        } in due
+        {
             let restart_info = ws.mux.panes.get(&pane_id).map(|pane| {
                 (
                     pane.argv.clone(),
@@ -818,6 +893,17 @@ impl App {
                 ) {
                     log::warn!("exit-action = restart: spawn failed for pane {pane_id}: {error}");
                 } else {
+                    // A pane held for its respawn gives way to it.
+                    if let Some(pane) = ws.mux.panes.get_mut(&pane_id) {
+                        pane.closed = true;
+                    }
+                    if let Some(pane) = ws
+                        .mux
+                        .active_focus()
+                        .and_then(|id| ws.mux.panes.get_mut(&id))
+                    {
+                        pane.restart_backoff = backoff;
+                    }
                     self.note_focus_change(ws, pre);
                     self.fire_tab_add_event(ws);
                 }

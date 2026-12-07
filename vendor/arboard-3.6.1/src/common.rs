@@ -11,6 +11,10 @@ and conditions of the chosen license apply to this file.
 #[cfg(feature = "image-data")]
 use std::borrow::Cow;
 
+/// Maximum accepted byte length of a Linux clipboard or drop URI list.
+#[cfg(any(test, unix))]
+pub const FILE_URI_LIST_MAX_BYTES: usize = 1024 * 1024;
+
 /// An error that might happen during a clipboard operation.
 ///
 /// Note that both the `Display` and the `Debug` trait is implemented for this type in such a way

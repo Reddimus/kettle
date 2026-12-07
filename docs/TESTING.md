@@ -792,7 +792,13 @@ An adapter-less host can skip GPU coverage, so inspect the test output.
 A passing Cargo summary with a skip is reduced coverage.
 Real-decoder tests in `kettle-media-native` and `kettle-media-worker` pass
 without running when no trusted ffmpeg is installed. On Linux, the HEIF and
-AVIF still tests also need ffmpeg 7.1 or later.
+AVIF still tests need ffmpeg 7.1 or later. The two-image HEIF fixture checks
+primary selection, rotation and reflection by all four corners. The grid
+fixture checks whole-image assembly on ffmpeg 8.1 or later and the
+unsupported-decoder result on older releases. Two single-tile fixtures
+check a 64x64 full-frame tile and a cropped, transformed tile. ImageIO draws
+both. FFmpeg draws the full-frame tile when the probe supports grid
+transforms and returns `CodecUnavailable` for the cropped fixture.
 Native decoder deadline fixtures use isolated children with held input pipes
 and a 30-second fail-safe; the tested deadline remains 300 ms.
 
@@ -1306,8 +1312,9 @@ table (text and image, image alone, local, remote and malformed file lists,
 `x-special/gnome-copied-files`), `paste-files = off` against the text copy of
 the paths, each read's cap against a source that never ends, a stalled source
 against the deadline, and reading and writing a PRIMARY channel. They run on
-macOS too. `wayland::uri_list` tests cover the local, foreign and malformed
-classes; `paste_image::source_tests` cover the PNG header read, the decode
+macOS too. The vendored arboard `file_uri_list` tests cover the local,
+foreign and malformed classes, and the Xvfb test reads a `localhost` URI
+from an X11 clipboard owner. `paste_image::source_tests` cover the PNG header read, the decode
 limits against an oversize header and a decompression bomb, re-encoding, and
 the `0600` file in its `0700` directory. On Linux, `wayland::native::selection`
 tests cover a bridge without the primary-selection protocol. These tests do
@@ -1438,7 +1445,8 @@ keys), and captures it with `kettle ctl screenshot`, which renders the
 window's own frame without the desktop or other windows. Add
 `--languages en,es`, `--themes dark,light` and `--sizes default,narrow` for
 the full matrix; files are named `state.language.theme.size.png` under
-`target/ui-states`.
+`target/ui-states`. Capture-only runs validate each Kettle RGBA PNG and its
+requested physical dimensions without Pillow.
 
 `--compare DIR` checks each capture against the PNG of the same name in
 `DIR`: a pixel differs when a channel moves by more than
@@ -1471,12 +1479,14 @@ The real runner lifecycle also handles 240 synthetic adopted PTY exits across
 80 cases, bursts above 32, failure cleanup, and nested subreaper scopes.
 It runs in `gauntlet` and the CI matrix without starting Kettle or Weston.
 
-On macOS CI, `--geometry-only` runs all ten states in English/Spanish,
-dark/light and default/narrow sizes, saving `*.geometry.json` and
+On macOS CI, `--geometry-only --geometry-height 640` runs all ten states in
+English/Spanish and dark/light at 1280x640 and 640x640, saving `*.geometry.json` and
 `ui-states.json` under `target/ui-state-geometry`. It asserts positive in-bounds
-content and terminal rectangles, pane count/focus and split separation, tab
+content and terminal rectangles on a surface of exactly the requested physical
+size at any backing scale, pane count/focus and split separation, tab
 count/active state and titlebar clearance, the expected modal, picker rows and
-no-match state, Settings rows/search bounds and a Reset chip inside its row
+no-match state, visible Appearance group headings, paired choice-chip end zones,
+Settings rows/search bounds and a Reset chip inside its row
 (the fixture's theme line changes the focused Appearance row), and Search
 controls, match state and reserved space. Geometry failures return nonzero
 and retain the offending JSON. This mode needs a native graphical session and
@@ -1550,9 +1560,10 @@ package versions, private environment, font inventory/hashes, GPU diagnostics,
 Weston backend/renderer/version, fixture logs and PID/wait/ps receipts. Private
 scratch directories are removed after success and retained on failure; their
 paths are in the manifest. Output, baseline and diagnostics directories must
-be disjoint. When `tests/ui-states/linux` exists, CI compares against it;
-otherwise it explicitly reports capture-only operation. Do not mix baselines
-from different compositors/font environments.
+be disjoint. Linux CI always compares with `tests/ui-states/linux` at
+1280x820 and 640x820. An absent directory or missing baseline fails the gate.
+Omit `--compare` for a local capture-only run. Keep baselines from different
+compositor and font environments separate.
 
 The initial 80 Linux baselines are checked in under `tests/ui-states/linux`.
 [Their provenance](../tests/ui-states/README.md) records hosted CI run
@@ -1782,10 +1793,11 @@ A not-yet-published asset can skip that online part.
 Record that separately from the local install/uninstall result.
 
 `just package-templates` checks source rendering on a feature branch.
-Its hermetic tests compare installed license bytes for Homebrew, Arch, and the
-common Nix install hook, which also installs LICENSE and NOTICE. Nix's `tokyonight-license` flake check
-compares the final store files on both supported platforms. A Linux packaging
-fixture checks that NOTICE includes the complete license for existing updaters.
+Its fixtures check the complete theme and font licenses in the NOTICE staged
+for Linux, macOS, and the common Nix install hook. They compare installed
+license files for those layouts, Homebrew, and Arch. The Linux archive also
+includes the full TokyoNight license in NOTICE for existing updaters. Nix's
+`tokyonight-license` flake check compares that license in the final store files.
 Installer tests cover recorded license replacement and removal, and reject
 linked sources and destinations. The Linux updater transaction test compares
 installed license bytes with the verified archive and checks their provenance;
@@ -2071,12 +2083,13 @@ function and an autoloadable user function, including the defining shell's
 own PID, stale inherited values, and export to sh children. It also checks
 that a zsh alias leaves an empty marker and a fish abbreviation does not
 suppress Kettle's function. Rust reader tests cover PID mismatches in child
-shells. Its fish checks run only when fish is installed; the CI fish job exercises
-Fish 3.7, 4.2 and 4.9, and the Linux build job also installs fish. A real ccx
-run and real card delivery end to end through a user wrapper are not part of
-CI. The [manual ccx acceptance](#ccx-entry-script-acceptance) records the
-verified entry recipe and tested versions; that scoped result does not make
-CI exercise the live integration.
+shells. The shell path tests verify that piped Codex fixtures cannot inherit
+the runner's controlling terminal. Fish checks run only when fish is installed.
+The CI fish job exercises Fish 3.7, 4.2 and 4.9, and the Linux build job also
+installs fish. A real ccx run and real card delivery end to end through a user
+wrapper are not part of CI. The [manual ccx acceptance](#ccx-entry-script-acceptance)
+records the verified entry recipe and tested versions; that scoped result does
+not make CI exercise the live integration.
 
 The drift guard classifies every option and subcommand in the captured Claude
 Code 2.1.317 `claude --help`, and reads each option's arity from its
@@ -2793,8 +2806,8 @@ root-cause explanation for earlier unidentified intermittent failures.
   Show in Finder (macOS) or Show in Folder (GNOME) from its card's menu and the
   viewer's `↗`. The file manager must open its folder with that file selected.
 - [ ] Show an iPhone HEIC photo, which is a grid of tiles, and an AVIF: on
-  macOS, and on Linux with ffmpeg 7.1 or later. With an older ffmpeg each must
-  show as a file card whose viewer says which decoder is missing.
+  macOS, and on Linux with ffmpeg 8.1 or later. Older ffmpeg releases
+  show a file card for the grid. Untiled stills need ffmpeg 7.1 or later.
 
 ### Window system and appearance
 
@@ -2961,7 +2974,9 @@ Linux adds these checks inside `build`:
 
 macOS adds these checks inside `build`:
 
-- Comparator scoring, standing-method, and A/V-sync self-tests.
+- Comparator scoring, standing-method, and A/V-sync self-tests. The
+  [A/V-sync fixtures](../scripts/perf/README.md#macos-av-sync) cover missing
+  clicks and flashes at seek boundaries and unavailable output latency.
 - Release AppIcon compilation through the Xcode-selection helper.
 - Update-manifest and release-script fixtures, including native-only cases.
 - Package-manifest and media-installation fixtures.
@@ -3588,6 +3603,19 @@ Readline 5.2 and 5.3. Function and macro inventories are checked separately
 from shell callbacks: an owner macro containing the same text as the callback
 stays owned. The positive fixture installs the integration and revalidates it
 across repeated prompts; it fails with the old colon-rejecting guard.
+
+The re-scan fixture runs the Bash, Zsh and Fish prompt hooks three times with a
+counter around the shell's binding command. Unchanged bindings must not be
+installed again after the first prompt. An unrelated owner binding costs one
+reinstall, after which prompts skip it again, and a reserved chord the owner
+binds must bring `kettle=0` at the following prompt. Bash 3.2 has no `bind -X`
+and skips it. Zsh also restores a deleted or replaced Kettle widget on the
+next prompt, even when its key binding is unchanged.
+
+The PowerShell prompt-handler fixture counts `Where-Object` calls and
+key-handler reads through function proxies: one prompt reads the handlers
+once, filters none through a pipeline, and publishes key masks 0 to 3 for the
+four Tab and Shift+Tab ownership combinations.
 
 The Bash widget fixture runs a `bind -x` key at the prompt and then a command,
 and requires the one 133;C to come with the command. It starts the shell with

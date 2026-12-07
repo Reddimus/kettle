@@ -114,12 +114,12 @@ pub(crate) fn completion_text_damage_key(
 }
 
 /// Text overlays whose content can change without a structural damage key.
-/// Completion rows are deliberately absent: their geometry and source-string
-/// keys catch each meaningful edge without reshaping on a cursor blink.
+/// Completion rows and pane statuses are deliberately absent: their text and
+/// text-area keys catch each meaningful edge without reshaping on a cursor
+/// blink.
 pub(crate) fn text_overlay_requires_continuous_prepare(overlay: &Overlay) -> bool {
     overlay.search.is_some()
         || !overlay.hint_labels.is_empty()
-        || !overlay.pane_statuses.is_empty()
         || overlay.ime_preedit.is_some()
         || overlay.ssh_query.is_some()
         || overlay.palette_query.is_some()

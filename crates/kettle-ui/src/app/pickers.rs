@@ -490,17 +490,20 @@ pub(super) fn palette_view_entries(
     entries
 }
 
-/// The command Enter runs: the one ranked at `selected` among `entries`, which
-/// is the row the painter shows there. `None` past the last match.
+/// The command Enter runs: the one ranked at `selected` among `entries`,
+/// held to the last match as the painter holds the highlight, so Enter runs
+/// the row shown even after a reload shortened the list under the
+/// selection. `None` when nothing matches.
 pub(super) fn palette_enter_action(
     query: &str,
     selected: usize,
     entries: &[kettle_config::palette::PaletteEntry],
     tr: &kettle_i18n::Translator,
 ) -> Option<Action> {
-    kettle_config::palette::rank_entries(query, entries, tr)
-        .get(selected)
-        .map(|&index| entries[index].action.clone())
+    let ranked = kettle_config::palette::rank_entries(query, entries, tr);
+    let last = ranked.len().checked_sub(1)?;
+    let index = ranked[selected.min(last)];
+    Some(entries[index].action.clone())
 }
 
 /// What a screen reader hears after a palette command's name: its shortcut
@@ -2244,7 +2247,7 @@ impl App {
             &self.ui_text,
             self.update_notice().as_ref(),
             surface,
-            self.menu_cell(ws),
+            self.menu_layout_cell(ws),
             (
                 self.overlay_text_cell_width(ws),
                 self.overlay_text_line_height(ws),
@@ -2261,7 +2264,7 @@ impl App {
             ws.picker_scrollbar_drag = None;
             return false;
         }
-        let cell = self.menu_cell(ws);
+        let cell = self.menu_layout_cell(ws);
         let Some(menu) = self.picker_menu(ws) else {
             ws.picker_scrollbar_drag = None;
             return false;
@@ -2287,7 +2290,7 @@ impl App {
         if ws.context_menu.is_some() {
             return false;
         }
-        let cell = self.menu_cell(ws);
+        let cell = self.menu_layout_cell(ws);
         let Some(menu) = self.picker_menu(ws) else {
             return false;
         };

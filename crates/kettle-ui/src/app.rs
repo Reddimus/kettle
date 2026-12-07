@@ -42,8 +42,8 @@ use crate::mux::{
 };
 use crate::pane_partition::{LayoutStyle, PanePartition};
 use crate::window_state::{
-    DpiResizeAction, DpiResizeEvent, FrameRecoveryAction, FrameRecoveryPoll, TitlebarStrip,
-    WindowState, track_consumed_key_release, track_terminal_key_press,
+    DpiResizeAction, DpiResizeEvent, FrameRecoveryAction, FrameRecoveryPoll, PendingPaneRestart,
+    TitlebarStrip, WindowState, track_consumed_key_release, track_terminal_key_press,
 };
 
 /// This file and the production modules in `app/`, as one text, for the

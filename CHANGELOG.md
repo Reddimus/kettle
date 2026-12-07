@@ -20,12 +20,29 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- HEIF and AVIF previews now use the designated primary picture and apply
+  the rotation and reflection reported for it. The FFmpeg decoder needs
+  version 8.1 or later for multi-tile photos. Older releases could stretch
+  one tile across the whole preview.
+- On macOS, a failed or cancelled AVFoundation property load now stops
+  the preview before Kettle reads the unavailable video properties.
 - A self-update download that took longer than 20 seconds failed, so a slow
   connection could never update. Each download now gets 20 seconds plus one
   second per 64 KiB of its signed size.
 - An unusable update lock could stop a managed install from launching, even
   for `--version` or `kettle ctl`. Kettle now skips startup recovery when it
   cannot acquire the lock. `kettle update` still reports the lock error.
+- Prompts in bash, zsh, fish and PowerShell no longer re-scan every key
+  binding. Bash, zsh and fish re-read and parsed the whole keymap and
+  re-installed Kettle's command-correlation keys at each prompt, so that a
+  key the user bound later would turn correlation off. They now compare
+  one capture of the keymap with the one taken after the last install, and
+  check again only when it changed. PowerShell read its key handlers twice
+  and filtered them through two pipelines; it now reads them once and uses
+  a loop. Under load on macOS, the prompt hook now takes about 2.8 ms
+  instead of 7.7 ms in bash, 1.6 ms instead of 8.1 ms in zsh, 1.1 ms
+  instead of 8 to 12 ms in fish, and 0.7 ms instead of 2.0 ms in
+  PowerShell.
 - On Linux, a `kettle_run` call with an empty working directory returned
   exit 2 without a diagnostic. It now returns exit 125 and reports the
   invalid directory.
