@@ -3,6 +3,7 @@ fn input_rejection_feedback_is_visible_but_throttled() {
     let now = std::time::Instant::now();
     assert!(input_rejection_message(PaneInputResult::Queued).is_none());
     assert!(input_rejection_message(PaneInputResult::ReadOnly).is_none());
+    assert!(input_rejection_message(PaneInputResult::Exited).is_none());
     assert!(input_rejection_message(PaneInputResult::Backpressured).is_some());
     assert!(should_notify_input_rejection(
         None,

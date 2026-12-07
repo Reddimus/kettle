@@ -1009,7 +1009,7 @@ impl App {
                     .unwrap_or(PaneInputResult::Queued);
                 self.report_input_result(result);
                 Self::dismiss_media_paste_receipt_after_input(ws, wheel_pane, result);
-                if result != PaneInputResult::ReadOnly {
+                if !matches!(result, PaneInputResult::ReadOnly | PaneInputResult::Exited) {
                     return true;
                 }
             }

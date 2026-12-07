@@ -22,6 +22,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 - Settings search clears the previous row's footer note and accessible Reset
   label when the query matches nothing.
+- Control requests to a pane held open after its process exits now return
+  `exited` and point to Restart and Close. `list_panes` reports the exit status.
 - A config line with an empty key, such as `= 14`, was dropped without a
   diagnostic, so `kettle --check-config` reported no issues. It is now
   reported as `missing key`, like a line with no `=`.

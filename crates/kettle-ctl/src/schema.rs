@@ -135,6 +135,27 @@ mod tests {
         assert_eq!(codes, expected);
     }
 
+    #[test]
+    fn list_panes_accepts_optional_exit_status() {
+        let definition = "/$defs/list_panes_result";
+        let mut result = json!({
+            "snapshot": "snapshot", "next_cursor": null, "truncated": false, "total": 1,
+            "panes": [{
+                "id": 1, "window": 1, "tab": 0, "title": "shell", "cwd": null,
+                "cols": 80, "rows": 24, "focused": true, "argv": ["sh"],
+                "child_pid": null, "agent_attached": false, "read_only": false,
+                "media_shelf": []
+            }]
+        });
+        assert!(valid(definition, &result));
+        for exit_code in [json!(7), Value::Null] {
+            result["panes"][0]["exited"] = json!({"exit_code": exit_code});
+            assert!(valid(definition, &result));
+        }
+        result["panes"][0]["exited"] = json!({"exit_code": -1});
+        assert!(!valid(definition, &result));
+    }
+
     /// What the server answers validates: every kind of `show` result, every
     /// failure a `show` can end in, every protocol error, in their envelopes.
     #[test]

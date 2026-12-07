@@ -1964,7 +1964,7 @@ fn a_lane_holding_the_keyboard_is_wired_as_a_modal() {
         "} else if ws.preview_focus.is_some() { KeyModal::Preview } else { return None; })",
         "KeyModal::Preview => TextModal::Preview,",
         "TextModal::Preview => self.preview_focus_key(ws, key, false),",
-        "if self.preview_holds_keyboard(ws, pane) { return Response::err(req.id, ec::BUSY, PREVIEW_HOLDS_KEYBOARD); } let Some(p) = Self::ctl_pane_ref(ws, &self.windows, pane) else {",
+        "if self.preview_holds_keyboard(ws, pane) { return Response::err(req.id, ec::BUSY, PREVIEW_HOLDS_KEYBOARD); }",
         "if ws.preview_focus.is_some() && matches!( ime, winit::event::Ime::Preedit(..) | winit::event::Ime::Commit(_) ) { return; }",
         "window.set_ime_allowed(ws.preview_focus.is_none());",
         "// The keyboard goes back to the terminal. self.exit_preview_focus(ws);",
@@ -2412,6 +2412,12 @@ fn run_command_respects_preview_keyboard_ownership_in_each_window() {
     let guard = run
         .find("self.preview_holds_keyboard(ws, pane)")
         .expect("run_command must reject preview-owned keyboard input");
+    let input_pane = run
+        .find("Self::ctl_input_pane_ref(ws, &self.windows, pane)")
+        .expect("run_command must reject an exited pane");
+    assert!(input_pane < guard);
+    assert!(input_pane < run.find("self.pending_runs.contains_key(&pane)").unwrap());
+    assert!(input_pane < run.find("p.term.idle_command_generation()").unwrap());
     assert!(guard < run.find("expect_correlated_command(").unwrap());
     assert!(guard < run.find("p.feed_input(&input)").unwrap());
     assert!(

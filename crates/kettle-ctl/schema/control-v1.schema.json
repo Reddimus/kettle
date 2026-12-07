@@ -706,6 +706,7 @@
         "bad_params",
         "no_such_pane",
         "read_only",
+        "exited",
         "display_only",
         "display_disabled",
         "busy",
@@ -1683,6 +1684,24 @@
                   },
                   "read_only": {
                     "type": "boolean"
+                  },
+                  "exited": {
+                    "type": "object",
+                    "description": "Present when the pane is held open after its process exits.",
+                    "properties": {
+                      "exit_code": {
+                        "description": "The process exit code, or null while the status is pending.",
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/u32"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": ["exit_code"]
                   },
                   "media_shelf": {
                     "type": "array",

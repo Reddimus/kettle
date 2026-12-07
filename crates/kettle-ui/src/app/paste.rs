@@ -2110,11 +2110,8 @@ pub(super) fn paste_text_into_target(
 ) -> Option<PaneInputResult> {
     let id = target?;
     let pane = mux.panes.get_mut(&id)?;
-    if pane.pty_input_failed() {
-        return Some(PaneInputResult::Failed);
-    }
-    if pane.read_only {
-        return Some(PaneInputResult::ReadOnly);
+    if let Some(result) = pane.input_refusal() {
+        return Some(result);
     }
     let bracketed = *modes.get(&id)?;
     let bytes = input::paste_payload(text, bracketed);

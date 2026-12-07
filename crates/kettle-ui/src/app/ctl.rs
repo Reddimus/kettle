@@ -655,7 +655,7 @@ impl App {
                     .as_ref()
                     .map(|c| c.pane_is_attached(id))
                     .unwrap_or(false);
-                panes.push(serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": id,
                     "window": ws.seq,
                     "tab": ti,
@@ -673,7 +673,11 @@ impl App {
                     "read_only": pane.read_only,
                     // What `show` put on this pane's shelf, newest first.
                     "media_shelf": crate::media::shelf_report(&pane.media_shelf),
-                }));
+                });
+                if pane.held {
+                    entry["exited"] = serde_json::json!({"exit_code": pane.exit_code});
+                }
+                panes.push(entry);
             }
         }
     }
@@ -2998,15 +3002,13 @@ impl App {
         let Some(text) = req.params.get("text").and_then(|v| v.as_str()) else {
             return Response::err(req.id, ec::BAD_PARAMS, "missing 'text' string");
         };
+        let p = match Self::ctl_input_pane_ref(ws, &self.windows, pane) {
+            Ok(pane) => pane,
+            Err((code, message)) => return Response::err(req.id, code, message),
+        };
         if self.preview_holds_keyboard(ws, pane) {
             return Response::err(req.id, ec::BUSY, PREVIEW_HOLDS_KEYBOARD);
         }
-        let Some(p) = Self::ctl_pane_ref(ws, &self.windows, pane) else {
-            return Response::err(req.id, ec::NO_SUCH_PANE, "pane vanished");
-        };
-        // An agent acts as the user — the per-pane read-only
-        // toggle (Terminator parity) blocks it like any other input, with an
-        // explicit error instead of a silent drop.
         let result = p.feed_input(text.as_bytes());
         if let Some((code, message)) = ctl_input_error(result) {
             return Response::err(req.id, code, message);
@@ -3058,14 +3060,15 @@ impl App {
             Ok(parsed) => parsed,
             Err(message) => return Response::err(req.id, ec::BAD_PARAMS, message),
         };
+        let p = match Self::ctl_input_pane_ref(ws, &self.windows, pane) {
+            Ok(pane) => pane,
+            Err((code, message)) => return Response::err(req.id, code, message),
+        };
         // The user gave the keyboard to a preview in that window: nothing
         // is typed into it until they take it back.
         if self.preview_holds_keyboard(ws, pane) {
             return Response::err(req.id, ec::BUSY, PREVIEW_HOLDS_KEYBOARD);
         }
-        let Some(p) = Self::ctl_pane_ref(ws, &self.windows, pane) else {
-            return Response::err(req.id, ec::NO_SUCH_PANE, "pane vanished");
-        };
         let mut bytes = Vec::new();
         let mut encoded_keys = Vec::with_capacity(parsed.len());
         for (token, mods, key) in &parsed {
@@ -3199,6 +3202,22 @@ impl App {
             .or_else(|| windows.values().find_map(|w| w.mux.panes.get(&id)))
     }
 
+    pub(super) fn ctl_input_pane_ref<'a>(
+        ws: &'a WindowState,
+        windows: &'a std::collections::BTreeMap<u64, WindowState>,
+        id: u64,
+    ) -> Result<&'a Pane, (&'static str, &'static str)> {
+        let pane = Self::ctl_pane_ref(ws, windows, id).ok_or((
+            kettle_ctl::protocol::error_codes::NO_SUCH_PANE,
+            "pane vanished",
+        ))?;
+        // Reject before preview, pending-command or shell-mode checks.
+        if pane.held {
+            return Err(CTL_INPUT_EXITED);
+        }
+        Ok(pane)
+    }
+
     /// Mark `conn_id` attached to `pane` + fire the badge transition once.
     pub(super) fn ctl_attach(&mut self, ws: &mut WindowState, conn_id: u64, pane: u64) {
         let newly = self
@@ -3303,6 +3322,13 @@ impl App {
                 return;
             }
         };
+        let p = match Self::ctl_input_pane_ref(ws, &self.windows, pane) {
+            Ok(pane) => pane,
+            Err((code, message)) => {
+                let _ = reply.send(Response::err(req.id, code, message));
+                return;
+            }
+        };
         if self.preview_holds_keyboard(ws, pane) {
             let _ = reply.send(Response::err(req.id, ec::BUSY, PREVIEW_HOLDS_KEYBOARD));
             return;
@@ -3315,22 +3341,13 @@ impl App {
             ));
             return;
         }
-        let command_generation = match Self::ctl_pane_ref(ws, &self.windows, pane) {
-            Some(p) => match p.term.idle_command_generation() {
-                Some(generation) => generation,
-                None => {
-                    let _ = reply.send(Response::err(
-                        req.id,
-                        ec::BUSY,
-                        self.ui_text.text(kettle_i18n::Text::CtlRunCommandBusy),
-                    ));
-                    return;
-                }
-            },
-            None => {
-                let _ = reply.send(Response::err(req.id, ec::NO_SUCH_PANE, "pane vanished"));
-                return;
-            }
+        let Some(command_generation) = p.term.idle_command_generation() else {
+            let _ = reply.send(Response::err(
+                req.id,
+                ec::BUSY,
+                self.ui_text.text(kettle_i18n::Text::CtlRunCommandBusy),
+            ));
+            return;
         };
         let timeout_s = req
             .params
@@ -3339,21 +3356,12 @@ impl App {
             .unwrap_or(15.0)
             .clamp(0.1, 600.0);
         // Include evicted rows so the anchor survives a full scrollback ring.
-        let start_line = Self::ctl_pane_ref(ws, &self.windows, pane)
-            .and_then(|p| {
-                let term = p.term.term.lock().ok()?;
-                let grid = term.grid();
-                Some(
-                    grid.history_origin()
-                        .saturating_add(grid.history_size() as u64)
-                        .saturating_add(grid.cursor.point.line.0.max(0) as u64),
-                )
-            })
-            .unwrap_or(0);
-        let Some(p) = Self::ctl_pane_ref(ws, &self.windows, pane) else {
-            let _ = reply.send(Response::err(req.id, ec::NO_SUCH_PANE, "pane vanished"));
-            return;
-        };
+        let start_line = p.term.term.lock().map_or(0, |term| {
+            let grid = term.grid();
+            grid.history_origin()
+                .saturating_add(grid.history_size() as u64)
+                .saturating_add(grid.cursor.point.line.0.max(0) as u64)
+        });
         if p.read_only {
             let (code, message) = ctl_input_error(PaneInputResult::ReadOnly)
                 .expect("read-only input is always rejected");
@@ -3853,6 +3861,11 @@ pub(super) fn ctl_mouse_button(params: &serde_json::Value) -> std::result::Resul
     }
 }
 
+const CTL_INPUT_EXITED: (&str, &str) = (
+    kettle_ctl::protocol::error_codes::EXITED,
+    "The pane's process has exited. Use Restart (Enter) or Close (Esc).",
+);
+
 pub(super) fn ctl_input_error(result: PaneInputResult) -> Option<(&'static str, &'static str)> {
     use kettle_ctl::protocol::error_codes as ec;
     match result {
@@ -3865,6 +3878,7 @@ pub(super) fn ctl_input_error(result: PaneInputResult) -> Option<(&'static str, 
             ec::READ_ONLY,
             "pane is read-only (user toggled 'Read only')",
         )),
+        PaneInputResult::Exited => Some(CTL_INPUT_EXITED),
         PaneInputResult::Backpressured => Some((
             ec::BUSY,
             "pane input is backpressured; no bytes were sent (retry later)",
