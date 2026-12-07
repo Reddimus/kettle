@@ -232,6 +232,33 @@ fn ctl_wheel_lines_send_a_report_per_detent() {
 }
 
 #[test]
+fn control_input_distinguishes_live_read_only_and_exited_panes() {
+    let (mux, panes) = title_test_tab_mux(1);
+    let id = panes[0];
+    let mut ws = WindowState::new(1, mux);
+    let windows = Default::default();
+    let errors = |pane: &crate::mux::Pane| {
+        [pane.feed_input(b"x"), pane.feed_key_inputs(&[vec![b'\r']])].map(ctl_input_error)
+    };
+
+    assert_eq!(errors(App::ctl_input_pane_ref(&ws, &windows, id).unwrap()), [None; 2]);
+    ws.mux.panes.get_mut(&id).unwrap().read_only = true;
+    assert_eq!(
+        errors(App::ctl_input_pane_ref(&ws, &windows, id).unwrap()),
+        [Some(("read_only", "pane is read-only (user toggled 'Read only')")); 2]
+    );
+    let pane = ws.mux.panes.get_mut(&id).unwrap();
+    pane.read_only = false;
+    pane.held = true;
+    let exited = (
+        "exited",
+        "The pane's process has exited. Use Restart (Enter) or Close (Esc).",
+    );
+    assert_eq!(errors(pane), [Some(exited); 2]);
+    assert_eq!(App::ctl_input_pane_ref(&ws, &windows, id).err(), Some(exited));
+}
+
+#[test]
 fn run_command_ignores_queued_completion_from_before_submission() {
     use super::{PendingRun, take_pending_run};
     let (reply, replies) = crossbeam_channel::bounded(1);

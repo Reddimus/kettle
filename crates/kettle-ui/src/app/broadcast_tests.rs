@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::tests::spawn_test_pane;
+use crate::app::tests::{spawn_test_pane, title_test_split_mux};
 use crate::mux::Dir;
 use kettle_config::BroadcastDefault;
 
@@ -686,6 +686,23 @@ fn another_window_is_read_against_the_focused_window_in_hand() {
         focused_window_scope(1, 2, &focused, |seq| windows.get(&seq)),
         Some(&BroadcastScope::Off)
     );
+}
+
+#[test]
+fn broadcast_paste_reports_exited_recipients() {
+    let (mut mux, held, live) = title_test_split_mux();
+    mux.broadcast = BroadcastScope::Tab;
+    mux.panes.get_mut(&held).unwrap().held = true;
+    let modes = std::collections::HashMap::from([(live, false)]);
+    let paths = [std::path::PathBuf::from("example.txt")];
+    for delivery in [
+        mux.broadcast_paste_delivery("example", Some(held), &modes),
+        mux.broadcast_paste_paths_delivery(&paths, false, 4096, Some(held)),
+    ] {
+        assert_eq!(delivery.result, PaneInputResult::Exited);
+        assert!(delivery.accepted);
+        assert!(!delivery.receipt_accepted);
+    }
 }
 
 /// Screen readers hear the role after the pane's name, in both languages;

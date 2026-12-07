@@ -213,6 +213,7 @@ fn pane_environment(config: &Config, pane_id: u64, kettle_pid: u32) -> Vec<(Stri
 pub enum PaneInputResult {
     Queued,
     ReadOnly,
+    Exited,
     KeyboardLocked,
     Backpressured,
     Oversize,
@@ -246,13 +247,14 @@ impl PaneInputResult {
     /// broadcast merges results from several muxes in `App`.
     pub(crate) fn merge(self, other: Self) -> Self {
         use PaneInputResult::{
-            Backpressured, Failed, KeyboardLocked, Oversize, PathNotTyped, Queued, ReadOnly,
+            Backpressured, Exited, Failed, KeyboardLocked, Oversize, PathNotTyped, Queued, ReadOnly,
         };
         match (self, other) {
             (Failed, _) | (_, Failed) => Failed,
             (PathNotTyped, _) | (_, PathNotTyped) => PathNotTyped,
             (Oversize, _) | (_, Oversize) => Oversize,
             (Backpressured, _) | (_, Backpressured) => Backpressured,
+            (Exited, _) | (_, Exited) => Exited,
             (ReadOnly, _) | (_, ReadOnly) => ReadOnly,
             (KeyboardLocked, _) | (_, KeyboardLocked) => KeyboardLocked,
             _ => Queued,
@@ -331,8 +333,10 @@ impl PaneInputDelivery {
     }
 }
 
-fn pane_input_policy(failed: bool, read_only: bool) -> Option<PaneInputResult> {
-    if failed {
+fn pane_input_policy(failed: bool, read_only: bool, held: bool) -> Option<PaneInputResult> {
+    if held {
+        Some(PaneInputResult::Exited)
+    } else if failed {
         Some(PaneInputResult::Failed)
     } else if read_only {
         Some(PaneInputResult::ReadOnly)
@@ -787,6 +791,7 @@ impl PtyInputQueue {
                 }
             }
             PaneInputResult::ReadOnly
+            | PaneInputResult::Exited
             | PaneInputResult::KeyboardLocked
             | PaneInputResult::PathNotTyped
             | PaneInputResult::Failed => {}
@@ -1327,10 +1332,7 @@ impl Pane {
     /// and the broadcast outlines (`BroadcastRoles`) read the same answer, so
     /// a pane is outlined as receiving exactly when broadcast input reaches it.
     pub(crate) fn input_refusal(&self) -> Option<PaneInputResult> {
-        pane_input_policy(
-            !self.held && self.pty_input.failed(),
-            self.read_only || self.held,
-        )
+        pane_input_policy(self.pty_input.failed(), self.read_only, self.held)
     }
 
     /// Terminator parity: write user-originated input (keystroke /
@@ -1378,10 +1380,7 @@ impl Pane {
     /// may be as large as [`MAX_PASTE_MESSAGE_BYTES`]; the caller holds it to
     /// `paste-max-bytes`.
     pub fn feed_paste(&self, bytes: &[u8]) -> PaneInputResult {
-        if let Some(result) = pane_input_policy(
-            !self.held && self.pty_input.failed(),
-            self.read_only || self.held,
-        ) {
+        if let Some(result) = self.input_refusal() {
             return result;
         }
         if bytes.len() > MAX_PASTE_MESSAGE_BYTES {
@@ -1396,10 +1395,7 @@ impl Pane {
     }
 
     fn feed_user_input(&self, bytes: Arc<[u8]>, typed_text: bool, paste: bool) -> PaneInputResult {
-        if let Some(result) = pane_input_policy(
-            !self.held && self.pty_input.failed(),
-            self.read_only || self.held,
-        ) {
+        if let Some(result) = self.input_refusal() {
             return result;
         }
         let input = bytes.as_ref();
@@ -1423,10 +1419,7 @@ impl Pane {
     /// Admit an already validated synthetic key batch as one queue item while
     /// retaining each key boundary for completion request accounting.
     pub fn feed_key_inputs(&self, inputs: &[Vec<u8>]) -> PaneInputResult {
-        if let Some(result) = pane_input_policy(
-            !self.held && self.pty_input.failed(),
-            self.read_only || self.held,
-        ) {
+        if let Some(result) = self.input_refusal() {
             return result;
         }
         let Some(total) = inputs
@@ -1464,10 +1457,7 @@ impl Pane {
 
     /// Mouse reports are protocol input, so KAM and SRM do not affect them.
     pub fn feed_pointer_input(&self, bytes: &[u8]) -> PaneInputResult {
-        if let Some(result) = pane_input_policy(
-            !self.held && self.pty_input.failed(),
-            self.read_only || self.held,
-        ) {
+        if let Some(result) = self.input_refusal() {
             return result;
         }
         if bytes.len() > MAX_USER_INPUT_MESSAGE_BYTES {
@@ -1515,10 +1505,7 @@ impl Pane {
     /// initial prompt crosses ConPTY. Keep the user lane so a report cannot jump
     /// ahead of already queued keystrokes.
     pub fn feed_focus_report(&self, focused: bool) -> PaneInputResult {
-        if let Some(result) = pane_input_policy(
-            !self.held && self.pty_input.failed(),
-            self.read_only || self.held,
-        ) {
+        if let Some(result) = self.input_refusal() {
             return result;
         }
         self.pty_input.enqueue_focus_report(focused)
@@ -5347,12 +5334,8 @@ impl Mux {
         let mut delivery = PaneInputDelivery::new();
         for id in ids {
             if let Some(p) = self.panes.get_mut(&id) {
-                if p.pty_input_failed() {
-                    delivery.record_for(id, receipt_pane, PaneInputResult::Failed);
-                    continue;
-                }
-                if p.read_only || p.held {
-                    delivery.record_for(id, receipt_pane, PaneInputResult::ReadOnly);
+                if let Some(result) = p.input_refusal() {
+                    delivery.record_for(id, receipt_pane, result);
                     continue;
                 }
                 let Some(&bracketed) = modes.get(&id) else {
@@ -5364,7 +5347,6 @@ impl Mux {
                 } else {
                     raw.get_or_insert_with(|| Arc::from(crate::input::paste_payload(text, false)))
                 };
-                // Paste is user input — read-only panes drop it.
                 let result = p.feed_paste_shared(bytes.clone());
                 delivery.record_for(id, receipt_pane, result);
             }
@@ -5383,7 +5365,7 @@ impl Mux {
         let targets = ids.iter().filter_map(|id| {
             self.panes
                 .get(id)
-                .filter(|pane| !pane.held && !pane.read_only && !pane.pty_input_failed())
+                .filter(|pane| pane.input_refusal().is_none())
                 .map(|pane| (*id, pane.path_argv()))
         });
         let formatted = match format_paths_for_targets_bounded(
@@ -5397,12 +5379,8 @@ impl Mux {
         };
         let mut delivery = PaneInputDelivery::new();
         for id in ids {
-            if let Some(pane) = self.panes.get(&id) {
-                if pane.pty_input_failed() {
-                    delivery.record_for(id, receipt_pane, PaneInputResult::Failed);
-                } else if pane.read_only || pane.held {
-                    delivery.record_for(id, receipt_pane, PaneInputResult::ReadOnly);
-                }
+            if let Some(result) = self.panes.get(&id).and_then(Pane::input_refusal) {
+                delivery.record_for(id, receipt_pane, result);
             }
         }
         let mut payloads = HashMap::new();
@@ -5410,12 +5388,8 @@ impl Mux {
             let Some(pane) = self.panes.get_mut(&id) else {
                 continue;
             };
-            if pane.pty_input_failed() {
-                delivery.record_for(id, receipt_pane, PaneInputResult::Failed);
-                continue;
-            }
-            if pane.read_only || pane.held {
-                delivery.record_for(id, receipt_pane, PaneInputResult::ReadOnly);
+            if let Some(result) = pane.input_refusal() {
+                delivery.record_for(id, receipt_pane, result);
                 continue;
             }
             let bracketed = pane
@@ -5448,7 +5422,7 @@ impl Mux {
             let Some(pane) = self
                 .panes
                 .get(&id)
-                .filter(|pane| !pane.held && !pane.read_only && !pane.pty_input_failed())
+                .filter(|pane| pane.input_refusal().is_none())
             else {
                 continue;
             };
@@ -6518,22 +6492,24 @@ mod node_tests {
 
     #[test]
     fn pane_input_outcome_precedence_is_explicit() {
-        use PaneInputResult::{Backpressured, Failed, Oversize, Queued, ReadOnly};
+        use PaneInputResult::{Backpressured, Exited, Failed, Oversize, Queued, ReadOnly};
 
         assert_eq!(Queued.merge(ReadOnly), ReadOnly);
         assert_eq!(ReadOnly.merge(Queued), ReadOnly);
-        assert_eq!(ReadOnly.merge(Backpressured), Backpressured);
+        assert_eq!(ReadOnly.merge(Exited), Exited);
+        assert_eq!(Exited.merge(Backpressured), Backpressured);
         assert_eq!(Backpressured.merge(Oversize), Oversize);
         assert_eq!(Oversize.merge(Failed), Failed);
         assert_eq!(Failed.merge(Queued), Failed);
 
-        assert_eq!(pane_input_policy(false, false), None);
-        assert_eq!(pane_input_policy(false, true), Some(ReadOnly));
+        assert_eq!(pane_input_policy(false, false, false), None);
+        assert_eq!(pane_input_policy(false, true, false), Some(ReadOnly));
         assert_eq!(
-            pane_input_policy(true, true),
+            pane_input_policy(true, true, false),
             Some(Failed),
             "sticky transport failure must dominate read-only policy"
         );
+        assert_eq!(pane_input_policy(true, true, true), Some(Exited));
     }
 
     #[cfg(unix)]

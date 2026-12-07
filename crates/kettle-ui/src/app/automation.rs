@@ -474,6 +474,7 @@ impl App {
                 match result {
                     PaneInputResult::Queued
                     | PaneInputResult::ReadOnly
+                    | PaneInputResult::Exited
                     | PaneInputResult::KeyboardLocked => {
                         self.pending_lua_commands.pop_front();
                         self.lua_command_retry.progressed();
@@ -809,6 +810,7 @@ impl App {
                 match result {
                     PaneInputResult::Queued
                     | PaneInputResult::ReadOnly
+                    | PaneInputResult::Exited
                     | PaneInputResult::KeyboardLocked => {
                         self.pending_remote_commands.pop_front();
                         self.remote_command_retry.progressed();

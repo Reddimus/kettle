@@ -616,6 +616,8 @@ pub mod error_codes {
     /// / `toggle_read_only`). The error message distinguishes the two; pane
     /// state is also visible as the `read_only` field in `list_panes`.
     pub const READ_ONLY: &str = "read_only";
+    /// The pane's process has exited and the pane is held open.
+    pub const EXITED: &str = "exited";
     /// A read was requested on a server that only allows display requests.
     pub const DISPLAY_ONLY: &str = "display_only";
     /// A display request was refused because agent previews are off.
@@ -631,13 +633,14 @@ pub mod error_codes {
 
     /// Every code above; `show` adds the media failures' own
     /// (`kettle_media::FailureCode::code`).
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 13] = [
         BAD_REQUEST,
         UNSUPPORTED_VERSION,
         UNKNOWN_METHOD,
         BAD_PARAMS,
         NO_SUCH_PANE,
         READ_ONLY,
+        EXITED,
         DISPLAY_ONLY,
         DISPLAY_DISABLED,
         BUSY,
