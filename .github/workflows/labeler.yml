@@ -12,6 +12,9 @@
 
 name: PR Auto-label
 
+# The pinned labeler matches changed paths and the head branch name to add
+# labels. The job never checks out or runs PR code and requests only contents
+# read and pull-request write permissions.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
