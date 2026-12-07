@@ -854,6 +854,9 @@ struct Open {
     states: Vec<(u32, State)>,
     open_line: Option<Box<OpenLineCarry>>,
     start: u64,
+    /// The first row whose cells the block holds: the rows before it are
+    /// the carried open line's, in sealed blocks.
+    own_start: u64,
     epoch: u64,
     /// Changes with every row, so cached reads of the block go stale.
     version: u64,
@@ -1689,6 +1692,7 @@ impl ColdStore {
                 states: Vec::new(),
                 open_line,
                 start,
+                own_start: self.end,
                 epoch: self.epoch,
                 version: 0,
             }));
@@ -1725,6 +1729,15 @@ impl ColdStore {
                         enc.states,
                         enc.cuts,
                     );
+                    if e.rows == 0 {
+                        assert!(bi + 1 < self.blocks.len() || self.open.is_some());
+                        assert!(!enc.live.is_empty());
+                        assert!(
+                            enc.live
+                                .clone()
+                                .all(|r| enc.rec_chains_next(r, parsed.cont(r)))
+                        );
+                    }
                     // A cached layout, a trimmed one included, reads as a new parse.
                     let key = Key {
                         id: e.id,
@@ -2411,97 +2424,75 @@ impl ColdStore {
         }
     }
 
-    /// Collect all `(block, rec)` segments of the encoded line ending at
-    /// `(end_block, end_rec)`, oldest first.
-    fn line_segments(&self, end_block: usize, end_rec: u32) -> Option<Vec<(usize, u32)>> {
-        let mut out = vec![(end_block, end_rec)];
-        let mut cur_block = end_block;
-        let mut cur_rec = end_rec;
-        let mut cur_parsed = self.parsed(cur_block)?;
+    /// Find the first live segment. A line's last record owns all its rows,
+    /// so consecutive blocks with the same start hold only continuations
+    /// until the block that owns the rows.
+    fn line_start(&self, end_block: usize, end_rec: u32) -> Option<(usize, u32)> {
+        let (mut b, mut rec) = (end_block, end_rec);
         loop {
-            let live_start = if cur_block < self.blocks.len() {
-                self.blocks[cur_block].as_encoded()?.live.start
-            } else {
-                0
+            let parsed = self.parsed(b)?;
+            let live_start = match self.blocks.get(b) {
+                Some(e) => e.as_encoded()?.live.start,
+                None => 0,
             };
-            if cur_rec > live_start {
-                let prev = cur_rec - 1;
-                if self.rec_chains_next(cur_block, prev, &cur_parsed) {
-                    cur_rec = prev;
-                    out.push((cur_block, cur_rec));
-                    continue;
+            while rec > live_start && self.rec_chains_next(b, rec - 1, &parsed) {
+                rec -= 1;
+            }
+            if rec > live_start || b == 0 {
+                return Some((b, rec));
+            }
+            // Skip the zero-row blocks. The preceding nonempty block may
+            // also hold the first segment after its last complete line.
+            let start = match self.blocks.get(b) {
+                Some(e) => e.start,
+                None => self.open.as_ref()?.start,
+            };
+            let first = self.blocks.partition_point(|e| e.start < start);
+            if first < b {
+                b = first;
+                rec = self.blocks[b].as_encoded()?.live.start;
+                if b == 0 {
+                    return Some((b, rec));
                 }
-                break;
             }
-            if cur_block == 0 {
-                break;
-            }
-            let prev_block = cur_block - 1;
-            let Some(prev_enc) = self.blocks[prev_block].as_encoded() else {
-                break;
+            let prev = b - 1;
+            let Some(prev_enc) = self.blocks[prev].as_encoded() else {
+                return Some((b, rec));
             };
             if prev_enc.live.is_empty() {
-                break;
+                return Some((b, rec));
             }
             let prev_rec = prev_enc.live.end - 1;
-            let prev_parsed = self.parsed(prev_block)?;
-            if self.rec_chains_next(prev_block, prev_rec, &prev_parsed) {
-                cur_block = prev_block;
-                cur_rec = prev_rec;
-                cur_parsed = prev_parsed;
-                out.push((cur_block, cur_rec));
-            } else {
-                break;
+            let prev_parsed = self.parsed(prev)?;
+            if !self.rec_chains_next(prev, prev_rec, &prev_parsed) {
+                return Some((b, rec));
             }
+            b = prev;
+            rec = prev_rec;
         }
-        out.reverse();
-        Some(out)
     }
 
     /// Build the [`Shape`], segment offsets, active [`State`], and flags for
     /// the encoded line ending at `(end_block, end_rec)`.
     fn resolve_line(&self, end_block: usize, end_rec: u32) -> Option<ResolvedLine<'_>> {
-        let raw_segs = self.line_segments(end_block, end_rec)?;
+        self.resolve_line_upto(end_block, end_rec, None)
+    }
+
+    /// For a row read, stop once the prefix determines every row through
+    /// `last_row`. Whole-line queries and implicit states need the full shape.
+    fn resolve_line_upto(
+        &self,
+        end_block: usize,
+        end_rec: u32,
+        last_row: Option<u64>,
+    ) -> Option<ResolvedLine<'_>> {
+        let (first_block, first_rec) = self.line_start(end_block, end_rec)?;
         let is_last_of_store = self.is_last_record_of_store(end_block, end_rec);
         let split_open = self
             .rec_cut(end_block, end_rec)
             .is_some_and(|c| c.split_after);
         let open = (is_last_of_store && self.line_open) || split_open;
         let irregular = self.is_irregular_at(end_block, end_rec);
-        let w0 = self.block_width(raw_segs[0].0);
-        let mut shape = Shape::new(w0);
-        let mut segs = Vec::with_capacity(raw_segs.len());
-        let last_idx = raw_segs.len() - 1;
-
-        for (i, &(b, r)) in raw_segs.iter().enumerate() {
-            let parsed = self.parsed(b)?;
-            let meta = parsed.meta(r)?;
-            let entries = parsed.entries(r);
-            let reflow_start = shape.d;
-            let written_start = shape.written_len();
-            if let Some(cut) = self.rec_cut(b, r) {
-                shape.push_record_cut(
-                    meta,
-                    entries,
-                    cut.reflow,
-                    cut.nonempty,
-                    cut.keep_lead,
-                    open || i < last_idx,
-                );
-            } else {
-                shape.push_record(meta, entries);
-            }
-            segs.push(Seg {
-                block: b,
-                rec: r,
-                epoch: self.block_epoch(b),
-                reflow_start,
-                reflow_end: shape.d,
-                written_start,
-                written_end: shape.written_len(),
-            });
-        }
-
         // Look up the stored state by reference or derive the implicit state so
         // read-only queries never clone `State::alive`.
         let stored_state = if end_block < self.blocks.len() {
@@ -2509,8 +2500,7 @@ impl ColdStore {
                 .as_encoded()
                 .and_then(|enc| enc.state_of(end_rec))
         } else if let Some(o) = self.open.as_ref() {
-            let first_rec_ends_open_line =
-                raw_segs[0].0 < self.blocks.len() && o.open_line.is_some();
+            let first_rec_ends_open_line = first_block < self.blocks.len() && o.open_line.is_some();
             if first_rec_ends_open_line {
                 o.open_line.as_deref().map(|ol| &ol.st)
             } else {
@@ -2519,6 +2509,77 @@ impl ColdStore {
         } else {
             None
         };
+
+        // A row boundary may inspect the next cell for a wide character.
+        // A prefix strictly past the bound therefore agrees with the full
+        // shape. The last row still needs the true line ending.
+        let prefix = stored_state.and_then(|st| {
+            let rows = last_row?.checked_add(1)?;
+            (rows < st.k).then(|| {
+                (
+                    st,
+                    st.h.saturating_add(rows.saturating_mul(self.width as u64)),
+                )
+            })
+        });
+        let w0 = self.block_width(first_block);
+        let mut shape = Shape::new(w0);
+        let mut segs = Vec::with_capacity(1);
+        for b in first_block..=end_block {
+            let parsed = self.parsed(b)?;
+            let start = if b == first_block {
+                first_rec
+            } else if let Some(e) = self.blocks.get(b) {
+                e.as_encoded()?.live.start
+            } else {
+                0
+            };
+            let end = if b == end_block {
+                end_rec + 1
+            } else {
+                self.blocks[b].as_encoded()?.live.end
+            };
+            for r in start..end {
+                let meta = parsed.meta(r)?;
+                let entries = parsed.entries(r);
+                let reflow_start = shape.d;
+                let written_start = shape.written_len();
+                if let Some(cut) = self.rec_cut(b, r) {
+                    shape.push_record_cut(
+                        meta,
+                        entries,
+                        cut.reflow,
+                        cut.nonempty,
+                        cut.keep_lead,
+                        open || (b, r) != (end_block, end_rec),
+                    );
+                } else {
+                    shape.push_record(meta, entries);
+                }
+                segs.push(Seg {
+                    block: b,
+                    rec: r,
+                    epoch: self.block_epoch(b),
+                    reflow_start,
+                    reflow_end: shape.d,
+                    written_start,
+                    written_end: shape.written_len(),
+                });
+                if let Some((st, reach)) = prefix
+                    && reach < shape.d
+                    && (b, r) != (end_block, end_rec)
+                {
+                    return Some(ResolvedLine {
+                        segs,
+                        shape,
+                        st: Cow::Borrowed(st),
+                        open,
+                        split_open,
+                        irregular,
+                    });
+                }
+            }
+        }
 
         let block_written = if end_block < self.blocks.len() {
             self.blocks[end_block]
@@ -2874,7 +2935,7 @@ impl ColdStore {
                 self.fill_written_fast(at, &parsed, decoded.as_deref(), &mut out);
                 return out;
             }
-            if let Some(line) = self.resolve_line(at.block, at.rec) {
+            if let Some(line) = self.resolve_line_upto(at.block, at.rec, Some(at.row)) {
                 self.fill_resolved_row(&line, at.row, None, true, &mut out);
             }
         }
@@ -2966,7 +3027,7 @@ impl ColdStore {
                 leading_spacer: false,
             };
         }
-        let Some(line) = self.resolve_line(at.block, at.rec) else {
+        let Some(line) = self.resolve_line_upto(at.block, at.rec, Some(at.row)) else {
             return RowEnd::default();
         };
         if line.irregular {
@@ -3047,7 +3108,7 @@ impl ColdStore {
             let end = u64::from(parsed.meta(at.rec).map_or(0, RecMeta::nonempty));
             return Column(end.saturating_sub(at.row * width).min(width) as usize);
         }
-        let Some(line) = self.resolve_line(at.block, at.rec) else {
+        let Some(line) = self.resolve_line_upto(at.block, at.rec, Some(at.row)) else {
             return Column(0);
         };
         if line.irregular {
@@ -3182,7 +3243,14 @@ impl ColdStore {
             };
             let partial = span.start > first || span.end < stop;
             let keep_block = keep || partial;
-            let decoded = self.decoded_keep(block, keep_block);
+            // The last block owns the row, but older segments may hold all
+            // its cells. Decoding the owner would evict those cached cells.
+            let decoded = OnceCell::new();
+            let decoded = || {
+                decoded
+                    .get_or_init(|| self.decoded_keep(block, keep_block))
+                    .as_deref()
+            };
             let fast_block = self.is_fast_written_block(block);
             let sealed_enc = self.blocks.get(block).and_then(Entry::as_encoded);
             let live_end = if let Some(enc) = sealed_enc {
@@ -3192,6 +3260,7 @@ impl ColdStore {
             };
             // Cache the resolved line across consecutive rows of the same line.
             let mut cached_line: Option<(u32, ResolvedLine<'_>)> = None;
+            let span_last = span.end - 1;
             let mut walk = |row_id: u64, scratch: &mut Row<Cell>| -> ControlFlow<B> {
                 if let Some(row) = self.window.get(row_id) {
                     return f(row_id, row);
@@ -3217,13 +3286,16 @@ impl ColdStore {
                         rec: rec_u32,
                         row: row_in_line,
                     };
-                    self.fill_written_fast(at, &p, decoded.as_deref(), scratch);
+                    self.fill_written_fast(at, &p, decoded(), scratch);
                     return f(row_id, scratch);
                 }
                 let line = match &cached_line {
                     Some((r, _)) if *r == rec_u32 => &cached_line.as_ref().unwrap().1,
                     _ => {
-                        let Some(resolved) = self.resolve_line(block, rec_u32) else {
+                        // Include the newest requested row even on a reverse visit.
+                        let upto = row_in_line + (span_last - row_id);
+                        let Some(resolved) = self.resolve_line_upto(block, rec_u32, Some(upto))
+                        else {
                             scratch.refill(|r| r.resize_with(self.width, Cell::default));
                             return f(row_id, scratch);
                         };
@@ -3232,7 +3304,7 @@ impl ColdStore {
                     }
                 };
                 let single_dec = if line.segs.len() == 1 && line.segs[0].block == block {
-                    decoded.as_deref()
+                    decoded()
                 } else {
                     None
                 };
@@ -3293,6 +3365,18 @@ impl ColdStore {
             w.rows.pop_back();
         }
         let (top, end) = (self.window.top, self.window.end());
+        // A pinned window gains a row on each eviction. Seal once it reads
+        // the open block's own cells or needs its multi-record layout, so
+        // later appends no longer invalidate that block's cached reads.
+        let pinned = want.start <= self.base && !self.window.rows.is_empty() && end < hi;
+        if pinned
+            && self
+                .open
+                .as_deref()
+                .is_some_and(|o| hi > o.own_start || (hi > o.start && o.b.records() > 1))
+        {
+            self.seal();
+        }
         if self.window.rows.is_empty() {
             self.window.top = lo;
             let mut rows = VecDeque::with_capacity((hi - lo) as usize);

@@ -507,6 +507,11 @@ date. Recheck that before upgrading a crate or dropping a patch.
   surviving line by rows (`Grid::forget_oldest_rows` takes a 64-bit count);
   a block's parsed layout outlives whole-line evictions from its front as an
   offset view, so the line feeds at the cap do not each parse it again;
+  pinned views decode only blocks containing the requested cells. A line's
+  last record owns its rows, so `line_start` skips intervening zero-row blocks
+  by their row index. When the stored line state is available, a row read
+  stops once the prefix covers the requested rows. The open block seals
+  when a pinned view starts reading its cells or its multi-record layout;
   head-trimming a multi-block line (`trim_sealed_line_prefix` and
   `trim_open_line_prefix`) walks only the leading prefix segments needed to
   reach the cut, and sealing a continuing open line caches its reflow end
@@ -584,7 +589,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `grid/cold_store_tests.rs` runs grids with the store (hot rings of 1 to 8
   rows, caps from one cell up) against grids without it on random output,
   resizes, view scrolls, line caps, clears, links and screens, comparing every
-  row, count, reader and link charge after every step, and tests each part of
+  row, count, reader and link charge after every step and checking block row
+  ownership every 16 steps. It tests pinned reads and reflowed navigation
+  against the ordinary grid, and tests each part of
   the store, including history memory line by line against the grid without
   the store (counted by the test binary's allocator), fixed store footprint,
   and read memory for a 300 x 100 view of rows with 30 combining marks a cell;
