@@ -4,9 +4,9 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vi_mode::ViMotion;
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 
 type Rx = crossbeam_channel::Receiver<TermEvent>;
 
@@ -815,7 +815,6 @@ fn erase_line_and_display() {
 
 #[test]
 fn sgr_truecolor_bold_and_reset() {
-    use alacritty_terminal::vte::ansi::Color;
     let (mut t, mut p) = harness(8, 2);
     feed(&mut t, &mut p, b"\x1b[1;38;2;10;20;30mZ\x1b[0mz");
     let g = t.grid();
@@ -828,6 +827,154 @@ fn sgr_truecolor_bold_and_reset() {
     // After SGR reset, the next cell is back to default fg + no bold.
     let z2 = &g[Point::new(Line(0), Column(1))];
     assert!(!z2.flags.contains(Flags::BOLD));
+}
+
+fn sgr_color_cell(bytes: &[u8]) -> Cell {
+    let (mut t, mut p) = harness(8, 2);
+    feed(&mut t, &mut p, bytes);
+    let cell = &t.grid()[Point::new(Line(0), Column(0))];
+    assert_eq!(cell.c, 'X');
+    cell.clone()
+}
+
+#[test]
+fn sgr_color_invalid_red_preserves_foreground_and_bold() {
+    let cell = sgr_color_cell(b"\x1b[1;31;38;2;300;0;0mX");
+    assert_eq!(cell.fg, Color::Named(NamedColor::Red));
+    assert!(cell.flags.contains(Flags::BOLD));
+}
+
+#[test]
+fn sgr_color_invalid_foreground_does_not_set_bold_or_dim() {
+    let cell = sgr_color_cell(b"\x1b[38;2;300;1;2mX");
+    assert_eq!(cell.fg, Color::Named(NamedColor::Foreground));
+    assert!(!cell.flags.intersects(Flags::BOLD | Flags::DIM));
+}
+
+#[test]
+fn sgr_color_colon_rgb_accepts_an_empty_first_channel_in_short_form() {
+    // xterm charproc.c:2161-2169 treats this as short RGB and starts at the empty slot.
+    let cell = sgr_color_cell(b"\x1b[38:2::255:0mX");
+    assert_eq!(cell.fg, Color::Spec(Rgb { r: 0, g: 255, b: 0 }));
+}
+
+#[test]
+fn sgr_color_invalid_background_preserves_previous_background() {
+    let cell = sgr_color_cell(b"\x1b[41;48;2;300;0;0mX");
+    assert_eq!(cell.bg, Color::Named(NamedColor::Red));
+}
+
+#[test]
+fn sgr_color_invalid_underline_does_not_set_bold_or_dim() {
+    let cell = sgr_color_cell(b"\x1b[58;2;300;1;2mX");
+    assert_eq!(cell.underline_color(), None);
+    assert!(!cell.flags.intersects(Flags::BOLD | Flags::DIM));
+}
+
+#[test]
+fn sgr_color_invalid_background_after_truecolor_does_not_set_bold_or_dim() {
+    let cell = sgr_color_cell(b"\x1b[38;2;10;20;30;48;2;300;1;2mX");
+    assert_eq!(
+        cell.fg,
+        Color::Spec(Rgb {
+            r: 10,
+            g: 20,
+            b: 30
+        })
+    );
+    assert_eq!(cell.bg, Color::Named(NamedColor::Background));
+    assert!(!cell.flags.intersects(Flags::BOLD | Flags::DIM));
+}
+
+#[test]
+fn sgr_color_invalid_green_preserves_bold() {
+    let cell = sgr_color_cell(b"\x1b[1;38;2;255;300;0mX");
+    assert_eq!(cell.fg, Color::Named(NamedColor::Foreground));
+    assert!(cell.flags.contains(Flags::BOLD));
+}
+
+#[test]
+fn sgr_color_invalid_blue_allows_following_bold() {
+    let cell = sgr_color_cell(b"\x1b[38;2;255;0;300;1mX");
+    assert_eq!(cell.fg, Color::Named(NamedColor::Foreground));
+    assert_eq!(cell.flags & (Flags::BOLD | Flags::DIM), Flags::BOLD);
+}
+
+#[test]
+fn sgr_color_invalid_red_allows_following_italic() {
+    let cell = sgr_color_cell(b"\x1b[38;2;300;1;2;3mX");
+    assert_eq!(cell.fg, Color::Named(NamedColor::Foreground));
+    assert_eq!(
+        cell.flags & (Flags::BOLD | Flags::DIM | Flags::ITALIC),
+        Flags::ITALIC
+    );
+}
+
+#[test]
+fn sgr_color_semicolon_rgb() {
+    let cell = sgr_color_cell(b"\x1b[38;2;0;255;0mX");
+    assert_eq!(cell.fg, Color::Spec(Rgb { r: 0, g: 255, b: 0 }));
+}
+
+#[test]
+fn sgr_color_semicolon_indexed() {
+    let cell = sgr_color_cell(b"\x1b[38;5;42mX");
+    assert_eq!(cell.fg, Color::Indexed(42));
+}
+
+#[test]
+fn sgr_color_invalid_index_allows_following_bold() {
+    let cell = sgr_color_cell(b"\x1b[31;38;5;300;1mX");
+    assert_eq!(cell.fg, Color::Named(NamedColor::Red));
+    assert!(cell.flags.contains(Flags::BOLD));
+}
+
+#[test]
+fn sgr_color_colon_rgb_without_color_space() {
+    let cell = sgr_color_cell(b"\x1b[38:2:0:255:0mX");
+    assert_eq!(cell.fg, Color::Spec(Rgb { r: 0, g: 255, b: 0 }));
+}
+
+#[test]
+fn sgr_color_colon_rgb_with_color_space() {
+    for bytes in [b"\x1b[38:2:0:0:255:0mX".as_slice(), b"\x1b[38:2::0:255:0mX"] {
+        let cell = sgr_color_cell(bytes);
+        assert_eq!(cell.fg, Color::Spec(Rgb { r: 0, g: 255, b: 0 }));
+    }
+}
+
+#[test]
+fn sgr_color_colon_rgb_defaults_empty_channels_to_zero() {
+    // xterm charproc.c:3930-3944 initializes empty colon fields to zero.
+    for (bytes, green) in [
+        (b"\x1b[38:2::0::0mX".as_slice(), 0),
+        (b"\x1b[38:2::0:255:mX".as_slice(), 255),
+    ] {
+        let cell = sgr_color_cell(bytes);
+        assert_eq!(
+            cell.fg,
+            Color::Spec(Rgb {
+                r: 0,
+                g: green,
+                b: 0
+            })
+        );
+    }
+}
+
+#[test]
+fn sgr_color_underline_controls() {
+    let rgb = sgr_color_cell(b"\x1b[4;58;2;10;20;30mX");
+    assert_eq!(
+        rgb.underline_color(),
+        Some(Color::Spec(Rgb {
+            r: 10,
+            g: 20,
+            b: 30
+        }))
+    );
+    let indexed = sgr_color_cell(b"\x1b[4;58:5:42mX");
+    assert_eq!(indexed.underline_color(), Some(Color::Indexed(42)));
 }
 
 #[test]
@@ -1982,12 +2129,56 @@ fn synchronized_output_applies_content() {
 #[test]
 fn decrqm_reports_synchronized_output_mode() {
     let (mut t, mut p, rx) = harness_rx(8, 2);
-    feed(&mut t, &mut p, b"\x1b[?2026$p"); // DECRQM query of mode 2026
-    let reply = drain_pty(&rx);
-    assert!(
-        reply.contains("2026;") && reply.ends_with("$y"),
-        "DECRPM should report mode 2026, got {reply:?}"
-    );
+    feed(&mut t, &mut p, b"\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), "\x1b[?2026;2$y", "no update is open");
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l");
+    assert_eq!(drain_pty(&rx), "\x1b[?2026;1$y", "asked inside the update");
+    feed(&mut t, &mut p, b"\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), "\x1b[?2026;2$y", "the update ended");
+}
+
+/// The parser holds everything inside a synchronized update, queries
+/// included, so a query is answered when the update ends: at ESU, at the
+/// timeout, or when the buffer cap forces it. The reply describes the state
+/// where the query sat in the stream: mode 2026 set, and the held output
+/// before the query already applied.
+#[test]
+fn queries_inside_a_synchronized_update_answer_from_their_place_in_the_stream() {
+    let set = "\x1b[?2026;1$y";
+    for (input, reply) in [
+        (&b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l"[..], set.to_string()),
+        (b"\x1b[?2026hAB\x1b[6n\x1b[?2026l", "\x1b[1;3R".to_string()),
+        (b"\x1b[?2026h\x1b[c\x1b[?2026l", "\x1b[?6;4;52c".to_string()),
+        (
+            b"\x1b[?2026h\x1b[?2026$pA\x1b[6n\x1b[c\x1b[?2026l\x1b[?2026$p",
+            format!("{set}\x1b[1;2R\x1b[?6;4;52c\x1b[?2026;2$y"),
+        ),
+    ] {
+        let (mut t, mut p, rx) = harness_rx(8, 2);
+        feed(&mut t, &mut p, input);
+        assert_eq!(
+            drain_pty(&rx),
+            reply,
+            "{:?}",
+            String::from_utf8_lossy(input)
+        );
+    }
+
+    // Without ESU the text and the reply wait together.
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$pABC");
+    assert_eq!(drain_pty(&rx), "");
+    assert_eq!(row_text(&t, 0), "", "held text stays off the grid");
+    p.stop_sync(&mut t); // what the reader does at the timeout
+    assert_eq!(drain_pty(&rx), set);
+    assert_eq!(row_text(&t, 0), "ABC");
+
+    // The buffer cap forces the same replay.
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p");
+    feed(&mut t, &mut p, &vec![0; 2 * 1024 * 1024]);
+    assert!(p.sync_timeout().sync_timeout().is_none(), "cap ended it");
+    assert_eq!(drain_pty(&rx), set);
 }
 
 #[test]

@@ -32,13 +32,18 @@ impl Dimensions for Size {
 }
 
 fn shared_term() -> SharedTerm {
-    let (tx, _rx) = crossbeam_channel::unbounded();
+    shared_term_with_events().0
+}
+
+fn shared_term_with_events() -> (SharedTerm, crossbeam_channel::Receiver<crate::TermEvent>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
     let proxy = EventProxy::new(tx, Arc::new(|| {}));
-    Arc::new(std::sync::Mutex::new(Term::new(
+    let term = Arc::new(std::sync::Mutex::new(Term::new(
         TermConfig::default(),
         &Size,
         proxy,
-    )))
+    )));
+    (term, rx)
 }
 
 fn image_pruning_fixture() -> (crate::Images, ImageHistoryPruner) {
@@ -181,6 +186,67 @@ fn expired_sync_flushes_before_a_queued_chunk() {
     assert_eq!(
         term.lock().unwrap().grid()[Point::new(Line(1), Column(2))].c,
         'e'
+    );
+}
+
+#[test]
+fn expired_sync_answers_its_held_queries_in_order() {
+    let (term, events) = shared_term_with_events();
+    let mut processor: Processor = Processor::new();
+    {
+        let mut term = term.lock().unwrap();
+        processor.advance(&mut *term, b"\x1b[?2026hAB\x1b[?2026$p\x1b[6n");
+    }
+    let deadline = processor
+        .sync_timeout()
+        .sync_timeout()
+        .expect("DEC 2026 opened a synchronized update");
+    let replies = || -> Vec<String> {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                crate::TermEvent::PtyWrite(reply) => Some(reply),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(replies().is_empty(), "held until the update ends");
+    std::thread::sleep(
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .saturating_add(std::time::Duration::from_millis(20)),
+    );
+
+    let (tx, rx) = crossbeam_channel::bounded(PTY_PUMP_QUEUE_DEPTH);
+    tx.send(Some((1, b"\x1b[?2026$p".to_vec(), 9))).unwrap();
+    let generation = AtomicU64::new(0);
+    let output_wake = OutputWakeGate::new(Arc::new(|| {}));
+    let (images, mut image_pruner) = image_pruning_fixture();
+    let graphics_gate = Mutex::new(());
+    let mut on_graphics = ignore_sync_graphics;
+    let mut sync_flush = SyncFlushContext {
+        term: &term,
+        images: &images,
+        graphics_gate: &graphics_gate,
+        image_pruner: &mut image_pruner,
+        on_graphics: &mut on_graphics,
+        out_gen: &generation,
+        output_wake: &output_wake,
+    };
+
+    let (_, chunk, len) = receive_pty_chunk(&mut processor, &rx, &mut sync_flush)
+        .expect("queued chunk is preserved after the flush");
+    assert_eq!(
+        replies(),
+        ["\x1b[?2026;1$y", "\x1b[1;3R"],
+        "answered as asked: inside the update, after AB"
+    );
+    assert_eq!(generation.load(Ordering::Acquire), 1);
+    processor.advance(&mut *term.lock().unwrap(), &chunk[..len]);
+    assert_eq!(
+        replies(),
+        ["\x1b[?2026;2$y"],
+        "the timeout ended the update"
     );
 }
 

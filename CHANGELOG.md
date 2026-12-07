@@ -27,6 +27,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   showed the typo as the active theme while Kettle drew Catppuccin Mocha,
   the fallback. It now shows Catppuccin Mocha, as it already did for an
   unknown `theme`.
+- DECRQM for synchronized output (`CSI ? 2026 $ p`) always answered `2`
+  (reset). A query made inside an open update now answers `1` (set). Kettle
+  still answers it when the update ends, or after the 150 ms timeout, together
+  with the output it follows.
+- An out-of-range value in a semicolon-separated RGB color no longer resets
+  colors or changes text styling.
 - HEIF and AVIF previews now use the designated primary picture and apply
   the rotation and reflection reported for it. The FFmpeg decoder needs
   version 8.1 or later for multi-tile photos. Older releases could stretch
@@ -177,6 +183,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   done. The man page now says the Codex function approves `kettle_show` by
   name, and it lists the handshake-free MCP 2026-07-28 revision the server
   answers.
+
+### Security
+
+- Updated `serde_json` from `1.0.154` to `1.0.157` (`RUSTSEC-2026-0649`,
+  `RUSTSEC-2026-0650`). The fixed release validates a `RawValue` read from a
+  map and bounds the stack depth when parsing a `Value`.
 
 ## [6.0.0] — 2026-12-02
 

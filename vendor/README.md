@@ -628,6 +628,13 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `Term::clipboard_store` rejects OSC 52 base64 payloads over
   `MAX_OSC52_BASE64_BYTES` (2 MiB) before decoding. Not checked against
   upstream `master`.
+- Local changes: `Term` records DEC mode 2026 (synchronized output) as the
+  parser dispatches its set and reset, so DECRQM answers `1` for a query made
+  inside an update and `2` outside one. The parser still holds such a query
+  with the update's output and replays it in order, so the reply arrives at
+  ESU, at the timeout or at the buffer cap. RIS and DECSTR keep the mode,
+  because neither ends the parser's hold. Upstream `master` at `966f93a3`
+  (2026-12-06) still reports the mode as always reset.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since
@@ -801,6 +808,7 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   from the ANSI performer. Both default to the old character-at-a-time
   `print`/`input`, so other performers and handlers see no change.
   SGR 53 and 55 dispatch explicit Overline and CancelOverline attributes.
+  Semicolon-delimited RGB colors consume all three channels before validation.
   XTMODKEYS tells restore from disable. Upstream's `ModifyOtherKeys::Reset` is
   split in two. `Restore` covers `CSI > 4 m` and a parameterless `CSI > m`,
   which the parser reads as `CSI > 0 m`. `Disable` covers `CSI > 4 ; 0 m`.
