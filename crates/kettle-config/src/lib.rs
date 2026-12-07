@@ -1155,14 +1155,13 @@ pub fn schedule_decision_sunrise(
 /// `theme_name` triple, and the detected OS dark-mode preference
 /// (Some(true)=dark, Some(false)=light, None=can't tell).
 ///
-/// Returns the new theme name to apply, or `None` if no change
-/// is needed.
+/// Returns the canonical name of the palette to apply, using Catppuccin Mocha
+/// for an unknown name. Returns `None` when the name is unset or already active.
 ///
 /// Modes:
 ///
 /// - `Explicit`: returns `None` (cfg.theme is the authority).
-/// - `Light`: returns `Some(light_theme)` when non-empty.
-/// - `Dark`: returns `Some(dark_theme)` when non-empty.
+/// - `Light` and `Dark`: select the configured theme for that side.
 /// - `Auto` with `Some(is_dark)`: returns dark/light based on flag.
 /// - `Auto` with `None`: selects the dark side.
 ///
@@ -1176,24 +1175,17 @@ pub fn resolve_theme_for_mode(
     dark: &str,
     os_dark: Option<bool>,
 ) -> Option<String> {
-    let pick = |target: &str| -> Option<String> {
-        let target = target.trim();
-        if target.is_empty() || target.eq_ignore_ascii_case(current) {
-            None
-        } else {
-            Some(target.to_string())
-        }
+    let target = match mode {
+        ThemeMode::Explicit => return None,
+        ThemeMode::Light => light,
+        ThemeMode::Auto if os_dark == Some(false) => light,
+        ThemeMode::Dark | ThemeMode::Auto => dark,
     };
-    match mode {
-        ThemeMode::Explicit => None,
-        ThemeMode::Light => pick(light),
-        ThemeMode::Dark => pick(dark),
-        ThemeMode::Auto => match os_dark {
-            Some(true) => pick(dark),
-            Some(false) => pick(light),
-            None => pick(dark),
-        },
+    if target.trim().is_empty() {
+        return None;
     }
+    let name = Theme::name_or_fallback(target);
+    (!name.eq_ignore_ascii_case(current)).then(|| name.to_string())
 }
 
 impl AskBeforeClosing {
@@ -4921,8 +4913,7 @@ impl Config {
                         | "busy-or-multiple"
                         | "busy_or_multiple"
                 ),
-                // Light/dark-theme must name a real bundled
-                // theme (used by auto-theme); a typo silently kept the prior.
+                // The resolver falls back for an unknown light/dark theme.
                 "light-theme" | "light_theme" | "dark-theme" | "dark_theme" => {
                     Theme::find_name(v.trim()).is_some()
                 }
@@ -5432,25 +5423,10 @@ impl Config {
                     }
                 }
                 "theme" => {
-                    // An empty `theme =` keeps the previously resolved theme
-                    // (default or an earlier override), as in the font-family
-                    // case, rather than blanking the name.
-                    //
-                    // An unknown name makes `Theme::by_name` fall back to
-                    // `Theme::default()`, the self-contained Catppuccin Mocha
-                    // safety net, not the shipped TokyoNight Night default.
-                    // Keep `cfg.theme_name` in sync with the loaded palette by
-                    // storing the *canonical* bundled name when found, else
-                    // "Catppuccin Mocha". Otherwise `--check-config` would echo
-                    // the typo'd name while the runtime used a different
-                    // palette. The malformed-value diagnostic still flags the
-                    // typo.
+                    // An empty value keeps the current theme.
                     if !e.value.trim().is_empty() {
                         cfg.theme = Theme::by_name(&e.value);
-                        match Theme::find_name(&e.value) {
-                            Some(canonical) => cfg.theme_name = canonical.to_string(),
-                            None => cfg.theme_name = "Catppuccin Mocha".to_string(),
-                        }
+                        cfg.theme_name = Theme::name_or_fallback(&e.value).to_string();
                     }
                 }
                 "background" | "background-color" | "background_color" => {
@@ -12589,61 +12565,39 @@ split_horiz = <Control><Shift>j
         assert!(!schedule_decision_clock((0, 0), degen));
     }
 
-    /// Drift guard. `resolve_theme_for_mode` is the
-    /// pure helper that picks the next theme given the mode +
-    /// configured names + OS preference. Phase 2 of the
-    /// auto-theme design.
     #[test]
     fn resolve_theme_for_mode_matrix() {
         use ThemeMode::*;
-        // Explicit: always None.
-        assert_eq!(
-            resolve_theme_for_mode(Explicit, "x", "L", "D", Some(true)),
-            None
-        );
-        assert_eq!(resolve_theme_for_mode(Explicit, "x", "L", "D", None), None);
-        // Light: target = L when non-empty + not already current.
-        assert_eq!(
-            resolve_theme_for_mode(Light, "current", "L", "D", None).as_deref(),
-            Some("L")
-        );
-        assert_eq!(
-            resolve_theme_for_mode(Light, "L", "L", "D", None),
-            None,
-            "already on light theme → no change"
-        );
-        assert_eq!(
-            resolve_theme_for_mode(Light, "x", "", "D", None),
-            None,
-            "light unset → no change"
-        );
-        // Dark: target = D when non-empty + not already current.
-        assert_eq!(
-            resolve_theme_for_mode(Dark, "current", "L", "D", None).as_deref(),
-            Some("D")
-        );
-        assert_eq!(resolve_theme_for_mode(Dark, "D", "L", "D", None), None);
-        // Auto with Some(true): dark side.
-        assert_eq!(
-            resolve_theme_for_mode(Auto, "x", "L", "D", Some(true)).as_deref(),
-            Some("D")
-        );
-        // Auto with Some(false): light side.
-        assert_eq!(
-            resolve_theme_for_mode(Auto, "x", "L", "D", Some(false)).as_deref(),
-            Some("L")
-        );
-        // No OS preference selects the dark side.
-        assert_eq!(
-            resolve_theme_for_mode(Auto, "x", "L", "D", None).as_deref(),
-            Some("D")
-        );
-        // Case-insensitive "already current" comparison.
-        assert_eq!(
-            resolve_theme_for_mode(Light, "tokyonight day", "TokyoNight Day", "D", None),
-            None,
-            "current matches light (case-insensitive) → no change"
-        );
+        let light = "TokyoNight Day";
+        let dark = "TokyoNight Night";
+        for (mode, current, os_dark, expected) in [
+            (Explicit, "Dracula", Some(true), None),
+            (Explicit, "Dracula", None, None),
+            (Light, "Dracula", None, Some(light)),
+            (Light, light, None, None),
+            (Light, "tokyonight day", None, None),
+            (Dark, "Dracula", None, Some(dark)),
+            (Dark, dark, None, None),
+            (Auto, "Dracula", Some(true), Some(dark)),
+            (Auto, "Dracula", Some(false), Some(light)),
+            (Auto, "Dracula", None, Some(dark)),
+        ] {
+            assert_eq!(
+                resolve_theme_for_mode(mode, current, "tokyonight day", dark, os_dark).as_deref(),
+                expected,
+                "{mode:?}, {current:?}, {os_dark:?}"
+            );
+        }
+        for (current, configured, expected) in [
+            ("Dracula", " ", None),
+            ("Dracula", "Nope", Some("Catppuccin Mocha")),
+            ("Catppuccin Mocha", "Nope", None),
+        ] {
+            assert_eq!(
+                resolve_theme_for_mode(Light, current, configured, dark, None).as_deref(),
+                expected
+            );
+        }
     }
 
     /// Regression coverage for theme-mode parsing and its default.
@@ -12694,17 +12648,49 @@ split_horiz = <Control><Shift>j
     }
 
     #[test]
+    fn unknown_theme_mode_names_keep_the_diagnostic_and_name_the_fallback() {
+        let fallback = Theme::default();
+        for (text, os_dark, key) in [
+            ("dark-theme = Nope", None, "dark-theme"),
+            ("theme-mode = dark\ndark-theme = Nope", None, "dark-theme"),
+            (
+                "theme-mode = light\nlight-theme = Nope",
+                None,
+                "light-theme",
+            ),
+            (
+                "theme-mode = auto\nlight-theme = Nope",
+                Some(false),
+                "light-theme",
+            ),
+        ] {
+            let mut cfg = Config::parse_text(text);
+            if os_dark.is_some() {
+                cfg.resolve_theme_mode(os_dark);
+            }
+            assert_eq!(cfg.theme.palette, fallback.palette, "{text}");
+            assert_eq!(cfg.theme.background, fallback.background, "{text}");
+            assert_eq!(cfg.theme.accent, fallback.accent, "{text}");
+            assert_eq!(
+                Config::detect_malformed_values(text),
+                [format!("{key} = \"Nope\"")]
+            );
+            assert_eq!(cfg.theme_name, "Catppuccin Mocha", "{text}");
+        }
+    }
+
+    #[test]
     fn loaded_theme_modes_resolve_forced_and_current_os_choices() {
         for (mode, expected) in [("light", "TokyoNight Day"), ("dark", "TokyoNight Night")] {
             let cfg = Config::parse_text(&format!(
                 "theme = Dracula\ntheme-mode = {mode}\n\
-                 light-theme = TokyoNight Day\ndark-theme = TokyoNight Night\n"
+                 light-theme = tokyonight day\ndark-theme = tokyonight night\n"
             ));
             assert_eq!(cfg.theme_name, expected);
             assert_eq!(cfg.theme.background, Theme::by_name(expected).background);
         }
-        let text = "theme-mode = auto\nlight-theme = TokyoNight Day\n\
-                    dark-theme = TokyoNight Night\ncursor-fg-color = #ffffff\n";
+        let text = "theme-mode = auto\nlight-theme = tokyonight day\n\
+                    dark-theme = tokyonight night\ncursor-fg-color = #ffffff\n";
         for _ in 0..2 {
             let mut cfg = Config::parse_text(text);
             cfg.resolve_theme_mode(Some(false));

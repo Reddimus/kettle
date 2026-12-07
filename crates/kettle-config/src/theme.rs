@@ -206,16 +206,16 @@ impl Theme {
 
     /// Companion to `by_name`: return the *canonical* bundled name
     /// (with the original casing the theme file ships under) for a
-    /// case-insensitive user-typed name, or `None` if no bundled theme
-    /// matches. `Config::parse_collect` uses it to keep `cfg.theme_name`
-    /// in sync with `cfg.theme`, so a typo like `theme = TokyoNitght Night`
-    /// doesn't make `--check-config` show a name the runtime isn't using.
-    /// Pure.
+    /// case-insensitive user-typed name, or `None` if no bundled theme matches.
     pub fn find_name(name: &str) -> Option<&'static str> {
         let want = name.trim();
         BUNDLED_THEMES
             .iter()
             .find_map(|(n, _)| n.eq_ignore_ascii_case(want).then_some(*n))
+    }
+
+    pub(crate) fn name_or_fallback(name: &str) -> &'static str {
+        Self::find_name(name).unwrap_or("Catppuccin Mocha")
     }
 
     pub fn list() -> Vec<&'static str> {
