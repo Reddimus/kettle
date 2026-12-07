@@ -173,6 +173,8 @@ mod tests {
     }
 
     fn run(shell: &str, args: &[&str], home: &Path, env: &[(&str, &str)]) -> String {
+        use std::os::unix::process::CommandExt as _;
+
         let mut command = Command::new(shell);
         command
             .current_dir(home)
@@ -184,6 +186,19 @@ mod tests {
             .args(args);
         for (key, value) in env {
             command.env(key, value);
+        }
+        // Detach interactive test shells from any inherited controlling
+        // terminal so job-control setup cannot stop on SIGTTIN/SIGTTOU.
+        // SAFETY: The pre_exec closure calls only libc::setsid and
+        // std::io::Error::last_os_error, which are async-signal-safe and
+        // allocate nothing after fork.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
         let output = command.output().unwrap();
         assert!(
@@ -780,6 +795,29 @@ mod tests {
             );
             assert_eq!(injected, native, "{option}");
         }
+    }
+
+    #[test]
+    fn run_detaches_from_controlling_terminal() {
+        let temp = crate::test_tempdir();
+        // SAFETY: getpgrp takes no arguments and has no preconditions.
+        let parent_pgid = unsafe { libc::getpgrp() };
+        let output = run(
+            "/bin/sh",
+            &[
+                "-c",
+                "if (: </dev/tty) 2>/dev/null; then t=tty; else t=detached; fi; printf '%s %s %s\n' \"$t\" \"$$\" \"$(ps -o pgid= -p $$)\"",
+            ],
+            temp.path(),
+            &[],
+        );
+        let parts: Vec<&str> = output.split_whitespace().collect();
+        assert_eq!(parts.len(), 3, "unexpected output: {output:?}");
+        assert_eq!(parts[0], "detached");
+        let child_pid: libc::pid_t = parts[1].parse().unwrap();
+        let child_pgid: libc::pid_t = parts[2].parse().unwrap();
+        assert_eq!(child_pgid, child_pid);
+        assert_ne!(child_pgid, parent_pgid);
     }
 
     #[test]
