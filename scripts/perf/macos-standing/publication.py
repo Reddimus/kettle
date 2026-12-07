@@ -232,6 +232,9 @@ def coverage(h, sessions, aa, check_campaign=True):
             continue
         if descriptor['aa_kind'] == 'latency-difference':
             gate = h.latency_aa_gate(stats)
+            if gate is None:
+                item.update(status='uncalibrated', reason='unbounded latency difference control')
+                continue
             gate['contains_one'] = gate['contains_one'] and abs(stats['diff']) <= 1
             interval = [stats['diff_low'], stats['diff_high']]
         else:
@@ -346,16 +349,15 @@ def combine(h, folders, aa, legacy):
                 for name, local in per['metric_countable'].items():
                     local = copy.deepcopy(local)
                     if descriptor['kind'] in ('latency', 'distribution'):
-                        rows = s['results']['workloads'][workload].get(name, [])
-                        valid = [h.latency_keys(r, (s['results']['meta'].get(workload) or {}).get('censor_ms', 500))
-                                 for r in rows if not r.get('warmup')]
+                        rows = [r for r in s['results']['workloads'][workload].get(name, []) if not r.get('warmup')]
                         options = s['results']['meta'].get(workload) or {}
+                        valid = [h.latency_keys(r, options.get('censor_ms', 500)) for r in rows]
                         if (len(valid) != s['rounds'].get(workload) or not valid
                                 or any(v is None or len(v) != options.get('keys') for v in valid)):
                             local['reasons'].append('incomplete publication keys/launches')
                         if name in s['names'] and not h.latency_standing(rows, options.get('censor_ms', 500), s['rounds'].get(workload, 0))['ranked']:
                             local['reasons'].append('latency censor/frame validity failed')
-                        local['keys'] = sum(len(v) for v in valid if v)
+                        local['keys'] = sum(len(h.latency_metric_samples(r, keys, field)) for r, keys in zip(rows, valid))
                         local['launches'] = sum(v is not None for v in valid)
                     local['reasons'] = sorted(set(local['reasons'] + reasons))
                     local['countable'] = local['countable'] and not local['reasons']

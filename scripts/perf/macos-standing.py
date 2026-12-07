@@ -3466,9 +3466,11 @@ def aa_gate(stats: dict) -> dict:
     return gate
 
 
-def latency_aa_gate(stats: dict) -> dict:
-    """A latency A/A's difference interval must contain 0, and it sets the A/B
+def latency_aa_gate(stats: dict) -> Optional[dict]:
+    """A latency A/A's finite difference interval must contain 0. It sets the A/B
     gate: an improvement of at least max(1 ms, 2 x the A/A's |difference|)."""
+    if not all(is_number(stats.get(key)) for key in ("diff", "diff_low", "diff_high")):
+        return None
     return {"contains_one": stats["diff_low"] <= 0 <= stats["diff_high"], "aa_diff_ms": stats["diff"],
             "gate_ms": max(1.0, 2 * abs(stats["diff"]))}
 
@@ -3695,6 +3697,16 @@ def metrics_for(workload: str, meta: dict) -> tuple:
 
 
 LATENCY_METRICS = ("mean_ms", "median_ms", "p95_ms", "p99_ms", "input_ms", "output_ms")
+LATENCY_HALVES = {"input_ms": "inputs_ms", "output_ms": "outputs_ms"}
+
+
+def latency_metric_samples(run: dict, keys: Optional[List[float]], metric: str) -> List[float]:
+    """Samples contributing to this metric after validating the launch's total keys."""
+    if keys is None:
+        return []
+    if metric in LATENCY_HALVES:
+        return [v for v in run.get(LATENCY_HALVES[metric]) or [] if is_number(v)]
+    return keys
 
 
 def workload_metrics(workload: str, rows: Dict[str, List[dict]],
@@ -3790,9 +3802,6 @@ def analyze_latency(results: dict, rows: Dict[str, List[dict]], names: List[str]
     # Median, percentiles and halves come from every counted key of the
     # session, never from per-round summaries.
     pooled = {name: [k for r in keys[name] if r for k in r] for name in entries}
-    halves = {half: {name: [v for run in rows[name] if latency_keys(run, censor_ms) is not None
-                            for v in run.get(half) or [] if is_number(v)] for name in entries}
-              for half in ("inputs_ms", "outputs_ms")}
     for metric, per_name in workload_metrics(workload, rows).items():
         terminals = {}
         for name in entries:
@@ -3804,8 +3813,9 @@ def analyze_latency(results: dict, rows: Dict[str, List[dict]], names: List[str]
                 if ci:
                     terminals[name] = {"estimate": ci["mean"], "low": ci["low"], "high": ci["high"], "n": ci["n"]}
                 continue
-            if metric in ("input_ms", "output_ms"):
-                values = halves["inputs_ms" if metric == "input_ms" else "outputs_ms"][name]
+            if metric in LATENCY_HALVES:
+                values = [v for run, launch_keys in zip(rows[name], keys[name])
+                          for v in latency_metric_samples(run, launch_keys, metric)]
                 estimate = statistics.median(values) if values else None
             elif pooled[name]:
                 estimate = {"median_ms": statistics.median, "p95_ms": lambda v: percentile(v, 0.95),
@@ -4260,7 +4270,9 @@ def _combine_current(folders: List[Path], aa: Optional[Path] = None) -> dict:
                     if descriptor.eligibility == "metric-validity" and not all(v["countable"] for v in local.values()):
                         continue
                     if descriptor.aa_kind == "latency-difference":
-                        gates[descriptor.id] = latency_aa_gate(stats)
+                        gate = latency_aa_gate(stats)
+                        if gate is not None:
+                            gates[descriptor.id] = gate
                     elif descriptor.aa_kind == "ratio":
                         gates[descriptor.id] = aa_gate(stats)
     analyses = [analyze(s["results"], s["names"], s["ab"]) for s in sessions]
