@@ -69,7 +69,7 @@ hayro-syntax = { version = "=0.9.0", default-features = false }
 [package.metadata.cargo-shear]
 # These dependencies constrain the renderer family rather than expose APIs.
 # `roughr` is the library name of the `roughr-merman` package.
-ignored = ["dugong", "dugong-graphlib", "manatee", "roughr", "hayro-interpret", "hayro-syntax"]
+ignored = ["dugong", "dugong-graphlib", "manatee", "roughr", "hayro-interpret"]
 
 [features]
 # The entry point the fuzz targets (fuzz/) call. Never in a shipped build.
