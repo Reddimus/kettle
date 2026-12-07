@@ -1,9 +1,108 @@
-use super::{gpu_kind_text, modal_accessibility_projection, settings_footer_note, settings_hints};
+use super::{
+    gpu_kind_text, modal_accessibility_projection, settings_footer_note, settings_hints,
+    settings_reset_name,
+};
 use crate::settings::SettingsApply;
 use kettle_i18n::{Language, Translator};
 
 const EN: Translator = Translator::new(Language::En);
 const ES: Translator = Translator::new(Language::Es);
+
+#[test]
+fn settings_empty_search_has_no_focused_row_note() {
+    use crate::settings::{SearchRoute, SettingsNav, categories};
+    use kettle_i18n::Text;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let cfg = kettle_config::Config {
+        vim_menu_nav: true,
+        ..Default::default()
+    };
+    let cats = categories(&[]);
+    let mut nav = SettingsNav::default();
+    let route = |nav: &mut SettingsNav, key, mods| {
+        nav.search_key(&cats, &cfg, &EN, &key, mods, cfg!(target_os = "macos"))
+    };
+    let type_query = |nav: &mut SettingsNav, text: &str| {
+        for ch in text.chars() {
+            let mut bytes = [0; 4];
+            let input: &str = ch.encode_utf8(&mut bytes);
+            let key = Key::Character(input.into());
+            assert_eq!(route(nav, key, ModifiersState::empty()), SearchRoute::Edit);
+            assert!(crate::modal_input::push_text(&mut nav.query, input));
+            nav.reconcile(&cats, &cfg, &EN);
+        }
+    };
+    let open_search = |nav: &mut SettingsNav| {
+        assert_eq!(
+            route(nav, Key::Character("/".into()), ModifiersState::empty()),
+            SearchRoute::Handled
+        );
+    };
+    let state = |nav: &SettingsNav| {
+        let fields = nav.visible_fields_for(&cats, &cfg, &EN);
+        let field = nav.focused_result(&cats, &fields).map(|(_, field)| field);
+        let key = field.map(|f| f.key);
+        let note = settings_footer_note(&EN, None, key, false, SettingsApply::None, false, None);
+        (
+            fields.len(),
+            key,
+            note,
+            settings_reset_name(&EN, &cfg, field),
+        )
+    };
+
+    assert!(nav.focus_key(&cats, "font-size"));
+    let origin = (nav.category, nav.field);
+    let initial = state(&nav);
+    assert!(initial.3.starts_with("Reset Font size to "));
+    open_search(&mut nav);
+    type_query(&mut nav, "qui");
+    let (count, key, note, reset) = state(&nav);
+    assert!(count > 0);
+    assert_eq!(key, Some("hint_mode"));
+    assert_eq!(
+        note.as_deref(),
+        Some(EN.text(Text::SettingsNoteKeybindActions))
+    );
+    assert!(
+        reset.starts_with("Reset Quick-select hints to "),
+        "{reset:?}"
+    );
+
+    let last_match = (nav.category, nav.field);
+    type_query(&mut nav, "t");
+    assert_eq!(nav.query.text(), "quit");
+    assert_eq!(state(&nav), (0, None, None, String::new()));
+    for (key, mods) in [
+        (Key::Named(NamedKey::Enter), ModifiersState::empty()),
+        (Key::Named(NamedKey::ArrowDown), ModifiersState::empty()),
+        (Key::Character("j".into()), ModifiersState::CONTROL),
+        (Key::Character("n".into()), ModifiersState::CONTROL),
+    ] {
+        assert_eq!(route(&mut nav, key, mods), SearchRoute::Handled);
+        assert!(nav.search_focused);
+        assert!(!nav.capturing);
+        assert_eq!((nav.category, nav.field), last_match);
+        assert_eq!(nav.query.text(), "quit");
+    }
+    assert_eq!(
+        route(
+            &mut nav,
+            Key::Named(NamedKey::Escape),
+            ModifiersState::empty()
+        ),
+        SearchRoute::Handled
+    );
+    assert!(nav.query.is_empty());
+    assert_eq!((nav.category, nav.field), origin);
+    assert_eq!(state(&nav), initial);
+
+    let mut fresh = SettingsNav::default();
+    open_search(&mut fresh);
+    type_query(&mut fresh, "zzzz");
+    assert_eq!(state(&fresh), (0, None, None, String::new()));
+}
 
 fn joined_hints(tr: &Translator, vim_nav: bool) -> String {
     settings_hints(tr, vim_nav)
@@ -956,8 +1055,7 @@ fn the_settings_projection_follows_the_windows_blur_state() {
         "crate::settings::row_value(f, context.clone(), &self.cfg, tr)",
         "description: crate::settings::row_description( f, context.clone(), &self.cfg, tr, ),",
         "unavailable: context.unavailable(f),",
-        "settings_footer_note( tr, active_gpu.as_deref(), \
-         active.fields.get(fld).map(|f| f.key), blur_unavailable,",
+        "settings_footer_note( tr, active_gpu.as_deref(), focused_key, blur_unavailable,",
     ] {
         assert!(projection.contains(wiring), "{wiring}");
     }
@@ -987,7 +1085,7 @@ fn the_settings_projection_carries_reset_and_stable_widths() {
         "reset: crate::settings::reset_state(&self.cfg, f),",
         "crate::settings::field_value_cols(&self.cfg, f, tr)",
         "reset_label: tr.text(kettle_i18n::Text::SettingsResetButton).to_string(),",
-        ".map(|value| tr.settings_a11y_reset(tr.text(f.label), &value))",
+        "reset_name: settings_reset_name(tr, &self.cfg, focused_field),",
     ] {
         assert!(projection.contains(wiring), "{wiring}");
     }

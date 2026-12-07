@@ -1,4 +1,17 @@
-/// A row hint adds dependencies or timing, rather than repeating the control.
+pub(super) fn settings_reset_name(
+    tr: &kettle_i18n::Translator,
+    cfg: &kettle_config::Config,
+    field: Option<&crate::settings::Field>,
+) -> String {
+    field
+        .filter(|f| crate::settings::reset_state(cfg, f).is_some())
+        .and_then(|f| {
+            crate::settings::default_display(f, tr)
+                .map(|value| tr.settings_a11y_reset(tr.text(f.label), &value))
+        })
+        .unwrap_or_default()
+}
+
 /// Whether `saved` would show Kettle in another language than `running`.
 /// `os_locale` runs only for `auto`.
 pub(super) fn language_change_pending(
@@ -9,6 +22,7 @@ pub(super) fn language_change_pending(
     saved.resolve(os_locale) != running
 }
 
+/// A row hint adds dependencies or timing, rather than repeating the control.
 /// `blur_unavailable` is the window's own settled answer
 /// (`NativeMaterial::blur_state`), the one the Window blur row's
 /// description shows.
