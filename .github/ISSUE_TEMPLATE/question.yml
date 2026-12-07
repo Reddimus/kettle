@@ -1,0 +1,45 @@
+name: Question / support
+description: Usage, configuration, or troubleshooting question not covered by the docs.
+title: "[question] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before asking, check
+        [Getting started and troubleshooting](https://github.com/Reddimus/kettle/blob/main/docs/GETTING-STARTED.md#6-troubleshooting)
+        and [Configuration](https://github.com/Reddimus/kettle/blob/main/docs/CONFIG.md).
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and what is unclear or not working as expected?
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Version and OS
+      description: Output of `kettle --version` and your OS/desktop environment (if relevant).
+      placeholder: "kettle 6.0.0, Ubuntu 24.04 (Wayland) / macOS 15"
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Relevant config or what you already tried
+      description: Optional config snippet (`kettle --check-config`) or steps already attempted.
+      render: ini
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Confirmations
+      options:
+        - label: I checked [docs/GETTING-STARTED.md](https://github.com/Reddimus/kettle/blob/main/docs/GETTING-STARTED.md) and existing issues for an answer.
+          required: true

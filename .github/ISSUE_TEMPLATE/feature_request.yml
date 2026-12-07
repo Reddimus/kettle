@@ -43,5 +43,5 @@ body:
       options:
         - label: I checked [CHANGELOG.md](https://github.com/Reddimus/kettle/blob/main/CHANGELOG.md) and [version history](https://github.com/Reddimus/kettle/blob/main/docs/VERSION-HISTORY.md) and this is not already shipped.
           required: true
-        - label: I searched existing issues + discussions for a duplicate.
+        - label: I searched existing issues for a duplicate.
           required: true
