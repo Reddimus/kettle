@@ -147,7 +147,7 @@ assert_installed_prefix() {
   [ -f "${prefix}/share/icons/hicolor/256x256/apps/kettle.png" ] \
     || fail "missing installed PNG icon"
   assert_abs_desktop_paths "$prefix" "$record_dir"
-  "${prefix}/bin/kettle" --version | grep -qE '^kettle [0-9]+\.[0-9]+\.[0-9]+' \
+  grep -qE '^kettle [0-9]+\.[0-9]+\.[0-9]+' <<<"$("${prefix}/bin/kettle" --version)" \
     || fail "installed binary did not print a kettle version"
 }
 

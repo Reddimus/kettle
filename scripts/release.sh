@@ -111,7 +111,7 @@ if ! grep -qE "^## \[${VERSION}\] — [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md
 fi
 
 # Pre-flight: refuse to re-create an existing tag locally.
-if git tag -l "v${VERSION}" | grep -q "^v${VERSION}\$"; then
+if grep -q "^v${VERSION}\$" <<<"$(git tag -l "v${VERSION}")"; then
     echo "::error::local tag v${VERSION} already exists" >&2
     echo "  delete it first (git tag -d v${VERSION}) or pick a different version" >&2
     exit 1
