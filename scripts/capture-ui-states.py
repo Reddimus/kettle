@@ -4,7 +4,7 @@
     scripts/capture-ui-states.py [--kettle PATH] [--out DIR] [--states a,b]
                                  [--languages en,es] [--themes dark,light]
                                  [--sizes default,narrow] [--compare DIR]
-                                 [--geometry-only]
+                                 [--geometry-only [--geometry-height PX]]
 
 Each state starts from a fresh, isolated Kettle: a private 0700 HOME and XDG
 directories, `record = false`, and a config written only for this run, so the
@@ -112,7 +112,7 @@ def private_env(home: Path) -> Dict[str, Optional[str]]:
     return env
 
 
-def assert_geometry(geometry, name: str) -> None:
+def assert_geometry(geometry, name: str, dimensions: Tuple[int, int]) -> None:
     """Check the fixed state matrix in physical surface coordinates."""
     surface = dict(x=0, y=0, **geometry["surface"])
 
@@ -127,6 +127,9 @@ def assert_geometry(geometry, name: str) -> None:
             )
 
     inside(surface, surface, "surface")
+    # resize_window requests winit PhysicalSize; the renderer reports physical pixels.
+    actual = (surface["width"], surface["height"])
+    assert actual == dimensions, f"surface {actual} != requested {dimensions}"
     scale = geometry["scale_factor"]
     assert math.isfinite(scale) and scale > 0, "invalid backing scale"
     content = geometry["content"]
@@ -182,24 +185,43 @@ def assert_geometry(geometry, name: str) -> None:
         assert any(row["enabled"] for row in picker["rows"]) == (name != "palette-nomatch"), (
             "picker match state is wrong"
         )
+        if name == "palette-query":
+            # "split" matches multiple commands in both fixture languages.
+            row_height = picker["rows"][0]["rect"]["height"]
+            if picker["rows_rect"]["height"] + 0.01 >= 2 * row_height:
+                assert sum(row["enabled"] for row in picker["rows"]) >= 2, "missing split results"
     elif expected == "settings":
         settings = geometry["settings"]
         inside(settings["rect"], surface, "settings")
         for key in ("content_rect", "search_rect"):
             inside(settings[key], settings["rect"], key)
         assert settings["rows"], "settings has no visible rows"
+        assert settings["focused_row"] == 0, "Settings did not open at Appearance"
         for row in settings["rows"]:
             inside(row["rect"], settings["content_rect"], "settings row")
             if row.get("reset_rect"):
                 inside(row["reset_rect"], row["rect"], "settings reset")
-            # A stepping choice's `‹` and `›` zones: squares at its chip's ends.
-            for step in row.get("step_rects") or []:
-                inside(step, row["chip_rect"], "settings choice step")
-                assert abs(step["width"] - step["height"]) <= 0.01, "settings choice step is not square"
+            steps = row["step_rects"]
+            # Appearance, Theme, Minimum contrast and both cursor styles are choices.
+            if row["index"] in (0, 1, 2, 8, 9) or steps:
+                assert steps and len(steps) == 2, "settings choice needs two steps"
+                chip = row["chip_rect"]
+                inside(chip, row["rect"], "settings choice chip")
+                width = min(chip["height"], chip["width"] / 3)
+                ends = (chip["x"], chip["x"] + chip["width"] - width)
+                for step, x in zip(steps, ends):
+                    inside(step, chip, "settings choice step")
+                    assert all(abs(step[key] - value) <= 0.01 for key, value in (
+                        ("x", x), ("y", chip["y"]), ("width", width), ("height", chip["height"])
+                    )), "settings choice steps must fill opposite chip ends"
         groups = settings["groups"]
         row_indices = {row["index"] for row in settings["rows"]}
         starts = [group["first_row"] for group in groups]
-        assert starts == sorted(set(starts)), "settings group starts are not ordered and unique"
+        # Short panels can drop the heading to fit a single focused row.
+        if groups or len(settings["rows"]) > 1:
+            assert starts == [i for i in (0, 4, 8) if i in row_indices], (
+                "wrong visible Appearance group headings"
+            )
         for index, group in enumerate(groups):
             assert group["first_row"] in row_indices, "settings group has no first row"
             inside(group["rect"], settings["content_rect"], "settings group")
@@ -232,7 +254,7 @@ def assert_geometry(geometry, name: str) -> None:
 
 
 def capture_state(smoke, kettle: str, out: Path, name: str, language: str, theme: str,
-                  size: str, geometry_only: bool = False) -> Path:
+                  size: str, dimensions: Tuple[int, int], geometry_only: bool = False) -> Path:
     label = f"{name}.{language}.{theme}.{size}"
     with tempfile.TemporaryDirectory(prefix="kettle-ui-states-") as raw:
         scratch = Path(raw)
@@ -253,7 +275,7 @@ def capture_state(smoke, kettle: str, out: Path, name: str, language: str, theme
         write_config(cfg, language, theme, shell)
         env = private_env(home)
         with smoke.LiveKettle(kettle, cfg, scratch / "kettle.log", extra_env=env) as live:
-            width, height = SIZES[size]
+            width, height = dimensions
             live.json_ctl("resize_window", {"width": width, "height": height})
             smoke.live_shell_command(live, FIXTURE_TEXT, READY, timeout_ms=15000)
             STATES[name](live)
@@ -263,22 +285,34 @@ def capture_state(smoke, kettle: str, out: Path, name: str, language: str, theme
                 target = out / f"{label}.geometry.json"
                 geometry = live.json_ctl("ui_geometry")
                 target.write_text(json.dumps(geometry, indent=2) + "\n", encoding="utf-8")
-                assert_geometry(geometry, name)
+                assert_geometry(geometry, name, dimensions)
                 return target
             target = out / f"{label}.png"
             live.screenshot(target)
+    try:
+        width, height, _ = smoke.read_rgba_png_scanlines(target)
+    except (OSError, SystemExit) as error:
+        raise ValueError(f"invalid screenshot: {error}") from error
+    if (width, height) != dimensions:
+        raise ValueError(f"PNG size {(width, height)} != requested {dimensions}")
     return target
 
 
-def compare(path: Path, baseline: Path, channel_tolerance: int, max_changed: float) -> str:
-    from PIL import Image, ImageChops  # optional dependency, compare mode only
-
+def compare(path: Path, baseline: Path, dimensions: Tuple[int, int],
+            channel_tolerance: int, max_changed: float) -> str:
     if not baseline.exists():
         return "no baseline"
-    a = Image.open(path).convert("RGBA")
-    b = Image.open(baseline).convert("RGBA")
-    if a.size != b.size:
-        return f"size {a.size} != baseline {b.size}"
+    from PIL import Image, ImageChops  # optional dependency, compare mode only
+
+    try:
+        with Image.open(path, formats=["PNG"]) as shot, Image.open(baseline, formats=["PNG"]) as ref:
+            if shot.size != dimensions:
+                return f"PNG size {shot.size} != requested {dimensions}"
+            if shot.size != ref.size:
+                return f"size {shot.size} != baseline {ref.size}"
+            a, b = shot.convert("RGBA"), ref.convert("RGBA")
+    except OSError as error:
+        return f"invalid PNG: {error}"
     diff = ImageChops.difference(a, b)
     over = sum(1 for px in diff.getdata() if max(px) > channel_tolerance)
     share = 100.0 * over / (a.size[0] * a.size[1])
@@ -306,6 +340,8 @@ def main(*, smoke_loader=None) -> int:
     ap.add_argument("--compare", default="")
     ap.add_argument("--geometry-only", action="store_true",
                     help="assert UI state geometry and save JSON instead of PNGs (no Pillow)")
+    ap.add_argument("--geometry-height", type=int, metavar="PX",
+                    help="request this physical window height in geometry-only mode (default: 820)")
     ap.add_argument("--channel-tolerance", type=int, default=24)
     ap.add_argument("--max-changed", type=float, default=0.5)
     args = ap.parse_args()
@@ -313,6 +349,11 @@ def main(*, smoke_loader=None) -> int:
     unknown = [s for s in args.states.split(",") if s not in STATES]
     if unknown:
         raise SystemExit(f"unknown states: {', '.join(unknown)}; known: {', '.join(STATES)}")
+    sizes = args.sizes.split(",")
+    if any(size not in SIZES for size in sizes):
+        ap.error(f"unknown size in {args.sizes}; choose from {', '.join(SIZES)}")
+    if args.geometry_height is not None and (not args.geometry_only or args.geometry_height <= 0):
+        ap.error("--geometry-height requires --geometry-only and a positive pixel height")
     output_path = Path(args.out)
     out = output_path.resolve()
     baseline = Path(args.compare).resolve() if args.compare else None
@@ -331,31 +372,28 @@ def main(*, smoke_loader=None) -> int:
     results = []
     for language in args.languages.split(","):
         for theme in args.themes.split(","):
-            for size in args.sizes.split(","):
+            for size in sizes:
+                width, height = SIZES[size]
+                dimensions = (width, args.geometry_height or height)
                 for name in args.states.split(","):
+                    label = f"{name}.{language}.{theme}.{size}"
                     try:
+                        shot = capture_state(smoke, args.kettle, out, name, language, theme,
+                                             size, dimensions, geometry_only=args.geometry_only)
                         if args.geometry_only:
-                            shot = capture_state(smoke, args.kettle, out, name, language, theme,
-                                                 size, geometry_only=True)
+                            verdict = "geometry ok"
+                        elif baseline is not None:
+                            verdict = compare(shot, baseline / shot.name, dimensions,
+                                              args.channel_tolerance, args.max_changed)
                         else:
-                            shot = capture_state(smoke, args.kettle, out, name, language, theme, size)
+                            verdict = "captured"
                     except (AssertionError, KeyError, TypeError, ValueError) as error:
-                        if not args.geometry_only:
-                            raise
-                        label = f"{name}.{language}.{theme}.{size}.geometry.json"
-                        verdict = f"geometry: {error}"
-                        failures.append(f"{label}: {verdict}")
-                        results.append({"file": label, "result": verdict})
-                        print(f"{label}: {verdict}", flush=True)
-                        continue
-                    verdict = "geometry ok" if args.geometry_only else "captured"
-                    if baseline is not None:
-                        verdict = compare(shot, baseline / shot.name,
-                                          args.channel_tolerance, args.max_changed)
-                        if verdict != "ok":
-                            failures.append(f"{shot.name}: {verdict}")
-                    results.append({"file": shot.name, "result": verdict})
-                    print(f"{shot.name}: {verdict}", flush=True)
+                        verdict = f"{'geometry' if args.geometry_only else 'capture'}: {error}"
+                    filename = label + (".geometry.json" if args.geometry_only else ".png")
+                    if verdict not in ("captured", "ok", "geometry ok"):
+                        failures.append(f"{filename}: {verdict}")
+                    results.append({"file": filename, "result": verdict})
+                    print(f"{filename}: {verdict}", flush=True)
     (out / "ui-states.json").write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8")
     if failures:
         print("ui-states: " + "; ".join(failures), file=sys.stderr)

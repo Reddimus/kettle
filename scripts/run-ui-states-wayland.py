@@ -575,7 +575,8 @@ def guarded_smoke(smoke, directory, native):
             with (directory / 'fixtures.jsonl').open('a', encoding='utf-8') as output:
                 output.write(json.dumps({'log': target.name, 'pid': self.proc.pid if self.proc else None,
                                          'cleanup': getattr(self, '_termination_receipt', None)}) + '\n')
-    return SimpleNamespace(LiveKettle=Guarded, live_shell_command=smoke.live_shell_command)
+    return SimpleNamespace(LiveKettle=Guarded, live_shell_command=smoke.live_shell_command,
+                           read_rgba_png_scanlines=smoke.read_rgba_png_scanlines)
 
 
 def source_manifest(native, kettle):
