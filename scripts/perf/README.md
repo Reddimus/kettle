@@ -2,6 +2,9 @@
 
 Kettle keeps native comparison checks for the two supported desktop platforms.
 Both commands write machine-readable results under `target/perf-results/`.
+They build Kettle with `cargo build --locked --release` and use the executable
+Cargo reports. Pass `--kettle-bin PATH` or set `KETTLE_BIN` to measure an
+existing executable. `--no-build` alone uses `target/release/kettle`.
 
 ## Linux
 
@@ -709,10 +712,11 @@ it does reap it. The self-test bans name-based signals under `scripts/perf`.
 
 Kettle must be inside an `.app` bundle, because a bare binary skips AppKit's
 bundle-only work and idles differently from what users run. Left at its
-default, `--kettle` builds the checkout and measures that build inside an
-ad-hoc signed copy of the installed app. `--make-bundle BINARY APP` does the
-same for any build, for A/B comparisons. `--allow-bare` measures a bare
-binary for diagnostics, and such a session never counts.
+default, the harness builds the checkout and measures Cargo's executable inside
+an ad-hoc signed copy of the installed app. Pass `--kettle PATH` (also
+`--kettle-bin PATH`) to select an existing executable. To prepare one for an
+A/B comparison, use `--make-bundle BINARY APP`. `--allow-bare` measures a
+bare binary for diagnostics, and such a session never counts.
 
 A session counts only if its preflight was clean, Kettle ran from a bundle,
 and every requested round finished without an error and with its values. A

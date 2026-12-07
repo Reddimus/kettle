@@ -166,7 +166,8 @@ def resize_probe(live: LiveKettle, cycles: int) -> Dict[str, Any]:
         "cycles": cycles,
         "samples_ms": samples_ms,
         "median_ms": median(samples_ms),
-        "p95_ms": sorted(samples_ms)[max(0, int(len(samples_ms) * 0.95) - 1)],
+        "p95_ms": (samples_ms[0] if len(samples_ms) == 1 else
+                   statistics.quantiles(samples_ms, n=100, method="inclusive")[94]),
         "observations": observations,
     }
 

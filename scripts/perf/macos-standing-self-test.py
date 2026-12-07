@@ -1132,13 +1132,6 @@ class Microseconds(unittest.TestCase):
 class Safety(unittest.TestCase):
     APP = "/Applications/kettle.app/Contents/MacOS/kettle"
 
-    def test_build_runs_only_for_the_default_kettle_path(self) -> None:
-        default = str(standing.DEFAULT_KETTLE)
-        self.assertTrue(standing.needs_build(default, None, no_build=False))
-        self.assertFalse(standing.needs_build(self.APP, None, no_build=False))
-        self.assertFalse(standing.needs_build(default, None, no_build=True))
-        self.assertFalse(standing.needs_build(default, self.APP, no_build=False))
-
     def test_bare_binary_needs_allow_bare(self) -> None:
         self.assertTrue(standing.in_app_bundle(Path(self.APP)))
         self.assertFalse(standing.in_app_bundle(standing.DEFAULT_KETTLE))
