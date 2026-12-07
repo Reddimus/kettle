@@ -82,13 +82,18 @@ Three other refreshes account for 24 of the current PNGs:
 | All 8 `theme-picker` | Commit `32e819565` refreshed these and the eight Settings images during the [6.0.0 release qualification](https://github.com/Reddimus/kettle/pull/823). |
 
 PR #1014 replaced the eight Settings PNGs from `32e819565` with the choice
-chip and category-strip chevrons in `c5e85202e`. They match the archived PNGs
-byte for byte. Artifact `ui-states-47451774369-1` records checkout
+chip and category-strip chevrons in `c5e85202e`. They matched the archived PNGs
+byte for byte before lossless PNG recompression. Artifact `ui-states-47451774369-1`
+records checkout
 `787774b941fbd5c4e0ee1e5e17ec1c864a274216`, Weston 14.0.2 headless/GL
 at scale 1, Mesa `26.2.4-1ubuntu1~26.04.1` llvmpipe (LLVM 22.1.2),
 Kettle CPU/`wl_shm` and the eight bundled fonts. Three Settings images
 exceeded the previous pixel threshold in that run.
 [CI run 47451774369](https://github.com/Reddimus/kettle/actions/runs/47451774369)
+
+All 80 committed PNGs were subsequently losslessly recompressed (PNG filter 0,
+zlib level 9) with identical IHDR metadata and bit-exact decoded RGBA pixel
+buffers; the commits above retain the original CI capture provenance.
 
 The states pin these visible arrangements:
 
