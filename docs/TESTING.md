@@ -1,5 +1,15 @@
 # Testing
 
+## Quick start
+
+- Run `just gauntlet` for everyday changes before opening a pull request.
+- Run `just gauntlet-strict` on Unix for releases, supply-chain changes,
+  and the additional repository checks used in CI.
+- Run `cargo test -p <crate>` to test one crate, for example `cargo test -p kettle-config`.
+
+For platform-specific checks, see [GPU rendering](#renderer-backends),
+[Live UI smokes](#live-ui-smokes), and [Installers and packages](#real-packages-and-published-assets).
+
 Run `just gauntlet` before opening a pull request, `just gauntlet-strict` for
 release or supply-chain edits, and `just gauntlet-full` to run required native
 desktop and GPU gates on your current OS. CI covers the remaining platforms,
