@@ -449,6 +449,10 @@ pub struct Term<T> {
     reverse_wrap: bool,
     extended_reverse_wrap: bool,
     morefix: Option<bool>,
+    /// DEC mode 2026 as set and reset in stream order. The parser holds the
+    /// update's output, so this only answers DECRQM. RIS and DECSTR keep it:
+    /// neither ends the parser's hold.
+    sync_update: bool,
     no_clear_column: bool,
     grapheme_clustering: bool,
     grapheme_state: grapheme::GraphemeState,
@@ -835,6 +839,7 @@ impl<T> Term<T> {
             reverse_wrap: false,
             extended_reverse_wrap: false,
             morefix: None,
+            sync_update: false,
             no_clear_column: false,
             grapheme_clustering: config.grapheme_clustering,
             grapheme_state: Default::default(),
@@ -2474,7 +2479,7 @@ impl<T> Term<T> {
                 NamedPrivateMode::BracketedPaste => {
                     self.mode.contains(TermMode::BRACKETED_PASTE).into()
                 }
-                NamedPrivateMode::SyncUpdate => ModeState::Reset,
+                NamedPrivateMode::SyncUpdate => self.sync_update.into(),
                 NamedPrivateMode::GraphemeClustering => self.grapheme_clustering.into(),
                 NamedPrivateMode::ColorSchemeReports => {
                     self.mode.contains(TermMode::COLOR_SCHEME_REPORTS).into()
@@ -4317,7 +4322,7 @@ impl<T: EventListener> Handler for Term<T> {
                 }
                 self.grapheme_clustering = true;
             }
-            NamedPrivateMode::SyncUpdate => (),
+            NamedPrivateMode::SyncUpdate => self.sync_update = true,
         }
     }
 
@@ -4420,7 +4425,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.stop_grapheme();
                 self.last_grapheme.clear();
             }
-            NamedPrivateMode::SyncUpdate => (),
+            NamedPrivateMode::SyncUpdate => self.sync_update = false,
         }
     }
 
@@ -5178,6 +5183,49 @@ mod tests {
         );
         assert!(term.mode.contains(TermMode::APP_CURSOR));
         assert!(term.reverse_wrap && term.extended_reverse_wrap);
+    }
+
+    #[test]
+    fn sync_update_mode_is_reported_where_it_was_queried() {
+        let listener = PtyWriteListener::default();
+        let mut term = Term::new(Config::default(), &TermSize::new(20, 6), listener.clone());
+        let mut parser: Processor = Processor::new();
+        let query = b"\x1b[?2026$p";
+        let (set, reset) = ("\x1b[?2026;1$y", "\x1b[?2026;2$y");
+
+        parser.advance(&mut term, query);
+        assert_eq!(listener.drain(), [reset]);
+
+        // The parser holds a query made inside an update, then replays it
+        // with the mode still set at that point in the stream.
+        parser.advance(&mut term, b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l\x1b[?2026$p");
+        assert_eq!(listener.drain(), [set, reset]);
+
+        // One read that ends an update and opens the next replays only up to
+        // the new BSU; the second query waits for that update to end.
+        parser.advance(
+            &mut term,
+            b"\x1b[?2026hA\x1b[?2026l\x1b[?2026$p\x1b[?2026h\x1b[?2026$p",
+        );
+        assert_eq!(listener.drain(), [reset]);
+        // A forced stop (timeout or buffer cap) answers from inside it.
+        parser.stop_sync(&mut term);
+        assert_eq!(listener.drain(), [set]);
+        parser.advance(&mut term, query);
+        assert_eq!(listener.drain(), [reset]);
+
+        // XTSAVE skips the mode, so XTRESTORE cannot set it after ESU.
+        parser.advance(
+            &mut term,
+            b"\x1b[?2026h\x1b[?2026s\x1b[?2026l\x1b[?2026r\x1b[?2026$p",
+        );
+        assert_eq!(listener.drain(), [reset]);
+        // RIS and DECSTR do not end the parser's hold, so the mode stays set.
+        parser.advance(&mut term, b"\x1b[?2026h\x1bc\x1b[!p\x1b[?2026$p");
+        parser.stop_sync(&mut term);
+        assert_eq!(listener.drain(), [set]);
+        parser.advance(&mut term, query);
+        assert_eq!(listener.drain(), [reset]);
     }
 
     #[test]
