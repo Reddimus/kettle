@@ -2726,7 +2726,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_worker_runs_after_its_file_is_deleted() {
-        use std::os::unix::fs::PermissionsExt as _;
         const CHILD: &str = "KETTLE_TEST_DELETED_WORKER_CHILD";
         if std::env::var_os(CHILD).is_some() {
             let me = std::env::current_exe().unwrap();
@@ -2742,8 +2741,10 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let copy = dir.path().join("kettle-ui-test-copy");
-        std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another test's fork can hold a plain copy open for writing, and
+        // running it then fails with ETXTBSY.
+        kettle_test_support::copy_executable_fixture(&std::env::current_exe().unwrap(), &copy)
+            .unwrap();
         let status = Command::new(&copy)
             .args([
                 "--exact",
