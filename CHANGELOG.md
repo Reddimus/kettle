@@ -20,6 +20,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- HEIF and AVIF previews now use the designated primary picture and apply
+  the rotation and reflection reported for it. The FFmpeg decoder needs
+  version 8.1 or later for multi-tile photos. Older releases could stretch
+  one tile across the whole preview.
+- On macOS, a failed or cancelled AVFoundation property load now stops
+  the preview before Kettle reads the unavailable video properties.
 - A self-update download that took longer than 20 seconds failed, so a slow
   connection could never update. Each download now gets 20 seconds plus one
   second per 64 KiB of its signed size.

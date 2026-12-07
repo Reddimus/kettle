@@ -706,7 +706,7 @@ fn real_ffmpeg_draws_heif_and_avif_stills() {
         let drawn = match decoder.still_image(input, still, 64, later()) {
             Ok(drawn) => drawn,
             Err(FailureCode::CodecUnavailable) => {
-                eprintln!("skipped {name}: this ffmpeg reads no stills");
+                eprintln!("skipped {name}: this ffmpeg cannot decode this still");
                 continue;
             }
             Err(failure) => panic!("{name}: {failure:?}"),
@@ -732,6 +732,111 @@ fn real_ffmpeg_draws_heif_and_avif_stills() {
             decoder.still_image(bare, still, 64, later()).unwrap_err(),
             FailureCode::CodecUnavailable
         );
+    }
+}
+
+/// Check the four quadrants after fitting the selected picture to 64 pixels.
+fn corner_fixture(decoder: &dyn VideoDecoder, name: &str) -> Result<(), FailureCode> {
+    use kettle_media::video::{StillImage, StillInput};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/still")
+        .join(name);
+    let bytes = std::fs::read(&path).unwrap();
+    let file = File::open(&path).unwrap();
+    let identity = PathIdentity::of(&file.metadata().unwrap()).unwrap();
+    let drawn = decoder.still_image(
+        StillInput {
+            bytes: &bytes,
+            file: Some((&file, identity)),
+        },
+        StillImage::Heif,
+        64,
+        later(),
+    )?;
+    let single = name == "single-tile.heic";
+    let red = [240, 20, 20];
+    let green = [20, 235, 20];
+    let blue = [20, 20, 235];
+    let yellow = [235, 235, 20];
+    let (source, picture, colors) = if single {
+        ((64, 64), (64, 64), [red, green, blue, yellow])
+    } else {
+        ((64, 128), (32, 64), [red, blue, green, yellow])
+    };
+    assert_eq!((drawn.source_width, drawn.source_height), source, "{name}");
+    assert_eq!((drawn.width, drawn.height), picture, "{name}");
+    let (right, bottom) = (drawn.width - 3, drawn.height - 3);
+    let corners = [(2, 2), (right, 2), (2, bottom), (right, bottom)];
+    for ((x, y), rgb) in corners.into_iter().zip(colors) {
+        let pixel = &drawn.rgba[4 * (y * drawn.width + x) as usize..][..4];
+        assert!(
+            pixel[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 12) && pixel[3] == 255,
+            "{name} ({x}, {y}): {pixel:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", feature = "avfoundation"))]
+#[test]
+fn imageio_draws_the_oriented_primary() {
+    for name in [
+        "primary.heic",
+        "oriented-grid.heic",
+        "single-tile.heic",
+        "cropped-single-tile.heic",
+    ] {
+        corner_fixture(&kettle_media_native::avfoundation::AvFoundation, name).unwrap();
+    }
+}
+
+#[test]
+fn real_ffmpeg_draws_the_oriented_primary() {
+    let Some(decoder) = installed() else { return };
+    let release = Command::new(decoder.path())
+        .arg("-version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(release.stdout).unwrap();
+    let version = text
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .trim_start_matches('n');
+    let mut parts = version.split(|c: char| !c.is_ascii_digit());
+    let Some(major) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+        eprintln!("skipped HEIF orientation checks on unversioned {version}");
+        return;
+    };
+    let minor = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    let sections = Command::new(decoder.programs()[1])
+        .args(["-v", "error", "-sections"])
+        .output()
+        .unwrap();
+    assert!(sections.status.success());
+    let single = corner_fixture(&decoder, "single-tile.heic");
+    if major >= 9
+        && String::from_utf8_lossy(&sections.stdout).contains("/stream_group_side_data_list")
+    {
+        single.unwrap();
+    } else {
+        assert_eq!(single, Err(FailureCode::CodecUnavailable));
+    }
+    assert_eq!(
+        corner_fixture(&decoder, "cropped-single-tile.heic"),
+        Err(FailureCode::CodecUnavailable)
+    );
+    if major >= 8 {
+        corner_fixture(&decoder, "primary.heic").unwrap();
+    }
+    let grid = corner_fixture(&decoder, "oriented-grid.heic");
+    if (major, minor) >= (8, 1) {
+        grid.unwrap();
+    } else {
+        assert_eq!(grid, Err(FailureCode::CodecUnavailable));
     }
 }
 
@@ -800,7 +905,7 @@ fn real_ffmpeg_decodes_within_the_worker_address_space_on_many_processors() {
         match decoder.still_image(input, StillImage::Heif, 64, later()) {
             Ok(drawn) => assert_eq!((drawn.width, drawn.height), (64, 48), "{name}"),
             Err(FailureCode::CodecUnavailable) => {
-                eprintln!("skipped {name}: this ffmpeg reads no stills");
+                eprintln!("skipped {name}: this ffmpeg cannot decode this still");
             }
             Err(failure) => panic!("{name}: {failure:?}"),
         }

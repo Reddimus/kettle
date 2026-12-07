@@ -44,8 +44,8 @@ use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
     AVAssetImageGenerator, AVAssetImageGeneratorResult, AVAssetReader, AVAssetReaderStatus,
     AVAssetReaderTrackOutput, AVAssetReferenceRestrictions, AVAssetTrack,
-    AVAsynchronousKeyValueLoading, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
-    AVURLAssetOverrideMIMETypeKey, AVURLAssetPreferPreciseDurationAndTimingKey,
+    AVAsynchronousKeyValueLoading, AVKeyValueStatus, AVMediaTypeAudio, AVMediaTypeVideo,
+    AVURLAsset, AVURLAssetOverrideMIMETypeKey, AVURLAssetPreferPreciseDurationAndTimingKey,
     AVURLAssetReferenceRestrictionsKey, NSValueAVFoundationExtensions as _,
 };
 use objc2_core_foundation::CFString;
@@ -230,7 +230,27 @@ fn load<T: AVAsynchronousKeyValueLoading + objc2::Message>(
     // SAFETY: `keys` are NSStrings naming the object's properties, and the
     // block only sets a shared signal, so it may run on any thread.
     unsafe { object.loadValuesAsynchronouslyForKeys_completionHandler(&keys, Some(&block)) };
-    signal.wait(deadline).ok_or(FailureCode::RenderTimeout)
+    signal.wait(deadline).ok_or(FailureCode::RenderTimeout)?;
+    loaded_keys(keys.iter().map(|key| {
+        let mut error: Option<Retained<NSError>> = None;
+        // SAFETY: AVAsynchronousKeyValueLoading declares this selector with
+        // an NSString key, nullable NSError out parameter and NSInteger status.
+        // objc2-av-foundation 0.3.2 omits this method from the protocol.
+        let status: AVKeyValueStatus =
+            unsafe { objc2::msg_send![object, statusOfValueForKey: &*key, error: &mut error] };
+        (status, error)
+    }))
+}
+
+fn loaded_keys(
+    mut statuses: impl Iterator<Item = (AVKeyValueStatus, Option<Retained<NSError>>)>,
+) -> Result<(), FailureCode> {
+    statuses.try_for_each(|(status, error)| match status {
+        AVKeyValueStatus::Loaded => Ok(()),
+        AVKeyValueStatus::Cancelled => Err(FailureCode::RenderTimeout),
+        AVKeyValueStatus::Failed => Err(failure(error.as_deref())),
+        _ => Err(FailureCode::RenderParse),
+    })
 }
 
 /// One frame's outcome, as the image generator reports it.
@@ -1113,6 +1133,37 @@ fn turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_requires_every_key_to_have_loaded() {
+        use AVKeyValueStatus as Status;
+        for (second, result) in [
+            (Status::Loaded, Ok(())),
+            (Status::Failed, Err(FailureCode::RenderParse)),
+            (Status::Cancelled, Err(FailureCode::RenderTimeout)),
+            (Status::Unknown, Err(FailureCode::RenderParse)),
+            (Status::Loading, Err(FailureCode::RenderParse)),
+        ] {
+            assert_eq!(
+                loaded_keys([(Status::Loaded, None), (second, None)].into_iter()),
+                result
+            );
+        }
+    }
+
+    #[test]
+    fn empty_asset_delivers_its_callback_with_a_failed_key() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = NSString::from_str(file.path().to_str().unwrap());
+        let url = NSURL::fileURLWithPath(&path);
+        // SAFETY: the URL names the empty fixture, with default asset options.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        assert_eq!(
+            load(&*asset, &["duration"], deadline),
+            Err(FailureCode::RenderParse)
+        );
+    }
 
     /// A 3x2 coded picture, its pixels numbered 0 to 5 in reading order,
     /// shows turned each quarter clockwise as a person would draw it; rows
