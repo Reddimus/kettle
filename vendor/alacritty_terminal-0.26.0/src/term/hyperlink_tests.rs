@@ -73,9 +73,32 @@ fn invalid_utf8_in_the_only_uri_chunk_is_refused() {
 }
 
 #[test]
+fn ignored_c0_in_the_uri_is_refused() {
+    for uri in [
+        "https://a\x01b.example/",
+        "https://\x00b.example/",
+        "https://a.example/a\tb",
+        "\x01https://x.example",
+    ] {
+        let input = format!("\x1b]8;;{uri}\x07Z");
+        assert_eq!(
+            first_cell_link(input.as_bytes()),
+            Some(Hyperlink::refused()),
+            "{uri:?}",
+        );
+    }
+}
+
+#[test]
 fn a_valid_uri_with_a_semicolon_is_kept_whole() {
     let link = first_cell_link(b"\x1b]8;;https://x.example/a;b\x07Z").expect("linked");
     assert_eq!(link.uri(), "https://x.example/a;b");
+}
+
+#[test]
+fn del_in_the_uri_reaches_the_link_unchanged() {
+    let link = first_cell_link(b"\x1b]8;;https://x.example/a\x7fb\x07Z").expect("linked");
+    assert_eq!(link.uri(), "https://x.example/a\x7fb");
 }
 
 #[test]
