@@ -29,29 +29,49 @@ impl VisibilityWindow for winit::window::Window {
     }
 }
 
-fn dispatch_visibility_toggle(
-    model: &mut quick::Model,
+fn dispatch_visibility_toggle<W: VisibilityWindow + quick::SlideWindow>(
+    runtime: &mut quick::Runtime,
     seq: u64,
-    window: &impl VisibilityWindow,
-    wayland: bool,
+    window: &W,
+    animate: bool,
+    now: std::time::Instant,
 ) -> Effect {
-    let quick = model.window == Some(seq);
+    let quick = runtime.model.window == Some(seq);
     let visible = if quick {
-        model.visible
+        runtime.model.visible
     } else {
         window.is_visible().unwrap_or(true)
     };
     if visible && window.has_focus() {
         // Dispatch has checked this window out of App::windows.
-        hide_native_window(window, wayland, quick);
         if quick {
-            model.toggle(false)
+            start_quick_hide(runtime, seq, window, animate, now);
+            runtime.model.toggle(false)
         } else {
+            hide_native_window(window, runtime.wayland, false);
             Effect::None
         }
     } else {
         Effect::Show
     }
+}
+
+/// Hide the quick window: slide it out when `animate` allows and it has a
+/// track, else hide it at once. Wayland never slides.
+fn start_quick_hide<W: VisibilityWindow + quick::SlideWindow>(
+    runtime: &mut quick::Runtime,
+    seq: u64,
+    window: &W,
+    animate: bool,
+    now: std::time::Instant,
+) {
+    let track = runtime.track.filter(|track| track.window == seq);
+    let animate = quick::can_slide(runtime.wayland, || animate);
+    if quick::slide_out(&mut runtime.slide, track, window, animate, now) {
+        return;
+    }
+    hide_native_window(window, runtime.wayland, true);
+    quick::cut_short(&mut runtime.slide, window);
 }
 
 fn hide_native_window(window: &impl VisibilityWindow, wayland: bool, quick: bool) {
@@ -272,6 +292,19 @@ impl App {
                 || self.quick_terminal.previous_window.is_some();
             self.quick_terminal.model.reveal(can_return);
             self.quick_terminal.focus_check = None;
+            if let Some(window) = &ws.window
+                && self.quick_terminal.slide.is_some()
+            {
+                // A window sliding out would hide again once it got there.
+                let animate =
+                    quick::can_slide(self.quick_terminal.wayland, || self.quick_slide_allowed());
+                quick::recall(
+                    &mut self.quick_terminal.slide,
+                    window.as_ref(),
+                    animate,
+                    std::time::Instant::now(),
+                );
+            }
         }
         if let Some(window) = &ws.window {
             window.set_visible(true);
@@ -284,13 +317,17 @@ impl App {
 
     pub(super) fn toggle_window_visibility(&mut self, ws: &mut WindowState) {
         let Some(window) = &ws.window else { return };
+        let animate = self.quick_terminal.model.window == Some(ws.seq)
+            && quick::can_slide(self.quick_terminal.wayland, || self.quick_slide_allowed());
         match dispatch_visibility_toggle(
-            &mut self.quick_terminal.model,
+            &mut self.quick_terminal,
             ws.seq,
             window.as_ref(),
-            self.quick_terminal.wayland,
+            animate,
+            std::time::Instant::now(),
         ) {
-            Effect::Hide { return_focus } => self.hide_quick_terminal(return_focus),
+            // Dispatch has started hiding the checked-out window.
+            Effect::Hide { return_focus } => self.finish_quick_hide(return_focus),
             Effect::Show => self.reveal_window(ws),
             Effect::None => {}
         }
@@ -303,14 +340,14 @@ impl App {
         if !self.quick_terminal.model.visible {
             self.capture_quick_focus();
         }
-        let (seq, fresh) = match self.quick_terminal.model.window {
-            Some(seq) if self.windows.contains_key(&seq) => (seq, false),
+        let seq = match self.quick_terminal.model.window {
+            Some(seq) if self.windows.contains_key(&seq) => seq,
             _ => {
                 let Ok(seq) = self.open_window(el, WindowOpen::Quick, None, None) else {
                     return false;
                 };
                 self.quick_terminal.model.window = Some(seq);
-                (seq, true)
+                seq
             }
         };
         let can_return = self.quick_terminal.previous.available()
@@ -321,38 +358,51 @@ impl App {
                 let rect = screen.map(|screen| self.quick_geometry(screen));
                 let animate =
                     quick::can_slide(self.quick_terminal.wayland, || self.quick_slide_allowed());
-                // A window created for this show paints its first frame a few
-                // frames later; its slide waits for that frame.
-                let start_slide = if fresh {
-                    quick::Slide::for_new_window
-                } else {
-                    quick::Slide::new
-                };
-                self.quick_terminal.slide =
-                    screen.zip(rect).filter(|_| animate).map(|(screen, rect)| {
-                        start_slide(
-                            seq,
-                            rect,
-                            screen,
-                            self.cfg.quick_terminal_position,
-                            std::time::Instant::now(),
-                        )
-                    });
                 self.quick_terminal.focus_check = None;
                 if let Some(mut ws) = self.windows.remove(&seq) {
                     if let Some(window) = ws.window.as_ref() {
-                        if let Some(maximized) = quick::session_maximized(
-                            self.quick_terminal.wayland,
-                            self.cfg.quick_terminal_size,
-                        ) {
-                            self.quick_terminal
-                                .size
-                                .show(seq, window.as_ref(), rect, maximized);
-                        } else if let Some(rect) = rect {
-                            match &self.quick_terminal.slide {
-                                Some(slide) => quick::begin_slide(window.as_ref(), slide, rect),
-                                None => {
-                                    quick::place_window(window.as_ref(), rect, (rect.x, rect.y))
+                        // A show during the slide out turns it back from
+                        // where the window is. Otherwise a new slide starts
+                        // at once, a new window's too: off the screen it
+                        // cannot present a frame to wait for (`Slide::new`).
+                        let turned = quick::recall(
+                            &mut self.quick_terminal.slide,
+                            window.as_ref(),
+                            animate,
+                            std::time::Instant::now(),
+                        );
+                        if !turned {
+                            self.quick_terminal.track = screen.zip(rect).map(|(screen, rect)| {
+                                quick::Track::new(
+                                    seq,
+                                    rect,
+                                    screen,
+                                    self.cfg.quick_terminal_position,
+                                )
+                            });
+                            self.quick_terminal.slide = self
+                                .quick_terminal
+                                .track
+                                .filter(|_| animate)
+                                .map(|track| quick::Slide::new(track, quick::Direction::In));
+                            if let Some(maximized) = quick::session_maximized(
+                                self.quick_terminal.wayland,
+                                self.cfg.quick_terminal_size,
+                            ) {
+                                self.quick_terminal.size.show(
+                                    seq,
+                                    window.as_ref(),
+                                    rect,
+                                    maximized,
+                                );
+                            } else if let Some(rect) = rect {
+                                match &self.quick_terminal.slide {
+                                    Some(slide) => {
+                                        quick::begin_slide(window.as_ref(), slide, Some(rect))
+                                    }
+                                    None => {
+                                        quick::place_window(window.as_ref(), rect, (rect.x, rect.y))
+                                    }
                                 }
                             }
                         }
@@ -391,19 +441,31 @@ impl App {
     }
 
     fn hide_quick_terminal(&mut self, return_focus: bool) {
-        self.quick_terminal.slide = None;
+        if let Some((seq, window)) = self.quick_terminal.model.window.and_then(|seq| {
+            self.windows
+                .get(&seq)
+                .and_then(|ws| ws.window.clone())
+                .map(|window| (seq, window))
+        }) {
+            let animate =
+                quick::can_slide(self.quick_terminal.wayland, || self.quick_slide_allowed());
+            start_quick_hide(
+                &mut self.quick_terminal,
+                seq,
+                window.as_ref(),
+                animate,
+                std::time::Instant::now(),
+            );
+        }
+        self.finish_quick_hide(return_focus);
+    }
+
+    /// The rest of a hide once the window is hiding. Focus returns at once,
+    /// while the quick window slides out above it.
+    fn finish_quick_hide(&mut self, return_focus: bool) {
         self.quick_terminal.focus_check = None;
         self.quick_terminal.activation_token = None;
         self.quick_terminal.activation_until = None;
-        if let Some(ws) = self
-            .quick_terminal
-            .model
-            .window
-            .and_then(|seq| self.windows.get(&seq))
-            && let Some(window) = &ws.window
-        {
-            hide_native_window(window.as_ref(), self.quick_terminal.wayland, true);
-        }
         if return_focus {
             if let Some(window) = self
                 .quick_terminal
@@ -490,17 +552,11 @@ impl App {
                 next = Some(next.map_or(now + quick::FRAME, |n| n.min(now + quick::FRAME)));
             }
         }
-        if let Some(slide) = self.quick_terminal.slide.as_mut()
-            && slide.waiting_for_first_frame()
-            && let Some(painted) = self.windows.get(&slide.window).and_then(|ws| ws.last_paint)
-        {
-            slide.first_frame(painted);
-        }
         let window = self
             .quick_terminal
             .slide
             .as_ref()
-            .and_then(|slide| self.windows.get(&slide.window))
+            .and_then(|slide| self.windows.get(&slide.track.window))
             .and_then(|ws| ws.window.as_deref());
         if let Some(due) = quick::step_slide(&mut self.quick_terminal.slide, window, now) {
             next = Some(next.map_or(due, |n| n.min(due)));
@@ -513,12 +569,18 @@ impl App {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::time::{Duration, Instant};
 
     #[derive(Default)]
     struct RecordedWindow {
         focused: bool,
         visible: Option<bool>,
-        calls: RefCell<Vec<(&'static str, bool)>>,
+        calls: RefCell<Vec<String>>,
+    }
+    impl RecordedWindow {
+        fn log(&self, call: String) {
+            self.calls.borrow_mut().push(call);
+        }
     }
     impl VisibilityWindow for RecordedWindow {
         fn is_visible(&self) -> Option<bool> {
@@ -528,14 +590,62 @@ mod tests {
             self.focused
         }
         fn set_visible(&self, visible: bool) {
-            self.calls.borrow_mut().push(("visible", visible));
+            self.log(format!("visible {visible}"));
         }
         fn set_minimized(&self, minimized: bool) {
-            self.calls.borrow_mut().push(("minimized", minimized));
+            self.log(format!("minimized {minimized}"));
         }
         fn settle_level(&self) {
-            self.calls.borrow_mut().push(("lifted", false));
+            self.log("lifted false".into());
         }
+    }
+    impl quick::GeometryWindow for RecordedWindow {
+        fn move_to(&self, position: winit::dpi::Position) {
+            let p = position.to_logical::<f64>(1.0);
+            self.log(format!("move {} {}", p.x, p.y));
+        }
+        fn resize_to(&self, _: winit::dpi::Size) {
+            self.log("resize".into());
+        }
+    }
+    impl quick::SlideWindow for RecordedWindow {
+        fn set_lifted(&self, lifted: bool) {
+            self.log(format!("lifted {lifted}"));
+        }
+        fn hide(&self) {
+            self.log("visible false".into());
+        }
+    }
+
+    fn shown_runtime(wayland: bool) -> quick::Runtime {
+        let mut model = quick::Model::for_startup(true, 1);
+        model.reveal(true);
+        quick::Runtime {
+            model,
+            wayland,
+            ..Default::default()
+        }
+    }
+
+    /// A 1080p screen with a 30 pt menu bar, and the default top track.
+    fn top_track(window: u64) -> quick::Track {
+        let screen = quick::Screen {
+            frame: Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            top: 30,
+        };
+        let target =
+            quick::session_geometry(screen, kettle_config::QuickTerminalPosition::Top, 40, false);
+        quick::Track::new(
+            window,
+            target,
+            screen,
+            kettle_config::QuickTerminalPosition::Top,
+        )
     }
 
     #[test]
@@ -548,56 +658,142 @@ mod tests {
                     ..Default::default()
                 },
             )]);
-            let mut model = quick::Model::for_startup(true, 1);
-            model.reveal(true);
+            let mut runtime = shown_runtime(wayland);
             // Keyboard and remote dispatch remove their target before delivering
             // ToggleVisibility. The native operation must use that target.
             let window = windows.remove(&1).unwrap();
             assert!(windows.is_empty());
             assert_eq!(
-                dispatch_visibility_toggle(&mut model, 1, &window, wayland),
+                dispatch_visibility_toggle(&mut runtime, 1, &window, false, Instant::now()),
                 Effect::Hide { return_focus: true }
             );
-            assert!(!model.visible);
+            assert!(!runtime.model.visible);
             let hide = if wayland {
-                ("minimized", true)
+                "minimized true"
             } else {
-                ("visible", false)
+                "visible false"
             };
-            assert_eq!(*window.calls.borrow(), [("lifted", false), hide]);
+            assert_eq!(*window.calls.borrow(), ["lifted false", hide]);
             windows.insert(1, window);
         }
+    }
+
+    /// With motion allowed, the checked-out quick window slides out instead
+    /// of vanishing, and hides once it is off the screen. Wayland still hides
+    /// at once: the desktop owns its motion.
+    #[test]
+    fn dispatch_slides_the_checked_out_quick_window_out() {
+        let start = Instant::now();
+        let window = RecordedWindow {
+            focused: true,
+            ..Default::default()
+        };
+        let mut runtime = shown_runtime(false);
+        runtime.track = Some(top_track(1));
+        assert_eq!(
+            dispatch_visibility_toggle(&mut runtime, 1, &window, true, start),
+            Effect::Hide { return_focus: true }
+        );
+        assert_eq!(window.calls.take(), ["lifted true"], "lifts, then slides");
+        assert_eq!(
+            runtime.slide.as_ref().map(quick::Slide::direction),
+            Some(quick::Direction::Out)
+        );
+        let mut now = start;
+        while let Some(due) = quick::step_slide(&mut runtime.slide, Some(&window), now) {
+            now = due;
+        }
+        let calls = window.calls.take();
+        let hidden = calls.iter().position(|c| c == "visible false").unwrap();
+        assert_eq!(
+            calls[hidden - 1],
+            "move 0 -432",
+            "hidden once wholly above the screen: {calls:?}"
+        );
+        assert_eq!(
+            &calls[hidden..],
+            ["visible false", "move 0 30", "lifted false"],
+            "then parked on its frame at its level"
+        );
+        assert!(runtime.slide.is_none());
+        assert!(now < start + quick::SLIDE + quick::FRAME);
+
+        // A track for another (closed) quick window does not slide this one.
+        let mut runtime = shown_runtime(false);
+        runtime.track = Some(top_track(2));
+        dispatch_visibility_toggle(&mut runtime, 1, &window, true, start);
+        assert_eq!(window.calls.take(), ["lifted false", "visible false"]);
+        assert!(runtime.slide.is_none());
+
+        let mut runtime = shown_runtime(true);
+        runtime.track = Some(top_track(1));
+        dispatch_visibility_toggle(&mut runtime, 1, &window, true, start);
+        assert_eq!(window.calls.take(), ["lifted false", "minimized true"]);
+        assert!(runtime.slide.is_none(), "Wayland never slides");
+    }
+
+    /// A hide while motion is held back ends a slide in at once: the window
+    /// hides, and is parked on its frame for a show that does not slide.
+    #[test]
+    fn a_hide_without_motion_cuts_a_slide_in_short() {
+        let start = Instant::now();
+        let window = RecordedWindow {
+            focused: true,
+            ..Default::default()
+        };
+        let mut runtime = shown_runtime(false);
+        let track = top_track(1);
+        runtime.track = Some(track);
+        let mut slide = quick::Slide::new(track, quick::Direction::In);
+        slide.start(start);
+        runtime.slide = Some(slide);
+        dispatch_visibility_toggle(
+            &mut runtime,
+            1,
+            &window,
+            false,
+            start + Duration::from_millis(40),
+        );
+        assert_eq!(
+            window.calls.take(),
+            ["lifted false", "visible false", "move 0 30", "lifted false"]
+        );
+        assert!(runtime.slide.is_none(), "no wake left behind");
     }
 
     #[test]
     fn toggling_a_regular_window_uses_the_backend_hide_and_preserves_the_quick_terminal() {
         for (wayland, visible) in [(true, None), (false, Some(true))] {
-            let mut model = quick::Model::for_startup(true, 1);
-            model.reveal(true);
+            let mut runtime = shown_runtime(wayland);
+            runtime.track = Some(top_track(1));
             let mut regular = RecordedWindow {
                 focused: true,
                 visible,
                 ..Default::default()
             };
             assert_eq!(
-                dispatch_visibility_toggle(&mut model, 2, &regular, wayland),
+                dispatch_visibility_toggle(&mut runtime, 2, &regular, true, Instant::now()),
                 Effect::None
             );
             let hide = if wayland {
-                ("minimized", true)
+                "minimized true"
             } else {
-                ("visible", false)
+                "visible false"
             };
             assert_eq!(regular.calls.take(), [hide]);
+            assert!(runtime.slide.is_none(), "only the quick window slides");
 
             regular.focused = false;
             assert_eq!(
-                dispatch_visibility_toggle(&mut model, 2, &regular, wayland),
+                dispatch_visibility_toggle(&mut runtime, 2, &regular, true, Instant::now()),
                 Effect::Show
             );
             assert!(regular.calls.take().is_empty());
-            assert_eq!(model.window, Some(1));
-            assert_eq!(model.toggle(false), Effect::Hide { return_focus: true });
+            assert_eq!(runtime.model.window, Some(1));
+            assert_eq!(
+                runtime.model.toggle(false),
+                Effect::Hide { return_focus: true }
+            );
         }
     }
 }

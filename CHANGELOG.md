@@ -10,6 +10,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 - Screenshots of translucent windows are faster.
 
+- The quick terminal slides back out when hidden, in the same 150 ms and
+  under the same settings as its slide in. A toggle mid-slide turns it around
+  from where it is.
+
 - The desktop notification for ignored config values now lists only the lines
   with an invalid value or no `=`, under its own heading. Unknown keys stay in
   the in-app config notice. The notification quotes no text from the file
@@ -22,6 +26,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- On macOS the quick terminal's first show waited 300 ms before it started
+  to slide in. It now starts at once.
 - Kettle refuses hyperlinks with invalid UTF-8 in their addresses instead of
   opening a rewritten address.
 - In Settings, `Ctrl+d` then `Ctrl+u` returns to the row you started on.

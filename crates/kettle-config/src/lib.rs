@@ -1267,7 +1267,7 @@ impl LinkUnderline {
 
 /// Whether Kettle avoids motion it would start on its own (`reduce-motion`):
 /// a video's preview looping while the pointer rests on its lane, the
-/// visual-bell flash, the toasts' fade, the quick terminal's slide and an
+/// visual-bell flash, the toasts' fade, the quick terminal's slides and an
 /// animated background, which holds its frame. A preview the user starts
 /// plays either way, and the bell mark on the tab shows either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
