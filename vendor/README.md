@@ -832,14 +832,16 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   an OSC past the cap releases the buffer immediately and is dropped cleanly in
   `osc_end` without panicking, and `osc_end` drops any transient allocation
   past `OSC_RAW_RETAIN_CAPACITY` (4,096 bytes) so large OSCs never permanently
-  pin heap per pane. In `ansi.rs`, `osc_dispatch` caps OSC 0/2 titles to
+  pin heap per pane. The ANSI handler caps OSC 0/2 titles to
   `MAX_TITLE_BYTES` (4,096 bytes on a UTF-8 char boundary) before allocating,
   rejects OSC 8 URIs past `MAX_HYPERLINK_URI_BYTES` (4,096 bytes) and ignores
   `id` parameters past `MAX_HYPERLINK_ID_BYTES` (256 bytes) before allocating
   `String` (signalling an oversized URI as an empty-URI `Some(Hyperlink)` so
   handlers mark covered cells refused without allocating), and skips formatting
   in `unhandled()` when debug logging is disabled while capping formatted log
-  output to 256 bytes.
+  output to 256 bytes. OSC 8 also refuses an address when the parser reports
+  an ignored C0 byte in its parameters. Other OSC commands still receive the
+  filtered bytes.
 - Upstream status, checked 2026-09-30: crates.io's newest `vte` is still
   0.15.0, published 2025-02-02. alacritty/vte's `master`, at `abeae765` from
   2026-02-28, has none of the changes above, the OSC log fix included.

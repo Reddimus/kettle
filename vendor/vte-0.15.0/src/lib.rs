@@ -70,6 +70,7 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     osc_overflowed: bool,
     osc_params: [(usize, usize); MAX_OSC_PARAMS],
     osc_num_params: usize,
+    osc_last_ignored_c0_param: Option<usize>,
     ignoring: bool,
     partial_utf8: [u8; 4],
     partial_utf8_len: usize,
@@ -394,6 +395,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x5D => {
                 self.osc_raw.clear();
                 self.osc_num_params = 0;
+                self.osc_last_ignored_c0_param = None;
                 #[cfg(feature = "std")]
                 {
                     self.osc_overflowed = false;
@@ -432,7 +434,9 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     #[inline(always)]
     fn advance_osc_string<P: Perform>(&mut self, performer: &mut P, byte: u8) {
         match byte {
-            0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1C..=0x1F => (),
+            0x00..=0x06 | 0x08..=0x17 | 0x19 | 0x1C..=0x1F => {
+                self.osc_last_ignored_c0_param = Some(self.osc_num_params);
+            },
             0x07 => {
                 self.osc_end(performer, byte);
                 self.state = State::Ground
@@ -639,7 +643,11 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         unsafe {
             let num_params = self.osc_num_params;
             let params = &slices[..num_params] as *const [MaybeUninit<&[u8]>] as *const [&[u8]];
-            performer.osc_dispatch(&*params, byte == 0x07);
+            performer.osc_dispatch_with_ignored_c0(
+                &*params,
+                byte == 0x07,
+                self.osc_last_ignored_c0_param,
+            );
         }
     }
 
@@ -874,6 +882,21 @@ pub trait Perform {
     /// Dispatch an operating system command.
     fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {}
 
+    /// Dispatch an operating system command with the index of the last parameter
+    /// in which the parser ignored a C0 byte, if any. The index is zero-based, may
+    /// fall outside `params` if the parameter limit was reached, and excludes
+    /// control bytes that ended the command.
+    ///
+    /// By default this calls [`Perform::osc_dispatch`] with the filtered params.
+    fn osc_dispatch_with_ignored_c0(
+        &mut self,
+        params: &[&[u8]],
+        bell_terminated: bool,
+        _last_ignored_c0_param: Option<usize>,
+    ) {
+        self.osc_dispatch(params, bell_terminated);
+    }
+
     /// A final character has arrived for a CSI sequence
     ///
     /// The `ignore` flag indicates that either more than two intermediates
@@ -1090,6 +1113,25 @@ mod tests {
         match &dispatcher.dispatched[0] {
             Sequence::Osc(_, false) => (),
             _ => panic!("expected osc with ST terminator"),
+        }
+    }
+
+    #[test]
+    fn osc_dispatches_before_handling_esc_can_or_sub() {
+        let mut parser = Parser::new();
+        for (ending, next) in [
+            (&b"\x1b\\"[..], Sequence::Esc(vec![], false, b'\\')),
+            (&b"\x18"[..], Sequence::Execute(0x18)),
+            (&b"\x1a"[..], Sequence::Execute(0x1A)),
+        ] {
+            let mut dispatcher = Dispatcher::default();
+            parser.advance(&mut dispatcher, b"\x1b]2;a\x01b\x7fc");
+            assert!(dispatcher.dispatched.is_empty());
+            parser.advance(&mut dispatcher, ending);
+            assert_eq!(
+                dispatcher.dispatched,
+                [Sequence::Osc(vec![b"2".to_vec(), b"ab\x7fc".to_vec()], false), next],
+            );
         }
     }
 
