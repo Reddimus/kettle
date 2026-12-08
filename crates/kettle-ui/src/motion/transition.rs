@@ -84,7 +84,6 @@ impl Transition {
     }
 
     /// Whether a transition runs and needs frames.
-    #[cfg(test)]
     pub(crate) fn is_active(self) -> bool {
         !matches!(self.phase, Phase::Settled)
     }

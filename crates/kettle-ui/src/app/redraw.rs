@@ -1191,9 +1191,29 @@ impl App {
         // must not be stranded by a run of context-menu hover frames.
         self.publish_accessibility_if_due(ws, &overlay);
         let area = self.area(ws);
+        // The strip reflows from where the last frame drew it when a tab
+        // opened or closed since; the layout below places each tab.
+        let motion_allowed = self.motion_allowed();
+        ws.surface_motion
+            .tabs
+            .sync(ws.mux.tabs.len(), std::time::Instant::now(), motion_allowed);
         let mut tabbar = self.tab_bar(ws);
         self.attach_lane_tooltip(ws, &mut tabbar);
         self.attach_search_tooltip(ws, &mut tabbar);
+        if self.cfg.tab_bar_pos.is_vertical()
+            || ws.editing_title.is_some()
+            || tabbar.segments.len() != ws.mux.tabs.len()
+        {
+            ws.surface_motion.tabs.forget();
+        } else {
+            ws.surface_motion.tabs.remember(
+                ws.mux
+                    .tabs
+                    .iter()
+                    .zip(&tabbar.segments)
+                    .map(|(tab, segment)| (tab.focus, segment.rect)),
+            );
+        }
         // Build status bar BEFORE the &mut renderer borrow
         // since `build_status_bar` reads ws.mux / self.cfg
         // immutably.
@@ -1428,7 +1448,6 @@ impl App {
         // Surfaces that opened or closed since the last frame start their
         // transitions here, after the projection served accessibility: a
         // closing surface drawn again is not on the screen's semantics.
-        let motion_allowed = self.motion_allowed();
         ws.surface_motion.apply(
             &mut overlay,
             &crate::app::surface_motion::Frame {

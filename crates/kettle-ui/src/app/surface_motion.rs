@@ -72,6 +72,8 @@ pub(crate) struct SurfaceMotion {
     settings_shown: Option<(SettingsOverlay, Option<TextFieldOverlay>)>,
     confirm_shown: Option<ConfirmDialogOverlay>,
     search_shown: Option<SearchOverlay>,
+    /// The horizontal tab strip's reflow when a tab opens or closes.
+    pub(crate) tabs: TabMotion,
 }
 
 /// What one frame needs to place its surfaces.
@@ -228,6 +230,7 @@ impl SurfaceMotion {
             &mut self.settings,
             &mut self.confirm,
             &mut self.search,
+            &mut self.tabs.transition,
         ] {
             let (due, next) = transition.poll(now, motion);
             redraw |= due;
@@ -246,9 +249,11 @@ impl SurfaceMotion {
             &mut self.settings,
             &mut self.confirm,
             &mut self.search,
+            &mut self.tabs.transition,
         ] {
             transition.snap();
         }
+        self.tabs.drawn.clear();
         self.menu_shown = None;
         self.settings_shown = None;
         self.confirm_shown = None;
@@ -257,9 +262,93 @@ impl SurfaceMotion {
 
     #[cfg(test)]
     pub(crate) fn is_active(&self) -> bool {
-        [self.menu, self.settings, self.confirm, self.search]
-            .into_iter()
-            .any(Transition::is_active)
+        [
+            self.menu,
+            self.settings,
+            self.confirm,
+            self.search,
+            self.tabs.transition,
+        ]
+        .into_iter()
+        .any(Transition::is_active)
+    }
+}
+
+/// The horizontal tab strip's reflow when a tab opens or closes. Every tab
+/// moves and resizes from where the last frame drew it to its new place, a
+/// new tab grows in from the tab before it, and the tabs after a closed one
+/// close the gap. A tab is known by its focused pane, which an open or a
+/// close elsewhere in the strip leaves alone.
+#[derive(Default)]
+pub(crate) struct TabMotion {
+    transition: Transition,
+    /// Each tab's `(key, x, width)` when the reflow started.
+    from: Vec<(u64, f32, f32)>,
+    /// Each tab's `(key, x, width)` as the last frame drew it.
+    drawn: Vec<(u64, f32, f32)>,
+}
+
+impl TabMotion {
+    /// Before a frame: start a reflow from where the last frame drew the
+    /// tabs when their number changed since. Nothing to start from (the
+    /// strip was hidden) starts nothing.
+    pub(crate) fn sync(&mut self, tabs: usize, now: std::time::Instant, motion: bool) {
+        if self.drawn.is_empty() || tabs == self.drawn.len() {
+            return;
+        }
+        if motion {
+            std::mem::swap(&mut self.from, &mut self.drawn);
+            self.transition.reopen(now, true);
+        } else {
+            self.transition.snap();
+        }
+    }
+
+    /// After laying out a frame's strip: remember where each tab is drawn.
+    /// Reuses its storage, so a settled strip allocates nothing.
+    pub(crate) fn remember(&mut self, tabs: impl Iterator<Item = (u64, kettle_render::Rect4)>) {
+        self.drawn.clear();
+        self.drawn
+            .extend(tabs.map(|(key, rect)| (key, rect.0, rect.2)));
+    }
+
+    /// Forget the strip: it is hidden, vertical, or not drawn.
+    pub(crate) fn forget(&mut self) {
+        self.drawn.clear();
+    }
+
+    /// Where the tab `key` laid out at `x` and `width` is drawn at `now`.
+    /// `previous` carries the tab before it, drawn and laid out, as
+    /// `(drawn right edge, laid-out right edge)`. A tab parked out of view
+    /// is not moved.
+    pub(crate) fn place(
+        &self,
+        key: u64,
+        (x, width): (f32, f32),
+        parked: f32,
+        now: std::time::Instant,
+        previous: &mut Option<(f32, f32)>,
+    ) -> (f32, f32) {
+        if !self.transition.is_active() || x == parked {
+            *previous = None;
+            return (x, width);
+        }
+        let k = self.transition.shown(now);
+        let lerp = |from: f32, to: f32| from + (to - from) * k;
+        let placed = match self.from.iter().find(|tab| tab.0 == key) {
+            Some(&(_, from_x, from_w)) if from_x != parked => {
+                (lerp(from_x, x), lerp(from_w, width))
+            }
+            Some(_) => (x, width),
+            // A new tab grows from the right edge of the tab before it,
+            // keeping the gap the layout puts between them.
+            None => (
+                previous.map_or(x, |(drawn, laid_out)| drawn + (x - laid_out)),
+                width * k,
+            ),
+        };
+        *previous = Some((placed.0 + placed.1, x + width));
+        placed
     }
 }
 
@@ -465,6 +554,100 @@ mod tests {
         let closing = draw(&mut surfaces, Overlay::default(), &at(t1, true, None));
         assert!(closing.settings && closing.field && !closing.owns_focus);
         assert!(closing.motion.settings.closing);
+    }
+
+    const PARKED: f32 = -100_000.0;
+
+    /// Lay out `tabs` (key, x, width) through `motion` at `now`, as the
+    /// strip does: in order, each after the one before it.
+    fn lay_out(motion: &TabMotion, tabs: &[(u64, f32, f32)], now: Instant) -> Vec<(f32, f32)> {
+        let mut previous = None;
+        tabs.iter()
+            .map(|&(key, x, w)| motion.place(key, (x, w), PARKED, now, &mut previous))
+            .collect()
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_new_tab_grows_in_after_the_last_and_the_others_make_room() {
+        let t0 = Instant::now();
+        let mut motion = TabMotion::default();
+        let two = [(1, 0.0, 300.0), (2, 300.0, 300.0)];
+        motion.remember(two.iter().map(|&(key, x, w)| (key, (x, 0.0, w, 30.0))));
+        // Unchanged, the strip is where the layout puts it.
+        motion.sync(2, t0, true);
+        assert_eq!(
+            lay_out(&motion, &two, t0),
+            vec![(0.0, 300.0), (300.0, 300.0)]
+        );
+
+        let three = [(1, 0.0, 200.0), (2, 200.0, 200.0), (3, 400.0, 200.0)];
+        motion.sync(3, t0, true);
+        let first = lay_out(&motion, &three, t0);
+        // The new tab shows on the input's own frame, already part grown,
+        // flush against the tab before it, and the strip still ends at its
+        // end.
+        let (x, w) = first[2];
+        assert!(w > 100.0 && w < 200.0, "{w}");
+        assert!(close(x, first[1].0 + first[1].1));
+        assert!(close(x + w, 600.0));
+        // The others are part of the way to their new widths.
+        assert!(first[0].1 < 300.0 && first[0].1 > 200.0);
+
+        let settled = t0 + crate::motion::transition::OPEN;
+        let mut surfaces = SurfaceMotion {
+            tabs: motion,
+            ..SurfaceMotion::default()
+        };
+        assert_eq!(surfaces.poll(settled, true), (true, None));
+        assert_eq!(
+            lay_out(&surfaces.tabs, &three, settled),
+            vec![(0.0, 200.0), (200.0, 200.0), (400.0, 200.0)]
+        );
+        assert_eq!(surfaces.poll(settled, true), (false, None));
+    }
+
+    #[test]
+    fn the_tabs_after_a_closed_one_close_the_gap() {
+        let t0 = Instant::now();
+        let mut motion = TabMotion::default();
+        let three = [(1, 0.0, 120.0), (2, 120.0, 120.0), (3, 240.0, 120.0)];
+        motion.remember(three.iter().map(|&(key, x, w)| (key, (x, 0.0, w, 30.0))));
+        let two = [(1, 0.0, 120.0), (3, 120.0, 120.0)];
+        motion.sync(2, t0, true);
+        let first = lay_out(&motion, &two, t0);
+        assert_eq!(first[0], (0.0, 120.0));
+        // The third tab slides left from where it was, not all at once.
+        assert!(first[1].0 > 120.0 && first[1].0 < 240.0, "{:?}", first[1]);
+        let later = lay_out(&motion, &two, t0 + Duration::from_millis(60));
+        assert!(later[1].0 < first[1].0);
+    }
+
+    #[test]
+    fn tabs_snap_under_reduced_motion_and_parked_tabs_stay_put() {
+        let t0 = Instant::now();
+        let mut motion = TabMotion::default();
+        let two = [(1, 0.0, 300.0), (2, 300.0, 300.0)];
+        motion.remember(two.iter().map(|&(key, x, w)| (key, (x, 0.0, w, 30.0))));
+        let three = [(1, 0.0, 200.0), (2, PARKED, 200.0), (3, 200.0, 200.0)];
+        motion.sync(3, t0, false);
+        assert_eq!(
+            lay_out(&motion, &three, t0),
+            vec![(0.0, 200.0), (PARKED, 200.0), (200.0, 200.0)]
+        );
+        motion.sync(3, t0, true);
+        motion.remember(two.iter().map(|&(key, x, w)| (key, (x, 0.0, w, 30.0))));
+        motion.sync(3, t0, true);
+        let placed = lay_out(&motion, &three, t0);
+        assert_eq!(placed[1], (PARKED, 200.0));
+        // A hidden strip has nothing to reflow from.
+        motion.transition.snap();
+        motion.forget();
+        motion.sync(5, t0, true);
+        assert!(!motion.transition.is_active());
     }
 
     #[test]
