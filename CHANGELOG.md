@@ -20,6 +20,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- Kettle refuses hyperlinks with invalid UTF-8 in their addresses instead of
+  opening a rewritten address.
 - Settings search clears the previous row's footer note and accessible Reset
   label when the query matches nothing.
 - Control requests to a pane held open after its process exits now return
