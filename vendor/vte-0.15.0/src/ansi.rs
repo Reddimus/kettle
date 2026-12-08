@@ -1718,8 +1718,19 @@ where
         }
     }
 
+    /// A caller with no C0 report dispatches as if none was ignored.
     #[inline]
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        self.osc_dispatch_with_ignored_c0(params, bell_terminated, None);
+    }
+
+    #[inline]
+    fn osc_dispatch_with_ignored_c0(
+        &mut self,
+        params: &[&[u8]],
+        bell_terminated: bool,
+        last_ignored_c0_param: Option<usize>,
+    ) {
         self.abandon_dcs_query();
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
@@ -1867,7 +1878,8 @@ where
                     uri_bytes = uri_bytes.saturating_add(1).saturating_add(param.len());
                 }
                 // Join as bytes to preserve literal semicolons and validate the whole URI.
-                let uri = if uri_bytes <= MAX_HYPERLINK_URI_BYTES {
+                let uri_has_ignored_c0 = matches!(last_ignored_c0_param, Some(2..));
+                let uri = if !uri_has_ignored_c0 && uri_bytes <= MAX_HYPERLINK_URI_BYTES {
                     String::from_utf8(params[2..].join(&b';')).ok()
                 } else {
                     None
@@ -3502,26 +3514,50 @@ mod tests {
         assert!((rgb1.contrast(rgb2) - 9.786_558_997_257_74).abs() < f64::EPSILON);
     }
 
+    #[derive(Default)]
+    struct OscHandler {
+        titles: Vec<Option<String>>,
+        links: Vec<Option<Hyperlink>>,
+    }
+
+    impl Handler for OscHandler {
+        fn set_title(&mut self, title: Option<String>) {
+            self.titles.push(title);
+        }
+
+        fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
+            self.links.push(hyperlink);
+        }
+    }
+
+    #[test]
+    fn osc8_ignored_c0_is_scoped_to_the_uri_and_the_current_osc() {
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = OscHandler::default();
+        let refused = Some(Hyperlink { id: None, uri: String::new() });
+
+        parser.advance(&mut handler, b"\x1b]8;;part;\x01");
+        assert!(handler.links.is_empty());
+        parser.advance(&mut handler, b"last\x1b\\");
+        assert_eq!(handler.links.pop().as_ref(), Some(&refused));
+
+        parser.advance(&mut handler, b"\x1b]8;;\x00\x07");
+        assert_eq!(handler.links.pop(), Some(refused));
+        parser.advance(&mut handler, b"\x1b]8;;\x07");
+        assert_eq!(handler.links.pop(), Some(None));
+
+        parser.advance(&mut handler, b"\x1b]8;id=i\x01d;part;last\x07");
+        let link = handler.links.pop().flatten().expect("linked");
+        assert_eq!(link.uri, "part;last");
+
+        parser.advance(&mut handler, b"\x1b]2;ti\x01tle\x07");
+        assert_eq!(handler.titles.pop().flatten().as_deref(), Some("title"));
+    }
+
     #[test]
     fn osc_title_is_capped_on_utf8_boundary_and_osc8_rejects_oversized_uri() {
-        #[derive(Default)]
-        struct CaptureHandler {
-            titles: Vec<Option<String>>,
-            links: Vec<Option<Hyperlink>>,
-        }
-
-        impl Handler for CaptureHandler {
-            fn set_title(&mut self, title: Option<String>) {
-                self.titles.push(title);
-            }
-
-            fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
-                self.links.push(hyperlink);
-            }
-        }
-
         let mut parser = Processor::<TestSyncHandler>::new();
-        let mut handler = CaptureHandler::default();
+        let mut handler = OscHandler::default();
 
         // 1 ASCII byte + 2048 two-byte chars = 4097 bytes; must truncate cleanly
         // at 4095 bytes on a UTF-8 char boundary.
