@@ -51,9 +51,11 @@ fn with_context<R>(
         relatives,
         inactive,
         geometry,
+        hold,
         ..
     } = pane;
     let mut context = SyncGraphicsContext {
+        hold,
         active_alternate,
         deferred,
         registries: GraphicsRegistries {

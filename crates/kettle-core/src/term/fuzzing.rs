@@ -47,6 +47,7 @@ pub(super) struct SyncGraphicsHarness {
     pub(super) relatives: Relatives,
     pub(super) inactive: InactiveGraphics,
     pub(super) geometry: Arc<Mutex<VersionedPtyGeometry>>,
+    pub(super) hold: SyncHold,
     /// Whether a chunk other than graphics fails the feed: the graphics
     /// tests send only graphics; a fuzz script sends anything.
     graphics_only: bool,
@@ -91,6 +92,7 @@ impl SyncGraphicsHarness {
                 geometry,
                 generation: 0,
             })),
+            hold: SyncHold::default(),
             graphics_only,
         }
     }
@@ -111,12 +113,14 @@ impl SyncGraphicsHarness {
             relatives,
             inactive,
             geometry,
+            hold,
             graphics_only,
         } = self;
         extractor.feed_with(bytes, |extractor, chunk| match chunk {
             Chunk::GraphicsReply(reply) => send_graphics_reply(proxy, reply),
             Chunk::Pass(bytes) => {
                 let mut context = SyncGraphicsContext {
+                    hold,
                     active_alternate,
                     deferred,
                     registries: GraphicsRegistries {
@@ -201,9 +205,11 @@ impl SyncGraphicsHarness {
             inactive,
             geometry,
             proxy,
+            hold,
             ..
         } = self;
         let mut context = SyncGraphicsContext {
+            hold,
             active_alternate,
             deferred,
             registries: GraphicsRegistries {
@@ -234,6 +240,7 @@ impl SyncGraphicsHarness {
         force_sync_update_flush(
             processor,
             &mut SyncFlushContext {
+                hold,
                 term,
                 images,
                 graphics_gate: &Mutex::new(()),

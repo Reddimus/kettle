@@ -1526,7 +1526,9 @@ fn plain_scroll_and_resize_share_one_graphics_order() {
         };
         let mut extractor = Extractor::new();
         let mut active_alternate = false;
+        let hold = super::SyncHold::default();
         let mut context = SyncGraphicsContext {
+            hold: &hold,
             active_alternate: &mut active_alternate,
             deferred: &mut deferred,
             registries: GraphicsRegistries {
@@ -1732,6 +1734,7 @@ fn synchronized_graphics_replay_before_forced_eof_publication() {
         geometry,
         replies: _,
         proxy,
+        hold,
         ..
     } = &mut harness;
     let mut on_graphics = |dispatch: SyncGraphicsDispatch<'_>| {
@@ -1747,6 +1750,7 @@ fn synchronized_graphics_replay_before_forced_eof_publication() {
         );
         let finishes_sync = matches!(&dispatch, SyncGraphicsDispatch::Batch(_));
         let mut context = SyncGraphicsContext {
+            hold,
             active_alternate,
             deferred,
             registries: GraphicsRegistries {
@@ -1773,6 +1777,7 @@ fn synchronized_graphics_replay_before_forced_eof_publication() {
         }
     };
     let mut sync_flush = SyncFlushContext {
+        hold,
         term,
         images,
         graphics_gate: &graphics_gate,

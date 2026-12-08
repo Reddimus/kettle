@@ -5,9 +5,11 @@ mod command_correlation;
 mod command_marks;
 pub use command_marks::{CommandMark, CommandOutput};
 mod local_echo;
+mod sync_hold;
 pub use command_correlation::CommandCorrelationCapability;
 pub use local_echo::LocalEcho;
 use local_echo::LocalPayload;
+use sync_hold::SyncHold;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -3230,6 +3232,7 @@ enum SyncGraphicsDispatch<'a> {
 }
 
 struct SyncGraphicsContext<'a> {
+    hold: &'a SyncHold,
     active_alternate: &'a mut bool,
     deferred: &'a mut DeferredGraphicsJournal,
     registries: GraphicsRegistries<'a>,
@@ -3380,7 +3383,7 @@ fn advance_terminal_bytes_with_commit_hook(
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
         }
-        processor.advance_with_sync_markers(&mut *term, bytes, &mut |term, id| {
+        let mut on_marker = |term: &mut Term<EventProxy>, id| {
             apply_sync_marker(
                 term,
                 id,
@@ -3390,7 +3393,16 @@ fn advance_terminal_bytes_with_commit_hook(
                 context.actions,
                 context.extractor,
             );
-        });
+        };
+        // A resize ends the open update before anything after it is parsed.
+        if context.hold.take_end_request() && processor.sync_timeout().sync_timeout().is_some() {
+            processor.stop_sync_with_markers(&mut *term, &mut on_marker);
+        }
+        processor.advance_with_sync_markers(&mut *term, bytes, &mut on_marker);
+        // Under the lock, so a frame captured after it sees the matching grid.
+        context
+            .hold
+            .commit(processor.sync_timeout().sync_timeout().is_some());
         let key = (
             term.mode()
                 .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
@@ -3459,6 +3471,7 @@ fn advance_local_bytes(
 /// pending DEC 2026 update, prunes image rows evicted by the buffered
 /// mutation, then publishes exactly one redraw.
 struct SyncFlushContext<'a> {
+    hold: &'a SyncHold,
     term: &'a SharedTerm,
     images: &'a Images,
     graphics_gate: &'a Mutex<()>,
@@ -3481,27 +3494,65 @@ fn force_sync_update_flush(processor: &mut Processor, context: &mut SyncFlushCon
         processor.stop_sync_with_markers(&mut *term, &mut |term, id| {
             (context.on_graphics)(SyncGraphicsDispatch::Marker(term, id));
         });
+        context
+            .hold
+            .commit(processor.sync_timeout().sync_timeout().is_some());
         term.take_graphics_events()
     };
     (context.on_graphics)(SyncGraphicsDispatch::Batch(batch));
     context
         .image_pruner
         .prune_if_changed(context.term, context.images);
+    publish_output(context.out_gen, context.output_wake);
+}
+
+/// End what has run out by `now`: the update itself at the parser's deadline,
+/// or when EOF means no ESU can still arrive; otherwise only its frame hold,
+/// so the pane shows its live grid while the update stays open.
+fn enforce_sync_deadlines(
+    processor: &mut Processor,
+    context: &mut SyncFlushContext<'_>,
+    now: std::time::Instant,
+    eof: bool,
+) {
+    if processor
+        .sync_timeout()
+        .sync_timeout()
+        .is_some_and(|deadline| eof || now >= deadline)
+    {
+        force_sync_update_flush(processor, context);
+    } else if context
+        .hold
+        .deadline()
+        .is_some_and(|deadline| now >= deadline)
+    {
+        context.hold.run_out();
+        publish_output(context.out_gen, context.output_wake);
+    }
+}
+
+/// The earlier of the parser's update deadline and the frame hold's.
+fn sync_deadline(processor: &Processor, hold: &SyncHold) -> Option<std::time::Instant> {
+    match (processor.sync_timeout().sync_timeout(), hold.deadline()) {
+        (Some(update), Some(hold)) => Some(update.min(hold)),
+        (update, hold) => update.or(hold),
+    }
+}
+
+fn publish_output(out_gen: &std::sync::atomic::AtomicU64, output_wake: &OutputWakeGate) {
     // Stamp before the Release increment: a reader that sees the new
     // generation must also see its time.
-    context.output_wake.stamp_publication();
-    context
-        .out_gen
-        .fetch_add(1, std::sync::atomic::Ordering::Release);
-    context.output_wake.request();
+    output_wake.stamp_publication();
+    out_gen.fetch_add(1, std::sync::atomic::Ordering::Release);
+    output_wake.request();
 }
 
 fn publish_output_if_ready(
-    processor: &Processor,
+    hold: &SyncHold,
     out_gen: &std::sync::atomic::AtomicU64,
     output_wake: &OutputWakeGate,
 ) -> bool {
-    if processor.sync_timeout().sync_timeout().is_some() {
+    if hold.is_held() {
         return false;
     }
     // This is an invalidation counter, not a version paired with the grid.
@@ -3515,9 +3566,7 @@ fn publish_output_if_ready(
     // before resuming work, even when this counter has not advanced yet.
     // The publication's time is stamped first, so a reader that sees the new
     // generation also sees its stamp (`Terminal::output_published_at`).
-    output_wake.stamp_publication();
-    out_gen.fetch_add(1, std::sync::atomic::Ordering::Release);
-    output_wake.request();
+    publish_output(out_gen, output_wake);
     true
 }
 
@@ -3623,12 +3672,12 @@ fn receive_parser_input(
     }
 
     loop {
-        let deadline = processor.sync_timeout().sync_timeout();
+        let deadline = sync_deadline(processor, context.hold);
         let now = deadline.map(|_| std::time::Instant::now());
         if let (Some(deadline), Some(now)) = (deadline, now)
             && now >= deadline
         {
-            force_sync_update_flush(processor, context);
+            enforce_sync_deadlines(processor, context, now, false);
             continue;
         }
         if pending_local
@@ -3682,10 +3731,13 @@ fn receive_parser_input(
                 // The expired synchronized update takes priority so sustained
                 // output cannot starve its flush. EOF also proves no closing
                 // sequence can still arrive.
-                if deadline.is_some_and(|deadline| {
-                    chunk.is_none() || std::time::Instant::now() >= deadline
-                }) {
-                    force_sync_update_flush(processor, context);
+                if deadline.is_some() {
+                    enforce_sync_deadlines(
+                        processor,
+                        context,
+                        std::time::Instant::now(),
+                        chunk.is_none(),
+                    );
                 }
                 return chunk
                     .map(|(generation, buffer, n)| ParserInput::Pty(generation, buffer, n));
@@ -3703,7 +3755,9 @@ fn receive_parser_input(
             Received::Local(Err(crossbeam_channel::RecvError)) => {
                 *local_rx = crossbeam_channel::never();
             }
-            Received::Timeout => force_sync_update_flush(processor, context),
+            Received::Timeout => {
+                enforce_sync_deadlines(processor, context, std::time::Instant::now(), false);
+            }
         }
     }
 }
@@ -4275,6 +4329,9 @@ pub struct Terminal {
     /// generations moved. Plain text emits no `TermEvent`, so the event channel
     /// can't answer that question.
     out_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Whether an open DEC 2026 update holds this pane's last frame. The
+    /// reader sets it under the terminal lock; see [`Terminal::frame_held`].
+    sync_hold: Arc<SyncHold>,
 }
 
 /// Who owns a pane's terminal at one instant, from the PTY itself.
@@ -4556,6 +4613,32 @@ mod local_output_tests {
                 height: 1.0,
             })
         );
+    }
+
+    /// A resize ends the open update, so the pane drops its held frame at
+    /// once and the reader is asked to end the parser's update.
+    #[test]
+    fn a_resize_releases_a_held_frame() {
+        let argv = [
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "exec sleep 10".to_string(),
+        ];
+        let Some((mut terminal, _events)) = spawn_terminal(&argv) else {
+            return;
+        };
+        terminal.sync_hold.commit(true);
+        assert!(terminal.frame_held(&terminal.term.lock().unwrap()));
+        terminal.resize(81, 24, 8, 16).expect("resize");
+        assert!(!terminal.frame_held(&terminal.term.lock().unwrap()));
+        assert!(terminal.sync_hold.take_end_request());
+
+        // A pixel-only change keeps the grid, and with it the held frame.
+        terminal.sync_hold.commit(true);
+        terminal
+            .resize_with_pixels(81, 24, 8, 16, 649, 384)
+            .expect("resize");
+        assert!(terminal.frame_held(&terminal.term.lock().unwrap()));
     }
 
     fn echo_ready(terminal: &Terminal, bytes: &[u8]) {
@@ -6621,6 +6704,8 @@ impl Terminal {
         // Per-pane output-generation counter (see the `out_gen` struct field).
         let out_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let out_gen_reader = out_gen.clone();
+        let sync_hold = Arc::new(SyncHold::default());
+        let sync_hold_reader = sync_hold.clone();
         let pty_read_progress = Arc::new(PtyReadProgressState::new());
         let direct_child_exit_at = Arc::new(Mutex::new(None));
         // A short-lived child can write and close the slave before a newly
@@ -7033,6 +7118,7 @@ impl Terminal {
                                     observed_reflow_generation = generation;
                                 }
                                 let mut sync_graphics = SyncGraphicsContext {
+                                    hold: &sync_hold_reader,
                                     active_alternate: &mut active_alternate,
                                     deferred: &mut deferred_graphics,
                                     registries: GraphicsRegistries {
@@ -7059,6 +7145,7 @@ impl Terminal {
                                 }
                             };
                             let mut sync_flush = SyncFlushContext {
+                                hold: &sync_hold_reader,
                                 term: &term,
                                 images: &images,
                                 graphics_gate: &graphics_gate,
@@ -7205,6 +7292,7 @@ impl Terminal {
                                         ChunkRef::Raw(_) => return,
                                         ChunkRef::Pass(bytes) | ChunkRef::Terminal(bytes) => {
                                             let mut sync_graphics = SyncGraphicsContext {
+                                                hold: &sync_hold_reader,
                                                 active_alternate: &mut active_alternate,
                                                 deferred: &mut deferred_graphics,
                                                 registries: GraphicsRegistries {
@@ -7787,6 +7875,7 @@ impl Terminal {
                                 let mut local_stopped = false;
                                 if !from_child {
                                     let mut sync_graphics = SyncGraphicsContext {
+                                        hold: &sync_hold_reader,
                                         active_alternate: &mut active_alternate,
                                         deferred: &mut deferred_graphics,
                                         registries: GraphicsRegistries {
@@ -7825,11 +7914,11 @@ impl Terminal {
                                                 observed_reflow_generation = generation;
                                             }
                                         },
-                                        |processor| {
+                                        |_| {
                                             local_stopped = stop.load(Ordering::Relaxed);
                                             if !local_stopped {
                                                 publish_output_if_ready(
-                                                    processor,
+                                                    &sync_hold_reader,
                                                     &out_gen_reader,
                                                     &output_wake,
                                                 );
@@ -7880,7 +7969,7 @@ impl Terminal {
                                 // here would bypass hidden-window quiescence
                                 // and visible flood coalescing.
                                 publish_output_if_ready(
-                                    &processor,
+                                    &sync_hold_reader,
                                     &out_gen_reader,
                                     &output_wake,
                                 );
@@ -8010,6 +8099,7 @@ impl Terminal {
             latched,
             osc52_copy_allowed,
             out_gen,
+            sync_hold,
         })
     }
 
@@ -8023,6 +8113,16 @@ impl Terminal {
     /// before any dependent cache checks or grid captures, and retain that
     /// sample with the cache or candidate frame. Recheck after presenting so
     /// publication coalesced into an earlier wake still gets a retry.
+    /// Whether an open DEC 2026 synchronized update holds this pane's last
+    /// frame. The reader keeps parsing, so the grid may be part way through
+    /// the update; a renderer that sees `true` draws the frame it drew last.
+    ///
+    /// Takes the locked terminal to say when to ask: the reader sets this
+    /// under that lock, so the answer matches the grid read under it.
+    pub fn frame_held(&self, _locked: &Term<EventProxy>) -> bool {
+        self.sync_hold.is_held()
+    }
+
     pub fn output_generation(&self) -> u64 {
         self.out_gen.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -9455,12 +9555,15 @@ impl Terminal {
             history_pull,
         );
         if grid_changed {
-            let oldest_abs = self
+            let term = self
                 .term
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .grid()
-                .history_origin();
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // The held frame no longer fits the pane. End the update, as
+            // Ghostty, foot and kitty do, so the resized grid shows at once.
+            self.sync_hold.end_for_resize();
+            let oldest_abs = term.grid().history_origin();
+            drop(term);
             prune(&self.images, oldest_abs);
         }
         if columns_reflowed {

@@ -789,6 +789,8 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
   markers to defer graphics control strings before decoding can mutate
   buffer-local state, then replay each action against the exact terminal
   screen and cursor state that existed at its position in the PTY stream.
+  `SYNC_UPDATE_TIMEOUT` is public, so Kettle bounds a pane's held frame by
+  the parser's own timeout.
   Terminal queries reach the handler: XTVERSION (`CSI > q`), DEC private
   device status (`CSI ? Ps n`), and the bodies of DECRQSS (`DCS $ q`) and
   XTGETTCAP (`DCS + q`), kept across reads in a buffer bounded at 1 KiB; a
