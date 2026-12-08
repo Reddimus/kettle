@@ -20,6 +20,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- A refused paste shows an in-window notice even without a desktop notification service.
 - Settings search clears the previous row's footer note and accessible Reset
   label when the query matches nothing.
 - Control requests to a pane held open after its process exits now return

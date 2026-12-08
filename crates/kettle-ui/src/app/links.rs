@@ -1078,7 +1078,7 @@ impl App {
     ///   <custom_url_handler> <uri>
     /// detached, so kettle doesn't block on the handler exiting.
     /// Errors log::warn.
-    pub(super) fn open_url(&mut self, ws: &WindowState, uri: &str, source: LinkSource) {
+    pub(super) fn open_url(&mut self, ws: &mut WindowState, uri: &str, source: LinkSource) {
         if !kettle_core::links::is_safe_url(uri) {
             warn_refused_terminal_url(uri, |message| log::warn!("{message}"));
             return;

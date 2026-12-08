@@ -305,7 +305,11 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn read_paste_clipboard(&mut self, target: ClipboardType) -> Option<String> {
+    fn read_paste_clipboard(
+        &mut self,
+        ws: &mut WindowState,
+        target: ClipboardType,
+    ) -> Option<String> {
         let result = self
             .clipboard
             .as_mut()
@@ -313,16 +317,20 @@ impl App {
                 get_clipboard_text_bounded(clipboard, target, self.cfg.paste_max_bytes + 1)
             })
             .unwrap_or(Err(arboard::Error::ContentNotAvailable));
-        self.checked_paste_text(result)
+        self.checked_paste_text(ws, result)
     }
 
     /// The text a paste read, or `None` after telling the user why it was
     /// refused. An empty clipboard is empty text.
-    fn checked_paste_text(&self, result: Result<String, arboard::Error>) -> Option<String> {
+    fn checked_paste_text(
+        &mut self,
+        ws: &mut WindowState,
+        result: Result<String, arboard::Error>,
+    ) -> Option<String> {
         match clipboard_paste_result(result, self.cfg.paste_max_bytes) {
             Ok(text) => Some(text),
             Err(reason) => {
-                self.notify_paste_refused(reason);
+                self.notify_paste_refused(ws, reason);
                 None
             }
         }
@@ -380,7 +388,7 @@ impl App {
                 self.paste_paths(ws, paths, false, video.flatten());
             }
             PasteContent::Text(text) => {
-                if let Some(text) = self.checked_paste_text(text) {
+                if let Some(text) = self.checked_paste_text(ws, text) {
                     self.paste_text(ws, text);
                 }
             }
@@ -391,10 +399,13 @@ impl App {
             PasteContent::FilesOff => {
                 log::debug!("paste: copied files ignored, paste-files is off");
             }
-            PasteContent::Refused(refusal) => self.notify_paste_refused(match refusal {
-                PasteRefusal::Files => kettle_i18n::Text::NotifyBodyClipboardFilesUnreadable,
-                PasteRefusal::Image => kettle_i18n::Text::NotifyBodyClipboardImageUnreadable,
-            }),
+            PasteContent::Refused(refusal) => self.notify_paste_refused(
+                ws,
+                match refusal {
+                    PasteRefusal::Files => kettle_i18n::Text::NotifyBodyClipboardFilesUnreadable,
+                    PasteRefusal::Image => kettle_i18n::Text::NotifyBodyClipboardImageUnreadable,
+                },
+            ),
         }
     }
 
@@ -455,7 +466,7 @@ impl App {
             // there was an answer to lose or an error to report.
             ClipboardDelivery::Dropped(reason) => {
                 if let Some(reason) = reason {
-                    self.notify_paste_refused(reason);
+                    self.notify_paste_refused(ws, reason);
                 }
             }
             ClipboardDelivery::Pane(content) => self.apply_clipboard_paste(ws, content),
@@ -474,16 +485,12 @@ impl App {
 
     /// Tell the user a paste brought nothing, and why. The reason is a fixed
     /// message: nothing from the clipboard is logged or shown.
-    pub(super) fn notify_paste_refused(&self, reason: kettle_i18n::Text) {
+    pub(super) fn notify_paste_refused(&mut self, ws: &mut WindowState, reason: kettle_i18n::Text) {
         log::warn!(
             "terminal input rejected: {}",
             kettle_i18n::Translator::default().text(reason)
         );
-        fire_notify(
-            self.ui_text
-                .text(kettle_i18n::Text::NotifyTitleInputNotDelivered),
-            self.ui_text.text(reason),
-        );
+        self.notify_input_refused(Some(ws), self.ui_text.text(reason));
     }
 
     /// Paste the clipboard's bitmap as the path of a temporary PNG. The
@@ -503,7 +510,7 @@ impl App {
         use crate::clipboard::PasteImage;
         use crate::paste_image::PngSource;
         if !self.paste_queue_admits(0) {
-            self.report_input_result(PaneInputResult::Oversize);
+            self.report_input_result(Some(ws), PaneInputResult::Oversize);
             return;
         }
         let preview = self.cfg.paste_image_preview;
@@ -526,7 +533,10 @@ impl App {
             Ok(png) => png,
             Err(error) => {
                 log::warn!("clipboard image paste failed: {error}");
-                self.notify_paste_refused(kettle_i18n::Text::NotifyBodyClipboardImageUnreadable);
+                self.notify_paste_refused(
+                    ws,
+                    kettle_i18n::Text::NotifyBodyClipboardImageUnreadable,
+                );
                 return;
             }
         };
@@ -544,6 +554,7 @@ impl App {
                 Err(error) => {
                     log::warn!("clipboard image paste failed: {error}");
                     self.notify_paste_refused(
+                        ws,
                         kettle_i18n::Text::NotifyBodyClipboardImageUnreadable,
                     );
                 }
@@ -675,7 +686,7 @@ impl App {
                 .extend(reached);
         }
         if let Some(result) = result {
-            self.report_input_result(result);
+            self.report_input_result(Some(ws), result);
         }
         true
     }
@@ -689,7 +700,7 @@ impl App {
             && let Some(pane) = ws.mux.panes.get(&id)
         {
             let result = pane.feed_input(bytes);
-            self.report_input_result(result);
+            self.report_input_result(Some(ws), result);
             Self::dismiss_media_paste_receipt_after_input(ws, id, result);
         }
     }
@@ -743,12 +754,12 @@ impl App {
 
     /// Queue `content` to paste where a paste made now would go, once the
     /// images ahead of it are encoded. Refused when too much is waiting.
-    pub(super) fn queue_paste(&mut self, ws: &WindowState, content: QueuedPasteContent) {
+    pub(super) fn queue_paste(&mut self, ws: &mut WindowState, content: QueuedPasteContent) {
         if !matches!(content, QueuedPasteContent::Image { .. })
             && !self.paste_queue_admits(content.bytes())
         {
             self.discard_queued_paste(content);
-            self.report_input_result(PaneInputResult::Oversize);
+            self.report_input_result(Some(ws), PaneInputResult::Oversize);
             return;
         }
         let recipients = self.broadcast_recipients(ws);
@@ -838,7 +849,7 @@ impl App {
         };
         if confirmation_refuses_queued_input(&ws) {
             self.discard_queued_paste(content);
-            self.send_key_releases(Some(&ws), &key_releases);
+            self.send_key_releases(Some(&mut ws), &key_releases);
             self.finish_window_dispatch(el, window, ws);
             return;
         }
@@ -849,7 +860,7 @@ impl App {
             && (ws.mux.broadcast != broadcast || self.broadcast_recipients(&ws) != recipients)
         {
             self.discard_queued_paste(content);
-            self.send_key_releases(Some(&ws), &key_releases);
+            self.send_key_releases(Some(&mut ws), &key_releases);
             self.finish_window_dispatch(el, window, ws);
             return;
         }
@@ -867,6 +878,7 @@ impl App {
                 log::warn!("clipboard image paste failed: {error}");
                 if fallback.is_empty() {
                     self.notify_paste_refused(
+                        &mut ws,
                         kettle_i18n::Text::NotifyBodyClipboardImageUnreadable,
                     );
                 } else {
@@ -897,7 +909,7 @@ impl App {
                         accessibility_input,
                     ));
                 }
-                self.report_input_result(result);
+                self.report_input_result(Some(&mut ws), result);
             }
             QueuedPasteContent::Paths {
                 paths,
@@ -905,7 +917,7 @@ impl App {
                 video,
             } => self.paste_paths_to(&mut ws, target, receipt_pane, paths, trailing_space, video),
         }
-        self.send_key_releases(Some(&ws), &key_releases);
+        self.send_key_releases(Some(&mut ws), &key_releases);
         self.finish_window_dispatch(el, window, ws);
     }
 
@@ -934,7 +946,7 @@ impl App {
     pub(super) fn paste_primary(&mut self, ws: &mut WindowState) {
         #[cfg(target_os = "linux")]
         {
-            match self.read_paste_clipboard(ClipboardType::Selection) {
+            match self.read_paste_clipboard(ws, ClipboardType::Selection) {
                 Some(text) if !text.is_empty() => {
                     self.paste_text(ws, text);
                     return;
@@ -970,7 +982,7 @@ impl App {
         // patch, or encoded file can be more dangerous than no paste, and the
         // explicit notice tells the user to pass the data by file instead.
         if !local_paste_within_limit(text, self.cfg.paste_max_bytes) {
-            self.report_input_result(PaneInputResult::Oversize);
+            self.report_input_result(Some(ws), PaneInputResult::Oversize);
             return;
         }
         // The PTY reader can change modes after this lock is released. Keep
@@ -1104,7 +1116,7 @@ impl App {
                     result = result.merge(delivery.result);
                 }
             }
-            self.report_input_result(result);
+            self.report_input_result(Some(ws), result);
             return;
         }
         // A broadcast prompt carries no pane id. If its scope was disabled
@@ -1119,7 +1131,7 @@ impl App {
             rec.record_marker(&format!("kettle:paste len={}", text.chars().count()));
         }
         if let Some(result) = paste_text_into_target(&mut ws.mux, target, text, modes) {
-            self.report_input_result(result);
+            self.report_input_result(Some(ws), result);
             if let Some(pane_id) = target {
                 Self::dismiss_media_paste_receipt_after_input(ws, pane_id, result);
             }
@@ -1166,14 +1178,7 @@ impl App {
             .map_or_else(|| ws.mux.focused_argv(), |pane| pane.path_argv().to_vec());
         if !self.paths_type_exactly(ws, &argv, &paths) {
             self.pasted_images.discard_previews_for_paths(&paths);
-            log::warn!(
-                "paste: a file name cannot be typed exactly into a target shell; pasted nothing"
-            );
-            fire_notify(
-                self.ui_text
-                    .text(kettle_i18n::Text::NotifyTitleInputNotDelivered),
-                self.ui_text.text(kettle_i18n::Text::NotifyBodyPathNotTyped),
-            );
+            self.notify_paste_refused(ws, kettle_i18n::Text::NotifyBodyPathNotTyped);
             return;
         }
         let mut preview = match crate::mux::format_paths_for_paste_bounded(
@@ -1184,7 +1189,7 @@ impl App {
             Ok(preview) => preview,
             Err(error) => {
                 self.pasted_images.discard_previews_for_paths(&paths);
-                self.report_input_result(error);
+                self.report_input_result(Some(ws), error);
                 return;
             }
         };
@@ -1222,7 +1227,7 @@ impl App {
         };
         if let Some(error) = rejection {
             self.pasted_images.discard_previews_for_paths(&paths);
-            self.report_input_result(error);
+            self.report_input_result(Some(ws), error);
             return;
         }
 
@@ -1296,7 +1301,7 @@ impl App {
                     delivery.accepted |= foreign.accepted;
                 }
             }
-            self.report_input_result(delivery.result);
+            self.report_input_result(Some(ws), delivery.result);
             self.show_media_paste_receipt(
                 ws,
                 receipt_pane,
@@ -1317,7 +1322,7 @@ impl App {
         }
         match paste_paths_into_target(&mut ws.mux, target, paths, trailing_space) {
             Some(delivery) => {
-                self.report_input_result(delivery.result);
+                self.report_input_result(Some(ws), delivery.result);
                 self.show_media_paste_receipt(
                     ws,
                     receipt_pane,

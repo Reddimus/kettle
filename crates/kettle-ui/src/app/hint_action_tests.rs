@@ -705,7 +705,7 @@ fn terminal_links_open_through_their_pane() {
     }
     // A Lua handler's rewritten target meets the same pane gate.
     let open_url = src
-        .split("fn open_url(&mut self, ws: &WindowState, uri: &str, source: LinkSource) {")
+        .split("fn open_url(")
         .nth(1)
         .and_then(|rest| rest.split("\n    }\n").next())
         .expect("open_url");

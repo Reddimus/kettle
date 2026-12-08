@@ -818,7 +818,7 @@ impl App {
         if !result.is_queued() {
             // The program never got it: a press it missed leaves no button
             // held, so no release follows.
-            self.report_input_result(result);
+            self.report_input_result(Some(ws), result);
             return MouseReport::Swallowed;
         }
         ws.last_mouse_cell = Some((pane_id, row, col));
@@ -1007,7 +1007,7 @@ impl App {
                     .get(&wheel_pane)
                     .map(|pane| pane.feed_pointer_input(&bytes))
                     .unwrap_or(PaneInputResult::Queued);
-                self.report_input_result(result);
+                self.report_input_result(Some(ws), result);
                 Self::dismiss_media_paste_receipt_after_input(ws, wheel_pane, result);
                 if !matches!(result, PaneInputResult::ReadOnly | PaneInputResult::Exited) {
                     return true;

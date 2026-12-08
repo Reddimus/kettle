@@ -489,7 +489,7 @@ impl App {
         let modal = top_modal(ws);
         let edit = edit_modal_field(ws, key, self.clipboard.as_mut());
         if let Some(reason) = edit.refused {
-            self.notify_paste_refused(reason);
+            self.notify_paste_refused(ws, reason);
         }
         if let (Some(answer), Some(modal)) = (edit.later, modal) {
             self.await_clipboard(ws, Wait::Field { modal, answer });
@@ -532,7 +532,7 @@ impl App {
         };
         match paste_into_modal_field(ws, pasted) {
             Ok(()) => self.modal_edited(ws, &before),
-            Err(reason) => self.notify_paste_refused(reason),
+            Err(reason) => self.notify_paste_refused(ws, reason),
         }
     }
 
