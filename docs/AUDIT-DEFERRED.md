@@ -13,12 +13,13 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   vulnerability. Reassess these exceptions when the guarded Linux desktop
   integration dependencies change. The vendor-validation and fuzz graphs have no
   waiver.
-  Moving to zbus 6 is blocked upstream. Checked 2026-12-05: zbus is at 6.6.0
+  Moving to zbus 6 is blocked upstream. Checked 2026-12-08: zbus is at 6.6.0
   and no longer depends on the three crates, but the newest `accesskit_unix`
-  (0.24.1, also AccessKit's `main`) requires zbus 5.19 and `atspi` 0.29, and
+  (0.24.2, also AccessKit's `main`) requires zbus 5.19 and `atspi` 0.29, and
   `atspi` 0.30 (also its `main`) still requires zbus 5; neither project has an
-  open change that moves, and AccessKit ignores the three notices instead
-  (AccessKit/accesskit#834). `notify-rust` 4.19.0 builds on zbus 6 and has
+  open change that moves. AccessKit ignores the three notices instead
+  (AccessKit/accesskit#834), and its request to move (AccessKit/accesskit#881)
+  has no reply. `notify-rust` 4.19.0 builds on zbus 6 and has
   left the audited graph: Kettle uses it only off Linux, and its zbus is for
   other Unix targets, so no shipped target builds a second zbus. Moving
   Kettle's own zbus alone would build zbus 5 and 6 into the Linux binary and
@@ -282,12 +283,12 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   most 64 KiB of wire bytes a message and 4 MiB for a stream that queues zbus's
   default 64 messages; what a message decodes into is bounded by the checks each
   caller makes after it arrives. What remains is the session-bus and
-  accessibility-bus connections that `accesskit_unix` 0.24.1 opens for the
+  accessibility-bus connections that `accesskit_unix` 0.24.2 opens for the
   screen-reader tree: it builds them inside the crate with zbus's own transport,
   so Kettle cannot put a reader in front of them without vendoring
-  `accesskit_unix` or zbus. Checked 2026-12-05: zbus 6.6.0 still allocates a
+  `accesskit_unix` or zbus. Checked 2026-12-08: zbus 6.6.0 still allocates a
   long message's declared length up front (`src/runtime/io/reader.rs`) and has
-  no receive limit to configure, and `accesskit_unix` 0.24.1 exposes no way to
+  no receive limit to configure, and `accesskit_unix` 0.24.2 exposes no way to
   supply the connection. Close when zbus reads against a configurable limit and
   `accesskit_unix` uses it, or when `accesskit_unix` accepts a caller's
   connection.
