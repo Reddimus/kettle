@@ -214,12 +214,12 @@ fn check_config_reports_empty_key_and_keeps_valid_settings() {
 }
 
 #[test]
-fn check_config_names_the_fallback_for_an_unknown_dark_theme() {
+fn check_config_keeps_the_earlier_dark_theme_and_reports_the_typo() {
     use std::io::Write as _;
     let root = kettle_test_support::private_tempdir("kettle-check-config-");
     let path = root.path().join("config");
     create_config_file(&path)
-        .write_all(b"dark-theme = Nope\n")
+        .write_all(b"dark-theme = Dracula\ndark-theme = Nope\n")
         .unwrap();
 
     let output = check_config_command(root.path())
@@ -230,7 +230,7 @@ fn check_config_names_the_fallback_for_an_unknown_dark_theme() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     for line in [
-        "theme:   Catppuccin Mocha",
+        "theme:   Dracula",
         "status:  1 issue(s):",
         "  - malformed value: dark-theme = \"Nope\"",
     ] {
