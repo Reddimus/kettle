@@ -235,28 +235,28 @@
   },
   "probes": {
     "screenshot": {
-      "instructions": 455653026,
-      "heap_blocks": 2481,
-      "heap_bytes": 9243975,
+      "instructions": 67193496,
+      "heap_blocks": 2482,
+      "heap_bytes": 9244016,
       "heap_peak_bytes": 6752270,
-      "estimated_cycles": 594645664,
-      "loader_instructions": 1397156
+      "estimated_cycles": 98838714,
+      "loader_instructions": 1398721
     },
     "screenshot_menu": {
-      "instructions": 440759389,
-      "heap_blocks": 2780,
-      "heap_bytes": 10059985,
+      "instructions": 84315295,
+      "heap_blocks": 2781,
+      "heap_bytes": 10060026,
       "heap_peak_bytes": 6798207,
-      "estimated_cycles": 577148385,
-      "loader_instructions": 1397170
+      "estimated_cycles": 122208905,
+      "loader_instructions": 1398735
     },
     "startup": {
-      "instructions": 538219,
+      "instructions": 456246,
       "heap_blocks": 459,
       "heap_bytes": 261784,
       "heap_peak_bytes": 181992,
-      "estimated_cycles": 4325030,
-      "loader_instructions": 1396356
+      "estimated_cycles": 4218068,
+      "loader_instructions": 1397967
     }
   }
 }
