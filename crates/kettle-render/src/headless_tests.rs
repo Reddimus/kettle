@@ -3815,6 +3815,9 @@ fn regression_active_close_glyph_contrasts_with_its_tab_surface() {
     };
     cfg.theme = kettle_config::Theme::by_name("Builtin Dark");
     cfg.background_type = kettle_config::BackgroundType::Starfield;
+    // The parity passes build separate renderers, so a running starfield
+    // clock would draw its stars at a different time in each pass.
+    cfg.background_animation = kettle_config::BackgroundAnimation::Off;
     cfg.chrome_background = kettle_config::ChromeBackground::Black;
     let mut tabs = TabBar::hidden();
     tabs.height = 40.0;
