@@ -100,7 +100,7 @@ media-protocol-test:
 # The fuzz targets (fuzz/, a workspace of its own) format, compile and lint
 # on stable with the entry points' feature on, so a change to what they call
 # shows here rather than in the nightly fuzz run. Running them needs a
-# nightly and cargo-fuzz (docs/TESTING.md, Fuzzing). The media renderer the
+# nightly and cargo-fuzz (docs/testing/fuzzing.md). The media renderer the
 # targets call is Unix-only.
 [unix]
 fuzz-check:
@@ -655,7 +655,7 @@ bench:
 # allocation counts of the hot-path workloads and the bench.sh probes,
 # against scripts/perf/gate-baseline.json. Needs Linux and valgrind; pass
 # `--no-valgrind` elsewhere for allocation counts and timings only, and see
-# docs/TESTING.md ("Performance gate") before passing `--update`.
+# docs/testing/performance-gate.md before passing `--update`.
 [unix]
 perf-gate *ARGS:
     python3 scripts/perf/gate.py {{ARGS}}
@@ -896,7 +896,7 @@ conformance-esctest: release
 conformance-ucs *ARGS: release
     python3 scripts/check-conformance.py ucs --kettle ./target/release/kettle {{ARGS}}
 
-# Both terminal conformance suites; docs/TESTING.md records the results.
+# Both terminal conformance suites; docs/testing/conformance.md records the results.
 [unix]
 conformance: conformance-esctest conformance-ucs
 

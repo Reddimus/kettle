@@ -1,6 +1,6 @@
 //! Legacy SCM_RIGHTS transport. Deprecated handoff receivers discard received
 //! descriptors; live tab moves transfer ownership within one process.
-//! See docs/ARCHITECTURE.md, Detachable tabs.
+//! See docs/architecture/subsystems.md, Detachable tabs.
 
 use std::io;
 use std::os::unix::io::RawFd;

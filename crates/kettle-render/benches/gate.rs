@@ -1,5 +1,5 @@
 //! kettle-render's workloads for the performance gate
-//! (`scripts/perf/gate.py`, described in `docs/TESTING.md`).
+//! (`scripts/perf/gate.py`, described in `docs/testing/performance-gate.md`).
 //! `cargo bench -p kettle-render --features test-defaults --bench gate`
 //! times them natively and prints their allocation counts.
 //!

@@ -2857,7 +2857,7 @@ pub(crate) fn cluster_needs_single_image(flags: Flags, first: char, marks: &[cha
 ///   so a run of undercurl cells shows one continuous wave. A smooth sine
 ///   would need a dedicated shader/SDF path in `quad.rs`, but the zigzag is
 ///   still visibly distinct from a straight line. Undercurl must remain visible
-///   for Neovim/AstroNvim diagnostic underlines; see docs/TESTING.md.
+///   for Neovim/AstroNvim diagnostic underlines; see docs/testing/manual-checks.md.
 /// - DOTTED_UNDERLINE / DASHED_UNDERLINE tile short marks with gaps across
 ///   the cell (sparser + shorter marks for dotted, longer + denser for
 ///   dashed). They phase on the absolute `x` pixel position rather than `col`,

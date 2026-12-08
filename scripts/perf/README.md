@@ -4,7 +4,7 @@
 with its own committed baseline, not with other terminals, by callgrind
 instruction counts and allocation counts that do not vary between runs. CI
 runs it on every change to the measured crates; see
-[Performance gate](../../docs/TESTING.md#performance-gate).
+[Performance gate](../../docs/testing/performance-gate.md#performance-gate).
 
 Kettle keeps native comparison checks for the two supported desktop platforms.
 Both commands write machine-readable results under `target/perf-results/`.
@@ -790,7 +790,9 @@ cross-terminal claims unless the peer tools measure the same boundary.
 
 The former Windows PowerShell acquisition and scoring suite was removed when
 Kettle stopped distributing Windows builds in 4.0.0. Historical Windows
-measurements remain in `docs/PERFORMANCE.md` with their original scope.
+measurements remain in
+[`docs/performance/windows-archive.md`](../../docs/performance/windows-archive.md)
+with their original scope.
 
 ### Retained startup and native diagnostics
 

@@ -1,4 +1,4 @@
-# typos configuration; `just typos` runs it and docs/TESTING.md explains it.
+# typos configuration; `just typos` runs it and docs/testing/gates.md explains it.
 [files]
 extend-exclude = [
     "vendor/",

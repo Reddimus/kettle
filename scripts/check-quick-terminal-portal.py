@@ -161,7 +161,7 @@ def execute(binary, seed, seconds):
             environment_file.chmod(0o600)
             print(f"Private fixture: {root}", flush=True)
             print(f"Environment for private probes: {environment_file}", flush=True)
-            print("Follow docs/TESTING.md's Wayland portal checklist. Logs stay private.", flush=True)
+            print("Follow the Wayland portal checklist in docs/testing/regressions.md. Logs stay private.", flush=True)
             time.sleep(seconds)
         finally:
             for process in reversed(children):

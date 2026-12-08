@@ -770,7 +770,8 @@ AppData known folder on Windows), and clients read that location too, so one
 started with a stripped environment still finds its Kettle. Tests and smokes
 set `KETTLE_TEST_OS_CTL_DIR` to an absolute directory that stands in for that
 location, or to anything else to leave it out, so a Kettle under test neither
-writes there nor finds the user's own (see docs/TESTING.md). The pointer only
+writes there nor finds the user's own (see
+[the account's control registry](testing/gates.md#the-accounts-control-registry)). The pointer only
 names the real entry, which is read and checked in its own registry. A
 quitting Kettle removes its entry, socket and pointer before its quit waits
 on anything, so no client finds it while it saves. That holds for closing its
@@ -1675,7 +1676,7 @@ This ccx recipe was verified on Ubuntu 26.04.1 with ccx 2.6.26 and Claude
 Code 2.1.317 on 2026-11-03, using a private profile and Xvfb. A real
 `kettle_show` call returned `delivery: "card"` without `card_reason` and
 rendered one inline SVG card through ccx's separate PTY. See the
-[acceptance scope](TESTING.md#ccx-entry-script-acceptance) before testing another
+[acceptance scope](testing/acceptance.md#ccx-entry-script-acceptance) before testing another
 version. Try the recipe in a throwaway profile first.
 
 The script must be user-owned and not writable by others. It refuses to run
