@@ -3172,6 +3172,7 @@ impl App {
             if self.quick_terminal.model.window == Some(seq) {
                 self.quick_terminal.model = Default::default();
                 self.quick_terminal.slide = None;
+                self.quick_terminal.track = None;
                 self.quick_terminal.focus_check = None;
             }
             self.close_window_notifications(seq);

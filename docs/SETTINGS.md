@@ -247,7 +247,7 @@ See [SESSION-RESTORE.md](SESSION-RESTORE.md) for what survives and privacy limit
 | Global hotkey | `quick-terminal-hotkey` | Chord to toggle the quick terminal (`Delete` clears; uses the Wayland GlobalShortcuts portal on GNOME/KDE). |
 | Position | `quick-terminal-position` | `Top` · `Bottom` · `Left` · `Right` · `Center` (compositors may override on Wayland). |
 | Size | `quick-terminal-size` | `1–100%` in `5%` steps (`100%` requests maximization on Wayland). |
-| Animation | `quick-terminal-animation` | `On` / `Off` (skipped when reduced motion is active, and on Wayland). |
+| Animation | `quick-terminal-animation` | `On` / `Off`: slide in on show and out on hide (skipped when reduced motion is active, and on Wayland). |
 | Hide when switching apps | `quick-terminal-autohide` | `On` / `Off` (hides on focus loss while keeping tabs and splits running). |
 
 ## Theme picker
