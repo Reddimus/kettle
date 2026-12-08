@@ -56,6 +56,15 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   address-space limits stay behind it. Close by moving the family to a
   reviewed 0.12 or later release, together with its license notices and
   `dependency_contract.rs`.
+- **`skrifa` held at 0.49 with resvg/usvg 0.50 and hayro 0.9.** Kettle pins
+  `skrifa` to the version usvg builds (`dependency_contract.rs`), and
+  `hayro-font` 0.5.0 uses the same one. Checked 2026-12-08: `skrifa` 0.50
+  needs resvg/usvg 0.51.0 and hayro 0.10.0 together, both released
+  2026-12-07. resvg 0.51.0 renders filters with the new `filtra` crate,
+  replaces fontdb lookup with a `FontResolver` trait and bounds unfiltered
+  layers to their visible area, so the SVG admission that mirrors resvg's
+  allocation geometry needs a port and a fresh audit. Close by moving resvg,
+  usvg, `skrifa` and hayro together after that audit.
 - **`setsid()` descendants on macOS.** macOS has no child subreaper, so
   `kettle exec` and the in-process MCP `kettle_run` path cannot adopt
   descendants that leave the PTY session, and a timeout or cancellation can
