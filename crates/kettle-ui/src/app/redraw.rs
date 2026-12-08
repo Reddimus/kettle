@@ -965,6 +965,7 @@ impl App {
         // This callback answers any settled-echo request, even if it returns
         // before drawing.
         ws.typed_echo.redraw_started();
+        kettle_core::profile_span!("redraw");
         #[cfg(target_os = "linux")]
         {
             let previous = ws.linux_titlebar;
@@ -1288,13 +1289,24 @@ impl App {
                     snaps.get(si).is_some()
                 } else {
                     let output_generation = ws.pending_output_gen.get(id).copied().unwrap_or(0);
-                    let Ok(g) = p.term.term.lock() else {
+                    let locked = {
+                        // Waiting for the PTY reader to finish its parse.
+                        kettle_core::profile_span!("term_lock");
+                        p.term.term.lock()
+                    };
+                    let Ok(g) = locked else {
                         continue;
                     };
                     if snaps.len() <= si {
                         snaps.push(PaneSnapshot::default());
                     }
-                    snaps[si].capture_with_card_marks(&g, p.inline_cards.needs_marks());
+                    {
+                        // Opened here rather than inside the capture: a span
+                        // there costs its per-cell copy 11% in instructions
+                        // with `profiling` on, by changing its code.
+                        kettle_core::profile_span!("snapshot");
+                        snaps[si].capture_with_card_marks(&g, p.inline_cards.needs_marks());
+                    }
                     // Under the lock, unlike the staged generation above, so
                     // output published after this capture is newer than it.
                     ws.typed_echo.note_capture(*id, p.term.output_generation());

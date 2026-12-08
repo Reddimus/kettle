@@ -4,6 +4,8 @@
 mod executable;
 mod log_capture;
 pub mod mutate;
+pub mod perf_corpus;
+pub mod perf_gate;
 #[cfg(unix)]
 pub use executable::copy_executable_fixture;
 pub use log_capture::lines_logged;

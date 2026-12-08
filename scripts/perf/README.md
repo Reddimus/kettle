@@ -1,5 +1,11 @@
 # Cross-terminal performance checks
 
+`gate.py` is different from the rest of this directory: it compares Kettle
+with its own committed baseline, not with other terminals, by callgrind
+instruction counts and allocation counts that do not vary between runs. CI
+runs it on every change to the measured crates; see
+[Performance gate](../../docs/TESTING.md#performance-gate).
+
 Kettle keeps native comparison checks for the two supported desktop platforms.
 Both commands write machine-readable results under `target/perf-results/`.
 They build Kettle with `cargo build --locked --release` and use the executable

@@ -17,6 +17,8 @@ workspace = true
 # speaks English and carries no state, so production code must list every
 # field; without this feature it cannot build one from a default at all.
 test-defaults = []
+# `tracing` spans on the frame path; see `kettle_core::profile_span!`.
+profiling = ["kettle-core/profiling"]
 
 [dependencies]
 alacritty_terminal = "0.26.0"
@@ -56,6 +58,22 @@ kettle-test-support.workspace = true
 # `Term<EventProxy>`, whose `EventProxy::new` needs a crossbeam Sender.
 # Same version kettle-core already pins; test-only.
 crossbeam-channel = "0.5.15"
+# Frame benches (`benches/frame.rs`); the same slim feature set as
+# kettle-vt and kettle-core.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+# Both build their overlay from `Overlay::default()`, which only the
+# `test-defaults` feature provides.
+[[bench]]
+name = "frame"
+harness = false
+required-features = ["test-defaults"]
+
+# The performance gate's workloads (`scripts/perf/gate.py`).
+[[bench]]
+name = "gate"
+harness = false
+required-features = ["test-defaults"]
 
 # `cpu_present`: CPU frames presented with no GPU driver in the process.
 # Every crate here except softbuffer is already in the graph through winit.

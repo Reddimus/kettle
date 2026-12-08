@@ -41,13 +41,22 @@ fuzzing = []
 [dev-dependencies]
 vte = "=0.15.0"
 kettle-test-support.workspace = true
-# Criterion benches (`benches/extract.rs`: plain-text flood, SGR-heavy,
-# OSC-spam). Slim feature set: no rayon, no plotters/HTML reports. CI and
-# the gauntlet only need `cargo bench` to run.
+# Criterion benches (`benches/extract.rs`, `benches/parse.rs`). Slim feature
+# set: no rayon, no plotters/HTML reports. CI and the gauntlet only need
+# `cargo bench` to run.
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]
 name = "extract"
+harness = false
+
+[[bench]]
+name = "parse"
+harness = false
+
+# The performance gate's workloads (`scripts/perf/gate.py`).
+[[bench]]
+name = "gate"
 harness = false
 
 # The control kernel's frozen differential oracles are spliced into test

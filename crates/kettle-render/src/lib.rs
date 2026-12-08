@@ -1007,6 +1007,7 @@ impl Renderer {
     where
         F: FnOnce(),
     {
+        kettle_core::profile_span!("render_frame", panes = panes.len());
         // Uploads below replace what the GPU holds before this frame reaches
         // the screen, so no hand-off may re-encode the previous one.
         self.last_scene = None;
@@ -6806,6 +6807,8 @@ impl Renderer {
             self.text_prepare_dirty = true;
         }
         if need_prepare {
+            // Glyph rasterization into the atlas and vertex upload.
+            kettle_core::profile_span!("text_prepare");
             self.chrome_prepares += 1;
             self.text_prepares += 1;
             // Buffer and damage caches above have already advanced to this
@@ -7350,6 +7353,7 @@ impl Renderer {
                 presentation.draw(&mut pass);
             }
         }
+        kettle_core::profile_span!("gpu_submit_present");
         let submission = gpu.queue.submit(std::iter::once(encoder.finish()));
         self.dispatch_prepared_screenshot(prepared_screenshot, submission);
         pre_present();

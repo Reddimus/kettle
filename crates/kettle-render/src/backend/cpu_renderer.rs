@@ -144,6 +144,7 @@ impl Renderer {
         clips: Option<&[PixelRect]>,
         plan: bool,
     ) -> Result<()> {
+        kettle_core::profile_span!("cpu_raster");
         draws.clear();
         {
             let mut pass =
@@ -178,6 +179,7 @@ impl Renderer {
         cfg: &Config,
         cursor_on: bool,
     ) -> Result<()> {
+        kettle_core::profile_span!("cpu_damage_sign");
         let mut pass = CpuPass::signing(tiles, size, cpu_raster);
         self.encode_scene_pass(ScenePass::Cpu(&mut pass), size, cfg, cursor_on, None)
     }
@@ -249,6 +251,8 @@ impl Renderer {
                     drawn: Ok(()),
                 };
                 let mut pre_present = Some(pre_present);
+                // Signing, drawing the damage, and handing the buffer over.
+                kettle_core::profile_span!("cpu_present");
                 let outcome = surface.present_frame(&mut frame, &mut || {
                     if let Some(pre_present) = pre_present.take() {
                         pre_present();
