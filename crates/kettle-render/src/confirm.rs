@@ -1058,11 +1058,12 @@ pub(crate) struct Underline {
     pub rect: Rect4,
 }
 
-/// The marked ranges a buffer was last shaped with, and their colour.
+/// The marked ranges a buffer was last shaped with, and their colour with
+/// its alpha: the dialog's fade reaches a mark only through it.
 #[derive(Default, PartialEq)]
 struct MarkStyle {
     marks: Vec<Range<usize>>,
-    color: Option<[u8; 3]>,
+    color: Option<[u8; 4]>,
 }
 
 pub(crate) struct ConfirmText {
@@ -1080,6 +1081,8 @@ impl ConfirmText {
             family: String::new(),
         }
     }
+    /// Shape each block, its marks in `warning`, whose alpha carries the
+    /// dialog's fade.
     pub fn prepare(
         &mut self,
         fonts: &mut FontSystem,
@@ -1114,7 +1117,12 @@ impl ConfirmText {
             buffer.set_size(Some(item.full.2.max(1.0)), None);
             let style = MarkStyle {
                 marks: item.marks.clone(),
-                color: (!item.marks.is_empty()).then_some([warning.r(), warning.g(), warning.b()]),
+                color: (!item.marks.is_empty()).then_some([
+                    warning.r(),
+                    warning.g(),
+                    warning.b(),
+                    warning.a(),
+                ]),
             };
             if family_changed || self.texts[index] != item.text || self.styles[index] != style {
                 let attrs = Attrs::new()
@@ -1146,6 +1154,12 @@ impl ConfirmText {
     }
     pub fn key(&self) -> &[String] {
         &self.texts
+    }
+
+    /// Every block's shaped buffer, a block a previous dialog had included.
+    #[cfg(test)]
+    pub(crate) fn buffers(&self) -> &[TextBuffer] {
+        &self.buffers
     }
 
     /// Where a block's text starts: a button label is centred in its
@@ -2416,6 +2430,41 @@ mod paste_layout_tests {
         assert_eq!(text.areas(&layout, &colors).len(), 4);
         assert!(text.chips(&layout).is_empty());
         assert!(text.underlines(&layout, &close).is_empty());
+    }
+
+    /// A warning chip's text is shaped in the warning colour, so the dialog's
+    /// fade reaches it only through that colour's alpha: each alpha reshapes
+    /// the marked blocks, and the opaque colour shapes them as before.
+    #[test]
+    fn marks_are_reshaped_at_the_warnings_alpha() {
+        let mut fonts = FontSystem::new();
+        let mut text = ConfirmText::new();
+        let layout = ConfirmDialogLayout::new((1280.0, 800.0), (8.0, 16.0), 1.0, &paste(EN));
+        let mark_alphas = |text: &ConfirmText| {
+            text.buffers
+                .iter()
+                .flat_map(|buffer| buffer.layout_runs())
+                .flat_map(|run| run.glyphs.iter().filter_map(|glyph| glyph.color_opt))
+                .map(|color| color.a())
+                .collect::<Vec<_>>()
+        };
+        text.prepare(&mut fonts, "monospace", &layout, GColor::rgb(200, 0, 0));
+        let opaque = mark_alphas(&text);
+        assert!(!opaque.is_empty(), "the paste dialog marks a control byte");
+        assert!(opaque.iter().all(|alpha| *alpha == u8::MAX));
+        for alpha in [0, 128] {
+            text.prepare(
+                &mut fonts,
+                "monospace",
+                &layout,
+                GColor::rgba(200, 0, 0, alpha),
+            );
+            let faded = mark_alphas(&text);
+            assert_eq!(faded.len(), opaque.len());
+            assert!(faded.iter().all(|a| *a == alpha), "{alpha}: {faded:?}");
+        }
+        text.prepare(&mut fonts, "monospace", &layout, GColor::rgb(200, 0, 0));
+        assert_eq!(mark_alphas(&text), opaque);
     }
 }
 

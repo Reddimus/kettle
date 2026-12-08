@@ -314,7 +314,12 @@ fn ordinary_menu_spans_keep_default_color_and_unicode_matches_use_scalars() {
         vec![("Cerrar pestaña", false)]
     );
     let accent = kettle_config::Rgb::new(1, 2, 3);
-    let plain_key = super::overlays::menu_match_key(&row, accent);
+    let key = |row: &super::ContextMenuRow, color, alpha| {
+        super::overlays::menu_match_key(row, color, alpha)
+    };
+    let plain_key = key(&row, accent, u8::MAX);
+    // A row without matches has no run of its own colour: a fade keeps it.
+    assert_eq!(plain_key, key(&row, accent, 128));
     row.matched_chars = Some(std::iter::once(11..13).collect());
     let spans = super::overlays::menu_label_spans(&row);
     assert_eq!(
@@ -325,11 +330,17 @@ fn ordinary_menu_spans_keep_default_color_and_unicode_matches_use_scalars() {
             .collect::<String>(),
         "añ"
     );
-    assert_ne!(plain_key, super::overlays::menu_match_key(&row, accent));
+    assert_ne!(plain_key, key(&row, accent, u8::MAX));
     assert_ne!(
-        super::overlays::menu_match_key(&row, accent),
-        super::overlays::menu_match_key(&row, kettle_config::Rgb::new(3, 2, 1))
+        key(&row, accent, u8::MAX),
+        key(&row, kettle_config::Rgb::new(3, 2, 1), u8::MAX)
     );
+    // Each alpha of a fade reshapes the matches, and settling reshapes them
+    // back to the key they had before it.
+    let settled = key(&row, accent, u8::MAX);
+    assert_ne!(settled, key(&row, accent, 128));
+    assert_ne!(key(&row, accent, 0), key(&row, accent, 128));
+    assert_eq!(settled, key(&row, accent, u8::MAX));
 }
 
 /// Whether `(px, py)` lies inside the rounded rect `(x, y, w, h)` of corner
@@ -873,7 +884,7 @@ fn picker_match_color_meets_text_contrast_on_the_selected_row_in_every_theme() {
                              match {matched:?} on {surface:?} is {ratio:.2}:1"
                         ));
                     }
-                    let attrs = menu_match_attrs(&glyphon::Attrs::new(), matched);
+                    let attrs = menu_match_attrs(&glyphon::Attrs::new(), matched, u8::MAX);
                     if attrs.color_opt != Some(super::gc(matched))
                         || attrs.weight != glyphon::Weight::NORMAL
                     {

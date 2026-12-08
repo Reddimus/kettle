@@ -2649,16 +2649,24 @@ pub(crate) fn menu_match_color(
 }
 
 /// How a row's matched characters are shaped: in [`menu_match_color`], at the
-/// label's own weight. A bold face is not guaranteed to exist for the
-/// configured family, and a fallback face would change the label's width and
-/// break its ellipsis, so the match is carried by colour alone.
-pub(crate) fn menu_match_attrs<'a>(base: &glyphon::Attrs<'a>, matched: Rgb) -> glyphon::Attrs<'a> {
-    base.clone().color(super::gc(matched))
+/// label's own weight, faded to the menu's [`crate::Reveal::alpha`]. A bold
+/// face is not guaranteed to exist for the configured family, and a fallback
+/// face would change the label's width and break its ellipsis, so the match
+/// is carried by colour alone.
+pub(crate) fn menu_match_attrs<'a>(
+    base: &glyphon::Attrs<'a>,
+    matched: Rgb,
+    alpha: u8,
+) -> glyphon::Attrs<'a> {
+    base.clone().color(crate::reveal::run_color(matched, alpha))
 }
 
-/// Re-shape key for a row's matched spans; `matched` is the colour they are
-/// baked with, so moving the selection reshapes the rows it leaves and enters.
-pub(crate) fn menu_match_key(row: &ContextMenuRow, matched: Rgb) -> u64 {
+/// Re-shape key for a row's matched spans; `matched` and `alpha` are the
+/// colour they are baked with, so moving the selection reshapes the rows it
+/// leaves and enters, and each frame of a fade reshapes the rows with
+/// matches. An opaque alpha is left out, so a settled row keys as it would
+/// had the menu never faded.
+pub(crate) fn menu_match_key(row: &ContextMenuRow, matched: Rgb, alpha: u8) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
     row.matched_chars.hash(&mut hash);
@@ -2668,6 +2676,9 @@ pub(crate) fn menu_match_key(row: &ContextMenuRow, matched: Rgb) -> u64 {
         .is_some_and(|ranges| !ranges.is_empty())
     {
         (matched.r, matched.g, matched.b).hash(&mut hash);
+        if alpha < u8::MAX {
+            alpha.hash(&mut hash);
+        }
     }
     hash.finish()
 }

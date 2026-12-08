@@ -296,7 +296,7 @@ mod reveal;
 #[cfg(test)]
 mod reveal_frame_tests;
 pub use reveal::{OverlayMotion, Reveal};
-use reveal::{reveal_quads, reveal_surfaces, reveal_text};
+use reveal::{reveal_quads, reveal_surfaces, reveal_text, run_color};
 mod rounded_surface;
 mod update_toast;
 
@@ -3680,6 +3680,8 @@ impl Renderer {
             self.context_menu_description_buffers.truncate(row_count);
             self.context_menu_description_texts.truncate(row_count);
             let mut row_base = 0;
+            // Every level fades with the menu, matched characters included.
+            let match_alpha = overlay.motion.menu.alpha();
             for menu in overlay
                 .context_menu_parents
                 .iter()
@@ -3713,7 +3715,7 @@ impl Renderer {
                         &mut self.chrome_colors,
                         linear,
                     );
-                    let match_key = overlays::menu_match_key(row, matched_color);
+                    let match_key = overlays::menu_match_key(row, matched_color, match_alpha);
                     if self.context_menu_texts[i] != row.label
                         || self.context_menu_match_keys[i] != match_key
                     {
@@ -3727,7 +3729,11 @@ impl Renderer {
                                     (
                                         *text,
                                         if *matched {
-                                            overlays::menu_match_attrs(&base, matched_color)
+                                            overlays::menu_match_attrs(
+                                                &base,
+                                                matched_color,
+                                                match_alpha,
+                                            )
                                         } else {
                                             base.clone()
                                         },
@@ -3845,12 +3851,18 @@ impl Renderer {
             }
             self.theme_footer_buffers.truncate(lines.len());
             self.theme_footer_keys.resize(lines.len(), 0);
+            // Every run has a colour of its own, so each fades with the
+            // picker; an opaque alpha keys as a footer that never faded.
+            let alpha = overlay.motion.menu.alpha();
             for (i, (bounds, runs)) in lines.iter().enumerate() {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::hash::DefaultHasher::new();
                 for (text, ink) in runs {
                     text.hash(&mut hash);
                     (ink.r, ink.g, ink.b).hash(&mut hash);
+                }
+                if alpha < u8::MAX {
+                    alpha.hash(&mut hash);
                 }
                 metrics.font_size.to_bits().hash(&mut hash);
                 metrics.line_height.to_bits().hash(&mut hash);
@@ -3863,8 +3875,9 @@ impl Renderer {
                     buf.set_size(Some(bounds.2.max(1.0)), Some(ch * 2.0));
                     let base = Attrs::new().family(Family::Name(&family));
                     buf.set_rich_text(
-                        runs.iter()
-                            .map(|(text, ink)| (text.as_str(), base.clone().color(gc(*ink)))),
+                        runs.iter().map(|(text, ink)| {
+                            (text.as_str(), base.clone().color(run_color(*ink, alpha)))
+                        }),
                         &base,
                         Shaping::Advanced,
                         None,
@@ -3920,6 +3933,7 @@ impl Renderer {
                         self.chrome_colors.text(theme.foreground, theme.background)
                     },
                     description: palette.description,
+                    alpha: overlay.motion.settings.alpha(),
                 };
                 settings::shape_settings_text(
                     &mut self.font_system,
@@ -6277,7 +6291,7 @@ impl Renderer {
                 &mut self.font_system,
                 &family,
                 layout,
-                gc(detail_colors.warning),
+                run_color(detail_colors.warning, overlay.motion.confirm.alpha()),
             );
             let rgba = |color: Rgb, alpha: f32| {
                 [
@@ -6692,6 +6706,7 @@ impl Renderer {
             if let Some(menu) = overlay.context_menu.as_ref() {
                 let accent = self.ui_accent(cfg, theme);
                 let linear = self.config.format.is_srgb();
+                let alpha = overlay.motion.menu.alpha();
                 for (index, row) in menu.rows.iter().enumerate() {
                     let matched = overlays::menu_match_color(
                         overlays::menu_row_selected(menu, index),
@@ -6700,7 +6715,7 @@ impl Renderer {
                         &mut self.chrome_colors,
                         linear,
                     );
-                    overlays::menu_match_key(row, matched).hash(&mut h);
+                    overlays::menu_match_key(row, matched, alpha).hash(&mut h);
                 }
             }
             for parent in &overlay.context_menu_parents {

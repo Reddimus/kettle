@@ -6,8 +6,16 @@
 //! queued, after they are laid out, so the layout code and the hit tests
 //! never see it. A settled surface carries [`Reveal::SHOWN`] and is left
 //! untouched.
+//!
+//! A text run shaped with a colour of its own (a matched character, a key in
+//! a hint, a warning chip) is baked into its buffer and never sees the text
+//! area's default colour. It is shaped in [`run_color`] at the surface's
+//! [`Reveal::alpha`] instead, and the cache that keeps the shaped buffer keys
+//! on that alpha only while it is below 255, so a settled frame keys and
+//! shapes as one that never animated.
 
 use glyphon::{Color as GColor, TextArea, TextBounds};
+use kettle_config::Rgb;
 
 use crate::quad::QuadInstance;
 use crate::rounded_surface::RoundedSurface;
@@ -42,6 +50,13 @@ impl Reveal {
         self.opacity.clamp(0.0, 1.0)
     }
 
+    /// The alpha an opaque colour on this surface draws with: 255 unless the
+    /// surface is fading, and the same alpha [`reveal_text`] gives an opaque
+    /// default colour.
+    pub(crate) fn alpha(self) -> u8 {
+        fade(u8::MAX, self.opacity())
+    }
+
     /// The offset in whole pixels, so text moves without resampling.
     fn shift(self) -> (f32, f32) {
         (self.offset.0.round(), self.offset.1.round())
@@ -68,6 +83,16 @@ pub struct OverlayMotion {
     /// The text field, following the surface that owns it (a picker's
     /// query or Settings' search box).
     pub text_field: Reveal,
+}
+
+fn fade(alpha: u8, opacity: f32) -> u8 {
+    (f32::from(alpha) * opacity).round() as u8
+}
+
+/// The colour of a run shaped with `color` on a surface whose
+/// [`Reveal::alpha`] is `alpha`. At 255 it is the opaque colour itself.
+pub(crate) fn run_color(color: Rgb, alpha: u8) -> GColor {
+    GColor::rgba(color.r, color.g, color.b, alpha)
 }
 
 /// Fade and move `quads`.
@@ -99,9 +124,8 @@ pub(crate) fn reveal_surfaces(surfaces: &mut [RoundedSurface], reveal: Reveal, f
     }
 }
 
-/// Fade and move `areas`. Only the default colour fades: a run with a
-/// colour of its own (a matched character, a key in a hint) keeps its
-/// alpha until the surface settles or goes.
+/// Fade and move `areas`. This fades each area's default colour; a run with
+/// a colour of its own was shaped in [`run_color`] already.
 pub(crate) fn reveal_text(areas: &mut [TextArea<'_>], reveal: Reveal) {
     if reveal.is_shown() {
         return;
@@ -119,12 +143,8 @@ pub(crate) fn reveal_text(areas: &mut [TextArea<'_>], reveal: Reveal) {
             bottom: area.bounds.bottom.saturating_add(iy),
         };
         let color = area.default_color;
-        area.default_color = GColor::rgba(
-            color.r(),
-            color.g(),
-            color.b(),
-            (f32::from(color.a()) * opacity).round() as u8,
-        );
+        area.default_color =
+            GColor::rgba(color.r(), color.g(), color.b(), fade(color.a(), opacity));
     }
 }
 

@@ -2097,6 +2097,10 @@ pub(crate) struct SettingsTextStyle<'a> {
     pub(crate) family: &'a str,
     pub(crate) color: Rgb,
     pub(crate) description: Rgb,
+    /// Settings' [`crate::Reveal::alpha`], which an item's runs are shaped
+    /// with: their colours are their own, so the text area's default colour
+    /// never reaches them.
+    pub(crate) alpha: u8,
 }
 
 pub(crate) fn shape_settings_text(
@@ -2125,6 +2129,11 @@ pub(crate) fn shape_settings_text(
     for ink in [style.color, style.description] {
         (ink.r, ink.g, ink.b).hash(&mut hash);
     }
+    // Only runs carry the alpha, and an opaque one keys as Settings that
+    // never faded.
+    if !item.runs.is_empty() && style.alpha < u8::MAX {
+        style.alpha.hash(&mut hash);
+    }
     metrics.font_size.to_bits().hash(&mut hash);
     metrics.line_height.to_bits().hash(&mut hash);
     item.rect.2.to_bits().hash(&mut hash);
@@ -2146,7 +2155,8 @@ pub(crate) fn shape_settings_text(
                     let ink = if *key { style.color } else { style.description };
                     (
                         text.as_str(),
-                        base.clone().color(super::GColor::rgb(ink.r, ink.g, ink.b)),
+                        base.clone()
+                            .color(crate::reveal::run_color(ink, style.alpha)),
                     )
                 }),
                 &base,
