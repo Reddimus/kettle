@@ -135,13 +135,9 @@ unless other process allocations exhaust that account.
 
 The maximum-size Kitty extractor regressions measure 176,160,750 bytes with
 1-byte and 4 KiB protocol chunks, 180,355,038 bytes with seven 11 MiB chunks,
-a 15 MiB chunk and the remainder, 192,937,966 bytes with a full 16 MiB
-final sequence, and 192,937,970 bytes when replaying that upload from a
-synchronized-output journal. Replay consumes the saved sequence allocation
-and its lease directly, keeping the live PTY parser separate from protocol
-dispatch. The worst peak is just under 184 MiB: 96 MiB accumulated
-transmission + 72 MiB base64 output + 16 MiB sequence (plus four framing bytes
-in the synchronized case).
+a 15 MiB chunk and the remainder, and 192,937,966 bytes with a full 16 MiB
+final sequence. The worst peak is just under 184 MiB: 96 MiB accumulated
+transmission + 72 MiB base64 output + 16 MiB sequence.
 Rounding up to 184 MiB and adding 8 MiB headroom keeps the ceiling at 192 MiB.
 Kitty accumulates payloads in separately allocated segments that never resize.
 Small initial segments grow geometrically up to 1 MiB per new segment, keeping
@@ -179,8 +175,8 @@ each image layer derives its live set from the complete drawable frame,
 including images drawn later. The GPU and CPU layers share the live-set rule: a
 fully clipped placement, or an image no texture can hold, is not live, so it
 cannot keep a reservation a visible image needs. Root-frame edits refresh the active screen's physical,
-virtual, and relative placement bases through one shared core helper, including
-synchronized replay. Placement geometry, appended frames, frame selection, and
+virtual, and relative placement bases through one shared core helper.
+Placement geometry, appended frames, frame selection, and
 the playback clock survive the refresh. Frame composition uses uppercase `X`/`Y`
 for the source and lowercase `x`/`y` for the destination. Appended frames default
 to 40 ms when `z` is omitted or zero; root frames retain their zero default.
@@ -191,7 +187,7 @@ clones pixel handles without copying image payloads, taking O(placements +
 animation frames) time and O(1) extra metadata beyond the animation snapshot.
 Relative parent resolution preserves `(image id, placement id)` keys in both
 concrete origins and relative-chain edges. One metadata-only resolver serves
-render-time tiles and live/synchronized spatial deletion. Nonzero `Q=` selects
+render-time tiles and spatial deletion. Nonzero `Q=` selects
 only the named placement. Omitted/zero `Q=` selects the smallest concrete
 placement id, or the smallest relative id when there is no concrete parent.
 A virtual prototype without visible cells has no concrete origin and cannot
@@ -216,8 +212,9 @@ old image is refused. Kitty instead frees the old image when the upload starts.
 Core releases physical, virtual, relative, and animation owners through the
 existing deletion cascade before the replacement is admitted; unrelated partial
 uploads survive. A stale partial frame of the same image is cancelled when the
-upload starts and its slot can serve the new upload. Synchronized replay applies each chunk immediately,
-rather than retaining a vector of decoded image owners until parsing completes.
+upload starts and its slot can serve the new upload. Each chunk applies
+immediately, rather than retaining a vector of decoded image owners until
+parsing completes.
 A checked extractor epoch invalidates pending work when callbacks reset graphics,
 switch screens, or feed a newer graphics command. Raw output is emitted once with
 its original terminator before the callback. Encoded payload headers still parse
@@ -259,8 +256,7 @@ decoder before later APCs in the same PTY read are parsed.
 Regular and placeholder placements use the grid's monotonic `history_origin`
 plus their grid-relative row, not a reusable `history_size + line` coordinate.
 Snapshots carry that origin to the renderer; the parser prunes a placement only
-when its half-open row span is wholly older than retained history, including
-after a synchronized-update timeout, and resize performs the same cleanup after
+when its half-open row span is wholly older than retained history, and resize performs the same cleanup after
 history-limit changes. Placeholder projection adds `display_iter`'s already
 scrollback-relative line exactly once.
 
@@ -285,13 +281,12 @@ authoritative journal in parser execution order, rather than making the image
 extractor infer terminal state from bytes. Each terminal retains at most 256
 events. Compatible adjacent scrolls coalesce while preserving the first and
 last monotonic screen-top ids; overflow is sticky until the next drain. The
-parser worker drains the journal after each text chunk; during DEC 2026 replay,
-it also drains through the matching unforgeable marker before applying the
-deferred graphics control at that exact ordering point. A natural close and
-forced timeout/EOF use the same replay path. If either bounded journal
-overflows, a marker does not match its deferred control, or the final
-active-screen snapshot disagrees with the applied sequence, Kettle clears both
-graphics buffers and resynchronizes extraction to the engine's active screen.
+parser worker drains the journal after each text chunk, so a graphics control
+applies against the screen and cursor state at its place in the stream, inside
+a DEC 2026 synchronized update as outside one. If either bounded journal
+overflows, or the final active-screen snapshot disagrees with the applied
+sequence, Kettle clears both graphics buffers and resynchronizes extraction to
+the engine's active screen.
 
 Scroll events carry direction, page margins, count, pre/post screen-top ids,
 and screen height. A placement wholly inside the margins moves with the text;
@@ -320,9 +315,8 @@ account while transient storage shares the terminal ceiling, so a full terminal
 retained quota does not prevent a capability probe. All
 temporary leases are released before the reply. Typed query results become
 `Chunk::GraphicsReply` and use the existing `EventProxy` PTY-write channel in
-wire order. Queries and their continuations bypass DEC 2026 graphics deferral;
-they answer immediately even when later device attributes wait for the
-synchronized update to end. `q=1` suppresses success and `q=2` all replies.
+wire order, inside a DEC 2026 synchronized update too, in order with device
+attributes and other queries around them. `q=1` suppresses success and `q=2` all replies.
 File, temporary-file, and shared-memory queries return unsupported; queries
 require a nonzero image id. Retransmission retires the old
 image and its placement/animation owners after the replacement pixels decode.
@@ -347,13 +341,11 @@ preserving any newer definition. Explicit parent keys use direct map
 lookups, while an unspecified parent placement searches the existing bounded
 registries. Completion metadata is consumed before retaining the placement.
 
-Synchronized replay receives the required PTY reply sink and sends ordinary
-replies after actual admission. The existing synchronized-output timeout flushes
-a pending upload when a child waits for a reply before closing the update;
-capability queries still bypass deferral. Frame uploads (`f`) and composition
-(`c`) use the same typed completion transport. The extractor emits the animation
-refresh before its reply, so Core refreshes its registries before a waiting child
-receives completion, including synchronized replay. A successful frame upload
+Ordinary replies leave after actual admission, inside a synchronized update
+too, so a child that waits for a reply before closing the update gets it at
+once. Frame uploads (`f`) and composition (`c`) use the same typed completion
+transport. The extractor emits the animation refresh before its reply, so Core
+refreshes its registries before a waiting child receives completion. A successful frame upload
 reports its actual one-based frame number; composition replies omit that field.
 
 Frame uploads require an existing root. Edits address existing one-based frames;
