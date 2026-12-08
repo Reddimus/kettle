@@ -1501,7 +1501,7 @@ impl App {
         }
         ws.search.focused_control = kettle_render::SearchControl::Editor;
         if let Some(reason) = ws.search.paste(pasted, std::time::Instant::now()) {
-            self.notify_paste_refused(reason);
+            self.notify_paste_refused(ws, reason);
         }
     }
 

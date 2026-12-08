@@ -183,7 +183,7 @@ fn focused_link_scans_are_not_output_debounced() {
 fn custom_url_handler_failure_falls_back_to_system_open() {
     let src = production_source();
     let open_url = src
-        .split("fn open_url(&mut self, ws: &WindowState, uri: &str, source: LinkSource) {")
+        .split("fn open_url(")
         .nth(1)
         .and_then(|s| s.split("\n    }\n").next())
         .expect("open_url helper present");
@@ -220,7 +220,7 @@ fn custom_url_handler_failure_falls_back_to_system_open() {
 fn custom_url_launch_uses_the_bounded_opener_worker() {
     let src = production_source();
     let open_url = src
-        .split("fn open_url(&mut self, ws: &WindowState, uri: &str, source: LinkSource) {")
+        .split("fn open_url(")
         .nth(1)
         .unwrap()
         .split("\n    }\n")

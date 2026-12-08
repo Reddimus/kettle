@@ -25,6 +25,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - Kettle refuses hyperlinks with invalid UTF-8 in their addresses instead of
   opening a rewritten address.
 - In Settings, `Ctrl+d` then `Ctrl+u` returns to the row you started on.
+- A refused paste shows an in-window notice even without a desktop notification service.
 - Settings search clears the previous row's footer note and accessible Reset
   label when the query matches nothing.
 - Control requests to a pane held open after its process exits now return

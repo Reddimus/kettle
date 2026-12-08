@@ -6,9 +6,8 @@
 //! focused it goes to the desktop. A per-source cooldown and identical-message
 //! suppression apply before either route, so a flood from an unfocused pane
 //! cannot fill the 64-slot desktop queue any more than a focused one can fill
-//! the window. The text is terminal output: it is sanitized on the way in,
-//! bounded, held only in memory while it is shown or in flight, and never
-//! logged.
+//! the window. All notification text, including Kettle's input refusals,
+//! is sanitized and bounded. Program text is never logged.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasher;
@@ -113,7 +112,7 @@ impl Message {
 }
 
 /// Where a notification came from: a window, and the pane that printed it
-/// (`None` for a Lua script's).
+/// (`None` for a Lua script or Kettle itself).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Source {
     pub window: u64,
@@ -129,9 +128,24 @@ pub(crate) struct Delivery {
     pub digest: u64,
     /// Messages from the source its cooldown folded into this one.
     pub skipped: u32,
-    /// The source tab's sanitized title when it was delivered, filled in by
-    /// the window that delivers it.
+    /// Kettle's name or the source tab's sanitized title.
     pub label: Option<String>,
+}
+
+impl Delivery {
+    pub(crate) fn from_kettle(window: u64, message: Message) -> Self {
+        use std::hash::{Hash, Hasher as _};
+
+        let mut hasher = std::hash::DefaultHasher::new();
+        message.hash(&mut hasher);
+        Self {
+            source: Source { window, pane: None },
+            message,
+            digest: hasher.finish(),
+            skipped: 0,
+            label: Some("Kettle".into()),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
