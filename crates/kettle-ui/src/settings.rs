@@ -536,12 +536,25 @@ pub struct SettingsNav {
     /// The row focused when the query was first typed. A search left from
     /// its field without moving into a result puts the focus back here.
     pub(crate) search_origin: Option<(usize, usize)>,
-    /// How many rows the panel shows, as its layout last placed them: the
-    /// page keys move by that, less one for context. `0` before Settings
+    /// Row count measured for the current page key. `0` before Settings
     /// has a layout.
     pub(crate) visible_rows: usize,
     /// Wheel scroll offset (`first_row`); `None` keeps `field` in view.
     pub(crate) scroll_offset: Option<usize>,
+}
+
+pub(crate) fn prepare_paging_overlay(
+    overlay: &mut kettle_render::SettingsOverlay,
+    movement: Option<crate::list_keys::ListMove>,
+) {
+    use crate::list_keys::ListMove;
+    if matches!(movement, Some(ListMove::HalfDown | ListMove::HalfUp)) {
+        // Measure the first page so group headings and footer notes near
+        // the highlight cannot change the step between presses.
+        overlay.focused_row = 0;
+        overlay.scroll_offset = None;
+        overlay.footer_note = None;
+    }
 }
 
 /// Fold Spanish precomposed and decomposed accents without changing stored text.
@@ -965,8 +978,9 @@ impl SettingsNav {
 
     /// The rows Page Up/Page Down move through `count` rows or results: a
     /// page as the panel shows it, less one row kept for context, as list
-    /// views move; and the half page vim's Ctrl+D/Ctrl+U move. Before the
-    /// panel has a layout, half the list for both.
+    /// views move; and the half page vim's Ctrl+D/Ctrl+U move, measured
+    /// from the top without footer notes. Before the panel has a layout,
+    /// half the list for both.
     fn page_steps(&self, count: usize) -> (usize, usize) {
         match self.visible_rows {
             0 => {
@@ -5133,6 +5147,62 @@ mod hierarchy_geometry_tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn settings_half_pages_round_trip_and_clamp() {
+        use winit::keyboard::{Key, ModifiersState};
+
+        let tr = Translator::new(Language::En);
+        let cats = categories(&[]);
+        let cfg = Config {
+            cursor_blink: true,
+            ..Config::default()
+        };
+        let last = cats[0].fields.len() - 1;
+        let mut set = appearance(&tr);
+        let mut press = |nav: &mut SettingsNav, key: &str| {
+            set.focused_row = nav.field;
+            set.footer_note = matches!(
+                cats[nav.category].fields[nav.field].key,
+                "background-opacity" | "window-blur"
+            )
+            .then(|| tr.text(Text::SettingsNoteBlur).into());
+            let key = Key::Character(key.into());
+            let mods = ModifiersState::CONTROL;
+            let mut paging = set.clone();
+            prepare_paging_overlay(
+                &mut paging,
+                crate::list_keys::list_move(&key, mods, cfg.vim_menu_nav),
+            );
+            let layout =
+                kettle_render::settings_layout(&paging, (7.8, 16.25), (1304.0, 776.0), 7.8, 1.0);
+            nav.visible_rows = layout.rows.len();
+            let Some(RowCommand::Move(to)) = row_command(&key, mods, cfg.vim_menu_nav) else {
+                panic!("Ctrl+{key:?} must move focus");
+            };
+            nav.move_focus(&cats, &cfg, to);
+            nav.field
+        };
+        let mut nav = SettingsNav::default();
+        for (start, first, middle, second) in [
+            (0, "d", 5, "u"),
+            (1, "d", 6, "u"),
+            (2, "d", 7, "u"),
+            (5, "u", 0, "d"),
+            (6, "u", 1, "d"),
+            (7, "u", 2, "d"),
+        ] {
+            nav.field = start;
+            assert_eq!(press(&mut nav, first), middle, "Ctrl+{first} from {start}");
+            assert_eq!(press(&mut nav, second), start, "round trip from {start}");
+        }
+        nav.field = 1;
+        assert_eq!(press(&mut nav, "u"), 0);
+        assert_eq!(press(&mut nav, "u"), 0);
+        nav.field = last - 1;
+        assert_eq!(press(&mut nav, "d"), last);
+        assert_eq!(press(&mut nav, "d"), last);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Program notifications (OSC 9, OSC 777, `kettle.notify`) in the window:
+//! Notifications from programs (OSC 9, OSC 777, `kettle.notify`) and Kettle:
 //! routing, the toast's projection and lifetime, its keys, pointer and
 //! accessibility. It shares the update toast's painter and lifetime and,
 //! like it, never changes terminal geometry or takes a key the terminal
@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::notification_router::{
-    Admission, Delivery, MAX_SOURCE_CHARS, Message, Route, Source, route, sanitize_text,
+    Admission, Delivery, MAX_SOURCE_CHARS, Message, PendingDesktop, Route, Source, route,
+    sanitize_text,
 };
 use crate::notification_toast::{NotificationToast, toast_accessibility, toast_text};
 
@@ -139,6 +140,66 @@ fn rects_overlap(a: kettle_render::Rect4, b: kettle_render::Rect4) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
+/// Focused windows receive a toast. Otherwise track the desktop send so a
+/// failure can return to the originating window.
+///
+/// An `immediate` notice answers something the user just did, such as a
+/// refused paste into the search bar. A toast waits while an overlay covers
+/// the terminal, so with one open such a notice goes to the desktop now;
+/// a failed send still comes back as a toast once the overlay closes.
+pub(super) fn dispatch_notification(
+    windows: &mut std::collections::BTreeMap<u64, WindowState>,
+    mut current: Option<&mut WindowState>,
+    pending: &mut PendingDesktop,
+    delivery: Delivery,
+    immediate: bool,
+    send_desktop: impl FnOnce(u64, &str, &str) -> bool,
+) {
+    let origin = delivery.source.window;
+    let toasts_here = |ws: &&WindowState| {
+        ws.window_focused
+            && (!immediate || (terminal_surface_available(ws) && !non_search_modal(ws)))
+    };
+    let focused = current
+        .as_deref()
+        .filter(toasts_here)
+        .map(|ws| ws.seq)
+        .or_else(|| windows.values().find(toasts_here).map(|ws| ws.seq));
+    match route(focused) {
+        Route::Toast(window) => {
+            queue_notification_toast(windows, current, window, delivery);
+        }
+        Route::Desktop => {
+            let now = std::time::Instant::now();
+            let (title, body) = (
+                delivery.message.title.clone(),
+                delivery.message.body.clone(),
+            );
+            let id = pending.insert(delivery, now);
+            if !send_desktop(id, &title, &body) {
+                fallback_desktop_notification(windows, current.as_deref_mut(), pending, id);
+            }
+            if let Some(ws) = notification_window(windows, current, origin)
+                && let Some(native) = &ws.window
+            {
+                native.request_user_attention(Some(UserAttentionType::Informational));
+                ws.attention_active = true;
+            }
+        }
+    }
+}
+
+pub(super) fn fallback_desktop_notification(
+    windows: &mut std::collections::BTreeMap<u64, WindowState>,
+    current: Option<&mut WindowState>,
+    pending: &mut PendingDesktop,
+    id: u64,
+) {
+    if let Some(failed) = pending.take(id, std::time::Instant::now()) {
+        queue_notification_toast(windows, current, failed.source.window, failed);
+    }
+}
+
 impl App {
     /// A program asked to notify: OSC 9 or 777 from `pane`, or a Lua
     /// script's `kettle.notify` (no pane) in this window. The router's
@@ -162,7 +223,7 @@ impl App {
             .notification_router
             .admit(source, message, std::time::Instant::now())
         {
-            Admission::Deliver(delivery) => self.deliver_notification(Some(ws), delivery),
+            Admission::Deliver(delivery) => self.deliver_notification(Some(ws), delivery, false),
             Admission::Repeat { source, digest } => {
                 for window in std::iter::once(&mut *ws).chain(self.windows.values_mut()) {
                     if window.notification_toasts.repeat(source, digest) {
@@ -182,79 +243,69 @@ impl App {
     /// Show held notifications whose source's cooldown has ended.
     pub(super) fn deliver_due_notifications(&mut self, now: std::time::Instant) {
         for delivery in self.notification_router.take_due(now) {
-            self.deliver_notification(None, delivery);
+            self.deliver_notification(None, delivery, false);
         }
     }
 
-    /// While a Kettle window has focus the notification is a toast there,
-    /// and never also a desktop one; with none focused it goes to the desktop,
-    /// remembered by id so a failure brings it back to its own window on its
-    /// next focus.
+    /// Input refusals use the same routes as program notifications. The
+    /// caller decides when to report them, independently of program cooldowns.
+    pub(super) fn notify_input_refused(&mut self, current: Option<&mut WindowState>, body: &str) {
+        let title = self
+            .ui_text
+            .text(kettle_i18n::Text::NotifyTitleInputNotDelivered);
+        let Some(message) = Message::new(title, body) else {
+            return;
+        };
+        let origin = current.as_deref().or_else(|| {
+            self.windows
+                .values()
+                .find(|ws| ws.window_focused)
+                .or_else(|| self.windows.values().next())
+        });
+        if let Some(ws) = origin {
+            let delivery = Delivery::from_kettle(ws.seq, message);
+            self.deliver_notification(current, delivery, true);
+        }
+    }
+
     fn deliver_notification(
         &mut self,
-        mut current: Option<&mut WindowState>,
+        current: Option<&mut WindowState>,
         mut delivery: Delivery,
+        immediate: bool,
     ) {
-        let origin = delivery.source.window;
-        delivery.label = match current.as_deref() {
-            Some(ws) if ws.seq == origin => Some(ws),
-            _ => self.windows.get(&origin),
-        }
-        .and_then(|ws| notification_label(ws, delivery.source.pane, &self.ui_text));
-        let focused = current
-            .as_deref()
-            .filter(|ws| ws.window_focused)
-            .map(|ws| ws.seq)
-            .or_else(|| {
-                self.windows
-                    .values()
-                    .find(|ws| ws.window_focused)
-                    .map(|ws| ws.seq)
-            });
-        match route(focused) {
-            Route::Toast(window) => {
-                queue_notification_toast(&mut self.windows, current, window, delivery);
+        if delivery.label.is_none() {
+            let origin = delivery.source.window;
+            delivery.label = match current.as_deref() {
+                Some(ws) if ws.seq == origin => Some(ws),
+                _ => self.windows.get(&origin),
             }
-            Route::Desktop => {
-                let now = std::time::Instant::now();
-                let (title, body) = (
-                    delivery.message.title.clone(),
-                    delivery.message.body.clone(),
-                );
-                let id = self.notification_pending.insert(delivery, now);
-                if !crate::queue_tracked_desktop_notification(id, &title, &body)
-                    && let Some(refused) = self.notification_pending.take(id, now)
-                {
-                    queue_notification_toast(
-                        &mut self.windows,
-                        current.as_deref_mut(),
-                        origin,
-                        refused,
-                    );
-                }
-                if let Some(ws) = notification_window(&mut self.windows, current, origin)
-                    && let Some(native) = &ws.window
-                {
-                    native.request_user_attention(Some(UserAttentionType::Informational));
-                    ws.attention_active = true;
-                }
-            }
+            .and_then(|ws| notification_label(ws, delivery.source.pane, &self.ui_text));
         }
+        dispatch_notification(
+            &mut self.windows,
+            current,
+            &mut self.notification_pending,
+            delivery,
+            immediate,
+            crate::queue_tracked_desktop_notification,
+        );
     }
 
     /// Desktop notifications the platform refused or failed on come back to
     /// their own window, shown there on its next focus.
     pub(super) fn receive_failed_desktop_notifications(&mut self) {
-        let now = std::time::Instant::now();
         for id in crate::take_failed_desktop_notifications() {
-            if let Some(failed) = self.notification_pending.take(id, now) {
-                let window = failed.source.window;
-                queue_notification_toast(&mut self.windows, None, window, failed);
-            }
+            fallback_desktop_notification(
+                &mut self.windows,
+                None,
+                &mut self.notification_pending,
+                id,
+            );
         }
     }
 
-    /// Release the update toast and discard held or in-flight program notifications.
+    /// Release the update toast and discard held or in-flight notifications.
     pub(super) fn close_window_notifications(&mut self, window: u64) {
         self.close_update_toast_window(window);
         self.notification_router.forget_window(window);

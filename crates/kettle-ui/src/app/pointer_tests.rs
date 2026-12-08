@@ -561,7 +561,7 @@ fn a_held_buttons_reports_stay_with_the_pane_its_press_went_to() {
         "let result = if pressed || motion { pane.feed_pointer_input(&seq) } else { pane.feed_mouse_release(&seq) };"
     ));
     assert!(send.contains(
-        "if !result.is_queued() { // The program never got it: a press it missed leaves no button // held, so no release follows. self.report_input_result(result); return MouseReport::Swallowed; }"
+        "if !result.is_queued() { // The program never got it: a press it missed leaves no button // held, so no release follows. self.report_input_result(Some(ws), result); return MouseReport::Swallowed; }"
     ));
     assert!(send.contains("ws.held_buttons.told(pane_id, (row, col));"));
     // Kettle releases what it ends early.

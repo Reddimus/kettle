@@ -3358,3 +3358,24 @@ fn menu_pages_keep_a_row_of_context() {
     assert_eq!(super::half_page_menu_target(&menu, 3, page, -1), 0);
     assert_eq!(super::half_page_menu_target(&menu, 0, half, 1), 6);
 }
+
+#[test]
+fn context_menu_half_pages_round_trip_when_scrolling_changes_the_rows_in_view() {
+    use super::menus::{context_menu_page_step, context_menu_scroll_for_highlight};
+
+    let menu: Vec<_> = (0..12)
+        .map(|index| match index {
+            1 | 3 => ContextMenuItem::Separator,
+            _ => item("Row", true),
+        })
+        .collect();
+    let (panel_h, row_h, sep_h) = (112.0, 24.0, 8.0);
+    let step = |offset, half| context_menu_page_step(&menu, offset, panel_h, row_h, sep_h, half);
+    let start = 5;
+    let down = super::half_page_menu_target(&menu, start, step(0, true), 1);
+    assert_eq!(down, 8);
+    let offset = context_menu_scroll_for_highlight(&menu, 0, down, panel_h, row_h, sep_h);
+    assert_eq!(step(0, false), 5);
+    assert_eq!(step(offset, false), 3);
+    assert_eq!(super::half_page_menu_target(&menu, down, step(offset, true), -1), start);
+}

@@ -295,7 +295,7 @@ impl App {
     ///
     /// `hook_name` is the hook label used in unknown-action warn
     /// messages (e.g. "tab_add hook", "lua menu-item").
-    pub(super) fn drain_lua_hook_commands(&mut self, ws: &WindowState, hook_name: &str) {
+    pub(super) fn drain_lua_hook_commands(&mut self, ws: &mut WindowState, hook_name: &str) {
         let commands = self
             .lua_engine
             .as_ref()
@@ -342,7 +342,7 @@ impl App {
             };
             let result = self.pending_lua_commands.push(pending);
             admitted |= result == PaneInputResult::Queued;
-            self.report_input_result(result);
+            self.report_input_result(Some(ws), result);
         }
         if admitted {
             self.lua_command_retry
@@ -355,7 +355,7 @@ impl App {
     /// from accumulating commands until an unrelated event happens to drain it.
     pub(super) fn fire_lua_event(
         &mut self,
-        ws: &WindowState,
+        ws: &mut WindowState,
         event: crate::LuaEvent,
         hook_name: &str,
     ) {
@@ -482,7 +482,7 @@ impl App {
                         processed_send_bytes += bytes.len();
                     }
                     PaneInputResult::Backpressured => {
-                        self.report_input_result(result);
+                        self.report_input_result(Some(ws), result);
                         self.lua_command_retry.backpressured(now);
                         return self.lua_command_retry.remaining(now);
                     }
@@ -491,7 +491,7 @@ impl App {
                     | PaneInputResult::Failed => {
                         self.pending_lua_commands.pop_front();
                         self.lua_command_retry.progressed();
-                        self.report_input_result(result);
+                        self.report_input_result(Some(ws), result);
                         processed += 1;
                         processed_send_bytes += bytes.len();
                     }
@@ -587,7 +587,7 @@ impl App {
     /// the id captured *before* `Mux::close_focused` removes the pane, so
     /// plugins listening for `pane_close` see the right id regardless of
     /// trigger source (keybind, confirm dialog, menu).
-    pub(super) fn fire_pane_close_event(&mut self, ws: &WindowState, pane_id: u64) {
+    pub(super) fn fire_pane_close_event(&mut self, ws: &mut WindowState, pane_id: u64) {
         if let Some(ctl) = self.ctl.as_mut() {
             ctl.detach_pane(pane_id);
         }
@@ -818,7 +818,7 @@ impl App {
                         processed_send_bytes += bytes.len();
                     }
                     PaneInputResult::Backpressured => {
-                        self.report_input_result(result);
+                        self.report_input_result(Some(ws), result);
                         self.remote_command_retry.backpressured(now);
                         return self.remote_command_retry.remaining(now);
                     }
@@ -827,7 +827,7 @@ impl App {
                     | PaneInputResult::Failed => {
                         self.pending_remote_commands.pop_front();
                         self.remote_command_retry.progressed();
-                        self.report_input_result(result);
+                        self.report_input_result(Some(ws), result);
                         processed += 1;
                         processed_send_bytes += bytes.len();
                     }

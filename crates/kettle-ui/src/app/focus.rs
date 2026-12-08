@@ -59,7 +59,7 @@ impl App {
             if let Some(pane) = ws.mux.panes.get(&pane_id) {
                 let result = pane.feed_focus_report(focus);
                 if !result.is_queued() {
-                    self.report_input_result(result);
+                    self.report_input_result(Some(ws), result);
                 }
             }
         }
@@ -91,7 +91,7 @@ impl App {
         if reporting {
             let result = pane.feed_focus_report(false);
             if !result.is_queued() {
-                self.report_input_result(result);
+                self.report_input_result(Some(ws), result);
             }
         }
     }

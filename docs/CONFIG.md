@@ -381,7 +381,9 @@ ANSI colours prompts use reach 4.5:1 (WCAG AA). `TokyoNight Day` and every
 other bundled theme keep upstream's colours, and `palette = N=#hex` and
 `foreground` lines still override any of them. Existing configs that set
 `theme` without `theme-mode` keep their fixed theme, including named `palette`
-presets. An explicit mode always wins, regardless of line order.
+presets. An explicit mode always wins, regardless of line order. An unknown
+name in `theme`, `light-theme` or `dark-theme` is ignored, so the earlier theme
+choice or the default stays in effect.
 
 Settings → Appearance → Appearance offers **Follow system**, **Light**, **Dark**
 and **Fixed theme**, mapped to `theme-mode = auto | light | dark | explicit`.

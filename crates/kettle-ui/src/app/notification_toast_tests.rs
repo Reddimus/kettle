@@ -20,6 +20,72 @@ fn control_mouse_uses_the_shared_toast_press_and_release_routes() {
     assert!(hit.contains("self.notification_toast_projection(ws)"));
 }
 
+#[test]
+fn refused_paste_notification_uses_the_shared_routes() {
+    let paste = include_str!("paste.rs");
+    let checked = production_fn(paste, "checked_paste_text");
+    assert!(checked.contains("self.notify_paste_refused(ws, reason)"));
+    let refused = production_fn(paste, "notify_paste_refused");
+    assert!(refused.contains("self.notify_input_refused(Some(ws),"));
+
+    let src = production_source();
+    let notice = production_fn(&src, "notify_input_refused");
+    assert!(notice.contains("Message::new("));
+    assert!(notice.contains("self.deliver_notification(current, delivery, true)"));
+}
+
+#[test]
+fn refused_paste_notification_toasts_or_falls_back_to_its_window() {
+    use super::{dispatch_notification, fallback_desktop_notification};
+    use crate::notification_router::{Delivery, Message, PendingDesktop};
+    use std::collections::BTreeMap;
+
+    let reason = super::paste::clipboard_paste_result(Ok("too big".into()), 3).unwrap_err();
+    assert_eq!(reason, kettle_i18n::Text::NotifyBodyClipboardLimitExceeded);
+    let tr = kettle_i18n::Translator::default();
+    let title = tr.text(kettle_i18n::Text::NotifyTitleInputNotDelivered);
+    let body = tr.text(reason);
+    let refused = || Delivery::from_kettle(2, Message::new(title, body).unwrap());
+
+    let mut other = WindowState::new(1, Mux::new());
+    other.window_focused = false;
+    let mut windows = BTreeMap::from([(1, other)]);
+    let mut ws = WindowState::new(2, Mux::new());
+    let mut pending = PendingDesktop::default();
+    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), true, |_, _, _| {
+        panic!("a focused window must receive the toast directly");
+    });
+    let toast = ws.notification_toasts.visible().unwrap();
+    assert_eq!(toast.message.body, body);
+    assert_eq!(toast.label.as_deref(), Some("Kettle"));
+    assert!(windows[&1].notification_toasts.is_empty());
+
+    // A toast waits while search covers the terminal, so a paste refused
+    // into the search bar goes to the desktop now. A failed send comes
+    // back as a toast, shown once search closes.
+    ws.notification_toasts.dismiss();
+    ws.search.open = true;
+    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), true, |_, _, _| false);
+    assert_eq!(ws.notification_toasts.visible().unwrap().message.body, body);
+    ws.search.open = false;
+
+    ws.notification_toasts.dismiss();
+    ws.window_focused = false;
+    let mut sent = None;
+    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), true, |id, sent_title, sent_body| {
+        assert_eq!((sent_title, sent_body), (title, body));
+        sent = Some(id);
+        true
+    });
+    assert!(ws.notification_toasts.is_empty());
+    windows.insert(2, ws);
+    fallback_desktop_notification(&mut windows, None, &mut pending, sent.unwrap());
+    let toast = windows[&2].notification_toasts.visible().unwrap();
+    assert_eq!(toast.message.body, body);
+    assert_eq!(toast.label.as_deref(), Some("Kettle"));
+    assert!(windows[&1].notification_toasts.is_empty());
+}
+
 /// OSC 9/777 and `kettle.notify` reach the router with their text
 /// sanitized, and the router's cooldown and repeat suppression run before
 /// any route is picked, so neither a focused nor an unfocused flood reaches
@@ -30,7 +96,7 @@ fn program_notifications_pass_the_router_before_any_route() {
     let notify = production_fn(&src, "notify_from_program");
     let sanitize = notify.find("Message::new(title, body)").expect("sanitized");
     let admit = notify.find(".admit(source, message,").expect("admitted");
-    let deliver = notify.find("self.deliver_notification(Some(ws), delivery)").unwrap();
+    let deliver = notify.find("self.deliver_notification(Some(ws), delivery, false)").unwrap();
     assert!(sanitize < admit && admit < deliver);
     assert!(!notify.contains("queue_tracked_desktop_notification"));
     assert!(!notify.contains("fire_notify"));
@@ -51,36 +117,16 @@ fn program_notifications_pass_the_router_before_any_route() {
     assert!(wait.contains("self.notification_router.next_due(now)"));
 }
 
-/// The routing truth table, wired: a focused Kettle window (the origin or
-/// another) gets a toast and nothing goes to the desktop; with none focused
-/// the desktop gets it, remembered by id; a notification the worker refuses
-/// at once, or reports failed later, comes back as a toast in its own
-/// window, which shows it on its next focus.
+/// The app uses the shared routes and returns worker failures to the toast queue.
 #[test]
 fn program_notifications_route_to_the_focused_window_or_the_desktop() {
     let src = production_source();
     let deliver = production_fn(&src, "deliver_notification");
-    assert!(deliver.contains(".filter(|ws| ws.window_focused)"));
-    assert!(deliver.contains(".find(|ws| ws.window_focused)"));
-    let (toast, desktop) = deliver
-        .split_once("Route::Desktop => {")
-        .expect("both routes");
-    let toast = toast.split("Route::Toast(window) => {").nth(1).unwrap();
-    assert!(toast.contains("queue_notification_toast(&mut self.windows, current, window, delivery);"));
-    assert!(!toast.contains("queue_tracked_desktop_notification"));
-    let insert = desktop
-        .find("self.notification_pending.insert(delivery, now)")
-        .unwrap();
-    let send = desktop
-        .find("crate::queue_tracked_desktop_notification(id, &title, &body)")
-        .unwrap();
-    assert!(insert < send, "remembered before it can fail");
-    assert!(desktop.contains("self.notification_pending.take(id, now)"));
-    assert!(desktop.contains("origin,\n                        refused,"));
+    assert!(deliver.contains("dispatch_notification("));
+    assert!(deliver.contains("crate::queue_tracked_desktop_notification"));
     let failed = production_fn(&src, "receive_failed_desktop_notifications");
     assert!(failed.contains("crate::take_failed_desktop_notifications()"));
-    assert!(failed.contains("self.notification_pending.take(id, now)"));
-    assert!(failed.contains("let window = failed.source.window;"));
+    assert!(failed.contains("fallback_desktop_notification("));
     // A queued toast waits for its window's focus: time counts only while
     // it is shown, and it is shown only in a focused window.
     let shown = production_fn(&src, "notification_toast_shown");

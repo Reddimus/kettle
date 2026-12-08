@@ -87,7 +87,11 @@ pub(crate) fn fire_notify(title: &str, body: &str) {
 }
 
 impl App {
-    pub(super) fn report_input_result(&mut self, result: PaneInputResult) {
+    pub(super) fn report_input_result(
+        &mut self,
+        current: Option<&mut WindowState>,
+        result: PaneInputResult,
+    ) {
         let Some(message) = input_rejection_message(result) else {
             return;
         };
@@ -95,10 +99,7 @@ impl App {
         if should_notify_input_rejection(self.last_input_rejection_notice, result, now) {
             log::warn!("terminal input rejected ({result:?}): {message}");
             let tr = &self.ui_text;
-            fire_notify(
-                tr.text(kettle_i18n::Text::NotifyTitleInputNotDelivered),
-                input_rejection_text(result, tr).unwrap_or(message),
-            );
+            self.notify_input_refused(current, input_rejection_text(result, tr).unwrap_or(message));
             self.last_input_rejection_notice = Some((result, now));
         }
     }

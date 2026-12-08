@@ -42,6 +42,49 @@ fn last_link(term: &Term<VoidListener>) -> Option<Hyperlink> {
     term.grid()[line][Column(0)].hyperlink()
 }
 
+fn first_cell_link(input: &[u8]) -> Option<Hyperlink> {
+    let (mut term, mut parser) = terminal(100, 0);
+    parser.advance(&mut term, input);
+    term.grid()[Line(0)][Column(0)].hyperlink()
+}
+
+#[test]
+fn invalid_utf8_in_the_last_uri_chunk_is_refused() {
+    let link = first_cell_link(b"\x1b]8;;https://a.example;\xff\x07Z");
+    assert_eq!(link, Some(Hyperlink::refused()));
+}
+
+#[test]
+fn invalid_utf8_in_the_first_uri_chunk_is_refused() {
+    let link = first_cell_link(b"\x1b]8;;\xff;https://b.example\x07Z");
+    assert_eq!(link, Some(Hyperlink::refused()));
+}
+
+#[test]
+fn invalid_utf8_in_a_middle_uri_chunk_is_refused() {
+    let link = first_cell_link(b"\x1b]8;;https://a.example;\xff;https://b.example\x07Z");
+    assert_eq!(link, Some(Hyperlink::refused()));
+}
+
+#[test]
+fn invalid_utf8_in_the_only_uri_chunk_is_refused() {
+    let link = first_cell_link(b"\x1b]8;;https://x.example/\xff\xfe\x07Z");
+    assert_eq!(link, Some(Hyperlink::refused()));
+}
+
+#[test]
+fn a_valid_uri_with_a_semicolon_is_kept_whole() {
+    let link = first_cell_link(b"\x1b]8;;https://x.example/a;b\x07Z").expect("linked");
+    assert_eq!(link.uri(), "https://x.example/a;b");
+}
+
+#[test]
+fn invalid_utf8_in_the_id_keeps_the_uri_with_a_generated_id() {
+    let link = first_cell_link(b"\x1b]8;id=\xff;https://x.example/a\x07Z").expect("linked");
+    assert_eq!(link.uri(), "https://x.example/a");
+    assert!(link.id().ends_with("_alacritty"), "a generated id");
+}
+
 #[test]
 fn an_address_at_the_cap_is_kept_whole() {
     let (mut term, mut parser) = terminal(100, 0);

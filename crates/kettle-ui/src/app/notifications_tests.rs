@@ -22,6 +22,33 @@ fn input_rejections_have_distinct_rpc_semantics() {
 }
 
 #[test]
+fn input_rejection_notifications_keep_their_rate_limit() {
+    use super::should_notify_input_rejection;
+    use std::time::{Duration, Instant};
+
+    let result = PaneInputResult::Backpressured;
+    let now = Instant::now();
+    let last = Some((result, now));
+    assert!(should_notify_input_rejection(None, result, now));
+    assert!(!should_notify_input_rejection(
+        last,
+        result,
+        now + Duration::from_millis(2_999)
+    ));
+    assert!(should_notify_input_rejection(
+        last,
+        result,
+        now + Duration::from_secs(3)
+    ));
+
+    let report = production_fn(include_str!("notifications.rs"), "report_input_result");
+    let limit = report.find("if should_notify_input_rejection(").unwrap();
+    let notice = report.find("self.notify_input_refused(").unwrap();
+    assert!(limit < notice);
+    assert!(report[notice..].contains("self.last_input_rejection_notice = Some((result, now));"));
+}
+
+#[test]
 fn desktop_notifications_never_call_the_os_backend_on_the_ui_thread() {
     let src = production_source();
     let body = src

@@ -489,7 +489,7 @@ impl App {
         let modal = top_modal(ws);
         let edit = edit_modal_field(ws, key, self.clipboard.as_mut());
         if let Some(reason) = edit.refused {
-            self.notify_paste_refused(reason);
+            self.notify_paste_refused(ws, reason);
         }
         if let (Some(answer), Some(modal)) = (edit.later, modal) {
             self.await_clipboard(ws, Wait::Field { modal, answer });
@@ -532,7 +532,7 @@ impl App {
         };
         match paste_into_modal_field(ws, pasted) {
             Ok(()) => self.modal_edited(ws, &before),
-            Err(reason) => self.notify_paste_refused(reason),
+            Err(reason) => self.notify_paste_refused(ws, reason),
         }
     }
 
@@ -2314,10 +2314,11 @@ impl App {
         if ws.settings_text_edit.is_some() {
             return false;
         }
-        // The page keys move by the rows the panel shows now.
-        let visible_rows = self
-            .settings_overlay_projection(ws)
-            .map_or(0, |set| self.settings_layout_for(ws, &set).rows.len());
+        let movement = crate::list_keys::list_move(key, ws.mods, self.cfg.vim_menu_nav);
+        let visible_rows = self.settings_overlay_projection(ws).map_or(0, |mut set| {
+            crate::settings::prepare_paging_overlay(&mut set, movement);
+            self.settings_layout_for(ws, &set).rows.len()
+        });
         let Some(nav) = ws.settings_nav.as_mut() else {
             return false;
         };

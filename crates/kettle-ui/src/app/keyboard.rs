@@ -1451,7 +1451,7 @@ impl App {
         } else {
             PaneInputResult::Queued
         };
-        self.report_input_result(result);
+        self.report_input_result(Some(ws), result);
         result
     }
 
@@ -1468,18 +1468,19 @@ impl App {
 
     pub(super) fn send_key_releases(
         &mut self,
-        ws: Option<&WindowState>,
+        ws: Option<&mut WindowState>,
         releases: &[(u64, PhysicalKey, TerminalKeyRelease)],
     ) {
         let mut result = PaneInputResult::Queued;
         for mux in ws
+            .as_deref()
             .map(|ws| &ws.mux)
             .into_iter()
             .chain(self.windows.values().map(|ws| &ws.mux))
         {
             result = result.merge(Self::release_keys_to(mux, releases));
         }
-        self.report_input_result(result);
+        self.report_input_result(ws, result);
     }
 
     pub(super) fn release_keys_to(
@@ -1522,7 +1523,7 @@ impl App {
         if ws.terminal_key_recipients.len() >= MAX_TERMINAL_OWNED_KEYS
             && !ws.terminal_key_recipients.contains_key(&event.physical_key)
         {
-            self.report_input_result(PaneInputResult::Backpressured);
+            self.report_input_result(Some(ws), PaneInputResult::Backpressured);
             return;
         }
         if self.defer_terminal_input(ws, Some(event), &[], prepare_input, false) {
@@ -1672,7 +1673,7 @@ impl App {
                 delivery.accepted |= foreign.accepted;
             }
         }
-        self.report_input_result(delivery.result);
+        self.report_input_result(Some(ws), delivery.result);
     }
 
     pub(super) fn finish_foreign_key_delivery(
