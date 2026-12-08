@@ -1309,39 +1309,40 @@ impl App {
                 // all three before renderer-side visibility culling so a busy
                 // class cannot hide the others, while offscreen entries do not
                 // consume the smaller frame-wide draw quota.
-                let per_class_limit = kettle_core::GraphicsLimits::default().placements;
-                let imgs = round_robin_bounded(
-                    [
-                        p.term.placements(),
-                        p.term.placeholder_tiles(),
-                        p.term.relative_tiles(),
-                    ],
-                    per_class_limit.saturating_mul(3),
-                );
+                let images = || {
+                    let per_class_limit = kettle_core::GraphicsLimits::default().placements;
+                    round_robin_bounded(
+                        [
+                            p.term.placements(),
+                            p.term.placeholder_tiles(),
+                            p.term.relative_tiles(),
+                        ],
+                        per_class_limit.saturating_mul(3),
+                    )
+                };
                 let si = metas.len();
-                let (snapshot_ready, held) = match pool.as_mut() {
-                    None => (snaps.get(si).is_some(), false),
+                // A reused snapshot keeps the images and marks it was drawn
+                // with, as a held one does.
+                let snapshot_ready = match pool.as_mut() {
+                    None => snaps.get(si).is_some(),
                     Some(pool) => {
                         let output_generation = ws.pending_output_gen.get(id).copied().unwrap_or(0);
-                        let Some((snapshot, key, held)) = crate::app::frame_hold::pane_frame(
+                        let Some((snapshot, key, _held)) = crate::app::frame_hold::pane_frame(
                             pool,
                             (*id, p),
                             output_generation,
                             &drawn,
                             &mut ws.typed_echo,
+                            images,
                         ) else {
                             continue;
                         };
                         snaps.push(snapshot);
                         snapshot_keys.push(key);
-                        (true, held)
+                        true
                     }
                 };
                 if snapshot_ready {
-                    if !held {
-                        snaps[si].command_marks = p.term.command_marks();
-                        snaps[si].images = imgs;
-                    }
                     let cwd = p.term.current_dir_or_native();
                     let mut title_parts = pane_title_parts(
                         &self.cfg.agent_badge,
