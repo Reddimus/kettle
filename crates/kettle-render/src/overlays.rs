@@ -729,6 +729,9 @@ pub struct Overlay {
     pub active_split_divider: Option<(Rect4, bool)>,
     /// True while the pointer hovers or drags the open picker's scrollbar.
     pub picker_scrollbar_active: bool,
+    /// Where each animated surface is in its open or close transition. A
+    /// closing surface is still in its field above, fading out.
+    pub motion: crate::OverlayMotion,
 }
 
 /// Arrival wash projected over the destination prompt row after jumping to a
@@ -744,10 +747,12 @@ impl Overlay {
     /// Whether an in-window modal, search bar, picker, dialog, or hint mode
     /// currently holds keyboard focus away from the terminal grid.
     pub fn modal_owns_focus(&self) -> bool {
-        self.text_field.is_some()
-            || self.search.is_some()
-            || self.settings.is_some()
-            || self.confirm_dialog.is_some()
+        let open = |shown: bool, reveal: crate::Reveal| shown && !reveal.closing;
+        let motion = &self.motion;
+        open(self.text_field.is_some(), motion.text_field)
+            || open(self.search.is_some(), motion.search)
+            || open(self.settings.is_some(), motion.settings)
+            || open(self.confirm_dialog.is_some(), motion.confirm)
             || self.palette_query.is_some()
             || self.ssh_query.is_some()
             || self.layout_picker_query.is_some()
@@ -755,7 +760,7 @@ impl Overlay {
             || self.edit_title.is_some()
             || !self.hint_labels.is_empty()
             || self.media_viewer_rect.is_some()
-            || self.context_menu.is_some()
+            || open(self.context_menu.is_some(), motion.menu)
     }
 
     /// The size chip's text while it shows: `resize_overlay_text`, or the

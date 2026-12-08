@@ -746,6 +746,7 @@ impl App {
                 pane_drop_hint,
                 active_split_divider,
                 picker_scrollbar_active,
+                motion: kettle_render::OverlayMotion::default(),
             };
         }
         let mut highlights = Vec::new();
@@ -917,6 +918,7 @@ impl App {
             pane_drop_hint,
             active_split_divider,
             picker_scrollbar_active,
+            motion: kettle_render::OverlayMotion::default(),
         }
     }
 

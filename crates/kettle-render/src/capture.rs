@@ -207,6 +207,7 @@ pub fn render_tab_bar_preview_to_png(
         pane_drop_hint: None,
         active_split_divider: None,
         picker_scrollbar_active: false,
+        motion: crate::OverlayMotion::default(),
     };
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).ok();
