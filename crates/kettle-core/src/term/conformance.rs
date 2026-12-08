@@ -2106,6 +2106,33 @@ fn osc8_hyperlink_carries_on_cells() {
 }
 
 #[test]
+fn osc8_addresses_with_ignored_c0_bytes_never_become_links() {
+    const CAPTION: &str = "https://caption.example/";
+    for uri in [
+        "https://a\x01b.example/",
+        "https://\x00b.example/",
+        "https://a.example/a\tb",
+        "\x01https://x.example",
+    ] {
+        let (mut term, mut parser) = harness(40, 2);
+        feed(&mut term, &mut parser, b"\x1b]8;;");
+        feed(&mut term, &mut parser, uri.as_bytes());
+        feed(&mut term, &mut parser, b"\x07");
+        feed(&mut term, &mut parser, CAPTION.as_bytes());
+        feed(&mut term, &mut parser, b"\x1b]8;;\x07");
+
+        for column in 0..CAPTION.len() {
+            let link = term.grid()[Point::new(Line(0), Column(column))]
+                .hyperlink()
+                .expect("caption is covered by an explicit link");
+            assert!(link.is_refused(), "{uri:?} at column {column}");
+            assert_eq!(link.uri(), "", "{uri:?}");
+        }
+        assert!(crate::links::links(&term).is_empty(), "{uri:?}");
+    }
+}
+
+#[test]
 fn alt_screen_preserves_primary_content() {
     let (mut t, mut p) = harness(8, 3);
     feed(&mut t, &mut p, b"main");

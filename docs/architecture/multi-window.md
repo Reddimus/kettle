@@ -533,8 +533,13 @@ before their window drops; fullscreen startup leaves AppKit's first restore alon
 geometry. `App` owns one optional quick-window sequence alongside its regular
 windows, so hiding preserves the same Mux and PTYs. The event-loop integration
 reuses window construction, renderer initialization, focus reports and frame
-scheduling. A 150 ms slide uses the shared system motion preference; no worker
-mutates window geometry. The quick workspace is excluded from normal saved
+scheduling. A 150 ms slide in on show and out on hide uses the shared system
+motion preference; no worker mutates window geometry. The slide out is the
+slide in played backwards, so a toggle mid-slide turns it around where the
+window is. Slides start at the toggle: on macOS a window wholly off the screen
+is occluded and presents no frame, so a new window cannot paint until the
+slide brings it on screen. A slide out hides the window once it is off the
+screen, then parks it on its frame for a show that does not slide. The quick workspace is excluded from normal saved
 sessions. The cold-launch quick-window identity is assigned when App is built,
 before Lua startup actions or session snapshots. Existing window activation
 paths update the same visibility/focus-return model. macOS screen selection,
