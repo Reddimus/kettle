@@ -2471,7 +2471,6 @@ fn chunk_needs_graphics_gate(chunk: &Chunk) -> bool {
             | Chunk::VirtualImage { .. }
             | Chunk::RelativePlacement { .. }
             | Chunk::Animation { .. }
-            | Chunk::DeferredGraphics(_)
             | Chunk::Prompt(_)
     )
 }
@@ -7069,8 +7068,6 @@ impl Terminal {
                                         Chunk::Pass(_) | Chunk::Terminal(_) => {
                                             unreachable!("handled by slice arm above");
                                         }
-                                        // Nothing asks the extractor to defer graphics.
-                                        Chunk::DeferredGraphics(_) => {}
                                         Chunk::ImageQuota(request) => {
                                             images_may_exist = true;
                                             apply_image_quota(
