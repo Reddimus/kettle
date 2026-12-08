@@ -1866,23 +1866,18 @@ where
                 for param in &params[3..] {
                     uri_bytes = uri_bytes.saturating_add(1).saturating_add(param.len());
                 }
-                if uri_bytes > MAX_HYPERLINK_URI_BYTES {
+                // Join as bytes to preserve literal semicolons and validate the whole URI.
+                let uri = if uri_bytes <= MAX_HYPERLINK_URI_BYTES {
+                    String::from_utf8(params[2..].join(&b';')).ok()
+                } else {
+                    None
+                };
+                let Some(uri) = uri else {
                     // Empty URI inside `Some` is distinct from `None` (OSC 8 close)
-                    // so handlers can mark covered cells refused without allocating
-                    // the oversized URI or exposing visible text to auto-linking.
+                    // so handlers can mark covered cells refused and prevent auto-linking.
                     self.handler.set_hyperlink(Some(Hyperlink { id: None, uri: String::new() }));
                     return;
-                }
-
-                // NOTE: The escape sequence is of form 'OSC 8 ; params ; URI ST', where
-                // URI is URL-encoded. However `;` is a special character and might be
-                // passed as is, thus we need to rebuild the URI.
-                let mut uri = String::with_capacity(uri_bytes);
-                uri.push_str(str::from_utf8(params[2]).unwrap_or_default());
-                for param in &params[3..] {
-                    uri.push(';');
-                    uri.push_str(str::from_utf8(param).unwrap_or_default());
-                }
+                };
 
                 // The OSC 8 escape sequence must be stopped when getting an empty `uri`.
                 if uri.is_empty() {
