@@ -1,5 +1,5 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
@@ -8,9 +8,8 @@ use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
 
 use super::{
-    GraphicsEvent, ImageHistoryPruner, LOCAL_OUTPUT_QUEUE_DEPTH, PTY_PUMP_QUEUE_DEPTH, ParserInput,
-    SharedTerm, SyncFlushContext, SyncGraphicsDispatch, SyncHold, publish_output_if_ready,
-    receive_parser_input, receive_pty_chunk,
+    LOCAL_OUTPUT_QUEUE_DEPTH, PTY_PUMP_QUEUE_DEPTH, ParserInput, SharedTerm, SyncFlushContext,
+    SyncHold, publish_output_if_ready, receive_parser_input, receive_pty_chunk,
 };
 use crate::event::OutputWakeGate;
 use crate::{EventProxy, Waker};
@@ -45,15 +44,6 @@ fn shared_term_with_events() -> (SharedTerm, crossbeam_channel::Receiver<crate::
     )));
     (term, rx)
 }
-
-fn image_pruning_fixture() -> (crate::Images, ImageHistoryPruner) {
-    (
-        Arc::new(Mutex::new(Vec::new())),
-        ImageHistoryPruner::default(),
-    )
-}
-
-fn ignore_sync_graphics(_: SyncGraphicsDispatch<'_>) {}
 
 #[test]
 fn pending_sync_suppresses_generation_and_wake_until_close() {
@@ -110,17 +100,10 @@ fn omitted_sync_terminator_flushes_and_wakes_at_deadline() {
         wakes_for_callback.fetch_add(1, Ordering::Relaxed);
     });
     let output_wake = OutputWakeGate::new(waker);
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };
@@ -163,17 +146,10 @@ fn expired_sync_flushes_before_a_queued_chunk() {
         wakes_for_callback.fetch_add(1, Ordering::Relaxed);
     });
     let output_wake = OutputWakeGate::new(waker);
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };
@@ -190,8 +166,10 @@ fn expired_sync_flushes_before_a_queued_chunk() {
     );
 }
 
+/// Queries inside an update are answered as they are parsed; the timeout
+/// then ends the update, so a query after it sees the mode reset.
 #[test]
-fn expired_sync_answers_its_held_queries_in_order() {
+fn queries_answer_inside_the_update_and_the_timeout_resets_the_mode() {
     let (term, events) = shared_term_with_events();
     let mut processor: Processor = Processor::new();
     {
@@ -211,7 +189,11 @@ fn expired_sync_answers_its_held_queries_in_order() {
             })
             .collect()
     };
-    assert!(replies().is_empty(), "held until the update ends");
+    assert_eq!(
+        replies(),
+        ["\x1b[?2026;1$y", "\x1b[1;3R"],
+        "answered at once: inside the update, after AB"
+    );
     std::thread::sleep(
         deadline
             .saturating_duration_since(std::time::Instant::now())
@@ -222,28 +204,17 @@ fn expired_sync_answers_its_held_queries_in_order() {
     tx.send(Some((1, b"\x1b[?2026$p".to_vec(), 9))).unwrap();
     let generation = AtomicU64::new(0);
     let output_wake = OutputWakeGate::new(Arc::new(|| {}));
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };
 
     let (_, chunk, len) = receive_pty_chunk(&mut processor, &rx, &mut sync_flush)
         .expect("queued chunk is preserved after the flush");
-    assert_eq!(
-        replies(),
-        ["\x1b[?2026;1$y", "\x1b[1;3R"],
-        "answered as asked: inside the update, after AB"
-    );
+    assert!(replies().is_empty(), "nothing was held back");
     assert_eq!(generation.load(Ordering::Acquire), 1);
     processor.advance(&mut *term.lock().unwrap(), &chunk[..len]);
     assert_eq!(
@@ -271,17 +242,10 @@ fn sync_eof_flushes_without_waiting_for_the_deadline() {
         wakes_for_callback.fetch_add(1, Ordering::Relaxed);
     });
     let output_wake = OutputWakeGate::new(waker);
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };
@@ -302,17 +266,10 @@ fn local_output_waits_for_earlier_reads_and_a_closed_channel_is_skipped() {
     let mut processor: Processor = Processor::new();
     let generation = AtomicU64::new(0);
     let output_wake = OutputWakeGate::new(Arc::new(|| {}));
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };
@@ -365,66 +322,6 @@ fn local_output_waits_for_earlier_reads_and_a_closed_channel_is_skipped() {
 }
 
 #[test]
-fn sync_eof_applies_buffered_graphics_before_publishing_the_flush() {
-    let term = shared_term();
-    let mut processor: Processor = Processor::new();
-    {
-        let mut term = term.lock().unwrap();
-        processor.advance(&mut *term, b"\x1b[?2026h\x1b[2J");
-        assert!(
-            term.take_graphics_events().events.is_empty(),
-            "ED2 remains buffered until the synchronized update is flushed"
-        );
-    }
-
-    let (tx, rx) = crossbeam_channel::bounded(PTY_PUMP_QUEUE_DEPTH);
-    tx.send(None).unwrap();
-    let generation = AtomicU64::new(0);
-    let wakes = Arc::new(AtomicUsize::new(0));
-    let wakes_for_callback = wakes.clone();
-    let waker: Waker = Arc::new(move || {
-        wakes_for_callback.fetch_add(1, Ordering::Relaxed);
-    });
-    let output_wake = OutputWakeGate::new(waker);
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut observed = Vec::new();
-    let mut on_graphics = |dispatch: SyncGraphicsDispatch<'_>| {
-        let SyncGraphicsDispatch::Batch(batch) = dispatch else {
-            panic!("this fixture does not schedule synchronized graphics markers");
-        };
-        assert_eq!(
-            generation.load(Ordering::Acquire),
-            0,
-            "graphics must apply before the output generation is published"
-        );
-        assert_eq!(
-            wakes.load(Ordering::Relaxed),
-            0,
-            "graphics must apply before the render wake is published"
-        );
-        assert!(!batch.overflowed);
-        observed.extend(batch.events);
-    };
-    let hold = SyncHold::default();
-    let mut sync_flush = SyncFlushContext {
-        hold: &hold,
-        term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
-        out_gen: &generation,
-        output_wake: &output_wake,
-    };
-
-    assert!(receive_pty_chunk(&mut processor, &rx, &mut sync_flush).is_none());
-    assert_eq!(observed, vec![GraphicsEvent::EraseDisplay]);
-    assert_eq!(generation.load(Ordering::Acquire), 1);
-    assert_eq!(wakes.load(Ordering::Relaxed), 1);
-}
-
-#[test]
 fn split_sync_terminator_arriving_before_deadline_does_not_force_flush() {
     let term = shared_term();
     let mut processor: Processor = Processor::new();
@@ -437,17 +334,10 @@ fn split_sync_terminator_arriving_before_deadline_does_not_force_flush() {
     let generation = AtomicU64::new(0);
     let waker: Waker = Arc::new(|| panic!("no timeout wake expected"));
     let output_wake = OutputWakeGate::new(waker);
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };
@@ -508,16 +398,9 @@ fn a_frame_hold_runs_out_while_a_repeated_bsu_keeps_the_update_open() {
     });
     let generation = AtomicU64::new(0);
     let output_wake = OutputWakeGate::new(Arc::new(|| {}));
-    let (images, mut image_pruner) = image_pruning_fixture();
-    let graphics_gate = Mutex::new(());
-    let mut on_graphics = ignore_sync_graphics;
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
-        images: &images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
         out_gen: &generation,
         output_wake: &output_wake,
     };

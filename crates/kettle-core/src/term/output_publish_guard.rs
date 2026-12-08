@@ -5,8 +5,8 @@ use alacritty_terminal::index::{Column, Line, Point};
 
 use super::fuzzing::SyncGraphicsHarness;
 use super::{
-    GraphicsActionContext, GraphicsRegistries, PtyGeometry, SyncGraphicsContext,
-    advance_terminal_bytes_with_commit_hook, commit_local_geometry, publish_output_if_ready,
+    GraphicsRegistries, ParseContext, PtyGeometry, advance_terminal_bytes_with_commit_hook,
+    commit_local_geometry, publish_output_if_ready,
 };
 use crate::event::OutputWakeGate;
 
@@ -61,39 +61,28 @@ fn search_tolerates_grid_commit_before_output_publication() {
 
         let SyncGraphicsHarness {
             term,
-            proxy,
             processor,
             extractor,
-            deferred,
+            marks,
             active_alternate,
             images,
             virtuals,
             anims,
             relatives,
             inactive,
-            geometry,
             hold,
             ..
         } = &mut harness;
-        let mut context = SyncGraphicsContext {
+        let mut context = ParseContext {
             hold,
             active_alternate,
-            deferred,
+            marks,
             registries: GraphicsRegistries {
                 inactive,
                 images,
                 virtuals,
                 anims,
                 relatives,
-            },
-            actions: GraphicsActionContext {
-                inactive,
-                images,
-                virtuals,
-                anims,
-                relatives,
-                geometry,
-                proxy,
             },
             extractor,
         };

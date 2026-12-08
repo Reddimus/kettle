@@ -72,9 +72,7 @@ impl CommandMarker {
         correlation: &Arc<Mutex<CommandCorrelation>>,
         boundary: CommandBoundary,
         at: Instant,
-        processor: &mut super::Processor,
         term: &super::SharedTerm,
-        deferred: &mut super::DeferredGraphicsJournal,
         proxy: &crate::event::EventProxy,
     ) {
         let token = match boundary {
@@ -91,12 +89,9 @@ impl CommandMarker {
             boundary,
             at,
         };
-        // Share the graphics journal's offsets and bounds. Both the begin
-        // anchor and completion must follow text buffered by DEC 2026, while
-        // duration still measures receipt of the shell's original markers.
-        if processor.sync_timeout().sync_timeout().is_some() {
-            deferred.defer_output(processor, super::DeferredOutput::Command(marker));
-        } else if let Ok(term) = term.lock() {
+        // The parser applies a synchronized update as it arrives, so the
+        // begin anchor and completion already follow the text before them.
+        if let Ok(term) = term.lock() {
             marker.apply(&term, proxy);
         }
     }
@@ -316,6 +311,9 @@ mod tests {
         assert_eq!(capability.get(), Unavailable);
     }
 
+    /// The parser applies a synchronized update as it arrives, so command
+    /// boundaries inside one complete at once, anchored after the text
+    /// before them, while the update is still open.
     #[test]
     fn synchronized_command_boundaries_follow_their_text_offsets() {
         use super::super::fuzzing::SyncGraphicsHarness;
@@ -327,11 +325,7 @@ mod tests {
             harness.feed(format!("\x1b]133;C;kettle={}{terminator}", wanted.as_str()).as_bytes());
             harness.feed(b"TARGET\r\n");
             harness.feed(format!("\x1b]133;D;7;kettle={}{terminator}", wanted.as_str()).as_bytes());
-            assert!(
-                harness.correlation.lock().unwrap().drain().is_empty(),
-                "completion must not precede the synchronized text commit"
-            );
-            harness.feed(b"\x1b[?2026l");
+            assert!(harness.hold.is_held(), "the update is still open");
             let completed = harness.correlation.lock().unwrap().drain();
             assert_eq!(completed.len(), 1);
             assert_eq!(completed[0].start_line, 1);
@@ -343,68 +337,33 @@ mod tests {
     }
 
     #[test]
-    fn forced_sync_flush_preserves_marker_times_and_cancellation() {
-        use super::super::fuzzing::SyncGraphicsHarness;
-        for cancel in [false, true] {
-            let mut harness = SyncGraphicsHarness::new();
-            let wanted = token(b'a');
-            harness.correlation.lock().unwrap().arm(wanted);
-            harness.feed(b"\x1b[?2026hBEFORE\r\n");
-            let now = Instant::now();
-            for (boundary, at) in [
-                (CommandBoundary::Begin(wanted), now),
-                (
-                    CommandBoundary::End(wanted, 9, Some(7)),
-                    now + Duration::from_secs(7),
-                ),
-            ] {
-                CommandMarker::record(
-                    &harness.correlation,
-                    boundary,
-                    at,
-                    &mut harness.processor,
-                    &harness.term,
-                    &mut harness.deferred,
-                    &harness.proxy,
-                );
-                harness.feed(b"TARGET\r\n");
-            }
-            assert!(harness.correlation.lock().unwrap().drain().is_empty());
-            if cancel {
-                harness.correlation.lock().unwrap().cancel(wanted);
-                harness.correlation.lock().unwrap().arm(token(b'b'));
-            }
-            harness.flush_sync();
-            let events = harness.correlation.lock().unwrap().drain();
-            if cancel {
-                assert!(events.is_empty());
-            } else {
-                assert_eq!(events.len(), 1);
-                assert_eq!(events[0].start_line, 1);
-                assert_eq!(events[0].command.duration, Duration::from_secs(7));
-            }
-        }
-    }
-
-    #[test]
-    fn synchronized_marker_overflow_cannot_publish_a_partial_completion() {
+    fn markers_inside_an_update_keep_their_receipt_times() {
         use super::super::fuzzing::SyncGraphicsHarness;
         let mut harness = SyncGraphicsHarness::new();
         let wanted = token(b'a');
         harness.correlation.lock().unwrap().arm(wanted);
-        harness.feed(b"\x1b[?2026h");
-        let begin = format!("\x1b]133;C;kettle={}\x07", wanted.as_str());
-        for _ in 0..=super::super::SYNC_MARKER_CAPACITY {
-            harness.feed(begin.as_bytes());
+        harness.feed(b"\x1b[?2026hBEFORE\r\n");
+        let now = Instant::now();
+        for (boundary, at) in [
+            (CommandBoundary::Begin(wanted), now),
+            (
+                CommandBoundary::End(wanted, 9, Some(7)),
+                now + Duration::from_secs(7),
+            ),
+        ] {
+            CommandMarker::record(
+                &harness.correlation,
+                boundary,
+                at,
+                &harness.term,
+                &harness.proxy,
+            );
+            harness.feed(b"TARGET\r\n");
         }
-        harness.feed(format!("\x1b]133;D;0;kettle={}\x07", wanted.as_str()).as_bytes());
-        harness.flush_sync();
-        assert!(harness.correlation.lock().unwrap().drain().is_empty());
-        harness.correlation.lock().unwrap().cancel(wanted);
-        harness.correlation.lock().unwrap().arm(wanted);
-        harness.feed(begin.as_bytes());
-        harness.feed(format!("\x1b]133;D;0;kettle={}\x07", wanted.as_str()).as_bytes());
-        assert_eq!(harness.correlation.lock().unwrap().drain().len(), 1);
+        let events = harness.correlation.lock().unwrap().drain();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].start_line, 1);
+        assert_eq!(events[0].command.duration, Duration::from_secs(7));
     }
 
     #[test]

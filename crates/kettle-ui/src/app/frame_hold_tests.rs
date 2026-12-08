@@ -158,6 +158,7 @@ fn a_held_pane_keeps_its_frame_until_the_update_ends() {
     let opened = std::time::Instant::now();
     feed(pane, b"\x1b[?2026h\x1b[HNEW");
     wait_until("the update holds the pane", || is_held(&mux, pane));
+    assert!(shows(&mux, pane, "NEW"), "the parser keeps going");
     // Nothing new: a cursor blink, or an overlay fading.
     check_held(&frames.draw(&mux, &panes)[0], opened);
     // Another pane's output redraws the window.

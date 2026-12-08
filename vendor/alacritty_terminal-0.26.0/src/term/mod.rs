@@ -449,9 +449,10 @@ pub struct Term<T> {
     reverse_wrap: bool,
     extended_reverse_wrap: bool,
     morefix: Option<bool>,
-    /// DEC mode 2026 as set and reset in stream order. The parser holds the
-    /// update's output, so this only answers DECRQM. RIS and DECSTR keep it:
-    /// neither ends the parser's hold.
+    /// DEC mode 2026 as set and reset in stream order, which DECRQM reports.
+    /// The parser owns the update itself and resets the mode when it ends
+    /// one at ESU, at the timeout or at the byte cap. RIS and DECSTR keep it:
+    /// neither ends the parser's update.
     sync_update: bool,
     no_clear_column: bool,
     grapheme_clustering: bool,
@@ -522,9 +523,6 @@ pub enum GraphicsScrollDirection {
 /// A committed text-grid mutation that must be mirrored by terminal graphics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsEvent {
-    SyncMarker {
-        id: u64,
-    },
     EraseDisplay,
     EnterAlternate {
         mode: u16,
@@ -898,9 +896,7 @@ impl<T> Term<T> {
 
     fn record_graphics_event(&mut self, event: GraphicsEvent) {
         self.graphics_events.push(event);
-        if !matches!(event, GraphicsEvent::SyncMarker { .. }) {
-            self.row_events.push(event);
-        }
+        self.row_events.push(event);
     }
 
     /// Collect the information about the changes in the lines, which
@@ -2928,10 +2924,6 @@ impl<T: EventListener> Handler for Term<T> {
         if self.grapheme_clustering {
             self.stop_grapheme();
         }
-    }
-
-    fn sync_marker(&mut self, id: u64) {
-        self.record_graphics_event(GraphicsEvent::SyncMarker { id });
     }
 
     /// A run of printable ASCII: written a row at a time where it can be,
@@ -5196,21 +5188,21 @@ mod tests {
         parser.advance(&mut term, query);
         assert_eq!(listener.drain(), [reset]);
 
-        // The parser holds a query made inside an update, then replays it
-        // with the mode still set at that point in the stream.
-        parser.advance(&mut term, b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l\x1b[?2026$p");
-        assert_eq!(listener.drain(), [set, reset]);
+        // A query inside an update is answered at once, with the mode set.
+        parser.advance(&mut term, b"\x1b[?2026h\x1b[?2026$p");
+        assert_eq!(listener.drain(), [set]);
+        parser.advance(&mut term, b"\x1b[?2026l\x1b[?2026$p");
+        assert_eq!(listener.drain(), [reset]);
 
-        // One read that ends an update and opens the next replays only up to
-        // the new BSU; the second query waits for that update to end.
+        // One read that ends an update and opens the next answers each query
+        // where it sits.
         parser.advance(
             &mut term,
             b"\x1b[?2026hA\x1b[?2026l\x1b[?2026$p\x1b[?2026h\x1b[?2026$p",
         );
-        assert_eq!(listener.drain(), [reset]);
-        // A forced stop (timeout or buffer cap) answers from inside it.
+        assert_eq!(listener.drain(), [reset, set]);
+        // A forced stop (timeout or byte cap) resets the mode.
         parser.stop_sync(&mut term);
-        assert_eq!(listener.drain(), [set]);
         parser.advance(&mut term, query);
         assert_eq!(listener.drain(), [reset]);
 
@@ -5220,10 +5212,10 @@ mod tests {
             b"\x1b[?2026h\x1b[?2026s\x1b[?2026l\x1b[?2026r\x1b[?2026$p",
         );
         assert_eq!(listener.drain(), [reset]);
-        // RIS and DECSTR do not end the parser's hold, so the mode stays set.
+        // RIS and DECSTR do not end the parser's update, so the mode stays set.
         parser.advance(&mut term, b"\x1b[?2026h\x1bc\x1b[!p\x1b[?2026$p");
-        parser.stop_sync(&mut term);
         assert_eq!(listener.drain(), [set]);
+        parser.stop_sync(&mut term);
         parser.advance(&mut term, query);
         assert_eq!(listener.drain(), [reset]);
     }

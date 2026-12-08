@@ -629,12 +629,14 @@ date. Recheck that before upgrading a crate or dropping a patch.
   `MAX_OSC52_BASE64_BYTES` (2 MiB) before decoding. Not checked against
   upstream `master`.
 - Local changes: `Term` records DEC mode 2026 (synchronized output) as the
-  parser dispatches its set and reset, so DECRQM answers `1` for a query made
-  inside an update and `2` outside one. The parser still holds such a query
-  with the update's output and replays it in order, so the reply arrives at
-  ESU, at the timeout or at the buffer cap. RIS and DECSTR keep the mode,
-  because neither ends the parser's hold. Upstream `master` at `966f93a3`
-  (2026-12-06) still reports the mode as always reset.
+  parser dispatches its set and reset, so DECRQM answers `1` inside an update
+  and `2` outside one. The vendored `vte` parses an update as it arrives, so
+  the reply leaves at once, in order with the output around it. The parser
+  resets the mode when it ends an update at ESU, at the timeout or at the
+  byte cap. RIS and DECSTR keep the mode, because neither ends the parser's
+  update. The graphics journal no longer carries out-of-band sync markers.
+  Upstream `master` at `966f93a3` (2026-12-06) still reports the mode as
+  always reset.
 - Upstream status, checked 2026-09-30: crates.io's newest `alacritty_terminal`
   is still 0.26.0, published 2026-04-06. Alacritty's `master`, at `d692748d`
   from 2026-08-31, is `0.26.1-dev`. Since
@@ -781,16 +783,17 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
 - Upstream revision recorded in the crate's `.cargo_vcs_info.json`.
 - License: Apache-2.0 OR MIT; both upstream license files and the README are
   retained.
-- Local changes: synchronized-output buffering accepts a bounded queue of 256
-  unforgeable, out-of-band markers associated with exact parser byte offsets.
-  Marker-aware advance and forced-stop APIs replay callbacks in wire order,
-  including across nested DEC 2026 boundaries, while a handler hook lets
-  `alacritty_terminal` journal the same ordering point. Kettle uses these
-  markers to defer graphics control strings before decoding can mutate
-  buffer-local state, then replay each action against the exact terminal
-  screen and cursor state that existed at its position in the PTY stream.
-  `SYNC_UPDATE_TIMEOUT` is public, so Kettle bounds a pane's held frame by
-  the parser's own timeout.
+- Local changes: a DEC 2026 synchronized update is parsed as it arrives.
+  Upstream holds every byte from BSU to ESU in a 2 MiB buffer and replays it
+  at ESU, at the timeout or at the cap, so a query inside an update went
+  unanswered until then. Here `Processor` keeps only the update's deadline
+  and the bytes parsed inside it: BSU opens an update or restarts the open
+  one's timeout, any `CSI ? ... 2026 ... l` ends it, `stop_sync` ends it at
+  the embedder's timeout, and the update ends once 2 MiB have been parsed
+  inside it. Ending one dispatches the reset of mode 2026 to the handler.
+  Kettle holds the pane's last frame on screen instead. This also drops the
+  2 MiB buffer each `Processor` allocated. `SYNC_UPDATE_TIMEOUT` is public,
+  so Kettle bounds a pane's held frame by the parser's own timeout.
   Terminal queries reach the handler: XTVERSION (`CSI > q`), DEC private
   device status (`CSI ? Ps n`), and the bodies of DECRQSS (`DCS $ q`) and
   XTGETTCAP (`DCS + q`), kept across reads in a buffer bounded at 1 KiB; a
@@ -856,8 +859,7 @@ replacement for Kettle's `set_ltr_override` and `fallback_coverage` changes.
 
 Remove the `[patch.crates-io]` entry and this directory after upgrading to an
 upstream VTE release that carries an equivalent of every behavior change
-above. The marker API is the one exception: it is needed only while Kettle
-routes graphics controls around the text parser. The vendored
+above. The vendored
 `alacritty_terminal` implements the `Handler` methods this copy adds and uses
 the `Restore` and `Disable` variants, so it does not build against an upstream
 `vte` that lacks them.

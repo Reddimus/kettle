@@ -11,7 +11,7 @@ pub use local_echo::LocalEcho;
 use local_echo::LocalPayload;
 use sync_hold::SyncHold;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 #[cfg(unix)]
@@ -27,14 +27,14 @@ use alacritty_terminal::term::{
     Config as TermConfig, GraphicsEvent, GraphicsEventBatch, GraphicsScrollDirection, MIN_COLUMNS,
 };
 use alacritty_terminal::vte::ansi::{
-    Color as AnsiColor, CursorShape, Handler, NamedColor, Processor, SYNC_MARKER_CAPACITY,
+    Color as AnsiColor, CursorShape, Handler, NamedColor, Processor,
 };
 use anyhow::{Context, Result};
 use kettle_vt::kitty::{Delete as KittyDelete, DeleteTarget as KittyDeleteTarget, PlacementKey};
 use kettle_vt::placeholder::{self, CellDiacritics, RawCell};
 use kettle_vt::{
-    Chunk, ChunkRef, CompletionList, CompletionUpdate, DeferredGraphics, Extractor,
-    PlacementGeometry, PrivateOutputFilter, Progress, PromptKind,
+    Chunk, ChunkRef, CompletionList, CompletionUpdate, Extractor, PlacementGeometry,
+    PrivateOutputFilter, Progress, PromptKind,
 };
 use portable_pty::{CommandBuilder, PtySize};
 
@@ -2378,9 +2378,7 @@ fn apply_graphics_event(
                 columns: columns.map(|(left, right)| left..right),
             },
         ),
-        GraphicsEvent::SyncMarker { .. }
-        | GraphicsEvent::EnterAlternate { .. }
-        | GraphicsEvent::LeaveAlternate { .. } => false,
+        GraphicsEvent::EnterAlternate { .. } | GraphicsEvent::LeaveAlternate { .. } => false,
     }
 }
 
@@ -2412,31 +2410,15 @@ fn apply_graphics_batch(
     }
 }
 
-enum DeferredOutput {
-    Graphics(DeferredGraphics),
-    Command(command_correlation::CommandMarker),
-    CommandMark(command_marks::Boundary),
-}
-
-struct DeferredGraphicsJournal {
-    // Observe the same drains at sync markers, timeout flushes and ordinary
-    // commits without consuming the UI's independent row-event journal.
+/// Feeds OSC 133 command marks the row events and prompt boundaries the
+/// parser commits, in stream order, without consuming the UI's independent
+/// row-event journal.
+#[derive(Default)]
+struct CommandMarkFeed {
     command_marks: Option<Arc<Mutex<command_marks::CommandMarks>>>,
-    entries: VecDeque<(u64, DeferredOutput)>,
-    next_id: u64,
-    overflowed: bool,
 }
 
-impl DeferredGraphicsJournal {
-    fn new() -> Self {
-        Self {
-            command_marks: None,
-            entries: VecDeque::with_capacity(SYNC_MARKER_CAPACITY),
-            next_id: 0,
-            overflowed: false,
-        }
-    }
-
+impl CommandMarkFeed {
     fn apply_command_mark_events(&self, batch: &GraphicsEventBatch) {
         if let Some(marks) = &self.command_marks
             && let Ok(mut marks) = marks.lock()
@@ -2445,25 +2427,14 @@ impl DeferredGraphicsJournal {
         }
     }
 
-    fn record_command_mark(
-        &mut self,
-        boundary: command_marks::Boundary,
-        processor: &mut Processor,
-        term: &SharedTerm,
-    ) {
-        if processor.sync_timeout().sync_timeout().is_some() {
-            self.defer_output(processor, DeferredOutput::CommandMark(boundary));
-        } else if let Ok(mut term) = term.lock() {
+    fn record_command_mark(&self, boundary: command_marks::Boundary, term: &SharedTerm) {
+        if let Ok(mut term) = term.lock() {
             disarm_restore_guard_at_prompt(&boundary, &mut term);
-            self.apply_command_mark(boundary, &term);
-        }
-    }
-
-    fn apply_command_mark(&self, boundary: command_marks::Boundary, term: &Term<EventProxy>) {
-        if let Some(marks) = &self.command_marks
-            && let Ok(mut marks) = marks.lock()
-        {
-            marks.apply_boundary(boundary, term);
+            if let Some(marks) = &self.command_marks
+                && let Ok(mut marks) = marks.lock()
+            {
+                marks.apply_boundary(boundary, &term);
+            }
         }
     }
 
@@ -2471,59 +2442,11 @@ impl DeferredGraphicsJournal {
         if let Some(marks) = &self.command_marks
             && let Ok(mut marks) = marks.lock()
         {
-            // Losing a marker does not lose the row journal. Keep completed
-            // results that still follow known scrolls, but reject stale C/D.
+            // Losing graphics events does not lose the row journal. Keep
+            // completed results that still follow known scrolls, but reject
+            // stale C/D.
             marks.discard_boundaries();
         }
-    }
-
-    fn defer(&mut self, processor: &mut Processor, graphics: DeferredGraphics) {
-        self.defer_output(processor, DeferredOutput::Graphics(graphics));
-    }
-
-    fn defer_output(&mut self, processor: &mut Processor, output: DeferredOutput) {
-        if self.overflowed {
-            return;
-        }
-        let Some(next_id) = self.next_id.checked_add(1) else {
-            self.fail_closed();
-            return;
-        };
-        if self.entries.len() == SYNC_MARKER_CAPACITY || !processor.push_sync_marker(self.next_id) {
-            self.fail_closed();
-            return;
-        }
-        self.entries.push_back((self.next_id, output));
-        self.next_id = next_id;
-    }
-
-    fn take(&mut self, id: u64) -> Option<DeferredOutput> {
-        if self.overflowed {
-            return None;
-        }
-        match self.entries.pop_front() {
-            Some((queued_id, graphics)) if queued_id == id => Some(graphics),
-            _ => {
-                self.fail_closed();
-                None
-            }
-        }
-    }
-
-    fn fail_closed(&mut self) {
-        self.discard_command_mark_boundaries();
-        self.entries.clear();
-        self.overflowed = true;
-    }
-
-    fn finish_sync(&mut self) -> bool {
-        let consistent = !self.overflowed && self.entries.is_empty();
-        if !consistent {
-            self.discard_command_mark_boundaries();
-        }
-        self.entries.clear();
-        self.overflowed = false;
-        consistent
     }
 }
 
@@ -3152,131 +3075,31 @@ fn apply_completion_reader_prompt_start(
 #[cfg(test)]
 mod completion_state_tests;
 
-fn reset_deferred_graphics(
-    active_alternate: &mut bool,
-    deferred: &mut DeferredGraphicsJournal,
-    registries: GraphicsRegistries<'_>,
-    extractor: &mut Extractor,
-) {
-    deferred.fail_closed();
-    reset_all_graphics_to_screen(active_alternate, registries, extractor);
-}
-
-fn apply_sync_marker(
-    term: &mut Term<EventProxy>,
-    id: u64,
-    active_alternate: &mut bool,
-    deferred: &mut DeferredGraphicsJournal,
-    registries: GraphicsRegistries<'_>,
-    actions: GraphicsActionContext<'_>,
-    extractor: &mut Extractor,
-) {
-    let mut batch = term.take_graphics_events();
-    deferred.apply_command_mark_events(&batch);
-    let marker_matches = matches!(batch.events.pop(), Some(GraphicsEvent::SyncMarker { id: marker_id }) if marker_id == id);
-    if deferred.overflowed || batch.overflowed || !marker_matches {
-        *active_alternate = batch.alternate_screen;
-        reset_deferred_graphics(active_alternate, deferred, registries, extractor);
-        return;
-    }
-    if !apply_graphics_batch(batch, active_alternate, registries, extractor) {
-        deferred.fail_closed();
-        return;
-    }
-    let Some(output) = deferred.take(id) else {
-        reset_deferred_graphics(active_alternate, deferred, registries, extractor);
-        return;
-    };
-
-    let graphics = match output {
-        DeferredOutput::Command(marker) => {
-            marker.apply(term, actions.proxy);
-            return;
-        }
-        DeferredOutput::CommandMark(boundary) => {
-            disarm_restore_guard_at_prompt(&boundary, term);
-            deferred.apply_command_mark(boundary, term);
-            return;
-        }
-        DeferredOutput::Graphics(graphics) => graphics,
-    };
-
-    extractor.set_graphics_deferred(false);
-    let mut replay_failed = false;
-    extractor.replay_graphics_with(graphics, |extractor, chunk| {
-        if replay_failed {
-            return;
-        }
-        match chunk {
-            Chunk::Pass(_) | Chunk::Terminal(_) | Chunk::Raw(_) => {
-                // The downstream text engine intentionally ignores malformed
-                // or incomplete graphics controls. The extractor still had to
-                // replay them to update bounded partial-upload state.
-            }
-            chunk => {
-                if !apply_graphics_chunk_at(term, chunk, actions, extractor) {
-                    replay_failed = true;
-                }
-            }
-        }
-    });
-    extractor.set_graphics_deferred(true);
-    if replay_failed {
-        reset_deferred_graphics(active_alternate, deferred, registries, extractor);
-    }
-}
-
-enum SyncGraphicsDispatch<'a> {
-    Marker(&'a mut Term<EventProxy>, u64),
-    Batch(GraphicsEventBatch),
-}
-
-struct SyncGraphicsContext<'a> {
+/// What parsing terminal bytes reaches besides the grid: the pane's frame
+/// hold, its graphics registries, the extractor and command marks.
+struct ParseContext<'a> {
     hold: &'a SyncHold,
     active_alternate: &'a mut bool,
-    deferred: &'a mut DeferredGraphicsJournal,
+    marks: &'a CommandMarkFeed,
     registries: GraphicsRegistries<'a>,
-    actions: GraphicsActionContext<'a>,
     extractor: &'a mut Extractor,
 }
 
-fn apply_sync_dispatch(dispatch: SyncGraphicsDispatch<'_>, context: &mut SyncGraphicsContext<'_>) {
-    match dispatch {
-        SyncGraphicsDispatch::Marker(term, id) => apply_sync_marker(
-            term,
-            id,
-            context.active_alternate,
-            context.deferred,
-            context.registries,
-            context.actions,
-            context.extractor,
-        ),
-        SyncGraphicsDispatch::Batch(batch) => {
-            context.deferred.apply_command_mark_events(&batch);
-            if (batch.overflowed
-                || !batch.events.is_empty()
-                || batch.alternate_screen != *context.active_alternate)
-                && !apply_graphics_batch(
-                    batch,
-                    context.active_alternate,
-                    context.registries,
-                    context.extractor,
-                )
-            {
-                context.deferred.fail_closed();
-            }
-        }
-    }
-}
-
-fn finish_deferred_sync(context: &mut SyncGraphicsContext<'_>) {
-    context.extractor.set_graphics_deferred(false);
-    if !context.deferred.finish_sync() {
-        reset_all_graphics_to_screen(
+/// Mirror a parse's committed grid events in the graphics registries and
+/// command marks.
+fn apply_parsed_graphics(batch: GraphicsEventBatch, context: &mut ParseContext<'_>) {
+    context.marks.apply_command_mark_events(&batch);
+    if (batch.overflowed
+        || !batch.events.is_empty()
+        || batch.alternate_screen != *context.active_alternate)
+        && !apply_graphics_batch(
+            batch,
             context.active_alternate,
             context.registries,
             context.extractor,
-        );
+        )
+    {
+        context.marks.discard_command_mark_boundaries();
     }
 }
 
@@ -3351,13 +3174,14 @@ struct AdvanceOutcome {
     graphics_touched: bool,
 }
 
-/// Advance terminal bytes and replay deferred graphics at their exact
-/// synchronized-output byte offsets.
+/// Advance terminal bytes, then mirror what they committed in the graphics
+/// registries. A synchronized update is parsed like any other output; only
+/// the pane's frame waits for it to end.
 fn advance_terminal_bytes(
     processor: &mut Processor,
     term: &SharedTerm,
     bytes: &[u8],
-    context: &mut SyncGraphicsContext<'_>,
+    context: &mut ParseContext<'_>,
 ) -> AdvanceOutcome {
     advance_terminal_bytes_with_commit_hook(processor, term, bytes, context, |_| {})
 }
@@ -3369,7 +3193,7 @@ fn advance_terminal_bytes_with_commit_hook(
     processor: &mut Processor,
     term: &SharedTerm,
     bytes: &[u8],
-    context: &mut SyncGraphicsContext<'_>,
+    context: &mut ParseContext<'_>,
     after_text_commit: impl FnOnce(&GraphicsEventBatch),
 ) -> AdvanceOutcome {
     let (batch, pruner_key) = {
@@ -3383,22 +3207,11 @@ fn advance_terminal_bytes_with_commit_hook(
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
         }
-        let mut on_marker = |term: &mut Term<EventProxy>, id| {
-            apply_sync_marker(
-                term,
-                id,
-                context.active_alternate,
-                context.deferred,
-                context.registries,
-                context.actions,
-                context.extractor,
-            );
-        };
         // A resize ends the open update before anything after it is parsed.
-        if context.hold.take_end_request() && processor.sync_timeout().sync_timeout().is_some() {
-            processor.stop_sync_with_markers(&mut *term, &mut on_marker);
+        if context.hold.take_end_request() {
+            processor.stop_sync(&mut *term);
         }
-        processor.advance_with_sync_markers(&mut *term, bytes, &mut on_marker);
+        processor.advance(&mut *term, bytes);
         // Under the lock, so a frame captured after it sees the matching grid.
         context
             .hold
@@ -3415,13 +3228,7 @@ fn advance_terminal_bytes_with_commit_hook(
     let graphics_touched = batch.overflowed
         || !batch.events.is_empty()
         || batch.alternate_screen != *context.active_alternate;
-    let sync_pending = processor.sync_timeout().sync_timeout().is_some();
-    apply_sync_dispatch(SyncGraphicsDispatch::Batch(batch), context);
-    if sync_pending {
-        context.extractor.set_graphics_deferred(true);
-    } else {
-        finish_deferred_sync(context);
-    }
+    apply_parsed_graphics(batch, context);
     AdvanceOutcome {
         pruner_key,
         graphics_touched,
@@ -3441,8 +3248,8 @@ fn advance_local_bytes(
     processor: &mut Processor,
     (term, graphics_gate): (&SharedTerm, &Mutex<()>),
     bytes: &[u8],
-    context: &mut SyncGraphicsContext<'_>,
-    mut under_gate: impl FnMut(&mut SyncGraphicsContext<'_>),
+    context: &mut ParseContext<'_>,
+    mut under_gate: impl FnMut(&mut ParseContext<'_>),
     mut between: impl FnMut(&Processor) -> bool,
 ) -> AdvanceOutcome {
     let mut pieces = bytes.chunks(LOCAL_PARSE_PIECE_BYTES);
@@ -3467,42 +3274,27 @@ fn advance_local_bytes(
     outcome.expect("one piece at least")
 }
 
-/// Borrowed state for [`force_sync_update_flush`], which force-applies a
-/// pending DEC 2026 update, prunes image rows evicted by the buffered
-/// mutation, then publishes exactly one redraw.
+/// Borrowed state for [`force_sync_update_flush`], which ends an open DEC
+/// 2026 update and publishes one redraw of the grid it held back.
 struct SyncFlushContext<'a> {
     hold: &'a SyncHold,
     term: &'a SharedTerm,
-    images: &'a Images,
-    graphics_gate: &'a Mutex<()>,
-    image_pruner: &'a mut ImageHistoryPruner,
-    on_graphics: &'a mut dyn for<'term> FnMut(SyncGraphicsDispatch<'term>),
     out_gen: &'a std::sync::atomic::AtomicU64,
     output_wake: &'a OutputWakeGate,
 }
 
+/// End the open update. Its output is already on the grid: the parser
+/// applied it as it arrived, so this only resets the mode, releases the
+/// frame hold and publishes.
 fn force_sync_update_flush(processor: &mut Processor, context: &mut SyncFlushContext<'_>) {
-    let _graphics_guard = context
-        .graphics_gate
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let batch = {
+    {
         let mut term = context
             .term
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        processor.stop_sync_with_markers(&mut *term, &mut |term, id| {
-            (context.on_graphics)(SyncGraphicsDispatch::Marker(term, id));
-        });
-        context
-            .hold
-            .commit(processor.sync_timeout().sync_timeout().is_some());
-        term.take_graphics_events()
-    };
-    (context.on_graphics)(SyncGraphicsDispatch::Batch(batch));
-    context
-        .image_pruner
-        .prune_if_changed(context.term, context.images);
+        processor.stop_sync(&mut *term);
+        context.hold.commit(false);
+    }
     publish_output(context.out_gen, context.output_wake);
 }
 
@@ -7089,8 +6881,9 @@ impl Terminal {
                     }
                     let mut image_pruner = ImageHistoryPruner::default();
                     let mut images_may_exist = false;
-                    let mut deferred_graphics = DeferredGraphicsJournal::new();
-                    deferred_graphics.command_marks = Some(command_marks.clone());
+                    let command_mark_feed = CommandMarkFeed {
+                        command_marks: Some(command_marks.clone()),
+                    };
                     let mut local_output_rx = local_output_rx;
                     let mut pending_local = None;
                     let mut handled_generation = 0;
@@ -7101,56 +6894,9 @@ impl Terminal {
                             break;
                         }
                         let received = {
-                            let mut apply_sync_graphics =
-                                |dispatch: SyncGraphicsDispatch<'_>| {
-                                images_may_exist = true;
-                                let finishes_sync =
-                                    matches!(&dispatch, SyncGraphicsDispatch::Batch(_));
-                                let generation = graphics_reflow_generation
-                                    .load(std::sync::atomic::Ordering::Acquire);
-                                if generation != observed_reflow_generation {
-                                    clear_reflowed_regular_placements(
-                                        &images,
-                                        &relatives,
-                                        &inactive_graphics,
-                                    );
-                                    extractor.clear_reflowed_regular_placements();
-                                    observed_reflow_generation = generation;
-                                }
-                                let mut sync_graphics = SyncGraphicsContext {
-                                    hold: &sync_hold_reader,
-                                    active_alternate: &mut active_alternate,
-                                    deferred: &mut deferred_graphics,
-                                    registries: GraphicsRegistries {
-                                        inactive: &inactive_graphics,
-                                        images: &images,
-                                        virtuals: &virtuals,
-                                        anims: &anims,
-                                        relatives: &relatives,
-                                    },
-                                    actions: GraphicsActionContext {
-                                        inactive: &inactive_graphics,
-                                        images: &images,
-                                        virtuals: &virtuals,
-                                        anims: &anims,
-                                        relatives: &relatives,
-                                        geometry: &shared_geometry,
-                                        proxy: &proxy,
-                                    },
-                                    extractor: &mut extractor,
-                                };
-                                apply_sync_dispatch(dispatch, &mut sync_graphics);
-                                if finishes_sync {
-                                    finish_deferred_sync(&mut sync_graphics);
-                                }
-                            };
                             let mut sync_flush = SyncFlushContext {
                                 hold: &sync_hold_reader,
                                 term: &term,
-                                images: &images,
-                                graphics_gate: &graphics_gate,
-                                image_pruner: &mut image_pruner,
-                                on_graphics: &mut apply_sync_graphics,
                                 out_gen: &out_gen_reader,
                                 output_wake: &output_wake,
                             };
@@ -7164,8 +6910,8 @@ impl Terminal {
                             );
                             let echo = matches!(&input, Some(ParserInput::Echo(..)));
                             if input.is_some() && echo != active_echo {
-                                // A source switch commits its buffered update before
-                                // the other stream can mutate the shared grid. Its VT
+                                // A source switch ends the open update before the
+                                // other stream can mutate the shared grid. Its VT
                                 // and UTF-8 parser state remains independent.
                                 if processor.sync_timeout().sync_timeout().is_some() {
                                     force_sync_update_flush(&mut processor, &mut sync_flush);
@@ -7291,25 +7037,16 @@ impl Terminal {
                                     let chunk = match chunk {
                                         ChunkRef::Raw(_) => return,
                                         ChunkRef::Pass(bytes) | ChunkRef::Terminal(bytes) => {
-                                            let mut sync_graphics = SyncGraphicsContext {
+                                            let mut sync_graphics = ParseContext {
                                                 hold: &sync_hold_reader,
                                                 active_alternate: &mut active_alternate,
-                                                deferred: &mut deferred_graphics,
+                                                marks: &command_mark_feed,
                                                 registries: GraphicsRegistries {
                                                     inactive: &inactive_graphics,
                                                     images: &images,
                                                     virtuals: &virtuals,
                                                     anims: &anims,
                                                     relatives: &relatives,
-                                                },
-                                                actions: GraphicsActionContext {
-                                                    inactive: &inactive_graphics,
-                                                    images: &images,
-                                                    virtuals: &virtuals,
-                                                    anims: &anims,
-                                                    relatives: &relatives,
-                                                    geometry: &shared_geometry,
-                                                    proxy: &proxy,
                                                 },
                                                 extractor,
                                             };
@@ -7332,10 +7069,8 @@ impl Terminal {
                                         Chunk::Pass(_) | Chunk::Terminal(_) => {
                                             unreachable!("handled by slice arm above");
                                         }
-                                        Chunk::DeferredGraphics(graphics) => {
-                                            images_may_exist = true;
-                                            deferred_graphics.defer(&mut processor, graphics);
-                                        }
+                                        // Nothing asks the extractor to defer graphics.
+                                        Chunk::DeferredGraphics(_) => {}
                                         Chunk::ImageQuota(request) => {
                                             images_may_exist = true;
                                             apply_image_quota(
@@ -7363,7 +7098,7 @@ impl Terminal {
                                                 reconcile_named_placement(&images, &virtuals, &relatives, key, PlacementForm::Physical);
                                             }
                                             if let Ok(Some(batch)) = result {
-                                                deferred_graphics.apply_command_mark_events(&batch);
+                                                command_mark_feed.apply_command_mark_events(&batch);
                                                 apply_graphics_batch(
                                                     batch,
                                                     &mut active_alternate,
@@ -7675,8 +7410,8 @@ impl Terminal {
                                             );
                                         }
                                         Chunk::Prompt(kind @ (PromptKind::PromptStart | PromptKind::IntegratedPromptStart(_) | PromptKind::CorrelationDisabledPromptStart)) => {
-                                            deferred_graphics.record_command_mark(
-                                                command_marks::Boundary::PromptStart, &mut processor, &term,
+                                            command_mark_feed.record_command_mark(
+                                                command_marks::Boundary::PromptStart, &term,
                                             );
                                             command_shell.announce(kind);
                                             let prompt_row = if let Ok(t) = term.lock()
@@ -7727,8 +7462,7 @@ impl Terminal {
                                                 command_correlation::CommandMarker::record(
                                                     &command_correlation,
                                                     command_correlation::CommandBoundary::Begin(token),
-                                                    std::time::Instant::now(), &mut processor, &term,
-                                                    &mut deferred_graphics, &proxy,
+                                                    std::time::Instant::now(), &term, &proxy,
                                                 );
                                             }
                                             if let Ok(mut completion) = completion_cell.lock() {
@@ -7748,8 +7482,8 @@ impl Terminal {
                                                 *t = Some(std::time::Instant::now());
                                                 command_shell.command_started();
                                             }
-                                            deferred_graphics.record_command_mark(
-                                                command_marks::Boundary::Begin, &mut processor, &term,
+                                            command_mark_feed.record_command_mark(
+                                                command_marks::Boundary::Begin, &term,
                                             );
                                             // `shell_idle` needs a REAL OutputStart source.
                                             // Prompt marks alone never authorize a
@@ -7776,12 +7510,11 @@ impl Terminal {
                                                     &command_correlation,
                                                     command_correlation::CommandBoundary::End(token,
                                                         command_generation.load(std::sync::atomic::Ordering::Relaxed), code),
-                                                    std::time::Instant::now(), &mut processor, &term,
-                                                    &mut deferred_graphics, &proxy,
+                                                    std::time::Instant::now(), &term, &proxy,
                                                 );
                                             }
-                                            deferred_graphics.record_command_mark(
-                                                command_marks::Boundary::End(code), &mut processor, &term,
+                                            command_mark_feed.record_command_mark(
+                                                command_marks::Boundary::End(code), &term,
                                             );
                                             let started = output_started_at.lock().ok().and_then(|mut t| t.take());
                                             if let Some(started) = started
@@ -7808,8 +7541,8 @@ impl Terminal {
                                         // close-confirm skip never applies. B is not a
                                         // command end, so no CommandFinished is pushed.
                                         Chunk::Prompt(PromptKind::CommandStart) => {
-                                            deferred_graphics.record_command_mark(
-                                                command_marks::Boundary::Cancel, &mut processor, &term,
+                                            command_mark_feed.record_command_mark(
+                                                command_marks::Boundary::Cancel, &term,
                                             );
                                             if let Ok(mut completion) = completion_cell.lock() {
                                                 hide_completion_view_slot(&mut completion);
@@ -7874,25 +7607,16 @@ impl Terminal {
                                 // take `term` between them.
                                 let mut local_stopped = false;
                                 if !from_child {
-                                    let mut sync_graphics = SyncGraphicsContext {
+                                    let mut sync_graphics = ParseContext {
                                         hold: &sync_hold_reader,
                                         active_alternate: &mut active_alternate,
-                                        deferred: &mut deferred_graphics,
+                                        marks: &command_mark_feed,
                                         registries: GraphicsRegistries {
                                             inactive: &inactive_graphics,
                                             images: &images,
                                             virtuals: &virtuals,
                                             anims: &anims,
                                             relatives: &relatives,
-                                        },
-                                        actions: GraphicsActionContext {
-                                            inactive: &inactive_graphics,
-                                            images: &images,
-                                            virtuals: &virtuals,
-                                            anims: &anims,
-                                            relatives: &relatives,
-                                            geometry: &shared_geometry,
-                                            proxy: &proxy,
                                         },
                                         extractor: &mut extractor,
                                     };
