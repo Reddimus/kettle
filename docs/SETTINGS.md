@@ -76,6 +76,22 @@ A compact footer pairs available shortcuts with actions and displays dependency
 notes, pending-restart warnings, and active renderer/GPU details, adapting
 spacing down to 120 px window height.
 
+## Motion
+
+Settings and Kettle's other overlays ease in and out, so you can see where
+they come from. Each one shows on the first frame after your key or click,
+already most of the way in, and takes input at once.
+
+| Surface | Opens (140 ms) | Closes (110 ms) |
+| --- | --- | --- |
+| Settings, confirmation dialogs | Fades in and rises into place; the dim behind it fades in | Fades out and sinks |
+| Command palette and other pickers, context menus | Fades in and drops into place | Fades out and rises |
+| Find bar | Fades in and slides up from the bottom edge | Fades out and slides down |
+| Tabs | A new tab grows in and the others make room | The tabs after it close the gap (140 ms) |
+
+All of them snap when [`reduce-motion`](CONFIG.md#keys) holds motion back:
+`on`, or the system's Reduce Motion under `auto`.
+
 ## What's in the panel
 
 ### Appearance

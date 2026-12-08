@@ -8,6 +8,12 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Changed
 
+- Settings, the command palette and other pickers, context menus, the find
+  bar and confirmation dialogs ease in (140 ms) and out (110 ms) instead of
+  appearing and vanishing at once, and the tab strip reflows when a tab opens
+  or closes. Each shows on the first frame after the key or click, and
+  `reduce-motion` snaps them all.
+
 - Screenshots of translucent windows are faster.
 
 - The desktop notification for ignored config values now lists only the lines

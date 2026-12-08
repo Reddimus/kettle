@@ -597,6 +597,7 @@ using `use super::*;` to share the parent scope:
 | `focus` | focus transitions, focus reports and completion cleanup |
 | `output` | PTY output and lifecycle drains, wake gates, output generations and per-window user events |
 | `redraw`, `scheduling`, `cursor` | overlay/frame construction; redraw deadlines and pacing; cursor blink and native blink layer |
+| `surface_motion` | overlay open/close transitions and the tab strip's reflow, timed with `motion::Transition`; the renderer applies each surface's `Overlay::motion` reveal (opacity, offset) after layout, so hit tests and accessibility see the settled surface |
 | `gpu_recovery` | GPU loss, renderer recovery and initialization watchdogs |
 | `notifications`, `recording` | bell, desktop and input-rejection notices; recording output, status and shutdown |
 | `clipboard`, `paste` | OSC 52 policy and channels; text, file and screenshot pastes, queue and receipts |
