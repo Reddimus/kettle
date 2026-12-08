@@ -142,24 +142,29 @@ fn rects_overlap(a: kettle_render::Rect4, b: kettle_render::Rect4) -> bool {
 
 /// Focused windows receive a toast. Otherwise track the desktop send so a
 /// failure can return to the originating window.
+///
+/// An `immediate` notice answers something the user just did, such as a
+/// refused paste into the search bar. A toast waits while an overlay covers
+/// the terminal, so with one open such a notice goes to the desktop now;
+/// a failed send still comes back as a toast once the overlay closes.
 pub(super) fn dispatch_notification(
     windows: &mut std::collections::BTreeMap<u64, WindowState>,
     mut current: Option<&mut WindowState>,
     pending: &mut PendingDesktop,
     delivery: Delivery,
+    immediate: bool,
     send_desktop: impl FnOnce(u64, &str, &str) -> bool,
 ) {
     let origin = delivery.source.window;
+    let toasts_here = |ws: &&WindowState| {
+        ws.window_focused
+            && (!immediate || (terminal_surface_available(ws) && !non_search_modal(ws)))
+    };
     let focused = current
         .as_deref()
-        .filter(|ws| ws.window_focused)
+        .filter(toasts_here)
         .map(|ws| ws.seq)
-        .or_else(|| {
-            windows
-                .values()
-                .find(|ws| ws.window_focused)
-                .map(|ws| ws.seq)
-        });
+        .or_else(|| windows.values().find(toasts_here).map(|ws| ws.seq));
     match route(focused) {
         Route::Toast(window) => {
             queue_notification_toast(windows, current, window, delivery);
@@ -218,7 +223,7 @@ impl App {
             .notification_router
             .admit(source, message, std::time::Instant::now())
         {
-            Admission::Deliver(delivery) => self.deliver_notification(Some(ws), delivery),
+            Admission::Deliver(delivery) => self.deliver_notification(Some(ws), delivery, false),
             Admission::Repeat { source, digest } => {
                 for window in std::iter::once(&mut *ws).chain(self.windows.values_mut()) {
                     if window.notification_toasts.repeat(source, digest) {
@@ -238,7 +243,7 @@ impl App {
     /// Show held notifications whose source's cooldown has ended.
     pub(super) fn deliver_due_notifications(&mut self, now: std::time::Instant) {
         for delivery in self.notification_router.take_due(now) {
-            self.deliver_notification(None, delivery);
+            self.deliver_notification(None, delivery, false);
         }
     }
 
@@ -259,11 +264,16 @@ impl App {
         });
         if let Some(ws) = origin {
             let delivery = Delivery::from_kettle(ws.seq, message);
-            self.deliver_notification(current, delivery);
+            self.deliver_notification(current, delivery, true);
         }
     }
 
-    fn deliver_notification(&mut self, current: Option<&mut WindowState>, mut delivery: Delivery) {
+    fn deliver_notification(
+        &mut self,
+        current: Option<&mut WindowState>,
+        mut delivery: Delivery,
+        immediate: bool,
+    ) {
         if delivery.label.is_none() {
             let origin = delivery.source.window;
             delivery.label = match current.as_deref() {
@@ -277,6 +287,7 @@ impl App {
             current,
             &mut self.notification_pending,
             delivery,
+            immediate,
             crate::queue_tracked_desktop_notification,
         );
     }

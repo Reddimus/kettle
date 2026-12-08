@@ -31,7 +31,7 @@ fn refused_paste_notification_uses_the_shared_routes() {
     let src = production_source();
     let notice = production_fn(&src, "notify_input_refused");
     assert!(notice.contains("Message::new("));
-    assert!(notice.contains("self.deliver_notification(current, delivery)"));
+    assert!(notice.contains("self.deliver_notification(current, delivery, true)"));
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn refused_paste_notification_toasts_or_falls_back_to_its_window() {
     let mut windows = BTreeMap::from([(1, other)]);
     let mut ws = WindowState::new(2, Mux::new());
     let mut pending = PendingDesktop::default();
-    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), |_, _, _| {
+    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), true, |_, _, _| {
         panic!("a focused window must receive the toast directly");
     });
     let toast = ws.notification_toasts.visible().unwrap();
@@ -60,10 +60,19 @@ fn refused_paste_notification_toasts_or_falls_back_to_its_window() {
     assert_eq!(toast.label.as_deref(), Some("Kettle"));
     assert!(windows[&1].notification_toasts.is_empty());
 
+    // A toast waits while search covers the terminal, so a paste refused
+    // into the search bar goes to the desktop now. A failed send comes
+    // back as a toast, shown once search closes.
+    ws.notification_toasts.dismiss();
+    ws.search.open = true;
+    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), true, |_, _, _| false);
+    assert_eq!(ws.notification_toasts.visible().unwrap().message.body, body);
+    ws.search.open = false;
+
     ws.notification_toasts.dismiss();
     ws.window_focused = false;
     let mut sent = None;
-    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), |id, sent_title, sent_body| {
+    dispatch_notification(&mut windows, Some(&mut ws), &mut pending, refused(), true, |id, sent_title, sent_body| {
         assert_eq!((sent_title, sent_body), (title, body));
         sent = Some(id);
         true
@@ -87,7 +96,7 @@ fn program_notifications_pass_the_router_before_any_route() {
     let notify = production_fn(&src, "notify_from_program");
     let sanitize = notify.find("Message::new(title, body)").expect("sanitized");
     let admit = notify.find(".admit(source, message,").expect("admitted");
-    let deliver = notify.find("self.deliver_notification(Some(ws), delivery)").unwrap();
+    let deliver = notify.find("self.deliver_notification(Some(ws), delivery, false)").unwrap();
     assert!(sanitize < admit && admit < deliver);
     assert!(!notify.contains("queue_tracked_desktop_notification"));
     assert!(!notify.contains("fire_notify"));
