@@ -3835,8 +3835,7 @@ impl Default for Config {
             font_family_italic: None,
             font_family_bold_italic: None,
             font_size: DEFAULT_FONT_SIZE,
-            // TokyoNight Night is the shipped default theme. An unknown theme
-            // name falls back to Catppuccin Mocha (`Theme::default`) instead.
+            // TokyoNight Night is the shipped default theme.
             theme_name: "TokyoNight Night".to_string(),
             theme: Theme::by_name("TokyoNight Night"),
             theme_overrides: ThemeOverrides::default(),
@@ -4880,17 +4879,10 @@ impl Config {
                     keybinds::parse_trigger(t.trim()).is_some()
                         && (keybinds::is_unbind_token(act) || Action::from_name(a).is_some())
                 }),
-                // An unknown `theme = …` name silently falls back to Catppuccin
-                // Mocha (`Theme::default`). Surface the typo so a user copying a
-                // theme name from another terminal's config sees that it's not
-                // in the bundled set (~512 themes including every Ghostty
-                // default). The match is case-insensitive, like
-                // `Theme::by_name`. (Empty values are skipped above.)
-                "theme" => {
-                    // `find_name` compares with `eq_ignore_ascii_case`, so there
-                    // is no per-name String allocation over the ~512 bundled
-                    // themes.
-                    Theme::find_name(v.trim()).is_some()
+                // The parser skips unknown theme names. Report them so the
+                // user can correct the ignored assignments.
+                "theme" | "light-theme" | "light_theme" | "dark-theme" | "dark_theme" => {
+                    Theme::find_name(v).is_some()
                 }
                 // A malformed `theme-schedule` (bad HH:MM, bad mode word,
                 // missing comma) makes `parse_theme_schedule` return None and
@@ -4913,10 +4905,6 @@ impl Config {
                         | "busy-or-multiple"
                         | "busy_or_multiple"
                 ),
-                // The resolver falls back for an unknown light/dark theme.
-                "light-theme" | "light_theme" | "dark-theme" | "dark_theme" => {
-                    Theme::find_name(v.trim()).is_some()
-                }
                 // Enum keys whose apply arm has a
                 // `_ => DefaultVariant` fallthrough — a typo silently took the
                 // default with no warning. Validate against the explicit variant
@@ -5338,11 +5326,12 @@ impl Config {
         // canonical key vs Terminator-spelled alias.
         let mut explicit_canonical_bell = false;
         let entries = parse::parse(text);
-        // An existing fixed theme remains fixed unless its mode is explicitly set.
+        // Preserve fixed mode for bundled themes and existing blank assignments.
         // Named Terminator palettes are another spelling of a fixed theme.
-        let has_theme = entries.iter().any(|entry| {
-            entry.key == "theme"
-                || (entry.key == "palette" && named_palette_theme(&entry.value).is_some())
+        let has_theme = entries.iter().any(|entry| match entry.key.as_str() {
+            "theme" => entry.value.trim().is_empty() || Theme::find_name(&entry.value).is_some(),
+            "palette" => named_palette_theme(&entry.value).is_some(),
+            _ => false,
         });
         let has_theme_mode = entries
             .iter()
@@ -5423,10 +5412,9 @@ impl Config {
                     }
                 }
                 "theme" => {
-                    // An empty value keeps the current theme.
-                    if !e.value.trim().is_empty() {
-                        cfg.theme = Theme::by_name(&e.value);
-                        cfg.theme_name = Theme::name_or_fallback(&e.value).to_string();
+                    if let Some(canonical) = Theme::find_name(&e.value) {
+                        cfg.theme = Theme::by_name(canonical);
+                        cfg.theme_name = canonical.to_string();
                     }
                 }
                 "background" | "background-color" | "background_color" => {
@@ -6320,15 +6308,11 @@ impl Config {
                 "light-theme" | "light_theme" => {
                     if let Some(canonical) = Theme::find_name(&e.value) {
                         cfg.light_theme = canonical.to_string();
-                    } else if !e.value.trim().is_empty() {
-                        cfg.light_theme = e.value.trim().to_string();
                     }
                 }
                 "dark-theme" | "dark_theme" => {
                     if let Some(canonical) = Theme::find_name(&e.value) {
                         cfg.dark_theme = canonical.to_string();
-                    } else if !e.value.trim().is_empty() {
-                        cfg.dark_theme = e.value.trim().to_string();
                     }
                 }
                 "icon-bell" | "icon_bell" => {
@@ -8028,36 +8012,92 @@ cell-height = 1.2\n";
 
     #[test]
     fn theme_name_matches_the_actually_loaded_palette() {
-        // `theme_name` must match the palette actually loaded. `Theme::by_name`
-        // falls back silently, so storing the raw value would make
-        // `--check-config` print `theme: TokyoNitght Night` while the runtime
-        // uses another palette. A match stores the canonical bundled name
-        // (with its original casing); a miss stores "Catppuccin Mocha", the
-        // fallback palette's name.
-        //
-        // Case-insensitive input → canonical-casing output.
-        let c = Config::parse_text("theme = tokyonight night\n");
-        assert_eq!(c.theme_name, "TokyoNight Night");
-        assert_eq!(c.theme.background, Rgb::new(0x1a, 0x1b, 0x26));
-        // Different real theme — verify by_name + name agree.
-        let c = Config::parse_text("theme = Dracula\n");
-        assert_eq!(c.theme_name, "Dracula");
-        // Case-insensitive match returns canonical casing.
-        let c = Config::parse_text("theme = dracula\n");
-        assert_eq!(c.theme_name, "Dracula", "case-insensitive → canonical case");
-        // Typo: no bundled theme matches. cfg.theme falls back to
-        // Theme::default() (Catppuccin Mocha), and cfg.theme_name is set to
-        // "Catppuccin Mocha" so the diagnostic agrees with the runtime
-        // palette. The malformed-value warning still surfaces the typo.
-        let c = Config::parse_text("theme = TokyoNitght Night\n");
-        assert_eq!(c.theme_name, "Catppuccin Mocha");
-        assert_eq!(c.theme.background, Rgb::new(0x1e, 0x1e, 0x2e));
-        // And the diagnostic still flags it.
-        let malformed = Config::detect_malformed_values("theme = TokyoNitght Night\n");
-        assert!(
-            malformed.iter().any(|m| m.contains("TokyoNitght")),
-            "typo'd theme should surface as malformed: {malformed:?}"
+        for (input, canonical) in [
+            ("tokyonight night", "TokyoNight Night"),
+            ("dracula", "Dracula"),
+        ] {
+            let cfg = Config::parse_text(&format!("theme = {input}\n"));
+            let theme = Theme::by_name(canonical);
+            assert_eq!(cfg.theme_name, canonical);
+            assert_eq!(cfg.theme.background, theme.background);
+            assert_eq!(cfg.theme.palette, theme.palette);
+        }
+    }
+
+    #[test]
+    fn unknown_theme_keeps_the_earlier_fixed_theme() {
+        let text = "theme = dracula\ntheme = Nope\n";
+        let (cfg, _) = Config::parse_collect(text);
+        assert_eq!(Config::detect_malformed_values(text), ["theme = \"Nope\""]);
+        assert_eq!(cfg.theme_name, "Dracula");
+        assert_eq!(cfg.theme.palette, Theme::by_name("Dracula").palette);
+    }
+
+    #[test]
+    fn unknown_theme_keeps_the_dark_appearance_theme() {
+        for text in [
+            "dark-theme = dracula\ntheme = Nope",
+            "theme = Nope\ndark-theme = dracula",
+        ] {
+            let mut cfg = Config::parse_text(text);
+            assert_eq!(Config::detect_malformed_values(text), ["theme = \"Nope\""]);
+            cfg.resolve_theme_mode(Some(true));
+            assert_eq!(cfg.theme_name, "Dracula", "{text}");
+            assert_eq!(
+                cfg.theme.palette,
+                Theme::by_name("Dracula").palette,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_theme_keeps_the_light_appearance_theme() {
+        for text in [
+            "light-theme = dracula\ntheme = Nope",
+            "theme = Nope\nlight-theme = dracula",
+        ] {
+            let mut cfg = Config::parse_text(text);
+            assert_eq!(Config::detect_malformed_values(text), ["theme = \"Nope\""]);
+            cfg.resolve_theme_mode(Some(false));
+            assert_eq!(cfg.theme_name, "Dracula", "{text}");
+            assert_eq!(
+                cfg.theme.palette,
+                Theme::by_name("Dracula").palette,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_theme_alone_keeps_the_shipped_default() {
+        let text = "theme = Nope\n";
+        let cfg = Config::parse_text(text);
+        assert_eq!(Config::detect_malformed_values(text), ["theme = \"Nope\""]);
+        assert_eq!(cfg.theme_name, "TokyoNight Night");
+        assert_eq!(
+            cfg.theme.palette,
+            Theme::by_name("TokyoNight Night").palette
         );
+    }
+
+    #[test]
+    fn unknown_theme_for_an_appearance_keeps_the_earlier_choice() {
+        for (key, os_dark) in [("dark-theme", true), ("light-theme", false)] {
+            let text = format!("{key} = dracula\n{key} = Nope\n");
+            let mut cfg = Config::parse_text(&text);
+            assert_eq!(
+                Config::detect_malformed_values(&text),
+                [format!("{key} = \"Nope\"")]
+            );
+            cfg.resolve_theme_mode(Some(os_dark));
+            assert_eq!(cfg.theme_name, "Dracula", "{text}");
+            assert_eq!(
+                cfg.theme.palette,
+                Theme::by_name("Dracula").palette,
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -11314,17 +11354,13 @@ split_horiz = <Control><Shift>j
 
     #[test]
     fn detect_malformed_values_catches_unknown_theme_name() {
-        // `Theme::by_name` silently falls back to the built-in Catppuccin
-        // Mocha palette on unknown names, so a theme name copied from another
-        // terminal's config (Alacritty's `colors.theme = my-theme`) must be
-        // flagged.
         let bad = Config::detect_malformed_values(
             "theme = NonExistentTheme\n\
              theme = also fake\n",
         );
         assert_eq!(bad.len(), 2, "both unknown themes flagged: {bad:?}");
         assert!(bad.iter().any(|b| b.contains("NonExistentTheme")));
-        // Bundled themes pass (case-insensitive — `by_name` is too).
+        // Bundled themes match case-insensitively.
         let ok = Config::detect_malformed_values(
             "theme = TokyoNight Night\n\
              theme = tokyonight night\n\
@@ -12648,34 +12684,41 @@ split_horiz = <Control><Shift>j
     }
 
     #[test]
-    fn unknown_theme_mode_names_keep_the_diagnostic_and_name_the_fallback() {
-        let fallback = Theme::default();
-        for (text, os_dark, key) in [
-            ("dark-theme = Nope", None, "dark-theme"),
-            ("theme-mode = dark\ndark-theme = Nope", None, "dark-theme"),
+    fn unknown_theme_mode_names_keep_the_appearance_defaults() {
+        for (text, os_dark, key, expected) in [
+            ("dark-theme = Nope", None, "dark-theme", "TokyoNight Night"),
+            (
+                "theme-mode = dark\ndark-theme = Nope",
+                None,
+                "dark-theme",
+                "TokyoNight Night",
+            ),
             (
                 "theme-mode = light\nlight-theme = Nope",
                 None,
                 "light-theme",
+                "Kettle Day",
             ),
             (
                 "theme-mode = auto\nlight-theme = Nope",
                 Some(false),
                 "light-theme",
+                "Kettle Day",
             ),
         ] {
             let mut cfg = Config::parse_text(text);
             if os_dark.is_some() {
                 cfg.resolve_theme_mode(os_dark);
             }
-            assert_eq!(cfg.theme.palette, fallback.palette, "{text}");
-            assert_eq!(cfg.theme.background, fallback.background, "{text}");
-            assert_eq!(cfg.theme.accent, fallback.accent, "{text}");
+            let theme = Theme::by_name(expected);
+            assert_eq!(cfg.theme.palette, theme.palette, "{text}");
+            assert_eq!(cfg.theme.background, theme.background, "{text}");
+            assert_eq!(cfg.theme.accent, theme.accent, "{text}");
             assert_eq!(
                 Config::detect_malformed_values(text),
                 [format!("{key} = \"Nope\"")]
             );
-            assert_eq!(cfg.theme_name, "Catppuccin Mocha", "{text}");
+            assert_eq!(cfg.theme_name, expected, "{text}");
         }
     }
 
@@ -12709,6 +12752,7 @@ split_horiz = <Control><Shift>j
             Config::default(),
             Config::parse_text(""),
             Config::parse_text("font-size = 16"),
+            Config::parse_text("theme = typo"),
         ] {
             assert_eq!(cfg.theme_mode, ThemeMode::Auto);
             assert_eq!(cfg.light_theme, "Kettle Day");
@@ -12727,7 +12771,6 @@ split_horiz = <Control><Shift>j
             "theme = Dracula",
             "theme = TokyoNight Day",
             "theme = ",
-            "theme = typo",
             "palette = tokyonight_night",
         ] {
             let mut cfg = Config::parse_text(text);
@@ -13253,12 +13296,8 @@ split_horiz = <Control><Shift>j
         );
         assert_eq!(cfg.light_theme, "TokyoNight Day");
         assert_eq!(cfg.dark_theme, "TokyoNight Night");
-        // Unknown user-typed theme name stored verbatim (trimmed).
-        // (kettle's runtime fallback in `Theme::by_name` will land
-        // on the default theme, but storing the user's literal
-        // string preserves the surface for --check-config diagnostics.)
         let cfg = Config::parse_text("light-theme =   my-custom-fork  \n");
-        assert_eq!(cfg.light_theme, "my-custom-fork");
+        assert_eq!(cfg.light_theme, "Kettle Day");
         // An empty or whitespace-only value is ignored (the default is the
         // default side), so a later `light-theme = ` doesn't clear an
         // earlier value.

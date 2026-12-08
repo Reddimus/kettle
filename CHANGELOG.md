@@ -33,9 +33,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   diagnostic, so `kettle --check-config` reported no issues. It is now
   reported as `missing key`, like a line with no `=`.
 - With an unknown `dark-theme` or `light-theme` name, `kettle --check-config`
-  showed the typo as the active theme while Kettle drew Catppuccin Mocha,
-  the fallback. It now shows Catppuccin Mocha, as it already did for an
-  unknown `theme`.
+  now shows the theme Kettle actually draws.
+- Kettle ignores misspelt theme names in the config and keeps the earlier theme.
 - DECRQM for synchronized output (`CSI ? 2026 $ p`) always answered `2`
   (reset). A query made inside an open update now answers `1` (set). Kettle
   still answers it when the update ends, or after the 150 ms timeout, together
