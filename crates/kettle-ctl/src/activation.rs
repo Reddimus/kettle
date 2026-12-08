@@ -1104,7 +1104,7 @@ mod tests {
     #[test]
     fn architecture_documents_the_activation_actions() {
         let architecture = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/ARCHITECTURE.md"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/architecture/multi-window.md"),
         )
         .unwrap();
         let paragraph = architecture

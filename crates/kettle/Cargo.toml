@@ -26,8 +26,8 @@ workspace = true
 
 [features]
 # Spans on the path from PTY output to a presented frame, recorded to a
-# Chrome trace with `KETTLE_TRACE=<path>`; see docs/PERFORMANCE.md
-# ("Profiling"). Never in a release build.
+# Chrome trace with `KETTLE_TRACE=<path>`; see
+# docs/performance/profiling.md. Never in a release build.
 profiling = ["dep:tracing", "kettle-ui/profiling"]
 
 [dependencies]

@@ -4,7 +4,7 @@
 # scripts/perf/gate-baseline.json. Callgrind counts are the same on every run
 # of the same binary, so the gate holds a tolerance of a few percent on a
 # shared runner; wall-clock time is reported beside them but never gated.
-# docs/TESTING.md ("Performance gate") explains the tolerances and how to
+# docs/testing/performance-gate.md explains the tolerances and how to
 # refresh the baseline.
 #
 # Not a required check. It runs when a change touches the measured crates,

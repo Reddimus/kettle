@@ -582,7 +582,8 @@ Appearance. Captured from the cut's release build with `kettle ctl
 screenshot`, the row sits under "Cursor blink" and reads `10s` by default.
 With `cursor-blink = false` and `cursor-blink-timeout = 0` it is dimmed and
 reads `never`. The blink itself was measured live: a focused idle window stops
-drawing after the timeout, as recorded in PERFORMANCE.md.
+drawing after the timeout, as recorded in
+[4.x measurements](performance/v4.md).
 
 `just gauntlet-strict` passed on the cut, and so did 15 of the 17 macOS native
 gates: `icons-check-required`, `package-templates`, `update-manifest-test`,

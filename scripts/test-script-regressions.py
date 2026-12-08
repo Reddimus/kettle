@@ -924,7 +924,7 @@ elif 'list_tabs' in args:
 
 class ControlRegistryIsolationTests(unittest.TestCase):
     """Smokes keep the Kettles they start out of the account's own control
-    registry directory (docs/TESTING.md)."""
+    registry directory (docs/testing/gates.md)."""
 
     # Shared harnesses whose Kettle launches isolate the registry.
     HARNESSES = ('check-live-ui-smoke.py', 'check-modal-shortcuts.py')

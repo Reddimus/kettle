@@ -4,7 +4,8 @@
 //! [`detect_remote_with`] and [`RemoteScanner`] walk a pane's process tree for
 //! them, and [`clone_session_command`] builds the command of the menu item
 //! that reconnects to a detected session; the UI words that item. See
-//! docs/ARCHITECTURE.md, Terminator-parity subsystems, for integration.
+//! docs/architecture/subsystems.md, Terminator-parity subsystems, for
+//! integration.
 
 // Unsafe code is confined to the macOS libproc walk in `macos.rs`, which
 // allows it for that module alone.
