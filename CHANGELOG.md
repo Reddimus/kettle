@@ -28,6 +28,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 - On macOS the quick terminal's first show waited 300 ms before it started
   to slide in. It now starts at once.
+- Kettle refuses OSC 8 hyperlinks with a C0 control byte in the address (#1081).
 - Kettle refuses hyperlinks with invalid UTF-8 in their addresses instead of
   opening a rewritten address.
 - In Settings, `Ctrl+d` then `Ctrl+u` returns to the row you started on.
