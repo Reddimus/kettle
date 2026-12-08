@@ -2,7 +2,7 @@
 # builds, lockfile and audits never include libFuzzer; its own lockfile pins
 # what a fuzz run builds. Run by .github/workflows/fuzz.yml on a pinned
 # nightly (cargo fuzz needs one), on the schedule fuzz/targets.json gives
-# each target; see docs/TESTING.md.
+# each target; see docs/testing/fuzzing.md.
 [package]
 name = "kettle-fuzz"
 version = "0.0.0"

@@ -917,7 +917,7 @@ def main() -> int:
             parser.error("--runs takes 1 to 20")
         # Kettle and every `kettle ctl` here share one environment, so they meet
         # in its registry and need no alias: keep the run out of the control
-        # registry directory the OS names for this account (docs/TESTING.md).
+        # registry directory the OS names for this account (docs/testing/gates.md).
         os.environ.setdefault("KETTLE_TEST_OS_CTL_DIR", "none")
         return run(args)
     capture = load(Path(args.dir))

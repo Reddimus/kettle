@@ -48,7 +48,7 @@ just gauntlet
 
 Run `just gauntlet-strict` for release or supply-chain edits (CI also checks
 MSRV (Rust 1.95) and native desktop gates; see
-[Testing](docs/TESTING.md#what-strict-and-full-mean)). Always state which native,
+[Testing](docs/testing/gates.md#what-strict-and-full-mean)). Always state which native,
 GPU, or UI checks actually ran and any skipped legs with their reasons.
 
 ## Pull request checklist
@@ -104,7 +104,7 @@ See [Architecture](docs/ARCHITECTURE.md) for invariants across crate boundaries.
   ```
   Commit source and generated assets together
   ([macOS packaging](packaging/macos/README.md) and
-  [Icon validation](docs/TESTING.md#supply-chain-fixture-gates)).
+  [Icon validation](docs/testing/supply-chain.md#supply-chain-fixture-gates)).
 
 ## Releasing
 

@@ -249,7 +249,7 @@ def main() -> int:
 
     # Kettle and every `kettle ctl` here share one environment, so they meet
     # in its registry and need no alias: keep the run out of the control
-    # registry directory the OS names for this account (docs/TESTING.md).
+    # registry directory the OS names for this account (docs/testing/gates.md).
     os.environ.setdefault("KETTLE_TEST_OS_CTL_DIR", "none")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kettle-live-probes-") as tmp:

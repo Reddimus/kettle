@@ -1,6 +1,6 @@
 # Slow checks that point at work rather than gate merges: line coverage, a
 # weekly slice of mutation testing, and AddressSanitizer over native
-# lifecycle tests. docs/TESTING.md explains how to read each one.
+# lifecycle tests. docs/testing/ci.md explains how to read each one.
 #
 # Runs weekly and on demand. It also runs when this file changes, with a tiny
 # mutation slice, so a change to the jobs is exercised before it merges.

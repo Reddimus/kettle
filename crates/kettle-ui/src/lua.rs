@@ -13,7 +13,7 @@
 //! Lua can't mutate App state directly, so `send_text`, `exec_action`,
 //! `notify` and `set_theme` queue a [`LuaCommand`] that the App drains after
 //! the Lua call returns. See docs/PLUGINS.md for the Lua API and
-//! docs/ARCHITECTURE.md, Plugin system, for integration.
+//! docs/architecture/subsystems.md, Plugin system, for integration.
 
 use anyhow::{Context, Result};
 use mlua::Lua;

@@ -3,7 +3,7 @@
 //! Draw order is part of the contract: backgrounds and chrome, inline images,
 //! pane text, scrollbars, then menu chrome and text. Changing
 //! it can break transparency, clipping, or overlay readability. See
-//! `docs/ARCHITECTURE.md` for the full pipeline.
+//! `docs/architecture/rendering.md` for the full pipeline.
 //!
 //! [`capture_png`] renders an offscreen representative frame;
 //! [`offscreen_selftest`] validates shader and pipeline creation without a

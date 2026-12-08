@@ -1,5 +1,5 @@
 # Intentional esctest2 policy exceptions. Every implemented feature must pass.
-# `just conformance-esctest` fails whenever this set changes; docs/TESTING.md
+# `just conformance-esctest` fails whenever this set changes; docs/testing/conformance.md
 # explains the fixed geometry, identity, hardware, colour and disclosure policies.
 
 [DA and DA2 identify Kettle, not xterm]

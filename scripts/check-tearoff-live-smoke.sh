@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live-desktop regression guard for the REAL tear-off gesture. No ctl-driven
 # smoke can reach it, because `maybe_tear_off`/re-dock are wired only into
-# native winit pointer events (see docs/TESTING.md). Drives xdotool (XTEST)
+# native winit pointer events (see docs/testing/live-ui-smokes.md). Drives xdotool (XTEST)
 # against a real X11 session, same precedent as scripts/menu-screenshot.sh,
 # and asserts these GNOME/Mutter failure modes stay fixed:
 #   1. the torn window FOLLOWS the pointer (no mid-air freeze when the
@@ -20,7 +20,7 @@ set -euo pipefail
 KETTLE="${KETTLE_BIN:-kettle}"
 # Kettle and every `kettle ctl` here share one environment, so they meet in
 # its registry and need no alias: keep the run out of the control registry
-# directory the OS names for this account (docs/TESTING.md).
+# directory the OS names for this account (docs/testing/gates.md).
 export KETTLE_TEST_OS_CTL_DIR="${KETTLE_TEST_OS_CTL_DIR:-none}"
 TIMEOUT="${KETTLE_TEAROFF_TIMEOUT:-25}"
 

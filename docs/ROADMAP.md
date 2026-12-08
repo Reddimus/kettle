@@ -18,7 +18,7 @@ multi-window isolation.
 The UI-state gate has headless path-safety and injected geometry fixtures,
 Linux matrix capture/comparison through a private headless Weston GL/llvmpipe
 runner with bundled-font and adapter provenance, and a macOS matrix geometry
-CI step; see [Testing](TESTING.md#ui-states). The initial 80 Linux baselines come
+CI step; see [Testing](testing/ui-states.md#ui-states). The initial 80 Linux baselines come
 from hosted CI run 42383598778; [their provenance](../tests/ui-states/README.md) records the exact
 source, binary, fonts, renderer and cleanup. CI now compares captures with those
 baselines. This private headless Weston gate does not establish native GNOME or

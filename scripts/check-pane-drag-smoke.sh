@@ -16,7 +16,7 @@ set -euo pipefail
 KETTLE="${KETTLE_BIN:-kettle}"
 # Kettle and every `kettle ctl` here share one environment, so they meet in
 # its registry and need no alias: keep the run out of the control registry
-# directory the OS names for this account (docs/TESTING.md).
+# directory the OS names for this account (docs/testing/gates.md).
 export KETTLE_TEST_OS_CTL_DIR="${KETTLE_TEST_OS_CTL_DIR:-none}"
 TIMEOUT="${KETTLE_PANE_DRAG_TIMEOUT:-20}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
