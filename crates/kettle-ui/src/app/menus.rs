@@ -2102,14 +2102,19 @@ impl App {
                 ws.context_menu.as_ref().map(|m| {
                     let (_, panel_h) =
                         context_menu_content_geometry(&m.items, panel_h, row_h, sep_h);
-                    let visible =
-                        count_rows_fitting(&m.items, m.scroll_offset, panel_h, row_h, sep_h);
-                    let (page, half) = crate::list_keys::page_rows(visible);
-                    let (rows, dir) = match to {
-                        ListMove::PageDown => (page, 1),
-                        ListMove::PageUp => (page, -1),
-                        ListMove::HalfDown => (half, 1),
-                        _ => (half, -1),
+                    let half = matches!(to, ListMove::HalfDown | ListMove::HalfUp);
+                    let rows = context_menu_page_step(
+                        &m.items,
+                        m.scroll_offset,
+                        panel_h,
+                        row_h,
+                        sep_h,
+                        half,
+                    );
+                    let dir = if matches!(to, ListMove::PageDown | ListMove::HalfDown) {
+                        1
+                    } else {
+                        -1
                     };
                     half_page_menu_target(&m.items, m.highlight, rows, dir)
                 })
@@ -3042,6 +3047,22 @@ pub(super) fn count_rows_fitting(
         count += 1;
     }
     count
+}
+
+pub(super) fn context_menu_page_step(
+    items: &[ContextMenuItem],
+    offset: usize,
+    panel_h: f32,
+    row_h: f32,
+    sep_h: f32,
+    half: bool,
+) -> usize {
+    // Separators are shorter than items, so the visible count can change
+    // as the menu scrolls. Use the first page for both half-page directions.
+    let start = if half { 0 } else { offset };
+    let visible = count_rows_fitting(items, start, panel_h, row_h, sep_h);
+    let (page, half_page) = crate::list_keys::page_rows(visible);
+    if half { half_page } else { page }
 }
 
 fn context_menu_item_height(item: &ContextMenuItem, row_h: f32, sep_h: f32) -> f32 {

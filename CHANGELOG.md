@@ -20,6 +20,7 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- In Settings, `Ctrl+d` then `Ctrl+u` returns to the row you started on.
 - Settings search clears the previous row's footer note and accessible Reset
   label when the query matches nothing.
 - Control requests to a pane held open after its process exits now return
