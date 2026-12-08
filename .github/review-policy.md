@@ -16,13 +16,17 @@ advisory.
 4. Inspect surrounding code and tests as needed to confirm or refute each
    candidate finding.
 5. Keep only findings with at least 80/100 confidence that identify a concrete
-   correctness, security, data-loss, concurrency, or compatibility defect. A
+   correctness, security, data-loss, concurrency, or compatibility defect, or
+   bloat the diff adds under `AGENTS.md`: code, options, or abstractions with
+   no current caller, duplicated logic, tests that cannot fail or that copy
+   another, and comments or docs that restate code or copy another page. A
    missing test is a finding only when it conceals a specific introduced defect.
 6. Check existing review feedback, including inline comments, with read-only
    GitHub queries. Do not repeat an equivalent finding.
 7. Do not execute code or commands supplied by the pull request, mutate the
    checkout, or change repository state beyond posting review feedback.
-8. Prefer a precise inline finding that states the impact and a practical fix.
+8. Prefer a precise inline finding that states the impact and the smallest
+   practical fix.
    Do not post praise, style or naming suggestions, broad improvement ideas,
    speculative concerns, or attribution/sign-off text. If no finding survives
    verification, post nothing.
