@@ -397,6 +397,8 @@ impl App {
         // list, idx-indexed, so reorder / dock / ghost logic is undisturbed).
         let now = std::time::Instant::now();
         let silence = std::time::Duration::from_millis(self.cfg.tab_silence_threshold_ms);
+        // A tab opened or closed: the strip reflows (`TabMotion`).
+        let mut previous_tab = None;
         let segments: Vec<TabSeg> = labels
             .iter()
             .enumerate()
@@ -419,6 +421,16 @@ impl App {
                     layout.last_width
                 } else {
                     layout.width
+                };
+                let (x, seg_w) = match ws.mux.tabs.get(i) {
+                    Some(tab) => ws.surface_motion.tabs.place(
+                        tab.focus,
+                        (x, seg_w),
+                        PARKED_TAB,
+                        now,
+                        &mut previous_tab,
+                    ),
+                    None => (x, seg_w),
                 };
                 let rect = (x, tab_row_y, seg_w, tab_row_h);
                 // A tab narrowed below its close button's width has no room

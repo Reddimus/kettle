@@ -292,6 +292,11 @@ mod present;
 
 mod quad;
 
+mod reveal;
+#[cfg(test)]
+mod reveal_frame_tests;
+pub use reveal::{OverlayMotion, Reveal};
+use reveal::{reveal_quads, reveal_surfaces, reveal_text, run_color};
 mod rounded_surface;
 mod update_toast;
 
@@ -2818,8 +2823,12 @@ impl Renderer {
         self.search_editor_stops.clear();
         self.search_editor_clusters.clear();
         self.search_editor_rtl = false;
-        if overlay.confirm_dialog.is_none()
-            && overlay.text_field.is_none()
+        // A dialog or text field that is closing no longer hides the bar.
+        let confirm_live = overlay.confirm_dialog.is_some() && !overlay.motion.confirm.closing;
+        let text_field_live = overlay.text_field.is_some() && !overlay.motion.text_field.closing;
+        let search_quads_start = quads.len();
+        if !confirm_live
+            && !text_field_live
             && let Some(search) = overlay.search.as_ref()
         {
             let cw = self.overlay_text_cell_width();
@@ -3041,10 +3050,12 @@ impl Renderer {
             }
         }
 
+        reveal_quads(&mut quads[search_quads_start..], overlay.motion.search);
+
         let field_layout = overlay
             .text_field
             .as_ref()
-            .filter(|_| overlay.confirm_dialog.is_none())
+            .filter(|_| !confirm_live)
             .map(|field| {
                 let cw = self.overlay_text_cell_width();
                 let layout = text_field::prepare_text_field(
@@ -3669,6 +3680,8 @@ impl Renderer {
             self.context_menu_description_buffers.truncate(row_count);
             self.context_menu_description_texts.truncate(row_count);
             let mut row_base = 0;
+            // Every level fades with the menu, matched characters included.
+            let match_alpha = overlay.motion.menu.alpha();
             for menu in overlay
                 .context_menu_parents
                 .iter()
@@ -3702,7 +3715,7 @@ impl Renderer {
                         &mut self.chrome_colors,
                         linear,
                     );
-                    let match_key = overlays::menu_match_key(row, matched_color);
+                    let match_key = overlays::menu_match_key(row, matched_color, match_alpha);
                     if self.context_menu_texts[i] != row.label
                         || self.context_menu_match_keys[i] != match_key
                     {
@@ -3716,7 +3729,11 @@ impl Renderer {
                                     (
                                         *text,
                                         if *matched {
-                                            overlays::menu_match_attrs(&base, matched_color)
+                                            overlays::menu_match_attrs(
+                                                &base,
+                                                matched_color,
+                                                match_alpha,
+                                            )
                                         } else {
                                             base.clone()
                                         },
@@ -3834,12 +3851,18 @@ impl Renderer {
             }
             self.theme_footer_buffers.truncate(lines.len());
             self.theme_footer_keys.resize(lines.len(), 0);
+            // Every run has a colour of its own, so each fades with the
+            // picker; an opaque alpha keys as a footer that never faded.
+            let alpha = overlay.motion.menu.alpha();
             for (i, (bounds, runs)) in lines.iter().enumerate() {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::hash::DefaultHasher::new();
                 for (text, ink) in runs {
                     text.hash(&mut hash);
                     (ink.r, ink.g, ink.b).hash(&mut hash);
+                }
+                if alpha < u8::MAX {
+                    alpha.hash(&mut hash);
                 }
                 metrics.font_size.to_bits().hash(&mut hash);
                 metrics.line_height.to_bits().hash(&mut hash);
@@ -3852,8 +3875,9 @@ impl Renderer {
                     buf.set_size(Some(bounds.2.max(1.0)), Some(ch * 2.0));
                     let base = Attrs::new().family(Family::Name(&family));
                     buf.set_rich_text(
-                        runs.iter()
-                            .map(|(text, ink)| (text.as_str(), base.clone().color(gc(*ink)))),
+                        runs.iter().map(|(text, ink)| {
+                            (text.as_str(), base.clone().color(run_color(*ink, alpha)))
+                        }),
                         &base,
                         Shaping::Advanced,
                         None,
@@ -3909,6 +3933,7 @@ impl Renderer {
                         self.chrome_colors.text(theme.foreground, theme.background)
                     },
                     description: palette.description,
+                    alpha: overlay.motion.settings.alpha(),
                 };
                 settings::shape_settings_text(
                     &mut self.font_system,
@@ -5592,6 +5617,7 @@ impl Renderer {
                 });
             }
         }
+        let search_areas_start = areas.len();
         for (index, left, top, bounds, color) in search_segment_places {
             let color = color.unwrap_or(fg);
             areas.push(TextArea {
@@ -5604,6 +5630,7 @@ impl Renderer {
                 custom_glyphs: &[],
             });
         }
+        reveal_text(&mut areas[search_areas_start..], overlay.motion.search);
         // Status-bar text area. Left-padded 8 px, baseline
         // nudged 3 px below the strip top so descenders don't clip.
         if status.height > 0.0 && !status.text.is_empty() {
@@ -5777,6 +5804,10 @@ impl Renderer {
                         .take(room),
                 );
             }
+            let reveal = overlay.motion.menu;
+            reveal_surfaces(&mut menu_surfaces[surfaces_start as usize..], reveal, false);
+            reveal_quads(&mut menu_q[quads_start as usize..], reveal);
+            reveal_surfaces(&mut menu_swatches[swatches_start as usize..], reveal, false);
             menu_level_draws.push(MenuLevelDraw {
                 surfaces: surfaces_start..menu_surfaces.len() as u32,
                 quads: quads_start..menu_q.len() as u32,
@@ -5908,12 +5939,15 @@ impl Renderer {
                     });
                 }
             }
+            reveal_text(&mut areas, reveal);
             menu_level_areas.push(areas);
             menu_row_base += menu.text_buffer_count();
         }
 
         // Settings surfaces use the menu layer, before all modal text.
         let mut settings_surfaces = Vec::new();
+        let settings_quads_start = menu_q.len();
+        let settings_areas_start = menu_areas.len();
         if let Some(set) = &overlay.settings {
             let text_cw = self.overlay_text_cell_width();
             let line = self.overlay_text_line_height();
@@ -6129,8 +6163,17 @@ impl Renderer {
                     custom_glyphs: &[],
                 });
             }
+            // The backdrop dims in place; the panel and everything on it move.
+            let reveal = overlay.motion.settings;
+            let (backdrop, panel) = settings_surfaces.split_at_mut(1);
+            reveal_surfaces(backdrop, reveal, true);
+            reveal_surfaces(panel, reveal, false);
+            reveal_quads(&mut menu_q[settings_quads_start..], reveal);
+            reveal_text(&mut menu_areas[settings_areas_start..], reveal);
         }
 
+        let field_quads_start = menu_q.len();
+        let field_areas_start = menu_areas.len();
         if let (Some(field), Some(layout)) = (&overlay.text_field, &field_layout) {
             let settings_ink =
                 if let Some(set) = overlay.settings.as_ref().filter(|set| !set.search_focused) {
@@ -6227,8 +6270,16 @@ impl Renderer {
             }
         }
 
+        reveal_quads(&mut menu_q[field_quads_start..], overlay.motion.text_field);
+        reveal_text(
+            &mut menu_areas[field_areas_start..],
+            overlay.motion.text_field,
+        );
+
         let mut confirmation_surfaces = Vec::new();
         let mut confirmation_colors = None;
+        let confirmation_quads_start = menu_q.len();
+        let mut confirmation_backdrops = 0;
         if let (Some(dialog), Some(layout)) = (&overlay.confirm_dialog, &confirmation_layout) {
             // The recommended button, the link and the focus ring take an
             // accent that cannot be mistaken for the warning colour beside
@@ -6240,7 +6291,7 @@ impl Renderer {
                 &mut self.font_system,
                 &family,
                 layout,
-                gc(detail_colors.warning),
+                run_color(detail_colors.warning, overlay.motion.confirm.alpha()),
             );
             let rgba = |color: Rgb, alpha: f32| {
                 [
@@ -6262,6 +6313,7 @@ impl Renderer {
                     self.scale,
                     rounded_top_backdrop,
                 ));
+                confirmation_backdrops = 1;
             }
             let mut shape = |rect: Rect4,
                              fill: Rgb,
@@ -6475,10 +6527,19 @@ impl Renderer {
                 }
             }
         }
-        let confirmation_areas = match (&confirmation_layout, &confirmation_colors) {
+        let mut confirmation_areas = match (&confirmation_layout, &confirmation_colors) {
             (Some(layout), Some(colors)) => self.confirmation_text.areas(layout, colors),
             _ => Vec::new(),
         };
+        {
+            // The backdrop dims in place; the dialog moves.
+            let reveal = overlay.motion.confirm;
+            let (backdrop, dialog) = confirmation_surfaces.split_at_mut(confirmation_backdrops);
+            reveal_surfaces(backdrop, reveal, true);
+            reveal_surfaces(dialog, reveal, false);
+            reveal_quads(&mut menu_q[confirmation_quads_start..], reveal);
+            reveal_text(&mut confirmation_areas, reveal);
+        }
 
         let label_count = self.card_scene.labels.len();
         if self.card_label_buffers.len() < label_count {
@@ -6645,6 +6706,7 @@ impl Renderer {
             if let Some(menu) = overlay.context_menu.as_ref() {
                 let accent = self.ui_accent(cfg, theme);
                 let linear = self.config.format.is_srgb();
+                let alpha = overlay.motion.menu.alpha();
                 for (index, row) in menu.rows.iter().enumerate() {
                     let matched = overlays::menu_match_color(
                         overlays::menu_row_selected(menu, index),
@@ -6653,7 +6715,7 @@ impl Renderer {
                         &mut self.chrome_colors,
                         linear,
                     );
-                    overlays::menu_match_key(row, matched).hash(&mut h);
+                    overlays::menu_match_key(row, matched, alpha).hash(&mut h);
                 }
             }
             for parent in &overlay.context_menu_parents {

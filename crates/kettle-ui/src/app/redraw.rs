@@ -746,6 +746,7 @@ impl App {
                 pane_drop_hint,
                 active_split_divider,
                 picker_scrollbar_active,
+                motion: kettle_render::OverlayMotion::default(),
             };
         }
         let mut highlights = Vec::new();
@@ -917,6 +918,7 @@ impl App {
             pane_drop_hint,
             active_split_divider,
             picker_scrollbar_active,
+            motion: kettle_render::OverlayMotion::default(),
         }
     }
 
@@ -1180,7 +1182,7 @@ impl App {
         }) {
             return;
         }
-        let overlay = self.overlay(ws, reuse_pane_snapshots);
+        let mut overlay = self.overlay(ws, reuse_pane_snapshots);
         remember_picker_scroll(ws, overlay.context_menu.as_ref());
         // Search and completion state are semantic accessibility state. Reuse
         // the exact projection this frame will draw instead of rebuilding the
@@ -1189,9 +1191,29 @@ impl App {
         // must not be stranded by a run of context-menu hover frames.
         self.publish_accessibility_if_due(ws, &overlay);
         let area = self.area(ws);
+        // The strip reflows from where the last frame drew it when a tab
+        // opened or closed since; the layout below places each tab.
+        let motion_allowed = self.motion_allowed();
+        ws.surface_motion
+            .tabs
+            .sync(ws.mux.tabs.len(), std::time::Instant::now(), motion_allowed);
         let mut tabbar = self.tab_bar(ws);
         self.attach_lane_tooltip(ws, &mut tabbar);
         self.attach_search_tooltip(ws, &mut tabbar);
+        if self.cfg.tab_bar_pos.is_vertical()
+            || ws.editing_title.is_some()
+            || tabbar.segments.len() != ws.mux.tabs.len()
+        {
+            ws.surface_motion.tabs.forget();
+        } else {
+            ws.surface_motion.tabs.remember(
+                ws.mux
+                    .tabs
+                    .iter()
+                    .zip(&tabbar.segments)
+                    .map(|(tab, segment)| (tab.focus, segment.rect)),
+            );
+        }
         // Build status bar BEFORE the &mut renderer borrow
         // since `build_status_bar` reads ws.mux / self.cfg
         // immutably.
@@ -1199,6 +1221,10 @@ impl App {
         let layout = self.pane_layout(ws, area);
         let focus = ws.mux.active_focus();
         let zoom_badge = self.active_zoom_badge(ws);
+        let surface_menu_key = crate::app::surface_motion::MenuKey::of(ws);
+        let surface_search_lane = self
+            .search_geometry(ws)
+            .map(|geometry| geometry.reserved_height);
         let window = ws.window.clone();
 
         // A failed acquire/render owns the next GPU attempt until its one-shot
@@ -1419,6 +1445,21 @@ impl App {
         // Whether this frame's overlay carries the notification toast, read
         // before the renderer borrow.
         let notification_toast_shown = self.notification_toast_projection(ws).is_some();
+        // Surfaces that opened or closed since the last frame start their
+        // transitions here, after the projection served accessibility: a
+        // closing surface drawn again is not on the screen's semantics.
+        ws.surface_motion.apply(
+            &mut overlay,
+            &crate::app::surface_motion::Frame {
+                now: std::time::Instant::now(),
+                motion: motion_allowed,
+                scale: window
+                    .as_ref()
+                    .map_or(ws.startup_scale, |window| window.scale_factor() as f32),
+                menu: surface_menu_key,
+                search_lane: surface_search_lane,
+            },
+        );
         // Status bar state is built BEFORE the &mut
         // renderer borrow (the helpers read other window state immutably).
         let Some(renderer) = ws.renderer.as_mut() else {
@@ -1515,8 +1556,13 @@ impl App {
         // compare with (`track_settings_hover`). A frame the gate held back,
         // or one that did not present, leaves the one still on screen.
         if presented {
-            ws.settings_hover = overlay.settings.as_ref().and_then(|set| set.hover);
+            ws.settings_hover = overlay
+                .settings
+                .as_ref()
+                .filter(|_| !overlay.motion.settings.closing)
+                .and_then(|set| set.hover);
         }
+        ws.surface_motion.keep(&mut overlay, motion_allowed);
         // C1 records only a presented scene. Reuse that scene immediately,
         // before any renderer setter can invalidate it, and with the same cfg.
         let cursor_patch = if blink_handoff && matches!(&frame_result, Ok(FrameOutcome::Presented))

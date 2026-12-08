@@ -465,6 +465,7 @@ fn settings_rich_hint_cache_recolours_unchanged_text_after_theme_and_metrics_cha
             family: kettle_config::font::FAMILY,
             color: colors.text(theme.foreground, theme.background),
             description: palette.description,
+            alpha: u8::MAX,
         };
         shape_settings_text(&mut fs, &mut buffer, &mut cache, &item, &style);
         let inks: Vec<_> = buffer
@@ -502,6 +503,52 @@ fn settings_rich_hint_cache_recolours_unchanged_text_after_theme_and_metrics_cha
         shape_settings_text(&mut fs, &mut buffer, &mut cache, &narrower, &larger);
         assert_ne!(cache, key);
     }
+}
+
+/// A key hint's runs have colours of their own, so Settings' fade reaches
+/// them through the alpha they are shaped with. Plain text takes the text
+/// area's faded default colour and is not reshaped for a fade, and a settled
+/// item keys as one that never faded.
+#[test]
+fn settings_hint_runs_are_shaped_at_the_panels_alpha() {
+    let mut fs = FontSystem::new();
+    fonts::load_bundled_font(&mut fs, kettle_config::font::REGULAR);
+    let mut buffer = TextBuffer::new(&mut fs, Metrics::new(14.0, 17.5));
+    let set = grouped();
+    let layout = settings_layout(&set, (8.4, 17.5), (1280.0, 820.0), 8.4, 1.0);
+    let items = settings_text_items(&set, &layout, 8.4);
+    let hint = items.iter().find(|item| !item.runs.is_empty()).unwrap();
+    let plain = items.iter().find(|item| item.runs.is_empty()).unwrap();
+    let style = |alpha| SettingsTextStyle {
+        metrics: Metrics::new(14.0, 17.5),
+        family: kettle_config::font::FAMILY,
+        color: Rgb::new(250, 250, 250),
+        description: Rgb::new(160, 160, 160),
+        alpha,
+    };
+    let mut settled = 0;
+    shape_settings_text(&mut fs, &mut buffer, &mut settled, hint, &style(u8::MAX));
+    let mut key = settled;
+    shape_settings_text(&mut fs, &mut buffer, &mut key, hint, &style(128));
+    assert_ne!(key, settled, "a fade reshapes the hint");
+    let alphas: Vec<_> = buffer
+        .layout_runs()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| glyph.color_opt.map(|c| c.a()))
+        })
+        .collect();
+    assert!(!alphas.is_empty());
+    assert!(alphas.iter().all(|alpha| *alpha == Some(128)), "{alphas:?}");
+    shape_settings_text(&mut fs, &mut buffer, &mut key, hint, &style(u8::MAX));
+    assert_eq!(key, settled, "settling keys the hint as it never faded");
+
+    let mut settled = 0;
+    shape_settings_text(&mut fs, &mut buffer, &mut settled, plain, &style(u8::MAX));
+    let mut key = settled;
+    shape_settings_text(&mut fs, &mut buffer, &mut key, plain, &style(128));
+    assert_eq!(key, settled, "a fade does not reshape plain text");
 }
 
 crate::visual_parity_tests::parity_scene! {
@@ -588,6 +635,7 @@ fn settings_bundled_bold_label_advances_fit_their_measured_slots() {
                     family: kettle_config::font::FAMILY,
                     color: Rgb::new(255, 255, 255),
                     description: Rgb::new(200, 200, 200),
+                    alpha: u8::MAX,
                 };
                 shape_settings_text(&mut fs, &mut buffer, &mut 0, &item, &style);
                 let runs: Vec<_> = buffer.layout_runs().collect();

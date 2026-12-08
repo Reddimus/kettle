@@ -2311,7 +2311,7 @@ fn the_wheel_scrolls_a_picker_and_keeps_its_selection_in_view() {
     // The frame records where it drew the list.
     let src = production_source();
     let redraw = src.split("fn redraw(").nth(1).expect("redraw");
-    let overlay = redraw.find("let overlay = self.overlay(ws, reuse_pane_snapshots);").unwrap();
+    let overlay = redraw.find("let mut overlay = self.overlay(ws, reuse_pane_snapshots);").unwrap();
     let remember = redraw
         .find("remember_picker_scroll(ws, overlay.context_menu.as_ref());")
         .expect("the frame remembers the picker's scroll");

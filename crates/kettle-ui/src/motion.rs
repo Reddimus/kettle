@@ -2,6 +2,9 @@
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod gnome_local;
+pub(crate) mod transition;
+
+pub(crate) use transition::Transition;
 
 /// A desktop setting as its watch last read it.
 #[cfg(any(target_os = "linux", test))]
