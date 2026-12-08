@@ -46,9 +46,9 @@ allocated, and the most live at once.
 
 | Probe | Command | Instructions | Dynamic loader (reported) | Heap blocks | Heap bytes | Peak heap |
 |---|---|---:|---:|---:|---:|---:|
-| `startup` | `kettle --version` | 538,219 | 1,396,356 | 459 | 261,784 | 181,992 |
-| `screenshot` | `kettle --screenshot` | 455,653,026 | 1,397,156 | 2,481 | 9,243,975 | 6,752,270 |
-| `screenshot_menu` | `kettle --screenshot-menu` | 440,759,389 | 1,397,170 | 2,780 | 10,059,985 | 6,798,207 |
+| `startup` | `kettle --version` | 456,246 | 1,397,967 | 459 | 261,784 | 181,992 |
+| `screenshot` | `kettle --screenshot` | 67,193,496 | 1,398,721 | 2,482 | 9,244,016 | 6,752,270 |
+| `screenshot_menu` | `kettle --screenshot-menu` | 84,315,295 | 1,398,735 | 2,781 | 10,060,026 | 6,798,207 |
 
 How to read them together:
 
