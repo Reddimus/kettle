@@ -72,35 +72,42 @@ fn pending_sync_suppresses_generation_and_wake_until_close() {
     assert_eq!(wakes.load(Ordering::Relaxed), 1);
 }
 
+/// With no ESU and nothing more to read, the reader's wait times out at the
+/// deadline and ends the update: the wake comes before any later chunk.
 #[test]
 fn omitted_sync_terminator_flushes_and_wakes_at_deadline() {
     let term = shared_term();
     let mut processor: Processor = Processor::new();
+    let hold = SyncHold::default();
     {
         let mut term = term.lock().unwrap();
         processor.advance(&mut *term, b"\x1b[?2026h\x1b[2;3Hstale bottom text");
+        hold.commit(true);
     }
     let deadline = processor
         .sync_timeout()
         .sync_timeout()
         .expect("DEC 2026 opened a synchronized update");
 
+    let generation = Arc::new(AtomicU64::new(0));
     let (tx, rx) = crossbeam_channel::bounded(PTY_PUMP_QUEUE_DEPTH);
     let delay = deadline
         .saturating_duration_since(std::time::Instant::now())
-        .saturating_add(std::time::Duration::from_millis(20));
+        .saturating_add(std::time::Duration::from_millis(50));
+    let published_first = generation.clone();
     let sender = std::thread::spawn(move || {
         std::thread::sleep(delay);
-        tx.send(None).unwrap();
+        // The timeout, not this chunk, ended the update.
+        let before = published_first.load(Ordering::Acquire);
+        tx.send(Some((1, b"x".to_vec(), 1))).unwrap();
+        before
     });
-    let generation = AtomicU64::new(0);
     let wakes = Arc::new(AtomicUsize::new(0));
     let wakes_for_callback = wakes.clone();
     let waker: Waker = Arc::new(move || {
         wakes_for_callback.fetch_add(1, Ordering::Relaxed);
     });
     let output_wake = OutputWakeGate::new(waker);
-    let hold = SyncHold::default();
     let mut sync_flush = SyncFlushContext {
         hold: &hold,
         term: &term,
@@ -108,15 +115,16 @@ fn omitted_sync_terminator_flushes_and_wakes_at_deadline() {
         output_wake: &output_wake,
     };
 
-    assert!(receive_pty_chunk(&mut processor, &rx, &mut sync_flush).is_none());
-    sender.join().unwrap();
+    assert!(receive_pty_chunk(&mut processor, &rx, &mut sync_flush).is_some());
+    assert_eq!(
+        sender.join().unwrap(),
+        1,
+        "published before the chunk arrived"
+    );
     assert!(processor.sync_timeout().sync_timeout().is_none());
+    assert!(!hold.is_held());
     assert_eq!(generation.load(Ordering::Acquire), 1);
     assert_eq!(wakes.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        term.lock().unwrap().grid()[Point::new(Line(1), Column(2))].c,
-        's'
-    );
 }
 
 #[test]
@@ -428,10 +436,12 @@ fn a_frame_hold_runs_out_while_a_repeated_bsu_keeps_the_update_open() {
         assert!(!hold.is_held());
     }
     // An update that ends and another that opens in one parse is still
-    // released; a parse that ends outside an update rearms the hold.
+    // released; a read that ends outside an update, once published, ends
+    // the hold, and the next update holds again.
     parse(&mut processor, b"\x1b[?2026l\x1b[?2026hD");
     assert!(!hold.is_held());
     parse(&mut processor, b"\x1b[?2026l");
+    assert!(publish_output_if_ready(&hold, &generation, &output_wake));
     parse(&mut processor, b"\x1b[?2026hE");
     assert!(hold.is_held(), "the next update holds again");
 }
@@ -462,4 +472,49 @@ fn a_resize_ends_the_open_update_before_the_next_parse() {
     assert_eq!(replies, ["\x1b[?2026;2$y"], "the update had ended");
     let term = harness.term.lock().unwrap();
     assert_eq!(term.grid()[Point::new(Line(0), Column(1))].c, 'B');
+}
+
+/// The extractor splits a read around the controls it handles, so a read
+/// that ends one update, reports progress and opens the next parses outside
+/// and then inside an update. Until a read ends outside every update and is
+/// published, the hold keeps its start, so a stream of such reads still runs
+/// out on time instead of freezing the pane.
+#[test]
+fn reads_split_between_back_to_back_updates_still_run_out() {
+    let mut harness =
+        super::fuzzing::SyncGraphicsHarness::sized(8, 2, TermConfig::default(), false);
+    let generation = AtomicU64::new(0);
+    let output_wake = OutputWakeGate::new(Arc::new(|| {}));
+    harness.feed(b"\x1b[?2026hA");
+    let deadline = harness.hold.deadline().expect("the update holds the pane");
+    for frame in 0..3 {
+        harness.feed(b"\x1b[?2026l\x1b]9;4;1;40\x1b\\\x1b[?2026hB");
+        // What the reader does at the end of each read.
+        assert!(!publish_output_if_ready(
+            &harness.hold,
+            &generation,
+            &output_wake
+        ));
+        assert!(harness.hold.is_held(), "frame {frame}");
+        assert_eq!(harness.hold.deadline(), Some(deadline), "frame {frame}");
+    }
+
+    let (tx, rx) = crossbeam_channel::bounded(PTY_PUMP_QUEUE_DEPTH);
+    let delay = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .saturating_add(std::time::Duration::from_millis(20));
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        tx.send(Some((1, b"C".to_vec(), 1))).unwrap();
+    });
+    let mut sync_flush = SyncFlushContext {
+        hold: &harness.hold,
+        term: &harness.term,
+        out_gen: &generation,
+        output_wake: &output_wake,
+    };
+    assert!(receive_pty_chunk(&mut harness.processor, &rx, &mut sync_flush).is_some());
+    sender.join().unwrap();
+    assert!(generation.load(Ordering::Acquire) >= 1, "the hold ran out");
+    assert!(!harness.hold.is_held());
 }

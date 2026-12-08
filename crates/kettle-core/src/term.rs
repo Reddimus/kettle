@@ -3295,6 +3295,7 @@ fn force_sync_update_flush(processor: &mut Processor, context: &mut SyncFlushCon
         context.hold.commit(false);
     }
     publish_output(context.out_gen, context.output_wake);
+    context.hold.published();
 }
 
 /// End what has run out by `now`: the update itself at the parser's deadline,
@@ -3358,6 +3359,7 @@ fn publish_output_if_ready(
     // The publication's time is stamped first, so a reader that sees the new
     // generation also sees its stamp (`Terminal::output_published_at`).
     publish_output(out_gen, output_wake);
+    hold.published();
     true
 }
 
@@ -7824,16 +7826,6 @@ impl Terminal {
         })
     }
 
-    /// Monotone counter of PTY reads this pane's reader thread has processed.
-    /// A UI that recorded the value at its last paint can answer "any output
-    /// since?" without draining the event channel (plain text emits no
-    /// `TermEvent`). Bumped with `Release` before the wakeup fires; read with
-    /// `Acquire`.
-    ///
-    /// This invalidates cached state; it is not an exact grid revision. Sample
-    /// before any dependent cache checks or grid captures, and retain that
-    /// sample with the cache or candidate frame. Recheck after presenting so
-    /// publication coalesced into an earlier wake still gets a retry.
     /// Whether an open DEC 2026 synchronized update holds this pane's last
     /// frame. The reader keeps parsing, so the grid may be part way through
     /// the update; a renderer that sees `true` draws the frame it drew last.
@@ -7844,6 +7836,24 @@ impl Terminal {
         self.sync_hold.is_held()
     }
 
+    /// A counter that moves whenever a parse ends inside a synchronized
+    /// update or a hold is released. Two equal reads mean no update touched
+    /// the pane in between, so state read between them (its images, say)
+    /// belongs to the same frame as a grid captured under the second.
+    pub fn frame_hold_changes(&self) -> u64 {
+        self.sync_hold.changes()
+    }
+
+    /// Monotone counter of PTY reads this pane's reader thread has processed.
+    /// A UI that recorded the value at its last paint can answer "any output
+    /// since?" without draining the event channel (plain text emits no
+    /// `TermEvent`). Bumped with `Release` before the wakeup fires; read with
+    /// `Acquire`.
+    ///
+    /// This invalidates cached state; it is not an exact grid revision. Sample
+    /// before any dependent cache checks or grid captures, and retain that
+    /// sample with the cache or candidate frame. Recheck after presenting so
+    /// publication coalesced into an earlier wake still gets a retry.
     pub fn output_generation(&self) -> u64 {
         self.out_gen.load(std::sync::atomic::Ordering::Acquire)
     }
