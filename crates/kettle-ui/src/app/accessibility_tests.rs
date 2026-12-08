@@ -481,7 +481,7 @@ fn accessibility_hashes_the_visible_completion_projection() {
     );
 
     let draw = src
-        .split("let overlay = self.overlay(ws, reuse_pane_snapshots);")
+        .split("let mut overlay = self.overlay(ws, reuse_pane_snapshots);")
         .nth(1)
         .and_then(|rest| rest.split("let area = self.area(ws);").next())
         .expect("overlay publication block");

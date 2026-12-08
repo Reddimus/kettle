@@ -1746,13 +1746,13 @@ fn settings_hover_follows_the_pointer_and_leaves_the_focus_alone() {
         "self.update_search_hover(ws);self.track_settings_hover(ws);",
         "ws.native_pointer=None;ws.card_hover=None;",
         "letpointer=ws.native_pointer.filter(|_|settings_hover_shows(ws))?;",
-        "ws.settings_hover=overlay.settings.as_ref().and_then(|set|set.hover);",
+        "ws.settings_hover=overlay.settings.as_ref().filter(|_|!overlay.motion.settings.closing).and_then(|set|set.hover);",
         "ifhover!=ws.settings_hover&&letSome(window)=&ws.window{window.request_redraw();}",
     ] {
         assert!(flat.contains(needle), "missing: {needle}");
     }
     let shown = flat
-        .find("ifpresented{ws.settings_hover=overlay.settings.as_ref().and_then(|set|set.hover);}")
+        .find("ifpresented{ws.settings_hover=overlay.settings.as_ref().filter(|_|!overlay.motion.settings.closing).and_then(|set|set.hover);}")
         .expect("only a presented frame records the hover");
     let presented = flat
         .find("letpresented=matches!(&frame_result,Ok(FrameOutcome::Presented));")

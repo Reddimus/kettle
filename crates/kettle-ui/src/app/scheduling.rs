@@ -1049,6 +1049,19 @@ impl App {
         } else {
             (false, None)
         };
+        // Overlay surfaces opening or closing (`SurfaceMotion`): a frame per
+        // step while one runs, nothing once all are settled.
+        let (surface_motion_redraw, surface_motion_wait) = if render_hidden {
+            ws.surface_motion.snap();
+            (false, None)
+        } else {
+            let (redraw, wake) = ws.surface_motion.poll(now, motion_allowed);
+            let wait = wake.map(|due| {
+                due.saturating_duration_since(now)
+                    .max(std::time::Duration::from_millis(1))
+            });
+            (redraw, wait)
+        };
         let micro_anim_active =
             settings_toggle_active || prompt_highlight_anim || scrollbar_ease_active;
         let micro_anim_finished = !render_hidden
@@ -1088,6 +1101,8 @@ impl App {
                 || micro_anim_finished
                 || tab_peek_redraw
                 || tab_peek_wait.is_some()
+                || surface_motion_redraw
+                || surface_motion_wait.is_some()
                 || update_toast_wait.is_some()
                 || notification_toast_wait.is_some()
                 || lane_preview_wait.is_some()
@@ -1136,6 +1151,7 @@ impl App {
             || micro_anim_due
             || micro_anim_finished
             || tab_peek_redraw
+            || surface_motion_redraw
             || theme_schedule_due)
             && let Some(w) = &ws.window
         {
@@ -1161,6 +1177,9 @@ impl App {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = tab_peek_wait {
+            wait = Some(wait.map_or(next, |current| current.min(next)));
+        }
+        if let Some(next) = surface_motion_wait {
             wait = Some(wait.map_or(next, |current| current.min(next)));
         }
         if let Some(next) = prompt_static_wait {

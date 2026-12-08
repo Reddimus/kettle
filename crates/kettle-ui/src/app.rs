@@ -155,6 +155,7 @@ mod scheduling;
 mod screenshots;
 mod settings_text;
 mod startup;
+pub(crate) mod surface_motion;
 mod title;
 mod window_events;
 

@@ -1927,6 +1927,8 @@ pub(crate) struct WindowState {
     pub(crate) no_hints_notice: NoHintsNotice,
     /// Modifier-hold tab number badge fade state; see `TabHintPeek`.
     pub(crate) tab_hint_peek: TabHintPeek,
+    /// Overlay surfaces' open and close transitions; see `SurfaceMotion`.
+    pub(crate) surface_motion: crate::app::surface_motion::SurfaceMotion,
     /// The open picker's scroll, pointer and preview state; see `PickerView`.
     pub(crate) picker_view: PickerView,
     /// The first `Resized` after window creation is the initial
@@ -2416,6 +2418,7 @@ impl WindowState {
             mouse_override_hint: MouseOverrideHint::default(),
             no_hints_notice: NoHintsNotice::default(),
             tab_hint_peek: TabHintPeek::default(),
+            surface_motion: Default::default(),
             picker_view: PickerView::default(),
             seen_first_resize: false,
             resize_snapped: false,
