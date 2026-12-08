@@ -30,6 +30,10 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   files under `share/doc/kettle`. The Arch package now installs the PowerShell
   integration (`kettle.ps1`) with the other shell integrations.
 
+- The Mermaid renderer's sketch library, `roughr-merman`, is updated from
+  `0.12.6` to `0.12.8`. It now checks hand-drawn fill geometry for
+  non-finite or non-advancing steps. Hand-drawn diagrams render as before.
+
 ### Fixed
 
 - On macOS the quick terminal's first show waited 300 ms before it started

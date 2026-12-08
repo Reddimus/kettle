@@ -43,7 +43,7 @@ This product depends on and/or adapts ideas from the following projects:
   Merman's cancellable fork of unicode-linebreak 0.1.5, using its Unicode 15.0
   tables. Its license and provenance notice are in docs/licenses/merman/.
 
-* roughr-merman 0.12.6 - MIT
+* roughr-merman 0.12.8 - MIT
   https://github.com/Latias94/merman
   Deterministic sketch primitives used by the pinned diagram renderer.
 
