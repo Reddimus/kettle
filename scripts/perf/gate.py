@@ -21,7 +21,7 @@ and libX11-xcb when it starts, so the job installs both.
 The baseline (`scripts/perf/gate-baseline.json`) holds counts from one
 environment: the CI job's Linux image, toolchain and valgrind. A run in any
 other environment reports its numbers but does not compare them. See
-docs/TESTING.md ("Performance gate") for running it and refreshing the baseline.
+docs/testing/performance-gate.md for running it and refreshing the baseline.
 """
 
 from __future__ import annotations

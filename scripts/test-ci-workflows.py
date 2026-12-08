@@ -31,11 +31,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(match[1], actual)
             actual[match[1]] = int(match[2])
 
-        guide = (ROOT / "docs/TESTING.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/testing/ci.md").read_text(encoding="utf-8")
         documented = re.search(
             r"The `build` job allows ([^.]+)\.", " ".join(guide.split()),
         )
-        self.assertIsNotNone(documented, "missing build timeout sentence in TESTING.md")
+        self.assertIsNotNone(documented, "missing build timeout sentence in docs/testing/ci.md")
         expected = {
             PLATFORMS[platform]: int(minutes)
             for minutes, platforms in re.findall(

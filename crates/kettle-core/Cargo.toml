@@ -24,7 +24,7 @@ fuzzing = ["alacritty_terminal/fuzzing"]
 # Deterministic persistence stalls for downstream regression tests only.
 test-recording = ["asciicast"]
 # `tracing` spans on the output path (`profile_span!`); see
-# docs/PERFORMANCE.md ("Profiling"). Off by default: without it the spans
+# docs/performance/profiling.md. Off by default: without it the spans
 # compile to nothing.
 profiling = ["dep:tracing"]
 

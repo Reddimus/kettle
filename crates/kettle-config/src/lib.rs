@@ -7247,7 +7247,7 @@ cell-height = 1.2\n";
         // don't drift.
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let repo_root = manifest.join("../..");
-        for rel in [
+        let mut rels: Vec<String> = [
             "README.md",
             "docs/CONFIG.md",
             "docs/INSTALL.md",
@@ -7264,12 +7264,23 @@ cell-height = 1.2\n";
             // SECURITY.md is user-facing via GitHub's /security tab and
             // the repo root listing.
             "SECURITY.md",
-            // docs/ARCHITECTURE.md and CONTRIBUTING.md are developer-facing,
-            // but they are scanned too so a stray internal-reference
-            // parenthetical can't drift back into their prose.
+            // docs/ARCHITECTURE.md, its deep dives and CONTRIBUTING.md are
+            // developer-facing, but they are scanned too so a stray
+            // internal-reference parenthetical can't drift back into their
+            // prose.
             "docs/ARCHITECTURE.md",
             "CONTRIBUTING.md",
-        ] {
+        ]
+        .map(String::from)
+        .to_vec();
+        let deep_dives = docs_subdir_md_files(&repo_root, "docs/architecture");
+        assert!(
+            !deep_dives.is_empty(),
+            "no Markdown under docs/architecture"
+        );
+        rels.extend(deep_dives.into_iter().map(|(_, rel)| rel));
+        for rel in &rels {
+            let rel = rel.as_str();
             let path = repo_root.join(rel);
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("missing user-facing doc {}: {e}", path.display()));
@@ -7554,25 +7565,46 @@ cell-height = 1.2\n";
         }
     }
 
+    /// The `.md` files directly inside `rel_dir` (relative to the repo
+    /// root), sorted, as `(absolute path, repo-relative path)`.
+    fn docs_subdir_md_files(
+        repo_root: &std::path::Path,
+        rel_dir: &str,
+    ) -> Vec<(std::path::PathBuf, String)> {
+        let dir = repo_root.join(rel_dir);
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("read {rel_dir}/: {e}"))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        entries.sort();
+        entries
+            .into_iter()
+            .map(|path| {
+                let rel = format!("{rel_dir}/{}", path.file_name().unwrap().to_string_lossy());
+                (path, rel)
+            })
+            .collect()
+    }
+
     /// Return every `.md` file under the repo that should pass the
-    /// drift guards: README + every `docs/*.md` + top-level
-    /// `CHANGELOG.md` and `CONTRIBUTING.md`. Used by both guards so
-    /// they stay in scope-sync.
+    /// drift guards: README + every `docs/*.md` + the deep dives under
+    /// `docs/architecture/`, `docs/testing/` and `docs/performance/` +
+    /// top-level `CHANGELOG.md` and `CONTRIBUTING.md`. Used by both guards
+    /// so they stay in scope-sync.
     fn user_facing_md_files(repo_root: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
         let mut out: Vec<(std::path::PathBuf, String)> = Vec::new();
         out.push((repo_root.join("README.md"), "README.md".to_string()));
-        let docs_dir = repo_root.join("docs");
-        if docs_dir.is_dir() {
-            let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&docs_dir)
-                .expect("read docs/")
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
-                .collect();
-            entries.sort();
-            for path in entries {
-                let rel = format!("docs/{}", path.file_name().unwrap().to_string_lossy());
-                out.push((path, rel));
-            }
+        for dir in [
+            "docs",
+            "docs/architecture",
+            "docs/testing",
+            "docs/performance",
+        ] {
+            out.extend(docs_subdir_md_files(repo_root, dir));
         }
         for top in ["CHANGELOG.md", "CONTRIBUTING.md"] {
             let p = repo_root.join(top);

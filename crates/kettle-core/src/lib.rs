@@ -35,8 +35,8 @@
 /// nothing: no code, and field expressions are never evaluated.
 ///
 /// kettle-render and kettle-ui use this macro too, so the spans on the path
-/// from a PTY read to a presented frame turn on together. `docs/PERFORMANCE.md`
-/// ("Profiling") lists them and how to record a trace.
+/// from a PTY read to a presented frame turn on together. `docs/performance/profiling.md`
+/// lists them and how to record a trace.
 #[cfg(feature = "profiling")]
 #[macro_export]
 macro_rules! profile_span {

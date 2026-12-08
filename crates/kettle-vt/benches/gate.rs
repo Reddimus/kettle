@@ -1,5 +1,5 @@
 //! kettle-vt's workloads for the performance gate (`scripts/perf/gate.py`,
-//! described in `docs/TESTING.md`). `cargo bench -p kettle-vt --bench gate`
+//! described in `docs/testing/performance-gate.md`). `cargo bench -p kettle-vt --bench gate`
 //! times them natively and prints their allocation counts.
 
 mod common;

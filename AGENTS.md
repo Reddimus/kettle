@@ -51,7 +51,9 @@ actually run. Record skipped checks and the reason.
   instead of duplicating detail. Keep user-visible flags and behavior
   synchronized across clap help, README, `docs/`, installer scripts,
   desktop/man-page assets, and tests. Architecture changes belong in
-  `docs/ARCHITECTURE.md`; verification changes belong in `docs/TESTING.md`.
+  `docs/ARCHITECTURE.md` or its deep dives under `docs/architecture/`;
+  verification changes belong in `docs/TESTING.md` or `docs/testing/`.
+  Keep each overview short: a one-line summary and a link to the deep dive.
 - Write PRs, documents, and comments from a first-time reader's perspective as
   concisely as possible without sacrificing quality, omitting local-only
   context (machine names, scratch paths, personal workflows, or prior session

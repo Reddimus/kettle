@@ -24,7 +24,7 @@ grid, and closed four additional review gaps:
 
 Note: The sections below are preserved as the original design specification
 and pre-implementation baseline for 6.0.0; see
-[ARCHITECTURE.md](../ARCHITECTURE.md#scrollback-row-storage) and
+[Scrollback row storage](../architecture/terminal-core.md#scrollback-row-storage) and
 [PERFORMANCE.md](../PERFORMANCE.md) for the implemented architecture and
 measured results.
 
@@ -324,7 +324,7 @@ start) and `OVERLINE`.
 
 History rows are already compact: a row that scrolls into history drops the
 run of default cells that ends it
-([Scrollback row storage](../ARCHITECTURE.md#scrollback-row-storage)). A
+([Scrollback row storage](../architecture/terminal-core.md#scrollback-row-storage)). A
 100-character line in a wider pane therefore stores 101 cells: 2,424 B of
 cells and a 40 B `Row`, 2,464 B before allocator rounding, about 2,480 B as
 measured. Cells with combining marks, an underline colour or a link add a

@@ -739,7 +739,7 @@ left with Ctrl+D leaves one behind, and `set -T`, `bind -x` widgets and zsh
 widgets that run `fg` slip past the command hooks such a handoff would need.
 Ghostty and kitty leave the flags to the programs as well.
 
-See [Unix suspend/resume compatibility](TESTING.md#unix-suspendresume-compatibility)
+See [Unix suspend/resume compatibility](testing/manual-checks.md#unix-suspendresume-compatibility)
 for the offline regression scenario and the explicit real-Codex probe. Until a
 fixed client is installed, exiting Codex normally with `/quit` avoids this
 suspension path.

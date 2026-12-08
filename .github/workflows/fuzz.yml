@@ -2,7 +2,7 @@
 # bytes.
 #
 # Each target in fuzz/targets.json has an in-process sweep that runs with
-# every test (see docs/TESTING.md); this runs the same entry points under
+# every test (see docs/testing/fuzzing.md); this runs the same entry points under
 # libFuzzer (cargo fuzz, on a pinned nightly), starting from the sweeps'
 # seeds and the corpus earlier runs kept. scripts/fuzz-plan.py turns the
 # table into this run's matrix:
@@ -183,7 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           title="fuzz: a nightly run failed"
-          body="The nightly fuzz run failed: $RUN_URL. A target that found an input that crashes, leaks or hangs keeps it in that run's artifacts; reproduce it with \`cargo fuzz run <target> <input>\` on the workflow's pinned nightly (docs/TESTING.md). A run with no artifact failed to plan, build or seed."
+          body="The nightly fuzz run failed: $RUN_URL. A target that found an input that crashes, leaks or hangs keeps it in that run's artifacts; reproduce it with \`cargo fuzz run <target> <input>\` on the workflow's pinned nightly (docs/testing/fuzzing.md). A run with no artifact failed to plan, build or seed."
           existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

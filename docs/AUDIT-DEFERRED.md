@@ -237,12 +237,12 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   that applies a Seatbelt profile of its own, which in practice always
   differs from the per-command mark, would fail under `kettle exec`: this
   repository's documented `sandbox-exec ... cargo test` run
-  (`docs/TESTING.md`), build and agent tools that sandbox their own
+  (`docs/testing/gates.md`), build and agent tools that sandbox their own
   subprocesses, a nested `kettle exec`, whose per-command mark differs, and
   a nested Kettle's media worker, which could not confine itself. When
   `kettle exec` itself runs in a sandbox, it cannot apply the mark at all.
   Second, inside the profile `exec` of a set-user-id binary fails with
-  `EPERM`, as `docs/TESTING.md` already notes for `ps`: `sandbox-exec` of
+  `EPERM`, as `docs/testing/gates.md` already notes for `ps`: `sandbox-exec` of
   `/bin/ps`, `/usr/bin/sudo` and `/usr/bin/top` under the mark each printed
   `execvp() ... failed: Operation not permitted` and exited 71, while
   `/bin/ps` ran outside the sandbox. `su`, `login`, `at` and `crontab` are
@@ -383,7 +383,7 @@ Each entry names the gap, its source, the reason for deferral, and the closing e
   a product decision and matching tests. Seven-bit DECSCL is implemented;
   raw eight-bit C1 replies remain unsupported without changing selected state.
   The 41 additional upstream known-bug results are accounted for separately
-  in `docs/TESTING.md`; they include skipped profiles and compatibility
+  in `docs/testing/conformance.md`; they include skipped profiles and compatibility
   exceptions and are not conformance passes.
 
 ## Performance
@@ -441,7 +441,7 @@ campaign and startup outlier remain inconclusive. These entries stay open.
   observable.
 - **Native live UI cases outside CI.** The six formerly advisory Linux cases
   passed 300 repetitions each across three fresh allocations and now gate the
-  required build job; see `docs/TESTING.md`. Other manual cases still need
+  required build job; see `docs/testing/acceptance.md`. Other manual cases still need
   behavior-specific native evidence. Keep native-pointer tear/re-dock coverage
   in `scripts/check-tearoff-live-smoke.sh`; the Python `tearoff` case only tests
   the control action. Native macOS caption/modifier checks do not cover every
@@ -538,6 +538,6 @@ campaign and startup outlier remain inconclusive. These entries stay open.
 
 - **Native macOS search speech feedback.** Native Japanese Romaji composition,
   commit/cancel, caret/selection and terminal-input isolation have recorded
-  desktop evidence in `docs/TESTING.md`. Spoken search-result and caret feedback
+  desktop evidence in `docs/testing/acceptance.md`. Spoken search-result and caret feedback
   still needs an identified assistive-technology observation. Keep appearance
   skips in `docs/APPEARANCE-GATE.md` with their own artifact scope.

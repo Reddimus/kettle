@@ -184,7 +184,7 @@ def launch(home, language):
                XDG_RUNTIME_DIR=str(home / "run"))
     # ctl runs in this same environment (ENV), so it meets Kettle in this
     # registry and needs no alias: keep the run out of the control registry
-    # directory the OS names for this account (docs/TESTING.md).
+    # directory the OS names for this account (docs/testing/gates.md).
     env.setdefault("KETTLE_TEST_OS_CTL_DIR", "none")
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("WAYLAND_SOCKET", None)

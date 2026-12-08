@@ -1,7 +1,7 @@
 //! `KETTLE_TRACE=<path>` in a `--features profiling` build: record every
 //! `kettle::profile` span (`kettle_core::profile_span!`) to `path` as Chrome
 //! trace events, which Perfetto (<https://ui.perfetto.dev>) and
-//! `chrome://tracing` open. docs/PERFORMANCE.md ("Profiling") lists the spans.
+//! `chrome://tracing` open. docs/performance/profiling.md lists the spans.
 //!
 //! Events are buffered and written when a top-level span closes, at most
 //! every 100 ms, and on Unix once more when the process exits through

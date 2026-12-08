@@ -47,11 +47,17 @@ fn every_documented_config_line_parses_without_a_malformed_diagnostic() {
     let mut checked = 0usize;
     let mut bad: Vec<String> = Vec::new();
 
-    let mut files: Vec<PathBuf> = std::fs::read_dir(docs_dir())
-        .expect("docs/ is readable")
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "md"))
-        .collect();
+    // `docs/*.md` plus the contributor deep dives split out of the
+    // architecture, testing and performance guides.
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in ["", "architecture", "testing", "performance"] {
+        files.extend(
+            std::fs::read_dir(docs_dir().join(dir))
+                .unwrap_or_else(|e| panic!("docs/{dir} is readable: {e}"))
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "md")),
+        );
+    }
     files.sort();
     assert!(!files.is_empty(), "no markdown found under docs/");
 
