@@ -115,6 +115,8 @@ pub(crate) enum ParityHost {
 pub(crate) fn parity_host() -> ParityHost {
     static HOST: std::sync::OnceLock<ParityHost> = std::sync::OnceLock::new();
     *HOST.get_or_init(|| {
+        // Callers hold no GPU lock; the adapters below need it like any device.
+        let _serialized = gpu_test_guard();
         let info = |cfg: &Config| {
             pollster::block_on(crate::resolve_headless_adapter(cfg, "parity host"))
                 .ok()
