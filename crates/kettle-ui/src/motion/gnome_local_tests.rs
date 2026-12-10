@@ -50,6 +50,17 @@ fn started(starts: &std::io::PipeReader) -> bool {
 /// are not about the deadline.
 const LONG: Duration = Duration::from_secs(30);
 
+/// A watch searching `path`. A refresh well inside the wait retries a spawn
+/// another test's fork happened to make busy.
+fn path_watch(path: std::ffi::OsString) -> LocalWatch {
+    LocalWatch::start_with(
+        move || gsettings_candidates(Some(&path)).map(|file| file.map(gsettings_get)),
+        Arc::new(|| {}),
+        Duration::from_millis(20),
+        LONG,
+    )
+}
+
 /// Wait for `ready`, failing with `message` only if it never comes.
 fn wait_for(message: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + LONG;
@@ -255,14 +266,7 @@ fn a_gsettings_this_process_may_not_run_does_not_hide_a_working_one() {
         Some(working.join("gsettings")),
         "the file its owner may not run hid the working one"
     );
-    // A refresh well inside the wait retries a spawn another test's fork
-    // happened to make busy.
-    let watch = LocalWatch::start_with(
-        move || gsettings_candidates(Some(&path)).map(|file| file.map(gsettings_get)),
-        Arc::new(|| {}),
-        Duration::from_millis(20),
-        LONG,
-    );
+    let watch = path_watch(path);
     wait_for("the working gsettings's answer", || {
         watch.reading() == Reading::Value(false)
     });
@@ -587,14 +591,7 @@ fn a_gsettings_that_cannot_start_does_not_hide_a_working_one() {
         ),
         Read::Unstartable
     );
-    // A refresh well inside the wait retries a spawn another test's fork
-    // happened to make busy.
-    let watch = LocalWatch::start_with(
-        move || gsettings_candidates(Some(&path)).map(|file| file.map(gsettings_get)),
-        Arc::new(|| {}),
-        Duration::from_millis(20),
-        LONG,
-    );
+    let watch = path_watch(path);
     wait_for("the working gsettings's answer", || {
         watch.reading() == Reading::Value(false)
     });
@@ -610,12 +607,7 @@ fn the_search_runs_again_rather_than_keeping_what_cannot_start() {
     script(&first, "/nonexistent/interpreter", "printf 'true\\n'");
     std::fs::create_dir(&second).unwrap();
     let path = std::env::join_paths([&first, &second]).unwrap();
-    let watch = LocalWatch::start_with(
-        move || gsettings_candidates(Some(&path)).map(|file| file.map(gsettings_get)),
-        Arc::new(|| {}),
-        Duration::from_millis(20),
-        LONG,
-    );
+    let watch = path_watch(path);
     wait_for("nothing starts", || {
         watch.state.load(Ordering::Acquire) == UNAVAILABLE
     });
