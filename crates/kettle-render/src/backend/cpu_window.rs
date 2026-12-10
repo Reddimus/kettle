@@ -14,6 +14,10 @@ impl CpuSurface for CpuPresenter {
         CpuPresenter::resize(self, width, height, scale);
     }
 
+    fn fit(&self, width: u32, height: u32, scale: f64) -> (u32, u32) {
+        CpuPresenter::fit(self, width, height, scale)
+    }
+
     fn buffer_size(&self) -> (u32, u32) {
         self.size()
     }

@@ -224,6 +224,32 @@ pub fn buffer_extent(width: u32, height: u32, scale: f64) -> (u32, u32) {
     )
 }
 
+/// The largest window, at most `width` x `height` physical pixels, whose
+/// buffer at `scale` the presenter allocates: no side past
+/// [`MAX_BUFFER_SIDE`], no buffer past [`MAX_BUFFER_BYTES`], and, given an
+/// X11 server's request limit without MIT-SHM, a PutImage that fits it. The
+/// height gives way first, so the window keeps its width.
+pub fn fit_extent(
+    width: u32,
+    height: u32,
+    scale: f64,
+    put_image_limit: Option<usize>,
+) -> (u32, u32) {
+    // `buffer_extent` rounds each side up to this multiple.
+    let step = buffer_extent(1, 1, scale).0;
+    let side = MAX_BUFFER_SIDE / step * step;
+    let width = width.clamp(1, side);
+    let height = height.clamp(1, side);
+    let mut bytes = MAX_BUFFER_BYTES as u64;
+    if let Some(limit) = put_image_limit {
+        // `check_put_image`: a 24-byte header, 4 more for a big request.
+        bytes = bytes.min((limit as u64).saturating_sub(28));
+    }
+    let row = u64::from(buffer_extent(width, 1, scale).0) * 4;
+    let rows = u32::try_from(bytes / row).unwrap_or(u32::MAX) / step * step;
+    (width, height.min(rows.max(1)))
+}
+
 fn check_extent(width: u32, height: u32) -> Result<(), FrameError> {
     let bytes = (width as usize)
         .checked_mul(height as usize)
@@ -335,6 +361,15 @@ impl CpuPresenter {
             Inner::Shm(p) => p.resize(width, height, scale),
             Inner::Soft(p) => p.resize(width, height, scale),
         }
+    }
+
+    /// [`fit_extent`] for this presenter.
+    pub fn fit(&self, width: u32, height: u32, scale: f64) -> (u32, u32) {
+        let put_image_limit = match &self.inner {
+            Inner::Shm(_) => None,
+            Inner::Soft(p) => p.put_image_limit(),
+        };
+        fit_extent(width, height, scale, put_image_limit)
     }
 
     /// The buffer size the next frame gets.

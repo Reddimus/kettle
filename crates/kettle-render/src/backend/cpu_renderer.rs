@@ -459,12 +459,32 @@ impl Renderer {
         }
     }
 
+    /// The largest surface, at most `width` x `height`, this renderer can
+    /// draw and present: within its device's texture limit and, on the CPU
+    /// backend, the buffer its window presenter allocates. [`Self::resize`]
+    /// clips a larger window to it.
+    pub fn fit_surface_size(&self, width: u32, height: u32) -> (u32, u32) {
+        let (width, height) = crate::geometry::live_surface_dimensions(
+            width,
+            height,
+            self.device.max_texture_dimension_2d(),
+        );
+        match self.cpu_surface() {
+            Some(surface) => surface.fit(width, height, f64::from(self.scale)),
+            None => (width, height),
+        }
+    }
+
     /// Give a CPU window's presenter the surface size and scale. The
     /// presenter may round the buffer up (an integer-scale Wayland buffer is
     /// a multiple of the scale); frames are drawn at the surface size and
     /// repeat their edge into the rest.
     pub(crate) fn resize_cpu_surface(&mut self) {
-        let (width, height, scale) = (self.config.width, self.config.height, self.scale);
+        // A scale change can round the buffer up past what fit before.
+        let (width, height) = self.fit_surface_size(self.config.width, self.config.height);
+        self.config.width = width;
+        self.config.height = height;
+        let scale = self.scale;
         if let Some(surface) = self.cpu_surface_mut() {
             surface.resize(width, height, f64::from(scale));
             let extent = surface.buffer_size();
