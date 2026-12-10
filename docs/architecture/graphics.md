@@ -391,6 +391,8 @@ algorithmic bound, not a measured renderer or quiet-window performance result.
 
 ```mermaid
 graph LR
+    accTitle: Kitty graphics registries
+    accDescr: Kitty graphics commands fill the image, virtual, animation, and relative registries, which resolve into tiles drawn from one shared texture.
     apc["APC G payload"] --> kit["kittyState::feed"]
     kit -->|"a=t/T, a=p"| place["images registry<br/>(at cursor, z-ordered)"]
     kit -->|"a=p,U=1"| virt["virtuals registry<br/>rows×cols box"]

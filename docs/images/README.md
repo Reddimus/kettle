@@ -1,8 +1,8 @@
 # Screenshots and animations
 
-All visuals in this directory are captured from Kettle 6.0.0 with isolated
-settings (`background-opacity = 1.0`, `record = false`, `restore-session = false`)
-and no personal environment state.
+All visuals in this directory are captured from Kettle 6.0.0 or later with
+isolated settings (`record = false`, `restore-session = false`) and no personal
+environment state. PNGs are recompressed losslessly at zlib level 9.
 
 ## Hero and Linux captures
 
@@ -53,3 +53,23 @@ isolated `kettle ctl` automation path (matching `scripts/capture-ui-states.py`):
   Arabic/Hebrew RTL bidi, and OSC 8 hyperlinks.
 - `light-theme-workspace.png` — `TokyoNight Day` light theme with three native
   tabs, split panes, and active Quick-Select Hints (`Ctrl+Shift+H`).
+
+## Docs page captures
+
+These come from the `main` build after 6.0.0 (commit `aa51f7149`). The Linux
+ones run `scripts/capture-ui-states.py`'s private, `kettle ctl`-driven capture
+(1280x820, dark theme) inside a private headless GNOME Shell session
+(`gnome-shell --headless --wayland`, a private D-Bus with dconf and the desktop
+portals, `XDG_CURRENT_DESKTOP=GNOME`), so Kettle draws its GNOME header. That
+session's portal reports only a Close button.
+
+- `linux-tabs-header.png` (1280x124) — the top of the `tabs` state.
+- `search-bar.png` (1280x308) — the bottom of a search: the fixture prints 36
+  `test parser::case_NN ... ok` lines, every ninth one `FAILED`, and its ready
+  marker concealed (SGR 8); the search finds `FAILED`, and `Shift+Enter` makes
+  the last match current.
+- `starfield-background.png` (1280x392) — the top of the `default` state with
+  that fixture and `background-type = starfield` added to the config.
+- `theme-dark-light.png` (832x141) — `kettle --config FILE --screenshot OUT`
+  with `theme = TokyoNight Night`, then `theme = Kettle Day`; the left pane of
+  each (x 2-414, y 31-172), side by side with an 8 px gap.

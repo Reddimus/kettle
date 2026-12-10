@@ -1,7 +1,7 @@
-//! The search readers as they were before they read rows through the
-//! grid's row visits, and tests that the current ones give the same answers
-//! on varied terminals. `find_in_range_impl`, `SearchCountScan::advance` and
-//! `anchor_span_after_output` read the grid only through these.
+//! The search readers from before row visits, compared with the current ones
+//! as [`crate::reader_tests`] describes. `find_in_range_impl`,
+//! `SearchCountScan::advance` and `anchor_span_after_output` read the grid only
+//! through these.
 
 use super::*;
 use crate::reader_tests::{Rng, median_times, report, timing_term, varied_term};
@@ -303,7 +303,6 @@ fn limits(rng: &mut Rng) -> MaterializationLimits {
 
 #[test]
 fn search_readers_match_legacy() {
-    // The direct-row oracle indexes every history row, cold ones included.
     alacritty_terminal::grid::unbounded_cold_reads(true);
     // Haystacks the comparisons cut short, of each kind, so a generator that
     // stops reaching them fails.
@@ -413,9 +412,6 @@ fn search_readers_match_legacy() {
     assert!(long_chunks >= 50, "{long_chunks} chunks of the most rows");
 }
 
-/// Times the converted search readers against their old versions, in an
-/// optimized build: `cargo test --release -p kettle-core reader_timings --
-/// --ignored --nocapture`.
 #[test]
 #[ignore = "timing; run by hand with optimizations"]
 fn search_reader_timings() {

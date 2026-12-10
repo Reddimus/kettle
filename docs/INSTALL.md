@@ -163,6 +163,11 @@ On macOS, download the universal ZIP and its sidecar, then run:
 shasum -a 256 -c kettle-macos-universal.zip.sha256
 ```
 
+A good download prints `kettle-linux-x86_64.tar.gz: OK` (or
+`kettle-macos-universal.zip: OK`). `FAILED`, followed by
+`WARNING: 1 computed checksum did NOT match`, means the file is damaged;
+download it again.
+
 These checks detect corruption. The online installer and self-updater also
 require the independent Ed25519 signature for current releases; missing or
 failed authentication stops installation.

@@ -499,8 +499,7 @@ pub(super) fn drain_pane_events(
                 window.request_redraw();
             }
         }
-        // Terminator parity (terminatorlib/config.py:118
-        // `exit_action`): when the shell exits, close the pane,
+        // Terminator's `exit_action`: when the shell exits, close the pane,
         // restart the shell, or hold the dead shell visible so the
         // user can read its final output and scrollback.
         //

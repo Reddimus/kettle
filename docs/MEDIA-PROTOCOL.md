@@ -314,6 +314,25 @@ previews and video receipt posters.
 
 ## Running a job
 
+```mermaid
+sequenceDiagram
+    accTitle: One render job
+    accDescr: The GUI starts a fresh worker, trades Hello for Ready, sends one Job, and keeps the single reply only when end of file and a clean exit follow it.
+    participant G as GUI job thread
+    participant W as Fresh kettle-media-worker
+    G->>W: start with no arguments, in its own process group
+    G->>W: Hello with version, source hash and protocol
+    alt another build
+        W-->>G: Failure RestartRequired, then exit 9
+    else same build
+        W-->>G: Ready, within 5 s of the start
+        G->>W: Job, then close stdin
+        Note over W: hold inputs, confine, render under a watchdog
+        W-->>G: Rendered, DetectedRendered or Failure, within the job's deadline
+        W-->>G: end of file, then exit 0
+    end
+```
+
 `WorkerClient::render(job)` runs one job in a fresh worker, one job at a time,
 on the caller's thread (never the UI's). It checks the worker again first, the
 same check availability runs, inside the startup deadline, and refuses without

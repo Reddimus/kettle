@@ -6,6 +6,8 @@ Part of the [Architecture overview](../ARCHITECTURE.md). The crate dependency gr
 
 ```mermaid
 graph TD
+    accTitle: Crate dependency graph
+    accDescr: The kettle binary sits on kettle-ui and the control, update, and media crates, and each arrow points to a crate the source depends on.
     bin["kettle (bin)<br/>CLI · entry · exec/ctl/mcp subcommands"] --> ui
     bin --> ctl
     bin --> update

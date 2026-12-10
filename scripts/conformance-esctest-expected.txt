@@ -8,6 +8,9 @@ DA2Tests.test_DA2_NoParameter
 DATests.test_DA_0
 DATests.test_DA_NoParameter
 
+[DEC STD 070 margins: back tab (CBT) stops at the left margin, which xterm ignores]
+CBTTests.test_CBT_IgnoresRegion
+
 [Fixed modes: UTF-8 without Hebrew keyboard mapping or NRCS; no printer formatting; jump scrolling]
 DECRQMTests.test_DECRQM_DEC_DECHEBM
 DECRQMTests.test_DECRQM_DEC_DECNRCM

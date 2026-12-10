@@ -695,8 +695,7 @@ pub enum Action {
     /// Terminator parity (key_reset_clear): Reset (RIS)
     /// + ClearHistory composed.
     ResetAndClear,
-    /// Terminator parity (`plugins/auto_theme.py`):
-    /// runtime toggle between the configured `light-theme` and
+    /// Runtime toggle between the configured `light-theme` and
     /// `dark-theme`. If the current theme matches `dark_theme`,
     /// switches to `light_theme`; otherwise switches to `dark_theme`.
     /// If neither config key is set the action no-ops (logged at

@@ -1274,7 +1274,6 @@ impl ImagePipeline {
         &self.pipeline
     }
 
-    /// What this pipeline has written to the GPU so far.
     pub(crate) fn upload_counts(&self) -> UploadCounts {
         self.counters.snapshot()
     }

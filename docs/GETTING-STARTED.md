@@ -33,6 +33,10 @@ the options menu to screen readers.
 See [Platform titlebars](CONFIG.md#platform-titlebars) for the macOS tab layout
 and GNOME/Wayland window controls.
 
+![Kettle's GNOME header with the new-tab button, the title, Find, the main menu and the close button, above a strip of three tabs](images/linux-tabs-header.png)
+
+*A window on GNOME with three tabs open.*
+
 Hold `Cmd` (macOS) or `Alt` (Linux) to show `1–9` tab badges. By default,
 closing asks for confirmation only when a foreground command is running. Use
 **Don't ask again** to disable the prompt.
@@ -82,6 +86,8 @@ to open **Settings**:
   can record shortcuts interactively by pressing a key chord)
 - `Esc` — close the panel
 
+![The Settings overlay on its Appearance page, with categories on the left and key hints below them](images/settings-appearance.png)
+
 Settings save automatically and most apply live. See [Settings](SETTINGS.md#when-changes-apply)
 for timing and [Configuration](CONFIG.md#settings-display-text) for invalid-setting notices.
 
@@ -109,6 +115,8 @@ See [Configuration](CONFIG.md#keys) for more font options.
 | Search screen + scrollback | `Ctrl+Shift+F`, or `Cmd+F` (macOS) |
 | Settings | `Ctrl+,`, or `Cmd+,` (macOS) |
 | Command palette | `Ctrl+Shift+K`, or `Shift+Cmd+P` (macOS) |
+
+![Splitting panes from the command palette, searching their output, and zooming one pane](images/demo-splits-search.gif)
 
 Run `kettle --list-keybinds` or pick **Keyboard Shortcuts** in the Help or
 new-tab menu to inspect every active shortcut. Empty-query command palettes
@@ -141,6 +149,8 @@ to set a different size, or press `Ctrl+Shift+X` to zoom a split temporarily.
 
 Press `Ctrl+Shift+F` to open the search bar below the active pane. See
 [Scrollback search](CONFIG.md#scrollback-search) for regex behavior and limits.
+
+![The search bar under a pane of test results, with FAILED found 4 of 4 times, the current match in orange and the others in blue](images/search-bar.png)
 
 - `Enter` / `Shift+Enter` steps in the current / reverse direction; `F3` /
   `Shift+F3` and `Cmd+G` / `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on Linux)

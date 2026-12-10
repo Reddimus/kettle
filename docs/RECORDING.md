@@ -210,6 +210,8 @@ by default:
 
 ```mermaid
 flowchart LR
+  accTitle: Recording data flow
+  accDescr: PTY output, redacted keystroke tokens, and UI markers enter a bounded recorder whose worker writes an asciicast file.
   PTY[PTY output] --> FAN["Shared output fan-out<br/>redraw + close drains"]
   KBD[Keystrokes] --> TOK["redacted token"]
   UI["Tabs / focus / paste"] --> MRK["UI marker"]

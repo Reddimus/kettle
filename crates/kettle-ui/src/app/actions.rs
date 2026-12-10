@@ -643,8 +643,7 @@ impl App {
             Action::ResizeUp => ws.mux.resize_focus(Dir::Vertical, -0.03),
             Action::ResizeDown => ws.mux.resize_focus(Dir::Vertical, 0.03),
             Action::Copy => {
-                // Terminator parity (terminatorlib/config.py
-                // `smart_copy` + terminal.py:real_copy_clipboard):
+                // Terminator's `smart_copy`:
                 //   smart_copy = true  (default) → if no selection, skip
                 //     the clipboard write so the existing clipboard
                 //     content is preserved. Lets a user Ctrl+Shift+C

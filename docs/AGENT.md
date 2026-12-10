@@ -25,6 +25,8 @@ kettle mcp                  # MCP server: expose all of the above as agent tools
 
 ```mermaid
 flowchart LR
+    accTitle: Agent control plane
+    accDescr: An MCP client runs headless commands through kettle exec, or reaches a running Kettle through kettle mcp or kettle ctl and the off-by-default control server.
     subgraph agent["AI agent (Claude Code / Codex)"]
         cc["MCP client"]
     end
