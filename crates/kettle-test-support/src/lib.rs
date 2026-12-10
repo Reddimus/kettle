@@ -1280,62 +1280,26 @@ mod tests {
         assert!(outcome.is_err());
     }
 
-    const BEFORE: &str = "const BEFORE: usize = 1;\n";
-    const AFTER: &str = "\nconst AFTER: usize = 2;\n";
-
-    fn braced_item(body: &str) -> String {
-        format!("{BEFORE}#[cfg(test)]\nmod tests {{\n{body}\n}}{AFTER}")
-    }
-
-    fn without_braced_item() -> String {
-        format!("{BEFORE}{AFTER}")
-    }
-
     #[test]
-    fn ignores_braces_in_ordinary_strings() {
-        let src = braced_item(
+    fn braces_in_literals_and_comments_do_not_end_a_test_item() {
+        for body in [
             "    const TEXT: &str = \"escaped quote: \\\" and brace {\n}\nclosing }\";",
-        );
-        assert_eq!(production_source(&src), without_braced_item());
-    }
-
-    #[test]
-    fn ignores_braces_in_hashed_raw_strings() {
-        let src = braced_item(
             "    const RAW: &str = r\"}\";\n    const ONE: &str = r#\"}\"#;\n    const TWO: &str = r##\"opening {\n}\nclosing }\"##;",
-        );
-        assert_eq!(production_source(&src), without_braced_item());
-    }
-
-    #[test]
-    fn ignores_braces_in_byte_strings() {
-        let src = braced_item("    const BYTES: &[u8] = b\"{}\\\"}\";");
-        assert_eq!(production_source(&src), without_braced_item());
-    }
-
-    #[test]
-    fn ignores_braces_in_line_comments() {
-        let src = braced_item("    // } must not close the module\n    fn test_only() {}");
-        assert_eq!(production_source(&src), without_braced_item());
-    }
-
-    #[test]
-    fn ignores_braces_in_block_comments() {
-        let src = braced_item("    /* } must not close the module */\n    fn test_only() {}");
-        assert_eq!(production_source(&src), without_braced_item());
-    }
-
-    #[test]
-    fn ignores_braces_in_nested_block_comments() {
-        let src =
-            braced_item("    /* outer { /* inner } */ still outer } */\n    fn test_only() {}");
-        assert_eq!(production_source(&src), without_braced_item());
-    }
-
-    #[test]
-    fn ignores_braces_in_char_literals() {
-        let src = braced_item("    const OPEN: char = '{';\n    const QUOTE: char = '\\'';");
-        assert_eq!(production_source(&src), without_braced_item());
+            "    const BYTES: &[u8] = b\"{}\\\"}\";",
+            "    // } must not close the module\n    fn test_only() {}",
+            "    /* } must not close the module */\n    fn test_only() {}",
+            "    /* outer { /* inner } */ still outer } */\n    fn test_only() {}",
+            "    const OPEN: char = '{';\n    const QUOTE: char = '\\'';",
+        ] {
+            let src = format!(
+                "const BEFORE: usize = 1;\n#[cfg(test)]\nmod tests {{\n{body}\n}}\nconst AFTER: usize = 2;\n"
+            );
+            assert_eq!(
+                production_source(&src),
+                "const BEFORE: usize = 1;\n\nconst AFTER: usize = 2;\n",
+                "{body}"
+            );
+        }
     }
 
     #[test]
