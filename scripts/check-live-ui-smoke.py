@@ -10326,55 +10326,40 @@ def live_helper_selftest() -> None:
         # same cleanup boundary as a timeout. Context-manager __exit__ is never
         # invoked when __enter__ raises, so this is the only owner of the live
         # process and registered temporary paths in that case.
-        startup_probe = LiveKettle("unused", Path("unused"), Path("unused"))
-        startup_process = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            start_new_session=os.name != "nt",
-        )
-        startup_probe.proc = startup_process
-        startup_probe._tracker_owner_pid = startup_process.pid
-        startup_cleanup: List[str] = []
-        startup_probe.add_post_exit_cleanup(
-            lambda: startup_cleanup.append("temporary-path")
-        )
-
-        def fail_startup_identity_probe() -> None:
-            raise RuntimeError("intentional startup identity uncertainty")
-
-        startup_probe._remember_tracker_sessions = (  # type: ignore[method-assign]
-            fail_startup_identity_probe
-        )
-        with expect_error(
-            SystemExit,
-            "a startup identity failure escaped cleanup",
-            "intentional startup identity uncertainty",
+        for startup_step, startup_failure, escaped, not_raised in (
+            (
+                "_remember_tracker_sessions",
+                RuntimeError("intentional startup identity uncertainty"),
+                SystemExit,
+                "a startup identity failure escaped cleanup",
+            ),
+            (
+                "_await_control_server",
+                KeyboardInterrupt(),
+                KeyboardInterrupt,
+                "an interrupted __enter__ escaped owned cleanup",
+            ),
         ):
-            startup_probe._finish_startup()
-        startup_process.wait(timeout=3)
-        assert startup_cleanup == ["temporary-path"]
+            startup_probe = LiveKettle("unused", Path("unused"), Path("unused"))
+            startup_process = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                start_new_session=os.name != "nt",
+            )
+            startup_probe.proc = startup_process
+            startup_probe._tracker_owner_pid = startup_process.pid
+            startup_cleanup: List[str] = []
+            startup_probe.add_post_exit_cleanup(
+                lambda: startup_cleanup.append("temporary-path")
+            )
 
-        interrupted_probe = LiveKettle("unused", Path("unused"), Path("unused"))
-        interrupted_process = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            start_new_session=os.name != "nt",
-        )
-        interrupted_probe.proc = interrupted_process
-        interrupted_probe._tracker_owner_pid = interrupted_process.pid
-        interrupt_cleanup: List[str] = []
-        interrupted_probe.add_post_exit_cleanup(
-            lambda: interrupt_cleanup.append("temporary-path")
-        )
+            def fail_startup_step() -> None:
+                raise startup_failure
 
-        def interrupt_control_wait() -> LiveKettle:
-            raise KeyboardInterrupt
-
-        interrupted_probe._await_control_server = (  # type: ignore[method-assign]
-            interrupt_control_wait
-        )
-        with expect_error(KeyboardInterrupt, "an interrupted __enter__ escaped owned cleanup"):
-            interrupted_probe._finish_startup()
-        interrupted_process.wait(timeout=3)
-        assert interrupt_cleanup == ["temporary-path"]
+            setattr(startup_probe, startup_step, fail_startup_step)
+            with expect_error(escaped, not_raised, str(startup_failure)):
+                startup_probe._finish_startup()
+            startup_process.wait(timeout=3)
+            assert startup_cleanup == ["temporary-path"]
 
         # Ownership starts at mkdir, not after the wrapper has been written.
         # Inject that exact startup failure and prove the registered cleanup
