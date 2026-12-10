@@ -128,11 +128,13 @@ pub(crate) struct Delivery {
     pub digest: u64,
     /// Messages from the source its cooldown folded into this one.
     pub skipped: u32,
-    /// Kettle's name or the source tab's sanitized title.
+    /// The source tab's sanitized title; `None` for Lua and Kettle itself.
     pub label: Option<String>,
 }
 
 impl Delivery {
+    /// Kettle's own message has no source label: its `notify_title_*` title
+    /// already names Kettle for the desktop, so a toast shows it as is.
     pub(crate) fn from_kettle(window: u64, message: Message) -> Self {
         use std::hash::{Hash, Hasher as _};
 
@@ -143,7 +145,7 @@ impl Delivery {
             message,
             digest: hasher.finish(),
             skipped: 0,
-            label: Some("Kettle".into()),
+            label: None,
         }
     }
 }
