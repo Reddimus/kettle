@@ -5,7 +5,7 @@ compressed logical lines, inside the vendored `alacritty_terminal` grid. This
 page says what that store is and why it is built that way. The code lives in
 `vendor/alacritty_terminal-0.26.0/src/grid/cold/`;
 [Scrollback row storage](../architecture/terminal-core.md#scrollback-row-storage)
-gives the short overview, and [6.0.0 measurements](../performance/v6.md) the
+gives the short overview, and [Performance](../PERFORMANCE.md) the
 measured results.
 
 ## 1. Summary
@@ -528,7 +528,7 @@ round trip and that the decoder fails closed on arbitrary bytes, and the
 
 `bench_corpus_bytes_per_line_ceilings` prints 100,000 lines of each corpus at
 120 columns and checks the store's bytes per line against a ceiling 20% above
-the figure the test lists. [6.0.0 measurements](../performance/v6.md) has the
+the figure the test lists. [Performance](../PERFORMANCE.md) has the
 results.
 
 | Corpus | Output |
