@@ -817,7 +817,7 @@ fn profile_switch_uses_one_prepared_snapshot_if_target_disappears_after_read() {
 
     let root = kettle_test_support::private_tempdir("kettle-profile-switch-snapshot-");
     let path = root.join("work.config");
-    std::fs::write(&path, "font-size = 19.5\n").unwrap();
+    kettle_test_support::write_private_file(&path, "font-size = 19.5\n").unwrap();
     let mut active = None;
     let mut trust = ConfigTrust::ExplicitPath;
     let mut prepared = None;
@@ -841,8 +841,8 @@ fn profile_switch_read_failure_preserves_state_and_prepared_reload_is_path_bound
     let root = kettle_test_support::private_tempdir("kettle-profile-switch-path-");
     let first = root.join("a.config");
     let second = root.join("b.config");
-    std::fs::write(&first, "font-size = 19.5\n").unwrap();
-    std::fs::write(&second, "font-size = 22\n").unwrap();
+    kettle_test_support::write_private_file(&first, "font-size = 19.5\n").unwrap();
+    kettle_test_support::write_private_file(&second, "font-size = 22\n").unwrap();
     let mut active = Some(second.clone());
     let mut trust = ConfigTrust::ExplicitPath;
     let mut prepared = None;
