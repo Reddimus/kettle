@@ -155,10 +155,9 @@ first use, which needs the Xcode command line tools, and vtebench is cloned
 and built there too.
 
 Each workload runs one script, reused for every launch; values that change
-per launch go in a file the script sources. macOS assesses a script the first
-time it runs, which cost every terminal about 120 ms of shell time when each
-launch had its own script, so shell times are not comparable with runs before
-this change. One discarded warm-up launch per terminal (`--warmup`) comes
+per launch go in a file the script sources, since macOS assesses a script the
+first time it runs and a script per launch would add that cost to every
+terminal's shell time. One discarded warm-up launch per terminal (`--warmup`) comes
 before the startup rounds. Idle and flood windows are brought to the front by
 pid before sampling, as a click would, and an idle round counts only if its
 window was frontmost when settling began, midway through sampling, and at the
@@ -180,33 +179,13 @@ and `fonts_wait_ms` when both font-join endpoints exist. These fields are
 optional; old phase logs remain readable. Font wait and GPU duration must be
 computed per round from paired endpoints, not by subtracting phase medians.
 
-Private startup geometry diagnostics use a separate filter,
-`RUST_LOG=warn,kettle::startup=info,kettle::pty_geometry=info`. They are off by
-default, including with `--startup-phases`. The producer emits one
-`native_pty=<JSON>` line for the first Unix PTY. Version 1 uses
-`CLOCK_UPTIME_RAW` on macOS and `CLOCK_MONOTONIC` on Linux. It includes the
-application PID as `launch_id`, the UI `pane_id`, the direct `child_pid`,
-`recording_start_ns`, a native `initial` observation with `t_ns`, at most 64
-`events`, `recording_end_ns`, `complete`, `dropped`, `overflow`, and native
-`final` geometry. Each event has sequence, time, requested/observed geometry,
-`outcome=ok|error|noop`, `native_error`, and `reason=resize`. Geometry uses
-`cols`, `rows`, `pixel_width`, `pixel_height`, and numeric `error`; unknown
-geometry is null and error -1 means unavailable. It records application resize
-attempts, not arbitrary child-issued ioctls. A successful no-op makes no
-native resize call. Creation and final observations bracket the recorded
-application operations.
-
-Capture stderr in a private per-launch file and keep these diagnostics out
-of public standing artifacts. The three-second producer deadline is a tail
-for the child's two-second observation, not a coverage assumption: a parser
-must verify actual child and recording endpoints, application/pane linkage
-and clock agreement. A child payload forked from the direct child must report
-its session-leader linkage as well. Missing or early records, errors, overflow
-or wrong linkage are incomplete evidence. Initial wrong size or any changing
-startup resize fails the strict single-display policy even if the child later
-sees the right size. HC PR 7 owns parser implementation and producer agreement;
-this producer draft is not a claim that its native adapter has landed or been
-calibrated. Legacy binaries leave native evidence unavailable.
+`RUST_LOG=warn,kettle::startup=info,kettle::pty_geometry=info` also turns on
+Kettle's native PTY geometry diagnostic, the provisional `native_pty_v1` record
+described in [Multi-window](../../docs/architecture/multi-window.md). It is off
+by default, including with `--startup-phases`. Capture stderr in a private
+per-launch file and keep it out of public standing artifacts;
+[Retained startup and native diagnostics](#retained-startup-and-native-diagnostics)
+checks it.
 `--startup-phases b` stamps only the B side of an A/B, so one build on both
 sides measures what the stamps themselves cost. It is a diagnostic: the
 session never counts, so `--combine` never publishes from it. Every terminal
@@ -420,96 +399,21 @@ Cancellation retains the attempted row before stopping. A typing on arm
 whose observer/context never became available is a failed arm, even if timing
 survived. No countable invocation offers a sampler-off option.
 
-For each terminal, compute the paired launch-mean timing difference with a
-Student-t 90% interval: the two one-sided tests (TOST), each at 5%. Its entire
-interval must lie within -1 to +1 ms. An interval containing zero is
-insufficient. Retain observer and target
-CPU/wakeup deltas, query durations, deadline lateness, coverage, clock checks
-and all raw files. Both arms use the same SCK capture. Observer-off memory is
-unavailable and cannot enter a memory comparison. Fix a failed method and
-repeat the excluded pilot before freeze; do not change cadence after A/A.
-The companion printing pilot uses paired `printing_mib` on-minus-off differences
-with the same Student-t 90% interval, bounded by +/-0.5 MiB. Blink requires
-both paired intervals within +/-0.01 percentage points for `cpu_percent` and
-+/-0.1/s for `wakeups_per_second`. Descriptive per-arm medians do not gate
-equivalence. Up to 5% of the predeclared pairs, rounded down, may be invalid,
-and only where the evidence proves the desktop interrupted: another app
-activated or in front, another process's window on top of or over the
-measured one (a focus change, or a window not visible or out of focus at a
-designated query), or the latency probe naming another process's covering
-window, another app or window in front before a key, or foreign input. Any
-other invalid pair
-yields "invalid pairs not caused by the desktop", more desktop failures than
-that yield "insufficient valid pairs", and an unfinished session yields
-"pilot incomplete". A pair is a desktop failure only if neither of its arms
-failed for another reason, and every invalid pair stays in the report by
-reason. Every terminal must pass for overall equivalence. A typing pair
-counts only if its on arm's observer covered the whole typing epoch
-(`typing_memory_valid`); timing that survives an observer that stopped early
-does not measure the observer-on condition. A focus change or hidden window
-that the observer's own checks catch between the probe's is the desktop's
-failure, and counts toward the allowance under its own name.
-
-The native observer records who hid the window: each focus check carries the
-measured window's owner (`target_owner`), the top window's owner
-(`top_owner`) and the owner of every window over the measured one
-(`cover_owners`, whoever is in front); each activation carries the activated
-app's `pid`. One focus
-verdict per row weighs every record that bears on it at once (the activations
-and checks inside the interval and every check of the judged queries), so no
-record goes unchecked because another failed first. A check that could not
-read the window server (no frontmost app, the window missing from the list,
-unreadable bounds) is "focus evidence unavailable", the observer's failure.
-Otherwise the failure is the desktop's only when every failing record proves
-it: an activation names another app (one of the terminal itself only as focus
-returning after another app's), or a check shows the measured window still
-the terminal's while another process (pid above 0) is in front or on top, or
-owns every window over it. A check naming nobody, the terminal's own second
-window on top, any cover of its own or of unknown owner, a measured window
-owned by another process, or an activation naming nobody reads "window
-hidden, desktop cause unproven". Only rows built under these rules (`attribution_contract` 1) can
-carry the desktop's reasons; an older row's reads "desktop reason without
-attribution evidence".
-
-A probe failure counts as the desktop's only for foreign input, which the
-probe checks only after it found the terminal in front, its window on top and
-nothing over the block. A covering window or a front app or window that the
-probe names (pid above 0) is only the first culprit it met and cannot rule
-out the terminal's own panel beside it, so it counts only when the round's
-own observer proved the desktop up to the failure; an off arm, which runs no
-observer, can be excused only for foreign input. Either way the row must be
-attributed, name the terminal (`target_pid`), have settled at 120x36 and have
-ended by the harness's own stop (`shutdown` "stopped"; "exited"
-records a terminal that quit first, and "unknown" a launch record that cannot
-say). The launch helper checks for an earlier exit before it handles a stop,
-so a terminal that quit is never recorded as stopped. The probe's "not
-frontmost", "not on screen" and per-sample guard failures, which an
-unreadable window list or a terminal that never came forward also produce,
-never count. A failed round keeps its observer's own failure up to the
-probe's end: readiness, its trace, unreadable focus evidence, a broken
-cadence, coverage that stopped early, or a focus verdict that is not the
-desktop's. Within an arm every independent
-failure is kept and one that is not the desktop's decides; a failed round's
-missing keys or metric are its consequences, not counted again. Ordinary rows
-keep their validity; only these reason names and fields are new.
-
-Printing off arms retain the readiness query at origin, then query at
-5900..6500 ms in 100 ms steps and once at 8600 ms, after done, so a focus
-change late in the output still reaches a record. The off arm stops its
-observer only after that query, and an off arm without a record after done
-is invalid. The first whole query
-starting at or after began+6 s must end by began+6.25 s and before done. Blink off arms retain
-only the two counter boundaries, at started+settle and that origin+window.
-Both use the same native observer, which drains activation notifications
-between sparse deadlines. Every retained query needs valid exact-window
-focus, with no known focus change during the interval. Only off arms waive
-the 80% coverage and 250 ms gap rule, recorded as
-`coverage_waived: "observer-pilot off arm"`. Boundary/query lateness still
-refuses. On arms use ordinary collectors. Pilot-only `observer_cost` retains
-observer CPU/wakeups/query count, query duration median/max, maximum deadline
-lateness and available target counter deltas. Typing off arms start no
-observer and mark memory unavailable as "observer off (pilot arm)".
-These are separate perturbation checks, not product gates or proof of unchanged noise on later dates.
+For each terminal, the pilot passes when the paired on-minus-off difference's
+Student-t 90% interval (two one-sided tests at 5% each) lies inside its bound:
+-1 to +1 ms of launch-mean latency for typing, +/-0.5 MiB of `printing_mib`
+for printing, and +/-0.01 percentage points of `cpu_percent` and +/-0.1/s of
+`wakeups_per_second` for blink. An interval that merely contains zero is not
+enough, and every terminal must pass. A typing pair counts only if its on
+arm's observer covered the whole typing epoch (`typing_memory_valid`). Up to
+5% of the declared pairs, rounded down, may be invalid, and only when the
+evidence proves the desktop interrupted; [Observer pilots](../../docs/perf-standing-schema.md#observer-pilots)
+lists the reasons, the attribution rules and the report fields. Off arms keep
+only the queries their checks need and waive the coverage rule, recorded as
+`coverage_waived: "observer-pilot off arm"`; typing off arms start no
+observer. Fix a failed method and repeat the excluded pilot before freeze, and
+do not change the cadence after the A/A. The pilot is a perturbation check, not
+a product gate or proof of unchanged noise on later dates.
 
 ### Statistics
 
@@ -539,60 +443,13 @@ every count.
 
 ### Typed analysis and current statistics
 
-New runs write schema 3 with `evidence_contract = hc-v1` and
-`meta.statistics_policy = current`. `analysis.json` records the metric
-contracts and statistics for the session. `combined.json` keeps these reports
-per session when an input uses schema 3 or contains a new metric. With only
-existing schema-1/2 data, `summary.md`, `combined.md`, `combined.json` and
-`results.json` retain their original bytes. Reading a session never rewrites
-it. Schemas 1 and 2 retain their original measurements and countability rules.
-Missing optional fields remain unavailable. Schema 1 still reconstructs
-vtebench means from `.dat` files and cannot count toward a publication claim.
-
-Each metric has an ID, unit, direction, analysis kind, extraction and
-eligibility rule, estimate, comparison, A/A kind, claim kind and publication
-role. Dispatch uses that contract. A memory field under `latency` uses a ratio
-gate and differences in MiB. CPU differences use percentage points; wakeup
-differences use /s. Signed phase slack uses differences and remains
-diagnostic. Reserved cursor and startup fields do not imply that a collector
-ran. Typing memory is collected with block latency; printing and blink remain
-optional workloads. Schema migration alone enables no workload.
-
-`statistics.current` contains the existing estimates and intervals described
-above and remains authoritative. Scalar comparisons also report the mean of
-paired absolute differences with a Student-t interval in their own unit.
-Combine retains startup differences and the new memory/rate differences.
-Finite zero samples retain the existing A/A gates and verdicts, including
-infinite derived ratio intervals. No gate is dropped merely because a ratio
-interval is unbounded.
-
-The PR #409 estimators are the only statistical policy. No supplemental
-bootstrap reports or estimator selection are emitted.
-
-Analysis adds all pairwise comparisons among ranked entries and adjacent
-`ordered`/`tied` labels. Scalar peers use the current geometric mean ratio
-and log Student-t interval. vtebench retains its existing Bonferroni family
-for A/B comparisons, including A/A controls.
-An adjacent order requires a ratio interval entirely above one. Mean latency
-peers use the current paired launch difference Student-t interval, and an
-adjacent order requires a difference interval entirely above zero. Overlapping
-intervals and missing paired data produce ties. The existing best-other
-comparison, numeric rank and cross-date claim rule remain unchanged. Markdown
-labels appear after the completed tables and only when new metrics are present.
-
-Optional metrics require `metric_validity` evidence with a valid flag,
-capability version and complete expected/observed coverage. Their failures
-remove only that metric's value, preserving round positions as `null`.
-Analysis and combine report metric countability per terminal, reasons and
-failure counts. New optional metrics require all planned rounds for that
-terminal; defaults retain their existing rules. vtebench aggregates keep the
-session's benchmark set fixed. A missing, nonfinite or nonpositive member
-makes that round's aggregate unavailable; it cannot change the geometric mean
-to a subset of benchmarks. Its failure and incomplete-round countability are
-reported. Flood fields accept every `:g` offset spelling, including
-`done1e-05_mib`. Distribution-only latency fields have no gain gate. See [the
-analysis schema](../../docs/perf-standing-schema.md) for field names and
-absence rules.
+New runs write schema 3 (`evidence_contract = hc-v1`,
+`meta.statistics_policy = current`), and `analysis.json` records each metric's
+contract and statistics. Reading a session never rewrites it, and sessions
+with only schema-1/2 data keep their original output bytes. The estimators
+are the ones in [Statistics](#statistics) and no others. [The analysis
+schema](../../docs/perf-standing-schema.md) has the metric contracts, field
+names, pairwise ordering, optional-metric validity and absence rules.
 
 ### Managed config closure and assets
 
@@ -680,11 +537,9 @@ with an explicit `--config`. Ghostty receives only the generated file. Alacritty
 uses `/dev/null`, kitty uses `NONE`, and WezTerm uses its config-skip flag.
 Kettle's launch ends with AppKit's `-ApplePersistenceIgnoreState YES`, which
 `-e` passes to the payload as ignored arguments. Kettle before 4.8.0 keeps
-AppKit's persistent UI on, so the rounds the harness stops count as crashes
-while reopening windows, and AppKit then holds the next launch at a modal
-"reopen windows?" alert before the payload runs. Ignoring the saved state skips
-only that restore: 4.7.0 still idles with its persistence on, and later builds
-turn it off. Peer config-directory/file environment overrides are removed. These generated
+AppKit's saved state on, so a round the harness stops counts as a crash and
+AppKit holds the next launch at a modal "reopen windows?" alert. The flag skips
+only that restore. Peer config-directory/file environment overrides are removed. These generated
 peer layouts support no includes or user Lua; added files or changed contents
 fail the boundary check. Native peer isolation and background-image rendering
 still need an excluded functional pilot on the actual installed apps.
@@ -780,7 +635,9 @@ just macos-standing --combine target/perf-results/sessions/*-480-s*
 ```
 
 `just macos-standing-self-test` checks the parsing, the statistics, the claim
-rule, the preflight parsers and the vtebench patches without a desktop.
+rule, the preflight parsers and the vtebench patches without a desktop. Run it
+again under `TZ=Pacific/Kiritimati` to cover the date boundary. Passing
+fixtures are not measurement evidence.
 
 ## Shared probe
 
@@ -790,10 +647,11 @@ cross-terminal claims unless the peer tools measure the same boundary.
 
 ### Retained startup and native diagnostics
 
-Evidence postprocessing reads files and prints diagnostic JSON to stdout. It
-launches no application, builds no helper and posts no keys. Its output always
-has `diagnostic_only: true` and `countable: false`. It does not modify input
-rows, session results, ordinary logging or standing metrics.
+These modes read retained files and print diagnostic JSON to stdout. They
+launch nothing, post no keys, change no input, and always report
+`diagnostic_only: true` and `countable: false`. Inputs must be bounded,
+owner-private regular files; invalid input gets a generic refusal, and reports
+leave out paths, raw stderr, launch and pane identities and payload text.
 
 ```sh
 python3 scripts/perf/macos-standing.py --startup-input results.json --startup-grid-policy child
@@ -802,179 +660,54 @@ python3 scripts/perf/macos-standing.py --native-layer-input analysis.json
 python3 scripts/perf/macos-standing.py --trace-input echo.log
 ```
 
-`--startup-input FILE...` reads `workloads.startup` from retained results and
-checks measured `kettle`, `kettle-a` and `kettle-b` rows. Warmups are excluded.
-Peers keep their existing settled-grid policy. The default diagnostic policy is
-`settled`. `child` requires both `cols,rows` and explicit
-`start_cols,start_rows` to equal 120x36. Missing child fields are incomplete;
-old rows elide a matching initial grid, so a settled grid cannot reconstruct
-that observation. `native` also requires a complete native history. These
-policies apply only to postprocessing, not to an ordinary launch.
+- `--startup-input FILE...` re-checks the measured Kettle startup rows
+  (`kettle`, `kettle-a`, `kettle-b`; warmups excluded) under
+  `--startup-grid-policy`. `settled`, the default, checks the settled grid;
+  `child` also requires the child's start grid to be 120x36; `native` also
+  requires a complete native PTY history. Old rows that leave out a matching
+  start grid cannot satisfy `child`.
+- To join native PTY evidence to one retained launch row, add the native log
+  and the shell wrapper's observation:
 
-The `native_pty_v1` contract is explicitly provisional. Kettle emits one
-`native_pty=` JSON line when `kettle::pty_geometry=info` is enabled. The harness
-joins it with its shell wrapper's child observation; Kettle never supplies
-`child_observation`. This diagnostic is separate from standing acquisition.
-Run the observer through the smoke's owned SHELL tracker, or retain an
-owner-controlled wrapper observation for a 120x36 diagnostic. Do not substitute
-the two-second observer for a timing payload.
+  ```sh
+  python3 scripts/perf/macos-standing.py --startup-input one-row.json --startup-grid-policy native \
+    --startup-native-log kettle.log --startup-child-observation child-observation.json
+  ```
 
-For one retained launch row, opt in to collection with:
-
-```sh
-python3 scripts/perf/macos-standing.py --startup-input one-row.json --startup-grid-policy native \
-  --startup-native-log kettle.log --startup-child-observation child-observation.json
-```
-
-The input needs exactly one `kettle`, `kettle-a` or `kettle-b` launch row with
-settled `cols,rows`, `started_ns`, and decimal-string `launch_id,pane_id`.
-`launch_id` is the application PID from the harness's owned spawn handle;
-`pane_id` is the initial focused ID from `list_panes`. Kettle echoes those
-identities as decimal strings. No environment identity variable is needed.
-The collector checks the wrapper's `session_id` against Kettle's numeric
-`child_pid`; the wrapper PID can differ when the SHELL tracker forks it.
-Identity values and raw logs stay private and never appear in public reports.
-Log and child files must be owner-private regular files without symlinks.
-The collector bounds logs to 1 MiB, each JSON record to 64 KiB and events to 64.
-It rejects duplicate JSON members, nonfinite numbers, torn or duplicate lines,
-unknown formats, malformed fields and identity mismatches. Invalid inputs
-produce a generic refusal; valid incomplete records retain explicit failure
-states. With collection off, the row and all ordinary output stay unchanged.
-
-The producer record contains these fields:
-
-- `version: "native_pty_v1"`, `clock: "CLOCK_UPTIME_RAW"` on macOS, string
-  `launch_id,pane_id`, and numeric `child_pid`. Missing identities are null
-  in incomplete records. Unix platforms other than macOS use CLOCK_MONOTONIC
-  and cannot satisfy the macOS native policy.
-- `recording_start_ns` immediately before openpty, `created_ns` immediately
-  after it returns, `initial_stage: "after_create_before_correction"`, and
-  `initial` with its read timestamp `t_ns`. The initial read precedes command
-  setup, child spawn and every correction.
-- `events`, capped at 64, and `event_count`, the retained event count. Each
-  event has contiguous `seq` starting at 1, nondecreasing `t_ns`, matching
-  string `launch_id,pane_id`, `reason: "resize"`, `outcome: "ok"|"error"|"noop"`,
-  `native_error`, `requested`, `observed`, and `signal_sent`. The recorder
-  knows resize attempts, not their UI cause. `signal_sent` is false only for
-  a no-op with no native call; it is null after a native attempt because ioctl
-  success does not prove delivery. Strict acceptance rejects unknown delivery.
-- Geometry objects contain `cols,rows,pixel_width,pixel_height,error`. Grid
-  dimensions are integers 1..65535; pixel dimensions may be zero and are
-  bounded by 65535. A native read failure has null dimensions and a numeric
-  error. A successful read has `error: null`. Requested geometry has no read
-  error. Error -1 means the numeric error or native descriptor was unavailable.
-- `recording_end_ns`, `complete`, `dropped`, `overflow`, and `final` with
-  `t_ns` equal to the recording end. The three-second deadline is scheduled
-  through the existing UI loop. Teardown before it ends is incomplete.
-
-The wrapper JSON contains `clock,pid,session_id,start_ns,t_ns,end_ns,cols,rows,
-pixel_width,pixel_height,sigwinch`. The harness adds `child_observation` with
-`child_observed_ns,start_cols,start_rows,sigwinch_count,start_ns,end_ns,
-pixel_width,pixel_height`, and fills the row's explicit child grid and timestamp.
-The wrapper observes the kernel, holds for two seconds, writes once with mode
-0600 and exclusive no-follow creation, then execs the shell. It records its
-session identity before that exec.
-
-Strict acceptance requires the recording to cover the child's entire interval,
-including its start, and at least two seconds after its geometry observation.
-The initial and final native grids, child grid and settled grid must match the
-target. Child and native pixel dimensions must agree. Every event must be a
-proven no-call no-op preserving all four native geometry fields. Errors,
-missing events/endpoints, geometry changes, SIGWINCH, wrong identities or
-overflow fail. Native absence is unavailable, never a legacy pass. The
-consumer validates retained evidence only; a supported fixture does not
-establish native runtime acceptance or observer equivalence.
-
-`--startup-phase-input FILE...` accepts one retained stderr file per round.
-The S1/S2/S3 lines are `startup phase=NAME t_ns=N since_main_ms=M thread=main|fonts`
-and `startup path=resumed_early|after_renderer|unknown`. `since_main_ms` may be
-`-`, and the optional thread suffix may be absent in older logs. Other log
-lines are ignored. Raw nanosecond stamps, threads, paths, duplicate conflicts
-and malformed-line counts remain diagnostics. The first valid stamp wins;
-a conflicting or malformed endpoint makes its derived interval unavailable.
-Unknown optional stamps stay outside the published phase list.
-
-Font join wait is `fonts_joined - fonts_join_start`. Signed font slack is
-`resumed - fonts_ready`, and config overlap is `fonts_ready - config_loaded`.
-Font intervals require explicit thread and known path attribution. GPU
-initialization is `gpu_ready - window_created`; event loop construction is
-`event_loop_built - run_with`. Ordered durations reject reversed endpoints.
-The report derives values per round, then reports median, interpolated p95,
-maximum, coverage and thread/path counts. It never subtracts endpoint medians.
-`--startup-started-ns N` optionally provides the launch origin for one phase
-file. Intervals need no launch origin because their endpoints share the
-producer clock. Historical `phase_*_ms` and `startup_path` remain unchanged.
-
-S3 adds `display_read` and summaries of the form
-`startup path=<resumed_early|after_renderer|pre_launch|unknown>` with optional
-`monitor_match=<true|false>` and then optional `fonts_wait_ms=<n.nn>`.
-The report fills `monitor_match` and `reported_fonts_wait_ms`, leaving absent
-fields null. A malformed summary or conflicting path, monitor value or wait
-voids summary and font attribution. Identical repeated summaries are accepted.
-The live startup-phases.fixture follows the producer. The S1 and font-phase
-fixtures stay frozen. S4 emits no device/pipeline subphase endpoints; only the GPU interval
-above is available. `first_output_ms`, its origin and endpoint remain null.
-A first-frame present or per-key `output_ms` cannot certify displayed first
-output.
-
-`--native-layer-input FILE...` reads the cursor layer smoke's `analysis.json`.
-The top-level `contract` contains `handoff_after_s`, `idle` aggregates
-`span_s,peak_mib,wakeups_per_s,cpu_percent`, and `cursor_blink` states
-`handoff,rested,after_reload,after_key`. Each state has `renderer`,
-`handoffs,exits,hides`, `fallback` and aggregate `exit_frame_us.count,p50,p95,max`.
-An empty exit history has null percentiles and maximum 0.
-
-The raw format also contains `clock: "python-monotonic-s"`, `stamps`,
-`samples` and `geometry_reads`. Stamps are `wait_started,handoff_seen,interval_ms,
-timeout_s,measure_start,measure_end,sample_period_s,rest_read,reload_written,
-key_sent`. Each sample is `{t, footprint_mib, cpu_ns, wakeups}`. All time values
-except `interval_ms` use monotonic seconds; counters are cumulative. Each of the
-exactly twenty geometry reads is `{t, renderer, handoffs, exits, hides}`.
-
-Certification requires ordered stamps and samples wholly within
-`[handoff_seen + 1.5, wait_started + timeout_s]`. The first and last sample times
-must equal `measure_start` and `measure_end`, with at least 3.0 seconds of real
-span. Every adjacent gap must be at least the declared period, allowing 1 ns
-for subtraction rounding, and at most 1.5 times that period. At the producer's
-0.5-second cadence this allows at most 0.75 seconds between samples. Counter
-regressions fail. Peak and median use current footprint from these samples
-only. Wakeups/s and CPU percent use the first/last counter deltas divided by
-their actual timestamp span. Recomputed idle and handoff aggregates must match
-within relative and absolute tolerances of 1e-9; rounded replacements fail.
-
-Geometry polling must start strictly after measurement and finish before the
-rest read. Every read must retain the handoff's layer renderer and all three
-counters. The rest read must follow timeout plus two blink intervals, show the
-same counters, `phase_on: true` and `next_edge_ms: null`. Reload must add exactly
-one exit and one handoff; the subsequent key must add an exit, with no hide or
-fallback. Handoffs must equal exits plus hides, plus one while the layer is
-active, and exit-frame history counts must equal exits. A layer renderer after
-the key requires another handoff. The stamps
-bound these phases but do not supply individual reload/key observation times.
-
-Complete evidence reports `state: "supported"`, interval peak and median in
-MiB, span, cadence/gap bounds, CPU percent, wakeups/s and an `acceptance` object.
-Its verdict is `pass` only when all inclusive resource thresholds pass. The
-caller can override the smoke defaults of 80 MiB, 0.5 wakeups/s and 0.02 percent
-CPU with `--native-layer-max-footprint-mib`, `--native-layer-max-wakeups` and
-`--native-layer-max-cpu-percent`. Complete evidence over a threshold has verdict
-`fail`. Aggregate-only legacy files remain `unavailable`; partial or inconsistent
-raw evidence is `incomplete`, and invalid types, numbers or clocks are
-`malformed`. No missing sample is reconstructed. All verdicts remain diagnostic
-and noncountable. Aggregate exit times do not prove a per-key exit join.
-
-`--trace-input FILE...` reports private echo trace capability as unavailable.
-The row-shaping producer currently contains no emitted private trace format.
-The proposed `latency_trace_v1` JSONL layout is not an agreed producer format.
-An owner-provided wire sample and explicit event mapping are needed before
-parsing skipped prepares, actual `emit_pane_glyphs`, nested intervals or echo
-joins. Snapshot, flatten and upload events cannot stand in for glyph emission.
-Clock identity and echo/payload bounds must be supplied before any duration or
-savings can be reported. This mode never promotes traces to countable results.
-
-Inputs are bounded regular files. Diagnostic JSON rejects duplicate members
-and nonfinite constants. Reports exclude source paths, raw stderr, launch/pane
-identities and arbitrary payload text. Invalid input produces a generic refusal.
+  The input needs exactly one Kettle launch row with its settled grid,
+  `started_ns` and decimal-string `launch_id` and `pane_id`. The wrapper
+  records the kernel's grid, holds for two seconds, writes its observation once
+  with mode 0600, then execs the shell. Strict acceptance needs the recording
+  to cover the child's whole interval plus two seconds, the initial, final,
+  child and settled grids to equal the target with matching pixel sizes, and
+  every resize event to be a no-op that made no native call. Errors, missing
+  events or endpoints, geometry changes, SIGWINCH, wrong identities and
+  overflow fail. Missing native evidence is unavailable, never a pass.
+- `--startup-phase-input FILE...` reads one retained stderr file per round,
+  the `startup phase=` and `startup path=` lines that `--startup-phases`
+  captures. It reports font join wait (`fonts_joined - fonts_join_start`),
+  font slack (`resumed - fonts_ready`), config overlap
+  (`fonts_ready - config_loaded`), GPU initialization
+  (`gpu_ready - window_created`) and event-loop construction
+  (`event_loop_built - run_with`) as median, p95, maximum and coverage. Each
+  interval comes from one round's paired endpoints, never from subtracting
+  medians; a conflicting or malformed endpoint makes it unavailable.
+  `--startup-started-ns N` gives one file's launch origin. No first-output time
+  is reported: a first-frame present or a key's output time cannot certify
+  displayed first output.
+- `--native-layer-input FILE...` re-checks the `analysis.json` of
+  `just cursor-blink-layer-smoke`. Samples must lie between 1.5 s after the
+  handoff and the timeout, span at least 3 s at the declared cadence, and
+  leave no gap over 1.5 periods; counters must
+  not regress; recomputed aggregates must match; and the reload and the key
+  must each add exactly the expected exits and handoffs. The verdict is `pass`
+  only within the footprint, wakeup and CPU thresholds (80 MiB, 0.5 wakeups/s
+  and 0.02 % CPU by default; `--native-layer-max-footprint-mib`,
+  `--native-layer-max-wakeups`, `--native-layer-max-cpu-percent`), and
+  otherwise `fail`, `incomplete`, `unavailable` or `malformed`. No missing
+  sample is reconstructed.
+- `--trace-input FILE...` reports echo trace capability as unavailable:
+  Kettle emits no private echo trace yet.
 
 ### Paced printing and launch blink window
 
@@ -1108,29 +841,19 @@ checks the invocation lease and deadline under its gate after native queries.
 The cursor mode starts no typing-memory observer.
 
 `--cursor-exit-logs` is legal only with cursor latency. It captures diagnostic
-stderr under `warn,kettle::cursor_blink=info`. A capable producer emits bare
-newline-terminated `cursor_exit_v1` JSON records. Its capability record binds
-a launch token, pane, target window and `CLOCK_UPTIME_RAW`; each exit binds
-that launch/pane to a post-calibration key sequence and complete-frame start,
-end and microseconds. A key that does not request an active-layer exit, or
-whose exit ticket is cancelled, emits an input record with exactly `event`,
-`launch_id`, `pane_id` and `key_seq`. Calibration sequences 1..6 must each be
-an input. Exactly W+N exits for sequences 7..6+W+N must join the probe and
-payload, with `layer_active` true. Every sequence from 1 through the highest
-seen must occur exactly once across inputs and exits. An input at sequence 7
-or later, any sequence beyond 6+W+N, a gap, duplicate, or pane/launch mismatch
-invalidates the stream. Coalescing can log a later input before an earlier
-exit completes; coverage does not depend on input line order. The endpoint
-includes the complete exit render, present, hide, transaction commit and
-flush. A renderer subphase or aggregate `ui_geometry` counter cannot replace
-this endpoint.
+stderr under `warn,kettle::cursor_blink=info`, where a capable Kettle emits
+`cursor_exit_v1` JSON records: one capability record, then one input or exit
+record per key ([the analysis schema](../../docs/perf-standing-schema.md#cursor-input-and-exit-coverage)
+has the sequence rules). An exit's time covers the complete exit render,
+present, hide, transaction commit and flush; a renderer subphase or an
+aggregate `ui_geometry` counter cannot stand in for it.
 
 Missing capability on a legacy binary means unavailable timings. A capable
 empty or partial stream fails, as do duplicate, excess, shifted, wrong-pane,
 wrong-launch, torn and invalid-duration records. Warmup records stay raw but
 only measured keys contribute to p50/p95/max. Summary and combine pool keys,
 never per-round p95s. Any incomplete counted round leaves the pooled exit gate
-unavailable. The C2 gate requires the cursor latency difference CI upper bound
+unavailable. The cursor gate requires the cursor latency difference CI upper bound
 at most +1 ms and complete measured total-frame p95 at most 4000 us. Legacy
 unavailable exits cannot pass that gate. Cursor A/A uses its own namespace and
 gap method; block A/A cannot supply its control.
@@ -1142,8 +865,8 @@ cursor acknowledgment, private producer context and captured exit JSONL.
 Cursor results carry `latency_payload`, gap settings, capability, expected,
 stream and measured counts, raw exit records, microsecond percentiles and
 `cursor_exit_valid`. The JSONL fixtures and fixed output fixtures under
-`macos-standing/` document parser examples. Native C2 integration and excluded
-4.8.0 focus/calibration pilots must pass before measurement claims.
+`macos-standing/` document parser examples. Native integration and excluded
+focus and calibration pilots must pass before measurement claims.
 
 ## Frozen shared control and publication
 
@@ -1169,23 +892,16 @@ whole-file formatting, values and exclusions. They cannot feed the new
 publication helper. Old schema-3 previews without the frozen evidence contract
 also retain their reader behavior and cannot feed that helper.
 
-Combined rows carry metric descriptors and per-session countability, current
-statistics, differences, source dates,
-coverage and reasons. The first eligible session on each of the first three
-standing dates, or two A/B dates, supplies published values. Extra dates cannot
-improve a label or change the published median. Complete key counts are
-required for latency publication. The registry chooses units and gates. Typing
-memory uses MiB and scalar ratios; latency distributions use pooled keys and
-have no independent gain or no-regression verdict. Cursor response uses its own millisecond mean-difference control and current
-intervals. Complete exit-frame percentiles remain diagnostic. The optional
-`cursor_exit_v1` wire has each key sequence exactly once: calibration keys
-1..6 are `input` records; all warmup and measured keys are `exit` records.
-The retained `cursor_exit_records` contain only exits. Publication pools only
-measured exits, excluding warmup and calibration records. Enabling exit logging
-changes the method and cannot reuse the ordinary external cursor control.
+The first eligible session on each of the first three standing dates, or two
+A/B dates, supplies published values, so extra dates cannot improve a label or
+change the published median. Latency publication needs complete key counts and
+pools only measured keys; latency distributions and exit-frame percentiles
+stay diagnostic. Enabling exit logging changes the method, so it cannot reuse
+the ordinary cursor control. [Combine and gates](../../docs/perf-standing-schema.md#combine-and-gates)
+has the row fields and gate dispatch.
 
-The PR #409 estimators and intervals are the only statistical policy for
-analysis, combine, publication, fill and factcheck.
+Analysis, combine, publication, fill and factcheck all use the estimators and
+intervals in [Statistics](#statistics).
 
 The fill interface accepts `{{cell:ID|UNIT}}` tokens. It substitutes a cell's
 single rounded display value and refuses unknown or duplicate IDs, wrong units
@@ -1206,7 +922,5 @@ python3 scripts/perf/macos-standing-publication.py factcheck \
 
 The [example template](macos-standing/publication-template.fixture) illustrates
 A/B cells. The automated self-test creates its own template rather than reading
-this example. Final D1/D2 documents require real data and independent review.
-Fixed historical numbers, release validation, narrative attribution and anchor
-checks remain separate evidence. This pipeline makes no numerical product
-claim.
+this example. A filled document still needs real data and independent
+review; the pipeline makes no numerical product claim by itself.
