@@ -104,40 +104,11 @@ Accessibility handles for that tile and its menu items; ambiguous identity fails
 before interaction. An unbundled executable still requires no other Kettle
 instance. This checks the menu's behavior, not the icon's composited pixels.
 
-
-The portable `kettle-ui` regressions below exercise queued facts expiry behind a
-blocked check, card placement after a pane narrows during the wait, pickup
-issuance after a wait longer than its lifetime, and failed WSL translation at
-delivery. Each failed before its corresponding fix. Run them without a desktop:
-
-```sh
-cargo test -j 2 --locked --offline -p kettle-ui regression_waiting_file_facts_expire_while_another_check_is_stalled
-cargo test -j 2 --locked --offline -p kettle-ui regression_waiting_file_card_uses_current_pane_geometry
-cargo test -j 2 --locked --offline -p kettle-ui regression_file_pickup_lifetime_starts_at_publication
-cargo test -j 2 --locked --offline -p kettle-ui regression_failed_wsl_translation_does_not_deliver_a_space
-```
-
-These fixtures do not replace native Linux pickup or Windows WSL mount checks.
-
 S9 checks held pixels for good media, refusals for broken inputs, and metadata-only
 cards for unsupported or oversized files. The worker and its parent directory
 must not allow group or other writes; stage a private executable copy if the
 build used a shared-write umask. On macOS the worker also needs the expected
 Developer ID signature. Record an unavailable worker as an unrun gate.
-
-Confirmation acceptance checks the centered panel and button bounds, initial
-Cancel focus, Enter-repeat isolation, Space activation on release, explicit
-confirmation, and blocked outside clicks. Pressing a button and releasing
-outside it or over a different button must leave the question open. Exercise
-a two-pane close request, scrolling in a short window, and an actual keybinding
-conflict opened over Settings. Cancellation must preserve both panes and the
-configuration. Geometry tests cover narrow windows, translated labels, and
-scaled text. Native screenshots must show heading and button text; GPU checks
-verify retained Settings beneath the dimming. The accessibility projection must
-contain only the modal controls and restore Settings after cancellation.
-The visibility checker must reject a filled button without label pixels. A
-native Kitty recorder verifies a held Space release, and SGR mouse reports
-verify that opening the dialog ends each of five held buttons exactly once.
 
 ## Run a helper directly
 
@@ -155,10 +126,10 @@ env -u WAYLAND_DISPLAY xvfb-run -a python3 scripts/check-image-paste-parity.py -
 ```
 
 That helper needs xclip, X11 utilities, and libXtst on Linux.
-Its optional `--codex` argument selects an installed client.
-CI supplies a checksum-pinned Codex 0.172.0 binary and an offline provider.
-The test waits for the actual composer, adds attachments, and submits no prompt.
-The mandatory recorder client proves terminal routing separately.
+Its optional `--codex` argument selects an installed client: the test waits
+for the actual composer, adds attachments, and submits no prompt. CI supplies
+a checksum-pinned Codex binary and an offline provider. The mandatory
+recorder client proves terminal routing separately.
 A version/help probe does not prove that a real composer accepts an attachment.
 
 Linux card and viewer checks use independently built workers.
@@ -171,99 +142,15 @@ env -u WAYLAND_DISPLAY xvfb-run -a python3 scripts/check-confirmation-smoke.py -
 ```
 
 The card fixture needs Rust, Python, and Node already installed.
-It also needs FFmpeg to make its JPEG, WebP, animated GIF, and MP4 fixtures,
-and xclip for its private clipboard.
-It uses simulated Codex 0.163 and Claude Code 2.1.303 harnesses and makes no
-model calls. Both native profiles must render and open PNG, JPEG, WebP, GIF, SVG,
-Mermaid, Markdown gallery, PDF, video, and generic-file cards. The npm profile
-and unscoped shelf fallback use SVG. Separate SVG cases retain Codex 0.162.0
-and Claude Code 2.1.280 coverage, and simulate later minor versions to check
-minimum-version admission. Every launch must clean up its cards on exit.
-The native Codex fixture also checks preview context menus, keyboard dismissal,
-image/frame/page and source copying, playback, pinned previews, and menus in narrow previews.
-The viewer helper checks distinct PDF pages, Home/End and first/last page
-boundaries, and Markdown gallery paging in addition to focus, pan, and pin.
-Control-API clicks must open the centered preview's menu and dismiss the viewer
-without changing the terminal.
+It also needs FFmpeg to make its image and video fixtures, and xclip for its
+private clipboard. It uses simulated Codex and Claude Code harnesses, at the
+minimum and current supported versions, and makes no model calls. Each native
+profile must render and open every card type, and every launch must clean up
+its cards on exit. The viewer helper checks paging, focus, pan and pin, and
+that control-API clicks open the centered preview's menu and dismiss the
+viewer without changing the terminal.
 Xvfb fixture success does not establish official-client or GNOME Wayland
 acceptance. The viewer helper uses native X11 input.
-
-The Claude launcher unit tests in `crates/kettle/src/agent_setup.rs` cover
-switches, one-value, optional-value, and multi-value options, including aliases
-and inline values. They check that option values stay values, that optional
-and multi-value options stop before an argument starting with `-`, and that a
-prompt after multi-value options needs `--`. Refused groups cover print mode
-and its options, detached sessions, hooks-off modes, help and version output,
-subcommands, unknown options, missing values, extra prompts, and non-Unicode
-arguments. Refusal notice tests cover unknown options, hooks-off modes and
-strict MCP configuration. `NoCard` unit tests check fixed notices for both
-agent names across unreadable and unsupported versions, executable checks,
-server failures and declined registration. They pin deliberately silent
-refusals and check that argument values, prompts, paths, versions, pids,
-environment values, control characters, and unsafe or overlong option names
-never leak into the notice. These formatting tests do not prove that every
-Codex fallback reaches the notice path; see
-[Linux card launches](../AGENT.md#linux-card-launches).
-
-Status unit tests cover the fixed Kettle, own-command and unchecked launch
-lines without echoing environment values. Print-form tests cover function,
-wrapper and entry selection for both agents, including entry scripts without
-a shell selection. Marker-reader tests accept only known agent names and
-exact `0:<shell_pid>` or `1:<shell_pid>` values; bare `0`/`1`, different PIDs,
-leading zeros, signs, extra characters, empty, missing and non-Unicode values
-are unchecked. Unknown names do not read the environment.
-
-`crates/kettle-ui/src/codex_shell.rs` byte-compares all wrapper and entry
-forms against `scripts/fixtures/agent-wrappers/`, and both agents' startup
-snippets against `scripts/fixtures/shell-integration/`. Real bash wrapper
-and sh entry runs use a stand-in Kettle to check verbatim arguments (empty,
-spaces, newlines and literal `--`), the account environment prefix on both
-branches, exit-status propagation, and fallback outside a pane or when Kettle
-is missing or not executable. Saved entry scripts named `claude` or `codex`
-exit 2 with the refusal message on stderr; `claude-entry` and `codex-entry`
-retain normal launch and fallback behavior. Bash, sh, zsh and fish syntax
-checks include Kettle paths with quotes and newlines. The forwarding test
-executes bash and sh, not zsh; a real zsh wrapper forwarding run is a separate
-manual check.
-
-Native zsh and fish startup tests cover both agents with no user function,
-a user function, aliases in zsh, abbreviations in fish, autoloadable functions,
-and stale inherited markers in both directions. They check that fish
-abbreviations leave Kettle's function defined, zsh aliases leave an empty
-marker, and checked markers contain the defining shell's own PID and remain
-exported to sh children. They also check that zsh's one-shot hook removes
-itself. Native tests skip an unavailable shell, and zsh can skip when the
-system zshenv prevents injection. The portable
-`pane_spawn_strips_inherited_agent_function_markers` test in `mux.rs` checks
-that both markers enter the spawn's removal list before the terminal starts.
-
-`scripts/check-shell-integration.py` also asserts Codex markers for Kettle's
-function and an autoloadable user function, including the defining shell's
-own PID, stale inherited values, and export to sh children. It also checks
-that a zsh alias leaves an empty marker and a fish abbreviation does not
-suppress Kettle's function. Rust reader tests cover PID mismatches in child
-shells. The shell path tests verify that piped Codex fixtures cannot inherit
-the runner's controlling terminal. Fish checks run only when fish is installed.
-The CI fish job exercises Fish 3.7, 4.2 and 4.9, and the Linux build job also
-installs fish. A real ccx run and real card delivery end to end through a user
-wrapper are not part of CI. The [manual ccx acceptance](acceptance.md#ccx-entry-script)
-records the verified entry recipe and tested versions; that scoped result does
-not make CI exercise the live integration.
-
-The drift guard classifies every option and subcommand in the captured Claude
-Code 2.1.317 `claude --help`, and reads each option's arity from its
-declaration (`<value>`, `[value]`, `<values...>` or none), so each option needs
-a matching arity or an explicit exclusion. To diff the capture against the
-installed CLI, opt in with:
-
-```sh
-cargo test -p kettle claude_help_matches_installed_cli -- --ignored
-```
-
-This check needs an installed Claude Code CLI. It checks help drift, not
-rendered-card acceptance. Native Linux verification must also check that the
-fallback notice appears only in an eligible Kettle pane with terminal stdin
-and stdout; non-terminal launches must stay silent.
 
 ## Read the result
 
@@ -280,16 +167,9 @@ it does not create isolation. For example, with a built binary:
 xvfb-run -a python3 scripts/check-live-ui-smoke.py --kettle target/release/kettle --isolated-clipboard raw-paste
 ```
 
-The corresponding `just` recipes forward this option. macOS `raw-paste` instead
-uses the modal probe's bounded snapshot of every clipboard item and format.
-An uncapturable clipboard refuses the check before writing. Restoration only
-replaces the probe's own text and generation, preserving a later foreign copy.
-Startup failures do not read or replace the clipboard. Clipboard providers are
-terminated and reaped if writing the fixture fails. Raw paste requires standalone
-command output, so it works with shell echo disabled and cannot pass on
-command echo alone.
-Video receipt checks require both copied filenames, including names split
-across physical terminal rows.
+The corresponding `just` recipes forward this option. On macOS, `raw-paste`
+instead snapshots every clipboard item and format and restores them, and
+refuses to run when the clipboard cannot be captured.
 Shared fixture configs disable automatic copy-on-selection, so selection-only
 checks do not replace the clipboard when releasing a drag.
 
@@ -318,50 +198,6 @@ Linux CPU fixture checks that an unchanged window stops presenting.
 `--screenshots-only` runs the narrower screenshot phase for environments such
 as Xvfb without a window manager. Record that restriction.
 A screenshot-capability failure is distinct from a rendering failure.
-
-Inline-card GPU tests print `INLINE_CARD_GPU_ACCEPTANCE` for actual acceptance
-and `INLINE_CARD_GPU_SKIPPED` when the adapter cannot exercise it.
-Require acceptance for both Grid and Legacy cases you claim to have tested.
-Headless readbacks still do not prove native input or installed-package behavior.
-
-The `c09_` selection tests sweep every bundled theme, ANSI ink and sampled
-program background at opaque and translucent alpha values. They require 7:1
-text and 1.3:1 focus separation, and pin the original explicit-user colours.
-The outline check compares exposed union edges at 1x and 2x without fonts or
-per-cell seams. Hint checks cover the held drag, eight-second release tail,
-once-per-process suppression, cancellation, localized physical modifiers and
-the single polite Status whose full text matches the painted projection.
-Native Linux, macOS and Windows input and assistive-technology runs remain
-necessary to validate actual event delivery and announcements.
-
-The `regression_` tests in `kettle-render` and `kettle-ui` cover close-chip
-contrast with an overridden chrome background, pane and lane dimming order,
-single dimming of terminal decorations, inactive color emoji dimming with an
-ordinary-text contrast floor in Grid and Legacy, picker pointer routing, translated
-theme queries and scroll-arrow containment in subpixel strips. The headless
-pixel cases print a skip when no GPU adapter is available; portable colour,
-geometry, draw-order and picker interaction tests still run. Report those
-skips separately from pixel acceptance. Picker interaction tests exercise
-all four modal projections without a native window.
-The emoji pixel cases also skip explicitly when no color emoji font is available.
-
-Font defaults are exercised for both platform choices on every host: 13 px
-on macOS and 14 px elsewhere. Startup tests load the bundled font to check
-fresh and maximized grids, including 1280-logical-pixel displays and the
-1440x900 non-macOS default-window smoke guard. The card-hover outline,
-inactive emoji/text and tab-control pixel tests run explicitly at both 13 px
-and 14 px even on macOS. `inactive_bundled_text_retains_contrast_after_raster_coverage`
-checks the real bundled mask at four subpixel phases without a GPU, on black
-and white backgrounds in both blend modes. The painted stems must retain
-4.5:1 contrast after coverage and output rounding. A separate headless test
-draws dark text after four spaces on white in Grid and Legacy at both sizes,
-including Legacy's half-pixel placement at 14 px. The portable check does not
-replace these readbacks.
-
-Portable renderer checks cover color-glyph dimming material, shader inputs and
-cache invalidation on focus or dimming changes. Animation stills tests use
-distinct APNG frame colors and fractional delays to verify that selection keeps
-frame starts unrounded while returned timestamps use milliseconds.
 
 ## Authenticated agent and configured editor checks
 

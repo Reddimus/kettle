@@ -597,7 +597,7 @@ fn exec_streams_stdout_and_exits_zero() {
              raw retry contained the marker: {}\n\
              If the raw retry DOES contain it, the loss is in this run's read \
              or strip path, not in the child. If it does NOT, the child or the \
-             PTY read is the place to look. See docs/AUDIT-DEFERRED.md.",
+             PTY read is the place to look.",
             raw_out.contains("agent-marker-7f3")
         );
     }
