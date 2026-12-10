@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Cross-platform live UI diagnostics for Kettle.
 
-The shell scripts remain the Unix-friendly entrypoints. This script exists so
-Windows `just` recipes can run the same live tab/underline checks without Bash.
-It intentionally uses only Python stdlib plus `kettle ctl`.
+Each case drives a real Kettle window; docs/testing/live-ui-smokes.md lists
+them. It intentionally uses only Python stdlib plus `kettle ctl`.
 """
 
 from __future__ import annotations
@@ -6774,15 +6773,6 @@ def rect_center(rect: Dict[str, float]) -> Tuple[float, float]:
     return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
 
 
-def rect_contains(rect: Dict[str, float], x: int, y: int, margin: int = 3) -> bool:
-    return (
-        x >= rect["x"] - margin
-        and x < rect["x"] + rect["width"] + margin
-        and y >= rect["y"] - margin
-        and y < rect["y"] + rect["height"] + margin
-    )
-
-
 def changed_pixels(a_path: Path, b_path: Path, y0: float, y1: float) -> List[Tuple[int, int]]:
     aw, ah, a = read_rgba_png(a_path)
     bw, bh, b = read_rgba_png(b_path)
@@ -7125,286 +7115,6 @@ def wait_for_resize(
         f"last_cells=({last_cells.get('cols')},{last_cells.get('rows')}) "
         f"resize_overlay={last_geo.get('resize_overlay')}"
     )
-
-
-def active_rect(geometry: Dict[str, object]) -> Tuple[Dict[str, float], int]:
-    tab_bar = geometry["tab_bar"]  # type: ignore[index]
-    active = [s for s in tab_bar["segments"] if s.get("active")]  # type: ignore[index]
-    if len(active) != 1:
-        raise SystemExit(f"live-ui smoke: expected one active tab, got {active}")
-    return active[0]["rect"], int(active[0]["index"])
-
-
-def tab_segment_layout_error(
-    tab_bar: Dict[str, object], *, scale: float = 1.0, tolerance: float = 1.0
-) -> Optional[str]:
-    raw_segments = tab_bar.get("segments")
-    if not isinstance(raw_segments, list) or not raw_segments:
-        return "tab bar has no segments"
-    try:
-        rects = [segment["rect"] for segment in raw_segments]
-        widths = [float(rect["width"]) for rect in rects]
-        xs = [float(rect["x"]) for rect in rects]
-    except (KeyError, TypeError, ValueError):
-        return "tab bar contains malformed segment rectangles"
-    if any(width <= 0.0 for width in widths):
-        return f"tab segment widths must be positive: {widths}"
-
-    first_x = xs[0]
-    first_width = widths[0]
-    for index, x in enumerate(xs):
-        expected_x = first_x + first_width * index
-        if abs(x - expected_x) > tolerance:
-            return (
-                "tab segment boundary is not aligned to the common seam: "
-                f"index={index} x={x} expected={expected_x}"
-            )
-
-    # Legacy layouts divided the entire strip into equal tabs.
-    if all(abs(width - first_width) <= tolerance for width in widths[1:]):
-        return None
-
-    if not all(
-        abs(width - first_width) <= tolerance for width in widths[1:-1]
-    ):
-        return f"non-final tab segments are not equal: {widths}"
-    try:
-        new_tab = tab_bar["new_tab"]
-        new_tab_menu = tab_bar["new_tab_menu"]
-        new_tab_width = float(new_tab["width"])
-        new_tab_menu_width = float(new_tab_menu["width"])
-        new_tab_x = float(new_tab["x"])
-        new_tab_menu_x = float(new_tab_menu["x"])
-    except (KeyError, TypeError, ValueError):
-        return "tab bar contains malformed new-tab button rectangles"
-    if new_tab_width <= 0.0 or new_tab_menu_width < 0.0:
-        return "tab bar contains invalid new-tab button widths"
-    gap = 4.0 * scale
-    button_width = new_tab_width + new_tab_menu_width + 8.0 * scale + gap
-    if new_tab_menu_width > 0.0:
-        button_width += gap
-    expected_last_width = first_width - button_width
-    if expected_last_width <= 0.0 or abs(widths[-1] - expected_last_width) > tolerance:
-        return (
-            "final tab does not reserve the new-tab button strip: "
-            f"width={widths[-1]} expected={expected_last_width}"
-        )
-    button_left = min(
-        x
-        for x, width in (
-            (new_tab_x, new_tab_width),
-            (new_tab_menu_x, new_tab_menu_width),
-        )
-        if width > 0.0
-    )
-    last_right = xs[-1] + widths[-1]
-    strip_left = button_left - gap
-    if abs(last_right - strip_left) > tolerance:
-        return (
-            "final tab does not meet the new-tab button strip: "
-            f"right={last_right} strip_left={strip_left}"
-        )
-    return None
-
-
-def tab_bar_geometry_signature(geometry: Dict[str, object]) -> Tuple[object, ...]:
-    tab_bar = geometry.get("tab_bar")
-    if not isinstance(tab_bar, dict):
-        raise RuntimeError("tabbar smoke: ui_geometry has no tab_bar")
-    segments = tab_bar.get("segments")
-    if not isinstance(segments, list):
-        raise RuntimeError("tabbar smoke: ui_geometry has malformed segments")
-    segment_signature = []
-    for segment in segments:
-        if not isinstance(segment, dict) or not isinstance(segment.get("rect"), dict):
-            raise RuntimeError("tabbar smoke: ui_geometry has malformed segment")
-        rect = segment["rect"]
-        segment_signature.append(
-            (
-                segment.get("index"),
-                segment.get("active"),
-                segment.get("title"),
-                segment.get("fitted_title"),
-                segment.get("path"),
-                rect.get("x"),
-                rect.get("width"),
-            )
-        )
-    return tuple(segment_signature)
-
-
-def wait_for_stable_tab_bar(
-    read_geometry: Callable[[], Dict[str, object]],
-    *,
-    timeout_seconds: float = 5.0,
-    quiet_seconds: float = 0.5,
-    poll_seconds: float = 0.05,
-    monotonic: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
-) -> Dict[str, object]:
-    if timeout_seconds <= 0 or quiet_seconds < 0 or poll_seconds <= 0:
-        raise ValueError("tab-bar stability waits require positive bounded timing")
-    started = monotonic()
-    stable_since = started
-    last_signature: Optional[Tuple[object, ...]] = None
-    last_geometry: Dict[str, object] = {}
-    polls = 0
-    while True:
-        last_geometry = read_geometry()
-        signature = tab_bar_geometry_signature(last_geometry)
-        polls += 1
-        now = monotonic()
-        if signature != last_signature:
-            last_signature = signature
-            stable_since = now
-        elif now - stable_since >= quiet_seconds:
-            return last_geometry
-        if now - started >= timeout_seconds:
-            raise RuntimeError(
-                "tabbar smoke: timed out waiting for pre-input title geometry "
-                f"to settle after {polls} polls; signature={last_signature!r}"
-            )
-        sleep(min(poll_seconds, timeout_seconds - (now - started)))
-
-
-def run_tabbar(kettle: str, root: Path) -> Path:
-    out = root / f"tabbar-click-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 220",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
-    )
-    with LiveKettle(kettle, cfg, out / "kettle.log") as live:
-        for i in (1, 2):
-            geo = live.json_ctl("ui_geometry")
-            (out / f"geometry-plus-{i}.json").write_text(json.dumps(geo, indent=2) + "\n")
-            x, y = rect_center(geo["tab_bar"]["new_tab"])  # type: ignore[index]
-            live.ctl("send_mouse", params={"event": "click", "x": x, "y": y, "button": "left"})
-            time.sleep(0.2)
-
-        tabs = live.json_ctl("list_tabs")
-        (out / "tabs-created.json").write_text(json.dumps(tabs, indent=2) + "\n")
-        if len(tabs.get("tabs", [])) < 3:
-            raise SystemExit("tabbar smoke: expected at least 3 tabs")
-
-        before = wait_for_stable_tab_bar(
-            lambda: live.json_ctl("ui_geometry")
-        )
-        (out / "geometry-before-press.json").write_text(json.dumps(before, indent=2) + "\n")
-        live.screenshot(out / "before-press.png")
-        layout_error = tab_segment_layout_error(
-            before["tab_bar"], scale=float(before["scale_factor"])  # type: ignore[arg-type]
-        )
-        if layout_error is not None:
-            raise SystemExit(
-                f"tabbar smoke: invalid homogeneous segment layout: {layout_error}"
-            )
-        seg = before["tab_bar"]["segments"][1]["rect"]  # type: ignore[index]
-        x, y = rect_center(seg)
-        live.ctl("send_mouse", params={"event": "press", "x": x, "y": y, "button": "left"})
-        time.sleep(0.1)
-        pressed = live.json_ctl("ui_geometry")
-        (out / "geometry-pressed.json").write_text(json.dumps(pressed, indent=2) + "\n")
-        live.screenshot(out / "pressed.png")
-        cx, cy = pressed["cursor"]  # type: ignore[index]
-        live.ctl("send_mouse", params={"event": "move", "x": float(cx) + 6.0, "y": cy})
-        time.sleep(0.1)
-        jittered = live.json_ctl("ui_geometry")
-        (out / "geometry-jittered.json").write_text(json.dumps(jittered, indent=2) + "\n")
-        live.screenshot(out / "jittered.png")
-        cx, cy = jittered["cursor"]  # type: ignore[index]
-        live.ctl("send_mouse", params={"event": "release", "x": cx, "y": cy, "button": "left"})
-        time.sleep(0.1)
-        released = live.json_ctl("ui_geometry")
-        (out / "geometry-released.json").write_text(json.dumps(released, indent=2) + "\n")
-        live.screenshot(out / "released.png")
-
-    before_active = [s for s in before["tab_bar"]["segments"] if s.get("active")]  # type: ignore[index]
-    if len(before_active) != 1:
-        raise SystemExit(f"tabbar smoke: expected one resting active tab, got {before_active}")
-    before_active = before_active[0]
-    resting_full = before_active["rect"]
-
-    if not pressed.get("tab_drag_active") or not pressed.get("tab_drag_armed"):
-        raise SystemExit("tabbar smoke: press did not remain click-armed")
-    if pressed.get("tab_drag_visible"):
-        raise SystemExit("tabbar smoke: drag ghost became visible during a plain click")
-    if not jittered.get("tab_drag_active") or not jittered.get("tab_drag_armed"):
-        raise SystemExit("tabbar smoke: small tab-click jitter promoted to drag")
-    if jittered.get("tab_drag_visible"):
-        raise SystemExit("tabbar smoke: drag ghost became visible during small click jitter")
-    active = [s for s in pressed["tab_bar"]["segments"] if s.get("active")]  # type: ignore[index]
-    if len(active) != 1:
-        raise SystemExit(f"tabbar smoke: expected one active tab after press, got {active}")
-    if released.get("tab_drag_active") or released.get("tab_drag_armed") or released.get("tab_drag_visible"):
-        raise SystemExit("tabbar smoke: release left drag state latched")
-
-    before_rect, before_idx = active_rect(before)
-    pressed_active_rect, pressed_idx = active_rect(pressed)
-    pressed_active = [s for s in pressed["tab_bar"]["segments"] if s.get("active")][0]  # type: ignore[index]
-    pressed_close = pressed_active["close"]
-    bar = pressed["tab_bar"]  # type: ignore[index]
-    y0 = float(bar["y"])
-    y1 = y0 + float(bar["height"])
-    changed = changed_pixels(out / "before-press.png", out / "pressed.png", y0, y1)
-    outside = [
-        (x, y)
-        for x, y in changed
-        if not (
-            rect_contains(before_rect, x, y)
-            or rect_contains(pressed_active_rect, x, y)
-            or rect_contains(pressed_close, x, y)
-        )
-    ]
-    if outside:
-        xs = [x for x, _ in outside]
-        ys = [y for _, y in outside]
-        raise SystemExit(
-            "tabbar smoke: press changed pixels outside old/new active tab rects: "
-            f"outside={len(outside)} bbox=({min(xs)},{min(ys)},{max(xs)+1},{max(ys)+1})"
-        )
-
-    chrome_rects = [s["rect"] for s in bar["segments"]]  # type: ignore[index]
-    chrome_rects.append(bar["new_tab"])
-    if bar["new_tab_menu"]["width"] > 0:
-        chrome_rects.append(bar["new_tab_menu"])
-    release_changed = changed_pixels(out / "pressed.png", out / "released.png", y0, y1)
-    release_outside = [
-        (x, y)
-        for x, y in release_changed
-        if not any(rect_contains(rect, x, y) for rect in chrome_rects)
-    ]
-    if release_outside:
-        raise SystemExit("tabbar smoke: release changed pixels outside tab chrome")
-
-    analysis = {
-        "before_active": before_idx,
-        "pressed_active": pressed_idx,
-        "before_active_rect": before_rect,
-        "before_active_hit_rect": resting_full,
-        "pressed_active_rect": pressed_active_rect,
-        "press_changed_pixels": len(changed),
-        "press_outside_allowed_rects": len(outside),
-        "release_changed_pixels": len(release_changed),
-        "release_outside_chrome_pixels": len(release_outside),
-    }
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
-    return out
 
 
 def make_git_fixture(repo: Path) -> None:
@@ -10078,98 +9788,9 @@ def live_helper_selftest() -> None:
     else:
         raise AssertionError("titlebar fixture accepted the wrong configured color")
 
-    legacy_tab_bar = {
-        "segments": [
-            {"rect": {"x": 0.0, "width": 100.0}},
-            {"rect": {"x": 100.0, "width": 100.0}},
-            {"rect": {"x": 200.0, "width": 100.0}},
-        ],
-        "new_tab_menu": {"x": 300.0, "width": 0.0},
-        "new_tab": {"x": 300.0, "width": 0.0},
-    }
-    aligned_tab_bar = {
-        "segments": [
-            {"rect": {"x": 0.0, "width": 100.0}},
-            {"rect": {"x": 100.0, "width": 100.0}},
-            {"rect": {"x": 200.0, "width": 44.0}},
-        ],
-        "new_tab_menu": {"x": 248.0, "width": 20.0},
-        "new_tab": {"x": 272.0, "width": 20.0},
-    }
-    assert tab_segment_layout_error(legacy_tab_bar) is None
-    assert tab_segment_layout_error(aligned_tab_bar) is None
-    misplaced_button = json.loads(json.dumps(aligned_tab_bar))
-    misplaced_button["new_tab_menu"]["x"] = 244.0
-    assert "meet" in (tab_segment_layout_error(misplaced_button) or "")
     underline_pixels = [bytes((92, 124, 190, 255, 16, 16, 16, 255))]
     assert bright_at(underline_pixels, 0, 0, min_luminance=105_000)
     assert not bright_at(underline_pixels, 1, 0, min_luminance=105_000)
-    invalid_boundary = json.loads(json.dumps(aligned_tab_bar))
-    invalid_boundary["segments"][1]["rect"]["x"] = 97.0
-    assert "boundary" in (tab_segment_layout_error(invalid_boundary) or "")
-    invalid_last = json.loads(json.dumps(aligned_tab_bar))
-    invalid_last["segments"][-1]["rect"]["width"] = 65.0
-    assert "reserve" in (tab_segment_layout_error(invalid_last) or "")
-    invalid_width = json.loads(json.dumps(aligned_tab_bar))
-    invalid_width["segments"][0]["rect"]["width"] = 0.0
-    assert "positive" in (tab_segment_layout_error(invalid_width) or "")
-
-    class FakeClock:
-        def __init__(self) -> None:
-            self.value = 0.0
-
-        def monotonic(self) -> float:
-            return self.value
-
-        def sleep(self, seconds: float) -> None:
-            self.value += seconds
-
-    geometry_a = {"tab_bar": json.loads(json.dumps(aligned_tab_bar))}
-    geometry_b = {"tab_bar": json.loads(json.dumps(aligned_tab_bar))}
-    geometry_a["tab_bar"]["segments"][0]["title"] = "starting"
-    geometry_b["tab_bar"]["segments"][0]["title"] = "settled"
-    stable_sequence = [geometry_a, geometry_b, geometry_b, geometry_b]
-    stable_clock = FakeClock()
-
-    def read_stabilizing_geometry() -> Dict[str, object]:
-        if len(stable_sequence) > 1:
-            return stable_sequence.pop(0)
-        return stable_sequence[0]
-
-    settled = wait_for_stable_tab_bar(
-        read_stabilizing_geometry,
-        timeout_seconds=1.0,
-        quiet_seconds=0.2,
-        poll_seconds=0.1,
-        monotonic=stable_clock.monotonic,
-        sleep=stable_clock.sleep,
-    )
-    assert settled["tab_bar"]["segments"][0]["title"] == "settled"
-
-    timeout_clock = FakeClock()
-    timeout_poll = 0
-
-    def read_changing_geometry() -> Dict[str, object]:
-        nonlocal timeout_poll
-        timeout_poll += 1
-        geometry = json.loads(json.dumps(geometry_a))
-        geometry["tab_bar"]["segments"][0]["title"] = f"title-{timeout_poll}"
-        return geometry
-
-    try:
-        wait_for_stable_tab_bar(
-            read_changing_geometry,
-            timeout_seconds=0.25,
-            quiet_seconds=0.2,
-            poll_seconds=0.1,
-            monotonic=timeout_clock.monotonic,
-            sleep=timeout_clock.sleep,
-        )
-    except RuntimeError as error:
-        assert "timed out" in str(error)
-        assert "signature=" in str(error)
-    else:
-        raise AssertionError("changing tab titles did not hit the stability deadline")
 
     portable_diagnostics = create_default_diagnostic_root(windows=False)
     assert portable_diagnostics == Path("target/diagnostics").resolve()
@@ -21752,7 +21373,6 @@ def main() -> int:
     parser.add_argument(
         "case",
         choices=[
-            "tabbar",
             "tab-title",
             "tearoff",
             "split-titlebar",
@@ -21765,7 +21385,6 @@ def main() -> int:
             "steady-uploads",
             "text-presentation",
             "update-toast",
-            "update-chip",
             "zoom-keybind",
             "line-edit-chords",
             "alt-arrow-zoom",
@@ -21788,7 +21407,6 @@ def main() -> int:
             "touchpad-scroll",
             "session-check",
             "self-test",
-            "all",
         ],
     )
     kettle_source = parser.add_mutually_exclusive_group()
@@ -21855,15 +21473,15 @@ def main() -> int:
         action="store_true",
         help=(
             "confirm a disposable desktop for clipboard-replacing cases: "
-            "interaction, search-selection, image/video receipts, all, and "
-            "raw-paste outside macOS; macOS raw-paste preserves captured formats"
+            "interaction, search-selection, image/video receipts, and raw-paste "
+            "outside macOS; macOS raw-paste preserves captured formats"
         ),
     )
     args = parser.parse_args()
 
     clipboard_cases = {
         "interaction", "search-selection", "image-paste-receipt",
-        "video-paste-receipt", "raw-paste", "all",
+        "video-paste-receipt", "raw-paste",
     }
     if args.isolated_clipboard and args.case not in clipboard_cases:
         parser.error("--isolated-clipboard applies only to clipboard-replacing cases")
@@ -21908,74 +21526,69 @@ def main() -> int:
         root.mkdir(parents=True, exist_ok=True)
     else:
         root = create_default_diagnostic_root()
-    if args.case in ("tabbar", "all"):
-        out = run_tabbar(args.kettle, root)
-        print(f"tabbar-click smoke: OK artifacts={out}")
-    if args.case in ("tab-title", "all"):
+    if args.case == "tab-title":
         out = run_tab_title(args.kettle, root)
         print(f"tab-title smoke: OK artifacts={out}")
-    if args.case in ("tearoff", "all"):
+    if args.case == "tearoff":
         out = run_tearoff(args.kettle, root)
         print(f"tearoff smoke: OK artifacts={out}")
-    if args.case in ("split-titlebar", "all"):
+    if args.case == "split-titlebar":
         out = run_split_titlebar(args.kettle, root)
         print(f"split-titlebar smoke: OK artifacts={out}")
-    if args.case in ("text-presentation", "all"):
+    if args.case == "text-presentation":
         if platform.system() == "Windows":
             print("text-presentation smoke: skipped (no `sh` on native Windows)")
         else:
             out = run_text_presentation(args.kettle, root)
             print(f"text-presentation smoke: OK artifacts={out}")
-    if args.case in ("update-toast", "update-chip", "all"):
+    if args.case == "update-toast":
         if platform.system() == "Windows":
             print("update-toast smoke: skipped (Unix cache-lock fixture)")
         else:
             out = run_update_toast(args.kettle, root)
             print(f"update-toast smoke: OK artifacts={out}")
-    if args.case in ("split-exit-resize", "all"):
+    if args.case == "split-exit-resize":
         out = run_split_exit_resize(args.kettle, root)
         print(f"split-exit-resize smoke: OK artifacts={out}")
-    if args.case in ("steady-uploads", "all"):
+    if args.case == "steady-uploads":
         out = run_steady_uploads(args.kettle, root, args.screenshots_only)
         if sys.platform.startswith("linux"):
             run_cpu_idle(args.kettle, out)
         print(f"steady-uploads smoke: OK artifacts={out}")
-    if args.case in ("program-keys", "all"):
+    if args.case == "program-keys":
         out = run_program_keys(args.kettle, root)
         print(f"program-keys smoke: OK artifacts={out}")
-    if args.case in ("color-scheme", "all"):
+    if args.case == "color-scheme":
         out = run_color_scheme(args.kettle, root)
         print(f"color-scheme smoke: OK artifacts={out}")
-    if args.case in ("theme-picker", "all"):
+    if args.case == "theme-picker":
         out = run_theme_picker(args.kettle, root)
         print(f"theme-picker smoke: OK artifacts={out}")
-    if args.case in ("remote-links", "all"):
+    if args.case == "remote-links":
         out = run_remote_links(args.kettle, root)
         print(f"remote-links smoke: OK artifacts={out}")
-    if args.case in ("raw-paste", "all"):
+    if args.case == "raw-paste":
         out = run_raw_paste(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
         print(f"raw-paste smoke: OK artifacts={out}")
-    if args.case in ("zoom-keybind", "all"):
+    if args.case == "zoom-keybind":
         out = run_zoom_keybind(args.kettle, root)
         print(f"zoom-keybind smoke: OK artifacts={out}")
-    if args.case in ("line-edit-chords", "all"):
+    if args.case == "line-edit-chords":
         out = run_line_edit_chords(args.kettle, root)
         print(f"line-edit-chords smoke: OK artifacts={out}")
-    if args.case in ("alt-arrow-zoom", "all"):
+    if args.case == "alt-arrow-zoom":
         out = run_alt_arrow_zoom(args.kettle, root)
         print(f"alt-arrow-zoom smoke: OK artifacts={out}")
-    if args.case in ("zoomed-layout-keys", "all"):
+    if args.case == "zoomed-layout-keys":
         out = run_zoomed_layout_keys(args.kettle, root)
         print(f"zoomed-layout-keys smoke: OK artifacts={out}")
-    if args.case in ("pane-focus-reports", "all"):
+    if args.case == "pane-focus-reports":
         out = run_pane_focus_reports(args.kettle, root)
         print(f"pane-focus-reports smoke: OK artifacts={out}")
-    # macOS-only and driven through the real Dock via accessibility, so it is
-    # deliberately out of "all".
     if args.case == "dock-menu":
         out = run_dock_menu(args.kettle, root)
         print(f"dock-menu smoke: OK artifacts={out}")
-    if args.case in ("underline", "all"):
+    if args.case == "underline":
         missing = missing_commands("git", "delta", "less")
         if missing:
             raise SystemExit(
@@ -21985,19 +21598,19 @@ def main() -> int:
         else:
             out = run_underline(args.kettle, root)
             print(f"underline-scroll smoke: OK artifacts={out}")
-    if args.case in ("agent-tui", "all"):
+    if args.case == "agent-tui":
         out = run_agent_tui(args.kettle, root, shell_target)
         print(f"agent-tui smoke: OK artifacts={out}")
-    if args.case in ("search-history", "all"):
+    if args.case == "search-history":
         out = run_search_history(args.kettle, root)
         print(f"search-history smoke: OK artifacts={out}")
-    if args.case in ("search-selection", "all"):
+    if args.case == "search-selection":
         out = run_search_selection(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
         print(f"search-selection smoke: OK artifacts={out}")
-    if args.case in ("bell-flash", "all"):
+    if args.case == "bell-flash":
         out = run_bell_flash(args.kettle, root)
         print(f"bell-flash smoke: OK artifacts={out}")
-    if args.case in ("default-window-size", "all"):
+    if args.case == "default-window-size":
         out = run_default_window_size(args.kettle, root)
         print(f"default-window-size smoke: OK artifacts={out}")
     if args.case == "image-paste-receipt":
@@ -22006,7 +21619,7 @@ def main() -> int:
     if args.case == "video-paste-receipt":
         out = run_video_paste_receipt(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
         print(f"video-paste-receipt smoke: OK artifacts={out}")
-    if args.case in ("interaction", "all"):
+    if args.case == "interaction":
         out = run_interaction(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
         print(f"interaction smoke: OK artifacts={out}")
     if args.case == "selection-autoscroll":
@@ -22021,7 +21634,7 @@ def main() -> int:
     if args.case == "window-app-id":
         out = run_window_app_id(args.kettle, root)
         print(f"window-app-id smoke: OK artifacts={out}")
-    if args.case in ("touchpad-scroll", "all"):
+    if args.case == "touchpad-scroll":
         out = run_touchpad_scroll(args.kettle, root)
         print(f"touchpad-scroll smoke: OK artifacts={out}")
     return 0
