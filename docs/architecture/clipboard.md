@@ -50,6 +50,19 @@ and paste previews keep a 4 MiB acquisition cap, and OSC 52 keeps its 1 MiB cap
 marker scrubbing, bracketed paste and paste protection stay in their existing
 layers.
 
+```mermaid
+flowchart LR
+    accTitle: What a paste reads and where it goes
+    accDescr: A paste takes the first of a file list, text, or an image from the clipboard, and each kind reaches the pane through its own checks.
+    paste["Paste"] --> read["Read the clipboard<br/>Wayland bridge or arboard,<br/>under a deadline"]
+    read -->|"1. local files<br/>(paste-files = on)"| paths["Shell-quoted paths"]
+    read -->|"2. text"| text["Size cap, then paste protection<br/>and the consent dialog"]
+    read -->|"3. image, no text<br/>(paste-images = on)"| png["Private PNG file"]
+    png -->|"its path"| paths
+    paths --> pane["Pane input"]
+    text --> pane
+```
+
 A paste takes one thing from the clipboard, in one order on every platform: a
 file list, then text, then an image (`clipboard::PasteContent`). Text wins
 over an image because a source that offers both, such as spreadsheet cells,

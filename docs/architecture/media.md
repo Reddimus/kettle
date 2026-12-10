@@ -6,6 +6,22 @@ Build `kettle-media-worker` in a separate Cargo invocation with
 `--profile media-worker` so GUI clipboard codec features do not unify into the
 worker's codec graph.
 
+```mermaid
+flowchart LR
+    accTitle: Media crates and processes
+    accDescr: kettle-ui hands a job to the kettle-media client, which starts a checked worker beside Kettle, and the worker holds its inputs, confines itself, and renders them into bounded RGBA.
+    subgraph gui["Kettle process"]
+        ui["kettle-ui<br/>job queue, shelf, cards, viewer"] --> client["kettle-media client<br/>frames, caps, build handshake"]
+        platform["kettle media_platform<br/>worker beside the executable,<br/>signature checked on macOS"] -.-> client
+    end
+    subgraph worker["kettle-media-worker process, one job"]
+        hold["Hold the files<br/>the job names"] --> confine["kettle-media-native sandbox<br/>Landlock + seccomp, or Seatbelt"]
+        confine --> render["kettle-media-render<br/>raster, SVG, Mermaid,<br/>PDF, video stills"]
+    end
+    client -->|"Hello, then Job"| hold
+    render -->|"Rendered: RGBA and digest"| client
+```
+
 `kettle-media` defines the media protocol for agent visuals: bounded jobs and
 results, the effective theme, caps, source authorization (an external request
 can only carry an attested path; a GUI user pull needs an explicit action

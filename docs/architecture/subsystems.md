@@ -213,6 +213,8 @@ See [CHANGELOG.md](../../CHANGELOG.md) for the change-by-change history.
 
 ```mermaid
 flowchart TD
+    accTitle: Lua plugin flow
+    accDescr: init.lua registers callbacks with the Lua engine, the app fires events into it, and queued Lua commands run in app dispatch.
     A["init.lua (auto-load)"]
     A --> B["LuaEngine"]
     B -->|registers| C["kettle.on / notify / set_theme<br/>send_text / exec_action<br/>add_url_handler / add_menu_item"]
@@ -264,6 +266,8 @@ the next chord and appends a `keybind = <chord>=<action>` line via
 
 ```mermaid
 stateDiagram-v2
+    accTitle: Settings overlay states
+    accDescr: Settings opens to browsing, edits a value or records a key chord, saves each change to the config file, and closes with Esc.
     [*] --> Closed
     Closed --> Browsing: Ctrl+, / right-click ▸ Settings…
     Browsing --> Browsing: ↑/↓ select field · Tab/⇧Tab switch category
@@ -385,6 +389,8 @@ clears the first press and lets the next press start a new drag.
 
 ```mermaid
 flowchart LR
+    accTitle: Background image pipeline
+    accDescr: A worker decodes and optionally blurs the configured image, and a later frame installs it and draws it behind the panes.
     A["cfg.background_image<br/>+ background_blur"] --> B["Decode worker<br/>decode_bg_image_frames<br/>(bounded still / animated frames)"]
     B --> C["Optional box blur<br/>3-pass separable"]
     C --> D["Later render frame installs<br/>matching result<br/>cache key: path + blur radius"]
@@ -413,6 +419,8 @@ carries it from there.
 
 ```mermaid
 flowchart TD
+    accTitle: Tab tear-off and docking
+    accDescr: Dragging a tab far enough from the strip tears it into a new window, which docks into another strip or stays on its own when released.
     A["mouse-down on a tab"] --> B["detach::DragState FSM<br/>armed"]
     B --> C["CursorMoved drives it<br/>(distance = click-vs-drag,<br/>band distance = tear decision)"]
     C -->|"≥1.5×bar_h from the tab band"| D["Mux::detach_tab →<br/>open_window(AdoptTab)<br/>source size, cursor − grab"]
@@ -616,6 +624,8 @@ default-size flash and attacker-controlled partial restore.
 
 ```mermaid
 sequenceDiagram
+    accTitle: Session save and restore
+    accDescr: The app sends save jobs to a writer thread that updates the session files under one lock, and the next launch reopens each pane in its folder.
     autonumber
     participant Shell as Shell (PTY)
     participant Core as kettle-core

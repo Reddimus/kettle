@@ -17,6 +17,8 @@ source-commit and binary identities.
 
 ```mermaid
 flowchart LR
+    accTitle: Archived Windows performance pipeline
+    accDescr: The harness runs balanced terminal schedules and probes, collects evidence over private pipes, and scores a sanitized bundle.
     O["perf-all.ps1<br/>lock harness + configs<br/>capture machine/display/toolchain"] --> S["Williams-balanced<br/>terminal schedules"]
     S --> P["startup / idle / latency /<br/>throughput / hover / monitor probes"]
     P --> C["current-user named pipes<br/>nonce + exact client PID<br/>bounded binary/JSON frames"]

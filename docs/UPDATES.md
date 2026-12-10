@@ -85,29 +85,24 @@ Every check below **fails closed**: nothing is modified until signature,
 freshness, version, archive, and inner-manifest verification all pass:
 
 ```mermaid
-flowchart TD
-    fetch["fetch kettle-update-manifest.json<br/>+ detached Ed25519 signature"]
-    sig{"signature valid over the<br/>domain-separated payload?"}
-    fresh{"published within 90 days<br/>and not &gt;24h in the future?"}
-    newer{"candidate strictly newer than<br/>running AND installed?"}
-    dl["download, capped at 256 MiB<br/>into one private handle / reserved buffer"]
-    digest{"exact byte length and<br/>SHA-256 from the manifest?"}
-    parse["parse archive in memory<br/>max 128 entries, 512 MiB output<br/>reject traversal, links, dupes, device names"]
-    inner{"inner kettle-package-manifest.json<br/>matches every path, size, SHA-256, mode?"}
-    apply["take the install-prefix lock,<br/>journal, then atomically replace<br/>each destination on its own filesystem"]
-    reject["rejected — nothing is written"]
-
-    fetch --> sig
-    sig -- no --> reject
-    sig -- yes --> fresh
-    fresh -- no --> reject
-    fresh -- yes --> newer
-    newer -- no --> reject
-    newer -- yes --> dl --> digest
-    digest -- no --> reject
-    digest -- yes --> parse --> inner
-    inner -- no --> reject
-    inner -- yes --> apply
+flowchart TB
+    accTitle: Update verification
+    accDescr: An update installs only after its signature, age, version, download, archive, and inner manifest all pass, and any failure writes nothing.
+    subgraph manifest["Manifest checks"]
+        direction LR
+        fetch["fetch kettle-update-manifest.json<br/>+ detached Ed25519 signature"] --> sig{"signature valid over the<br/>domain-separated payload?"}
+        sig -- yes --> fresh{"published within 90 days<br/>and not &gt;24h in the future?"}
+        fresh -- yes --> newer{"candidate strictly newer than<br/>running AND installed?"}
+    end
+    subgraph archive["Archive checks"]
+        direction LR
+        dl["download, capped at 256 MiB<br/>into one private handle / reserved buffer"] --> digest{"exact byte length and<br/>SHA-256 from the manifest?"}
+        digest -- yes --> parse["parse archive in memory<br/>max 128 entries, 512 MiB output<br/>reject traversal, links, dupes, device names"]
+        parse --> inner{"inner kettle-package-manifest.json<br/>matches every path, size, SHA-256, mode?"}
+    end
+    manifest -- "all yes" --> archive
+    archive -- "all yes" --> apply["take the install-prefix lock,<br/>journal, then atomically replace<br/>each destination on its own filesystem"]
+    manifest & archive -- "any no" --> reject["rejected — nothing is written"]
 ```
 
 - **Signed feed freshness & anti-rollback:** Releases publish
@@ -140,6 +135,8 @@ flowchart TD
 
 ```mermaid
 stateDiagram-v2
+    accTitle: Update journal phases
+    accDescr: The journal moves from prepared to applying to committed, and an interruption rolls back from the last checkpoint.
     [*] --> prepared: journal written,<br/>backups taken
     prepared --> applying: first destination mutated
     applying --> committed: every destination published

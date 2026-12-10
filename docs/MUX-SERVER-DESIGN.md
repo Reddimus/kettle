@@ -60,6 +60,8 @@ Each is multi-day. Combined: multi-week.
 
 ```mermaid
 flowchart TB
+    accTitle: Proposed mux server and client
+    accDescr: A kettle-muxd server would own the PTYs and the tab and split tree and serve the kettle GUI over a Unix socket.
     subgraph server["kettle-muxd — the server"]
         direction TB
         pty1["PTY 1"]
