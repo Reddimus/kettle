@@ -289,8 +289,7 @@ impl LanguagePreference {
     }
 }
 
-/// Terminator parity (terminatorlib/config.py:117
-/// `case_sensitive`): scrollback-search case-sensitivity mode.
+/// Terminator's `case_sensitive`: scrollback-search case-sensitivity mode.
 ///
 /// kettle defaults to `Smart` (ripgrep/vim semantics: case-
 /// insensitive until the pattern contains any uppercase letter).
@@ -596,8 +595,7 @@ pub enum StatusBarMode {
     Bottom,
 }
 
-/// Terminator parity (terminatorlib/config.py:118
-/// `background_type`): background style.
+/// Terminator's `background_type`: background style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundType {
     /// Solid color (Terminator + kettle default).
@@ -696,8 +694,7 @@ pub enum LuaSandbox {
     Trusted,
 }
 
-/// Terminator parity (terminatorlib/config.py:73
-/// `focus`): focus mode.
+/// Terminator's `focus`: focus mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FocusMode {
     /// Click to focus (Terminator + kettle default).
@@ -709,8 +706,7 @@ pub enum FocusMode {
     System,
 }
 
-/// Terminator parity (terminatorlib/config.py:75
-/// `window_state`): initial window state.
+/// Terminator's `window_state`: initial window state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowState {
     /// Standard windowed (kettle + Terminator default).
@@ -844,8 +840,7 @@ pub enum GpuBackend {
     Gl,
 }
 
-/// Terminator parity (terminatorlib/config.py:107
-/// `backspace_binding`): how Backspace key is encoded.
+/// Terminator's `backspace_binding`: how Backspace key is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackspaceBinding {
     /// Send ASCII DEL (0x7f) — VTE convention + kettle default.
@@ -859,8 +854,7 @@ pub enum BackspaceBinding {
     Automatic,
 }
 
-/// Terminator parity (terminatorlib/config.py:108
-/// `delete_binding`): how Delete key is encoded.
+/// Terminator's `delete_binding`: how Delete key is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeleteBinding {
     /// Send ASCII DEL (0x7f).
@@ -874,8 +868,7 @@ pub enum DeleteBinding {
     Automatic,
 }
 
-/// Terminator parity (terminatorlib/config.py:71
-/// `broadcast_default`): default broadcast scope when none set.
+/// Terminator's `broadcast_default`: default broadcast scope when none set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BroadcastDefault {
     /// Broadcast to every pane in every window (Terminator's
@@ -889,8 +882,7 @@ pub enum BroadcastDefault {
     Off,
 }
 
-/// Terminator parity (terminatorlib/config.py:118
-/// `exit_action`): what to do when the shell process exits.
+/// Terminator's `exit_action`: what to do when the shell process exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExitAction {
     /// Close successful processes; retain failed processes for inspection.
@@ -908,8 +900,7 @@ pub enum ExitAction {
 /// The `agent-server` setting, owned by `kettle-ctl` with the policy it feeds.
 pub use kettle_ctl::AgentServer;
 
-/// Terminator parity (terminatorlib/config.py:79
-/// `ask_before_closing`): when to show the close-confirmation dialog.
+/// Terminator's `ask_before_closing`: when to show the close-confirmation dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AskBeforeClosing {
     /// Always show the dialog, even with one idle pane.
@@ -1490,6 +1481,8 @@ impl ThemeOverrides {
     }
 }
 
+/// Every setting Kettle reads. A field documented as "Terminator's `key`" also
+/// reads that key from a Terminator config, with Terminator's values.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Keys this config sets that kettle accepts but does not act on — see
@@ -1590,61 +1583,50 @@ pub struct Config {
     pub linux_titlebar_style: LinuxTitlebarStyle,
     /// Status-bar mode. See [`StatusBarMode`].
     pub status_bar: StatusBarMode,
-    /// Terminator parity (terminatorlib/config.py:75
-    /// `borderless`): hide OS window decorations. Useful for tiling
+    /// Terminator's `borderless`: hide OS window decorations. Useful for tiling
     /// window managers + Quake-style dropdown setups where the host
     /// chrome is redundant.
     pub borderless: bool,
-    /// Terminator parity (terminatorlib/config.py:78
-    /// `always_on_top`): keep the kettle window above other
+    /// Terminator's `always_on_top`: keep the kettle window above other
     /// windows. Best-effort per OS (Wayland respects compositor
     /// rules; X11 + macOS + Windows mostly honor it).
     pub always_on_top: bool,
-    /// Terminator parity (terminatorlib/config.py:111
-    /// `allow_bold`): when false, suppress bold text rendering
+    /// Terminator's `allow_bold`: when false, suppress bold text rendering
     /// (everything renders plain regardless of SGR 1). Useful on
     /// monospace fonts that lack a bold companion.
     pub allow_bold: bool,
-    /// Terminator parity (terminatorlib/config.py:130
-    /// `bold_is_bright`): when true, SGR 1 (bold) for indices
+    /// Terminator's `bold_is_bright`: when true, SGR 1 (bold) for indices
     /// 0-7 maps to the bright variant (8-15). xterm convention.
     pub bold_is_bright: bool,
-    /// Terminator parity (terminatorlib/config.py:120
-    /// `link_single_click`): when true, single-click on a URL
+    /// Terminator's `link_single_click`: when true, single-click on a URL
     /// opens it (kettle default: Ctrl+click). PuTTY/iTerm2-style.
     pub link_single_click: bool,
     /// `link-underline`: `hover` (default) underlines a detected URL or path
     /// only while it is hovered; `always` also draws a thin dim line at
     /// rest. OSC 8 links rest dotted in both modes.
     pub link_underline: LinkUnderline,
-    /// Terminator parity (terminatorlib/config.py:91
-    /// `clear_select_on_copy`): when true, the selection is
+    /// Terminator's `clear_select_on_copy`: when true, the selection is
     /// deselected after Copy (default: keep selected, so user can
     /// re-copy).
     pub clear_select_on_copy: bool,
-    /// Terminator parity (terminatorlib/config.py:128
-    /// `disable_mousewheel_zoom`): when true, Ctrl+wheel doesn't
+    /// Terminator's `disable_mousewheel_zoom`: when true, Ctrl+wheel doesn't
     /// change font size (lets terminal-based scroll-wheel users
     /// avoid accidental zooms).
     pub disable_mousewheel_zoom: bool,
-    /// Terminator parity (terminatorlib/config.py:88
-    /// `disable_mouse_paste`): when true, middle-click paste is
+    /// Terminator's `disable_mouse_paste`: when true, middle-click paste is
     /// disabled. Useful for terminal-of-last-resort use cases
     /// where you don't want clipboard content to leak in via
     /// accidental middle-clicks.
     pub disable_mouse_paste: bool,
-    /// Terminator parity (terminatorlib/config.py:89
-    /// `putty_paste_style`): when true, right-click pastes (PuTTY/
+    /// Terminator's `putty_paste_style`: when true, right-click pastes (PuTTY/
     /// Windows convention). When false, right-click opens the
     /// context menu (kettle default + Linux convention).
     pub putty_paste_style: bool,
-    /// Terminator parity (terminatorlib/config.py:90
-    /// `smart_copy`): when true, Ctrl+Shift+C is a no-op when no
+    /// Terminator's `smart_copy`: when true, Ctrl+Shift+C is a no-op when no
     /// selection exists (passes through to the shell). When false,
     /// the key is always consumed.
     pub smart_copy: bool,
-    /// Terminator parity (terminatorlib/config.py:93
-    /// `invert_search`): when true, scrollback search goes from
+    /// Terminator's `invert_search`: when true, scrollback search goes from
     /// the bottom up (newest matches first) instead of the default
     /// top-down (oldest first).
     pub invert_search: bool,
@@ -1668,19 +1650,16 @@ pub struct Config {
     /// type-to-search prefix keep working. Set `false` to restore plain
     /// arrow-key navigation everywhere.
     pub vim_menu_nav: bool,
-    /// Terminator parity (terminatorlib/config.py:117
-    /// `case_sensitive`): scrollback-search case-sensitivity
+    /// Terminator's `case_sensitive`: scrollback-search case-sensitivity
     /// override. kettle's default is `smart` (ripgrep/vim:
     /// insensitive until the pattern has any uppercase). `always`
     /// forces sensitive (Terminator's default), `never` forces
     /// insensitive.
     pub search_case_sensitive: SearchCaseSensitivity,
-    /// Terminator parity (terminatorlib/config.py:114
-    /// `term`): TERM environment variable for spawned shells.
+    /// Terminator's `term`: TERM environment variable for spawned shells.
     /// Default `xterm-256color` matches Terminator's own default.
     pub term: String,
-    /// Terminator parity (terminatorlib/config.py:115
-    /// `colorterm`): COLORTERM environment variable. Default
+    /// Terminator's `colorterm`: COLORTERM environment variable. Default
     /// `truecolor` signals 24-bit color support to programs that
     /// honor it (vim, nvim, tmux, ...).
     pub colorterm: String,
@@ -1688,8 +1667,7 @@ pub struct Config {
     /// `env = KEY=VALUE`; applied before Kettle's terminal identity vars so
     /// `term` / `colorterm` remain the authoritative way to change those.
     pub env: Vec<(String, String)>,
-    /// Terminator parity (terminatorlib/config.py:122
-    /// `login_shell`): when true, spawn the shell a `command` names with
+    /// Terminator's `login_shell`: when true, spawn the shell a `command` names with
     /// `-l` (login shell semantics — reads /etc/profile, ~/.profile,
     /// ~/.bash_profile, ...). The default shell always starts as a login
     /// shell. Default false matches Terminator.
@@ -1700,8 +1678,7 @@ pub struct Config {
     /// it. Legacy boolean values remain accepted. Commands with arguments and
     /// wrappers are left alone. See docs/SHELL-INTEGRATION.md.
     pub shell_integration: bool,
-    /// Terminator parity (terminatorlib/config.py:118
-    /// `exit_action`): what to do when the shell process exits.
+    /// Terminator's `exit_action`: what to do when the shell process exits.
     pub exit_action: ExitAction,
     /// The agent control server mode
     /// (`off` | `read-only` | `full`). Default `off`. When enabled, kettle
@@ -1741,25 +1718,20 @@ pub struct Config {
     pub preview_lane_side: PreviewLaneSide,
     /// `media-open-mode`: `overlay` (default) or `lane` for manual previews.
     pub media_open_mode: MediaOpenMode,
-    /// Terminator parity (terminatorlib/config.py:79
-    /// `ask_before_closing`): when to show the close-confirmation
+    /// Terminator's `ask_before_closing`: when to show the close-confirmation
     /// dialog on window close.
     /// Consumed by kettle-ui for close-window, close-tab, and close-pane
     /// confirmation prompts.
     pub ask_before_closing: AskBeforeClosing,
-    /// Terminator parity (terminatorlib/config.py:81
-    /// `close_button_on_tab`): show ✕ on tabs.
+    /// Terminator's `close_button_on_tab`: show ✕ on tabs.
     pub close_button_on_tab: bool,
-    /// Terminator parity (terminatorlib/config.py:97
-    /// `new_tab_after_current_tab`): insert new tab after the
+    /// Terminator's `new_tab_after_current_tab`: insert new tab after the
     /// currently-active tab (vs at the end).
     pub new_tab_after_current_tab: bool,
-    /// Terminator parity (terminatorlib/config.py:95
-    /// `title_at_bottom`): draw the per-pane titlebar at the bottom of
+    /// Terminator's `title_at_bottom`: draw the per-pane titlebar at the bottom of
     /// the pane instead of the top.
     pub title_at_bottom: bool,
-    /// Terminator parity (terminatorlib/config.py:82
-    /// `scroll_tabbar`): scrollable tab bar for many-tabs windows.
+    /// Terminator's `scroll_tabbar`: scrollable tab bar for many-tabs windows.
     pub scroll_tabbar: bool,
     /// Minimum width (logical px) of a horizontal tab segment. Tabs divide the
     /// bar evenly and fill it, with no maximum width. Once they would shrink
@@ -1767,8 +1739,7 @@ pub struct Config {
     /// default) is on, scrolls with `‹ ›` arrows + the mouse wheel. Clamped at
     /// parse.
     pub tab_min_width: f32,
-    /// Terminator parity (terminatorlib/config.py:77
-    /// `hide_on_lose_focus`): hide window when it loses focus.
+    /// Terminator's `hide_on_lose_focus`: hide window when it loses focus.
     /// Quake-style behavior. winit hint; partial OS support.
     pub hide_on_lose_focus: bool,
     pub quick_terminal_position: QuickTerminalPosition,
@@ -1776,41 +1747,32 @@ pub struct Config {
     pub quick_terminal_hotkey: Option<keybinds::Trigger>,
     pub quick_terminal_animation: bool,
     pub quick_terminal_autohide: bool,
-    /// Terminator parity (terminatorlib/config.py:78
-    /// `sticky`): show window on every workspace (X11 only;
+    /// Terminator's `sticky`: show window on every workspace (X11 only;
     /// no-op on Wayland and most other platforms).
     pub sticky: bool,
-    /// Terminator parity (terminatorlib/config.py:76
-    /// `hide_from_taskbar`): hide kettle from the OS taskbar.
+    /// Terminator's `hide_from_taskbar`: hide kettle from the OS taskbar.
     /// Linux-specific (X11 + Wayland support varies).
     pub hide_from_taskbar: bool,
-    /// Terminator parity (terminatorlib/config.py:107
-    /// `backspace_binding`): how Backspace key is encoded.
+    /// Terminator's `backspace_binding`: how Backspace key is encoded.
     pub backspace_binding: BackspaceBinding,
-    /// Terminator parity (terminatorlib/config.py:108
-    /// `delete_binding`): how Delete key is encoded.
+    /// Terminator's `delete_binding`: how Delete key is encoded.
     pub delete_binding: DeleteBinding,
-    /// Terminator parity (terminatorlib/config.py:71
-    /// `broadcast_default`): default broadcast scope.
+    /// Terminator's `broadcast_default`: default broadcast scope.
     pub broadcast_default: BroadcastDefault,
-    /// Terminator parity (terminatorlib/config.py:86
-    /// `use_custom_url_handler`): use an external program for
+    /// Terminator's `use_custom_url_handler`: use an external program for
     /// URL clicks instead of the OS default.
     pub use_custom_url_handler: bool,
-    /// Terminator parity (terminatorlib/config.py:87
-    /// `custom_url_handler`): path to the custom URL handler.
+    /// Terminator's `custom_url_handler`: path to the custom URL handler.
     /// No-op unless `use_custom_url_handler` is true.
     pub custom_url_handler: String,
-    /// Terminator parity (terminatorlib/config.py
-    /// `use_custom_command`): when false, ignore any
+    /// Terminator's `use_custom_command`: when false, ignore any
     /// `custom_command` / `command` / `shell` value and fall
     /// back to the user's $SHELL. Lets a Terminator profile
     /// keep `custom_command` defined but disabled. Applied at
     /// parse-finalize so the order of `command =` and
     /// `use_custom_command =` in the file doesn't matter.
     pub use_custom_command: bool,
-    /// Terminator parity (terminatorlib/config.py:84
-    /// `inactive_color_offset`): float 0.0-1.0 — how far an unfocused pane's
+    /// Terminator's `inactive_color_offset`: float 0.0-1.0 — how far an unfocused pane's
     /// foreground recedes. Read by `kettle-render`'s post-text overlay, which
     /// takes the strongest of this, `inactive_bg_color_offset` and
     /// `unfocused-split-opacity` rather than summing them, so setting two does
@@ -1818,32 +1780,27 @@ pub struct Config {
     /// it rescales the foreground palette per glyph — but the visible intent
     /// is the same without re-shaping every unfocused pane.
     pub inactive_color_offset: f32,
-    /// Terminator parity (terminatorlib/config.py:85
-    /// `inactive_bg_color_offset`): the background side of the same dim, and
+    /// Terminator's `inactive_bg_color_offset`: the background side of the same dim, and
     /// composed with it — see [`Config::inactive_color_offset`].
     pub inactive_bg_color_offset: f32,
-    /// Terminator parity (terminatorlib/config.py:99
-    /// `split_to_group`): a new split joins the broadcast group of the pane it
+    /// Terminator's `split_to_group`: a new split joins the broadcast group of the pane it
     /// came from, so splitting a grouped pane widens the group instead of
     /// quietly dropping out of it. Read by `Mux::inherit_split_group`.
     pub split_to_group: bool,
-    /// Terminator parity (terminatorlib/config.py:100
-    /// `autoclean_groups`): forget a broadcast group once its last pane is
+    /// Terminator's `autoclean_groups`: forget a broadcast group once its last pane is
     /// gone. Terminator prunes an explicit group list (`group_hoover`);
     /// kettle's groups are just the names its panes carry, so what this cleans
     /// is a broadcast scope still aimed at a group with no members. Read by
     /// `Mux::hoover_groups`.
     pub autoclean_groups: bool,
-    /// Terminator parity (terminatorlib/config.py:80
-    /// `always_split_with_profile`): a new split inherits the parent pane's
+    /// Terminator's `always_split_with_profile`: a new split inherits the parent pane's
     /// launch command. kettle already clones an ordinary shell; what this
     /// changes is the direct-launch case (`kettle -e vim`, an agent CLI),
     /// which otherwise splits to a plain shell so the new pane is useful
     /// rather than a second copy of the editor. Read by
     /// `Mux::split_focused_launch`.
     pub always_split_with_profile: bool,
-    /// Terminator parity (terminatorlib/config.py:73
-    /// `focus`): focus mode — click (default), sloppy (focus
+    /// Terminator's `focus`: focus mode — click (default), sloppy (focus
     /// follows mouse), system (use the desktop's focus mode).
     ///
     /// `sloppy` focuses the pane under the cursor on every cursor move
@@ -1851,12 +1808,10 @@ pub struct Config {
     /// because winit doesn't expose the OS-level focus policy. Surfaced as
     /// an editable option in the Settings overlay (Behavior ▸ Focus mode).
     pub focus: FocusMode,
-    /// Terminator parity (terminatorlib/config.py:74
-    /// `handle_size`): split-divider grab width in px. -1 means
+    /// Terminator's `handle_size`: split-divider grab width in px. -1 means
     /// "use the GTK/winit theme default."
     pub handle_size: i32,
-    /// Terminator parity (terminatorlib/config.py:75
-    /// `window_state`): initial window state at launch.
+    /// Terminator's `window_state`: initial window state at launch.
     pub window_state: WindowState,
     /// `window-width` / `window_width`: initial terminal width in cells.
     /// `None` means let the platform/window manager choose kettle's default.
@@ -1896,11 +1851,9 @@ pub struct Config {
     /// (`force_fallback_adapter`). Slow; for debugging GPU-driver issues. On
     /// Linux it selects the CPU renderer instead, which needs no driver.
     pub gpu_force_software: bool,
-    /// Terminator parity (terminatorlib/config.py:75
-    /// `geometry_hinting`): resize in font-step increments.
+    /// Terminator's `geometry_hinting`: resize in font-step increments.
     pub geometry_hinting: bool,
-    /// Terminator parity (terminatorlib/config.py:75
-    /// `extra_styling`): in Terminator, loads extra GTK CSS per-theme
+    /// Terminator's `extra_styling`: in Terminator, loads extra GTK CSS per-theme
     /// — moot in kettle (wgpu+glyphon, not GTK). Reinterpreted per
     /// `docs/CONFIG.md`'s "genuine future work" table as "render
     /// bold/italic with styled-font features even when the palette
@@ -1908,8 +1861,7 @@ pub struct Config {
     /// so kept parsed for forward-compat rather than dropped; not yet
     /// read anywhere.
     pub extra_styling: bool,
-    /// Terminator parity (terminatorlib/config.py:103
-    /// `force_no_bell`): suppress every bell flavor. Same as
+    /// Terminator's `force_no_bell`: suppress every bell flavor. Same as
     /// kettle's `bell = off` but as a separate bool flag.
     pub force_no_bell: bool,
     /// Terminator parity extension (`plugins/logger.py`):
@@ -1918,8 +1870,7 @@ pub struct Config {
     /// Default false keeps the raw stream, so the log is
     /// `cat`-replayable in a terminal.
     pub log_strip_ansi: bool,
-    /// Terminator parity (`plugins/auto_theme.py`):
-    /// theme-mode policy. Default `Auto` follows system appearance; a config
+    /// Theme-mode policy. Default `Auto` follows system appearance; a config
     /// with `theme` and no `theme-mode` retains `Explicit`.
     /// `Light` / `Dark` / `Auto` are the Terminator AutoTheme modes. `Auto`
     /// follows the OS light/dark preference, defaulting to dark; an
@@ -1950,34 +1901,27 @@ pub struct Config {
     /// `tab-bar-position = left`/`right`. Default 180.0 (Firefox-style
     /// sidebar). Range `[40.0, 600.0]`. No effect on horizontal layouts.
     pub tab_bar_width: f32,
-    /// Terminator parity (`plugins/auto_theme.py`):
-    /// theme name to switch to on `Action::ToggleLightDark`
+    /// Theme name to switch to on `Action::ToggleLightDark`
     /// when the current theme matches `dark_theme`. Empty
     /// string = unset (action is a no-op).
     pub light_theme: String,
-    /// Terminator parity (`plugins/auto_theme.py`):
-    /// theme name to switch to on `Action::ToggleLightDark`
+    /// Theme name to switch to on `Action::ToggleLightDark`
     /// when the current theme matches `light_theme`. Empty
     /// string = unset (action is a no-op). If neither is
     /// set, the toggle keybind silently no-ops.
     pub dark_theme: String,
-    /// Terminator parity (terminatorlib/config.py:101
-    /// `icon_bell`): show the bell icon in the per-pane titlebar
+    /// Terminator's `icon_bell`: show the bell icon in the per-pane titlebar
     /// when a bell rings.
     pub icon_bell: bool,
-    /// Terminator parity (terminatorlib/config.py:96
-    /// `show_titlebar`): show the per-pane titlebar widget.
+    /// Terminator's `show_titlebar`: show the per-pane titlebar widget.
     pub show_titlebar: bool,
-    /// Terminator parity (terminatorlib/config.py:131
-    /// `title_hide_sizetext`): hide the WxH size annotation in
+    /// Terminator's `title_hide_sizetext`: hide the WxH size annotation in
     /// the per-pane titlebar.
     pub title_hide_sizetext: bool,
-    /// Terminator parity (terminatorlib/config.py:142
-    /// `title_use_system_font`): use the system font for the
+    /// Terminator's `title_use_system_font`: use the system font for the
     /// per-pane titlebar text.
     pub title_use_system_font: bool,
-    /// Terminator parity (terminatorlib/config.py:143
-    /// `title_font`): explicit font (when title_use_system_font
+    /// Terminator's `title_font`: explicit font (when title_use_system_font
     /// is false). Default `Sans 9`.
     pub title_font: String,
     /// Terminator parity title-color triplets (terminatorlib/config.py:132-141).
@@ -1987,8 +1931,7 @@ pub struct Config {
     pub title_receive_bg_color: Option<Rgb>,
     pub title_inactive_fg_color: Option<Rgb>,
     pub title_inactive_bg_color: Option<Rgb>,
-    /// Terminator parity (terminatorlib/config.py:127
-    /// `cursor_color_default`): when true, the cursor uses the
+    /// Terminator's `cursor_color_default`: when true, the cursor uses the
     /// theme's foreground color (default kettle behavior). Parsed and
     /// validated so a Terminator config round-trips without erroring,
     /// but permanently a no-op by design (see `docs/CONFIG.md`'s
@@ -1997,20 +1940,17 @@ pub struct Config {
     /// confusing, so kettle's equivalent is simply setting/removing
     /// `cursor-color = …` — no separate boolean is ever consulted.
     pub cursor_color_default: bool,
-    /// Terminator parity (terminatorlib/config.py:117
-    /// `use_system_font`): use the OS system font. Parsed for
+    /// Terminator's `use_system_font`: use the OS system font. Parsed for
     /// forward-compat only (see `docs/CONFIG.md`'s "genuine future
     /// work" table, alongside `title_font`/`title_use_system_font`) —
     /// needs a multi-cycle per-pane font system before it's read
     /// anywhere.
     pub use_system_font: bool,
-    /// Terminator parity (terminatorlib/config.py:116
-    /// `use_theme_colors`): use OS theme colors. Same forward-compat-
+    /// Terminator's `use_theme_colors`: use OS theme colors. Same forward-compat-
     /// stub status as `use_system_font` above — parsed, not yet
     /// consumed.
     pub use_theme_colors: bool,
-    /// Terminator parity (terminatorlib/config.py:144
-    /// `http_proxy`): HTTP proxy URL for plugin HTTP requests.
+    /// Terminator's `http_proxy`: HTTP proxy URL for plugin HTTP requests.
     /// Permanently a no-op by design (see `docs/CONFIG.md`'s "won't
     /// implement" table), not merely "not yet": kettle has no
     /// plugin-HTTP layer, and the self-updater's HTTPS requests are
@@ -2018,8 +1958,7 @@ pub struct Config {
     /// terminal setting. Kept parse-only so a Terminator config
     /// doesn't trip the unknown-key diagnostic.
     pub http_proxy: String,
-    /// Terminator parity (terminatorlib/config.py:118
-    /// `background_type`): background style.
+    /// Terminator's `background_type`: background style.
     pub background_type: BackgroundType,
     /// `text-renderer`: cell-locked grid rendering (default) vs the
     /// legacy continuous glyphon layout. See [`TextRenderer`].
@@ -2031,20 +1970,15 @@ pub struct Config {
     /// font's glyphs, so lines join across cells without seams. `false`
     /// keeps the font's glyphs. Reloads live.
     pub builtin_box_drawing: bool,
-    /// Terminator parity (terminatorlib/config.py:117
-    /// `background_image`): path to background image.
+    /// Terminator's `background_image`: path to background image.
     pub background_image: String,
-    /// Terminator parity (terminatorlib/config.py:119
-    /// `background_image_mode`): tiling mode.
+    /// Terminator's `background_image_mode`: tiling mode.
     pub background_image_mode: String,
-    /// Terminator parity (terminatorlib/config.py:120
-    /// `background_image_align_horiz`): horizontal alignment.
+    /// Terminator's `background_image_align_horiz`: horizontal alignment.
     pub background_image_align_horiz: String,
-    /// Terminator parity (terminatorlib/config.py:121
-    /// `background_image_align_vert`): vertical alignment.
+    /// Terminator's `background_image_align_vert`: vertical alignment.
     pub background_image_align_vert: String,
-    /// Terminator parity (terminatorlib/config.py:122
-    /// `background_blur`): blur the background image.
+    /// Terminator's `background_blur`: blur the background image.
     pub background_blur: bool,
     /// `background-animation`: how an animated background (a `Starfield` or an
     /// animated `background-image`) plays. Defaults to `Always`. See
@@ -2054,8 +1988,7 @@ pub struct Config {
     /// `background-image` or `Starfield` is set. Defaults to `Theme`. See
     /// [`ChromeBackground`].
     pub chrome_background: ChromeBackground,
-    /// Terminator parity (terminatorlib/config.py:106
-    /// `background_darkness`): how opaque the terminal's own background colour
+    /// Terminator's `background_darkness`: how opaque the terminal's own background colour
     /// is where it covers a transparent, image, or starfield backdrop.
     ///
     /// **`0.0` is fully SEE-THROUGH and `1.0` is fully covered**, which is what
@@ -2064,22 +1997,18 @@ pub struct Config {
     /// transparency. The direction is pinned by `kettle-render`'s
     /// `darkness_scales_the_backdrop_toward_see_through`.
     pub background_darkness: f32,
-    /// Terminator parity (terminatorlib/config.py:93
-    /// `cell_height`): vertical cell scaling (default 1.0).
+    /// Terminator's `cell_height`: vertical cell scaling (default 1.0).
     /// Applied by kettle-render as a multiplier on measured cell height.
     pub cell_height: f32,
-    /// Terminator parity (terminatorlib/config.py:94
-    /// `cell_width`): horizontal cell scaling. Applied by kettle-render as a
+    /// Terminator's `cell_width`: horizontal cell scaling. Applied by kettle-render as a
     /// multiplier on measured cell width.
     pub cell_width: f32,
-    /// Terminator parity (terminatorlib/config.py:124
-    /// `detachable_tabs`): allow dragging tabs between windows.
+    /// Terminator's `detachable_tabs`: allow dragging tabs between windows.
     /// When false, cross-window tab tear-off and the
     /// `move_tab_to_new_window` action are disabled; in-window tab switching
     /// and reordering remain available.
     pub detachable_tabs: bool,
-    /// Terminator parity (terminatorlib/config.py:96
-    /// `putty_paste_style_source_clipboard`): when `putty_paste_
+    /// Terminator's `putty_paste_style_source_clipboard`: when `putty_paste_
     /// style` is true, source right-click paste from the regular
     /// system clipboard instead of the X11 PRIMARY selection.
     pub putty_paste_style_source_clipboard: bool,
@@ -5128,9 +5057,8 @@ impl Config {
                     "off" | "none" | "false" | "auto" | "always"
                 ),
                 "tab-bar-position" | "tab-position" | "tab_position" => {
-                    // Terminator parity (terminatorlib/config.py:144
-                    // `tab_position` accepts
-                    // top/left/right/bottom/hidden). kettle draws top and bottom
+                    // Terminator's `tab_position` accepts
+                    // top/left/right/bottom/hidden. kettle draws top and bottom
                     // bars and a vertical strip for left/right, and treats
                     // `hidden` as the well-known alias for `tab-bar = off` (the
                     // separate visibility key). `tab-position` / `tab_position`
@@ -5768,8 +5696,7 @@ impl Config {
                     }
                 }
                 "tab-bar-position" | "tab-position" | "tab_position" => {
-                    // Terminator parity (terminatorlib/config.py:144
-                    // `tab_position`): top/left/right/bottom/hidden.
+                    // Terminator's `tab_position`: top/left/right/bottom/hidden.
                     // `left` / `right` draw a vertical tab bar. `hidden`
                     // aliases `tab-bar = off`, because kettle keeps
                     // visibility and position in separate keys.
@@ -6075,7 +6002,7 @@ impl Config {
                         cfg.use_custom_command = b;
                     }
                 }
-                // Terminator parity (terminatorlib/config.py `enabled_plugins`).
+                // Terminator's `enabled_plugins`.
                 // kettle's plugins are Lua (`<config-dir>/init.lua` or
                 // `--lua-script`) plus `menu-item` config keys. The Terminator
                 // key is accepted without effect so a copied config doesn't
@@ -6259,7 +6186,6 @@ impl Config {
                     }
                 }
                 "theme-mode" | "theme_mode" => {
-                    // Terminator parity (`plugins/auto_theme.py`).
                     // `system` / `follow-system` are accepted aliases because
                     // winit's window theme event is now the OS-following path.
                     cfg.theme_mode = match e.value.trim().to_ascii_lowercase().as_str() {
@@ -6743,10 +6669,9 @@ impl Config {
                         }
                     }
                 }
-                // Terminator parity (terminatorlib/config.py `custom_command` +
-                // `use_custom_command`): run a specific command instead of the
-                // user's default shell. kettle's `command` / `shell` keys cover
-                // this; `use_custom_command = false` is applied at end-of-parse.
+                // Terminator's `custom_command` and `use_custom_command`: run a
+                // specific command instead of the user's default shell.
+                // `use_custom_command = false` is applied at end-of-parse.
                 "command" | "shell" | "custom_command" | "custom-command" => {
                     // Empty `command =` is "reset to default" (same
                     // shape as the font-family empty-value handling
@@ -6912,15 +6837,14 @@ impl Config {
             };
             cfg.bell = v.compose(u);
         }
-        // Terminator parity (terminatorlib/config.py `force_no_bell`):
+        // Terminator's `force_no_bell`:
         // `force_no_bell = true` forces the bell Off regardless of the
         // `bell` key, the same as `bell = off` under Terminator's own
         // key name.
         if cfg.force_no_bell {
             cfg.bell = BellMode::Off;
         }
-        // Terminator parity (terminatorlib/config.py
-        // `use_custom_command`): when false, ignore any
+        // Terminator's `use_custom_command`: when false, ignore any
         // `custom_command` / `command` / `shell` value — Terminator
         // semantics let you keep `custom_command` defined in the
         // profile but disabled. Order-independent because applied

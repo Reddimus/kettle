@@ -1355,8 +1355,7 @@ fn clamp_point<T>(term: &Term<T>, point: SearchPoint) -> SearchPoint {
     )
 }
 
-/// Terminator parity (terminatorlib/config.py:117
-/// `case_sensitive`): override the default smart-case policy
+/// Terminator's `case_sensitive`: override the default smart-case policy
 /// at search time. `Smart` keeps ripgrep/vim's smart-case
 /// (insensitive until the pattern has any uppercase),
 /// `Always` forces case-sensitive even for lowercase patterns,
