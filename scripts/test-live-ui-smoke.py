@@ -1067,7 +1067,7 @@ class LiveUiTests(unittest.TestCase):
                     exec(compile(ast.Module(body=finalizer, type_ignores=[]), "<receipt-cleanup>", "exec"), namespace)
                 self.assertEqual(clipboard.terminate.call_count, 1,
                                  "clipboard provider survived failed Kettle teardown")
-                clipboard.wait.assert_called_once_with(timeout=2)
+                clipboard.wait.assert_called_once_with(timeout=3)
 
     def test_windows_title_fixtures_submit_with_enter_key(self):
         class Submitted(Exception):

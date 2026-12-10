@@ -15869,20 +15869,13 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 "image-paste-receipt smoke: later input left stale receipt or path text"
             )
 
-        serialized_screen = json.dumps(redacted_screen, indent=2)
-        (out / "screen.json").write_text(serialized_screen + "\n")
+        write_json(out / "screen.json", redacted_screen)
     finally:
         try:
             if live is not None:
                 live_owner.__exit__(*sys.exc_info())
         finally:
-            if clipboard_owner is not None and clipboard_owner.poll() is None:
-                clipboard_owner.terminate()
-                try:
-                    clipboard_owner.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    clipboard_owner.kill()
-                    clipboard_owner.wait(timeout=2)
+            stop_clipboard_owner(clipboard_owner)
 
     write_json(
         out / "analysis.json",
@@ -16154,13 +16147,7 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
             if live is not None:
                 live_owner.__exit__(*sys.exc_info())
         finally:
-            if clipboard_owner is not None and clipboard_owner.poll() is None:
-                clipboard_owner.terminate()
-                try:
-                    clipboard_owner.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    clipboard_owner.kill()
-                    clipboard_owner.wait(timeout=2)
+            stop_clipboard_owner(clipboard_owner)
 
     write_json(
         out / "analysis.json",
