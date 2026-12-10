@@ -40,13 +40,7 @@ fn inactive_pane_text_keeps_a_text_contrast_floor() {
 #[test]
 fn regression_media_layers_are_covered_by_their_pane_dimmer() {
     let source = crate::production_source();
-    let pass = source
-        .split("fn encode_scene_pass(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let pass = kettle_test_support::method_body(&source, "encode_scene_pass");
     let pane_dim = pass
         .find("self.pane_dimming.draw(")
         .expect("pane dimming must have its own pass after image and card surfaces");
@@ -84,13 +78,7 @@ fn regression_media_layers_are_covered_by_their_pane_dimmer() {
 #[test]
 fn regression_cell_decorations_paint_after_the_dimmer() {
     let source = crate::production_source();
-    let pass = source
-        .split("fn encode_scene_pass(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let pass = kettle_test_support::method_body(&source, "encode_scene_pass");
     let dim = pass
         .find("self.pane_dimming.draw(")
         .expect("separate dim pass");
