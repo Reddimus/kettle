@@ -8251,10 +8251,11 @@ mod tests {
             chmod(&["-N"], &path);
         }
 
-        // A harmless first entry must not end the scan before a later grant.
+        // Harmless entries must not end the scan before a later grant.
         chmod(&["+a", "everyone allow read"], &path);
-        chmod(&["+a#", "1", "everyone allow write"], &path);
-        refused(open_trusted_file_read(&path).unwrap_err(), "second entry");
+        chmod(&["+a#", "1", "everyone allow readattr"], &path);
+        chmod(&["+a#", "2", "everyone allow write"], &path);
+        refused(open_trusted_file_read(&path).unwrap_err(), "third entry");
     }
 
     #[cfg(windows)]
