@@ -25,6 +25,11 @@
 //! async-signal-safe calls on values built before the fork. If it cannot
 //! install the limits or the filter, the spawn fails: a decoder never runs
 //! uncontained.
+//!
+//! The hook makes the spawn a fork. On macOS the fork runs libnotify's own
+//! child handler, which aborts the child if another thread was setting
+//! libnotify up at that moment, so libnotify is set up before the hook is
+//! installed.
 
 use std::process::Command;
 
@@ -33,6 +38,8 @@ use std::process::Command;
 /// time than that (never more than it would have inherited).
 pub(crate) fn contain(command: &mut Command, cpu_seconds: Option<u64>) {
     use std::os::unix::process::CommandExt as _;
+    #[cfg(target_os = "macos")]
+    macos::set_up_notifications();
     #[cfg(target_os = "linux")]
     let filter = linux::filter();
     let cpu =
@@ -79,6 +86,18 @@ fn limit_cpu(seconds: libc::rlim_t) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    unsafe extern "C" {
+        fn notify_is_valid_token(token: libc::c_int) -> bool;
+    }
+
+    /// Set libnotify up in this process, or wait for the thread setting it
+    /// up, so no fork can copy it half set up.
+    pub(super) fn set_up_notifications() {
+        // SAFETY: the call takes an integer and only reads libnotify's own
+        // state, which it sets up first if no thread has.
+        unsafe { notify_is_valid_token(-1) };
+    }
+
     /// Lower the process limit to one, soft and hard. The limit does not
     /// bind root, so a decoder is never run as root.
     pub(super) fn no_processes() -> std::io::Result<()> {
@@ -316,6 +335,8 @@ mod tests {
                 (unsafe { libc::getrlimit(libc::RLIMIT_CPU, &mut limit) }) == 0
                     && (limit.rlim_cur, limit.rlim_max) == (7, 7)
             }
+            #[cfg(target_os = "macos")]
+            Some("forks-while-notify-starts") => forks_while_notify_starts(),
             #[cfg(target_os = "linux")]
             Some(raw) => linux_raw(raw),
             _ => false,
@@ -367,6 +388,30 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    /// Whether contained processes forked on other threads all run while
+    /// this thread makes the process's first libnotify call.
+    #[cfg(target_os = "macos")]
+    fn forks_while_notify_starts() -> bool {
+        let started = std::sync::Arc::new(std::sync::Barrier::new(9));
+        let forkers: Vec<_> = (0..8)
+            .map(|_| {
+                let started = std::sync::Arc::clone(&started);
+                std::thread::spawn(move || {
+                    started.wait();
+                    (0..4).all(|_| {
+                        let mut command = Command::new("/usr/bin/true");
+                        command.stdout(Stdio::null()).stderr(Stdio::null());
+                        contain(&mut command, None);
+                        command.status().is_ok_and(|status| status.success())
+                    })
+                })
+            })
+            .collect();
+        started.wait();
+        macos::set_up_notifications();
+        forkers.into_iter().all(|forker| forker.join().unwrap())
     }
 
     /// Whether the child could make `check`, contained or not.
@@ -442,6 +487,18 @@ mod tests {
         ] {
             assert_eq!(child_made(check, true), contained, "{check}, contained");
             assert!(child_made(check, false), "{check}, uncontained");
+        }
+    }
+
+    /// A contained process forked while another thread starts libnotify
+    /// still runs. Each try is a fresh process, the only kind whose first
+    /// libnotify call can race a fork, and at least one in five catches a
+    /// fork made before libnotify is set up.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn contained_processes_start_while_libnotify_does() {
+        for _ in 0..32 {
+            assert!(child_made("forks-while-notify-starts", false));
         }
     }
 
