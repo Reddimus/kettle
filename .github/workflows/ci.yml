@@ -117,9 +117,15 @@ jobs:
       # Validate this host's recipe graph before expensive Rust builds. Run on
       # all matrix hosts: a common recipe cannot depend on a Unix-only recipe.
       - name: Install just
+        id: just
+        # Some Windows runner images lack the unzip this action needs.
+        continue-on-error: ${{ runner.os == 'Windows' }}
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: just@1.59.0
+      - name: Install just from source
+        if: steps.just.outcome == 'failure'
+        run: cargo install --locked just@1.59.0
       # Kept as two steps on purpose. Chaining them in one `run:` block reports
       # only the last command's exit code, which can mask a failing first one.
       - name: Justfile parse validation
