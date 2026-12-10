@@ -36,7 +36,7 @@ import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Callable, ClassVar, Dict, List, Optional, Sequence, Set, Tuple
+from typing import IO, Callable, ClassVar, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 
 NVIM_SNAPSHOT_MAX_ENTRIES = 100_000
@@ -8465,6 +8465,19 @@ def darwin_zombie(pid: int) -> bool:
     return stat.returncode == 0 and stat.stdout.strip().startswith("Z")
 
 
+@contextlib.contextmanager
+def expect_error(
+    error_type: type | Tuple[type, ...], not_raised: str, *needles: str
+) -> Iterator[None]:
+    try:
+        yield
+    except error_type as error:
+        for needle in needles:
+            assert needle in str(error)
+    else:
+        raise AssertionError(not_raised)
+
+
 def darwin_zombie_selftest() -> None:
     """A zombie still answers kill(0) but has no task to retain: a stable
     handle reports it gone rather than failing to verify it."""
@@ -8477,12 +8490,8 @@ def darwin_zombie_selftest() -> None:
         while not darwin_zombie(child.pid):
             assert time.monotonic() < deadline, "the child never became a zombie"
             time.sleep(0.01)
-        try:
+        with expect_error(ProcessLookupError, "a zombie was retained as a live process"):
             StableProcessHandle.open(child.pid).close()
-        except ProcessLookupError:
-            pass
-        else:
-            raise AssertionError("a zombie was retained as a live process")
     finally:
         child.wait()
 
@@ -8744,12 +8753,8 @@ def live_helper_selftest() -> None:
     assert agent_grid_monitor("Darwin") == (1366, 768)
     assert agent_grid_monitor("Linux") == (1440, 900)
     for padding in (-1.0, float("nan")):
-        try:
+        with expect_error(ValueError, f"padding {padding} must be rejected"):
             default_startup_target_width({"padding": {"x": padding}})
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"padding {padding} must be rejected")
 
     with tempfile.TemporaryDirectory(prefix="kettle-receipt-fixture-") as temp:
         fixture = Path(temp) / "fixture.png"
@@ -9042,16 +9047,14 @@ def live_helper_selftest() -> None:
         tracked.write_text("dirty two\n", encoding="utf-8")
         second = repository_source_sha256(repository)
         assert first != second, "an edit within an already-dirty file was invisible"
-        try:
+        with expect_error(
+            RuntimeError,
+            "tracked/index files did not consume the global provenance file limit",
+            "file limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_entries=1),
-            )
-        except RuntimeError as error:
-            assert "file limit" in str(error)
-        else:
-            raise AssertionError(
-                "tracked/index files did not consume the global provenance file limit"
             )
         untracked = repository / "untracked.txt"
         untracked.write_text("one\n", encoding="utf-8")
@@ -9065,24 +9068,24 @@ def live_helper_selftest() -> None:
         untracked.write_text("two\n", encoding="utf-8")
         second = repository_source_sha256(repository)
         assert first != second, "an edit within an untracked file was invisible"
-        try:
+        with expect_error(
+            RuntimeError,
+            "repository provenance file limit was not enforced",
+            "file limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_entries=0),
             )
-        except RuntimeError as error:
-            assert "file limit" in str(error)
-        else:
-            raise AssertionError("repository provenance file limit was not enforced")
-        try:
+        with expect_error(
+            RuntimeError,
+            "repository provenance byte limit was not enforced",
+            "aggregate byte limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_bytes=1),
             )
-        except RuntimeError as error:
-            assert "aggregate byte limit" in str(error)
-        else:
-            raise AssertionError("repository provenance byte limit was not enforced")
         real_open = os.open
         real_close = os.close
         opened_fds: Set[int] = set()
@@ -9099,16 +9102,16 @@ def live_helper_selftest() -> None:
         os.open = tracking_open  # type: ignore[assignment]
         os.close = tracking_close  # type: ignore[assignment]
         try:
-            try:
+            with expect_error(
+                RuntimeError,
+                "the direct provenance byte limit did not fire",
+                "aggregate byte limit",
+            ):
                 repository_file_digest(
                     repository,
                     Path("untracked.txt"),
                     RepositoryProvenanceBudget(max_bytes=0),
                 )
-            except RuntimeError as error:
-                assert "aggregate byte limit" in str(error)
-            else:
-                raise AssertionError("the direct provenance byte limit did not fire")
         finally:
             os.open = real_open  # type: ignore[assignment]
             os.close = real_close  # type: ignore[assignment]
@@ -9117,15 +9120,15 @@ def live_helper_selftest() -> None:
             f"{sorted(opened_fds)}"
         )
         started = time.monotonic()
-        try:
+        with expect_error(
+            RuntimeError,
+            "the parent-side provenance deadline did not fire",
+            "time limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(timeout_s=0.001),
             )
-        except RuntimeError as error:
-            assert "time limit" in str(error)
-        else:
-            raise AssertionError("the parent-side provenance deadline did not fire")
         assert time.monotonic() - started < 10.0, (
             "repository provenance exceeded its parent-enforced timeout"
         )
@@ -9304,14 +9307,11 @@ def live_helper_selftest() -> None:
                 # Exercise Windows deletion itself, not just callback order.  The
                 # contained process deliberately opened this file without delete
                 # sharing, so a pre-drain tree removal must be refused by the OS.
-                try:
+                with expect_error(
+                    OSError,
+                    "Windows removed a sandbox before its contained Job drained",
+                ):
                     real_rmtree(native_job_root)
-                except OSError:
-                    pass
-                else:
-                    raise AssertionError(
-                        "Windows removed a sandbox before its contained Job drained"
-                    )
                 assert native_job_root.exists() and held_file.exists(), (
                     "the pre-drain deletion probe did not retain the locked sandbox"
                 )
@@ -9458,14 +9458,12 @@ def live_helper_selftest() -> None:
                 f"killpg:{pid}:{sig}"
             )
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "an unexpected worker communication error was discarded",
+                    "intentional communicate failure",
+                ):
                     _run_repository_worker(["unused"], 2.0)
-                except RuntimeError as error:
-                    assert "intentional communicate failure" in str(error)
-                else:
-                    raise AssertionError(
-                        "an unexpected worker communication error was discarded"
-                    )
                 deadline = time.monotonic() + 2
                 while time.monotonic() < deadline and "reaped" not in communication_actions:
                     time.sleep(0.01)
@@ -9542,30 +9540,28 @@ def live_helper_selftest() -> None:
 
         globals()["stream_git_output"] = status_entry_sentinel
         try:
-            try:
+            with expect_error(
+                RuntimeError,
+                "the streaming status entry cap did not fire",
+                "status-entry limit",
+            ):
                 _repository_source_identity_impl(
                     repository,
                     RepositoryProvenanceBudget(max_scan_entries=0),
                 )
-            except RuntimeError as error:
-                assert "status-entry limit" in str(error)
-            else:
-                raise AssertionError("the streaming status entry cap did not fire")
         finally:
             globals()["stream_git_output"] = real_stream_git_output
         assert not status_consumed_past_limit, (
             "status traversal continued after crossing its record cap"
         )
-        try:
+        with expect_error(
+            RuntimeError,
+            "repository status entry limit was not enforced while streaming",
+            "status-entry limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_scan_entries=0),
-            )
-        except RuntimeError as error:
-            assert "status-entry limit" in str(error)
-        else:
-            raise AssertionError(
-                "repository status entry limit was not enforced while streaming"
             )
         link = repository / "linked-directory"
         try:
@@ -9587,14 +9583,12 @@ def live_helper_selftest() -> None:
             fifo = repository / "untracked-fifo"
             os.mkfifo(fifo)
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "repository provenance must reject an untracked FIFO",
+                    "special file",
+                ):
                     repository_source_sha256(repository)
-                except RuntimeError as error:
-                    assert "special file" in str(error)
-                else:
-                    raise AssertionError(
-                        "repository provenance must reject an untracked FIFO"
-                    )
             finally:
                 fifo.unlink()
 
@@ -9705,7 +9699,11 @@ def live_helper_selftest() -> None:
         wrong_edge_rect = wrong_edge_titlebar["rect"]
         assert isinstance(wrong_edge_rect, dict)
         wrong_edge_rect["y"] = 20.0
-    try:
+    with expect_error(
+        RuntimeError,
+        "bottom titlebar fixture accepted a top-edge rectangle",
+        "wrong pane edge",
+    ):
         analyze_split_titlebar_frame(
             wrong_edge_geometry,
             220,
@@ -9714,10 +9712,6 @@ def live_helper_selftest() -> None:
             title_at_bottom=True,
             broadcast=False,
         )
-    except RuntimeError as error:
-        assert "wrong pane edge" in str(error)
-    else:
-        raise AssertionError("bottom titlebar fixture accepted a top-edge rectangle")
 
     wrong_color_geometry = titlebar_fixture_geometry(False)
     wrong_color_rows = [
@@ -9741,7 +9735,11 @@ def live_helper_selftest() -> None:
     wrong_color_rows[wrong_color_y][wrong_color_offset : wrong_color_offset + 4] = (
         b"\x00\x00\x00\xff"
     )
-    try:
+    with expect_error(
+        RuntimeError,
+        "titlebar fixture accepted the wrong configured color",
+        "transmit titlebar",
+    ):
         analyze_split_titlebar_frame(
             wrong_color_geometry,
             220,
@@ -9750,10 +9748,6 @@ def live_helper_selftest() -> None:
             title_at_bottom=False,
             broadcast=False,
         )
-    except RuntimeError as error:
-        assert "transmit titlebar" in str(error)
-    else:
-        raise AssertionError("titlebar fixture accepted the wrong configured color")
 
     underline_pixels = [bytes((92, 124, 190, 255, 16, 16, 16, 255))]
     assert bright_at(underline_pixels, 0, 0, min_luminance=105_000)
@@ -9761,12 +9755,8 @@ def live_helper_selftest() -> None:
 
     portable_diagnostics = create_default_diagnostic_root(windows=False)
     assert portable_diagnostics == Path("target/diagnostics").resolve()
-    try:
+    with expect_error(ValueError, "unsafe Windows private-directory prefix was accepted"):
         create_windows_private_directory("../escaped-")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe Windows private-directory prefix was accepted")
     if platform.system() == "Windows":
         windows_diagnostics = create_default_diagnostic_root()
         try:
@@ -10058,18 +10048,10 @@ def live_helper_selftest() -> None:
     assert "rm -rf --" not in cleanup_command
     assert "Remove-Item" not in cleanup_command
     assert cleanup_marker not in cleanup_command
-    try:
+    with expect_error(ValueError, "unsafe WSL cleanup path must be rejected"):
         wsl_target.cleanup_nvim_sandbox_host("/tmp/not-a-kettle-sandbox")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe WSL cleanup path must be rejected")
-    try:
+    with expect_error(ValueError, "unsafe WSL process target must be rejected"):
         wsl_target.terminate_nvim_sandbox_host("/tmp/not-a-kettle-sandbox")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe WSL process target must be rejected")
     wsl_cleanup_code = wsl_target.wsl_pidfd_cleanup_code()
     compile(wsl_cleanup_code, "<wsl-pidfd-cleanup>", "exec")
     assert "pidfd_open" in wsl_cleanup_code
@@ -10231,17 +10213,17 @@ def live_helper_selftest() -> None:
             except (NotImplementedError, OSError):
                 pass
             else:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a linked readiness marker was accepted",
+                    "small regular identity record",
+                ):
                     snapshot_target.wait_for_nvim_sandbox_marker(
                         native_sandbox_path,
                         "linked-ready",
                         "SELFTEST_READY",
                         timeout_s=0.1,
                     )
-                except RuntimeError as error:
-                    assert "small regular identity record" in str(error)
-                else:
-                    raise AssertionError("a linked readiness marker was accepted")
             assert (
                 native_root
                 / "data"
@@ -10274,15 +10256,13 @@ def live_helper_selftest() -> None:
             (native_root / "run" / "lazyvcs-loaded-source").write_text(
                 str(external) + "\n", encoding="utf-8"
             )
-            try:
+            with expect_error(
+                RuntimeError,
+                "a LazyVCS module outside the copied tree must be rejected",
+                "outside its snapshot",
+            ):
                 snapshot_target.lazyvcs_loaded_source_identity(
                     native_sandbox_path
-                )
-            except RuntimeError as error:
-                assert "outside its snapshot" in str(error)
-            else:
-                raise AssertionError(
-                    "a LazyVCS module outside the copied tree must be rejected"
                 )
             if root_link_created:
                 assert not path_is_link(
@@ -10390,12 +10370,12 @@ def live_helper_selftest() -> None:
         cleanup_probe._terminate_process = fail_process_cleanup  # type: ignore[method-assign]
         cleanup_probe.add_post_exit_cleanup(lambda: cleanup_ran.append(True))
         with contextlib.redirect_stderr(io.StringIO()):
-            try:
+            with expect_error(
+                RuntimeError,
+                "a process cleanup failure must still be reported",
+                "intentional termination failure",
+            ):
                 cleanup_probe.__exit__(None, None, None)
-            except RuntimeError as error:
-                assert "intentional termination failure" in str(error)
-            else:
-                raise AssertionError("a process cleanup failure must still be reported")
         assert cleanup_ran == [True], "post-exit cleanup was skipped after termination failed"
 
         cleanup_order: List[str] = []
@@ -10431,12 +10411,12 @@ def live_helper_selftest() -> None:
         startup_probe._remember_tracker_sessions = (  # type: ignore[method-assign]
             fail_startup_identity_probe
         )
-        try:
+        with expect_error(
+            SystemExit,
+            "a startup identity failure escaped cleanup",
+            "intentional startup identity uncertainty",
+        ):
             startup_probe._finish_startup()
-        except SystemExit as error:
-            assert "intentional startup identity uncertainty" in str(error)
-        else:
-            raise AssertionError("a startup identity failure escaped cleanup")
         startup_process.wait(timeout=3)
         assert startup_cleanup == ["temporary-path"]
 
@@ -10458,12 +10438,8 @@ def live_helper_selftest() -> None:
         interrupted_probe._await_control_server = (  # type: ignore[method-assign]
             interrupt_control_wait
         )
-        try:
+        with expect_error(KeyboardInterrupt, "an interrupted __enter__ escaped owned cleanup"):
             interrupted_probe._finish_startup()
-        except KeyboardInterrupt:
-            pass
-        else:
-            raise AssertionError("an interrupted __enter__ escaped owned cleanup")
         interrupted_process.wait(timeout=3)
         assert interrupt_cleanup == ["temporary-path"]
 
@@ -10487,12 +10463,12 @@ def live_helper_selftest() -> None:
 
             Path.write_text = reject_wrapper_write  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    OSError,
+                    "the PTY wrapper write failure did not fire",
+                    "intentional PTY wrapper write failure",
+                ):
                     failed_wrapper._prepare_unix_pty_tracker(["unused"])
-                except OSError as error:
-                    assert "intentional PTY wrapper write failure" in str(error)
-                else:
-                    raise AssertionError("the PTY wrapper write failure did not fire")
             finally:
                 Path.write_text = real_path_write_text  # type: ignore[assignment]
             assert (
@@ -10534,16 +10510,16 @@ def live_helper_selftest() -> None:
         def reject_job_creation(**_kwargs: object) -> WindowsKillJob:
             raise OSError("intentional Job construction failure")
 
-        try:
+        with expect_error(
+            OSError,
+            "the injected Job construction failure did not fire",
+            "intentional Job construction failure",
+        ):
             _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                 job_failure_target,
                 lambda _cleanup: None,
                 reject_job_creation,
             )
-        except OSError as error:
-            assert "intentional Job construction failure" in str(error)
-        else:
-            raise AssertionError("the injected Job construction failure did not fire")
         assert not job_failure_target.created, (
             "the Neovim sandbox was created before Windows containment existed"
         )
@@ -10567,16 +10543,16 @@ def live_helper_selftest() -> None:
             sandbox_failure_jobs.append(job)
             return job
 
-        try:
+        with expect_error(
+            OSError,
+            "the injected sandbox creation failure did not fire",
+            "intentional sandbox creation failure",
+        ):
             _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                 FailingSandboxFixture(),
                 lambda _cleanup: None,
                 make_sandbox_failure_job,  # type: ignore[arg-type]
             )
-        except OSError as error:
-            assert "intentional sandbox creation failure" in str(error)
-        else:
-            raise AssertionError("the injected sandbox creation failure did not fire")
         assert len(sandbox_failure_jobs) == 1 and sandbox_failure_jobs[0].closed, (
             "a sandbox creation failure leaked its already-created Windows Job"
         )
@@ -10601,15 +10577,15 @@ def live_helper_selftest() -> None:
             lambda _cls: FailingSubreaperFixture()
         )
         try:
-            try:
+            with expect_error(
+                RuntimeError,
+                "a failed subreaper rollback was suppressed",
+                "intentional native sandbox creation failure",
+                "intentional subreaper rollback failure",
+            ):
                 _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                     FailingNativeSandboxFixture(), lambda _cleanup: None
                 )
-            except RuntimeError as error:
-                assert "intentional native sandbox creation failure" in str(error)
-                assert "intentional subreaper rollback failure" in str(error)
-            else:
-                raise AssertionError("a failed subreaper rollback was suppressed")
         finally:
             platform.system = original_platform_system  # type: ignore[assignment]
             LinuxSubreaperScope.acquire = original_subreaper_acquire
@@ -10625,16 +10601,16 @@ def live_helper_selftest() -> None:
         def reject_cleanup_registration(_cleanup: Callable[[], None]) -> None:
             raise RuntimeError("intentional cleanup registration failure")
 
-        try:
+        with expect_error(
+            RuntimeError,
+            "the injected cleanup registration failure did not fire",
+            "intentional cleanup registration failure",
+        ):
             _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                 registration_target,
                 reject_cleanup_registration,
                 make_fixture_job,  # type: ignore[arg-type]
             )
-        except RuntimeError as error:
-            assert "intentional cleanup registration failure" in str(error)
-        else:
-            raise AssertionError("the injected cleanup registration failure did not fire")
         assert registration_target.created and registration_target.cleaned
         assert registration_target.path is not None
         assert not registration_target.path.exists()
@@ -10771,12 +10747,12 @@ def live_helper_selftest() -> None:
 
             record_probe._open_owned_tracker_session = remember_probe_record  # type: ignore[method-assign]
             record_probe._pty_session_file.write_bytes(b"malformed\n123\n")
-            try:
+            with expect_error(
+                RuntimeError,
+                "a malformed PTY tracker record was accepted",
+                "invalid PTY session ownership record at line 1",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert "invalid PTY session ownership record at line 1" in str(error)
-            else:
-                raise AssertionError("a malformed PTY tracker record was accepted")
             assert retained_records == [123], (
                 "a malformed record prevented a later valid session from being retained"
             )
@@ -10802,23 +10778,23 @@ def live_helper_selftest() -> None:
 
             retained_records.clear()
             record_probe._pty_session_file.write_bytes(b"654\n")
-            try:
+            with expect_error(
+                RuntimeError,
+                "the PTY tracker ignored its absolute deadline",
+                "scan exceeded its time limit",
+            ):
                 record_probe._remember_tracker_sessions(deadline=time.monotonic())
-            except RuntimeError as error:
-                assert "scan exceeded its time limit" in str(error)
-            else:
-                raise AssertionError("the PTY tracker ignored its absolute deadline")
             assert not retained_records, (
                 "an expired tracker budget still started an ownership probe"
             )
 
             record_probe._pty_session_file.write_bytes(b"2\n" * 4097)
-            try:
+            with expect_error(
+                RuntimeError,
+                "the PTY tracker record-count limit was ignored",
+                f"more than {PTY_TRACKER_MAX_RECORDS} records",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert f"more than {PTY_TRACKER_MAX_RECORDS} records" in str(error)
-            else:
-                raise AssertionError("the PTY tracker record-count limit was ignored")
 
             retained_records.clear()
             record_probe._open_owned_tracker_session = remember_probe_record  # type: ignore[method-assign]
@@ -10842,23 +10818,23 @@ def live_helper_selftest() -> None:
             record_probe._pty_session_file.write_bytes(
                 b"1\n" * (PTY_TRACKER_MAX_BYTES // 2 + 1)
             )
-            try:
+            with expect_error(
+                RuntimeError,
+                "an oversized PTY tracker record was accepted",
+                f"exceeds {PTY_TRACKER_MAX_BYTES} bytes",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert f"exceeds {PTY_TRACKER_MAX_BYTES} bytes" in str(error)
-            else:
-                raise AssertionError("an oversized PTY tracker record was accepted")
 
             record_target = record_probe._pty_session_file.with_name("replacement")
             record_target.write_bytes(b"456\n")
             record_probe._pty_session_file.unlink()
             record_probe._pty_session_file.symlink_to(record_target)
-            try:
+            with expect_error(
+                RuntimeError,
+                "a replaced PTY tracker pathname was accepted",
+                "not the retained private file",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert "not the retained private file" in str(error)
-            else:
-                raise AssertionError("a replaced PTY tracker pathname was accepted")
             assert record_target.read_bytes() == b"456\n"
             replaced_writer = subprocess.run(
                 [record_env["SHELL"], "/usr/bin/true"],
@@ -11142,14 +11118,12 @@ def live_helper_selftest() -> None:
 
                 StableProcessHandle.open = classmethod(reject_live_tracker_handle)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a live PTY wrapper with no stable handle looked absent",
+                        "could not retain live owned PTY session",
+                    ):
                         tracker._remember_tracker_sessions()
-                    except RuntimeError as error:
-                        assert "could not retain live owned PTY session" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a live PTY wrapper with no stable handle looked absent"
-                        )
                     assert tracked.poll() is None
                     assert tracked.pid not in tracker._tracker_sessions
                 finally:
@@ -11163,14 +11137,12 @@ def live_helper_selftest() -> None:
                 # exact process instance after the transient error clears.
                 StableProcessHandle.open = classmethod(reject_live_tracker_handle)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "an unverifiable retained PTY wrapper looked absent",
+                        "could not verify retained process",
+                    ):
                         tracker._remember_tracker_sessions()
-                    except RuntimeError as error:
-                        assert "could not verify retained process" in str(error)
-                    else:
-                        raise AssertionError(
-                            "an unverifiable retained PTY wrapper looked absent"
-                        )
                     assert tracked.pid in tracker._tracker_sessions
                 finally:
                     StableProcessHandle.open = original_open
@@ -11191,16 +11163,12 @@ def live_helper_selftest() -> None:
                 StableProcessHandle.open = classmethod(reject_live_tracker_handle)
                 globals()["run"] = fail_live_parent_probe
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a live PTY wrapper with an uncertain parent looked absent",
+                        "could not retain or verify reported PTY session",
+                    ):
                         tracker._remember_tracker_sessions()
-                    except RuntimeError as error:
-                        assert "could not retain or verify reported PTY session" in str(
-                            error
-                        )
-                    else:
-                        raise AssertionError(
-                            "a live PTY wrapper with an uncertain parent looked absent"
-                        )
                 finally:
                     globals()["run"] = original_run
                     StableProcessHandle.open = original_open
@@ -11336,12 +11304,12 @@ def live_helper_selftest() -> None:
 
             globals()["_session_process_handles"] = fail_session_enumeration
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a session enumeration failure must be reported",
+                    "intentional session enumeration failure",
+                ):
                     terminate_owned_pty_session(failed_handle, grace_s=0.1)
-                except RuntimeError as error:
-                    assert "intentional session enumeration failure" in str(error)
-                else:
-                    raise AssertionError("a session enumeration failure must be reported")
                 failed_enumeration.wait(timeout=3)
             finally:
                 globals()["_session_process_handles"] = original_enumerator
@@ -11349,24 +11317,41 @@ def live_helper_selftest() -> None:
                 if failed_enumeration.returncode is None:
                     terminate_owned_process_group(failed_enumeration, grace_s=0.1)
 
-            recheck_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "child=os.fork()\n"
-                        "if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        "print(child,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert recheck_batch.stdout is not None
-            recheck_child = int(recheck_batch.stdout.readline().strip())
+            def spawn_session_batch(children: int) -> Tuple[subprocess.Popen, List[int]]:
+                batch = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import os,time\n"
+                            "children=[]\n"
+                            f"for _ in range({children}):\n"
+                            " child=os.fork()\n"
+                            " if child == 0: time.sleep(60); raise SystemExit(0)\n"
+                            " children.append(child)\n"
+                            "print(*children,flush=True)\n"
+                            "time.sleep(60)\n"
+                        ),
+                    ],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                assert batch.stdout is not None
+                return batch, [int(value) for value in batch.stdout.readline().split()]
+
+            def list_session(*pids: int) -> Callable[..., subprocess.CompletedProcess]:
+                def listed(
+                    argv: List[str], **kwargs: object
+                ) -> subprocess.CompletedProcess:
+                    if argv == ["ps", "-axo", "pid="]:
+                        listing = "".join(f"{pid}\n" for pid in pids)
+                        return subprocess.CompletedProcess(argv, 0, listing, "")
+                    return original_run(argv, **kwargs)
+
+                return listed
+
+            recheck_batch, (recheck_child,) = spawn_session_batch(1)
             recheck_anchor = StableProcessHandle.open(recheck_batch.pid)
             original_open = StableProcessHandle.__dict__["open"]
             original_run = globals()["run"]
@@ -11395,29 +11380,15 @@ def live_helper_selftest() -> None:
                     handle.matches_current = fail_recheck  # type: ignore[method-assign]
                 return handle
 
-            def list_only_recheck_session(
-                argv: List[str], **kwargs: object
-            ) -> subprocess.CompletedProcess:
-                if argv == ["ps", "-axo", "pid="]:
-                    return subprocess.CompletedProcess(
-                        argv,
-                        0,
-                        f"{recheck_batch.pid}\n{recheck_child}\n",
-                        "",
-                    )
-                return original_run(argv, **kwargs)
-
             StableProcessHandle.open = classmethod(open_with_recheck_failure)
-            globals()["run"] = list_only_recheck_session
+            globals()["run"] = list_session(recheck_batch.pid, recheck_child)
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "an internal PTY identity error leaked the acquired batch",
+                    "intentional internal identity uncertainty",
+                ):
                     _session_process_handles(recheck_anchor, recheck_batch.pid)
-                except RuntimeError as error:
-                    assert "intentional internal identity uncertainty" in str(error)
-                else:
-                    raise AssertionError(
-                        "an internal PTY identity error leaked the acquired batch"
-                    )
                 assert recheck_batch.pid in recheck_closes
                 assert recheck_child in recheck_closes
                 assert all(
@@ -11433,24 +11404,7 @@ def live_helper_selftest() -> None:
                 if recheck_batch.returncode is None:
                     terminate_owned_process_group(recheck_batch, grace_s=0.1)
 
-            getsid_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "child=os.fork()\n"
-                        "if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        "print(child,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert getsid_batch.stdout is not None
-            getsid_child = int(getsid_batch.stdout.readline().strip())
+            getsid_batch, (getsid_child,) = spawn_session_batch(1)
             getsid_anchor = StableProcessHandle.open(getsid_batch.pid)
             original_open = StableProcessHandle.__dict__["open"]
             original_getsid = os.getsid
@@ -11475,30 +11429,16 @@ def live_helper_selftest() -> None:
                     raise PermissionError("intentional preliminary getsid failure")
                 return original_getsid(pid)
 
-            def list_getsid_session(
-                argv: List[str], **kwargs: object
-            ) -> subprocess.CompletedProcess:
-                if argv == ["ps", "-axo", "pid="]:
-                    return subprocess.CompletedProcess(
-                        argv,
-                        0,
-                        f"{getsid_batch.pid}\n{getsid_child}\n",
-                        "",
-                    )
-                return original_run(argv, **kwargs)
-
             StableProcessHandle.open = classmethod(track_getsid_open)
             os.getsid = fail_late_getsid  # type: ignore[assignment]
-            globals()["run"] = list_getsid_session
+            globals()["run"] = list_session(getsid_batch.pid, getsid_child)
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a preliminary getsid error leaked the acquired handle batch",
+                    "intentional preliminary getsid failure",
+                ):
                     _session_process_handles(getsid_anchor, getsid_batch.pid)
-                except RuntimeError as error:
-                    assert "intentional preliminary getsid failure" in str(error)
-                else:
-                    raise AssertionError(
-                        "a preliminary getsid error leaked the acquired handle batch"
-                    )
                 assert getsid_batch.pid in getsid_closes, (
                     "a preliminary getsid error did not close prior retained handles"
                 )
@@ -11516,24 +11456,7 @@ def live_helper_selftest() -> None:
             # member and would abort the scan. That window measured 29-49us
             # locally. The injection is portable because it replaces the
             # retention primitive outright, so Linux CI pins it too.
-            teardown_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "child=os.fork()\n"
-                        "if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        "print(child,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert teardown_batch.stdout is not None
-            teardown_child = int(teardown_batch.stdout.readline().strip())
+            teardown_batch, (teardown_child,) = spawn_session_batch(1)
             teardown_anchor = StableProcessHandle.open(teardown_batch.pid)
             original_open = StableProcessHandle.__dict__["open"]
             original_getsid = os.getsid
@@ -11586,21 +11509,9 @@ def live_helper_selftest() -> None:
                     if id(handle) not in teardown_closed
                 ]
 
-            def list_teardown_session(
-                argv: List[str], **kwargs: object
-            ) -> subprocess.CompletedProcess:
-                if argv == ["ps", "-axo", "pid="]:
-                    return subprocess.CompletedProcess(
-                        argv,
-                        0,
-                        f"{teardown_batch.pid}\n{teardown_child}\n",
-                        "",
-                    )
-                return original_run(argv, **kwargs)
-
             StableProcessHandle.open = classmethod(teardown_open)
             os.getsid = teardown_getsid  # type: ignore[assignment]
-            globals()["run"] = list_teardown_session
+            globals()["run"] = list_session(teardown_batch.pid, teardown_child)
             try:
                 scanned = _session_process_handles(teardown_anchor, teardown_batch.pid)
                 try:
@@ -11666,29 +11577,7 @@ def live_helper_selftest() -> None:
                 if teardown_batch.returncode is None:
                     terminate_owned_process_group(teardown_batch, grace_s=0.1)
 
-            partial_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "children=[]\n"
-                        "for _ in range(2):\n"
-                        " child=os.fork()\n"
-                        " if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        " children.append(child)\n"
-                        "print(*children,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert partial_batch.stdout is not None
-            partial_children = [
-                int(value) for value in partial_batch.stdout.readline().split()
-            ]
+            partial_batch, partial_children = spawn_session_batch(2)
             partial_anchor = StableProcessHandle.open(partial_batch.pid)
             observations = [StableProcessHandle.open(pid) for pid in partial_children]
             anchor_duplicate = StableProcessHandle.open(partial_batch.pid)
@@ -11713,12 +11602,12 @@ def live_helper_selftest() -> None:
 
             globals()["_session_process_handles"] = partial_enumerator
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a mid-batch signal failure must be reported",
+                    "intentional mid-batch signal failure",
+                ):
                     terminate_owned_pty_session(partial_anchor, grace_s=0.1)
-                except RuntimeError as error:
-                    assert "intentional mid-batch signal failure" in str(error)
-                else:
-                    raise AssertionError("a mid-batch signal failure must be reported")
                 partial_batch.wait(timeout=3)
                 for observed in observations:
                     state = _process_state(observed) or ""
@@ -11737,29 +11626,7 @@ def live_helper_selftest() -> None:
                 if partial_batch.returncode is None:
                     terminate_owned_process_group(partial_batch, grace_s=0.1)
 
-            close_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "children=[]\n"
-                        "for _ in range(2):\n"
-                        " child=os.fork()\n"
-                        " if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        " children.append(child)\n"
-                        "print(*children,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert close_batch.stdout is not None
-            close_children = [
-                int(value) for value in close_batch.stdout.readline().split()
-            ]
+            close_batch, close_children = spawn_session_batch(2)
             close_anchor = StableProcessHandle.open(close_batch.pid)
             close_observations = [
                 StableProcessHandle.open(pid) for pid in close_children
@@ -11800,13 +11667,13 @@ def live_helper_selftest() -> None:
 
             globals()["_session_process_handles"] = close_failure_enumerator
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "PTY handle-close failures were discarded",
+                    "intentional duplicate close failure",
+                    "intentional final close failure",
+                ):
                     terminate_owned_pty_session(close_anchor, grace_s=0.1)
-                except RuntimeError as error:
-                    assert "intentional duplicate close failure" in str(error)
-                    assert "intentional final close failure" in str(error)
-                else:
-                    raise AssertionError("PTY handle-close failures were discarded")
                 close_batch.wait(timeout=3)
                 assert close_attempts == [
                     "duplicate",
@@ -11863,12 +11730,12 @@ def live_helper_selftest() -> None:
             wedged.ctl = timeout_ctl  # type: ignore[method-assign]
             try:
                 assert wedged._control_pty_inventory(timeout=0.01) is None
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a tracker close failure was discarded",
+                    "intentional tracker close failure",
+                ):
                     wedged._terminate_process()
-                except RuntimeError as error:
-                    assert "intentional tracker close failure" in str(error)
-                else:
-                    raise AssertionError("a tracker close failure was discarded")
                 outer.wait(timeout=3)
                 assert wedged_close_attempts == ["first", "second"]
                 assert not wedged._tracker_sessions
@@ -11972,16 +11839,12 @@ def live_helper_selftest() -> None:
                     assert sandbox_target._native_process_environment(
                         os.getpid(), protected_candidates=set()
                     ) == set()
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "an unreadable same-uid process environment must fail closed",
+                        "could not inspect same-user process environment",
+                    ):
                         sandbox_target._native_process_environment(os.getpid())
-                    except RuntimeError as error:
-                        assert "could not inspect same-user process environment" in str(
-                            error
-                        )
-                    else:
-                        raise AssertionError(
-                            "an unreadable same-uid process environment must fail closed"
-                        )
                 finally:
                     Path.open = original_path_open  # type: ignore[assignment]
                 subreaper_before = LinuxSubreaperScope._get()
@@ -12018,14 +11881,12 @@ def live_helper_selftest() -> None:
 
                 StableProcessHandle.open = classmethod(fail_stable_open)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a stable-handle resource failure looked like process exit",
+                        "intentional handle exhaustion",
+                    ):
                         _open_stable_process_if_present(4242, "fixture process")
-                    except RuntimeError as error:
-                        assert "intentional handle exhaustion" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a stable-handle resource failure looked like process exit"
-                        )
                 finally:
                     StableProcessHandle.open = original_stable_open
 
@@ -12050,14 +11911,12 @@ def live_helper_selftest() -> None:
                 LinuxSubreaperScope._get = classmethod(failing_verify_get)
                 LinuxSubreaperScope._set = classmethod(simulated_set)
                 try:
-                    try:
+                    with expect_error(
+                        OSError,
+                        "a failed subreaper verification did not abort acquisition",
+                        "intentional verification failure",
+                    ):
                         LinuxSubreaperScope.acquire()
-                    except OSError as error:
-                        assert "intentional verification failure" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a failed subreaper verification did not abort acquisition"
-                        )
                     assert simulated_state["value"] == 0
                     assert LinuxSubreaperScope._active_scopes == 0
                     assert LinuxSubreaperScope._original_state is None
@@ -12084,14 +11943,12 @@ def live_helper_selftest() -> None:
                 LinuxSubreaperScope._set = classmethod(retryable_set)
                 try:
                     retryable_scope = LinuxSubreaperScope.acquire()
-                    try:
+                    with expect_error(
+                        OSError,
+                        "a failed subreaper restoration looked successful",
+                        "intentional restoration failure",
+                    ):
                         retryable_scope.close()
-                    except OSError as error:
-                        assert "intentional restoration failure" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a failed subreaper restoration looked successful"
-                        )
                     assert not retryable_scope.closed
                     assert LinuxSubreaperScope._active_scopes == 1
                     retryable_scope.close()
@@ -12196,14 +12053,12 @@ def live_helper_selftest() -> None:
 
                 StableProcessHandle.open = classmethod(reject_matching_handle)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a matching process with no stable handle looked drained",
+                        "could not retain matching sandbox process",
+                    ):
                         sandbox_target.native_nvim_sandbox_handles(sandbox_root)
-                    except RuntimeError as error:
-                        assert "could not retain matching sandbox process" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a matching process with no stable handle looked drained"
-                        )
                 finally:
                     StableProcessHandle.open = original_open
                 sandbox_target.terminate_native_nvim_sandbox_processes(
@@ -12362,7 +12217,12 @@ def live_helper_selftest() -> None:
                     return {}
 
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "native cleanup failures were discarded",
+                    "intentional STOP failure",
+                    "intentional close failure",
+                ):
                     sandbox_target.terminate_native_nvim_sandbox_processes(
                         Path(tempfile.gettempdir()) / "kettle-agent-tui-error-probe",
                         linux_subreaper=(
@@ -12371,11 +12231,6 @@ def live_helper_selftest() -> None:
                             else None
                         ),
                     )
-                except RuntimeError as error:
-                    assert "intentional STOP failure" in str(error)
-                    assert "intentional close failure" in str(error)
-                else:
-                    raise AssertionError("native cleanup failures were discarded")
             finally:
                 AgentShellTarget.native_nvim_sandbox_handles = original_handles
                 AgentShellTarget.native_nvim_sandbox_processes = original_processes
@@ -12425,7 +12280,11 @@ def live_helper_selftest() -> None:
                 lambda _cls, _root, **_kwargs: set()  # type: ignore[method-assign]
             )
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a duplicate handle close failure was discarded",
+                    "intentional duplicate close failure",
+                ):
                     sandbox_target.terminate_native_nvim_sandbox_processes(
                         Path(tempfile.gettempdir()) / "kettle-agent-tui-duplicate-probe",
                         linux_subreaper=(
@@ -12434,10 +12293,6 @@ def live_helper_selftest() -> None:
                             else None
                         ),
                     )
-                except RuntimeError as error:
-                    assert "intentional duplicate close failure" in str(error)
-                else:
-                    raise AssertionError("a duplicate handle close failure was discarded")
             finally:
                 AgentShellTarget.native_nvim_sandbox_handles = original_handles
                 AgentShellTarget.native_nvim_sandbox_processes = original_processes
@@ -12569,14 +12424,14 @@ def live_helper_selftest() -> None:
         assert regular_tree_identity(identity_source)["sha256"] == identity["sha256"], (
             "removing an empty directory did not restore the tree identity"
         )
-        try:
+        with expect_error(
+            RuntimeError,
+            "identity traversal must enforce its entry limit",
+            "entry limit",
+        ):
             regular_tree_identity(
                 identity_source, SnapshotCopyBudget(max_entries=1)
             )
-        except RuntimeError as error:
-            assert "entry limit" in str(error)
-        else:
-            raise AssertionError("identity traversal must enforce its entry limit")
 
         class SentinelEntry:
             path = str(identity_file)
@@ -12602,16 +12457,16 @@ def live_helper_selftest() -> None:
                 return SentinelEntry()
 
         sentinel_scan = SentinelScan()
-        try:
+        with expect_error(
+            RuntimeError,
+            "bounded entry collection accepted an excess entry",
+            "entry limit",
+        ):
             _bounded_sorted_directory_entries(
                 identity_source,
                 SnapshotCopyBudget(max_entries=0),
                 lambda _directory: sentinel_scan,
             )
-        except RuntimeError as error:
-            assert "entry limit" in str(error)
-        else:
-            raise AssertionError("bounded entry collection accepted an excess entry")
         assert sentinel_scan.consumed == 1, (
             "identity traversal read another entry after the cap fired"
         )
@@ -12679,14 +12534,11 @@ def live_helper_selftest() -> None:
 
             os.open = swap_ancestor_before_open  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    (OSError, RuntimeError),
+                    "identity followed an ancestor replaced with a symlink",
+                ):
                     regular_tree_identity(swap_root)
-                except (OSError, RuntimeError):
-                    pass
-                else:
-                    raise AssertionError(
-                        "identity followed an ancestor replaced with a symlink"
-                    )
             finally:
                 os.open = original_os_open  # type: ignore[assignment]
             assert outside_sentinel.read_text(encoding="utf-8") == "outside"
@@ -12724,14 +12576,11 @@ def live_helper_selftest() -> None:
 
             os.open = swap_cleanup_ancestor  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    (OSError, RuntimeError),
+                    "cleanup followed an ancestor replaced with a symlink",
+                ):
                     _remove_tree_by_fd(removal_root)
-                except (OSError, RuntimeError):
-                    pass
-                else:
-                    raise AssertionError(
-                        "cleanup followed an ancestor replaced with a symlink"
-                    )
             finally:
                 os.open = original_os_open  # type: ignore[assignment]
             assert swapped, "cleanup sabotage never reached the child open"
@@ -12771,14 +12620,11 @@ def live_helper_selftest() -> None:
 
             os.open = swap_cleanup_to_hardlink  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    (OSError, RuntimeError),
+                    "cleanup accepted a directory replaced by a hard link",
+                ):
                     _remove_tree_by_fd(hardlink_root)
-                except (OSError, RuntimeError):
-                    pass
-                else:
-                    raise AssertionError(
-                        "cleanup accepted a directory replaced by a hard link"
-                    )
             finally:
                 os.open = original_os_open  # type: ignore[assignment]
             assert swapped, "hard-link sabotage never reached the child open"
@@ -12811,28 +12657,24 @@ def live_helper_selftest() -> None:
         source = fixture_root / "source"
         source.mkdir()
         (source / "too-large.lua").write_bytes(b"12345")
-        try:
+        with expect_error(
+            RuntimeError,
+            "oversized snapshot file must be rejected",
+            "per-file limit",
+        ):
             AgentShellTarget.copy_bounded_regular_tree(
                 source,
                 fixture_root / "copy-too-large",
                 SnapshotCopyBudget(max_file_bytes=4),
             )
-        except RuntimeError as error:
-            assert "per-file limit" in str(error)
-        else:
-            raise AssertionError("oversized snapshot file must be rejected")
 
         (source / "second.lua").write_text("-- second\n", encoding="utf-8")
-        try:
+        with expect_error(RuntimeError, "snapshot entry limit must be enforced", "entry limit"):
             AgentShellTarget.copy_bounded_regular_tree(
                 source,
                 fixture_root / "copy-too-many",
                 SnapshotCopyBudget(max_entries=1),
             )
-        except RuntimeError as error:
-            assert "entry limit" in str(error)
-        else:
-            raise AssertionError("snapshot entry limit must be enforced")
 
         cycle = source / "cycle"
         cycle_created = False
@@ -12855,31 +12697,27 @@ def live_helper_selftest() -> None:
 
         deep_source = fixture_root / "deep-source"
         (deep_source / "one" / "two").mkdir(parents=True)
-        try:
+        with expect_error(RuntimeError, "snapshot depth limit must be enforced", "depth limit"):
             AgentShellTarget.copy_bounded_regular_tree(
                 deep_source,
                 fixture_root / "copy-too-deep",
                 SnapshotCopyBudget(max_depth=1),
             )
-        except RuntimeError as error:
-            assert "depth limit" in str(error)
-        else:
-            raise AssertionError("snapshot depth limit must be enforced")
 
         aggregate_source = fixture_root / "aggregate-source"
         aggregate_source.mkdir()
         (aggregate_source / "one").write_bytes(b"123")
         (aggregate_source / "two").write_bytes(b"456")
-        try:
+        with expect_error(
+            RuntimeError,
+            "snapshot aggregate byte limit must be enforced",
+            "aggregate byte limit",
+        ):
             AgentShellTarget.copy_bounded_regular_tree(
                 aggregate_source,
                 fixture_root / "copy-too-large-in-aggregate",
                 SnapshotCopyBudget(max_bytes=5),
             )
-        except RuntimeError as error:
-            assert "aggregate byte limit" in str(error)
-        else:
-            raise AssertionError("snapshot aggregate byte limit must be enforced")
 
         metadata_source = fixture_root / "metadata-source"
         (metadata_source / ".git" / "objects" / "pack").mkdir(parents=True)
@@ -12906,22 +12744,22 @@ def live_helper_selftest() -> None:
             special_source = fixture_root / "special-source"
             special_source.mkdir()
             os.mkfifo(special_source / "fifo")
-            try:
+            with expect_error(
+                RuntimeError,
+                "identity traversal must reject special files",
+                "non-regular",
+            ):
                 regular_tree_identity(special_source)
-            except RuntimeError as error:
-                assert "non-regular" in str(error)
-            else:
-                raise AssertionError("identity traversal must reject special files")
-            try:
+            with expect_error(
+                RuntimeError,
+                "snapshot special files must be rejected",
+                "regular files and directories",
+            ):
                 AgentShellTarget.copy_bounded_regular_tree(
                     special_source,
                     fixture_root / "copy-special",
                     SnapshotCopyBudget(),
                 )
-            except RuntimeError as error:
-                assert "regular files and directories" in str(error)
-            else:
-                raise AssertionError("snapshot special files must be rejected")
 
     nvim_marker = "KETTLE_NVIM_RUNTIME_ONLY"
     marker_command = nvim_marker_command(
@@ -13219,12 +13057,8 @@ def live_helper_selftest() -> None:
     )
     assert conflicting_capability["supported"] is None
     assert conflicting_capability["capability_source"] == "conflicting-probes"
-    try:
+    with expect_error(ValueError, "unsafe tmux cleanup socket must be rejected"):
         cleanup_tmux_server(wsl_target, "unsafe")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe tmux cleanup socket must be rejected")
 
     class FakeTmuxTarget:
         def __init__(self, result: subprocess.CompletedProcess):
@@ -13251,12 +13085,12 @@ def live_helper_selftest() -> None:
     failed_target = FakeTmuxTarget(
         subprocess.CompletedProcess([], 1, "", "permission denied")
     )
-    try:
+    with expect_error(
+        RuntimeError,
+        "unexpected tmux cleanup failure must be fatal",
+        "permission denied",
+    ):
         cleanup_tmux_server(failed_target, first_socket)  # type: ignore[arg-type]
-    except RuntimeError as error:
-        assert "permission denied" in str(error)
-    else:
-        raise AssertionError("unexpected tmux cleanup failure must be fatal")
 
 
 def nvim_string_expression(
@@ -20356,12 +20190,8 @@ def recorder_path_quoting_selftest() -> None:
                 patch.object(platform, "system", return_value="Linux"),
                 patch.object(time, "sleep"),
             ):
-                try:
+                with expect_error(Started, "recorder was not launched"):
                     scenario("kettle", root)
-                except Started:
-                    pass
-                else:
-                    raise AssertionError("recorder was not launched")
             out = next(root.iterdir())
             assert shlex.split(live.command) == ["python3", str(out / "recorder.py"), str(out / "recorded.bin")]
 
