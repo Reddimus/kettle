@@ -172,11 +172,11 @@ or return success replies.
 
 Ordinary replies follow the same graphics ordering as placement, inside a DEC
 2026 synchronized update too, so a child may wait for its reply before ending
-the update. Animation frame and composition commands (`a=f`,
-`a=c`) likewise complete after actual admission and the animation refresh,
-including synchronized replay. Frame replies include the actual one-based
-frame number (`r`); composition replies do not include `r`. This coverage does
-not establish complete Kitty response conformance.
+the update. Animation frame and composition commands (`a=f`, `a=c`) likewise
+complete after actual admission and the animation refresh. Frame replies
+include the actual one-based frame number (`r`); composition replies do not
+include `r`. This coverage does not establish complete Kitty response
+conformance.
 
 Frame 1 is the root. Frame uploads edit an existing nonzero `r`, or append when
 `r` is omitted, zero, or beyond the last frame. An appended partial frame starts
