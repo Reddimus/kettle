@@ -454,9 +454,9 @@ readers with the same list limits as a paste. Delivery rechecks the original
 pane, broadcast scope, input generation, modal and lane focus, then uses the
 normal quoted, bracketed paste and video-receipt paths.
 
-Kettle no longer sends cross-process handoffs, which respawned shells instead
-of moving live PTYs. The deprecated `--tab-handoff` and `--tab-handoff-fd`
-flags remain only to receive one from an older Kettle.
+Kettle sends no cross-process tab handoffs, because they respawn shells
+instead of moving live PTYs. The deprecated `--tab-handoff` and
+`--tab-handoff-fd` flags remain only to receive one from an older Kettle.
 
 ## Session restore
 

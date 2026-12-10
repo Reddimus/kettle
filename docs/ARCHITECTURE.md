@@ -126,7 +126,7 @@ separate process that sends its results back to the UI.
 | Each pane | One blocking PTY pump thread, one parser thread, and one input worker. |
 | Shared workers | Profile scans, desktop notifications, session writes, system launchers (URL clicks, Help, config) and PTY teardown run off the main thread. |
 | Control connections | Each `kettle ctl` connection is admitted on its own thread, then dispatched to the main thread as a `UserEvent::Ctl`. |
-| Media worker process | `kettle-media-worker`, a separate executable shipped beside Kettle on Unix, serves one preview job or playback session per process. It closes inherited descriptors early, makes itself non-dumpable, applies resource limits and runs under a watchdog. Linux sound uses the same executable in a PCM-only role. |
+| Media worker process | `kettle-media-worker`, shipped beside Kettle on Unix, serves one preview job or playback session per process, confined and resource-limited. |
 
 `kettle ctl`, `kettle exec` and `kettle mcp` run as separate processes from
 the same `kettle` binary.
@@ -183,17 +183,14 @@ hold across the crates:
 |---|---|---|
 | VT engine | `alacritty_terminal` + `vte` | Battle-tested vs vttest/vim/tmux; avoids re-deriving the xterm long tail. |
 | Images/OSC | in-house `Extractor` ahead of the engine | Adds Sixel/kitty/iTerm2 + OSC 7/133 without forking the engine. |
-| Text | `glyphon` (cosmic-text) + a cell-locked instanced glyph pass | Pure-Rust shaping + fallback + GPU atlas; ligatures + Nerd glyphs. Pane text is pinned to the cell grid via `glyphpipe.rs` using cosmic-text's `SwashCache`; glyphon still draws chrome / menus / the cursor glyph. |
-| Window/GPU | `winit` + `wgpu` | One codebase for X11/Wayland/Win32/Cocoa; offscreen self-test in CI. |
+| Text | cosmic-text shaping, a cell-locked glyph pass for pane text, `glyphon` for chrome | Pure-Rust shaping, fallback and atlas; pinning pane glyphs to cells keeps selection, cursor and hit tests on the grid. |
+| Window/GPU | `winit` + `wgpu`, plus a CPU renderer | One codebase for X11, Wayland, Win32 and Cocoa; Linux defaults to the CPU renderer so no GPU driver loads. |
 | PTY | `portable-pty` | Uniform Unix + Windows ConPTY. |
 | Config | Ghostty `key = value` | Ships the Ghostty theme set verbatim; familiar to users. |
 
-Correctness is guarded by an extensive workspace test suite —
-end-to-end VT-conformance driving this exact `vte`+`alacritty_terminal`
-path, plus pure-unit coverage of the kitty decoder / placeholder /
-animation / relative logic, the fuzzy matcher and command palette.
-See [Test coverage](testing/coverage.md) for the per-crate breakdown
-(run `cargo test --workspace` for today's count).
+[Test coverage](testing/coverage.md) maps the tests to these crates,
+including end-to-end VT conformance through the same `vte` and
+`alacritty_terminal` path.
 
 Leave macOS Ctrl+Option+Arrow available to VoiceOver. Keep Cmd+[ and Cmd+] out
 of the default pane-navigation bindings while the keybind grammar lacks
@@ -205,30 +202,29 @@ from the protocols rather than copying GPL-derived shell scripts.
 ## Deep dives
 
 - [Crates and code layout](architecture/crates.md): the crate graph, the
-  localization, persistence and configuration crates, and the `kettle-ui`
-  module map.
+  localization, persistence and update crates, and the `kettle-ui` module map.
 - [Terminal core](architecture/terminal-core.md): per-pane data flow, output
-  generations, <a id="scrollback-row-storage"></a>[scrollback row storage](architecture/terminal-core.md#scrollback-row-storage),
-  typed echo, Unicode grapheme cells, synchronized output and the frame hold,
-  search, extended colours and transcript stripping.
+  generations, scrollback storage, typed echo, the PTY lifecycle, synchronized
+  output, VT behaviour, search and colours.
 - [Extractor and graphics](architecture/graphics.md): the extractor ahead of
-  the VT engine and the kitty graphics pipeline.
-- [Rendering](architecture/rendering.md): `kettle-render` modules, CPU and GPU
-  backends, CPU presentation on Linux, render pass order and cursor layers.
-- [Threading model](architecture/threading.md): which thread owns what,
-  output pacing, teardown, and the unsafe-code audit.
+  the VT engine, prompt and completion metadata, and the kitty graphics
+  pipeline.
+- [Rendering](architecture/rendering.md): CPU and GPU backends, CPU
+  presentation on Linux, GPU recovery, text, pass order and the cursor layers.
+- [Threading model](architecture/threading.md): which thread owns what, output
+  pacing, shared workers, Lua and the unsafe-code boundary.
 - [Multi-window app and window chrome](architecture/multi-window.md): windows,
-  macOS and Linux titlebars, activation, the quick terminal and process exits.
-- [Desktop subsystems](architecture/subsystems.md): context menus, plugins,
-  Settings, per-pane titlebars, background images, detachable tabs, session
-  restore and automatic shell startup.
+  startup, activation, macOS and Linux title bars, the quick terminal and
+  process exits.
+- [Desktop subsystems](architecture/subsystems.md): menus, dialogs, modal
+  input, key routing, notifications, remote sessions, plugins, Settings,
+  detachable tabs, session restore and shell startup.
 - [Clipboard and paste](architecture/clipboard.md): clipboard backends,
-  <a id="private-clipboard-images-and-video-receipts"></a>[private clipboard images and video receipts](architecture/clipboard.md#private-clipboard-images-and-video-receipts),
-  and paste consent.
-- [Agent control plane](architecture/control-plane.md): `kettle ctl`,
-  `kettle exec` and `kettle mcp`, the protocol, policy, transport and
-  discovery.
+  private image stores and receipts, and paste consent.
+- [Agent control plane](architecture/control-plane.md): `kettle ctl` and
+  `kettle mcp`, policy, protocol, transport, `show` and agent integrations.
 - [Media worker and inline media](architecture/media.md): the media crates and
-  worker process, inline media cards and the video viewer.
+  worker process, shelves and preview lanes, inline cards and the video
+  viewer.
 - [Archived Windows performance evidence boundary](architecture/archived-windows-perf.md):
   the Windows comparison harness that Kettle 4.0 removed.
