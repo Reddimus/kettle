@@ -3609,6 +3609,22 @@ impl Mux {
         Ok(())
     }
 
+    /// Put the just-spawned pane `new_id` beside the active tab's focus. If
+    /// there is no active tab or leaf to attach to, reap the pane rather than
+    /// leak its PTY.
+    fn graft_split(&mut self, new_id: u64, dir: Dir, new_first: bool) -> Result<()> {
+        let grafted = self
+            .tabs
+            .get_mut(self.active)
+            .map(|tab| insert_split(tab, new_id, dir, new_first))
+            .unwrap_or(false);
+        if !grafted {
+            self.panes.remove(&new_id);
+            anyhow::bail!("split failed: no pane available to attach the new split");
+        }
+        Ok(())
+    }
+
     /// Split the focused pane along `dir`. The new pane goes first (left or
     /// above) when `new_first`, and second otherwise.
     pub fn split_geometry(
@@ -3636,20 +3652,7 @@ impl Mux {
             launch.as_ref(),
         )?;
         self.inherit_split_group(cfg, new_id);
-        let a = self.active;
-        let grafted = self
-            .tabs
-            .get_mut(a)
-            .map(|tab| insert_split(tab, new_id, dir, new_first))
-            .unwrap_or(false);
-        if !grafted {
-            // The graft failed (no active tab, or the tree had no leaf to
-            // attach to). Reap the just-spawned pane rather than leaking its
-            // PTY, and surface a real error.
-            self.panes.remove(&new_id);
-            anyhow::bail!("split failed: no pane available to attach the new split");
-        }
-        Ok(())
+        self.graft_split(new_id, dir, new_first)
     }
 
     /// Split running an explicit `argv` + cwd — e.g. a shell detected
@@ -3722,20 +3725,7 @@ impl Mux {
         let new_id =
             self.spawn_pane_with_launch(cfg, geometry, waker, cwd.as_deref(), &argv, launch)?;
         self.inherit_split_group(cfg, new_id);
-        let a = self.active;
-        let grafted = self
-            .tabs
-            .get_mut(a)
-            .map(|tab| insert_split(tab, new_id, dir, new_first))
-            .unwrap_or(false);
-        if !grafted {
-            // The graft failed (no active tab, or the tree had no leaf to
-            // attach to). Reap the just-spawned pane rather than leaking its
-            // PTY, and surface a real error.
-            self.panes.remove(&new_id);
-            anyhow::bail!("split failed: no pane available to attach the new split");
-        }
-        Ok(())
+        self.graft_split(new_id, dir, new_first)
     }
 
     /// The split leaf each pane shown in `tab` gets from `area`: every
@@ -4755,20 +4745,7 @@ impl Mux {
             &argv,
             launch.as_ref(),
         )?;
-        let a = self.active;
-        let grafted = self
-            .tabs
-            .get_mut(a)
-            .map(|tab| insert_split(tab, new_id, dir, false))
-            .unwrap_or(false);
-        if !grafted {
-            // The graft failed (no active tab, or the tree had no leaf to
-            // attach to). Reap the just-spawned pane rather than leaking its
-            // PTY, and surface a real error.
-            self.panes.remove(&new_id);
-            anyhow::bail!("split failed: no pane available to attach the new split");
-        }
-        Ok(())
+        self.graft_split(new_id, dir, false)
     }
 
     /// Restore the most-recently-closed tab. Returns `true` if a tab
@@ -8909,7 +8886,7 @@ mod node_tests {
         for (idx, _) in src.match_indices("self.inherit_split_group(cfg, new_id);") {
             let after = &src[idx..];
             let graft = after
-                .find("insert_split(tab, new_id, dir, new_first)")
+                .find("self.graft_split(new_id, dir, new_first)")
                 .expect("each inheritance is followed by its graft");
             let next_call = after[1..]
                 .find("self.inherit_split_group(cfg, new_id);")
@@ -12105,7 +12082,7 @@ mod node_tests {
         let src = production_source();
         let grafts = src.matches("insert_split(tab, new_id, dir, ").count();
         let reaps = src.matches("self.panes.remove(&new_id)").count();
-        assert!(grafts >= 3, "graft sites not found: {grafts}");
+        assert!(grafts >= 1, "graft sites not found: {grafts}");
         assert_eq!(reaps, grafts, "every graft site needs its own reap");
     }
 
