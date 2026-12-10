@@ -614,7 +614,6 @@ fn pty_eof_sequence(
     Ok(Some(([configured_veof; 2], count)))
 }
 
-/// The production source of this file, excluding test-only items.
 #[cfg(test)]
 fn production_source() -> String {
     let production = kettle_test_support::production_source(include_str!("term.rs"));
@@ -717,7 +716,6 @@ impl PtyReadProgressState {
     }
 
     fn set_status(&self, status: PtyReadStatus) {
-        // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
         let _ = self
             .0
@@ -727,7 +725,6 @@ impl PtyReadProgressState {
     }
 
     fn mark_chunk_read(&self) -> u64 {
-        // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
         let previous = self
             .0
@@ -744,7 +741,6 @@ impl PtyReadProgressState {
     }
 
     fn mark_chunk_handled(&self) {
-        // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
         let _ = self
             .0

@@ -1015,7 +1015,6 @@ impl<'a> TriggerCommandSlot<'a> {
     pub(super) fn acquire(active: &'a std::sync::atomic::AtomicUsize) -> Option<Self> {
         use std::sync::atomic::Ordering::Relaxed;
 
-        // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
         let acquired =
             active.fetch_update(Relaxed, Relaxed, |count| (count < 32).then_some(count + 1));

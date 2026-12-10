@@ -226,7 +226,6 @@ impl PlaySession {
         ) else {
             return Err(FailureCode::BadParams);
         };
-        // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
         let admitted = shared
             .sessions

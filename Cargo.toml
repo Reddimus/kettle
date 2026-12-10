@@ -42,7 +42,9 @@ edition = "2024"
 # tests on exactly the declared rustc, and the Nix toolchain is derived from
 # this line, so a dep bump that raises the floor again fails CI instead of
 # silently breaking `cargo install`. This is a floor, not a ceiling; we
-# still develop and CI on stable.
+# still develop and CI on stable. Atomic updates call `fetch_update` under
+# `#[allow(deprecated)]`: its Rust 1.99 replacement, `try_update`, is newer
+# than this floor.
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/Reddimus/kettle"
