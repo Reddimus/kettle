@@ -31,9 +31,6 @@ fn kitty_delete_skips_origin_snapshots_without_relative_placements() {
 
 #[test]
 fn placeholder_tiles_reaches_virtuals_only_through_the_owned_snapshot() {
-    // Normalized, like every other source guard in this file: the split
-    // patterns below embed `\n`, so a CRLF checkout would silently find
-    // nothing and fail on an unrelated-looking `expect`.
     let src = super::production_source();
     let body = src
         .split("pub fn placeholder_tiles(&self) -> Vec<Placement> {")
@@ -109,9 +106,6 @@ fn placeholder_tiles_reaches_virtuals_only_through_the_owned_snapshot() {
 /// discoverable from either function.
 #[test]
 fn relative_tiles_still_documents_the_single_acquisition_order() {
-    // Normalized, like every other source guard in this file: the split
-    // patterns below embed `\n`, so a CRLF checkout would silently find
-    // nothing and fail on an unrelated-looking `expect`.
     let src = super::production_source();
     let body = src
         .split("pub fn relative_tiles(&self) -> Vec<Placement> {")
