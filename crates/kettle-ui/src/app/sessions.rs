@@ -296,10 +296,6 @@ impl App {
         // named-layout file instead of the default session.json. Lets
         // the user maintain distinct workspaces ("dev", "ops", "docs")
         // without each one clobbering the others on close.
-        // Only write the DEFAULT session.json when this
-        // launch is in restore mode — symmetric with the opt-in load gate. A
-        // fresh (non-opted-in) window must NOT overwrite the saved layout that
-        // `--restore` / `restore-session = true` exists to recover.
         let layout = match target {
             SessionWriteTarget::NamedLayout(name) if !s.is_empty() => Some(name.to_string()),
             SessionWriteTarget::DefaultSession => None,
