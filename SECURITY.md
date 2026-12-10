@@ -20,10 +20,21 @@ Bigger or upstream-dependent issues take longer; we'll keep you in the loop.
 
 ## What's in scope
 
-Terminal output and media can be hostile, including from remote hosts.
 Programs launched locally retain your account's permissions; Kettle does
-not sandbox ordinary terminal programs. Media workers have separate limits
-and confinement, described below.
+not sandbox ordinary terminal programs. These inputs can be hostile, and
+each is checked at its own boundary, described below:
+
+```mermaid
+flowchart LR
+    accTitle: Untrusted inputs and where Kettle checks them
+    accDescr: Terminal output, including from remote hosts, passes the extractor and parser with a 16 MiB sequence cap and image caps, and recordings of it are owner-only and size-capped. Control messages pass kettle-ctl with 1 MiB lines and a per-method capability check. Media files are decoded by a confined media worker outside the Kettle process. Config and session.json reads are capped at 1 MiB and 16 MiB. Update archives and installer paths pass kettle-update, which checks the signed manifest and the archive and updates only Kettle's own installation.
+    output["Terminal output<br/>(local or remote hosts)"] --> parser["Extractor and parser<br/>16 MiB sequence cap, image caps"]
+    output -.->|"--record"| casts["Recordings<br/>owner-only, size-capped"]
+    ctl["Control messages<br/>(kettle ctl socket)"] --> policy["kettle-ctl<br/>1 MiB lines, per-method capability"]
+    media["Media files"] --> worker["Media worker<br/>out of process, confined"]
+    files["Config and session.json"] --> reads["Size-capped reads<br/>1 MiB config, 16 MiB session"]
+    update["Update archives<br/>and installer paths"] --> updater["kettle-update<br/>signed manifest, archive checks,<br/>own installation only"]
+```
 
 - **Terminal parsing** — escape sequences, OSC payloads, image frames or
   terminal extensions that bypass documented permissions to access host
