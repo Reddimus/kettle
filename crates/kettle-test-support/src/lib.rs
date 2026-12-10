@@ -1284,7 +1284,7 @@ mod tests {
     fn braces_in_literals_and_comments_do_not_end_a_test_item() {
         for body in [
             "    const TEXT: &str = \"escaped quote: \\\" and brace {\n}\nclosing }\";",
-            "    const RAW: &str = r\"}\";\n    const ONE: &str = r#\"}\"#;\n    const TWO: &str = r##\"opening {\n}\nclosing }\"##;",
+            "    const RAW: &str = r\"}\";\n    const ONE: &str = r#\"}\" {\"#;\n    const TWO: &str = r##\"opening {\n}\nclosing }\"##;",
             "    const BYTES: &[u8] = b\"{}\\\"}\";",
             "    // } must not close the module\n    fn test_only() {}",
             "    /* } must not close the module */\n    fn test_only() {}",
