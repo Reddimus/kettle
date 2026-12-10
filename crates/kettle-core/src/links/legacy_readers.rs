@@ -1,6 +1,5 @@
-//! The link reader as it was before it read rows through the grid's row
-//! visits, and a test that the current one gives the same links on varied
-//! terminals.
+//! The link reader from before row visits, compared with the current one as
+//! [`crate::reader_tests`] describes.
 
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
@@ -262,9 +261,6 @@ fn links_match_legacy() {
     );
 }
 
-/// Times the converted link reader against its old version, in an
-/// optimized build: `cargo test --release -p kettle-core reader_timings --
-/// --ignored --nocapture`.
 #[test]
 #[ignore = "timing; run by hand with optimizations"]
 fn link_reader_timings() {

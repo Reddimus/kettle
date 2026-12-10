@@ -7,8 +7,10 @@
 //! margins, DECSCA and ISO protection, combining marks, grapheme clusters,
 //! OSC 8 links (refused ones too), prompt marks, tabs, erases, scrolling
 //! regions, the alternate screen, resizes and history. The output is the
-//! engine's `varied_output.rs` with Kettle's additions. Their ignored
-//! `*reader_timings` tests time both versions.
+//! engine's `varied_output.rs` with Kettle's additions. The comparisons turn on
+//! `unbounded_cold_reads`, because the old readers index every history row,
+//! cold ones included. Their ignored `*reader_timings` tests time both versions
+//! (`docs/testing/coverage.md` shows how to run them).
 
 use std::sync::Arc;
 
