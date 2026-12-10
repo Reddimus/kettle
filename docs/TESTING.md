@@ -153,11 +153,11 @@ failure, and fix its cause. A passing rerun does not erase a failure.
 - [Running the gates](testing/gates.md): what each gate runs, focused recipes,
   renderer backends, host requirements and skipped tests, and the control
   registry.
-- [Test coverage](testing/coverage.md): what the tests cover, drift guards and
-  source scans, vendor coverage, the selection and replay harness, and the
-  diagram gate.
-- [Feature regression checks](testing/regressions.md): focused regression
-  tests and how to run them, by feature.
+- [Test coverage](testing/coverage.md): where each crate's tests live, drift
+  guards and source scans, vendor coverage, the selection and replay harness,
+  and the diagram gate.
+- [Feature regression checks](testing/regressions.md): where to add a
+  regression test, and each feature's focused tests and live checks.
 - [UI states](testing/ui-states.md): captures, comparison, the private Wayland
   runner and macOS geometry checks.
 - [Live UI smokes](testing/live-ui-smokes.md): smokes against real windows, how

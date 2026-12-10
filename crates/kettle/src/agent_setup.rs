@@ -284,7 +284,7 @@ fn launch_args(
     if classified.session == Session::PassThrough {
         return Ok(original.to_vec());
     }
-    let kettle = kettle_path(kettle)?;
+    let kettle = kettle_ui::codex_shell::kettle_path(kettle)?;
     let cards = cards && !classified.own_hooks;
     let mut injected: Vec<OsString> = Vec::with_capacity(5);
     // A session on the shared background server would not get this launch's
@@ -316,12 +316,11 @@ fn launch_args(
     Ok(launch)
 }
 
-/// Why a setup step cannot go ahead.
+/// Why a setup step cannot go ahead. The first two are
+/// [`kettle_ui::codex_shell::FunctionError`]'s.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SetupError {
-    /// Kettle's path is relative or not UTF-8.
     UnnamedKettle,
-    /// Kettle runs from a translocated copy, whose path does not last.
     Translocated,
     /// No shell was named and `SHELL` names none Kettle prints for.
     UnknownShell,
@@ -337,11 +336,6 @@ impl SetupError {
             Self::UnknownShell => "Choose a shell with --shell bash, zsh or fish.",
         }
     }
-}
-
-/// Kettle's path as a launch can name it: absolute, UTF-8 and lasting.
-fn kettle_path(kettle: &Path) -> Result<&str, SetupError> {
-    kettle_ui::codex_shell::kettle_path(kettle).map_err(SetupError::from)
 }
 
 impl From<kettle_ui::codex_shell::FunctionError> for SetupError {

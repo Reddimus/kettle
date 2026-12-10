@@ -6420,6 +6420,30 @@ mod tests {
             .is_none_or(|stat| matches!(stat.state, b'Z' | b'X' | b'x'))
     }
 
+    /// The pid in `pid_file`, and whether it exits within two seconds. One
+    /// that does not is killed, so a failed assertion leaks no fixture.
+    #[cfg(target_os = "linux")]
+    fn linux_fixture_exited(pid_file: &Path) -> (u32, bool) {
+        let pid: u32 = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !linux_process_has_exited(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let exited = exited_before_cleanup(
+            || linux_process_has_exited(pid),
+            || {
+                // SAFETY: kill takes numeric arguments only; pid was published by the
+                // test fixture and SIGKILL is a valid signal for its cleanup.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            },
+        );
+        (pid, exited)
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn teardown_accepts_unreaped_adopted_children() {
@@ -6475,26 +6499,7 @@ mod tests {
         let mut sink = Vec::new();
 
         assert_eq!(run_exec_with(opts, &|| None, &mut sink), EXIT_TIMEOUT);
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !linux_process_has_exited(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let exited = exited_before_cleanup(
-            || linux_process_has_exited(pid),
-            || {
-                // Avoid leaking the fixture if the assertion fails.
-                // SAFETY: kill takes numeric arguments only; pid was published by the
-                // test fixture and SIGKILL is a valid signal for its cleanup.
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                }
-            },
-        );
+        let (pid, exited) = linux_fixture_exited(&pid_file);
         assert!(exited, "background session member {pid} survived timeout");
     }
 
@@ -6538,26 +6543,7 @@ wait
         let mut sink = Vec::new();
 
         assert_eq!(run_exec_with(opts, &|| None, &mut sink), EXIT_TIMEOUT);
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !linux_process_has_exited(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let exited = exited_before_cleanup(
-            || linux_process_has_exited(pid),
-            || {
-                // Avoid leaking the fixture if the assertion fails.
-                // SAFETY: kill takes numeric arguments only; pid was published by the
-                // test fixture and SIGKILL is a valid signal for its cleanup.
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                }
-            },
-        );
+        let (pid, exited) = linux_fixture_exited(&pid_file);
         assert!(
             exited,
             "descriptor-free reparented session member {pid} survived deadline teardown"
@@ -6629,23 +6615,7 @@ wait
             .expect("child output reached the blocked writer");
         release_tx.send(()).unwrap();
 
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !linux_process_has_exited(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let exited = exited_before_cleanup(
-            || linux_process_has_exited(pid),
-            || {
-                // SAFETY: kill takes numeric arguments only; pid was published by the
-                // test fixture and SIGKILL is a valid signal for its cleanup.
-                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-            },
-        );
+        let (pid, exited) = linux_fixture_exited(&pid_file);
         assert!(
             exited,
             "late output deadline lost the root anchor and left session member {pid} alive"

@@ -1097,6 +1097,39 @@ fn text_for_a_field_is_read_under_a_pastes_size_and_time_bounds() {
 /// test below is the only one that touches the desktop's clipboard, and it
 /// runs only where that is expected: on a CI runner, or when asked for by
 /// name.
+/// The longest a late owner leaves a reader waiting. It is finite so that a
+/// reader with no deadline of its own fails the test and does not hang it.
+#[cfg(any(windows, target_os = "macos"))]
+const STALLS_FOR: Duration = Duration::from_secs(5);
+/// What a late owner gives once it does answer.
+#[cfg(any(windows, target_os = "macos"))]
+const LATE_TEXT: &str = "late";
+
+/// An OSC 52 store made while a late owner still stalls a load: it is in
+/// `queue` before `release` lets the owner go. It is served after the
+/// stalled load, whose late text answers no request and does not replace
+/// what was stored.
+#[cfg(any(windows, target_os = "macos"))]
+fn store_behind_a_stalled_load(
+    mut clipboard: Clipboard,
+    queue: &TextWorker,
+    release: impl FnOnce(),
+) {
+    let writer = std::thread::spawn(move || {
+        let stored = clipboard.set_selection(false, "next".into());
+        (clipboard, stored)
+    });
+    wait_until_queued(queue);
+    release();
+    let (mut clipboard, stored) = writer.join().unwrap();
+    stored.expect("the store behind the stalled load");
+    let text = clipboard
+        .get_selection_bounded(false, 100, Instant::now() + READ_WITHIN)
+        .expect("the load after the store");
+    assert_ne!(text, LATE_TEXT);
+    assert_eq!(text, "next");
+}
+
 #[cfg(windows)]
 mod late_windows_owner {
     use std::ffi::c_void;
@@ -1105,6 +1138,8 @@ mod late_windows_owner {
     use std::time::Duration;
 
     use crossbeam_channel::{Receiver, Sender, bounded};
+
+    use super::{LATE_TEXT, STALLS_FOR};
 
     type Handle = *mut c_void;
     type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -1178,12 +1213,6 @@ mod late_windows_owner {
     /// The parent of a message-only window: never shown, and still sent
     /// `WM_RENDERFORMAT`.
     const HWND_MESSAGE: isize = -3;
-
-    /// The longest the owner leaves a reader waiting. It is finite so that a
-    /// reader with no deadline of its own fails the test and does not hang it.
-    pub(super) const STALLS_FOR: Duration = Duration::from_secs(5);
-    /// What the owner renders once it does answer.
-    pub(super) const LATE_TEXT: &str = "late";
 
     /// Tells the test the owner was asked, and holds the answer back.
     type Stall = (Sender<()>, Receiver<()>);
@@ -1363,7 +1392,7 @@ mod late_windows_owner {
 #[cfg(windows)]
 #[test]
 fn a_stalled_windows_clipboard_owner_cannot_hold_the_ui_or_reorder_osc_52() {
-    use late_windows_owner::{LATE_TEXT, Owner, STALLS_FOR};
+    use late_windows_owner::Owner;
     if !late_windows_owner::allowed() {
         eprintln!("SKIP: replaces the desktop clipboard; set KETTLE_WINDOWS_CLIPBOARD_TEST=1");
         return;
@@ -1382,24 +1411,7 @@ fn a_stalled_windows_clipboard_owner_cannot_hold_the_ui_or_reorder_osc_52() {
         |deadline| clipboard.get_selection_bounded(false, 100, deadline),
         || owner.asked.recv_timeout(Duration::from_secs(1)).ok(),
     );
-
-    // The OSC 52 store that follows is made while the owner still stalls: it
-    // is in the queue before the owner is let go. It is served after the
-    // stalled load, whose late text answers no request and does not replace
-    // what was stored.
-    let writer = std::thread::spawn(move || {
-        let stored = clipboard.set_selection(false, "next".into());
-        (clipboard, stored)
-    });
-    wait_until_queued(&queue);
-    owner.release.send(()).unwrap();
-    let (mut clipboard, stored) = writer.join().unwrap();
-    stored.expect("the store behind the stalled load");
-    let text = clipboard
-        .get_selection_bounded(false, 100, Instant::now() + READ_WITHIN)
-        .expect("the load after the store");
-    assert_ne!(text, LATE_TEXT);
-    assert_eq!(text, "next");
+    store_behind_a_stalled_load(clipboard, &queue, || owner.release.send(()).unwrap());
 }
 
 /// A second process that owns a private, uniquely named pasteboard and
@@ -1413,11 +1425,7 @@ mod late_macos_owner {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    /// The longest the owner leaves a reader waiting. It is finite so that a
-    /// reader with no deadline of its own fails the test and does not hang it.
-    pub(super) const STALLS_FOR: Duration = Duration::from_secs(5);
-    /// What the owner provides once it does answer.
-    pub(super) const LATE_TEXT: &str = "late";
+    use super::STALLS_FOR;
 
     /// Arguments: the pasteboard's name, a private directory for the
     /// handshake files, and how long the owner may stall, in seconds.
@@ -1547,7 +1555,7 @@ fn a_late_macos_pasteboard_owner_cannot_hold_the_ui_or_reorder_osc_52() {
     let _guard = MACOS_PASTEBOARD_TEST_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    use late_macos_owner::{LATE_TEXT, Owner, STALLS_FOR};
+    use late_macos_owner::Owner;
     let owner = Owner::start();
     let name = owner.name.clone();
     let mut clipboard =
@@ -1565,24 +1573,7 @@ fn a_late_macos_pasteboard_owner_cannot_hold_the_ui_or_reorder_osc_52() {
         |deadline| clipboard.get_selection_bounded(false, 100, deadline),
         || owner.asked(Duration::from_secs(1)).then_some(()),
     );
-
-    // The OSC 52 store that follows is made while the owner still stalls: it
-    // is in the queue before the owner is let go. It is served after the
-    // stalled load, whose late text answers no request and does not replace
-    // what was stored.
-    let writer = std::thread::spawn(move || {
-        let stored = clipboard.set_selection(false, "next".into());
-        (clipboard, stored)
-    });
-    wait_until_queued(queue.as_ref().unwrap());
-    owner.release();
-    let (mut clipboard, stored) = writer.join().unwrap();
-    stored.expect("the store behind the stalled load");
-    let text = clipboard
-        .get_selection_bounded(false, 100, Instant::now() + READ_WITHIN)
-        .expect("the load after the store");
-    assert_ne!(text, LATE_TEXT);
-    assert_eq!(text, "next");
+    store_behind_a_stalled_load(clipboard, queue.as_ref().unwrap(), || owner.release());
 }
 
 /// On macOS a paste the user asked for is still answered when a real lazy
@@ -1596,7 +1587,7 @@ fn a_macos_paste_takes_the_answer_a_late_pasteboard_owner_gives() {
     let _guard = MACOS_PASTEBOARD_TEST_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    use late_macos_owner::{LATE_TEXT, Owner, STALLS_FOR};
+    use late_macos_owner::Owner;
     let owner = Owner::start();
     let name = owner.name.clone();
     let mut clipboard =

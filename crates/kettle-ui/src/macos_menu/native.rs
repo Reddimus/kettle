@@ -2,7 +2,7 @@
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
+use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSMenu,
@@ -50,8 +50,6 @@ declare_class!(
         const NAME: &'static str = "KettleMenuTarget";
     }
     impl DeclaredClass for MenuTarget { type Ivars = Invocation; }
-    // SAFETY: NSObject's protocol implementation is inherited unchanged.
-    unsafe impl NSObjectProtocol for MenuTarget {}
     // SAFETY: every selector has AppKit's void(id) action signature. An item
     // sends only its own action to its target, so each method sends that
     // item's route; the native selectors are the ones `NativeAction::route`

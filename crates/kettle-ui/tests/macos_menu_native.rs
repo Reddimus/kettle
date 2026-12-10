@@ -8,7 +8,7 @@ mod appkit {
     use std::cell::Cell;
 
     use objc2::rc::Retained;
-    use objc2::runtime::{NSObject, NSObjectProtocol};
+    use objc2::runtime::NSObject;
     use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability, sel};
     use objc2_app_kit::{
         NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
@@ -24,8 +24,6 @@ mod appkit {
             const NAME: &'static str = "KettleMenuEquivalentTestTarget";
         }
         impl DeclaredClass for Target { type Ivars = Cell<usize>; }
-        // SAFETY: NSObject's protocol implementation is inherited unchanged.
-        unsafe impl NSObjectProtocol for Target {}
         // SAFETY: the action has AppKit's void(id) signature.
         unsafe impl Target {
             #[method(invoke:)]

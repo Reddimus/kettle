@@ -8,8 +8,6 @@ use crate::reader_tests::{Rng, median_times, report, timing_term, varied_term};
 fn legacy_detect_rows(grid: &Grid<Cell>, lines: &[i32], cols: usize) -> Vec<HintSpan> {
     let mut out = Vec::new();
     legacy_detect_logical_lines(grid, lines, cols, |mut span, cells| {
-        // Refused links have no clickable entry. Check the grid on every
-        // covered row before keeping only the first row for label placement.
         if cells.chunk_by(|a, b| a.0 == b.0).any(|row_cells| {
             let (row, start) = row_cells[0];
             let (_, end) = row_cells[row_cells.len() - 1];
@@ -51,8 +49,6 @@ fn legacy_detect_logical_lines(
     let mut first = 0;
     while first < lines.len() {
         let read = legacy_logical_line_into(grid, lines, first, cols, &mut text, &mut pos_of_byte);
-        // Detect over the joined text with byte offsets standing in for
-        // columns; `found` maps each span back to rows and columns.
         col_of_byte.clear();
         col_of_byte.extend(0..=text.len());
         spans.clear();
@@ -89,8 +85,6 @@ fn legacy_selection_at(grid: &Grid<Cell>, line: i32, col: usize) -> Option<(Poin
     }
     let wraps_into_next = |line: i32| legacy_soft_wraps(grid, line, cols);
     let rows = |first: i32, last: i32| (last - first) as usize + 1;
-    // Half the rows above the click, the rest below, then any rows the line
-    // did not use below go above.
     let (mut first, mut last) = (line, line);
     while first > top && rows(first, last) <= MAX_LOGICAL_ROWS / 2 && wraps_into_next(first - 1) {
         first -= 1;

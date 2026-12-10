@@ -13,6 +13,7 @@ pub use log_capture::lines_logged;
 use std::path::Path;
 
 /// Remove test-only items so source guards cannot match their own assertions.
+/// CRLF becomes `\n`, so a guard's `\n` patterns match a Windows checkout too.
 ///
 /// Predicates that cannot hold outside tests are removed; mixed predicates such
 /// as `any(unix, test)` remain. The lightweight item parser does not support a

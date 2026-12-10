@@ -78,10 +78,21 @@ session's portal reports only a Close button.
   with `theme = TokyoNight Night`, then `theme = Kettle Day`; the left pane of
   each (x 2-414, y 31-172), side by side with an 8 px gap.
 
+These come from commit `d1a9b471f` in the same GNOME session, with a Bash
+prompt that shows the folder name:
+
+- `linux-version.png` (720x400) — a new 720x400 window after
+  `kettle --version`.
+- `session-restored.png` (880x300) — with `restore-session = true`, a window
+  split side by side where each pane ran `cd` and `cat`; Kettle was stopped
+  with `SIGTERM` after its session save, then relaunched and resized to
+  880x300.
+- `settings-search.png` (960x600) — **Settings**, `Ctrl+F`, then `font`.
+- `settings-keybinds.png` (960x600) — **Settings**, then `Tab` eight times to
+  the Keybinds page.
+
 These come from commit `7efe58c74` or are crops of other images:
 
-- `linux-version.png` (860x123) — the top of an 860x420 window in the same
-  GNOME session after `clear` and `kettle --version`.
 - `paste-protection.png` (700x368) — the paste dialog in a 1000x640 window
   under `xvfb-run` with a private `xclip` clipboard (headless GNOME Shell has
   no keyboard, so nothing can set its clipboard), after `clear` and a paste of

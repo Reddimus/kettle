@@ -91,8 +91,7 @@ impl Reader {
         })
     }
 
-    /// Whether the viewer is still the one permitted: Preview signed by
-    /// Apple as itself, or a root-owned system viewer on Linux.
+    /// As [`Viewer::verified`].
     fn verified(self) -> bool {
         match self {
             Self::Preview => Viewer::Preview.verified(),
@@ -207,8 +206,6 @@ fn open_with_handoff(
         drop(copies);
         match opened {
             Ok(child) => {
-                // The slot bounds the work of opening, not how long the
-                // viewer stays up: Papers runs until the user closes it.
                 drop(slot);
                 super::watch(child, failed);
             }

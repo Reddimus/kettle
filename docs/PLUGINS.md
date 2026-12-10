@@ -8,6 +8,18 @@ A script found automatically must pass the same ownership and permission
 checks as the config file. Naming a script with `--lua-script` trusts that
 file. Kettle reads at most 4 MiB of it.
 
+```mermaid
+flowchart LR
+    accTitle: What a Lua script can reach
+    accDescr: Kettle loads one script, either init.lua from the config folder after the config file's checks, or the file --lua-script names. Kettle events, menu clicks and URL opens call the script's callbacks. The script can type into the focused pane and run actions unless lua-sandbox is restricted, can show notifications and switch the theme, and can run programs or open files only when lua-sandbox is trusted.
+    auto["init.lua in the config folder<br/>(config file checks)"] --> script["One Lua script"]
+    named["--lua-script FILE"] --> script
+    kettle["Kettle events,<br/>menu clicks, URLs"] -->|"callbacks"| script
+    script -->|"send_text, exec_action<br/>(refused when restricted)"| pane["Focused pane<br/>and actions"]
+    script -->|"notify, set_theme"| ui["Notifications<br/>and theme"]
+    script -.->|"only with<br/>lua-sandbox = trusted"| os["Programs and files"]
+```
+
 ## Functions
 
 Text arguments must be UTF-8.

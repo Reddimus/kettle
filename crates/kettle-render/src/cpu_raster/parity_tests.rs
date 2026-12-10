@@ -9,9 +9,8 @@
 //! parity table. With `KETTLE_CPU_PARITY_DIR` set, each case also writes its
 //! GPU frame, CPU frame and a difference image there as PNGs.
 //!
-//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set. On
-//! Linux the GPU side is lavapipe, the CPU renderer's reference, and a host
-//! without it skips ([`parity_config`]).
+//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set, as
+//! does one without the reference adapter [`parity_config`] pins.
 
 use kettle_core::{GraphicsBudget, ImageData, ImageSourceCrop, ImageSourceRect};
 

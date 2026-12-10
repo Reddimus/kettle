@@ -4867,8 +4867,7 @@ class ConfigClosureTests(unittest.TestCase):
                 self.optional_campaign(workload, validation)
 
     def optional_campaign(self, workload, validation):
-        # Mock the app/environment at the entry point. A mutation in the real
-        # collection callback must retain earlier data and abort the campaign.
+        # Mocked as in test_pr3_counted_campaign_brackets_actual_rows.
         import contextlib
         import io
         from unittest.mock import patch, Mock

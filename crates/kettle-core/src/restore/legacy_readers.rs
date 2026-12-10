@@ -78,7 +78,6 @@ fn legacy_snapshot_from<T: EventListener>(
     {
         end -= 1;
     }
-    // Document row `first` sits at line `first - origin - history`.
     let first_line = i64::try_from(first.saturating_sub(grid.history_origin()))
         .unwrap_or(i64::MAX)
         .saturating_sub(grid.history_size() as i64)
@@ -101,14 +100,6 @@ fn legacy_snapshot_from<T: EventListener>(
         });
         'cells: for col in 0..last.map_or(0, |col| col + 1) {
             let cell = &grid[Point::new(Line(row), Column(col))];
-            // Replay writes a wide character's second half, and the blank
-            // before one that did not fit, from the character itself. That
-            // blank comes from the next row only when that row still starts
-            // with the character, in the same style; any other is saved as
-            // the blank it shows, so the next row keeps its columns. The
-            // blank's protection does not count: replay's wrap gives it the
-            // character's, which a protected character's input does too,
-            // where saving it as text would add a space to the line.
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
                 || (cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) && row + 1 < end && {
                     let next = &grid[Point::new(Line(row + 1), Column(0))];
@@ -150,7 +141,6 @@ fn legacy_snapshot_from<T: EventListener>(
             }
             let (ch, marks) =
                 crate::inline_text::text_parts(cell.c, cell.zerowidth().unwrap_or_default());
-            // A tab is stored as a `'\t'` cell; a blank keeps its column.
             let ch = if ch.is_control() { ' ' } else { ch };
             for ch in std::iter::once(ch).chain(marks.iter().copied()) {
                 if line.len() + part.len() + ch.len_utf8() + 4 > MAX_RESTORE_LINE_BYTES {
@@ -164,7 +154,6 @@ fn legacy_snapshot_from<T: EventListener>(
             if !part.is_empty() {
                 line.push_str(&part);
                 cells.push((line.len(), cell.flags.contains(Flags::GRAPHEME)));
-                // DECSCA protection is not SGR: it is saved as runs of cells.
                 if cell.flags.contains(Flags::PROTECTED) {
                     let index = cells.len() - 1;
                     match protected.last_mut() {
@@ -175,8 +164,6 @@ fn legacy_snapshot_from<T: EventListener>(
             }
         }
         line.push_str("\x1b[0m");
-        // `["…",false,[…],[…]],` around the text, then each cell's and run's
-        // JSON, with room to spare.
         let cost = line.len()
             + line.bytes().filter(|&b| b == 0x1b).count() * 5
             + line.bytes().filter(|&b| b == b'"' || b == b'\\').count()

@@ -4,7 +4,7 @@ Kettle includes a built-in **Settings** panel for everyday customization without
 editing config files. Open it with **Cmd+,** on macOS or **Ctrl+,** elsewhere,
 or right-click → **Settings…**.
 
-![Kettle Settings overlay on the Appearance page with search bar, category sidebar, Vim navigation hints, and controls](images/settings-appearance.png)
+![The Settings overlay searching for font: results from the Appearance and Keybinds categories, beside the category sidebar and above the key hints](images/settings-search.png)
 
 A search bar and category sidebar sit alongside the options pane (on narrow
 windows under 640 px, categories wrap into a scrollable horizontal strip).

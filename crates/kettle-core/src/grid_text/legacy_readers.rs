@@ -143,7 +143,6 @@ pub(crate) fn legacy_accessible_viewport_text(grid: &Grid<Cell>, cursor_visible:
         Some(cursor.line.0 + offset).filter(|row| cursor_visible && (0..rows).contains(row));
     let mut text = String::with_capacity(rows.max(0) as usize * (cols + 1));
     let mut columns = Vec::with_capacity(cols);
-    // Bytes through the last row that has anything to read.
     let mut kept = 0;
     for row in 0..rows {
         if row > 0 {
@@ -183,8 +182,6 @@ pub(crate) fn legacy_rows_text_bounded(
     for row in first..end {
         if row != first {
             if out.len() == cap {
-                // The newline does not fit. Rows that trim to nothing would
-                // have added only newlines, which are not text left out.
                 return (out, (row..end).any(|row| legacy_row_keeps_text(grid, row)));
             }
             out.push('\n');
@@ -208,7 +205,6 @@ pub(crate) fn legacy_rows_text_bounded(
                     out.truncate(trimmed_end);
                     return (out, true);
                 } else {
-                    // Whitespace beyond the cap can still be trimmed at row end.
                     overflow = true;
                 }
             }

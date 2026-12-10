@@ -188,8 +188,6 @@ accesskit_consumer = "0.39.2"
 alacritty_terminal = "0.26.0"
 kettle-test-support.workspace = true
 url = "2.5"
-# Layout checks run every text-sized surface against the pseudo-locale, which
-# exists only in debug test builds.
 kettle-i18n = { workspace = true, features = ["dev-pseudo"] }
 # Tests may build renderer overlays from defaults; production code may not.
 kettle-render = { workspace = true, features = ["test-defaults"] }

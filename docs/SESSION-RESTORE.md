@@ -7,6 +7,10 @@ restores by default, macOS follows System Settings (**Close windows when
 quitting an application** unchecked or unset), and Windows opens fresh. Named
 layouts (`--layout NAME`) always restore independently.
 
+![A relaunched Kettle window with its two side-by-side panes back in their folders, each showing its earlier commands in faint text above a Restored divider with the date and time, then a fresh prompt](images/session-restored.png)
+
+*After a relaunch, each pane is back in its folder with its earlier output above the **Restored** divider.*
+
 ## When Kettle saves
 
 Kettle writes session state incrementally so crashes, power loss, or forced

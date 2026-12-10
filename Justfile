@@ -467,7 +467,7 @@ macos-compare-score-self-test:
 # This is the fast pre-commit loop; run it before every commit. It does NOT
 # cover the packaging/installer/update-manifest/GPU-render checks ci.yml
 # also runs; see `gauntlet-full` below for those.
-gauntlet: grapheme-tables-check bidi-tables-check conformance-adapter-self-test live-ui-helper-selftest ui-states-self-test native-titlebar-self-test wayland-first-frame-self-test quick-terminal-portal-self-test shell-integration-check vm-launcher-test fuzz-check
+gauntlet: unicode-tables-check conformance-adapter-self-test live-ui-helper-selftest ui-states-self-test native-titlebar-self-test wayland-first-frame-self-test quick-terminal-portal-self-test shell-integration-check vm-launcher-test fuzz-check
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     # Feature unification hides a crate that leans on an optional dependency,
@@ -857,23 +857,14 @@ modal-shortcuts-smoke: release
 interaction-smoke *ARGS:
     python3 scripts/check-live-ui-smoke.py --cargo-release interaction {{ARGS}}
 
-# Reproduce the Unicode tables from the pinned, licensed offline inputs.
+# Reproduce the grapheme and bidi tables from the pinned, licensed offline inputs.
 [unix]
-grapheme-tables-check:
-    python3 -X warn_default_encoding -W error::EncodingWarning scripts/test-grapheme-tables.py
+unicode-tables-check:
+    python3 -X warn_default_encoding -W error::EncodingWarning scripts/test-unicode-tables.py
 
 [windows]
-grapheme-tables-check:
-    python -X warn_default_encoding -W error::EncodingWarning scripts/test-grapheme-tables.py
-
-# Reproduce the bidi display tables (mirroring, Arabic joining and forms).
-[unix]
-bidi-tables-check:
-    python3 -X warn_default_encoding -W error::EncodingWarning scripts/test-bidi-tables.py
-
-[windows]
-bidi-tables-check:
-    python -X warn_default_encoding -W error::EncodingWarning scripts/test-bidi-tables.py
+unicode-tables-check:
+    python -X warn_default_encoding -W error::EncodingWarning scripts/test-unicode-tables.py
 
 # Verify that conformance adapters retain assertions and geometry restrictions.
 [unix]
