@@ -26,8 +26,12 @@ agent-display = true
 ```
 
 Run `kettle show docs/images/terminal-pipeline.svg --title Pipeline` from the
-repository, then open the media shelf from the command palette. A local macOS
-build shows no preview, because its media worker is unsigned (see
+repository to put this card on the media shelf, then open the shelf from the
+command palette:
+
+![The From shell to screen card: three boxes for shell and PTY, terminal state, and GPU renderer, joined by arrows, above a note that a separate worker decodes media](terminal-pipeline.svg)
+
+A local macOS build shows no preview, because its media worker is unsigned (see
 [From source](../INSTALL.md#from-source)). Capture the 1380x757-point window,
 titlebar included and shadow omitted, with the OS screenshot tool
 (`screencapture -o -l <window-id>` on macOS). `--screenshot` renders a synthetic
