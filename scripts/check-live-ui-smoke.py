@@ -8811,7 +8811,7 @@ def live_helper_selftest() -> None:
             system, environment, stdout=stdout, stderr=stderr
         ), (system, environment, stdout, stderr)
 
-    class Pre312WindowsPath:
+    class WindowsJunctionPath:
         def is_symlink(self) -> bool:
             return False
 
@@ -8823,7 +8823,7 @@ def live_helper_selftest() -> None:
     platform.system = lambda: "Windows"  # type: ignore[assignment]
     os.lstat = lambda _path: ReparseMetadata()  # type: ignore[assignment]
     try:
-        assert path_is_link(Pre312WindowsPath())  # type: ignore[arg-type]
+        assert path_is_link(WindowsJunctionPath())  # type: ignore[arg-type]
     finally:
         os.lstat = original_lstat  # type: ignore[assignment]
         platform.system = original_platform_system  # type: ignore[assignment]
