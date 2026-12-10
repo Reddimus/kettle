@@ -412,7 +412,6 @@ fn sheet(count: u8) -> kettle_media::VideoStills {
 /// built from shell built-ins only (a contained decoder cannot start a
 /// process, and the worker's file-size limit forbids writing a log).
 fn stand_in_decoder(directory: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let description = [
         "streams.stream.0.index=0",
         "streams.stream.0.codec_name=\"h264\"",
@@ -448,8 +447,8 @@ fn stand_in_decoder(directory: &std::path::Path) -> std::path::PathBuf {
         let path = directory.join(name);
         // Bash itself: macOS's /bin/sh starts another shell, which the
         // worker's sandbox, running only the decoder's programs, does not.
-        std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        kettle_test_support::write_executable_fixture(&path, format!("#!/bin/bash\n{body}\n"))
+            .unwrap();
     }
     directory.join("ffmpeg")
 }
