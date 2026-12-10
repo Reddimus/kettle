@@ -82,10 +82,10 @@ under Xvfb:
 With mode 2027 off, Kettle keeps per-codepoint widths, so a cluster takes the
 sum of its codepoints' widths and the cluster rows score low.
 
-`just grapheme-tables-check` regenerates the grapheme tables from the pinned,
-licensed inputs without network access and rejects missing or stale output. It
-treats implicit text encodings as errors, so it also catches a legacy Windows
-code page.
+`just unicode-tables-check` regenerates the grapheme and bidi tables from the
+pinned, licensed inputs without network access and rejects missing or stale
+output. It treats implicit text encodings as errors, so it also catches a legacy
+Windows code page.
 
 Rendering tests that need a host font or a GPU adapter print a `*_SKIP` marker
 when the host lacks one; see

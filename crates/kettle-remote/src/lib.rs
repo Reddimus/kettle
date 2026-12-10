@@ -97,10 +97,9 @@ pub struct SshOptions {
 /// api` are two different pods.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContainerOptions {
-    /// Absolute executable path captured from argv or the process snapshot.
-    /// Retained because shell startup may supply a PATH Kettle does not have.
+    /// As [`SshOptions::executable`].
     pub executable: Option<String>,
-    /// Original client invocation, separate from a resolved multicall binary.
+    /// As [`SshOptions::invocation`].
     pub invocation: Option<String>,
     /// Which named connection the client used: Docker `--context`/`-c`,
     /// Podman `--connection`/`-c`, kubectl `--context`.

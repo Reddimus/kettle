@@ -53,7 +53,7 @@ impl std::ops::DerefMut for PluginFiles {
 pub(crate) enum PluginRefusal {
     /// Claude Code's own settings forbid plugins from the environment.
     SideloadDisabled,
-    /// Kettle runs from a translocated copy, whose path does not last.
+    /// See [`crate::codex_shell::FunctionError::Translocated`].
     Translocated,
     /// Kettle's executable path is not one a plugin can name.
     UnnamedExecutable,

@@ -660,9 +660,8 @@ pub(crate) struct ExecArgs {
     pub(crate) argv: Vec<String>,
 }
 
-/// A shell `--print` can write the function for. PowerShell is not one: its
-/// parameter binder drops a bare `--` before a function sees its arguments,
-/// so no function there could hand them on exactly.
+/// A shell `--print` can write the function for: one of
+/// [`kettle_ui::codex_shell::CodexShell`]'s.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SetupShell {
     Bash,

@@ -310,8 +310,6 @@ pub(crate) fn open(
         failed,
         move |failed| match hand_over(&copies, &video, player) {
             Ok(child) => {
-                // The slot bounds the work of opening, not how long the
-                // player stays up.
                 drop(slot);
                 super::watch(child, failed);
             }

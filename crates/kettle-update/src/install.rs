@@ -4815,14 +4815,7 @@ fn anchored_parent(
     )
 }
 
-/// As [`anchored_parent`], calling `before_create` with each missing
-/// prefix-relative directory before its filesystem mutation, then appending
-/// each directory this call actually created to `created`.
-///
-/// `fs::create_dir` returning `Ok(())` — as opposed to `AlreadyExists` — is the
-/// only authoritative answer to "did we create this?". Sampling `try_exists`
-/// before the writes gets it wrong whenever an earlier attempt created the
-/// directory and rolled back.
+/// The Windows form of the Linux `anchored_parent_recording` above.
 #[cfg(windows)]
 fn anchored_parent_recording(
     prefix: &Path,

@@ -1,6 +1,6 @@
 //! Native-only key-equivalent routing, shared by the bar and its submenus.
 use objc2::rc::Retained;
-use objc2::runtime::{Bool, NSObjectProtocol};
+use objc2::runtime::Bool;
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability};
 use objc2_app_kit::{NSApplication, NSEvent, NSMenu};
 use objc2_foundation::MainThreadMarker;
@@ -18,8 +18,6 @@ declare_class!(
         // super would also perform Kettle equivalents before winit can yield.
         type Ivars = Retained<NSMenu>;
     }
-    // SAFETY: NSObject's protocol implementation is inherited unchanged.
-    unsafe impl NSObjectProtocol for MenuBar {}
     // SAFETY: this override has NSMenu's BOOL(NSEvent*) signature.
     unsafe impl MenuBar {
         #[method(performKeyEquivalent:)]

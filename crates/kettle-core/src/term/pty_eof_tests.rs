@@ -372,6 +372,23 @@ fn relevant_termios_change_with_pending_input_fails_closed() {
     assert_eq!(terminated.record_unterminated(changed), Ok(false));
 }
 
+/// Apply `edit` to the terminal settings of `slave`.
+#[cfg(unix)]
+fn edit_terminal(slave: &std::fs::File, edit: impl FnOnce(&mut libc::termios)) {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
+    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
+    // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
+    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
+    edit(&mut attrs);
+    assert_eq!(
+        // SAFETY: slave owns the live descriptor and attrs remains initialized from tcgetattr
+        // with valid flag/byte edits.
+        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
+        0
+    );
+}
+
 #[cfg(unix)]
 fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
@@ -395,19 +412,11 @@ fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
     let master = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(master) });
     // SAFETY: Successful openpty returned a distinct new slave descriptor with no other Rust owner.
     let slave = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(slave) });
-    // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
-    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
-    // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
-    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
-    attrs.c_lflag |= libc::ICANON;
-    attrs.c_lflag &= !libc::ECHO;
-    attrs.c_cc[libc::VEOF] = 4;
-    assert_eq!(
-        // SAFETY: slave owns the live descriptor and attrs remains initialized from tcgetattr
-        // with valid flag/byte edits.
-        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
-        0
-    );
+    edit_terminal(&slave, |attrs| {
+        attrs.c_lflag |= libc::ICANON;
+        attrs.c_lflag &= !libc::ECHO;
+        attrs.c_cc[libc::VEOF] = 4;
+    });
     let lease = super::UnixPtyStdinLease::acquire(
         master.as_raw_fd(),
         Arc::new(Mutex::new(super::PtyStdinLeasePhase::Available)),
@@ -428,7 +437,6 @@ fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
 #[test]
 fn wait_writable_returns_when_the_program_reads() {
     use std::io::Read as _;
-    use std::os::fd::AsRawFd as _;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -437,19 +445,12 @@ fn wait_writable_returns_when_the_program_reads() {
     const WRITABLE_WAIT: Duration = Duration::from_secs(5);
 
     let (mut stdin, mut slave) = native_stdin_pair();
-    // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
-    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
-    // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
-    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
-    // SAFETY: attrs is initialized and exclusively borrowed for cfmakeraw.
-    unsafe { libc::cfmakeraw(&mut attrs) };
-    attrs.c_cc[libc::VMIN] = 1;
-    attrs.c_cc[libc::VTIME] = 0;
-    assert_eq!(
-        // SAFETY: slave owns the live descriptor and attrs contains valid raw settings.
-        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
-        0
-    );
+    edit_terminal(&slave, |attrs| {
+        // SAFETY: attrs is initialized and exclusively borrowed for cfmakeraw.
+        unsafe { libc::cfmakeraw(attrs) };
+        attrs.c_cc[libc::VMIN] = 1;
+        attrs.c_cc[libc::VTIME] = 0;
+    });
 
     let payload: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
     let mut pending = payload.as_slice();
@@ -611,19 +612,11 @@ fn eof_admission_rejects_mapped_or_shadowed_control_bytes() {
 fn mapped_carriage_return_veof_is_not_injected() {
     use std::os::fd::AsRawFd as _;
     let (mut stdin, slave) = native_stdin_pair();
-    // SAFETY: termios consists of integer fields and arrays, for which zero bits are valid.
-    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
-    // SAFETY: slave owns the live terminal descriptor and attrs is writable termios storage.
-    assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attrs) }, 0);
-    attrs.c_cc[libc::VEOF] = b'\r';
-    attrs.c_iflag |= libc::ICRNL;
-    attrs.c_iflag &= !libc::IGNCR;
-    assert_eq!(
-        // SAFETY: slave owns the live descriptor and attrs remains initialized from tcgetattr
-        // with valid flag/byte edits.
-        unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attrs) },
-        0
-    );
+    edit_terminal(&slave, |attrs| {
+        attrs.c_cc[libc::VEOF] = b'\r';
+        attrs.c_iflag |= libc::ICRNL;
+        attrs.c_iflag &= !libc::IGNCR;
+    });
     assert_eq!(
         stdin.try_signal_eof().unwrap(),
         super::PtyEofProgress::Unsupported
