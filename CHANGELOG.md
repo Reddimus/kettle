@@ -32,6 +32,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- With the software renderer, a deleted large image no longer counts
+  against the pane's image limit until the window redraws (#1109).
 - On macOS the quick terminal's first show waited 300 ms before it started
   to slide in. It now starts at once.
 - Kettle refuses OSC 8 hyperlinks with a C0 control byte in the address (#1081).
