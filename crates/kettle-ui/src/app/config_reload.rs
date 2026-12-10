@@ -557,8 +557,14 @@ impl App {
         // watcher reloads outside any window event.
         self.sync_theme_preview(ws);
         if let Some(nav) = ws.settings_nav.as_mut() {
+            // A family set in the config file while Settings is open stays
+            // selectable.
+            self.font_choices = crate::settings::font_choices(
+                self.font_choices.iter().map(String::as_str),
+                &self.cfg.font_family,
+            );
             nav.reconcile(
-                &crate::settings::categories(&self.gpu_choices),
+                &crate::settings::categories(&self.gpu_choices, &self.font_choices),
                 &self.cfg,
                 &self.ui_text,
             );

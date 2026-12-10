@@ -822,6 +822,7 @@ impl App {
             pre_launch_eligible: plan.pre_launch && !plan.may_restore,
             gpu_choices: Vec::new(),
             gpu_discovery_pending: false,
+            font_choices: Vec::new(),
             ui_text,
             gpu_recovery: RecoveryState::default(),
             gpu_incident: None,

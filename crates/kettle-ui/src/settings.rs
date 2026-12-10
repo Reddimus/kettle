@@ -196,6 +196,7 @@ pub fn description(field: &Field) -> Text {
         Text::SettingsFieldFocus => Text::SettingsDescriptionFieldFocus,
         Text::SettingsFieldGraphemeClustering => Text::SettingsDescriptionFieldGraphemeClustering,
         Text::SettingsFieldBuiltinBoxDrawing => Text::SettingsDescriptionFieldBuiltinBoxDrawing,
+        Text::SettingsFieldFontFamily => Text::SettingsDescriptionFieldFontFamily,
         Text::SettingsFieldFontSize => Text::SettingsDescriptionFieldFontSize,
         Text::SettingsFieldGpuBackend => Text::SettingsDescriptionFieldGpuBackend,
         Text::SettingsFieldRenderer => Text::SettingsDescriptionFieldRenderer,
@@ -1250,7 +1251,8 @@ fn grouped(name: Text, sections: Vec<(Text, Vec<Field>)>) -> Category {
 /// token is what [`read_choice`] round-trips for the `gpu` key — `"auto"` or
 /// `"<vendor-hex>:<device-hex>:<name>"`). They populate the Graphics category's
 /// device picker; pass `&[]` (e.g. in tests) for just the "Automatic" option.
-pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
+/// `fonts` are the Font family row's options, from [`font_choices`].
+pub fn categories(gpus: &[(String, String)], fonts: &[String]) -> Vec<Category> {
     use Text as T;
     // GPU device options: Automatic first, then each detected GPU by name.
     let mut gpu_values = vec!["auto".to_string()];
@@ -1302,6 +1304,15 @@ pub fn categories(gpus: &[(String, String)]) -> Vec<Category> {
                                 Label::Name(Cow::Borrowed("4.5")),
                                 Label::Name(Cow::Borrowed("7")),
                             ],
+                        ),
+                        choice_owned(
+                            T::SettingsFieldFontFamily,
+                            "font-family",
+                            fonts.to_vec(),
+                            fonts
+                                .iter()
+                                .map(|family| Label::Name(Cow::Owned(family.clone())))
+                                .collect(),
                         ),
                         number(T::SettingsFieldFontSize, "font-size", 6, 72, 1, "px"),
                     ],
@@ -1850,6 +1861,26 @@ fn owned_choice_index(cfg: &Config, key: &str, values: &[String]) -> Option<usiz
         })
         .min()
         .map(|(_, index)| index)
+}
+
+/// The Font family row's options: the `installed` families, the bundled
+/// default and the `configured` family, sorted by name. The configured family
+/// stays listed when it is not installed, so it can be chosen again. Families
+/// macOS hides from font menus (a leading `.`) are left out.
+pub(crate) fn font_choices<'a>(
+    installed: impl IntoIterator<Item = &'a str>,
+    configured: &'a str,
+) -> Vec<String> {
+    let mut families: Vec<String> = installed
+        .into_iter()
+        .filter(|family| !family.starts_with('.'))
+        .chain([kettle_config::font::FAMILY, configured])
+        .map(str::to_owned)
+        .collect();
+    // Family names match case-sensitively, so only exact repeats go.
+    families.sort_by_cached_key(|family| (family.to_lowercase(), family.clone()));
+    families.dedup();
+    families
 }
 
 fn gpu_pin_identity(cfg: &Config) -> String {
@@ -2554,6 +2585,7 @@ fn read_choice(cfg: &Config, key: &str) -> String {
             kettle_config::ChromeBackground::White => "white",
         }
         .to_string(),
+        "font-family" => cfg.font_family.clone(),
         // The live theme name (canonical bundled casing). When the
         // current theme isn't in the curated POPULAR list, `read`'s Choice arm
         // falls back to showing this raw name, and ←/→ cycles into the list.
@@ -2702,7 +2734,7 @@ mod tests {
 
     #[test]
     fn cursor_and_copy_settings_round_trip_and_explain_selection_gestures() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         for key in [
             "cursor-style",
             "cursor-blink",
@@ -2735,7 +2767,7 @@ mod tests {
 
     #[test]
     fn paste_protection_and_clipboard_access_are_settings_rows() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let behavior = cats
             .iter()
             .find(|cat| cat.name == Text::SettingsCategoryBehavior)
@@ -2825,7 +2857,7 @@ mod tests {
 
     #[test]
     fn restore_session_settings_has_three_choices() {
-        let field = categories(&[])
+        let field = categories(&[], &[])
             .into_iter()
             .flat_map(|c| c.fields)
             .find(|f| f.key == "restore-session")
@@ -2844,7 +2876,7 @@ mod tests {
 
     #[test]
     fn c08_grapheme_setting_round_trips_in_both_languages() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cat = cats
             .iter()
             .find(|cat| cat.fields.iter().any(|f| f.key == "grapheme-clustering"))
@@ -2867,7 +2899,7 @@ mod tests {
 
     #[test]
     fn builtin_box_drawing_setting_round_trips_in_both_languages() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cat = cats
             .iter()
             .find(|cat| cat.name == Text::SettingsCategoryTextRendering)
@@ -2896,7 +2928,7 @@ mod tests {
     /// its default, and writing the default value brings it back.
     #[test]
     fn reset_writes_each_rows_default_back() {
-        for field in categories(&[]).iter().flat_map(|c| &c.fields) {
+        for field in categories(&[], &[]).iter().flat_map(|c| &c.fields) {
             let Some(default) = default_value(field) else {
                 continue;
             };
@@ -2918,7 +2950,7 @@ mod tests {
                 assert!(!holds_default(&edited, field), "{}", field.key);
             }
         }
-        let theme = categories(&[])
+        let theme = categories(&[], &[])
             .into_iter()
             .flat_map(|c| c.fields)
             .find(|f| f.key == "theme")
@@ -2932,7 +2964,7 @@ mod tests {
     /// releases' defaults (13 px fonts on macOS, 14 px on Linux).
     #[test]
     fn reset_removes_each_rows_keys() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = |key: &str| {
             cats.iter()
                 .flat_map(|cat| &cat.fields)
@@ -3002,7 +3034,7 @@ mod tests {
     /// which keeps its family.
     #[test]
     fn reset_reaches_a_numbers_exact_default() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = cats
             .iter()
             .flat_map(|cat| &cat.fields)
@@ -3040,7 +3072,7 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(cfg.scrollback, 10_000);
         assert_eq!(cfg.scrollback_bytes, 64_000_000);
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = cats
             .iter()
             .flat_map(|cat| &cat.fields)
@@ -3052,7 +3084,7 @@ mod tests {
     #[test]
     fn quick_terminal_settings_round_trip_and_capture_global_chords() {
         use kettle_config::keybinds::{Key, Mods};
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let group = cats
             .iter()
             .find(|cat| cat.name == Text::SettingsCategoryQuickTerminal)
@@ -3111,7 +3143,7 @@ mod tests {
     fn display_choices_use_sentence_case_without_changing_tokens() {
         let mut cfg = Config::default();
         cfg.window_blur = false;
-        for cat in categories(&[]) {
+        for cat in categories(&[], &[]) {
             for field in &cat.fields {
                 if let FieldKind::Choice { values, labels } = &field.kind {
                     // Only the theme list shows its values verbatim.
@@ -3162,7 +3194,7 @@ mod tests {
     /// `add-kettle-to-path`, Automatic or Off.
     #[test]
     fn agent_previews_rows_round_trip() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let agents = cats
             .iter()
             .find(|cat| cat.name == Text::SettingsCategoryAgents)
@@ -3242,7 +3274,7 @@ mod tests {
             "8086:9a49:GPU".into(),
             "An unusually long detected GPU name (Integrated)".into(),
         )];
-        let cats = categories(&gpus);
+        let cats = categories(&gpus, &[]);
         use unicode_width::UnicodeWidthStr;
         // Columns are measured in the language the panel is drawn in.
         for tr in [EN, ES] {
@@ -3267,7 +3299,7 @@ mod tests {
     #[test]
     fn formatted_values_keep_sentinels_and_saved_gpu_names() {
         let mut cfg = Config::default();
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = |key| {
             cats.iter()
                 .flat_map(|cat| &cat.fields)
@@ -3382,7 +3414,7 @@ mod tests {
     /// ratio set by hand (2.5) shows as it is and steps to its neighbour.
     #[test]
     fn minimum_contrast_row_round_trips_and_keeps_a_hand_set_ratio() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let (index, field) = cats[0]
             .fields
             .iter()
@@ -3424,7 +3456,7 @@ mod tests {
             "10de:2191:NVIDIA GeForce GTX 1660 Ti".to_string(),
             "NVIDIA GeForce GTX 1660 Ti (Discrete)".to_string(),
         )];
-        for cat in categories(&gpus) {
+        for cat in categories(&gpus, &[]) {
             for field in &cat.fields {
                 let shown = read(&cfg, field, &EN);
                 assert!(
@@ -3439,7 +3471,7 @@ mod tests {
 
     #[test]
     fn stepping_outside_catalogue_ranges_respects_config_domains() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         for (key, config, expected) in [
             ("font-size", "font-size = 5", "5"),
             ("background-opacity", "background-opacity = 0", "0.00"),
@@ -3459,13 +3491,55 @@ mod tests {
         }
     }
 
+    fn font_family_field(fonts: &[String]) -> Field {
+        categories(&[], fonts)
+            .into_iter()
+            .flat_map(|cat| cat.fields)
+            .find(|field| field.key == "font-family")
+            .unwrap()
+    }
+
+    /// The Font family row lists each installed monospaced family once and
+    /// the bundled one, sorted by name whatever the case, without the
+    /// families macOS hides.
+    #[test]
+    fn font_family_choices_are_installed_families_and_the_bundled_one() {
+        let bundled = kettle_config::font::FAMILY;
+        assert_eq!(
+            font_choices(["Menlo", ".SF NS Mono", "andale Mono", "Menlo"], "Menlo"),
+            ["andale Mono", bundled, "Menlo"]
+        );
+    }
+
+    /// A step saves a `font-family` line that reads back as the family the
+    /// row stepped to.
+    #[test]
+    fn font_family_row_saves_the_family_it_steps_to() {
+        let field = font_family_field(&font_choices(["Menlo"], kettle_config::font::FAMILY));
+        let value = next_value(&Config::default(), &field, 1);
+        let saved = Config::parse_text(&format!("{} = {value}", field.key));
+        assert_eq!(value, "Menlo");
+        assert_eq!(read(&saved, &field, &EN), "Menlo");
+    }
+
+    /// A configured family that is not installed stays on the row: it shows,
+    /// and stepping away and back returns to it rather than losing it.
+    #[test]
+    fn font_family_row_keeps_an_uninstalled_configured_family() {
+        let cfg = Config::parse_text("font-family = Not Installed Mono");
+        let field = font_family_field(&font_choices(["Menlo"], &cfg.font_family));
+        assert_eq!(read(&cfg, &field, &EN), "Not Installed Mono");
+        let away = Config::parse_text(&format!("font-family = {}", next_value(&cfg, &field, 1)));
+        assert_eq!(next_value(&away, &field, -1), "Not Installed Mono");
+    }
+
     #[test]
     fn gpu_labels_resolve_id_only_and_name_only_pins() {
         let gpus = [(
             "10de:2191:NVIDIA GeForce GTX 1660 Ti".into(),
             "NVIDIA GeForce GTX 1660 Ti (Discrete)".into(),
         )];
-        let cats = categories(&gpus);
+        let cats = categories(&gpus, &[]);
         let field = cats
             .iter()
             .flat_map(|cat| &cat.fields)
@@ -3509,7 +3583,7 @@ mod tests {
                 "llvmpipe (LLVM 19.1.7) (Software)".to_string(),
             ),
         ];
-        let cats = categories(&gpus);
+        let cats = categories(&gpus, &[]);
         let graphics = cats
             .iter()
             .find(|c| c.name == Text::SettingsCategoryGraphics)
@@ -3565,7 +3639,7 @@ mod tests {
 
     #[test]
     fn gpu_power_preference_defaults_to_automatic_in_settings() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let graphics = cats
             .iter()
             .find(|c| c.name == Text::SettingsCategoryGraphics)
@@ -3590,7 +3664,7 @@ mod tests {
     #[test]
     fn background_category_has_starfield_path_and_gating() {
         use kettle_config::BackgroundType as BT;
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let bg = cats
             .iter()
             .find(|c| c.name == Text::SettingsCategoryBackground)
@@ -3634,7 +3708,7 @@ mod tests {
 
     #[test]
     fn blink_timeout_row_reads_its_seconds_and_dims_without_blink() {
-        let appearance = categories(&[])
+        let appearance = categories(&[], &[])
             .into_iter()
             .find(|c| c.name == Text::SettingsCategoryAppearance)
             .expect("Appearance category");
@@ -3667,7 +3741,7 @@ mod tests {
     #[test]
     fn next_enabled_field_skips_gated_rows() {
         use kettle_config::BackgroundType as BT;
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let bg = cats
             .iter()
             .find(|c| c.name == Text::SettingsCategoryBackground)
@@ -3796,7 +3870,10 @@ mod tests {
     #[test]
     fn confirmation_action_labels_localize_every_settings_action() {
         for tr in [EN, Translator::new(Language::Es)] {
-            for field in categories(&[]).iter().flat_map(|category| &category.fields) {
+            for field in categories(&[], &[])
+                .iter()
+                .flat_map(|category| &category.fields)
+            {
                 if let Some(token) = keybind_action(field) {
                     let action = kettle_config::Action::from_name(token).unwrap();
                     assert_eq!(
@@ -3925,7 +4002,7 @@ mod tests {
     /// other row does.
     #[test]
     fn only_the_theme_row_opens_the_theme_picker() {
-        let openers: Vec<&str> = categories(&[])
+        let openers: Vec<&str> = categories(&[], &[])
             .iter()
             .flat_map(|category| category.fields.iter())
             .filter(|field| opens_theme_picker(field))
@@ -3939,7 +4016,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn the_panel_fits_a_default_window_in_every_language() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config::default();
         for tr in [
             Translator::new(Language::En),
@@ -3974,7 +4051,7 @@ mod tests {
     /// in that language whatever the UI speaks.
     #[test]
     fn the_language_row_saves_a_token_and_names_languages_natively() {
-        let field = categories(&[])
+        let field = categories(&[], &[])
             .into_iter()
             .flat_map(|category| category.fields)
             .find(|field| field.key == "language")
@@ -4014,7 +4091,7 @@ mod tests {
 
     #[test]
     fn the_theme_row_never_flips_between_light_and_dark() {
-        let row = categories(&[])
+        let row = categories(&[], &[])
             .into_iter()
             .flat_map(|c| c.fields)
             .find(|f| f.key == "theme")
@@ -4144,7 +4221,7 @@ mod tests {
     }
     #[test]
     fn builtin_theme_settings_display_keeps_configuration_identifiers() {
-        let field = categories(&[])
+        let field = categories(&[], &[])
             .into_iter()
             .flat_map(|category| category.fields)
             .find(|field| field.key == "theme")
@@ -4176,7 +4253,7 @@ mod search_tests {
     const ES: Translator = Translator::new(Language::Es);
 
     fn matches(query: &str, tr: &Translator) -> Vec<(usize, &'static str)> {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let nav = SettingsNav {
             query: query.into(),
             ..Default::default()
@@ -4195,7 +4272,7 @@ mod search_tests {
                 .any(|(_, key)| *key == "font-size")
         );
         assert_eq!(matches("idle seconds", &EN), [(0, "cursor-blink-timeout")]);
-        let graphics = categories(&[])
+        let graphics = categories(&[], &[])
             .iter()
             .position(|cat| cat.name == Text::SettingsCategoryGraphics)
             .unwrap();
@@ -4238,7 +4315,7 @@ mod search_tests {
         assert!(results.iter().any(|(cat, _)| *cat == 0));
         assert!(results.iter().any(|(cat, _)| *cat == 3));
         assert!(results.windows(2).all(|w| w[0].0 <= w[1].0));
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let nav = SettingsNav {
             category: 4,
             ..Default::default()
@@ -4253,7 +4330,7 @@ mod search_tests {
 
     #[test]
     fn settings_search_category_shortcuts_preserve_focused_query() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config::default();
         let mut nav = SettingsNav::default();
         nav.focus_search();
@@ -4294,7 +4371,7 @@ mod search_tests {
 
     #[test]
     fn settings_search_keyboard_focus_results_and_two_escapes() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config::default();
         for (macos, chord, other) in [
             (true, Mods::SUPER, Mods::CONTROL),
@@ -4422,7 +4499,7 @@ mod search_tests {
 
     #[test]
     fn settings_hits_focus_search_categories_and_filtered_chips() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config::default();
         let mut nav = SettingsNav::default();
         nav.apply_hit(&cats, &cfg, &EN, kettle_render::SettingsHit::Search);
@@ -4465,7 +4542,7 @@ mod search_tests {
 
     #[test]
     fn settings_pointer_paging_updates_navigation_until_both_ends_are_reachable() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config::default();
         for wheel in [false, true] {
             let mut nav = SettingsNav::default();
@@ -4510,7 +4587,7 @@ mod search_tests {
 
     #[test]
     fn settings_every_field_has_short_english_and_spanish_descriptions() {
-        for cat in categories(&[]) {
+        for cat in categories(&[], &[]) {
             for field in cat.fields {
                 let key = description(&field);
                 let en = EN.text(key);
@@ -4536,7 +4613,7 @@ mod search_tests {
     /// Every other row keeps its own value and description.
     #[test]
     fn unavailable_blur_is_explained_beside_its_switch() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let fields: Vec<&Field> = cats.iter().flat_map(|c| &c.fields).collect();
         let blur = fields.iter().find(|f| f.key == "window-blur").unwrap();
         let cfg = Config::default();
@@ -4622,7 +4699,7 @@ mod search_tests {
     /// default, and it names that default as the row shows values.
     #[test]
     fn reset_state_follows_the_rows_default_and_applicability() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = |key: &str| {
             cats.iter()
                 .flat_map(|c| &c.fields)
@@ -4663,7 +4740,7 @@ mod search_tests {
     /// UI's language, so stepping it never resizes it.
     #[test]
     fn value_columns_cover_every_value_a_row_can_show() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config::default();
         for tr in [EN, ES] {
             for field in cats.iter().flat_map(|c| &c.fields) {
@@ -4698,7 +4775,7 @@ mod control_size_tests {
     #[test]
     fn description_budget_and_capture_prompts_fit_settings_layout() {
         let cfg = Config::default();
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let (cw, line) = (8.4_f32, 17.5_f32);
         for language in [Language::En, Language::Es] {
             let tr = Translator::new(language);
@@ -4746,7 +4823,7 @@ mod control_size_tests {
 
     /// Each row as the projection builds it, showing its widest value.
     fn widest_rows(cfg: &Config, tr: &Translator) -> Vec<(String, kettle_render::SettingsRow)> {
-        categories(&[])
+        categories(&[], &[])
             .iter()
             .flat_map(|c| c.fields.iter())
             .filter(|f| !is_keybind(f) && !is_text(f))
@@ -4779,7 +4856,7 @@ mod control_size_tests {
     /// cannot show. Elsewhere it keeps room for every state it can show.
     #[test]
     fn window_blur_is_sized_for_the_states_its_platform_shows() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = |key: &str| {
             cats.iter()
                 .flat_map(|c| &c.fields)
@@ -4811,7 +4888,7 @@ mod control_size_tests {
     /// never moves its edge or the Reset chip beside it.
     #[test]
     fn window_blur_keeps_one_width_through_its_states() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let blur = cats
             .iter()
             .flat_map(|c| &c.fields)
@@ -4916,7 +4993,7 @@ mod restore_scrollback_tests {
     #[test]
     fn sessions_fields_read_and_edit_output_policy() {
         let tr = Translator::new(kettle_i18n::Language::Es);
-        let categories = categories(&[]);
+        let categories = categories(&[], &[]);
         let sessions = categories
             .iter()
             .find(|cat| cat.name == Text::SettingsCategorySessions)
@@ -4942,7 +5019,7 @@ mod restore_scrollback_tests {
 
     #[test]
     fn appearance_choices_round_trip_modes_and_localize() {
-        let categories = categories(&[]);
+        let categories = categories(&[], &[]);
         let field = categories
             .iter()
             .flat_map(|category| &category.fields)
@@ -4972,15 +5049,16 @@ mod hierarchy_tests {
 
     #[test]
     fn settings_catalogue_sections_keep_every_field_in_order() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         for (name, starts, keys) in [
             (
                 Text::SettingsCategoryAppearance,
-                vec![0, 4, 8],
+                vec![0, 5, 9],
                 vec![
                     "theme-mode",
                     "theme",
                     "minimum-contrast",
+                    "font-family",
                     "font-size",
                     "background-opacity",
                     "window-blur",
@@ -5109,7 +5187,7 @@ mod hierarchy_geometry_tests {
     use kettle_i18n::Language;
 
     fn appearance(tr: &Translator) -> kettle_render::SettingsOverlay {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cat = &cats[0];
         let cfg = Config::default();
         kettle_render::SettingsOverlay {
@@ -5154,7 +5232,7 @@ mod hierarchy_geometry_tests {
         use winit::keyboard::{Key, ModifiersState};
 
         let tr = Translator::new(Language::En);
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let cfg = Config {
             cursor_blink: true,
             ..Config::default()
@@ -5210,12 +5288,25 @@ mod hierarchy_geometry_tests {
         for language in [Language::En, Language::Es] {
             let tr = Translator::new(language);
             let set = appearance(&tr);
-            for font in [13.0, 14.0] {
-                for (surface, rows) in [
-                    ((1600.0, 968.0), 12),
-                    ((1280.0, 820.0), 10),
-                    ((640.0, 820.0), 8),
-                ] {
+            for (font, frames) in [
+                (
+                    13.0,
+                    [
+                        ((1600.0, 968.0), 13),
+                        ((1280.0, 820.0), 10),
+                        ((640.0, 820.0), 9),
+                    ],
+                ),
+                (
+                    14.0,
+                    [
+                        ((1600.0, 968.0), 12),
+                        ((1280.0, 820.0), 10),
+                        ((640.0, 820.0), 8),
+                    ],
+                ),
+            ] {
+                for (surface, rows) in frames {
                     for scale in [1.0, 2.0] {
                         let layout = kettle_render::settings_layout(
                             &set,
@@ -5229,7 +5320,7 @@ mod hierarchy_geometry_tests {
                             rows,
                             "{language:?} font={font} surface={surface:?} {scale}x"
                         );
-                        assert_eq!(layout.groups.len(), if rows == 8 { 2 } else { 3 });
+                        assert_eq!(layout.groups.len(), if surface.0 == 640.0 { 2 } else { 3 });
                         assert_eq!(layout.sidebar_hints, surface.0 >= 1280.0);
                         if surface.0 == 1280.0 {
                             assert!(
@@ -5245,11 +5336,11 @@ mod hierarchy_geometry_tests {
 
     #[test]
     fn settings_moved_rows_focus_adjust_reset_and_select_the_right_capture_action() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let tr = Translator::new(Language::En);
         let mut nav = SettingsNav::default();
         let cfg = Config::default();
-        for (key, position) in [("show-titlebar", 7), ("toggle_zoom", 3)] {
+        for (key, position) in [("show-titlebar", 8), ("toggle_zoom", 3)] {
             assert!(nav.focus_key(&cats, key));
             assert_eq!(nav.field, position);
             let projection = nav.visible_fields(&cats, &tr);
@@ -5304,7 +5395,7 @@ mod hierarchy_geometry_tests {
 
     #[test]
     fn keybinds_search_matches_bound_chords_and_unbound_labels() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let mut nav = SettingsNav::default();
         let default_cfg = Config::default();
 
@@ -5365,7 +5456,7 @@ mod cpu_gpu_pin_tests {
             gpu_name: "Mesa test adapter".to_string(),
             ..Config::default()
         };
-        let categories = categories(&[]);
+        let categories = categories(&[], &[]);
         let field = categories
             .iter()
             .flat_map(|c| &c.fields)
@@ -5403,7 +5494,7 @@ mod keybind_action_key_tests {
 
     #[test]
     fn is_keybind_action_key_matches_exactly_keybind_fields_in_catalogue() {
-        for cat in categories(&[]) {
+        for cat in categories(&[], &[]) {
             for field in &cat.fields {
                 assert_eq!(
                     is_keybind_action_key(field.key),
@@ -5417,7 +5508,7 @@ mod keybind_action_key_tests {
 
     #[test]
     fn redeclared_default_keybind_marks_dirty_and_resets_cleanly() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let field = cats
             .iter()
             .flat_map(|cat| &cat.fields)
@@ -5447,7 +5538,7 @@ mod keybind_action_key_tests {
 
     #[test]
     fn ask_before_closing_lives_in_behavior_general_group() {
-        let cats = categories(&[]);
+        let cats = categories(&[], &[]);
         let behavior = cats
             .iter()
             .find(|cat| cat.name == Text::SettingsCategoryBehavior)

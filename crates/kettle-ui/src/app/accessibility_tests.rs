@@ -1402,7 +1402,7 @@ fn accessibility_search_focus_cancels_capture_and_routes_typing_to_query() {
         );
         assert_eq!(
             nav.search_key(
-                &crate::settings::categories(&[]),
+                &crate::settings::categories(&[], &[]),
                 &Default::default(),
                 &EN_TEXT,
                 &Key::Character("f".into()),
@@ -2450,7 +2450,7 @@ fn an_unavailable_switch_stays_enabled_with_its_reason() {
 fn settings_accessibility_click_dispatches_configure_and_retry() {
     use crate::quick_terminal::portal::{self, Status};
     use accesskit::{Action, ActionRequest};
-    let cats = crate::settings::categories(&[]);
+    let cats = crate::settings::categories(&[], &[]);
     let (cat, fld) = cats
         .iter()
         .enumerate()

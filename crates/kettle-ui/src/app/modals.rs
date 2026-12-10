@@ -507,7 +507,7 @@ impl App {
             reset_modal_results(ws);
             if let Some(nav) = ws.settings_nav.as_mut().filter(|nav| nav.search_focused) {
                 nav.reconcile(
-                    &crate::settings::categories(&self.gpu_choices),
+                    &crate::settings::categories(&self.gpu_choices, &self.font_choices),
                     &self.cfg,
                     &self.ui_text,
                 );
@@ -858,7 +858,7 @@ impl App {
         let Some(nav) = ws.settings_nav.as_ref() else {
             return false;
         };
-        crate::settings::categories(&self.gpu_choices)
+        crate::settings::categories(&self.gpu_choices, &self.font_choices)
             .get(nav.category)
             .and_then(|category| category.fields.get(nav.field))
             .is_some_and(|field| matches!(field.kind, crate::settings::FieldKind::Number { .. }))
@@ -877,7 +877,7 @@ impl App {
             return None;
         }
         let nav = ws.settings_nav.as_ref()?;
-        let cats = crate::settings::categories(&self.gpu_choices);
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         let cat = nav.category.min(cats.len().saturating_sub(1));
         let active = &cats[cat];
         let tr = &self.ui_text;
@@ -1281,7 +1281,7 @@ impl App {
                     && let Some(nav) = ws.settings_nav.as_mut()
                 {
                     nav.apply_hit(
-                        &crate::settings::categories(&self.gpu_choices),
+                        &crate::settings::categories(&self.gpu_choices, &self.font_choices),
                         &self.cfg,
                         &self.ui_text,
                         hit,
@@ -1291,7 +1291,7 @@ impl App {
             kettle_render::SettingsHit::Reset(_) => {
                 // Focus the row and reset it; it never cycles. At its default
                 // (a disabled chip) the click only focuses the row.
-                let cats = crate::settings::categories(&self.gpu_choices);
+                let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
                 let identity = ws
                     .settings_nav
                     .as_mut()
@@ -1316,7 +1316,7 @@ impl App {
                     .iter()
                     .find(|row| row.index == visible_idx)
                     .is_some_and(|row| rect_contains(row.chip_rect, mx, my));
-                let cats = crate::settings::categories(&self.gpu_choices);
+                let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
                 let identity = ws.settings_nav.as_mut().and_then(|nav| {
                     nav.apply_hit(
                         &cats,
@@ -2074,7 +2074,7 @@ impl App {
     }
 
     pub(super) fn reconcile_settings_nav(&mut self, ws: &mut WindowState) {
-        let cats = crate::settings::categories(&self.gpu_choices);
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         if let Some(nav) = ws.settings_nav.as_mut() {
             nav.reconcile(&cats, &self.cfg, &self.ui_text);
         }
@@ -2102,7 +2102,7 @@ impl App {
         unmodified_key: Option<&Key>,
         _event_loop: &ActiveEventLoop,
     ) {
-        let cats = crate::settings::categories(&self.gpu_choices);
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         if cats.is_empty() {
             ws.settings_nav = None;
             return;
@@ -2323,7 +2323,7 @@ impl App {
             return false;
         };
         nav.visible_rows = visible_rows;
-        let cats = crate::settings::categories(&self.gpu_choices);
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         match nav.search_key(
             &cats,
             &self.cfg,
@@ -2625,7 +2625,7 @@ impl App {
         if ws.settings_text_edit.is_some() || ws.theme_picker_input.is_some() {
             return;
         }
-        let cats = crate::settings::categories(&self.gpu_choices);
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         let visible = query_empty
             || ws.settings_nav.as_ref().is_some_and(|nav| {
                 nav.visible_fields_for(&cats, &self.cfg, &self.ui_text)

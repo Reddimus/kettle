@@ -523,7 +523,7 @@ fn osc52_notices_name_the_program_when_it_is_known() {
             assert!(!unnamed.message.unwrap().contains("ssh"));
         }
         // The row the notice names is a real Settings row for this key.
-        let row = crate::settings::categories(&[])
+        let row = crate::settings::categories(&[], &[])
             .into_iter()
             .find(|cat| cat.name == kettle_i18n::Text::SettingsCategoryBehavior)
             .and_then(|cat| cat.fields.into_iter().find(|field| field.key == "osc52"))

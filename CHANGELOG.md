@@ -7,6 +7,12 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Added
+
+- Settings > Appearance has a **Font family** row. It steps through the
+  installed monospaced fonts and the bundled font, keeps a family the config
+  names even when it is not installed, and applies at once.
+
 ### Changed
 
 - Settings, the command palette and pickers, context menus, the find bar and

@@ -18,7 +18,7 @@ fn settings_empty_search_has_no_focused_row_note() {
         vim_menu_nav: true,
         ..Default::default()
     };
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let mut nav = SettingsNav::default();
     let route = |nav: &mut SettingsNav, key, mods| {
         nav.search_key(&cats, &cfg, &EN, &key, mods, cfg!(target_os = "macos"))
