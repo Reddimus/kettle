@@ -8206,32 +8206,55 @@ mod tests {
         validate_trusted_directory(&directory).unwrap();
         open_trusted_file_read(&path).unwrap();
 
-        let status = std::process::Command::new("chmod")
-            .args(["+a", "everyone allow add_file,delete_child"])
-            .arg(&directory)
-            .status()
-            .expect("run macOS chmod for the directory ACL fixture");
-        assert!(status.success(), "install the directory ACL fixture");
-        let error = validate_trusted_directory(&directory).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(error.to_string().contains("ACL principal"), "{error}");
+        let chmod = |args: &[&str], target: &Path| {
+            let status = std::process::Command::new("chmod")
+                .args(args)
+                .arg(target)
+                .status()
+                .expect("run macOS chmod for the ACL fixture");
+            assert!(status.success(), "chmod {args:?}");
+        };
+        let refused = |error: io::Error, right: &str| {
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{right}");
+            assert!(
+                error.to_string().contains("ACL principal"),
+                "{right}: {error}"
+            );
+        };
 
-        let status = std::process::Command::new("chmod")
-            .arg("-N")
-            .arg(&directory)
-            .status()
-            .expect("remove the directory ACL fixture");
-        assert!(status.success(), "remove the directory ACL fixture");
+        // One right per fixture, so a right missing from a mask is caught.
+        for right in [
+            "add_file",
+            "add_subdirectory",
+            "delete_child",
+            "delete",
+            "writeattr",
+            "writeextattr",
+            "writesecurity",
+            "chown",
+        ] {
+            chmod(&["+a", &format!("everyone allow {right}")], &directory);
+            refused(validate_trusted_directory(&directory).unwrap_err(), right);
+            chmod(&["-N"], &directory);
+        }
+        for right in [
+            "write",
+            "append",
+            "delete",
+            "writeattr",
+            "writeextattr",
+            "writesecurity",
+            "chown",
+        ] {
+            chmod(&["+a", &format!("everyone allow {right}")], &path);
+            refused(open_trusted_file_read(&path).unwrap_err(), right);
+            chmod(&["-N"], &path);
+        }
 
-        let status = std::process::Command::new("chmod")
-            .args(["+a", "everyone allow write,delete,writesecurity"])
-            .arg(&path)
-            .status()
-            .expect("run macOS chmod for the file ACL fixture");
-        assert!(status.success(), "install the file ACL fixture");
-        let error = open_trusted_file_read(&path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(error.to_string().contains("ACL principal"), "{error}");
+        // A harmless first entry must not end the scan before a later grant.
+        chmod(&["+a", "everyone allow read"], &path);
+        chmod(&["+a#", "1", "everyone allow write"], &path);
+        refused(open_trusted_file_read(&path).unwrap_err(), "second entry");
     }
 
     #[cfg(windows)]
