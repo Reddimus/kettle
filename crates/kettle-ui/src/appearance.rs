@@ -60,7 +60,7 @@ impl SystemAppearance {
 #[cfg(target_os = "macos")]
 mod macos {
     use objc2::rc::Retained;
-    use objc2::runtime::{NSObject, NSObjectProtocol};
+    use objc2::runtime::NSObject;
     use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability, sel};
     use objc2_foundation::{
         MainThreadMarker, NSDistributedNotificationCenter, NSNotification,
@@ -81,8 +81,6 @@ mod macos {
             const NAME: &'static str = "KettleSystemAppearanceTarget";
         }
         impl DeclaredClass for AppearanceTarget { type Ivars = ObserverState; }
-        // SAFETY: NSObject's protocol implementation is inherited unchanged.
-        unsafe impl NSObjectProtocol for AppearanceTarget {}
         // SAFETY: The notification callback has AppKit's void(id) signature.
         unsafe impl AppearanceTarget {
             #[method(kettleAppearanceChanged:)]

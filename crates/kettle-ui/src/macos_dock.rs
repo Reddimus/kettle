@@ -64,9 +64,7 @@ mod imp {
     use std::cell::RefCell;
 
     use objc2::rc::Retained;
-    use objc2::runtime::{
-        AnyClass, AnyObject, Bool, ClassBuilder, NSObject, NSObjectProtocol, Sel,
-    };
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
     use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability, sel};
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::{MainThreadMarker, NSString, ns_string};
@@ -133,10 +131,6 @@ mod imp {
         impl DeclaredClass for DockTarget {
             type Ivars = ();
         }
-
-        // SAFETY: DockTarget inherits NSObject's NSObjectProtocol implementation without
-        // overriding its requirements.
-        unsafe impl NSObjectProtocol for DockTarget {}
 
         // SAFETY: Both selectors have the Objective-C void(id) action signature and only
         // dispatch events.
