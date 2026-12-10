@@ -11,8 +11,7 @@ a deep dive under [`architecture/`](#deep-dives) for the details.
 ## Crate map
 
 The `kettle` binary is the CLI and process entry point. Start with this table
-to find the code responsible for a change. It matches the ownership table in
-[CLAUDE.md](../CLAUDE.md).
+to find the code responsible for a change.
 
 | Crate | Owns |
 |---|---|
