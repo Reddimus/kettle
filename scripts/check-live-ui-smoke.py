@@ -73,9 +73,11 @@ SPLIT_TITLEBAR_COLOR_HEX = {
 }
 
 
-def write_fixture_config(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+def write_fixture_config(path: Path, settings: Sequence[str]) -> None:
     # Selection probes must not replace a desktop clipboard as a side effect.
-    path.write_text("copy-on-select = false\n" + text, encoding=encoding)
+    path.write_text(
+        "copy-on-select = false\n" + "\n".join(settings) + "\n", encoding="utf-8"
+    )
 
 
 def is_optional_remote_windows_screenshot_error(
@@ -718,6 +720,13 @@ def _close_stable_process_handles(
     return errors
 
 
+def _close_failure_detail(handles: object, kind: str) -> str:
+    close_errors = _close_stable_process_handles(handles)
+    if not close_errors:
+        return ""
+    return f"; {kind} close failures: " + "; ".join(str(item) for item in close_errors)
+
+
 def _process_state(
     handle: StableProcessHandle, *, deadline: Optional[float] = None
 ) -> Optional[str]:
@@ -804,26 +813,14 @@ def _session_process_handles(
         except ProcessLookupError:
             continue
         except OSError as error:
-            close_errors = _close_stable_process_handles(handles)
-            detail = (
-                "; retained-handle close failures: "
-                + "; ".join(str(item) for item in close_errors)
-                if close_errors
-                else ""
-            )
+            detail = _close_failure_detail(handles, "retained-handle")
             raise RuntimeError(
                 f"could not inspect PTY session member {pid}: {error}{detail}"
             ) from error
         try:
             handle = _retain_session_member(pid, session_id)
         except (ProcessLookupError, OSError, RuntimeError) as error:
-            close_errors = _close_stable_process_handles(handles)
-            detail = (
-                "; retained-handle close failures: "
-                + "; ".join(str(item) for item in close_errors)
-                if close_errors
-                else ""
-            )
+            detail = _close_failure_detail(handles, "retained-handle")
             raise RuntimeError(
                 f"could not retain PTY session member {pid}: {error}{detail}"
             ) from error
@@ -834,13 +831,7 @@ def _session_process_handles(
         except ProcessLookupError:
             current_member = False
         except (OSError, RuntimeError, ValueError) as error:
-            close_errors = _close_stable_process_handles([handle, *handles.values()])
-            detail = (
-                "; stable-handle close failures: "
-                + "; ".join(str(item) for item in close_errors)
-                if close_errors
-                else ""
-            )
+            detail = _close_failure_detail([handle, *handles.values()], "stable-handle")
             raise RuntimeError(
                 f"could not recheck PTY session member {pid}: {error}{detail}"
             ) from error
@@ -857,13 +848,7 @@ def _session_process_handles(
             continue
         handles[handle.identity] = handle
     if anchor.identity not in handles:
-        close_errors = _close_stable_process_handles(handles)
-        detail = (
-            "; stable-handle close failures: "
-            + "; ".join(str(item) for item in close_errors)
-            if close_errors
-            else ""
-        )
+        detail = _close_failure_detail(handles, "stable-handle")
         raise RuntimeError(
             f"PTY session {session_id} lost its retained anchor{detail}"
         )
@@ -3862,14 +3847,9 @@ class AgentShellTarget:
         return shlex.quote(path)
 
     @staticmethod
-    def path_is_link(path: Path) -> bool:
-        """Recognize links and Windows junctions without following them."""
-        return path_is_link(path)
-
-    @classmethod
-    def validate_native_sandbox_path(cls, sandbox_path: str) -> Path:
+    def validate_native_sandbox_path(sandbox_path: str) -> Path:
         candidate = Path(sandbox_path)
-        if cls.path_is_link(candidate):
+        if path_is_link(candidate):
             raise ValueError(
                 f"refusing linked Neovim sandbox path: {candidate}"
             )
@@ -3930,14 +3910,14 @@ class AgentShellTarget:
             shutil.rmtree(root, ignore_errors=True)
             raise
 
-    @classmethod
-    def assert_snapshot_has_no_links(cls, root: Path) -> None:
+    @staticmethod
+    def assert_snapshot_has_no_links(root: Path) -> None:
         """Reject a copied tree that still points outside the snapshot."""
         for current, directories, files in os.walk(root, followlinks=False):
             current_path = Path(current)
             for name in [*directories, *files]:
                 candidate = current_path / name
-                if cls.path_is_link(candidate):
+                if path_is_link(candidate):
                     raise RuntimeError(
                         "Neovim snapshot retained a symlink or junction: "
                         f"{candidate}"
@@ -4075,7 +4055,7 @@ class AgentShellTarget:
         budget: SnapshotCopyBudget,
     ) -> None:
         """Dereference a tree without unbounded recursion or special files."""
-        if target.exists() or cls.path_is_link(target):
+        if target.exists() or path_is_link(target):
             raise RuntimeError(
                 f"Neovim snapshot destination already exists: {target}"
             )
@@ -4233,7 +4213,7 @@ class AgentShellTarget:
         if self.mode == "wsl":
             return
         root = self.validate_native_sandbox_path(sandbox_path)
-        if not root.is_dir() or self.path_is_link(root):
+        if not root.is_dir() or path_is_link(root):
             raise ValueError(f"Neovim sandbox is not a plain directory: {root}")
 
         for name in ("home", "config", "data", "state", "cache", "run"):
@@ -4980,7 +4960,7 @@ finally:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     entry_path = Path(entry.path)
-                    if entry.is_symlink() or self.path_is_link(entry_path):
+                    if entry.is_symlink() or path_is_link(entry_path):
                         # Descendants have already drained and the sandbox root
                         # is owner-private. Remove the link object itself; never
                         # recurse into or chmod its target. Configured Neovim
@@ -7230,27 +7210,24 @@ def run_underline(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = off",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #080808",
-                "foreground = #f8f8f8",
-                "minimum-contrast = 0",
-                # The path overlay checks below measure resting detected-link
-                # underlines, which are drawn only on hover by default.
-                "link-underline = always",
-                "window-padding-x = 0",
-                "window-padding-y = 0",
-                "window-width = 100",
-                "window-height = 32",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = off",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #080808",
+            "foreground = #f8f8f8",
+            "minimum-contrast = 0",
+            # The path overlay checks below measure resting detected-link
+            # underlines, which are drawn only on hover by default.
+            "link-underline = always",
+            "window-padding-x = 0",
+            "window-padding-y = 0",
+            "window-width = 100",
+            "window-height = 32",
+        ],
     )
     extra_args = ["-d", str(repo), *AgentShellTarget().launch_args()]
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
@@ -7599,6 +7576,16 @@ def write_image_receipt_fixture(path: Path, width: int = 640, height: int = 360)
     path.write_bytes(data)
 
 
+def require_clipboard_owner(owner: subprocess.Popen, failure: str) -> subprocess.Popen:
+    time.sleep(0.1)
+    if owner.poll() not in (None, 0):
+        stderr = (owner.stderr.read() if owner.stderr else b"").decode(
+            "utf-8", errors="replace"
+        )
+        raise SystemExit(failure + stderr)
+    return owner
+
+
 def set_bitmap_clipboard(path: Path) -> Optional[subprocess.Popen]:
     """Replace the desktop clipboard with one PNG bitmap for an explicit smoke."""
     system = platform.system()
@@ -7657,16 +7644,9 @@ def set_bitmap_clipboard(path: Path) -> Optional[subprocess.Popen]:
             )
         finally:
             source.close()
-        time.sleep(0.1)
-        if owner.poll() not in (None, 0):
-            stderr = (owner.stderr.read() if owner.stderr else b"").decode(
-                "utf-8", errors="replace"
-            )
-            raise SystemExit(
-                "image-paste-receipt smoke: Wayland clipboard provider failed:\n"
-                + stderr
-            )
-        return owner
+        return require_clipboard_owner(
+            owner, "image-paste-receipt smoke: Wayland clipboard provider failed:\n"
+        )
     elif os.environ.get("DISPLAY") and shutil.which("xclip"):
         # Keep the selection owner in the foreground. A daemonized xclip
         # inherits run()'s capture pipes and prevents communicate() reaching EOF.
@@ -7804,16 +7784,9 @@ def set_file_list_clipboard(paths: Sequence[Path]) -> Optional[subprocess.Popen]
         assert owner.stdin is not None
         owner.stdin.write("\n".join(path.as_uri() for path in paths).encode("utf-8"))
         owner.stdin.close()
-        time.sleep(0.1)
-        if owner.poll() not in (None, 0):
-            stderr = (owner.stderr.read() if owner.stderr else b"").decode(
-                "utf-8", errors="replace"
-            )
-            raise SystemExit(
-                "video-paste-receipt smoke: Wayland clipboard provider failed:\n"
-                + stderr
-            )
-        return owner
+        return require_clipboard_owner(
+            owner, "video-paste-receipt smoke: Wayland clipboard provider failed:\n"
+        )
     elif os.environ.get("DISPLAY") and shutil.which("xclip"):
         owner = subprocess.Popen(
             ["xclip", "-quiet", "-selection", "clipboard", "-target", "text/uri-list", "-in"],
@@ -7824,15 +7797,9 @@ def set_file_list_clipboard(paths: Sequence[Path]) -> Optional[subprocess.Popen]
         assert owner.stdin is not None
         owner.stdin.write("\n".join(path.as_uri() for path in paths).encode("utf-8"))
         owner.stdin.close()
-        time.sleep(0.1)
-        if owner.poll() not in (None, 0):
-            stderr = (owner.stderr.read() if owner.stderr else b"").decode(
-                "utf-8", errors="replace"
-            )
-            raise SystemExit(
-                "video-paste-receipt smoke: X11 clipboard provider failed:\n" + stderr
-            )
-        return owner
+        return require_clipboard_owner(
+            owner, "video-paste-receipt smoke: X11 clipboard provider failed:\n"
+        )
     else:
         raise SystemExit(
             "video-paste-receipt smoke: no file-list clipboard writer; install "
@@ -9422,7 +9389,7 @@ def live_helper_selftest() -> None:
                     check=False,
                 )
                 assert linked.returncode == 0, (linked.stdout, linked.stderr)
-                assert native_job_target.path_is_link(junction)
+                assert path_is_link(junction)
                 native_job_target.cleanup_nvim_sandbox_host(
                     str(junction_root), windows_job=junction_job
                 )
@@ -9435,7 +9402,7 @@ def live_helper_selftest() -> None:
                 if junction_job is not None:
                     with contextlib.suppress(BaseException):
                         junction_job.close()
-                if junction is not None and native_job_target.path_is_link(junction):
+                if junction is not None and path_is_link(junction):
                     junction.rmdir()
                 if external_file is not None and external_file.exists():
                     external_file.chmod(stat.S_IWRITE | stat.S_IREAD)
@@ -10318,7 +10285,7 @@ def live_helper_selftest() -> None:
                     "a LazyVCS module outside the copied tree must be rejected"
                 )
             if root_link_created:
-                assert not snapshot_target.path_is_link(
+                assert not path_is_link(
                     native_root / "config" / "nvim"
                 )
             if nested_link_created:
@@ -10326,7 +10293,7 @@ def live_helper_selftest() -> None:
                 assert copied_link.read_text(encoding="utf-8") == (
                     "-- external fixture\n"
                 )
-                assert not snapshot_target.path_is_link(copied_link)
+                assert not path_is_link(copied_link)
             native_setup = snapshot_target.nvim_sandbox_setup_command(
                 sandbox_marker, sandbox_path=native_sandbox_path
             )
@@ -14049,25 +14016,22 @@ def run_agent_tui(
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "cursor-blink = false",
-                "window-width = 120",
-                "window-height = 36",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "cursor-blink = false",
+            "window-width = 120",
+            "window-height = 36",
+        ],
     )
     extra_args = shell_target.launch_args()
     states: List[Dict[str, object]] = []
@@ -14965,30 +14929,27 @@ def run_search_history(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 100",
-                "window-height = 30",
-                "scrollback = 5000",
-                "scrollback-bytes = 0",
-                "search-wrap = true",
-                "invert-search = false",
-                "search-case-sensitive = always",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 100",
+            "window-height = 30",
+            "scrollback = 5000",
+            "scrollback-bytes = 0",
+            "search-wrap = true",
+            "invert-search = false",
+            "search-case-sensitive = always",
+        ],
     )
 
     query = "KETTLE_SEARCH_HISTORY_HIT"
@@ -15246,6 +15207,32 @@ def run_search_history(kettle: str, root: Path) -> Path:
     return out
 
 
+def focused_pane(live: LiveKettle, smoke: str) -> object:
+    panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
+    hits = [p.get("id") for p in panes if p.get("focused")]
+    if len(hits) != 1:
+        raise SystemExit(f"{smoke} smoke: expected one focused pane: {panes}")
+    return hits[0]
+
+
+def wait_for_pane_text(live: LiveKettle, pane: object, needle: str, smoke: str) -> None:
+    deadline = time.monotonic() + 15.0
+    while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
+        if time.monotonic() > deadline:
+            raise SystemExit(f"{smoke} smoke: never saw {needle!r}")
+        time.sleep(0.1)
+
+
+def focus_native_window(live: LiveKettle, out: Path, smoke: str) -> None:
+    focus_live_kettle_window(live)
+    deadline = time.monotonic() + 10.0
+    while live.json_ctl("ui_geometry").get("window_focused") is not True:
+        if time.monotonic() > deadline:
+            live.screenshot(out / "focus-failed.png")
+            raise SystemExit(f"{smoke} smoke: the window never took focus")
+        time.sleep(0.1)
+
+
 def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
     """Prove the grid stays mouse-interactive under an open search bar.
 
@@ -15263,28 +15250,25 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "language = en",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 110",
-                "window-height = 34",
-                "search-wrap = true",
-                "search-case-sensitive = always",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "language = en",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 110",
+            "window-height = 34",
+            "search-wrap = true",
+            "search-case-sensitive = always",
+        ],
     )
     extra_args = ["-e", "powershell.exe", "-NoLogo", "-NoProfile"] if platform.system() == "Windows" else []
 
@@ -15309,13 +15293,6 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         screen = live.json_ctl("read_screen", params)
         (out / f"{label}.screen.json").write_text(json.dumps(screen, indent=2) + "\n")
         return str(screen.get("selection", "")).replace("\r\n", "\n").rstrip("\n")
-
-    def focused_pane(live: LiveKettle) -> int:
-        panes = live.json_ctl("list_panes").get("panes", [])
-        focused = [int(p["id"]) for p in panes if p.get("focused")]  # type: ignore[index]
-        if len(focused) != 1:
-            raise SystemExit(f"search-selection smoke: expected one focused pane: {panes}")
-        return focused[0]
 
     def pane_text_point(
         live: LiveKettle, pane: int, needle: str, *, at_end: bool = False
@@ -15377,7 +15354,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
 
     states: List[Dict[str, object]] = []
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
-        first_pane = focused_pane(live)
+        first_pane = focused_pane(live, "search-selection")
         if platform.system() == "Windows":
             fill = "; ".join(
                 f"Write-Output ('{row_marker[:12]}' + '{row_marker[12:]}{index}')"
@@ -15522,19 +15499,19 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         panes = live.json_ctl("list_panes").get("panes", [])
         second_pane = next(int(p["id"]) for p in panes if int(p["id"]) != first_pane)  # type: ignore[index]
         after_split = require_search(search_geometry(live, "after-split"), "after the split")
-        if focused_pane(live) != second_pane or after_split.get("target_pane") != second_pane:
+        if focused_pane(live, "search-selection") != second_pane or after_split.get("target_pane") != second_pane:
             raise SystemExit(
                 "search-selection smoke: the bar did not follow focus to the new split: "
-                f"focused={focused_pane(live)} target={after_split.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={after_split.get('target_pane')}"
             )
         left_x, left_y = pane_text_point(live, first_pane, f"{row_marker}2")
         live.ctl("send_mouse", params={"event": "click", "x": left_x, "y": left_y, "button": "left"})
         time.sleep(0.2)
         followed = require_search(search_geometry(live, "click-left-pane"), "after clicking the first pane")
-        if focused_pane(live) != first_pane or followed.get("target_pane") != first_pane:
+        if focused_pane(live, "search-selection") != first_pane or followed.get("target_pane") != first_pane:
             raise SystemExit(
                 "search-selection smoke: clicking the first split did not move focus and the bar: "
-                f"focused={focused_pane(live)} target={followed.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={followed.get('target_pane')}"
             )
         typed = live.json_ctl("dispatch_ui_key", {"keys": list(f"{row_marker}3")})
         if typed.get("open") is not True:
@@ -15562,10 +15539,10 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         live.ctl("send_mouse", params={"event": "click", "x": rx, "y": ry, "button": "left"})
         time.sleep(0.2)
         back = require_search(search_geometry(live, "click-right-pane"), "after clicking the second pane")
-        if focused_pane(live) != second_pane or back.get("target_pane") != second_pane:
+        if focused_pane(live, "search-selection") != second_pane or back.get("target_pane") != second_pane:
             raise SystemExit(
                 "search-selection smoke: clicking the second split did not move focus and the bar back: "
-                f"focused={focused_pane(live)} target={back.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={back.get('target_pane')}"
             )
 
         # 6. Kettle's shortcuts still work while the bar has the keyboard.
@@ -15592,10 +15569,10 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         live.json_ctl("dispatch_ui_key", {"keys": ["ctrl+shift+n"]})
         time.sleep(0.2)
         moved = require_search(search_geometry(live, "shortcut-focus"), "after Ctrl+Shift+N")
-        if focused_pane(live) != first_pane or moved.get("target_pane") != first_pane:
+        if focused_pane(live, "search-selection") != first_pane or moved.get("target_pane") != first_pane:
             raise SystemExit(
                 "search-selection smoke: Ctrl+Shift+N did not move focus and the bar: "
-                f"focused={focused_pane(live)} target={moved.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={moved.get('target_pane')}"
             )
 
         # 7. Esc closes the bar; the grid selection made under it survives.
@@ -15673,30 +15650,27 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "theme = TokyoNight Night",
-                "minimum-contrast = 0",
-                "cursor-blink = false",
-                "bell = visual",
-                "bell-flash-intensity = 0.5",
-                # The flash is motion Kettle starts on its own; measure it
-                # whatever the host's Reduce Motion says.
-                "reduce-motion = off",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 110",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "theme = TokyoNight Night",
+            "minimum-contrast = 0",
+            "cursor-blink = false",
+            "bell = visual",
+            "bell-flash-intensity = 0.5",
+            # The flash is motion Kettle starts on its own; measure it
+            # whatever the host's Reduce Motion says.
+            "reduce-motion = off",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 110",
+            "window-height = 30",
+        ],
     )
     extra_args = ["-e", "powershell.exe", "-NoLogo", "-NoProfile"] if platform.system() == "Windows" else []
 
@@ -15925,7 +15899,7 @@ def run_default_window_size(kettle: str, root: Path) -> Path:
             }
             log_file.touch(mode=0o600)
             log_file.chmod(0o600)
-        write_fixture_config(cfg, "\n".join(base + extra) + "\n")
+        write_fixture_config(cfg, base + extra)
         if diagnostic:
             cfg.chmod(0o600)
         started_ns = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW) if diagnostic else None
@@ -16011,24 +15985,21 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "paste-images = on",
-                "paste-image-preview = on",
-                "window-width = 92",
-                "window-height = 28",
-                "window-position-x = 80",
-                "window-position-y = 80",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "paste-images = on",
+            "paste-image-preview = on",
+            "window-width = 92",
+            "window-height = 28",
+            "window-position-x = 80",
+            "window-position-y = 80",
+        ],
     )
     fixture = out / "clipboard-fixture.png"
     write_image_receipt_fixture(fixture)
@@ -16243,24 +16214,21 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "paste-files = on",
-                "paste-video-preview = on",
-                "window-width = 92",
-                "window-height = 28",
-                "window-position-x = 80",
-                "window-position-y = 80",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "paste-files = on",
+            "paste-video-preview = on",
+            "window-width = 92",
+            "window-height = 28",
+            "window-position-x = 80",
+            "window-position-y = 80",
+        ],
     )
     fixtures = [out / "first-video.mp4", out / "second-video.webm"]
     fixture_override = os.environ.get("KETTLE_SMOKE_VIDEO_FIXTURES")
@@ -16635,19 +16603,16 @@ def run_hover_wheel(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 110",
-                "window-height = 34",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 110",
+            "window-height = 34",
+        ],
     )
     extra_args = AgentShellTarget().launch_args()
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
@@ -16678,27 +16643,24 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "shell = powershell.exe" if platform.system() == "Windows" else "shell = bash",
-                "language = en",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "ask-before-closing = always",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 110",
-                "window-height = 34",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "shell = powershell.exe" if platform.system() == "Windows" else "shell = bash",
+            "language = en",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "ask-before-closing = always",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 110",
+            "window-height = 34",
+        ],
     )
     extra_args = AgentShellTarget().launch_args()
     states: List[Dict[str, object]] = []
@@ -17253,22 +17215,19 @@ def run_selection_autoscroll(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "tab-bar-position = bottom",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 90",
-                "window-height = 28",
-                "window-position-x = 160",
-                "window-position-y = 160",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "tab-bar-position = bottom",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 90",
+            "window-height = 28",
+            "window-position-x = 160",
+            "window-position-y = 160",
+        ],
     )
     extra_args = (
         ["-e", "powershell.exe", "-NoLogo", "-NoProfile"]
@@ -17550,22 +17509,19 @@ def run_tearoff(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "detachable-tabs = true",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "tab-bar-position = top",
+            "detachable-tabs = true",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         events = EventStream(live, out / "events.ndjson")
@@ -17631,9 +17587,11 @@ def run_window_app_id(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "agent-server = full\nrecord = off\nrestore-session = false\n"
-        "update-policy = off\nshell-integration = false\nlogin-shell = false\n"
-        "ask-before-closing = never\n",
+        [
+            "agent-server = full", "record = off", "restore-session = false",
+            "update-policy = off", "shell-integration = false", "login-shell = false",
+            "ask-before-closing = never",
+        ],
     )
     with tempfile.TemporaryDirectory(prefix="kettle-app-id-") as temporary:
         scratch = Path(temporary)
@@ -17733,22 +17691,19 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "detachable-tabs = true",
-                "ask-before-closing = never",
-                "exit-action = close",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "tab-bar-position = top",
+            "detachable-tabs = true",
+            "ask-before-closing = never",
+            "exit-action = close",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_env=launch_env) as live:
         initial = live.json_ctl("list_tabs")
@@ -17934,21 +17889,18 @@ def run_tab_title(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 220",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "tab-bar-position = top",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 220",
+            "window-height = 30",
+        ],
     )
     nested = out / "fixture" / "Repos" / "SPI-1" / "platform"
     nested.mkdir(parents=True, exist_ok=True)
@@ -18263,49 +18215,45 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
         cfg = position_out / "config"
         write_fixture_config(
             cfg,
-            "\n".join(
-                [
-                    "agent-server = full",
-                    *(["shell = /bin/sh", "login-shell = false", "shell-integration = false"]
-                      if platform.system() != "Windows" else []),
-                    "tab-bar = always",
-                    "tab-bar-position = top",
-                    "status-bar = off",
-                    "show-titlebar = true",
-                    f"title-at-bottom = {str(title_at_bottom).lower()}",
-                    "title-hide-sizetext = true",
-                    "icon-bell = false",
-                    "scrollbar = never",
-                    "padding-x = 8",
-                    "padding-y = 8",
-                    "handle-size = 1",
-                    "unfocused-split-opacity = 1.0",
-                    "inactive-color-offset = 1.0",
-                    "inactive-bg-color-offset = 1.0",
-                    # This scenario samples exact RGBA. `background-opacity`
-                    # defaults to 0.86 on macOS and Windows, which lands every
-                    # sampled pixel at alpha 219 instead of 255, so the grid
-                    # edge can never match its expected colour. docs/CONFIG.md
-                    # names these two keys as the way to get a fully opaque
-                    # window; the dimming keys above are not enough.
-                    "background-opacity = 1.0",
-                    "window-blur = false",
-                    "restore-session = false",
-                    "update-check = false",
-                    f"title-transmit-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['transmit']}",
-                    f"title-receive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['receive']}",
-                    f"title-inactive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['inactive']}",
-                    "title-transmit-fg-color = #ffffff",
-                    "title-receive-fg-color = #ffffff",
-                    "title-inactive-fg-color = #ffffff",
-                    f"background = {SPLIT_TITLEBAR_COLOR_HEX['grid']}",
-                    "foreground = #f4f4f4",
-                    "window-width = 240",
-                    "window-height = 60",
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
+            [
+                "agent-server = full",
+                *(["shell = /bin/sh", "login-shell = false", "shell-integration = false"]
+                  if platform.system() != "Windows" else []),
+                "tab-bar = always",
+                "tab-bar-position = top",
+                "status-bar = off",
+                "show-titlebar = true",
+                f"title-at-bottom = {str(title_at_bottom).lower()}",
+                "title-hide-sizetext = true",
+                "icon-bell = false",
+                "scrollbar = never",
+                "padding-x = 8",
+                "padding-y = 8",
+                "handle-size = 1",
+                "unfocused-split-opacity = 1.0",
+                "inactive-color-offset = 1.0",
+                "inactive-bg-color-offset = 1.0",
+                # This scenario samples exact RGBA. `background-opacity`
+                # defaults to 0.86 on macOS and Windows, which lands every
+                # sampled pixel at alpha 219 instead of 255, so the grid
+                # edge can never match its expected colour. docs/CONFIG.md
+                # names these two keys as the way to get a fully opaque
+                # window; the dimming keys above are not enough.
+                "background-opacity = 1.0",
+                "window-blur = false",
+                "restore-session = false",
+                "update-check = false",
+                f"title-transmit-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['transmit']}",
+                f"title-receive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['receive']}",
+                f"title-inactive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['inactive']}",
+                "title-transmit-fg-color = #ffffff",
+                "title-receive-fg-color = #ffffff",
+                "title-inactive-fg-color = #ffffff",
+                f"background = {SPLIT_TITLEBAR_COLOR_HEX['grid']}",
+                "foreground = #f4f4f4",
+                "window-width = 240",
+                "window-height = 60",
+            ],
         )
         run_evidence = run_split_titlebar_position(
             kettle,
@@ -18333,21 +18281,18 @@ def run_zoom_keybind(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "font-size = 13",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "font-size = 13",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
 
     def font_size(geo: Dict[str, object]) -> float:
@@ -18438,29 +18383,19 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "font-size = 13",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "font-size = 13",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
-
-    def focused_pane(live: LiveKettle) -> int:
-        panes = live.json_ctl("list_panes").get("panes", [])
-        focused = [int(p["id"]) for p in panes if p.get("focused")]  # type: ignore[index]
-        if len(focused) != 1:
-            raise SystemExit(f"alt-arrow-zoom smoke: expected one focused pane: {panes}")
-        return focused[0]
 
     def dispatch(live: LiveKettle, label: str, key: str) -> Dict[str, object]:
         result = live.json_ctl("dispatch_keybind", {"logical": key, "mods": "alt"})
@@ -18502,7 +18437,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
             return out
 
-        first = focused_pane(live)
+        first = focused_pane(live, "alt-arrow-zoom")
         for key in ("left", "right", "up", "down"):
             result = dispatch(live, f"single-pane-{key}", key)
             expect_fallthrough(result, f"single pane Alt+{key}")
@@ -18516,30 +18451,30 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             time.sleep(0.1)
         else:
             raise SystemExit("alt-arrow-zoom smoke: split did not produce two panes")
-        second = focused_pane(live)
+        second = focused_pane(live, "alt-arrow-zoom")
         if second == first:
             raise SystemExit("alt-arrow-zoom smoke: split_right did not focus the new pane")
 
         result = dispatch(live, "split-left", "left")
         expect_dispatched(result, "unzoomed Alt+Left", "FocusLeft")
-        if focused_pane(live) != first:
+        if focused_pane(live, "alt-arrow-zoom") != first:
             raise SystemExit("alt-arrow-zoom smoke: Alt+Left did not focus the left pane")
         analysis["steps"].append({"label": "split-left", "dispatch": result})
 
         result = dispatch(live, "split-left-edge", "left")
         expect_fallthrough(result, "outer-edge Alt+Left")
-        if focused_pane(live) != first:
+        if focused_pane(live, "alt-arrow-zoom") != first:
             raise SystemExit("alt-arrow-zoom smoke: an outer-edge chord moved focus")
         analysis["steps"].append({"label": "split-left-edge", "dispatch": result})
 
         for zoom_action in ("toggle_zoom", "scaled_zoom"):
             live.json_ctl("perform_action", {"action": zoom_action})
             time.sleep(0.15)
-            zoomed_focus = focused_pane(live)
+            zoomed_focus = focused_pane(live, "alt-arrow-zoom")
             for key in ("left", "right", "up", "down"):
                 result = dispatch(live, f"{zoom_action}-{key}", key)
                 expect_fallthrough(result, f"{zoom_action} Alt+{key}")
-                if focused_pane(live) != zoomed_focus:
+                if focused_pane(live, "alt-arrow-zoom") != zoomed_focus:
                     raise SystemExit(
                         f"alt-arrow-zoom smoke: {zoom_action} Alt+{key} changed focus"
                     )
@@ -18550,7 +18485,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             time.sleep(0.15)
             result = dispatch(live, f"after-{zoom_action}-right", "right")
             expect_dispatched(result, f"after {zoom_action} Alt+Right", "FocusRight")
-            if focused_pane(live) != second:
+            if focused_pane(live, "alt-arrow-zoom") != second:
                 raise SystemExit(
                     f"alt-arrow-zoom smoke: leaving {zoom_action} did not restore focus moves"
                 )
@@ -18664,23 +18599,20 @@ def run_dock_menu(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "language = en",
-                "shell = /bin/sh",
-                "login-shell = false",
-                "shell-integration = false",
-                "window-title-format = Kettle Dock smoke fixture",
-                "text-renderer = grid",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "window-width = 90",
-                "window-height = 24",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "language = en",
+            "shell = /bin/sh",
+            "login-shell = false",
+            "shell-integration = false",
+            "window-title-format = Kettle Dock smoke fixture",
+            "text-renderer = grid",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "window-width = 90",
+            "window-height = 24",
+        ],
     )
 
     def running_kettles() -> List[str]:
@@ -18941,22 +18873,19 @@ def run_line_edit_chords(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "scrollback = 2000",
-                "window-width = 100",
-                "window-height = 30",
-                "search-case-sensitive = always",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "scrollback = 2000",
+            "window-width = 100",
+            "window-height = 30",
+            "search-case-sensitive = always",
+        ],
     )
 
     # The word delete has to be the difference between a match and no match:
@@ -19088,10 +19017,12 @@ def _run_update_toast_fixture(kettle: str, out: Path, fixture: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "agent-server = full\ntab-bar = always\nrestore-session = false\n"
-        "update-policy = notify\nupdate-check-interval-hours = 24\n"
-        "window-width = 100\nwindow-height = 24\nreduce-motion = on\n"
-        "shell = /bin/sh\nlogin-shell = false\nshell-integration = false\nask-before-closing = never\n"
+        [
+            "agent-server = full", "tab-bar = always", "restore-session = false",
+            "update-policy = notify", "update-check-interval-hours = 24",
+            "window-width = 100", "window-height = 24", "reduce-motion = on",
+            "shell = /bin/sh", "login-shell = false", "shell-integration = false", "ask-before-closing = never",
+        ],
     )
     env = {"XDG_CONFIG_HOME": str(xdg), "XDG_STATE_HOME": str(fixture / "state")}
     native_redock = (platform.system() == "Linux" and os.environ.get("DISPLAY")
@@ -19388,25 +19319,22 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = off",
-                "status-bar = off",
-                "scrollbar = never",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                # The oracle reads exact channels, so the window has to be
-                # opaque; `background-opacity` defaults to 0.86 on macOS.
-                "background-opacity = 1.0",
-                "window-blur = false",
-                "window-width = 40",
-                "window-height = 10",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = off",
+            "status-bar = off",
+            "scrollbar = never",
+            "restore-session = false",
+            "update-check = false",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            # The oracle reads exact channels, so the window has to be
+            # opaque; `background-opacity` defaults to 0.86 on macOS.
+            "background-opacity = 1.0",
+            "window-blur = false",
+            "window-width = 40",
+            "window-height = 10",
+        ],
     )
 
     bullet = "\u23fa"
@@ -19545,8 +19473,10 @@ def run_cpu_idle(kettle: str, out: Path) -> None:
     cfg = out / "cpu-idle.cfg"
     write_fixture_config(
         cfg,
-        "renderer = cpu\nrestore-session = false\nrecord = false\n"
-        "check-for-updates = false\nstatus-bar = off\ncursor-blink = false\n",
+        [
+            "renderer = cpu", "restore-session = false", "record = false",
+            "check-for-updates = false", "status-bar = off", "cursor-blink = false",
+        ],
     )
     log = out / "cpu-idle.log"
     with LiveKettle(
@@ -19607,25 +19537,22 @@ def run_steady_uploads(kettle: str, root: Path, screenshots_only: bool = False) 
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "renderer = gpu",
-                "agent-server = full",
-                "restore-session = false",
-                "update-check = false",
-                "status-bar = off",
-                # A short interval gives phase B about ten blink edges.
-                "cursor-blink = true",
-                "cursor-blink-interval = 200",
-                "cursor-blink-timeout = 0",
-                # This counts the GPU blink's frames. On macOS an idle window
-                # would hand its blink to the window server and present none.
-                "macos-cursor-blink-layer = false",
-                "window-width = 100",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "renderer = gpu",
+            "agent-server = full",
+            "restore-session = false",
+            "update-check = false",
+            "status-bar = off",
+            # A short interval gives phase B about ten blink edges.
+            "cursor-blink = true",
+            "cursor-blink-interval = 200",
+            "cursor-blink-timeout = 0",
+            # This counts the GPU blink's frames. On macOS an idle window
+            # would hand its blink to the window server and present none.
+            "macos-cursor-blink-layer = false",
+            "window-width = 100",
+            "window-height = 30",
+        ],
     )
     keys = ("frames_presented", "buffer_writes", "buffer_bytes", "texture_writes", "text_prepares",
             "skipped_writes", "mapped_writes", "chrome_prepares")
@@ -19808,33 +19735,6 @@ finally:
 """
 
 
-def macos_shift_arrow(key_code: int) -> None:
-    """Post one real Shift+Arrow press and release at the HID tap."""
-    import ctypes
-
-    core_graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-    core_foundation = ctypes.CDLL(
-        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-    )
-    core_graphics.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
-    core_graphics.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
-    core_graphics.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-    core_graphics.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-    core_graphics.CGPreflightPostEventAccess.restype = ctypes.c_bool
-    core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
-    if not core_graphics.CGPreflightPostEventAccess():
-        raise SystemExit("program-keys smoke: grant Accessibility access to the invoking terminal")
-    shift = 0x20000  # kCGEventFlagMaskShift
-    for down in (True, False):
-        event = core_graphics.CGEventCreateKeyboardEvent(None, key_code, down)
-        if not event:
-            raise SystemExit("program-keys smoke: CGEventCreateKeyboardEvent failed")
-        core_graphics.CGEventSetFlags(event, shift)
-        core_graphics.CGEventPost(0, event)
-        core_foundation.CFRelease(event)
-        time.sleep(0.05)
-
-
 ZOOMED_KEYS_RECORDER = r"""
 import os, sys, termios, tty
 
@@ -19947,17 +19847,14 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "restore-session = false",
-                "update-check = false",
-                "theme = TokyoNight Night",
-                "light-theme = TokyoNight Day",
-                "dark-theme = TokyoNight Night",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "restore-session = false",
+            "update-check = false",
+            "theme = TokyoNight Night",
+            "light-theme = TokyoNight Day",
+            "dark-theme = TokyoNight Night",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(COLOR_SCHEME_RECORDER)
@@ -20029,16 +19926,13 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
     cfg = fixture / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "language = en",
-                "restore-session = false",
-                "update-check = false",
-                "theme = TokyoNight Night",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "language = en",
+            "restore-session = false",
+            "update-check = false",
+            "theme = TokyoNight Night",
+        ],
     )
 
     def theme(live: LiveKettle) -> str:
@@ -20198,9 +20092,7 @@ def run_remote_links(kettle: str, root: Path) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     cfg = out / "config"
     write_fixture_config(
-        cfg,
-        "\n".join(["agent-server = full", "restore-session = false", "update-check = false"])
-        + "\n"
+        cfg, ["agent-server = full", "restore-session = false", "update-check = false"]
     )
     missing = f"/tmp/kettle-links-smoke-{os.getpid()}/nothing.txt"
     tmux = shutil.which("tmux")
@@ -20389,9 +20281,7 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
     out.mkdir(parents=True, exist_ok=True)
     cfg = out / "config"
     write_fixture_config(
-        cfg,
-        "\n".join(["agent-server = full", "restore-session = false", "update-check = false"])
-        + "\n"
+        cfg, ["agent-server = full", "restore-session = false", "update-check = false"]
     )
     markers = ("KETTLE_RAW_PASTE_ONE", "KETTLE_RAW_PASTE_TWO")
     text = "".join(f"printf '\\n%s\\n' {m}\n" for m in markers)
@@ -20492,18 +20382,15 @@ def run_program_keys(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(PROGRAM_KEYS_RECORDER)
@@ -20516,13 +20403,6 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         if len(hits) != 1:
             raise SystemExit(f"program-keys smoke: expected one focused pane: {panes}")
         return hits[0]
-
-    def wait_screen(live: LiveKettle, pane: object, needle: str) -> None:
-        deadline = time.monotonic() + 15.0
-        while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
-            if time.monotonic() > deadline:
-                raise SystemExit(f"program-keys smoke: never saw {needle!r}")
-            time.sleep(0.1)
 
     def dispatch(live: LiveKettle, label: str) -> Dict[str, object]:
         result = live.json_ctl("dispatch_keybind", {"logical": "left", "mods": "shift"})
@@ -20544,13 +20424,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
     native = platform.system() == "Darwin"
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         if native:
-            focus_live_kettle_window(live)
-            deadline = time.monotonic() + 10.0
-            while live.json_ctl("ui_geometry").get("window_focused") is not True:
-                if time.monotonic() > deadline:
-                    live.screenshot(out / "focus-failed.png")
-                    raise SystemExit("program-keys smoke: the window never took focus")
-                time.sleep(0.1)
+            focus_native_window(live, out, "program-keys")
         live.json_ctl("perform_action", {"action": "split_right"})
         deadline = time.monotonic() + 10.0
         while len(live.json_ctl("list_panes").get("panes", [])) != 2:
@@ -20560,7 +20434,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         time.sleep(1.0)
         pane = focused(live).get("id")
         live.ctl("send_text", params={"pane": pane, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_screen(live, pane, "RECORDING-OWNED")
+        wait_for_pane_text(live, pane, "RECORDING-OWNED", "program-keys")
         time.sleep(0.3)
 
         owned = dispatch(live, "owned")
@@ -20570,7 +20444,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         if native:
             require_window_focus(live, "owned")
             before = cols(live)
-            macos_shift_arrow(123)
+            macos_chord(123, 0x20000, "program-keys smoke")  # Shift+Left
             time.sleep(0.8)
             recorded = log.read_bytes()
             after = cols(live)
@@ -20581,7 +20455,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
                 raise SystemExit(f"program-keys smoke: the split moved while the program owned the key: {before} -> {after}")
 
         live.ctl("send_text", params={"pane": pane, "text": "p"})
-        wait_screen(live, pane, "RECORDING-PLAIN")
+        wait_for_pane_text(live, pane, "RECORDING-PLAIN", "program-keys")
         time.sleep(0.3)
         plain = dispatch(live, "plain")
         if plain.get("dispatched") is not True or plain.get("action") != "ResizeLeft":
@@ -20591,7 +20465,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             require_window_focus(live, "plain")
             marker = len(log.read_bytes())
             before = cols(live)
-            macos_shift_arrow(123)
+            macos_chord(123, 0x20000, "program-keys smoke")  # Shift+Left
             time.sleep(0.8)
             after = cols(live)
             tail = log.read_bytes()[marker:]
@@ -20625,18 +20499,15 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(ZOOMED_KEYS_RECORDER)
@@ -20656,23 +20527,9 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             ):
                 focus_chords.append((key, mods, action))
 
-    def focused(live: LiveKettle) -> object:
-        panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
-        hits = [p.get("id") for p in panes if p.get("focused")]
-        if len(hits) != 1:
-            raise SystemExit(f"zoomed-layout-keys smoke: expected one focused pane: {panes}")
-        return hits[0]
-
     def visible_panes(live: LiveKettle) -> int:
         # The active tab's visible layout: one pane while zoomed.
         return len(live.json_ctl("ui_geometry").get("panes", []))  # type: ignore[arg-type]
-
-    def wait_screen(live: LiveKettle, pane: object, needle: str) -> None:
-        deadline = time.monotonic() + 15.0
-        while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
-            if time.monotonic() > deadline:
-                raise SystemExit(f"zoomed-layout-keys smoke: never saw {needle!r}")
-            time.sleep(0.1)
 
     steps: List[Dict[str, object]] = []
 
@@ -20693,13 +20550,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
 
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         if macos:
-            focus_live_kettle_window(live)
-            deadline = time.monotonic() + 10.0
-            while live.json_ctl("ui_geometry").get("window_focused") is not True:
-                if time.monotonic() > deadline:
-                    live.screenshot(out / "focus-failed.png")
-                    raise SystemExit("zoomed-layout-keys smoke: the window never took focus")
-                time.sleep(0.1)
+            focus_native_window(live, out, "zoomed-layout-keys")
         live.json_ctl("perform_action", {"action": "split_right"})
         deadline = time.monotonic() + 10.0
         while visible_panes(live) != 2:
@@ -20707,9 +20558,9 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
                 raise SystemExit("zoomed-layout-keys smoke: the split never appeared")
             time.sleep(0.1)
         time.sleep(1.0)
-        owner = focused(live)
+        owner = focused_pane(live, "zoomed-layout-keys")
         live.ctl("send_text", params={"pane": owner, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_screen(live, owner, "ZOOMKEYS-KITTY")
+        wait_for_pane_text(live, owner, "ZOOMKEYS-KITTY", "zoomed-layout-keys")
         time.sleep(0.3)
 
         # Unzoomed, the owner is the right pane: the cycling chords and the
@@ -20719,16 +20570,16 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
         for key, mods, action in focus_chords:
             result = dispatch(live, f"split-{mods}-{key}", key, mods)
             if key in ("right", "up", "down"):
-                if result.get("terminal_fallthrough") is not True or focused(live) != owner:
+                if result.get("terminal_fallthrough") is not True or focused_pane(live, "zoomed-layout-keys") != owner:
                     raise SystemExit(f"zoomed-layout-keys smoke: edge {mods}+{key} must reach the program: {result}")
                 continue
             if result.get("dispatched") is not True or result.get("action") != action:
                 raise SystemExit(f"zoomed-layout-keys smoke: unzoomed {mods}+{key} must run {action}: {result}")
-            if focused(live) != owner:
+            if focused_pane(live, "zoomed-layout-keys") != owner:
                 live.json_ctl("perform_action", {"action": "focus_next"})
-                if focused(live) != owner:
+                if focused_pane(live, "zoomed-layout-keys") != owner:
                     live.json_ctl("perform_action", {"action": "focus_prev"})
-            if focused(live) != owner:
+            if focused_pane(live, "zoomed-layout-keys") != owner:
                 raise SystemExit("zoomed-layout-keys smoke: could not return focus to the owner")
 
         live.json_ctl("perform_action", {"action": "toggle_zoom"})
@@ -20743,7 +20594,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             result = dispatch(live, f"zoomed-kitty-{mods}-{key}", key, mods)
             if result.get("terminal_fallthrough") is not True or result.get("dispatched") is not False:
                 raise SystemExit(f"zoomed-layout-keys smoke: zoomed {mods}+{key} must reach the program: {result}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit(f"zoomed-layout-keys smoke: zoomed {mods}+{key} changed focus or zoom")
 
         # The owner's report: Codex in a zoomed split shows "shift+← to
@@ -20756,13 +20607,13 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             if live.json_ctl("ui_geometry").get("window_focused") is not True:
                 raise SystemExit("zoomed-layout-keys smoke: zoomed Shift+Left: the window lost focus")
             marker = len(log.read_bytes())
-            macos_shift_arrow(123)
+            macos_chord(123, 0x20000, "zoomed-layout-keys smoke")  # Shift+Left
             time.sleep(0.8)
             got = log.read_bytes()[marker:]
             steps.append({"label": "zoomed-kitty-shift-left-native", "recorded": got.hex()})
             if b"\x1b[1;2D" not in got:
                 raise SystemExit(f"zoomed-layout-keys smoke: a real Shift+Left never reached the program: {got!r}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit("zoomed-layout-keys smoke: a native Shift+Left changed focus or zoom")
 
         if macos:
@@ -20772,19 +20623,19 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             steps.append({"label": "zoomed-kitty-native", "recorded": got.hex()})
             if not re.search(rb"\x1b\[110(:78)?;6u", got):
                 raise SystemExit(f"zoomed-layout-keys smoke: Ctrl+Shift+N never reached the program: {got!r}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit("zoomed-layout-keys smoke: a native Ctrl+Shift+N changed focus or zoom")
 
         # Zoomed, legacy encoding: the chords would arrive as other keys, so
         # they stay Kettle's, and do nothing.
         live.ctl("send_text", params={"pane": owner, "text": "l"})
-        wait_screen(live, owner, "ZOOMKEYS-LEGACY")
+        wait_for_pane_text(live, owner, "ZOOMKEYS-LEGACY", "zoomed-layout-keys")
         time.sleep(0.3)
         for key, mods, action in focus_chords:
             result = dispatch(live, f"zoomed-legacy-{mods}-{key}", key, mods)
             if result.get("terminal_fallthrough") is not False or result.get("action") != action:
                 raise SystemExit(f"zoomed-layout-keys smoke: legacy {mods}+{key} must stay Kettle's: {result}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit(f"zoomed-layout-keys smoke: legacy {mods}+{key} changed focus or zoom")
 
         if macos:
@@ -20794,7 +20645,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             steps.append({"label": "zoomed-legacy-native", "recorded": got.hex()})
             if got:
                 raise SystemExit(f"zoomed-layout-keys smoke: legacy Ctrl+Shift+N leaked bytes: {got!r}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit("zoomed-layout-keys smoke: legacy Ctrl+Shift+N changed focus or zoom")
 
         # The way out of zoom is always Kettle's.
@@ -20825,38 +20676,21 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(FOCUS_REPORTS_RECORDER)
     log = out / "recorded.bin"
     log.write_bytes(b"")
     steps: List[Dict[str, object]] = []
-
-    def focused(live: LiveKettle) -> object:
-        panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
-        hits = [p.get("id") for p in panes if p.get("focused")]
-        if len(hits) != 1:
-            raise SystemExit(f"pane-focus-reports smoke: expected one focused pane: {panes}")
-        return hits[0]
-
-    def wait_screen(live: LiveKettle, pane: object, needle: str) -> None:
-        deadline = time.monotonic() + 15.0
-        while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
-            if time.monotonic() > deadline:
-                raise SystemExit(f"pane-focus-reports smoke: never saw {needle!r}")
-            time.sleep(0.1)
 
     def step(live: LiveKettle, label: str, action: str, expected: bytes) -> None:
         marker = len(log.read_bytes())
@@ -20875,23 +20709,17 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
             if time.monotonic() > deadline:
                 if platform.system() != "Darwin":
                     raise SystemExit("pane-focus-reports smoke: the window never took focus")
-                focus_live_kettle_window(live)
-                deadline = time.monotonic() + 10.0
-                while live.json_ctl("ui_geometry").get("window_focused") is not True:
-                    if time.monotonic() > deadline:
-                        live.screenshot(out / "focus-failed.png")
-                        raise SystemExit("pane-focus-reports smoke: the window never took focus")
-                    time.sleep(0.1)
+                focus_native_window(live, out, "pane-focus-reports")
                 break
             time.sleep(0.1)
-        first = focused(live)
+        first = focused_pane(live, "pane-focus-reports")
         live.ctl("send_text", params={"pane": first, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_screen(live, first, "FOCUSREC-READY")
+        wait_for_pane_text(live, first, "FOCUSREC-READY", "pane-focus-reports")
         time.sleep(0.5)
         log.write_bytes(b"")
         step(live, "split away", "split_right", b"\x1b[O")
         step(live, "focus back", "focus_prev", b"\x1b[I")
-        if focused(live) != first:
+        if focused_pane(live, "pane-focus-reports") != first:
             raise SystemExit("pane-focus-reports smoke: focus_prev did not return to the recorder")
         step(live, "zoom", "toggle_zoom", b"")
         step(live, "unzoom", "toggle_zoom", b"")
@@ -20945,24 +20773,21 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                # A split gives every pane a titlebar and a single pane has
-                # none, so the survivor only returns to its exact starting rows
-                # if the inset is given back too.
-                "show-titlebar = true",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 40",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            # A split gives every pane a titlebar and a single pane has
+            # none, so the survivor only returns to its exact starting rows
+            # if the inset is given back too.
+            "show-titlebar = true",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 40",
+        ],
     )
 
     def panes_of(live: LiveKettle) -> List[Dict[str, object]]:
@@ -21135,21 +20960,18 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "font-size = 13",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "font-size = 13",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
 
     # One real gesture's worth of motion: ~0.08 of a detent per event, which is
@@ -21369,46 +21191,42 @@ def main() -> int:
             print("repository provenance timeout probe handshake failed", file=sys.stderr)
             return 2
         return _repository_provenance_timeout_probe(sys.argv[2:])
+    smokes: Dict[str, Callable[..., Path]] = {
+        "tab-title": run_tab_title,
+        "tearoff": run_tearoff,
+        "split-titlebar": run_split_titlebar,
+        "split-exit-resize": run_split_exit_resize,
+        "program-keys": run_program_keys,
+        "color-scheme": run_color_scheme,
+        "theme-picker": run_theme_picker,
+        "remote-links": run_remote_links,
+        "raw-paste": run_raw_paste,
+        "steady-uploads": run_steady_uploads,
+        "text-presentation": run_text_presentation,
+        "update-toast": run_update_toast,
+        "zoom-keybind": run_zoom_keybind,
+        "line-edit-chords": run_line_edit_chords,
+        "alt-arrow-zoom": run_alt_arrow_zoom,
+        "zoomed-layout-keys": run_zoomed_layout_keys,
+        "pane-focus-reports": run_pane_focus_reports,
+        "search-selection": run_search_selection,
+        "bell-flash": run_bell_flash,
+        "default-window-size": run_default_window_size,
+        "dock-menu": run_dock_menu,
+        "underline": run_underline,
+        "agent-tui": run_agent_tui,
+        "search-history": run_search_history,
+        "image-paste-receipt": run_image_paste_receipt,
+        "video-paste-receipt": run_video_paste_receipt,
+        "interaction": run_interaction,
+        "selection-autoscroll": run_selection_autoscroll,
+        "hover-wheel": run_hover_wheel,
+        "window-app-id": run_window_app_id,
+        "window-close-isolation": run_window_close_isolation,
+        "touchpad-scroll": run_touchpad_scroll,
+    }
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "case",
-        choices=[
-            "tab-title",
-            "tearoff",
-            "split-titlebar",
-            "split-exit-resize",
-            "program-keys",
-            "color-scheme",
-            "theme-picker",
-            "remote-links",
-            "raw-paste",
-            "steady-uploads",
-            "text-presentation",
-            "update-toast",
-            "zoom-keybind",
-            "line-edit-chords",
-            "alt-arrow-zoom",
-            "zoomed-layout-keys",
-            "pane-focus-reports",
-            "search-selection",
-            "bell-flash",
-            "default-window-size",
-            "dock-menu",
-            "underline",
-            "agent-tui",
-            "search-history",
-            "image-paste-receipt",
-            "video-paste-receipt",
-            "interaction",
-            "selection-autoscroll",
-            "hover-wheel",
-            "window-app-id",
-            "window-close-isolation",
-            "touchpad-scroll",
-            "session-check",
-            "self-test",
-        ],
-    )
+    parser.add_argument("case", choices=[*smokes, "session-check", "self-test"])
     kettle_source = parser.add_mutually_exclusive_group()
     kettle_source.add_argument(
         "--kettle", default=os.environ.get("KETTLE_BIN", "kettle")
@@ -21526,68 +21344,12 @@ def main() -> int:
         root.mkdir(parents=True, exist_ok=True)
     else:
         root = create_default_diagnostic_root()
-    if args.case == "tab-title":
-        out = run_tab_title(args.kettle, root)
-        print(f"tab-title smoke: OK artifacts={out}")
-    if args.case == "tearoff":
-        out = run_tearoff(args.kettle, root)
-        print(f"tearoff smoke: OK artifacts={out}")
-    if args.case == "split-titlebar":
-        out = run_split_titlebar(args.kettle, root)
-        print(f"split-titlebar smoke: OK artifacts={out}")
-    if args.case == "text-presentation":
-        if platform.system() == "Windows":
-            print("text-presentation smoke: skipped (no `sh` on native Windows)")
-        else:
-            out = run_text_presentation(args.kettle, root)
-            print(f"text-presentation smoke: OK artifacts={out}")
-    if args.case == "update-toast":
-        if platform.system() == "Windows":
-            print("update-toast smoke: skipped (Unix cache-lock fixture)")
-        else:
-            out = run_update_toast(args.kettle, root)
-            print(f"update-toast smoke: OK artifacts={out}")
-    if args.case == "split-exit-resize":
-        out = run_split_exit_resize(args.kettle, root)
-        print(f"split-exit-resize smoke: OK artifacts={out}")
-    if args.case == "steady-uploads":
-        out = run_steady_uploads(args.kettle, root, args.screenshots_only)
-        if sys.platform.startswith("linux"):
-            run_cpu_idle(args.kettle, out)
-        print(f"steady-uploads smoke: OK artifacts={out}")
-    if args.case == "program-keys":
-        out = run_program_keys(args.kettle, root)
-        print(f"program-keys smoke: OK artifacts={out}")
-    if args.case == "color-scheme":
-        out = run_color_scheme(args.kettle, root)
-        print(f"color-scheme smoke: OK artifacts={out}")
-    if args.case == "theme-picker":
-        out = run_theme_picker(args.kettle, root)
-        print(f"theme-picker smoke: OK artifacts={out}")
-    if args.case == "remote-links":
-        out = run_remote_links(args.kettle, root)
-        print(f"remote-links smoke: OK artifacts={out}")
-    if args.case == "raw-paste":
-        out = run_raw_paste(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"raw-paste smoke: OK artifacts={out}")
-    if args.case == "zoom-keybind":
-        out = run_zoom_keybind(args.kettle, root)
-        print(f"zoom-keybind smoke: OK artifacts={out}")
-    if args.case == "line-edit-chords":
-        out = run_line_edit_chords(args.kettle, root)
-        print(f"line-edit-chords smoke: OK artifacts={out}")
-    if args.case == "alt-arrow-zoom":
-        out = run_alt_arrow_zoom(args.kettle, root)
-        print(f"alt-arrow-zoom smoke: OK artifacts={out}")
-    if args.case == "zoomed-layout-keys":
-        out = run_zoomed_layout_keys(args.kettle, root)
-        print(f"zoomed-layout-keys smoke: OK artifacts={out}")
-    if args.case == "pane-focus-reports":
-        out = run_pane_focus_reports(args.kettle, root)
-        print(f"pane-focus-reports smoke: OK artifacts={out}")
-    if args.case == "dock-menu":
-        out = run_dock_menu(args.kettle, root)
-        print(f"dock-menu smoke: OK artifacts={out}")
+    if platform.system() == "Windows" and args.case == "text-presentation":
+        print("text-presentation smoke: skipped (no `sh` on native Windows)")
+        return 0
+    if platform.system() == "Windows" and args.case == "update-toast":
+        print("update-toast smoke: skipped (Unix cache-lock fixture)")
+        return 0
     if args.case == "underline":
         missing = missing_commands("git", "delta", "less")
         if missing:
@@ -21595,48 +21357,18 @@ def main() -> int:
                 "underline-scroll smoke: cannot run "
                 f"({', '.join(missing)} not found)"
             )
-        else:
-            out = run_underline(args.kettle, root)
-            print(f"underline-scroll smoke: OK artifacts={out}")
-    if args.case == "agent-tui":
+    if args.case == "steady-uploads":
+        out = run_steady_uploads(args.kettle, root, args.screenshots_only)
+        if sys.platform.startswith("linux"):
+            run_cpu_idle(args.kettle, out)
+    elif args.case == "agent-tui":
         out = run_agent_tui(args.kettle, root, shell_target)
-        print(f"agent-tui smoke: OK artifacts={out}")
-    if args.case == "search-history":
-        out = run_search_history(args.kettle, root)
-        print(f"search-history smoke: OK artifacts={out}")
-    if args.case == "search-selection":
-        out = run_search_selection(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"search-selection smoke: OK artifacts={out}")
-    if args.case == "bell-flash":
-        out = run_bell_flash(args.kettle, root)
-        print(f"bell-flash smoke: OK artifacts={out}")
-    if args.case == "default-window-size":
-        out = run_default_window_size(args.kettle, root)
-        print(f"default-window-size smoke: OK artifacts={out}")
-    if args.case == "image-paste-receipt":
-        out = run_image_paste_receipt(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"image-paste-receipt smoke: OK artifacts={out}")
-    if args.case == "video-paste-receipt":
-        out = run_video_paste_receipt(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"video-paste-receipt smoke: OK artifacts={out}")
-    if args.case == "interaction":
-        out = run_interaction(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"interaction smoke: OK artifacts={out}")
-    if args.case == "selection-autoscroll":
-        out = run_selection_autoscroll(args.kettle, root)
-        print(f"selection-autoscroll smoke: OK artifacts={out}")
-    if args.case == "hover-wheel":
-        out = run_hover_wheel(args.kettle, root)
-        print(f"hover-wheel smoke: OK artifacts={out}")
-    if args.case == "window-close-isolation":
-        out = run_window_close_isolation(args.kettle, root)
-        print(f"window-close-isolation smoke: OK artifacts={out}")
-    if args.case == "window-app-id":
-        out = run_window_app_id(args.kettle, root)
-        print(f"window-app-id smoke: OK artifacts={out}")
-    if args.case == "touchpad-scroll":
-        out = run_touchpad_scroll(args.kettle, root)
-        print(f"touchpad-scroll smoke: OK artifacts={out}")
+    elif args.case in clipboard_cases:
+        out = smokes[args.case](args.kettle, root, isolated_clipboard=args.isolated_clipboard)
+    else:
+        out = smokes[args.case](args.kettle, root)
+    label = "underline-scroll" if args.case == "underline" else args.case
+    print(f"{label} smoke: OK artifacts={out}")
     return 0
 
 
