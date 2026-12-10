@@ -397,8 +397,7 @@ impl OutlinePipeline {
         });
     }
 
-    /// The instances the last upload left in the GPU buffer, read back from
-    /// the retained copy. `None` when that copy does not cover them.
+    /// As [`crate::quad::QuadPipeline::uploaded`], for outlines.
     pub(crate) fn uploaded(&self) -> Option<impl Iterator<Item = OutlineInstance> + '_> {
         const SIZE: usize = std::mem::size_of::<OutlineInstance>();
         let bytes = self
