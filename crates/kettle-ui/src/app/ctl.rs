@@ -2072,7 +2072,8 @@ impl App {
         )
     }
 
-    /// `resize_window`: request a live OS-window client-area resize. The real
+    /// `resize_window`: request a live OS-window client-area resize, no larger
+    /// than the window's renderer can draw and present. The real
     /// `WindowEvent::Resized` path applies renderer/surface/PTY grid changes.
     pub(super) fn ctl_resize_window(
         &mut self,
@@ -2124,8 +2125,17 @@ impl App {
         let Some(window) = target.window.clone() else {
             return Response::err(request_id, ec::INTERNAL, "window is not available");
         };
-        let requested = winit::dpi::PhysicalSize::new(width, height);
-        let applied = window.request_inner_size(requested).unwrap_or(requested);
+        let fit = |(width, height)| {
+            target
+                .renderer
+                .as_ref()
+                .map_or((width, height), |r| r.fit_surface_size(width, height))
+        };
+        let (fit_width, fit_height) = fit((width, height));
+        let asked = winit::dpi::PhysicalSize::new(fit_width, fit_height);
+        let immediate = window.request_inner_size(asked).unwrap_or(asked);
+        let (applied_width, applied_height) = fit((immediate.width, immediate.height));
+        let applied = winit::dpi::PhysicalSize::new(applied_width, applied_height);
         self.apply_window_resize(target, applied.width, applied.height);
         window.request_redraw();
         Response::ok(

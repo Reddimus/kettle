@@ -162,6 +162,11 @@ impl SoftPresenter {
         }
     }
 
+    /// Without MIT-SHM: the largest request the X11 server takes.
+    pub(super) fn put_image_limit(&self) -> Option<usize> {
+        self.x11_put_image_limit
+    }
+
     /// Size the surface to the asked size, or refuse it as the wl_shm
     /// presenter does: a frame of the old size would be drawn for a window
     /// of the new one.
@@ -391,7 +396,11 @@ pub(super) fn force_opaque(pixels: &mut [u32], width: u32, rects: &[Rect]) {
 }
 
 /// softbuffer sends the entire 32-bit image in one request without MIT-SHM.
-fn check_put_image(width: u32, height: u32, maximum_bytes: usize) -> Result<(), FrameError> {
+pub(super) fn check_put_image(
+    width: u32,
+    height: u32,
+    maximum_bytes: usize,
+) -> Result<(), FrameError> {
     let bytes = 24 + u64::from(width) * u64::from(height) * 4;
     let wire_bytes = bytes + 4 * u64::from(bytes / 4 > u64::from(u16::MAX));
     if wire_bytes > maximum_bytes as u64 {

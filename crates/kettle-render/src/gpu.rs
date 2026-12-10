@@ -1020,6 +1020,9 @@ impl Renderer {
         let alpha_mode = desired_alpha_mode(cfg, &supported_alpha_modes);
         let (width, height) =
             live_surface_dimensions(width, height, crate::backend::CPU_MAX_TEXTURE_DIMENSION);
+        let (width, height) = surface.as_ref().map_or((width, height), |surface| {
+            surface.fit(width, height, f64::from(scale))
+        });
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
