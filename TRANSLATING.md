@@ -33,6 +33,11 @@ Not translated, in any language:
   config, the man page and these docs (English only; the CLI's output is
   byte-identical whatever the locale or `language`).
 
+![The command palette in Spanish over English terminal output: Dividir a la derecha and the other split commands, their descriptions and the key hints are in Spanish, while the Ctrl+Shift chords stay as they are](docs/images/palette-spanish.png)
+
+*With `language = es`, the palette's labels and hints are Spanish; terminal
+output and key chords stay as they are.*
+
 ## Messages
 
 Each message has a snake_case key. Its schema entry says where it appears and

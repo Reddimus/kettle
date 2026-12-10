@@ -2,7 +2,7 @@
 
 All visuals in this directory are captured from Kettle 6.0.0 or later with
 isolated settings (`record = false`, `restore-session = false`) and no personal
-environment state. PNGs are recompressed losslessly at zlib level 9.
+environment state. PNGs are recompressed losslessly.
 
 ## Hero and Linux captures
 
@@ -77,3 +77,15 @@ session's portal reports only a Close button.
 - `theme-dark-light.png` (832x141) — `kettle --config FILE --screenshot OUT`
   with `theme = TokyoNight Night`, then `theme = Kettle Day`; the left pane of
   each (x 2-414, y 31-172), side by side with an 8 px gap.
+
+These come from commit `7efe58c74` or are crops of other images:
+
+- `linux-version.png` (860x123) — the top of an 860x420 window in the same
+  GNOME session after `clear` and `kettle --version`.
+- `paste-protection.png` (700x368) — the paste dialog in a 1000x640 window
+  under `xvfb-run` with a private `xclip` clipboard (headless GNOME Shell has
+  no keyboard, so nothing can set its clipboard), after `clear` and a paste of
+  `make test`, `ESC[201~` and `rm -rf build` into Bash.
+- `macos-version.png` (828x88) — the top left of `kettle-hero.png`.
+- `palette-spanish.png` (1010x282) — the top of
+  `tests/ui-states/linux/palette-query.es.dark.default.png`.
