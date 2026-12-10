@@ -62,7 +62,7 @@ launcher does not depend on an icon cache. Add `~/.local/bin` to `PATH`. If the
 launcher does not appear, log out and back in. Press **Super** and type
 **kettle** to launch, then run `kettle --version` to check the install:
 
-![A Kettle window on GNOME, its pane showing kettle --version and the reply kettle 6.0.0](images/linux-version.png)
+![A new Kettle window on GNOME, with its header bar and one pane showing kettle --version, the reply kettle 6.0.0, and the next prompt](images/linux-version.png)
 
 ### Uninstalling
 

@@ -86,7 +86,7 @@ to open **Settings**:
   can record shortcuts interactively by pressing a key chord)
 - `Esc` — close the panel
 
-![The Settings overlay on its Appearance page, with categories on the left and key hints below them](images/settings-appearance.png)
+![The Settings overlay on its Keybinds page: each action with its shortcut, and a footer saying Enter rebinds the highlighted one](images/settings-keybinds.png)
 
 Settings save automatically and most apply live. See [Settings](SETTINGS.md#when-changes-apply)
 for timing and [Configuration](CONFIG.md#settings-display-text) for invalid-setting notices.
