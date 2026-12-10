@@ -400,6 +400,10 @@ presets. An explicit mode always wins, regardless of line order. An unknown
 name in `theme`, `light-theme` or `dark-theme` is ignored, so the earlier theme
 choice or the default stays in effect.
 
+![The same cargo test output in TokyoNight Night on a dark background and in Kettle Day on a light background](images/theme-dark-light.png)
+
+*The two defaults: TokyoNight Night for a dark system (left) and Kettle Day for a light one (right).*
+
 Settings → Appearance → Appearance offers **Follow system**, **Light**, **Dark**
 and **Fixed theme**, mapped to `theme-mode = auto | light | dark | explicit`.
 Fixed theme keeps the palette currently on screen. The theme picker header says
@@ -1447,3 +1451,7 @@ and the launch flags described above.
   resizes when unmaximized. KDE, wlroots compositors, and X11 keep their own
   frames, and `native` selects winit's titleless Adwaita header. The quick
   terminal stays borderless with either titlebar style.
+
+![Kettle's GNOME header with the new-tab split button, the title, Find, the main menu and the close button, above a strip of three tabs with the last one active](images/linux-tabs-header.png)
+
+*`linux-titlebar-style = tabs` on GNOME with three tabs open.*
