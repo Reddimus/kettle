@@ -1029,12 +1029,7 @@ fn a_lanes_wheel_motion_goes_with_its_gesture() {
     assert!(wheel[lane..].contains(
         "ws.lane_wheel.reset();\n                let steps = ws.wheel.feed_with_platform("
     ));
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     assert!(
         body("ctl_mouse_wheel_delta")
             .contains("ws.lane_wheel.reset();\n        let steps = ws.wheel.feed(")
@@ -1994,12 +1989,7 @@ fn a_lane_holding_the_keyboard_is_wired_as_a_modal() {
         3,
         "native, side button and control presses"
     );
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     let focus = body("focus_preview");
     assert!(focus.contains(".is_some_and(|geometry| geometry.full)"));
     assert!(focus.contains("end_modal_composition(ws);"));
@@ -2049,12 +2039,7 @@ fn copy_agent_setup_is_wired() {
 #[test]
 fn copied_diagrams_are_wired() {
     let src = super::production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     let preview = body("preview_copied_diagram");
     let refused = preview.find("if self.ctl_driving {").expect("refused");
     let read = preview
@@ -2128,12 +2113,7 @@ fn a_rerendered_items_cards_show_its_new_pixels() {
 #[test]
 fn lane_content_actions_are_wired() {
     let src = super::production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     let wrapper = body("copy_preview");
     assert!(wrapper.contains("lane_mode(item, panel)"));
     assert!(wrapper.contains("self.copy_preview_in_mode(ws, pane, mode);"));
@@ -2259,12 +2239,7 @@ fn a_native_path_names_its_path() {
 #[test]
 fn reload_is_a_pull_of_the_items_file_under_its_key() {
     let src = super::production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     let reload = body("reload_preview");
     assert!(reload.contains(".and_then(|(item, panel)| reload_of(item, panel))"));
     assert!(reload.contains("self.pull_preview(ws, pane, &native, Some(reload));"));
@@ -2302,12 +2277,7 @@ fn a_lane_without_a_source_shows_and_copies_rendered() {
     raster.source.release();
     assert_eq!(super::lane_mode(&raster, &panel), Mode::Rendered);
     let src = super::production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     assert!(body("copy_preview").contains("lane_mode(item, panel)"));
     assert!(body("copy_preview").contains("self.copy_preview_in_mode(ws, pane, mode);"));
     assert!(body("copy_preview_in_mode").contains("let content = match mode {"));

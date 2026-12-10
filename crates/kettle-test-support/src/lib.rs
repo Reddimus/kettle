@@ -58,6 +58,16 @@ pub fn code_only(src: &str) -> String {
     String::from_utf8(code).expect("blanking whole lexemes keeps UTF-8")
 }
 
+/// The body of `fn name(` in `source`, up to its closing brace at method
+/// indentation. Panics when `source` has no such function.
+pub fn method_body<'a>(source: &'a str, name: &str) -> &'a str {
+    source
+        .split(&format!("fn {name}("))
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .unwrap_or_else(|| panic!("{name} present"))
+}
+
 fn strip_test_items(src: &str) -> Result<String, ()> {
     let bytes = src.as_bytes();
     let mut production = String::with_capacity(src.len());

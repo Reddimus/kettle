@@ -487,13 +487,7 @@ fn held_child_status_poll_keeps_an_idle_deadline_until_reaped() {
 #[test]
 fn restarts_use_launch_directory_routing() {
     let src = production_source();
-    let body = src
-        .split("fn process_pending_pane_restarts(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let body = kettle_test_support::method_body(&src, "process_pending_pane_restarts");
     assert!(
         body.contains("new_tab_with_launch_settings_geometry("),
         "restarts must route reported WSL directories through the launcher"

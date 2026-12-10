@@ -10,11 +10,7 @@
 #[test]
 fn scaled_zoom_baselines_off_live_font_size() {
     let src = production_source();
-    let helper = src
-        .split("fn toggle_zoom_with_scale(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("toggle_zoom_with_scale body present");
+    let helper = kettle_test_support::method_body(&src, "toggle_zoom_with_scale");
     // Strip line comments before the checks: the rationale prose in the
     // helper necessarily NAMES the `cfg.font_size` anti-pattern it warns
     // against, which would otherwise trip the negative assertion below.
@@ -109,11 +105,7 @@ fn font_reset_returns_to_the_platform_default() {
 #[test]
 fn scaled_zoom_resizes_after_changing_font_metrics() {
     let src = production_source();
-    let helper = src
-        .split("fn toggle_zoom_with_scale(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("toggle_zoom_with_scale body present");
+    let helper = kettle_test_support::method_body(&src, "toggle_zoom_with_scale");
     let resize = helper
         .rfind("self.resize_all(ws);")
         .expect("scaled zoom resizes PTYs");

@@ -70,33 +70,6 @@ fn modal_swallows_pointer_except_lone_context_menu() {
     assert!(!modal_swallows_pointer(true, true));
 }
 
-/// `vim-menu-nav` drift guards. (1) The vim layer must run BEFORE the
-/// mnemonic/typeahead catch-all in `context_menu_key`; moved after it,
-/// bare `j`/`k` would be eaten as typeahead input and the nav would
-/// silently die. (2) The catch-all's mnemonic lookup must pass the
-/// reservation set so a row can never claim a nav letter while the
-/// setting is on. Both are ordering/wiring contracts a behavioral test
-/// can't see without a live window; pin them at the source.
-#[test]
-fn vim_menu_nav_intercepts_before_mnemonic_catchall() {
-    let src = production_source();
-    let body = src
-        .split("fn context_menu_key(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("context_menu_key present");
-    let vim = body
-        .find("self.context_menu_vim_key(ws, key, event_loop)")
-        .expect("context_menu_key must consult the vim layer");
-    let catchall = body
-        .find("assign_mnemonics(&menu.items, reserved)")
-        .expect("the mnemonic lookup must pass the reservation set");
-    assert!(
-        vim < catchall,
-        "vim nav must intercept BEFORE the mnemonic/typeahead catch-all"
-    );
-}
-
 /// The `▾` menu is shells → separator → Windows
 /// Terminal's bottom section (Settings / Command palette / Keyboard
 /// shortcuts / Help / About).
@@ -3314,19 +3287,21 @@ fn a_stale_close_other_tabs_pick_repaints_the_menu_away() {
 #[test]
 fn context_menu_reads_list_keys_before_vim_letters_and_mnemonics() {
     let src = production_source();
-    let body = src
-        .split("fn context_menu_key(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("context_menu_key present");
+    let body = kettle_test_support::method_body(&src, "context_menu_key");
     let list = body
         .find("crate::list_keys::list_move(key, ws.mods, self.cfg.vim_menu_nav)")
         .expect("the menu consults the shared list keys");
     let vim = body
         .find("self.context_menu_vim_key(ws, key, event_loop)")
-        .unwrap();
-    let catchall = body.find("assign_mnemonics(&menu.items, reserved)").unwrap();
-    assert!(list < vim && vim < catchall);
+        .expect("context_menu_key must consult the vim layer");
+    let catchall = body
+        .find("assign_mnemonics(&menu.items, reserved)")
+        .expect("the mnemonic lookup must pass the reservation set");
+    assert!(list < vim, "the shared list keys move before the vim letters");
+    assert!(
+        vim < catchall,
+        "vim nav must intercept BEFORE the mnemonic/typeahead catch-all"
+    );
     let tab = body
         .split("Key::Named(NamedKey::Tab) => {")
         .nth(1)

@@ -51,13 +51,7 @@ fn control_selection_cap_preserves_utf8_boundaries() {
 #[test]
 fn a_preview_lane_owns_presses_and_wheels_over_it() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     for name in ["ctl_mouse_press", "window_event_inner"] {
         let press = body(name);
         let lane = press
@@ -92,13 +86,7 @@ fn a_preview_lane_owns_presses_and_wheels_over_it() {
 #[test]
 fn native_and_ctl_wheels_share_the_wheel_route() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     let native = source
         .split("WindowEvent::MouseWheel { delta, phase, .. } => {")
         .nth(1)
@@ -1464,16 +1452,6 @@ fn a_pointer_over_reordered_text_maps_to_the_logical_cell() {
     assert_eq!(bidi_point(Some(&map), 30, Side::Left), (30, Side::Left));
 }
 
-/// The body of `fn name(` in `source`, up to its closing brace at method
-/// indentation.
-fn pointer_fn_body<'a>(source: &'a str, name: &str) -> &'a str {
-    source
-        .split(&format!("fn {name}("))
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap_or_else(|| panic!("{name} present"))
-}
-
 /// A pane's titlebar is Kettle's chrome, not the terminal: every button
 /// pressed there stays Kettle's. The primary arms a pane drag, the secondary
 /// opens Kettle's menu for the pane, and the middle only focuses it. None
@@ -1486,14 +1464,14 @@ fn a_pane_titlebar_keeps_every_button_from_the_program() {
     assert_eq!(pane_titlebar_press(1), PaneTitlebarPress::Focus);
     assert_eq!(pane_titlebar_press(2), PaneTitlebarPress::Menu);
     let source = production_source();
-    let titlebar = pointer_fn_body(&source, "press_pane_drag");
+    let titlebar = kettle_test_support::method_body(&source, "press_pane_drag");
     assert!(
         !titlebar.contains("button != 0"),
         "no button falls through a titlebar"
     );
     assert!(titlebar.contains("self.open_context_menu(ws, px, py, offer_copied);"));
     for name in ["ctl_mouse_press", "window_event_inner"] {
-        let press = pointer_fn_body(&source, name);
+        let press = kettle_test_support::method_body(&source, name);
         let at = |needle: &str| {
             press
                 .find(needle)
@@ -1503,7 +1481,7 @@ fn a_pane_titlebar_keeps_every_button_from_the_program() {
         assert!(titlebar < at("self.send_mouse(ws, bcode, true, false)"));
         assert!(titlebar < at("self.open_context_menu(ws, px, py, offer_copied);"));
     }
-    let native = pointer_fn_body(&source, "window_event_inner");
+    let native = kettle_test_support::method_body(&source, "window_event_inner");
     assert!(
         native.find("self.press_pane_drag(ws, bcode)").unwrap()
             < native.find("self.paste_primary(ws);").unwrap(),
@@ -1533,9 +1511,10 @@ fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
         Some(CursorIcon::Grabbing)
     );
     let source = production_source();
-    let chain: String = pointer_fn_body(&source, "sync_cursor_icon_with_media_receipt_hover")
-        .split_whitespace()
-        .collect();
+    let chain: String =
+        kettle_test_support::method_body(&source, "sync_cursor_icon_with_media_receipt_hover")
+            .split_whitespace()
+            .collect();
     assert!(chain.contains(
         "letdrag_icon=tab_drag_cursor_icon(&ws.detach_drag).or(pane_titlebar_cursor_icon(false,ws.pane_drag.as_ref().is_some_and(|drag|drag.live),));"
     ));
@@ -1547,9 +1526,9 @@ fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
         .expect("the divider's resize cursor");
     assert!(titlebar < seam);
     // The hand comes as the press becomes a drag, and goes with its release.
-    let drag = pointer_fn_body(&source, "drag_pane");
+    let drag = kettle_test_support::method_body(&source, "drag_pane");
     assert!(drag.contains("self.sync_cursor_icon(ws);"));
-    let release = pointer_fn_body(&source, "release_pane_drag");
+    let release = kettle_test_support::method_body(&source, "release_pane_drag");
     assert!(release.contains("self.sync_cursor_icon(ws);"));
 }
 
@@ -1661,7 +1640,7 @@ fn a_second_press_on_the_same_tab_soon_after_is_a_double_click() {
 #[test]
 fn a_double_click_on_a_tab_renames_it_instead_of_arming_a_drag() {
     let source = production_source();
-    let helper: String = pointer_fn_body(&source, "double_click_tab")
+    let helper: String = kettle_test_support::method_body(&source, "double_click_tab")
         .split_whitespace()
         .collect();
     assert!(helper.contains(
@@ -1669,7 +1648,7 @@ fn a_double_click_on_a_tab_renames_it_instead_of_arming_a_drag() {
     ));
     assert!(helper.contains("ws.tab_click=Some((now,idx,at.0,at.1));"));
     for name in ["ctl_mouse_press", "window_event_inner"] {
-        let press: String = pointer_fn_body(&source, name)
+        let press: String = kettle_test_support::method_body(&source, name)
             .split_whitespace()
             .collect();
         let double = press

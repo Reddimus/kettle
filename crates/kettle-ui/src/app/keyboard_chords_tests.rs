@@ -1884,13 +1884,7 @@ fn idle_kettle_chords_yield_only_when_the_action_does_nothing() {
 #[test]
 fn keyboard_and_control_routes_share_the_program_key_decision() {
     let src = production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-            .to_string()
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     assert!(
         body("chord_falls_through").contains("|| self.chord_goes_to_program(ws, trigger, action)"),
         "both routes must consult the program-key decision"
