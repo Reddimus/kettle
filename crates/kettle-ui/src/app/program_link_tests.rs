@@ -3,7 +3,6 @@ use super::{production_source, take_opener_slot};
 #[cfg(unix)]
 #[test]
 fn a_custom_file_handler_is_reaped_after_exit() {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, Instant};
 
     let root = tempfile::tempdir().unwrap();
@@ -13,12 +12,11 @@ fn a_custom_file_handler_is_reaped_after_exit() {
     let handler = root.join("handler");
     let pid_file = root.join("pid");
     std::fs::write(&pid_file, b"").unwrap();
-    std::fs::write(
+    kettle_test_support::write_executable_fixture(
         &handler,
         b"#!/bin/sh\nprintf '%s\\n' \"$$\" > \"${0%/*}/pid\"\n",
     )
     .unwrap();
-    std::fs::set_permissions(&handler, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     super::open_checked_file(
         &pid_file,

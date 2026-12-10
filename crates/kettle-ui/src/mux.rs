@@ -10331,11 +10331,10 @@ mod node_tests {
     #[cfg(unix)]
     #[test]
     fn default_shell_path_quoting_retains_the_pty_selected_shell() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let shell = dir.path().join("pwsh");
-        std::fs::write(&shell, "#!/bin/sh\nexec /bin/cat\n").unwrap();
-        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        kettle_test_support::write_executable_fixture(&shell, "#!/bin/sh\nexec /bin/cat\n")
+            .unwrap();
         let cfg = Config {
             shell: None,
             shell_integration: false,

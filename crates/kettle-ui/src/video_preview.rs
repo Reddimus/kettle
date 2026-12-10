@@ -1760,11 +1760,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stalled_helper_holds_an_attempt_no_longer_than_its_cutoff() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = crate::test_tempdir();
         let helper = dir.path().join("stalls");
-        std::fs::write(&helper, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        kettle_test_support::write_executable_fixture(&helper, "#!/bin/sh\nexec sleep 30\n")
+            .unwrap();
         let path = PathBuf::from(format!("/{}", "a".repeat(MAX_PATH_BYTES - 1)));
         let attempt = std::thread::spawn(move || {
             assert!(block_sigpipe_on_current_thread());
