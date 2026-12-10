@@ -1,3 +1,5 @@
+This archive is condensed to user-visible changes; for the full original notes, run `git show aa51f714954341fecfe3a10b1c8ede7fca819c26:docs/changelog/CHANGELOG-4.x.md`.
+
 ## [4.9.0] — 2026-10-02
 
 ### Added
@@ -8,141 +10,104 @@
   in the pane gets while it owns the keyboard; `off` keeps every default chord
   Kettle's, as in 4.8.
 - Kettle answers XTVERSION (`kettle(<version>)`), DECXCPR, DECRQSS (SGR,
-  scroll region, cursor shape) and XTGETTCAP (truecolor, styled and coloured
-  underlines, cursor shapes, palette size), and DECRQM for modes 47 and 1047.
-  Claude Code now draws with synchronized output in Kettle, and Neovim finds
-  truecolor without `COLORTERM` (over ssh) and draws undercurls as curls.
-- Programs can follow Kettle's light or dark theme: `CSI ? 996 n` answers
-  the scheme, and DEC mode 2031 reports every change of the theme's colours,
-  whether from `theme-mode = auto`, `toggle_light_dark` or a theme picked by
-  hand. Claude Code's automatic theme switches with Kettle.
-- `macos-cursor-blink-layer` (`true` by default, macOS only): once a window has
-  drawn nothing but its cursor blink for half a blink period, the window server
-  blinks the cursor and Kettle stops drawing until something changes. `false`
-  keeps redrawing the window at every blink. `ui_geometry` reports who draws the
-  blink under `cursor_blink`.
+  scroll region, cursor shape), XTGETTCAP (truecolor, styled and coloured
+  underlines, cursor shapes, palette size) and DECRQM for modes 47 and 1047.
+  Claude Code now draws with synchronized output, and Neovim finds truecolor
+  without `COLORTERM` (over ssh) and draws undercurls.
+- Programs can follow Kettle's light or dark theme: `CSI ? 996 n` answers the
+  scheme, and DEC mode 2031 reports every change of theme colours, whether
+  from `theme-mode = auto`, `toggle_light_dark` or a picked theme. Claude
+  Code's automatic theme switches with Kettle.
+- `macos-cursor-blink-layer` (`true` by default, macOS only): once a window
+  draws nothing but its cursor blink, the window server blinks the cursor and
+  Kettle stops drawing. `false` redraws at every blink. `ui_geometry` reports
+  who draws the blink under `cursor_blink`.
 
 ### Changed
 
-- On macOS, an eligible first shell starts before AppKit finishes launching,
-  sized from the measured font cell to the exact configured grid. Restored
-  sessions and later windows keep their existing startup paths.
-- Reading `ui_geometry` and closing a control connection that attached no pane
-  no longer request a frame. Polling geometry no longer forces a repaint on any
-  platform. Agents and resize probes must request an action when they need one.
-- Settings use consistent display text and unit spacing, stable label columns,
-  separate label/value ellipses in narrow panels, evenly spaced category names,
-  and contextual dependency and timing notes.
+- macOS: an eligible first shell starts before AppKit finishes launching,
+  sized to the exact configured grid. Restored sessions and later windows
+  start as before.
+- Reading `ui_geometry`, or closing a control connection that attached no
+  pane, no longer requests a frame. Agents and resize probes must request an
+  action when they need a repaint.
+- Settings use consistent value text and unit spacing, stable label columns,
+  separate label and value ellipses in narrow panels, evenly spaced category
+  names, and contextual dependency and timing notes.
 - Recolouring trailing blank cells, such as a reverse-video block or a
-  prompt's padding, no longer reshapes the row's text. Rows shape through
-  their last non-blank cell, with face-matched padding to preserve baselines.
-- A blinking cursor no longer re-uploads the window's shapes or re-prepares its
-  text on each blink; the blink only changes what is drawn.
-- A window whose content is not changing writes nothing to the GPU, a
-  blinking cursor included. On macOS the driver then releases its blit pool:
-  3 s after a burst of output Kettle's memory is 236 MiB instead of 365 MiB
-  (10 paired rounds on an Apple M5 Max, B/A 0.647, 95% CI 0.645-0.653). While
-  any frame draws, the render pool (about 168 MiB) stays.
-- On macOS and Linux GPUs that share memory with the CPU (Apple silicon, and
-  integrated or software Vulkan adapters), Kettle writes the quads and glyphs
-  that change in a frame straight into memory the GPU reads, instead of
-  copying them through a staging upload. Elsewhere uploads work as before.
-  Output in the default grid text mode no longer re-prepares the window's
-  unchanged chrome text.
-- Kettle finds and loads its fonts on a thread while the event loop starts,
-  instead of on the main thread before the first window and shell. The first
-  window waits only for whatever font work is still unfinished when it opens.
-  New windows (`Cmd+N`) load fonts as before.
-- A new window builds each distinct quad and image GPU pipeline once, instead
-  of once per layer, and on macOS no longer decodes the window icon, which
-  macOS ignores. Both were startup work with no effect.
-- `Shift+Arrow` reaches a program that owns the keyboard (the alternate
-  screen or mouse reporting, or the kitty keyboard protocol or
-  `modifyOtherKeys` away from the shell prompt) instead of resizing a split,
-  so Codex's `Shift+Left` ("shift+← to answer" a queued question) and
-  `Shift+Right`, and Neovim's `Shift+Arrow` motions, work. Jump to prompt,
-  scrolling, `Shift+Home/End` and tab switching reach such a program when
-  Kettle's action would do nothing and the view is not scrolled back. At a
-  shell prompt, with broadcast input on, and for chords you bind yourself,
-  nothing changes.
+  prompt's padding, no longer reshapes the row's text.
+- A blinking cursor no longer re-uploads shapes or re-prepares text on each
+  blink.
+- A window whose content is not changing writes nothing to the GPU. On macOS
+  the driver then releases its blit pool: memory 3 s after a burst of output
+  drops from 365 MiB to 236 MiB.
+- On GPUs that share memory with the CPU (Apple silicon, integrated or
+  software Vulkan), changed quads and glyphs are written straight into memory
+  the GPU reads instead of through a staging upload. Output in the default
+  grid text mode no longer re-prepares unchanged chrome text.
+- Fonts load on a thread while the event loop starts; the first window waits
+  only for font work that is still unfinished. New windows (`Cmd+N`) load
+  fonts as before.
+- A new window builds each quad and image pipeline once instead of once per
+  layer, and macOS no longer decodes the window icon, which it ignores.
+- `Shift+Arrow` reaches a program that owns the keyboard (alternate screen,
+  mouse reporting, or the kitty protocol or `modifyOtherKeys` away from the
+  prompt) instead of resizing a split, so Codex's `Shift+Left`/`Shift+Right`
+  and Neovim's `Shift+Arrow` motions work. Jump to prompt, scrolling,
+  `Shift+Home/End` and tab switching reach such a program when Kettle's action
+  would do nothing. Shell prompts, broadcast input and your own bindings are
+  unchanged.
 - `Ctrl+Shift+-` and `Ctrl+Shift+_` no longer shrink the font, so `Ctrl+_`
-  reaches the program (undo in Claude Code, zsh, bash and emacs). `Ctrl+-` and
+  (undo in Claude Code, zsh, bash and emacs) reaches the program. `Ctrl+-` and
   `Cmd+-` still shrink it.
-- When focus has nowhere to go (a zoomed split, which shows only its focused
-  pane, a tab with one pane, or no pane on that side), the pane focus chords
-  `Ctrl+Shift+N/P`, and `Cmd+Opt+Arrow` and `Ctrl+Cmd+Arrow` on macOS, reach a
-  program that owns the keyboard, if its keyboard protocol sends the chord as
-  itself (the kitty protocol, or `modifyOtherKeys` level 2 for
-  `Ctrl+Shift+N/P`). `Alt+Arrow` on Linux and Windows already did.
+- When focus has nowhere to go (a zoomed split, a one-pane tab, or no pane on
+  that side), `Ctrl+Shift+N/P`, and `Cmd+Opt+Arrow` and `Ctrl+Cmd+Arrow` on
+  macOS, reach a program that owns the keyboard if its keyboard protocol sends
+  the chord.
 
 ### Fixed
 
-- A scheduled light/dark theme (`theme-schedule`) now switches at its time even
-  while the window draws nothing, such as an idle window, or one whose cursor
-  the window server blinks. Before, it waited for the next keystroke, output
-  or other repaint.
-- A program that asked for focus reports (DEC mode 1004: tmux with
-  `focus-events`, Neovim's `FocusGained`/`FocusLost`, Codex and Claude Code)
-  hears focus leave its pane when focus moves to another pane or tab, and
-  return when it comes back. Kettle used to report only the window gaining or
-  losing focus, so a pane in a hidden tab still believed it had the keyboard.
+- `theme-schedule` switches at its time even while the window draws nothing,
+  instead of at the next repaint.
+- Focus reports (DEC mode 1004: tmux `focus-events`, Neovim
+  `FocusGained`/`FocusLost`, Codex, Claude Code) follow pane and tab focus, not
+  only window focus.
 - Underlines under detected paths and URLs stay on their text after a pane
-  changes size without new output: zooming a pane, splitting next to it or
-  resizing the window. They used to keep the old width's positions, so they
-  ran across the wrong words until something was printed.
-- A runtime diagnostic incident appears in `<cache>/kettle/diagnostics` only
-  once it is complete; a reader could see one empty or half-written.
-- A key that closes or replaces one of Kettle's own modals (Enter in the
-  command palette, a dialog, the layout picker or the SSH launcher, Escape in
-  vi mode or a Settings text field) no longer acts again when held: holding
-  Enter to confirm used to send the program behind it an extra Enter per key
-  repeat, or launch the first entry of the layout picker the palette had just
-  opened, and holding Escape in a Settings text field or a keybind capture
-  closed Settings too. The Escape that cancels a pane or tab drag is held
-  back the same way. Inside a modal, keys that activate, toggle or pick act
-  once per press, so holding Enter no longer runs a context submenu's first
-  row, holding Space or Left/Right no longer flips a Settings toggle or cycles
-  a choice back and forth (a number still steps), a held hint letter no longer
-  completes a doubled label, and holding `v` in vi mode no longer flickers
-  visual mode. Moving keys still repeat.
-- A cursor position report (`CSI 6 n`) under origin mode counts the row from
-  the top margin, as xterm does, so a program that saves the position and
-  restores it with CUP lands where it was.
-- `Option+Return` on macOS is `Alt+Return`, so it adds a newline in Codex,
-  Claude Code and zsh's emacs keymap instead of submitting. Where no keyboard
-  mode applies (no kitty protocol, no `modifyOtherKeys` level that encodes it,
-  no modified-Enter fallback), `Alt+Return` sends `ESC CR`, as other terminals
-  do, instead of a bare CR.
-- `Ctrl+Shift+Space` toggles vi mode, in and out; the default never matched a
-  real key press, neither did any `space` chord in a config, and vi mode
-  took the chord before it could leave.
-- Resizing a split while its tab is zoomed no longer moves the hidden panes,
-  which then appeared moved on unzoom.
-- `Ctrl+Shift+X` on a tab with one pane does nothing. It used to set a hidden
-  zoom that the next split silently cleared. Scaled zoom still enlarges the
-  font there.
+  resizes without new output (zooming, splitting or resizing the window).
+- A diagnostic incident appears in `<cache>/kettle/diagnostics` only once it
+  is complete.
+- Holding a key that closes a Kettle modal (Enter in the command palette, a
+  dialog, the layout picker or SSH launcher; Escape in vi mode or a Settings
+  field) no longer acts again on key repeat, nor does the Escape that cancels a
+  drag. Inside a modal, keys that activate, toggle or pick act once per press
+  (Space on a Settings toggle, a hint letter, `v` in vi mode); moving keys
+  still repeat.
+- A cursor position report (`CSI 6 n`) under origin mode counts rows from the
+  top margin, as xterm does.
+- macOS `Option+Return` is `Alt+Return`, so it adds a newline in Codex, Claude
+  Code and zsh's emacs keymap. Where no keyboard mode encodes it, `Alt+Return`
+  sends `ESC CR` instead of a bare CR.
+- `Ctrl+Shift+Space` toggles vi mode in and out; no `space` chord matched a
+  key press before.
+- Resizing a split in a zoomed tab no longer moves the hidden panes.
+- `Ctrl+Shift+X` on a one-pane tab does nothing instead of setting a hidden
+  zoom. Scaled zoom still enlarges the font there.
 - An `Alt+Arrow` chord you bind yourself stays Kettle's on Linux and Windows
-  even with no pane in that direction, as every chord you bind does.
-- Decreasing the font at size 5 no longer raises it to 6; the font now
-  shrinks to 5, the smallest size the config accepts.
-- Holding a toggle chord (vi mode, zoom, fullscreen, broadcast, read-only,
-  and the other toggles) toggles once; key repeat used to flip the state back
-  and forth for as long as the chord was held.
+  even with no pane in that direction.
+- Decreasing the font at size 5 no longer raises it to 6.
+- Holding a toggle chord (vi mode, zoom, fullscreen, broadcast, read-only and
+  the rest) toggles once.
 - A control-socket embedder that reconnects as soon as Kettle closes its
-  connection (after the connection sat idle, say) is served. With all eight
-  connection places in use, Kettle announced the close before it freed the
-  place, and could refuse the reconnect.
+  connection is no longer refused when all eight connection slots are in use.
 
 ## [4.8.0] — 2026-09-28
 
 ### Added
 
-- `split_left` and `split_up` (Ghostty's `new_split:left` and
-  `new_split:up`) put the new pane left of or above the focused one. They
-  have no default keys.
-- The right-click menu adds rows from Ghostty's menu: Split Left, Split Up,
-  Close Tab, New Window, Close Window, Set Tab Title…, Set Pane Title…, and
-  Reset Terminal.
+- `split_left` and `split_up` (Ghostty's `new_split:left` and `new_split:up`)
+  put the new pane left of or above the focused one. No default keys.
+- The right-click menu adds Split Left, Split Up, Close Tab, New Window, Close
+  Window, Set Tab Title…, Set Pane Title… and Reset Terminal.
 - In the search bar, `Cmd+G` / `Shift+Cmd+G` (`Ctrl+G` / `Ctrl+Shift+G` on
   Linux) step to the next or previous match, and the find shortcut pressed
   again selects the query. Buttons show hover and pressed states.
@@ -153,454 +118,263 @@
 
 ### Changed
 
-- An idle window on macOS uses about 97 % less CPU and wakes about 30 %
-  less often. Kettle turns off macOS window restoration ("Resume"), which
-  kept saving the app's state while nothing happened. macOS never
-  reopened Kettle's windows from that state, since they have no restoration
-  class; `restore-session` is the setting that reopens them.
+- An idle macOS window uses about 97% less CPU and wakes about 30% less often:
+  Kettle turns off macOS window restoration ("Resume"), which never reopened
+  its windows anyway. `restore-session` is the setting that reopens them.
 
 ### Fixed
 
-- Text shaping includes an unreleased upstream cosmic-text fix for lines that
-  hold several bidi paragraphs, such as right-to-left text after a paragraph
-  separator. Kettle carries the fix in a vendored copy until a release has it.
-- Kettle's shortcuts work while the search bar is open. A new tab, font zoom,
-  tab switching, split focus and the rest did nothing until the bar closed.
-  On Linux, `Ctrl+Shift+A` and `Ctrl+Shift+X` split and zoom again instead of
-  selecting or cutting the query, and `Alt+1`…`9` switch tabs instead of
-  typing a digit.
-- The search bar's text is centered in its buttons and editor. Labels sat
-  5 px low and flush against the left edge of each button, and the query's
-  characters jumped a column whenever the caret moved or focus changed.
-- Clicking a search button no longer takes focus from the query, and a
-  button now acts on release. Wrap and Invert keep the current match instead
-  of jumping back to where search opened, and Case searches again from it.
-- CJK and emoji in a search query no longer push the controls after the
-  editor out of place, and the caret and selection now sit on the glyphs.
-- Space on a focused search button presses it instead of typing a space, and
-  a focused button's label is readable on the accent color. Holding Space or
-  Enter on a toggle or Close acts once, and the held key no longer types into
-  the terminal once the bar closes.
-- The search status no longer flashes `Searching…` on every keystroke of a
-  query that has no match.
-- A search that restarted after output stopped could stay at `Searching…`
-  with nothing running when no match was on screen. It now goes on to search
-  the rest of the history.
-- Reset, Clear Scrollback, and Reset and Clear now act on the terminal.
-  They were typing `ESC c` or `CSI 3 J` into the running program, so in zsh
-  or bash Reset capitalized a word instead of resetting. Like Terminator's,
-  they also work on a read-only pane, since nothing reaches the program.
+- Text shaping carries an upstream cosmic-text fix for lines holding several
+  bidi paragraphs, such as right-to-left text after a paragraph separator.
+- Kettle's shortcuts work while the search bar is open. On Linux,
+  `Ctrl+Shift+A` and `Ctrl+Shift+X` split and zoom again instead of selecting
+  or cutting the query, and `Alt+1`…`9` switch tabs instead of typing a digit.
+- The search bar's text is centered in its buttons and editor, and the query
+  no longer jumps a column when the caret moves.
+- Clicking a search button no longer takes focus from the query, and buttons
+  act on release. Wrap and Invert keep the current match, and Case searches
+  again from it.
+- CJK and emoji in a search query no longer push the controls out of place,
+  and the caret and selection sit on the glyphs.
+- Space presses a focused search button instead of typing a space, and its
+  label is readable on the accent color. Holding Space or Enter on a toggle or
+  Close acts once and no longer types into the terminal after the bar closes.
+- The search status no longer flashes `Searching…` on each keystroke of a
+  query with no match.
+- A search that restarted after output stopped no longer sticks at
+  `Searching…` when no match is on screen; it goes on through the history.
+- Reset, Clear Scrollback, and Reset and Clear act on the terminal instead of
+  typing `ESC c` or `CSI 3 J` into the program, and work on a read-only pane.
 
 ## [4.7.0] — 2026-09-28
 
 ### Changed
 
-- Scrolling inside a scroll region, as `vim`, `less` and status-line TUIs
-  do, is up to twice as fast. The region's rows move in one step instead
-  of one row at a time.
-- An idle window wakes about 0.3 times a second instead of 1.3. The
-  event-loop watchdog now sleeps while the loop is idle instead of checking
-  every second.
+- Scrolling inside a scroll region (`vim`, `less`, status-line TUIs) is up to
+  twice as fast.
+- An idle window wakes about 0.3 times a second instead of 1.3.
 - A confirm bar draws its destructive button, such as Close or Delete, with a
-  bold label, so it stands apart from Cancel.
-- Output no longer restarts the cursor blink after `cursor-blink-timeout`.
-  Only typing, pastes, focus, and settings changes do, as in kitty and
-  Alacritty, so a window whose program keeps printing stops redrawing for
-  the cursor.
+  bold label.
+- Output no longer restarts the cursor blink after `cursor-blink-timeout`;
+  only typing, pastes, focus and settings changes do, as in kitty and
+  Alacritty.
 - The first shell starts before the window and GPU are set up, about 50 ms
-  sooner. The font is measured first, and the renderer reuses it instead of
-  loading the system fonts a second time.
-- `window-width` and `window-height` open a window at exactly that grid. A
-  120x36 request used to open at 123x35. The default window keeps its size.
+  sooner.
+- `window-width` and `window-height` open a window at exactly that grid (a
+  120x36 request used to open at 123x35). The default window keeps its size.
 
 ### Fixed
 
-- `theme-schedule` clock times and the status-bar clock use local time. Both
-  used to run on UTC, so `19:00 dark` switched at 12:00 in California.
+- `theme-schedule` times and the status-bar clock use local time instead of
+  UTC.
 - An explicit `font-family` or `font-size` wins over Terminator-style
-  `font = Mono 10` wherever the lines sit, and the `font` size is clamped to
-  5 to 72 points like `font-size`. `--check-config` now flags an out-of-range
-  `font` size.
-- A `trigger` pattern's `^` and `$` anchor to each row of output, so a
-  pattern like `^Build failed: (.+)$` can match. They used to anchor only to
-  the start and end of the whole visible screen.
-- `background-animation = off` freezes the starfield. It used to jump forward
-  on every repaint from typing or output.
-- Quick-select hint labels use the new font after a font-family change. They
-  could keep the old font until the labels themselves changed.
+  `font = Mono 10` wherever the lines sit, and the `font` size is clamped to 5
+  to 72 points. `--check-config` flags an out-of-range `font` size.
+- A `trigger` pattern's `^` and `$` anchor to each row of output instead of
+  the whole screen.
+- `background-animation = off` freezes the starfield instead of jumping it on
+  each repaint.
+- Quick-select hint labels use the new font after a font-family change.
 - Zooming all panes after a scaled zoom keeps the new size when you leave the
-  scaled zoom. It used to snap back to the size from before.
+  scaled zoom.
 - A mistyped `--profile` is reported with `--gpu-info` and `--config-path`
-  even when `--check-update` is also given. The combination used to show the
-  default config instead.
-- Disabled menu items and shortcut hints are readable: they keep 45% of the
-  text color instead of a sixth, about 3:1 contrast on TokyoNight instead of
-  1.6:1.
-- `scripts/gen-starfield.py` writes a 1280×720 loop that fits Kettle's 128 MiB
-  animation cap, so all 32 frames play. At 1920×1080 only 16 loaded and the
-  loop jumped halfway. The BACKGROUNDS example `ffmpeg` command fits the cap
+  even when `--check-update` is also given.
+- Disabled menu items and shortcut hints keep 45% of the text color, about
+  3:1 contrast on TokyoNight instead of 1.6:1.
+- `scripts/gen-starfield.py` writes a 1280×720 loop that fits the 128 MiB
+  animation cap, so all 32 frames play; the BACKGROUNDS `ffmpeg` example fits
   too.
 - A Lua plugin refuses to load if Kettle cannot remove the unsafe standard
-  functions from its sandbox, as documented. Failures used to be ignored.
+  functions from its sandbox, as documented.
 - `just install`, `uninstall`, `install-local` and `install-recording` run only
-  on Linux. On macOS they ran the Linux installer.
+  on Linux.
 
 ## [4.6.0] — 2026-09-27
 
 ### Added
 
 - `cursor-blink-timeout` stops the cursor blink after 10 seconds without
-  typing or output, leaving the cursor visible. Set it to `0` to keep the old
-  behavior. An idle window then stops redrawing, which on macOS drops its
-  memory from about 350 MiB to about 35 MiB and its CPU use to nearly zero.
+  typing or output, leaving the cursor visible; `0` keeps blinking. An idle
+  macOS window then drops from about 350 MiB to about 35 MiB and nearly zero
+  CPU.
 
 ### Changed
 
 - `kettle exec --json` streams large output 3 to 5 times faster with about 70%
-  less CPU, because each event is written to stdout in one call instead of
-  about 30.
-- On macOS, Kettle reads only each pane's own processes when it checks for
-  SSH sessions and shell directories, instead of every process on the
-  machine. An idle window with a blinking cursor uses about 80% less CPU.
+  less CPU.
+- On macOS, SSH and shell-directory checks read only each pane's own
+  processes; an idle window with a blinking cursor uses about 80% less CPU.
 
 ### Fixed
 
 - `kettle exec` without `--cwd`, and the MCP `kettle_run` tool without a
-  `cwd`, now run the command in the current directory as documented. They
-  used to run it in your home directory, as did `--cwd DIR` when DIR was
-  deleted just as the command started.
-- `kettle exec` accepts a working directory whose name is not UTF-8, which
-  Linux allows, instead of refusing to start.
-- `kettle exec`, and the MCP tools built on it, stream large command output
-  about 100 times faster on macOS. 8 MiB used to take 23 seconds.
-- `kettle exec --timeout` no longer warns that stdout was not fully delivered
-  when every byte was delivered, so the warning now means output was dropped.
-  A timed-out `--json` run now always ends with its exit event while stdout
-  is being read.
-- A command with an enormous argument list in one pane, such as
-  `nvim $(git ls-files)`, no longer freezes SSH labels and shell directories
-  in every other pane until it exits.
-- On macOS, new tabs, splits, and windows no longer pause about 100 ms each
-  when Kettle starts from a shell with a high open-file limit, as VS Code and
-  other Node-based tools set.
+  `cwd`, run in the current directory as documented, not your home directory.
+  So does `--cwd DIR` when DIR is deleted just as the command starts.
+- `kettle exec` accepts a non-UTF-8 working directory on Linux.
+- `kettle exec` and the MCP tools built on it stream large output about 100
+  times faster on macOS (8 MiB used to take 23 seconds).
+- `kettle exec --timeout` warns about undelivered stdout only when output was
+  dropped, and a timed-out `--json` run always ends with its exit event.
+- A command with an enormous argument list, such as `nvim $(git ls-files)`,
+  no longer freezes SSH labels and shell directories in other panes.
+- macOS: new tabs, splits and windows no longer pause about 100 ms each when
+  Kettle starts from a shell with a high open-file limit (as VS Code sets).
 
 ## [4.5.2] — 2026-09-26
 
 ### Fixed
 
-- New splits, tabs, and duplicates open where the shell is now, and labels keep
+- New splits, tabs and duplicates open where the shell is now, and labels keep
   up. A shell that never reports its directory is read from the OS, which can
   lag a `cd` by about 200 ms.
-- Directory reports from local shells are no longer dropped after macOS renames
-  the host on a network change.
+- Directory reports from local shells are no longer dropped after macOS
+  renames the host on a network change.
 
 ## [4.5.1] — 2026-09-22
 
 ### Fixed
 
-- Clipboard pastes now fall back correctly for empty or non-text Linux selections and preserve images and files on macOS.
+- Clipboard pastes fall back correctly for empty or non-text Linux selections
+  and keep images and files on macOS.
 
 ## [4.5.0] — 2026-09-20
 
 ### Added
 
-- Select, copy, follow links, scroll, and use terminal mouse reporting while
-  search stays open. Clicking another split moves the search there. Copy uses
-  the query selection when present, otherwise the grid selection.
+- Select, copy, follow links, scroll and use mouse reporting while search
+  stays open. Clicking another split moves the search there. Copy uses the
+  query selection when present, otherwise the grid selection.
 
 ### Changed
 
 - The visual bell flashes only the ringing pane and fades over 300 ms.
-  `bell-flash-intensity` now measures a CIE L\* lightness step instead of blend
-  alpha. The default is `0.03`; custom values may need raising. Use
-  `0.06`-`0.10` for a stronger flash, `0` to disable, or `1` for solid foreground.
-- Fresh windows target a `160x45` cell baseline, fitted within 90% of monitor
-  width and 85% of height. Explicit sizes and restored geometry take precedence.
-  Set `window-width = 98` and `window-height = 35` for the previous size.
+  `bell-flash-intensity` now measures a CIE L\* lightness step instead of
+  blend alpha; the default is `0.03`, so custom values may need raising. Use
+  `0.06`-`0.10` for a stronger flash, `0` to disable, or `1` for solid
+  foreground.
+- Fresh windows target `160x45` cells, fitted within 90% of monitor width and
+  85% of height. Explicit sizes and restored geometry win. Set
+  `window-width = 98` and `window-height = 35` for the previous size.
 
 ### Fixed
 
 - On Linux, zoomed panes pass `Alt+Arrow` to the terminal. Unzooming restores
   directional focus between visible panes.
-- Explicit window sizes now use logical pixels, preserving columns on HiDPI.
+- Explicit window sizes use logical pixels, keeping columns on HiDPI.
 - Linux session scans tolerate processes exiting while `/proc` is read.
-- Linux timeout cleanup allows delayed stop acknowledgement within its existing
-  500 ms budget.
+- Linux timeout cleanup allows a delayed stop acknowledgement within its 500 ms
+  budget.
 - Update rustls to fix RUSTSEC-2026-0285.
 
 ## [4.4.0] — 2026-09-10
 
 ### Added
 
-- **Recording retention is configurable.** `record-max-bytes`,
-  `record-max-files`, and `record-max-directory-bytes` override the 512 MiB /
-  50 file / 5 GiB defaults. Unset keeps the default. `record-max-bytes` has a
-  1 KiB floor and `record-max-directory-bytes` a 1 MiB floor, rather than
-  accepting any non-zero value: a cast that cannot hold its own header would
-  stop the recorder from ever starting, and a bare `500` meant as 500 MB would
-  make the next recording delete every completed cast in the directory.
+- `record-max-bytes`, `record-max-files` and `record-max-directory-bytes`
+  override the recording retention defaults (512 MiB, 50 files, 5 GiB).
+  `record-max-bytes` has a 1 KiB floor and `record-max-directory-bytes` a
+  1 MiB floor, so a bare `500` meant as 500 MB can't delete every cast.
 
 ## [4.3.1] — 2026-09-04
 
 ### Fixed
 
-- **Linux self-update keeps future changelog archives installable.** The
-  updater now installs every manifest-verified
-  `docs/changelog/CHANGELOG-<major>.x.md` file instead of stopping at the
-  current `3.x` archive. It rejects other names and nested entries before they
-  can add an install destination.
-- Unsafe terminal URLs no longer echo their untrusted payload into logs.
-- Modal overlays now appear in the accessibility tree and move accessibility
-  focus to the control that owns keyboard input. Confirmations also stay above
-  other bottom-bar overlays.
+- Linux self-update installs every manifest-verified
+  `docs/changelog/CHANGELOG-<major>.x.md` archive, not only `3.x`, and rejects
+  other names and nested entries.
+- Unsafe terminal URLs no longer echo their payload into logs.
+- Modal overlays appear in the accessibility tree and move accessibility focus
+  to the control that owns keyboard input. Confirmations stay above other
+  bottom-bar overlays.
 - Settings scroll to keep the focused row visible in short windows and
-  ellipsize long rows in narrow windows.
-- Search selection and pointer mapping now account for the painted caret, and
-  quick-select preserves paths and URLs containing wide glyphs.
-- Large sixel images that fit the configured byte budget are accepted even
-  when geometric capacity growth would exceed it; Kitty root-frame edits now
-  replace the root instead of appending a duplicate frame.
-- Update extraction, activation, config-path, and control-directory edge cases
-  now fail safely without unbounded reads, busy loops, relative private paths,
-  or divergent ownership checks.
+  ellipsize long rows in narrow ones.
+- Search selection and pointer mapping account for the painted caret, and
+  quick-select keeps paths and URLs containing wide glyphs.
+- Large sixel images that fit the configured byte budget are accepted; Kitty
+  root-frame edits replace the root instead of appending a duplicate frame.
+- Update extraction, activation, config-path and control-directory edge cases
+  fail safely without unbounded reads, busy loops, relative private paths or
+  mismatched ownership checks.
 
 ### Changed
 
-- Minimum contrast is cached by transformed color pair for each frame. The
-  release diagnostic benchmark reduced a 100,000-cell, four-color workload
-  from a 76.93 ms median to 1.21 ms (about 63.7 times faster on the test Mac).
+- Minimum contrast is cached per color pair each frame: a 100,000-cell,
+  four-color workload went from 76.93 ms to 1.21 ms.
 - Glyph-atlas evictions coalesce freed regions in batches, layout-picker
-  entries are read once per open, and Kitty deletes skip grid and image-origin
-  snapshots when there are no relative placements.
+  entries are read once per open, and Kitty deletes skip snapshots when there
+  are no relative placements.
 
 ## [4.3.0] — 2026-09-04
 
 ### Added
 
-- **macOS directional pane focus now answers `Cmd+Opt+Arrow`.** The chord was
-  unbound, so a user arriving from iTerm2 or Ghostty pressed it and got
-  nothing: no movement, no error, and no hint that a different chord existed.
-  Silent failure is the one kind a user cannot recover from by trying harder.
-
-  A plurality among peer terminals, not a consensus. Ghostty ships
-  `super+alt+arrow_left=goto_split:left` and iTerm2 documents the same chord
-  for Select Split Pane, but WezTerm uses the portable `Ctrl+Shift+Arrow` and
-  kitty ships no directional default at all. Ghostty's and WezTerm's defaults
-  were read off the installed binaries; iTerm2's and kitty's come from their
-  documentation.
-
-  `Ctrl+Cmd+Arrow` keeps working and is not deprecated. Unbinding it would not
-  hand the chord to anything better, because a Cmd-bearing chord has no PTY
-  encoding and would simply go dead. `Ctrl+Opt+Arrow` is deliberately left
-  alone: Ctrl+Option is the VoiceOver modifier, and VO+Arrow moves the
-  VoiceOver cursor. Bare `Option+Arrow` still reaches the shell as word motion.
-  Linux and Windows keep Terminator's `Alt+Arrow`.
-
-  iTerm2 and Ghostty also cycle splits with `Cmd+[` / `Cmd+]`, which kettle
-  does not adopt. Brackets sit behind Option on the German, French, Italian,
-  Spanish and Nordic layouts and macOS reports the modifierless character once
-  Command is held, so a character binding is unreachable there; binding the
-  physical position instead lands on `+` on German, which is already
-  `Cmd++` (increase font size). `Ctrl+Shift+N` / `Ctrl+Shift+P` cycles panes on
-  every platform and layout.
-
-  Verified with real keystrokes through the window server, not control-API
-  injection: a deterministic 2x2 split, asserting the expected target pane for
-  every direction from every pane, 16/16 for the new chord and 16/16 for the
-  old one. Every new and extended guard was confirmed to fail against its own
-  bug, over six mutations, including one that reproduces a README rewrite
-  deleting the pane-focus rows while every test stayed green.
+- macOS: `Cmd+Opt+Arrow` moves pane focus, as in iTerm2 and Ghostty.
+  `Ctrl+Cmd+Arrow` keeps working. `Ctrl+Opt+Arrow` is left to VoiceOver, and
+  `Cmd+[` / `Cmd+]` are not bound because brackets need Option on many
+  European layouts; `Ctrl+Shift+N` / `Ctrl+Shift+P` cycle panes everywhere.
+  Bare `Option+Arrow` still reaches the shell as word motion. Linux and
+  Windows keep `Alt+Arrow`.
 
 ### Changed
 
-- Kitty relative-placement deletion now builds one parent-to-children index
-  and walks each stored relation once in both the decoder and terminal
-  registries. Deleting the root of a full 256-placement chain no longer
-  repeatedly rescans every remaining relation and every removed parent.
-- **Windows distribution remains retired while retained code stays in CI.**
-  Version 3.3.0 remains the final Windows package. The `windows-latest` leg
-  still compiles and tests conditional code, including the CLI, ConPTY,
-  PowerShell shell integration, and the retained icon resource, without
-  producing an installer or release artifact. Two obsolete ignored `pwsh`
-  probes were removed; required native and portable regressions remain.
+- Deleting a Kitty relative-placement chain walks each relation once instead
+  of rescanning every remaining one.
+- Windows stays retired: 3.3.0 is the final Windows package.
 
 ## [4.2.0] — 2026-09-02
 
 ### Added
 
-- **A macOS Dock menu: right-click kettle's Dock icon for New Window and New
-  Tab, above the list of open windows.** The menu previously showed only what
-  macOS supplies on its own — Options, Show All Windows, Hide, Quit — with no
-  way to open a window and not even the window-title list nearly every Mac app
-  has.
-
-  Two independent causes. Every row above the system section comes from
-  `applicationDockMenu:`, an optional `NSApplicationDelegate` method; there is
-  no `NSApplication.dockMenu` property, and the Info.plist route needs a
-  compiled nib. winit owns the application delegate, implements exactly two
-  methods, and neither is that one — so kettle, which had no delegate code at
-  all, contributed nothing. Separately, the open-window list is not free for
-  apps with ordinary `NSWindow`s: it is gated on `NSApplication.windowsMenu`
-  being non-nil, which winit never sets.
-
-  kettle cannot install a delegate of its own. winit's `ApplicationDelegate::get`
-  panics on any other delegate object and runs from the swizzled `sendEvent:`
-  and both run-loop observers, so a replacement or forwarding delegate dies
-  within milliseconds. The fix builds a runtime subclass of winit's own
-  delegate class carrying just `applicationDockMenu:` and isa-swizzles the live
-  delegate onto it: a true subclass, no added ivars so the instance size is
-  unchanged, nothing overridden, and winit's `isKindOfClass:` check keeps
-  passing. Both rows map onto actions kettle already had, so no new action
-  exists and the command palette is unaffected. Choosing a row also activates
-  the app, without which the new window opened behind whatever was frontmost.
-
-  Drift guards pin the parts that would rot silently: the install call site
-  must stay free of `#[cfg]`, both platform arms of the module must exist, the
-  AppKit menu features must be declared rather than inherited from winit
-  through Cargo feature unification, and the winit version pin is held because
-  the subclass depends on a private class name that is not public API. A new
-  `just dock-menu-smoke` drives the real Dock through accessibility and clicks
-  New Window; the manual right-click is recorded in the appearance gate,
-  because the Dock is filtered out of automation screenshots.
+- macOS: right-click Kettle's Dock icon for New Window and New Tab, above the
+  list of open windows.
 
 ## [4.1.0] — 2026-08-28
 
 ### Fixed
 
-- **`Opt+Backspace` deletes a word again on macOS, and `Opt+Arrow` moves by
-  one.** `macos-option-as-alt` decides whether Option composes text (`⌥e` →
-  `´`) or acts as Meta. Kettle applied that decision to every key, so under the
-  shipped default (`none`) the Alt bit was stripped before the encoder ran and
-  `⌥⌫` arrived as a plain Backspace: one character per press. The `ESC DEL`
-  encoding was correct all along and simply never saw the modifier.
-
-  Option composes nothing from Backspace, Delete, an arrow, Home/End, Page
-  Up/Down, Insert or an F-key, so the policy no longer masks it for those. They
-  carry Alt on every setting and from either Option key, which is the line
-  kitty draws too. Keys that do produce text — Enter, Space, Tab, Escape and
-  every character key — are untouched, so `⌥e` still composes `´` rather than
-  sending `ESC ´`, and nothing gains a stray escape prefix.
-
-  The same mask had also made word editing in Kettle's own search bar
-  unreachable: `⌥⌫`, `⌥Delete` and `⌥←`/`⌥→` there now delete and move by word,
-  which is what that code was always written to do.
-
-  Verified byte-for-byte against the clients this is used with: zsh, Claude
-  Code and Codex CLI all delete the previous word on `ESC DEL` and clear the
-  line on `^U`, and tmux passes both through. Neovim is the exception and it is
-  not a Kettle one — it leaves `<M-BS>` unmapped, so `⌥⌫` does not word-delete
-  there in any terminal; `vim.keymap.set("i", "<M-BS>", "<C-w>")` closes it.
-  See [Terminal client compatibility](../TERMINAL-CLIENT-COMPATIBILITY.md).
+- macOS: `Opt+Backspace` (`ESC DEL`) deletes a word and `Opt+Arrow` moves by
+  one again under every `macos-option-as-alt` setting. Option now always acts
+  as Alt on Backspace, Delete, arrows, Home/End, Page Up/Down, Insert and
+  F-keys; keys that produce text are unchanged, so `⌥e` still composes `´`.
+  Word editing in the search bar works too. Neovim leaves `<M-BS>` unmapped
+  in every terminal; `vim.keymap.set("i", "<M-BS>", "<C-w>")` adds it. See
+  [Terminal client compatibility](../TERMINAL-CLIENT-COMPATIBILITY.md).
 
 ### Added
 
-- **`Cmd+Backspace` deletes to the start of the line on macOS.** Super has no
-  legacy terminal encoding at all, so the chord previously reached applications
-  as nothing, and no config could fix it: `backspace` was not a bindable
-  trigger and no action could send literal bytes. Both now exist. `backspace`
-  and `delete` (aliases `bs`, `del`) join the keybind grammar, and the new
-  `text:BYTES` action writes a literal byte string to the focused pane as
-  though typed — Ghostty's spelling, with `\n` `\r` `\t` `\e` `\a` `\b`
-  `\f` `\v` `\0` `\xHH` and `\\` escapes, a 256-byte cap, and `=` written
-  `\x3d` because a `keybind` line is split on its last `=`.
-
-  macOS ships `keybind = cmd+backspace = text:\x15`, the `^U` that Ghostty and
-  iTerm2's Natural Text Editing preset send. It is a binding rather than a key
-  encoding so that it works whatever the client negotiated; in Vim's normal
-  mode `^U` scrolls, so `keybind = cmd+backspace=unbind` gives the chord back.
-  `Cmd+Left`/`Cmd+Right` are documented as one-line opt-ins rather than
-  defaults, because `^A` silently edits the buffer in that same mode.
+- macOS: `Cmd+Backspace` deletes to the start of the line, through the
+  default `keybind = cmd+backspace = text:\x15` (`^U`, as in Ghostty and
+  iTerm2). In Vim's normal mode `^U` scrolls, so
+  `keybind = cmd+backspace=unbind` gives the chord back. `Cmd+Left` and
+  `Cmd+Right` are documented one-line opt-ins.
+- `backspace` and `delete` (aliases `bs`, `del`) are bindable keys.
+- The `text:BYTES` action types a literal byte string into the focused pane,
+  with `\n` `\r` `\t` `\e` `\a` `\b` `\f` `\v` `\0` `\xHH` and `\\` escapes
+  and a 256-byte cap. Write `=` as `\x3d`, since a `keybind` line splits on
+  its last `=`.
 
 ## [4.0.1] — 2026-08-25
 
 ### Fixed
 
-- **The bullet Claude Code prints is a circle again, not a coloured square.**
-  `⏺` U+23FA is one cell wide and, per Unicode, renders as text unless a
-  variation selector asks otherwise. Kettle drew it from Apple Color Emoji: a
-  blue-grey rounded square about two cells wide, covering the space after it.
-  Ghostty draws the same character as a plain circle.
-
-  Nothing in the shaping stack consulted `Emoji_Presentation`. cosmic-text takes
-  the first family in its cascade whose cmap has the codepoint, and neither the
-  bundled JetBrains Mono nor the system text faces have this one, so it reached
-  the colour-emoji face by elimination. The width was never wrong; only the face
-  was.
-
-  Cells that Unicode renders as text now ask for a monochrome symbol face.
-  Emoji that are meant to be colourful are untouched, because they are already
-  two cells wide and are excluded by the same rule that selects the text ones. A
-  system with no monochrome symbol face installed keeps exactly what it had.
-
-- **Closing a split by typing `exit` now gives its rows back to the pane that
-  is left.** Splitting away from a full-screen program, then letting the new
-  pane's own shell exit, left the surviving pane's terminal at the size it had
-  inside the split. Claude Code kept painting into the top half of a
-  full-height pane, still running and still updating, simply convinced the
-  terminal was 28 rows instead of 57.
-
-  A pane whose child exits is removed by `Mux::reap`, which prunes it from the
-  split tree and promotes its sibling into the whole rectangle. Nothing told
-  that sibling's PTY. Because the renderer paints from a live layout, the
-  survivor looked correct straight away, which is what made this read as a
-  redraw problem rather than a resize one. No `TIOCSWINSZ` went out, so the
-  kernel sent no `SIGWINCH`, so the program had no reason to repaint at a new
-  size.
-
-  Closing the same split with `Ctrl+Shift+W` always worked, because an explicit
-  close runs through the action tail that schedules a resize, and the
-  confirm-dialog close had already been fixed for this exact reason once
-  before. Reaping was the one close path left without it.
-
-- **Splitting away from an agent no longer produces a pane that vanishes.**
-  Splitting clones the focused pane's foreground shell so the new pane lands in
-  the same place you were working. A shell was judged interactive by its flags
-  alone, so `bash /tmp/hook.sh` counted as one. Agents, git hooks and installers
-  spawn helpers in exactly that shape and routinely delete the script straight
-  after, so the clone ran a script that was already gone and the pane was reaped
-  before it drew. Intermittent, because it depended on what the background
-  process scan happened to catch in its last sweep.
-
-  A shell given a script-file operand now counts as running and exiting, the
-  same as `-c`. The split falls back to the configured shell, which is somewhere
-  to work. The rule applies to the POSIX family, where `sh [options] file` is
-  standardized; fish, nu, elvish, xonsh, tcsh and csh keep the flags-only rule
-  because their value-taking options would otherwise read as scripts. Within the
-  POSIX family, options that take a value are consumed, so
-  `bash --rcfile /etc/bashrc` and `zsh -o vi` stay interactive, and `-s` reads
-  from stdin so `bash -s worker` does too.
-
-  Confirmed against a live window in both directions. With a `bash <script>`
-  helper in the foreground, `list_panes` reported the new pane's argv as exactly
-  that script; a 40-cycle split loop reproduced a vanishing pane twice before
-  the fix and ran clean after it.
-
-- **A split that fails to start now says so.** Both split actions logged a
-  spawn failure at `warn` and carried on. At the default log level that is
-  invisible, and since a failed split leaves the layout untouched, all the user
-  sees is a keystroke that did nothing. That is also what a pane which spawned
-  and immediately died looks like, so the two arrive as the same report. A
-  failed split now logs at `error` and raises one desktop notice, matching what
-  a failed preference write already did.
+- The `⏺` (U+23FA) bullet Claude Code prints is a circle again, not a
+  two-cell coloured square. Characters Unicode renders as text use a
+  monochrome symbol face; colour emoji are unchanged.
+- Closing a split by typing `exit` gives its rows back to the remaining pane,
+  so a full-screen program there (Claude Code, say) repaints at the new size.
+- Splitting away from an agent no longer opens a pane that vanishes. A POSIX
+  shell running a script file (`bash /tmp/hook.sh`) counts as non-interactive,
+  so the split starts the configured shell instead of re-running a deleted
+  script; `bash --rcfile …`, `zsh -o vi` and `bash -s` stay interactive.
+- A split that fails to start logs at `error` and raises a desktop notice
+  instead of doing nothing visible.
 
 ## [4.0.0] — 2026-08-24
 
 ### Changed
 
-- **Windows distribution support ends with 3.3.0.** Version 3.3.0 is the final
-  supported Windows release and keeps its x86_64 archive and installer so the
-  end-of-life notice reaches existing clients. Version 4.0.0 removes the
-  Windows package, installer, performance harnesses, and signed update target.
-  The Windows CI job remains as compile and regression coverage for retained
-  conditional code, not as a supported-platform claim.
-- **The native Ubuntu ARM test machine now runs under direct QEMU/HVF.** The
-  migrated Ubuntu 26.04 aarch64 disk keeps the original OS, user, tools, and
-  repository state, with its root filesystem expanded from 128 GiB to 256 GiB.
-  Both the Xvfb and real GNOME Wayland `search-history` live-window smokes
-  passed on native ARM. Each used Vulkan through Mesa llvmpipe, reported as a
-  CPU adapter, so the result proves software rendering and does not claim
-  accelerated graphics.
-
-- **Picker matches now render as vertical lists.** The command palette, layout
-  picker, and SSH launcher share the scrollable menu panel, keep the selected
-  result visible, and no longer flatten matches into a clipped bottom strip.
+- Windows support ends with 3.3.0, the final Windows release; it keeps its
+  x86_64 archive and installer so the end-of-life notice reaches existing
+  clients. 4.0.0 removes the Windows package, installer and update target.
+- The command palette, layout picker and SSH launcher show matches as a
+  scrollable vertical list that keeps the selection visible.
