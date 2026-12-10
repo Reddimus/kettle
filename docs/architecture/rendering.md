@@ -448,7 +448,10 @@ against the background by moving only in lightness
 (`color::with_min_contrast_same_hue`), and the unfocused fill is the nearest
 grey reaching 2:1 while staying apart from the focused one
 (`SELECTION_FOCUS_SEPARATION`). A cell whose own background the fill does not
-separate from gets its own fill. A translucent window's desktop is unknown, so
+separate from gets its own fill. Theme selection colours hold text to a 7:1 floor;
+user-configured selection colours and search keep the 4.5:1 path. When a fill
+needs help separating from its backdrop, the renderer outlines only the
+exposed perimeter of the selection's visual row runs, after bidi mapping. A translucent window's desktop is unknown, so
 `theme::selection_backdrop_alpha` and `theme::selection_contrast_target`
 measure against the worse of the background over white or black. In a dimmed
 split, highlights resolve against backgrounds as the dimmer shows them.

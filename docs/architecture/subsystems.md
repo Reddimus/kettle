@@ -1,7 +1,7 @@
 # Desktop subsystems
 
 Part of the [Architecture overview](../ARCHITECTURE.md). Context menus and
-pickers, dialogs, key routing, bells and notifications, remote sessions,
+pickers, dialogs, modal input, key routing, bells and notifications, remote sessions,
 plugins, Settings, pane titlebars, background images, detachable tabs, session
 restore, system appearance and shell startup.
 
@@ -97,6 +97,53 @@ foreground job counts as running unless OSC 133 shows its shell idle
 
 Tab painting, hit testing and reorder targets use the rectangles from
 `App::tab_bar`; never rebuild tab indices from a separately computed strip.
+
+## Modal input
+
+Popups, pickers, Settings, title editing and the search bar are App-owned
+modals, distinct from pane input. Native and control input enter the same
+dispatchers.
+
+- **Transient popups** (context menus, the palette, pickers, SSH, title
+  editing, quick-select hints) share one outside-press dispatch that consumes
+  the dismissing click, so it never reaches terminal selection, mouse
+  reporting, pane focus or chrome. The context menu keeps its platform
+  convention: an outside right press dismisses it and reopens it there.
+- **The search bar owns the keyboard but not the pointer.** It is a reserved
+  lane below the grid, so `App::any_modal_open` includes it while
+  `App::pointer_modal_open` does not; both derive from one `non_search_modal`
+  list so they cannot drift. `search_pointer_route` decides each pointer
+  event by geometry for native and control input alike. An open bar follows
+  pane focus (`retarget_search_to_focus`). Opening the lane pushes rows into
+  history; `WindowState::search_lane_pushed` counts them per pane, and closing
+  takes back only those rows, so lines above the lane stay put.
+- **One text editor.** Modal fields and search share
+  `kettle-ui::text_editor::TextEditor`: a bounded single-line UTF-8 string
+  edited by grapheme, with undo. `kettle-render::text_field` shapes the field
+  once, and selection, caret, scrolling, pointer stops and IME placement
+  (preedit included) all come from that shaped projection, never from
+  estimated widths.
+- **Pickers** share one card whose header and rows serve paint, pointer,
+  ctl, AccessKit and the IME caret. A hover selects a row only after the
+  pointer really moves (`PickerView::pointer_seen`), so rows scrolling under a
+  still pointer are never selected, and the theme picker previews a hovered
+  theme only after the pointer rests on it.
+- **The SSH launcher** builds its rows from one model (`SshRow`), which
+  painting, keys, the pointer and AccessKit all read. `~/.ssh/config` is read
+  through `kettle_state` only when the launcher opens and is never persisted.
+  Every launch is `ssh -t -- <target>` and refuses a target that
+  `is_valid_ssh_target` rejects. Saving a host (`upsert_ssh_host`) checks a
+  `HostExpect` against the file under its lock, so a hand edit not yet
+  reloaded is refused rather than overwritten.
+
+Accessibility follows two rules. A node with a selected state never acts on a
+`Click`, because AccessKit's adapters turn selecting an item into the same
+`Click` a press sends; picker options and Settings rows only highlight, and a
+separate Choose or Change button, bound to the highlighted result, acts. And a
+node is bound to its target, not its place: its id hashes what it acts on
+(`accessibility_bound_id`, `ContextMenuRow::a11y_key`), so a request queued
+against an older tree names a node the current view lacks and is dropped
+instead of acting on whatever took that place.
 
 ## Key routing and broadcast
 

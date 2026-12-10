@@ -199,8 +199,18 @@ X11 and Wayland keep the immediate path.
 
 ### Input worker
 
-Each pane's input worker is separate from its output pump and parser. User
-input, pastes and protocol replies have separate budgets
+Pane-bound bytes never block the App thread. Each pane's input worker is
+separate from its output pump and parser and has two bounded lanes: user input
+(keys, mouse, focus, paste, Lua, remote commands and control requests) and
+higher-priority protocol replies. The worker writes a message in small chunks
+and takes the next only when the current one is complete, so a reply never
+lands inside a paste, and it alternates lanes so neither starves. Enqueueing
+returns `PaneInputResult::{Queued, ReadOnly, Backpressured, Oversize, Failed}`;
+a failed worker is sticky and closes the pane, and control requests report the
+same distinctions as errors. A terminal paste over `paste-max-bytes` is
+refused before wrapping or fan-out, never shortened.
+
+User input, pastes and protocol replies have separate budgets
 (`MAX_USER_INPUT_MESSAGE_BYTES`, `MAX_QUEUED_USER_INPUT_BYTES`,
 `MAX_QUEUED_PASTE_EXCESS_BYTES` in `mux.rs`), so a full-size paste cannot
 starve typing, and the app-wide queue behind an in-flight clipboard image
@@ -211,6 +221,16 @@ reading cannot cost the session; a single reply larger than the whole budget
 fails the worker and closes the pane. Broadcast fan-out returns the strongest
 result across its targets and builds at most one raw and one bracketed paste
 payload whatever the pane count.
+
+Terminal events reach the App through one bounded queue per pane that holds
+only replies to the program's queries. State events (bell, title, cursor
+blinking, exit) are latched in `LatchedEvents`, newest kept, and a reply that
+finds the queue full is dropped. OSC 52 stores and loads use a bounded ordered
+journal (`take_clipboard_events`) in which every load is a read barrier, even
+across targets that may alias; evicting an old store also drops the reads that
+depend on it, so they never observe unrelated clipboard contents. Reply loss is
+sticky, so headless `kettle exec` cannot report successful delivery after a
+query was lost. Nothing a program prints can close its pane.
 
 ## PTY lifecycle
 

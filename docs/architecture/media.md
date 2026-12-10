@@ -94,7 +94,80 @@ did not examine; where the exchange is refused it falls back to a non-atomic
 move-aside, and a filesystem that supports neither is refused before anything
 moves. Windows has no worker, so that path runs only in tests there.
 
-## Lane preview and playback
+## Shelf and preview lanes
+
+Each `Pane` owns its `Shelf`, so a shelf travels with its tab. Every shelf
+item keeps what it was rendered from (`media::ItemSource`): the job as a
+`JobSpec`, the source's digest and, for an SVG or diagram read from a file,
+the text the worker read. Bytes a request carried are kept once, charged to
+the preview account and shared by the queue, the lane and the shelf; a push
+whose bytes do not fit is refused. A file is kept as its path and the
+authorization it was read under. A `ShelfKey` is the key a `show` named or a
+file's native path, so two paths that print alike never replace each other. A
+Markdown gallery keeps every page (`media::Gallery`), and paging asks the
+worker for one page at a time under a ticket of its own.
+
+A lane is the pane's preview area. `pane_partition` divides each split leaf
+into its titlebar, terminal and lane; everything about a terminal (PTY sizes,
+pointer and IME mapping, the scrollbar, the renderer's `PaneView::terminal`,
+accessibility and `ui_geometry`) reads the partition's terminal, while
+structural questions read `Mux::leaves`. `partition_leaf` carves the lane in
+whole cells and keeps the terminal at a minimum size; a lane without room
+becomes a strip or a badge. Lane requests are transient: never saved, cleared
+from a torn-off tab and pruned with their pane. The App projects each lane
+into a `kettle_render::MediaLanePanel` of display text and pixels, never a
+path, and `media_lane_geometry` serves painting, hit tests and accessibility.
+A lane takes presses, motion and the wheel over it, but keys still go to the
+terminal until `focus_preview` gives the lane the keyboard.
+
+Rules that keep the lane safe and consistent:
+
+- **Only the user's gesture reads a file.** A pull (`pull_preview`, from
+  quick select, the link menu or a copied path) carries a `GuiActionWitness`
+  that only a GUI gesture makes, passes the pane's `link_gate`, and is refused
+  while a control request is being handled (`App::ctl_driving`). Reloads,
+  canvas changes and sharper crops of a file follow the same rule, and stop
+  once the file is found changed (`ItemSource::changed`).
+- **Results must match.** `finish_lane_render` takes a render only for the
+  same item, generation and source digest (`lane_render_verdict`); a stale or
+  superseded render is dropped.
+- **The shelf item's pixels never change under a crop.** Zoomed past its own
+  pixels, a lane asks the worker for the part in view (`media::crop`,
+  `plan_crop`) after the view settles, as its own queue sender, and draws the
+  resulting `LaneTile` only while it covers the whole view. Copying still
+  copies the item's pixels.
+- **Copied diagrams are parsed, never guessed.**
+  `kettle_core::diagram_sources` finds Mermaid in copied or selected text in
+  one linear pass and joins hard wraps back by inverting the agent harness's
+  greedy word wrap; any row a wrap could have changed ambiguously refuses the
+  diagram. Its corpus is the test.
+- **Lane focus is a modal.** A focused lane is the last `KeyModal` and
+  `TextModal`, before keybind resolution, so it takes every key, ends IME
+  composition and makes `send_keys` to that pane answer `busy`.
+  `check_preview_focus` gives the keyboard back when the lane can no longer
+  use it.
+- **Resizes are throttled.** Dragging a lane's edge (`Mux::drag_lane_edge`)
+  repaints at once but resizes PTYs at a capped rate and once more at the end
+  (`flush_lane_resize`).
+
+`kettle_render::MediaViewport` holds a still image's zoom and the image point
+at the content's centre, so a resized lane keeps showing the same part. The
+centered preview overlay (`media::presentation`) shares the lane's
+`PreviewPanel`, render queue and playback, and changes no lane or PTY size.
+
+Cards on screen are tracked by `media::CardSightings` from the last presented
+frame, each with an instance number that is never reused. AccessKit names a
+card by that instance, so no node id carries a nonce, and an action for a card
+no longer shown, or no longer in the visible layout (`App::accessible_cards`),
+does nothing. A click, a quick-select label and an accessibility action all
+open a card through `App::open_card`, which refuses while a dialog or menu owns
+the pointer. A press counts only on a card that has been in place for
+`CARD_SETTLE`, so a card that just appeared under the pointer cannot be
+clicked by accident. The one-time cards tip (`media::CardsTip`) is recorded by
+creating `ui-tips.json` with `kettle_state::atomic_create_new`, so of two
+Kettles only the first shows it.
+
+## Video preview and playback
 
 The GUI never runs a codec. A video's shelf item keeps the file as its source,
 the first 64 KiB plus the file identity as its digest, and the `VideoInfo` the
