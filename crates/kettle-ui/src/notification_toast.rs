@@ -464,6 +464,25 @@ mod tests {
         );
     }
 
+    /// Kettle's own titles already name Kettle for the desktop; the toast
+    /// shows them once, in every language.
+    #[test]
+    fn a_kettle_toast_names_kettle_once() {
+        use kettle_i18n::Text;
+        for language in [Language::En, Language::Es] {
+            let tr = Translator::new(language);
+            let title = tr.text(Text::NotifyTitleInputNotDelivered);
+            let body = tr.text(Text::NotifyBodyClipboardLimitExceeded);
+            let t = NotificationToast::new(
+                Delivery::from_kettle(1, Message::new(title, body).unwrap()),
+                Instant::now(),
+            );
+            let text = toast_text(&t, &tr, 0);
+            assert_eq!(text, format!("{title}\n{body}"), "{language:?}");
+            assert_eq!(text.to_lowercase().matches("kettle").count(), 1, "{text}");
+        }
+    }
+
     #[test]
     fn ellipsizing_cuts_whole_graphemes_by_display_width() {
         assert_eq!(ellipsize("abcdef", 6), "abcdef");

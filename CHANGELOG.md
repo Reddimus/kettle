@@ -41,6 +41,8 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   the scrolling region from any line, as DEC STD 070 specifies. DECRQM reports
   DECCOLM (`? 3`) as permanently reset instead of unrecognized (#1094, #1097,
   #1098, #1101).
+- The toast for refused input names Kettle once, as `kettle: input not
+  delivered`, instead of `Kettle: kettle: input not delivered` (#1093).
 - On macOS the quick terminal's first show waited 300 ms before it started
   to slide in. It now starts at once.
 - Kettle refuses OSC 8 hyperlinks with a C0 control byte in the address (#1081).
