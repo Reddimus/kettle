@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn portal_settings_shared_actions_and_localized_rows() {
         use crate::settings::{self, RowContext};
-        let cats = settings::categories(&[]);
+        let cats = settings::categories(&[], &[]);
         let hotkey = cats
             .iter()
             .flat_map(|c| &c.fields)

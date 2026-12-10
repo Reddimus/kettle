@@ -774,6 +774,17 @@ impl Renderer {
         self.text_symbol_family
     }
 
+    /// The family of each monospaced face this renderer has loaded, once per
+    /// face, read from its font database rather than a new system scan.
+    pub fn monospace_families(&self) -> impl Iterator<Item = &str> {
+        self.font_system
+            .db()
+            .faces()
+            .filter(|face| face.monospaced)
+            .filter_map(|face| face.families.first())
+            .map(|(family, _)| family.as_str())
+    }
+
     /// Update the device-pixel scale factor (DPI). Wired to winit's
     /// `ScaleFactorChanged`, fired at startup and whenever the window moves to
     /// a monitor with a different scale. Recomputes physical metrics from the

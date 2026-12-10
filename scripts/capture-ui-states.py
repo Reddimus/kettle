@@ -202,8 +202,9 @@ def assert_geometry(geometry, name: str, dimensions: Tuple[int, int]) -> None:
             if row.get("reset_rect"):
                 inside(row["reset_rect"], row["rect"], "settings reset")
             steps = row["step_rects"]
-            # Appearance, Theme, Minimum contrast and both cursor styles are choices.
-            if row["index"] in (0, 1, 2, 8, 9) or steps:
+            # Appearance, Theme, Minimum contrast, Font family and both cursor
+            # styles are choices.
+            if row["index"] in (0, 1, 2, 3, 9, 10) or steps:
                 assert steps and len(steps) == 2, "settings choice needs two steps"
                 chip = row["chip_rect"]
                 inside(chip, row["rect"], "settings choice chip")
@@ -219,7 +220,7 @@ def assert_geometry(geometry, name: str, dimensions: Tuple[int, int]) -> None:
         starts = [group["first_row"] for group in groups]
         # Short panels can drop the heading to fit a single focused row.
         if groups or len(settings["rows"]) > 1:
-            assert starts == [i for i in (0, 4, 8) if i in row_indices], (
+            assert starts == [i for i in (0, 5, 9) if i in row_indices], (
                 "wrong visible Appearance group headings"
             )
         for index, group in enumerate(groups):

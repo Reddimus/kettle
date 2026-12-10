@@ -1452,6 +1452,9 @@ context = "crates/kettle-ui/src/settings.rs categories(): Settings row label. Ta
 [messages.settings_field_focus]
 context = "crates/kettle-ui/src/settings.rs categories(): Settings row label. How a pane receives keyboard focus."
 
+[messages.settings_field_font_family]
+context = "crates/kettle-ui/src/settings.rs categories(): Settings row label. Its values are font names, shown as they are."
+
 [messages.settings_field_font_size]
 context = "crates/kettle-ui/src/settings.rs categories(): Settings row label."
 
@@ -2415,6 +2418,9 @@ context = "crates/kettle-ui/src/settings.rs: One-line factual Settings descripti
 
 [messages.settings_description_field_focus]
 context = "crates/kettle-ui/src/settings.rs: One-line factual Settings description under its label; English budget 70 characters. Ellipsized in narrow panels."
+
+[messages.settings_description_field_font_family]
+context = "crates/kettle-ui/src/settings.rs: the row steps through the installed monospaced fonts and Kettle's bundled font. English budget 70 characters. Ellipsized in narrow panels."
 
 [messages.settings_description_field_font_size]
 context = "crates/kettle-ui/src/settings.rs: Font size uses logical pixels, not typographic points. English budget 70 characters. Ellipsized in narrow panels."

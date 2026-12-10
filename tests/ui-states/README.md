@@ -95,6 +95,15 @@ All 80 committed PNGs were subsequently losslessly recompressed (PNG filter 0,
 zlib level 9) with identical IHDR metadata and bit-exact decoded RGBA pixel
 buffers; the commits above retain the original CI capture provenance.
 
+The eight `settings` captures were then replaced by PR #1141 from the Linux CI
+job in
+[run 48643012554](https://github.com/Reddimus/kettle/actions/runs/48643012554),
+artifact `ui-states-48643012554-1`, in the same environment (Weston 14.0.2
+headless/GL, Mesa `26.2.4-1ubuntu1~26.04.1` llvmpipe, the eight bundled
+fonts): Appearance gains a Font family row between Minimum contrast and Font
+size. They were recompressed the same lossless way, with identical decoded
+pixels. The PR description shows each before and after.
+
 The states pin these visible arrangements:
 
 | State | Expected content |
@@ -103,7 +112,7 @@ The states pin these visible arrangements:
 | `palette-empty` | Up to 12 rows grouped under headings, Tabs first, with shortcut hints and a description where it fits |
 | `palette-query` | Commands matching `split`: word-start and contiguous matches only, bound directions first, with descriptions where they fit |
 | `palette-nomatch` | Empty-result message with the query retained |
-| `settings` | Appearance controls, including Minimum contrast, with 3:1 control outlines, responsive navigation and a footer whose hint groups are separated by "·" |
+| `settings` | Appearance controls, including Minimum contrast and Font family, with 3:1 control outlines, responsive navigation and a footer whose hint groups are separated by "·" |
 | `search-matches` | Match highlight, count and search controls |
 | `search-nomatch` | Search query and no-match state |
 | `tabs` | Three tabs with one active tab |
