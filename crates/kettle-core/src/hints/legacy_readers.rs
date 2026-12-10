@@ -1,6 +1,5 @@
-//! The hint readers as they were before they read rows through the grid's
-//! row visits, and tests that the current ones give the same answers on
-//! varied terminals.
+//! The hint readers from before row visits, compared with the current ones
+//! as [`crate::reader_tests`] describes.
 
 use super::*;
 use crate::grid_text::legacy_readers::{legacy_logical_line_into, legacy_soft_wraps};
@@ -120,7 +119,6 @@ fn legacy_selection_at(grid: &Grid<Cell>, line: i32, col: usize) -> Option<(Poin
 
 #[test]
 fn hint_readers_match_legacy() {
-    // The direct-row oracle indexes every history row, cold ones included.
     alacritty_terminal::grid::unbounded_cold_reads(true);
     // Tokens found across a wrap, so a generator that stops wrapping them
     // fails.
@@ -180,9 +178,6 @@ fn hint_readers_match_legacy() {
     );
 }
 
-/// Times each converted hint reader against its old version, in an
-/// optimized build: `cargo test --release -p kettle-core reader_timings --
-/// --ignored --nocapture`.
 #[test]
 #[ignore = "timing; run by hand with optimizations"]
 fn hint_reader_timings() {
