@@ -93,8 +93,8 @@ impl SnapshotPool {
 /// `output_generation` is the generation this frame sampled for the pane. A
 /// held frame keeps the key and scrollbar marks it was captured with, and
 /// draws those of its images the terminal has not freed since. A captured
-/// one reads its images through `images` before the reader parses again, so
-/// they match its cells.
+/// one reads its images through `images`, and its marks, before the reader
+/// parses again, so they match its cells.
 pub(super) fn pane_frame(
     pool: &mut SnapshotPool,
     (id, pane): (u64, &crate::mux::Pane),
@@ -104,7 +104,7 @@ pub(super) fn pane_frame(
     images: impl FnOnce() -> Vec<kettle_core::Placement>,
 ) -> Option<(PaneSnapshot, SnapshotKey, bool, Vec<kettle_core::Placement>)> {
     use kettle_core::Dimensions;
-    let (frame, images) = pane.term.between_parses(|| {
+    let (frame, images, marks) = pane.term.between_parses(|| {
         let term = {
             // Waiting for the PTY reader to finish its parse.
             kettle_core::profile_span!("term_lock");
@@ -113,7 +113,7 @@ pub(super) fn pane_frame(
         let grid = (term.grid().columns(), term.grid().screen_lines());
         let frame = pool.frame_for(id, pane.term.frame_held(&term), grid, drawn);
         let PaneFrame::Capture(mut snapshot) = frame else {
-            return Some((frame, Vec::new()));
+            return Some((frame, Vec::new(), Vec::new()));
         };
         {
             // Opened here rather than inside the capture: a span there costs
@@ -125,8 +125,9 @@ pub(super) fn pane_frame(
         // Under the lock, unlike the staged generation, so output published
         // after this capture is newer than it.
         typed_echo.note_capture(id, pane.term.output_generation());
+        let marks = pane.term.command_marks_in(&term);
         drop(term); // lock released: the render is lock-free
-        Some((PaneFrame::Capture(snapshot), images()))
+        Some((PaneFrame::Capture(snapshot), images(), marks))
     })?;
     match frame {
         PaneFrame::Held(key, snapshot) => {
@@ -134,11 +135,11 @@ pub(super) fn pane_frame(
             Some((snapshot, key, true, images))
         }
         PaneFrame::Capture(mut snapshot) => {
-            snapshot.images = images
-                .iter()
-                .map(kettle_core::Placement::downgrade)
-                .collect();
-            snapshot.command_marks = pane.term.command_marks();
+            snapshot.images.clear();
+            snapshot
+                .images
+                .extend(images.iter().map(kettle_core::Placement::downgrade));
+            snapshot.command_marks = marks;
             let key = (
                 id,
                 output_generation,

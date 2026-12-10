@@ -8640,6 +8640,12 @@ impl Terminal {
         let Ok(term) = self.term.lock() else {
             return Vec::new();
         };
+        self.command_marks_in(&term)
+    }
+
+    /// [`Self::command_marks`] for a caller that already holds the graphics
+    /// gate and `term`, such as a frame capture in [`Self::between_parses`].
+    pub fn command_marks_in(&self, term: &Term<EventProxy>) -> Vec<CommandMark> {
         if term
             .mode()
             .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
@@ -8788,6 +8794,9 @@ impl Terminal {
     /// the image registry's lock, which byte-quota eviction holds while it
     /// counts handles and evicts, so no handle appears in between.
     pub fn upgrade_placements(&self, kept: &[WeakPlacement]) -> Vec<Placement> {
+        if kept.is_empty() {
+            return Vec::new();
+        }
         let _registry = self
             .images
             .lock()
