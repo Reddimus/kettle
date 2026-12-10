@@ -918,9 +918,7 @@ impl SharedFileLock {
         Ok(Self { file })
     }
 
-    /// Poll for a shared lock on `path`, giving up with an
-    /// `io::ErrorKind::TimedOut` error once `timeout` elapses instead of
-    /// blocking forever.
+    /// As [`ExclusiveFileLock::acquire_timeout`], for a shared lock.
     pub fn acquire_timeout(path: &Path, timeout: Duration) -> io::Result<Self> {
         poll_with_timeout(path, timeout, Self::try_acquire)
     }
