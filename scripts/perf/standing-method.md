@@ -61,33 +61,38 @@ verified receipt binds the latency bundle that runs, not merely its source.
 A damaged cache requires explicit preparation before grants or measurement.
 Never rebuild or re-sign during a campaign.
 
-## Freeze and owner measurement window
+## Freeze and measurement window
 
-Merge the prerequisites and all harness changes before any measured D1/D2 set
-opens. Do not merge runtime harness changes during an open set. Keep the
-on-disk path/mode/content hash with the explicit inert exclusions. Complete
-portable and native CI, required repository gates and an independent read-only
-review of the fixed candidate. Agree versioned native producer formats.
+Merge the prerequisites and all harness changes before a measured set opens.
+Do not merge runtime harness changes while a set is open. Keep the on-disk
+path/mode/content hash with the explicit inert exclusions. Complete portable
+and native CI, required repository gates and an independent read-only review
+of the fixed candidate. Agree versioned native producer formats.
 
 Prepare and verify the dedicated probe once, record its source and bundle,
-then obtain owner grants for that artifact. Run excluded functional, focus,
-timestamp/floor and observer-cost pilots. Predeclare observer equivalence by
-the two one-sided tests at 5% each, a paired Student-t 90% interval: block
-latency within +/-1 ms, printing memory within +/-0.5 MiB, blink CPU within
-+/-.01 percentage point and wakeups within +/-.1 per second. Size pairs for 90%
-power; up to 5% may be invalid, only for the desktop's focus, visibility and
-probe-guard reasons, and all are retained. An interval merely containing zero
-is insufficient. Failed equivalence blocks
+then grant that artifact its macOS permissions. Use a 60 Hz primary display.
+Run excluded functional, focus, timestamp/floor and observer-cost pilots.
+Predeclare observer equivalence by the two one-sided tests at 5% each, a
+paired Student-t 90% interval: block latency within +/-1 ms, printing memory
+within +/-0.5 MiB, blink CPU within +/-.01 percentage point and wakeups within
++/-.1 per second. Size pairs for 90% power; up to 5% may be invalid, only for
+the desktop's focus, visibility and probe-guard reasons, and all are retained.
+An interval merely containing zero is insufficient. Failed equivalence blocks
 freeze until the method is repaired and pilots repeated.
 
-The owner starts from the declared host terminal with field terminals quit,
-AC power, no Low Power Mode, unlocked display, load below 2, no backup, builds
-or review activity, and hands off. Preserve environment and identity checks at
-workload boundaries. Known drift stops the affected measurement. These checks
-do not prove unchanged statistical variance across dates.
+Decide before a set's first countable session whether it includes latency (then
+typing memory is required) and whether printing is published. Collection
+support alone does not approve a numerical claim.
 
-After freeze, make two verified copies of the same notarized 4.8.0 app at equal
-path depth. Run this ONE ordinary control invocation in the owner's scheduled
+The person measuring starts from the declared host terminal with field
+terminals quit, AC power, no Low Power Mode, unlocked display, load below 2,
+no backup, builds or review activity, and then leaves the machine alone.
+Preserve environment and identity checks at workload boundaries. Known drift
+stops the affected measurement. These checks do not prove unchanged
+statistical variance across dates.
+
+After freeze, make two verified copies of the same notarized release app at
+equal path depth. Run this one ordinary control invocation in the scheduled
 window. Explicit local bundle paths replace A.app and B.app.
 
 ```sh
@@ -113,9 +118,10 @@ inspect the post-set validation before using the control.
 An absent or mismatched validation leaves active blink unproven.
 
 Do not use `--rounds`; it overrides the distinct counts. Floors and opaque do
-not join this two-entry control. Retain their artifact identities and prior
-floor pilot evidence. An optional higher display refresh needs its own control
-and must never be pooled with 60 Hz.
+not join this two-entry control. Retain their artifact identities and floor
+pilot evidence. A higher display refresh needs its own control and must never
+be pooled with 60 Hz. A changed method or machine needs a new complete
+control.
 
 The control requires all declared paired rows, matching methods and identities.
 Scalar ratios must contain 1; benchmark family intervals govern the benchmark
@@ -124,7 +130,8 @@ Block and cursor launch-mean differences need a finite interval containing
 zero and an absolute mean shift <=1 ms. Improvement is at least
 max(1 ms,2*abs(control delta)). External no-regression stays +1 ms. Product
 limits are additional constraints. Unbounded or all-zero ratio controls remain
-uncalibrated. One whole-control rerun is allowed, with the failed run
+uncalibrated unless an absolute rule with units was declared before capture.
+One whole-control rerun is allowed, with the failed run
 retained. A second failure stops gating and
 publication. No per-metric favorable selection is allowed.
 
@@ -152,14 +159,12 @@ on/off stamp evidence and both child/window difference intervals inside
 attribution. Later producer logging needs its own perturbation evidence;
 freezing a parser does not calibrate logging that does not yet exist.
 
-## Reports, publication and owner choices
+## Reports and publication
 
-The PR #409 estimators and intervals are the only statistical policy.
-
-Schema 3 results use `evidence_contract=hc-v1`; metadata includes workload
-contracts, actual tool artifacts, config closures, capabilities and metric
-countability. Older schema-1/2 whole-file outputs remain compatible. Missing
-new fields are unavailable and cannot suppress old sections or become zero.
+The estimators and intervals in [Statistics](README.md#statistics) are the
+only statistical policy. Results follow the
+[analysis schema](../../docs/perf-standing-schema.md); older schema-1/2
+outputs stay readable, and a missing new field is unavailable, never zero.
 
 Combined rows retain descriptors, units, comparisons, differences, current
 statistics, source sessions and local failures. Publication cells
@@ -173,29 +178,7 @@ new experiment. Diagnostic distributions may use the matching launch-mean
 control but never acquire their own no-regression verdict. Native exit cells
 remain diagnostic until producer perturbation is independently validated.
 
-Before measurement, record these owner choices in the ledger:
-
-- Preserve the existing timestamp rule until the native pilot resolves the
-  older conflicting arrival/display inequality.
-- Use the shared frozen method control with environmental drift monitoring.
-  A changed method or machine requires a new complete control.
-- Reject all-zero ratio calibration unless an absolute rule with units is
-  declared before capture. No unlimited regression gate.
-- Agree producer wire layouts, complete-frame exit endpoints and S2 wait
-  interpretation. Recommend every required font wait <=3 ms with complete
-  thread/path evidence; native absence cannot pass a gate.
-- Use separate blink validation with its bounded claim. Simultaneous capture
-  would change observer cost and require calibration before freeze.
-- Keep early reveal deferred. Use the generic latency improvement suite for
-  FLAT until an explicit separate target is supplied.
-- Use the frozen verified ad-hoc probe and 60 Hz primary display; decide any
-  certificate signing or high-refresh control before grants/measurement.
-- Decide D1 latency inclusion before its first countable session. If included,
-  typing memory is required. D2 includes the already frozen latency method.
-- Treat M2 as explicit opt-in. Decide printing publication before capture;
-  collection support does not approve mapped buffers or a numerical claim.
-
-D1 uses the notarized 4.8.0 set and two 4.7-to-4.8 A/B dates; D2 follows the
-4.9.0 tag and uses its separate released-app set and two 4.8-to-4.9 A/B dates.
-Final numerical documents wait for passing control, complete data, factcheck,
-anchor/provenance checks and owner acceptance of any conflicting prior claim.
+Blink claims rest on the separate before/after validation; capturing it
+during measurement would change observer cost and need its own calibration.
+Publish numbers only after a passing control, complete data, a fact check,
+provenance checks and a decision on any conflicting earlier claim.
