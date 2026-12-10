@@ -2568,8 +2568,21 @@ fn a_session_whose_first_frame_never_comes_times_out() {
     send(&mut child, &play_open(&video, (16, 16), 0));
     let frames = Frames::of(&mut child);
     assert!(matches!(frames.next(5 * SECOND), Some(Frame::Opened(_))));
+    let mut input_open = true;
     loop {
-        command(&mut child, PlayCommand::Heartbeat);
+        // The worker exits right after its failure, so a heartbeat sent
+        // then meets a closed pipe; the failure is still read below.
+        if input_open {
+            match write_frame(
+                child.stdin.as_mut().unwrap(),
+                &Frame::PlayCommand(PlayCommand::Heartbeat),
+                Direction::ParentToWorker,
+            ) {
+                Ok(()) => {}
+                Err(kettle_media::wire::WireError::Io) => input_open = false,
+                Err(other) => panic!("heartbeat: {other:?}"),
+            }
+        }
         match frames.0.recv_timeout(Duration::from_millis(500)) {
             Ok(Some(Frame::Failure(failure))) => {
                 assert_eq!(failure.code, FailureCode::RenderTimeout);
