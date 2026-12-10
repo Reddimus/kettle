@@ -217,8 +217,7 @@ impl Output {
         {
             return Err(Unavailable);
         }
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
+        let uid = rustix::process::geteuid().as_raw();
         let server = std::ffi::CString::new(format!("unix:/run/user/{uid}/pulse/native"))
             .map_err(|_| Unavailable)?;
         // SAFETY: live context, valid fixed local endpoint, NOAUTOSPAWN=1.

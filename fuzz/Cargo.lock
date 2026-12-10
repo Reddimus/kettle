@@ -1161,6 +1161,7 @@ dependencies = [
  "kettle-state",
  "libc",
  "log",
+ "rustix",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -1204,6 +1205,7 @@ version = "6.0.0"
 dependencies = [
  "kettle-media",
  "libc",
+ "rustix",
 ]
 
 [[package]]
@@ -1244,6 +1246,7 @@ dependencies = [
  "fs4",
  "getrandom 0.4.4",
  "libc",
+ "rustix",
  "windows-sys 0.61.2",
 ]
 
@@ -1259,6 +1262,7 @@ dependencies = [
  "kettle-state",
  "libc",
  "log",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

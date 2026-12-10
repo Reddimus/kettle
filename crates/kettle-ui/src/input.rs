@@ -1500,7 +1500,6 @@ pub(crate) fn paste_payload_for(text: &str, bracketed: bool, delayed_suspend: bo
 mod tests {
     use super::*;
 
-    /// The production source of this file, excluding test-only items.
     fn production_source() -> String {
         let production = kettle_test_support::production_source(include_str!("input.rs"));
         assert!(

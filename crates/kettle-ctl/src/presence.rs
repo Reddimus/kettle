@@ -456,8 +456,7 @@ fn examine_entry(path: &Path) -> EntryRead {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: geteuid has no preconditions.
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
             return EntryRead::Garbage;
         }
     }
@@ -524,8 +523,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         assert!(
-            // SAFETY: geteuid has no preconditions.
-            unsafe { libc::geteuid() } != 0,
+            rustix::process::geteuid().as_raw() != 0,
             "run the suite as an ordinary user: root ignores the mode bits this test relies on"
         );
 

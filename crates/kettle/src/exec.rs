@@ -619,7 +619,6 @@ pub fn default_size_probe() -> Option<(u16, u16)> {
     terminal_size_cols_rows()
 }
 
-/// The production source of this file, excluding test-only items.
 #[cfg(test)]
 fn production_source() -> String {
     let production = kettle_test_support::production_source(include_str!("exec.rs"));

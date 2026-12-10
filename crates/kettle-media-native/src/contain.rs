@@ -82,8 +82,7 @@ mod macos {
     /// Lower the process limit to one, soft and hard. The limit does not
     /// bind root, so a decoder is never run as root.
     pub(super) fn no_processes() -> std::io::Result<()> {
-        // SAFETY: geteuid has no preconditions and is async-signal-safe.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             return Err(std::io::Error::from_raw_os_error(libc::EPERM));
         }
         let one = libc::rlimit {

@@ -235,11 +235,9 @@ fn os_registry_bases() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: geteuid has no preconditions.
-        let run_user = PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() }));
+        let run_user = PathBuf::from(format!("/run/user/{}", rustix::process::geteuid().as_raw()));
         if std::fs::symlink_metadata(&run_user).is_ok_and(|metadata| {
-            // SAFETY: geteuid has no preconditions.
-            metadata.file_type().is_dir() && metadata.uid() == unsafe { libc::geteuid() }
+            metadata.file_type().is_dir() && metadata.uid() == rustix::process::geteuid().as_raw()
         }) {
             bases.push(run_user);
         }
@@ -733,8 +731,7 @@ fn endpoint_is_derived(dir: &std::path::Path, pid: u32, endpoint: &str) -> bool 
         }
         let expected = fallback_ctl_endpoint(dir, pid, &private_temp_socket_dir());
         let endpoint = std::path::Path::new(endpoint);
-        // SAFETY: geteuid has no preconditions.
-        let private_parent = format!("kettle-{}", unsafe { libc::geteuid() });
+        let private_parent = format!("kettle-{}", rustix::process::geteuid().as_raw());
         endpoint.is_absolute()
             && endpoint.file_name() == expected.file_name()
             && endpoint.parent().is_some_and(|parent| {
@@ -785,8 +782,7 @@ fn read_registry_entry(path: &std::path::Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: geteuid has no preconditions.
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
             return None;
         }
     }
@@ -1343,8 +1339,7 @@ mod tests {
             relative.is_absolute(),
             "temporary state fallback must be absolute"
         );
-        // SAFETY: geteuid has no preconditions.
-        let namespace = format!("kettle-{}", unsafe { libc::geteuid() });
+        let namespace = format!("kettle-{}", rustix::process::geteuid().as_raw());
         assert_eq!(relative, Path::new("/tmp").join(&namespace).join("state"));
         assert_eq!(
             private_temp_state_dir_from(Path::new("/custom/tmp")),
@@ -1646,8 +1641,7 @@ mod tests {
         let root =
             crate::test_scratch_root().join(format!("kettle-ctl-fallback-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
+        let uid = rustix::process::geteuid().as_raw();
         let other = root.join(format!("kettle-{uid}"));
         std::fs::create_dir_all(&other).unwrap();
         std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2259,8 +2253,8 @@ mod tests {
         );
         assert!(
             endpoint.starts_with(
-                // SAFETY: geteuid has no preconditions.
-                std::path::Path::new("/tmp").join(format!("kettle-{}", unsafe { libc::geteuid() }))
+                std::path::Path::new("/tmp")
+                    .join(format!("kettle-{}", rustix::process::geteuid().as_raw()))
             ),
             "an overlong TMPDIR must fall back to the fixed short Unix temp root"
         );

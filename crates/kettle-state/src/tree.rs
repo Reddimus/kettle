@@ -89,8 +89,7 @@ pub fn open_directory_for_tree_removal_at(parent: &File, name: &OsStr) -> io::Re
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             {
                 let directory = open_directory_with_access_at(parent, &name, access)?;
-                // SAFETY: geteuid has no preconditions.
-                if directory.metadata()?.uid() != unsafe { libc::geteuid() } {
+                if directory.metadata()?.uid() != rustix::process::geteuid().as_raw() {
                     return Err(error);
                 }
                 Ok(directory)
@@ -101,8 +100,7 @@ pub fn open_directory_for_tree_removal_at(parent: &File, name: &OsStr) -> io::Re
 
 fn prepare_owned_directory(directory: &File) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let uid = rustix::process::geteuid().as_raw();
     let owner = directory.metadata()?.uid();
     if owner != uid && owner != 0 {
         return Err(io::Error::new(

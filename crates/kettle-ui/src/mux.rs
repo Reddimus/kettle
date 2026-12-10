@@ -844,7 +844,6 @@ impl PtyInputQueue {
             bytes.len().saturating_sub(MAX_USER_INPUT_MESSAGE_BYTES)
         });
         let charged = bytes.len() - excess;
-        // Rust 1.99 renames fetch_update to try_update; the MSRV (1.95) predates it.
         #[allow(deprecated)]
         let reserve = |counter: &AtomicUsize, amount: usize, max: usize| {
             counter
@@ -6458,7 +6457,6 @@ mod node_tests {
         assert_eq!(restored_active_index(5, 0, 0), 0);
     }
 
-    /// The production source of this file, excluding test-only items.
     fn production_source() -> String {
         let production = kettle_test_support::production_source(include_str!("mux.rs"));
         assert!(
@@ -12331,8 +12329,7 @@ mod node_tests {
         );
         // Run by others but not by its owner, this user: none for the pane.
         std::fs::set_permissions(&kettle, std::fs::Permissions::from_mode(0o011)).unwrap();
-        // SAFETY: geteuid takes no pointers and only queries the effective process identity.
-        if unsafe { libc::geteuid() } != 0 {
+        if rustix::process::geteuid().as_raw() != 0 {
             assert!(
                 super::path_with_kettle(&path, &app).is_some(),
                 "a kettle only others may run is none"

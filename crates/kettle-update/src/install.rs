@@ -856,8 +856,7 @@ fn report_blocked_linux_rollback(
         .ok()
         .filter(|file| {
             file.metadata().is_ok_and(|metadata| {
-                // SAFETY: geteuid has no preconditions.
-                metadata.uid() == unsafe { libc::geteuid() }
+                metadata.uid() == rustix::process::geteuid().as_raw()
                     && metadata.mode() & 0o7777 == 0o600
                     && metadata.len() == 64
             })
@@ -1084,8 +1083,7 @@ fn open_trusted_linux_install_prefix(prefix: &Path) -> Result<File, UpdateError>
             "Linux install prefix must be an absolute non-root path".into(),
         ));
     }
-    // SAFETY: geteuid has no preconditions.
-    let effective_uid = unsafe { libc::geteuid() };
+    let effective_uid = rustix::process::geteuid().as_raw();
     let components = prefix.components().collect::<Vec<_>>();
     let mut directory = open_anchored_directory(Path::new("/")).map_err(|error| {
         UpdateError::UnmanagedInstall(format!("cannot anchor Linux filesystem root: {error}"))
@@ -1921,8 +1919,7 @@ fn untrusted_directories_on_path(
     let Ok(directory) = directory.canonicalize() else {
         return (writable, foreign);
     };
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     let trusted = |uid: u32| uid == euid || uid == 0;
     let mut chain = directory.ancestors().collect::<Vec<_>>();
     chain.reverse();
@@ -3864,8 +3861,7 @@ fn unix_install_provenance_bytes(
         // this record is not owned by the prefix owner either. `install-unix.py`
         // also records `os.geteuid()`, and a record written by one has to be
         // readable by the other.
-        // SAFETY: geteuid has no preconditions.
-        owner_uid: unsafe { libc::geteuid() },
+        owner_uid: rustix::process::geteuid().as_raw(),
         files: files.into_values().collect(),
         directories: directories
             .into_iter()
@@ -7858,8 +7854,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         // Root ignores the mode bits, so the setup cannot be arranged there.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             eprintln!("skipped: running as root, where a 0500 directory is still writable");
             return;
         }
@@ -8935,8 +8930,7 @@ mod tests {
             product: "kettle".into(),
             managed_by: "kettle-installer".into(),
             prefix: root.path().to_str().unwrap().into(),
-            // SAFETY: geteuid has no preconditions.
-            owner_uid: unsafe { libc::geteuid() },
+            owner_uid: rustix::process::geteuid().as_raw(),
             files: Vec::new(),
             directories: Vec::new(),
         };
@@ -11057,8 +11051,7 @@ mod tests {
         // thing.
         assert_eq!(
             after.owner_uid,
-            // SAFETY: geteuid has no preconditions.
-            unsafe { libc::geteuid() },
+            rustix::process::geteuid().as_raw(),
             "provenance must record the uid that published the files"
         );
     }

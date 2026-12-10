@@ -16,9 +16,10 @@ workspace = true
 kettle-media.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-# The user id, F_GETPATH, the macOS ACL calls and the containment hook a
+# F_GETPATH, the macOS ACL calls and the containment hook a
 # decoder runs under (its seccomp filter or process limit).
 libc = "0.2"
+rustix = { workspace = true, features = ["process"] }
 
 # AVFoundation, for the worker only: the GUI links this crate for its ACL
 # check and must not load the frameworks. Defaults off, with only the

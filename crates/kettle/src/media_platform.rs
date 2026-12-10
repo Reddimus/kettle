@@ -673,8 +673,7 @@ fn inspect(path: &Path) -> Result<FileIdentity, UnavailableCause> {
         .parent()
         .and_then(|directory| std::fs::metadata(directory).ok())
         .ok_or(UnavailableCause::UnsafeWorkerFile)?;
-    // SAFETY: geteuid has no preconditions.
-    let user = unsafe { libc::geteuid() };
+    let user = rustix::process::geteuid().as_raw();
     let owned = |uid: u32| uid == 0 || uid == user;
     let safe = leaf.file_type().is_file()
         && leaf.mode() & 0o111 != 0

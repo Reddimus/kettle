@@ -24,6 +24,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 # libproc and sysctl for the pane-rooted macOS process walk in src/macos.rs.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 kettle-test-support.workspace = true

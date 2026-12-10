@@ -446,8 +446,11 @@ fn shared_directory(directory: &std::fs::File) -> Result<bool, OutputRefusal> {
     let found = directory
         .metadata()
         .map_err(|_| OutputRefusal::Unwritable)?;
-    // SAFETY: geteuid has no preconditions.
-    if shared_mode(found.uid(), found.mode(), unsafe { libc::geteuid() }) {
+    if shared_mode(
+        found.uid(),
+        found.mode(),
+        rustix::process::geteuid().as_raw(),
+    ) {
         return Ok(true);
     }
     if found.mode() & 0o1000 != 0 {
@@ -1616,8 +1619,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         // Root bypasses the permission check this regression exercises.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             eprintln!("skipping write/search-only directory check as root");
             return;
         }
@@ -1798,8 +1800,7 @@ mod tests {
         // A folder that takes no file: nothing there is touched, including a
         // file that looks like one of this command's own. Root writes
         // anywhere, so this half cannot run as root.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             return;
         }
         let lookalike = folder.join(".frames.jpg.0000000000000000.tmp");

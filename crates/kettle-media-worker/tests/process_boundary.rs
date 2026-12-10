@@ -1193,8 +1193,7 @@ fn linux_worker_is_not_dumpable() {
     let owner = std::fs::metadata(format!("/proc/{}/environ", child.id()))
         .unwrap()
         .uid();
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().as_raw() == 0 {
         eprintln!("running as root: /proc ownership cannot show dumpability");
     } else {
         assert_eq!(owner, 0, "the worker is still dumpable");
