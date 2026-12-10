@@ -12,12 +12,10 @@
 //! With `KETTLE_CPU_PARITY_DIR` set, it also writes the GPU frame, the CPU
 //! frame and an amplified difference there as PNGs.
 //!
-//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set. On
-//! Linux the GPU side is lavapipe, the CPU renderer's reference, and a host
-//! without it skips (`gpu_tests::parity_config`). The CJK,
-//! Arabic and emoji cases shape with the host's fonts (Noto on Tower); a case
-//! whose script found no face fails under `KETTLE_REQUIRE_GPU`, so a parity
-//! run cannot pass on fallback boxes alone.
+//! Hosts skip as `cpu_raster::parity_tests` says. The CJK, Arabic and emoji
+//! cases shape with the host's fonts (Noto on Tower); a case whose script
+//! found no face fails under `KETTLE_REQUIRE_GPU`, so a parity run cannot
+//! pass on fallback boxes alone.
 
 use glyphon::{
     Attrs, Color, ContentType, CustomGlyph, Family, Metrics, RasterizeCustomGlyphRequest,

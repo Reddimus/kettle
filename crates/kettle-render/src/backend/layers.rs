@@ -430,8 +430,7 @@ pub(crate) enum ImageSharedLayer {
 }
 
 impl ImageSharedLayer {
-    /// A layer allowed `max_instances` placements per frame. `None` when it
-    /// may draw none or the budget cannot hold its buffers.
+    /// As [`ImageShared::layer_with_instance_limit`], on this layer's backend.
     pub(crate) fn layer_with_instance_limit(
         &self,
         device: DeviceRef<'_>,
