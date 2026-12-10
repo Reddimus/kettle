@@ -37,6 +37,7 @@ kettle-test-support.workspace = true
 image = { workspace = true, features = ["png"] }
 # Writes a cached thumbnail's text chunks.
 png = "0.18.1"
+rustix = { workspace = true, features = ["process"] }
 
 [features]
 # Test fixture only: a job can make the worker panic, to prove the panic

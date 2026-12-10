@@ -60,8 +60,7 @@ fn private_temp_dir_from(temp: &std::path::Path) -> std::path::PathBuf {
     } else {
         std::path::Path::new("/tmp")
     };
-    // SAFETY: geteuid has no preconditions.
-    temp.join(format!("kettle-{}", unsafe { libc::geteuid() }))
+    temp.join(format!("kettle-{}", rustix::process::geteuid().as_raw()))
 }
 
 #[cfg(unix)]
@@ -112,8 +111,7 @@ pub(crate) fn unix_dir_is_safe_for_endpoint(is_dir: bool, uid: u32, mode: u32) -
         return false;
     }
     const S_ISVTX: u32 = 0o1000;
-    // SAFETY: geteuid has no preconditions.
-    if uid == unsafe { libc::geteuid() } {
+    if uid == rustix::process::geteuid().as_raw() {
         return mode & 0o022 == 0 || mode & S_ISVTX != 0;
     }
     uid == 0 && mode & S_ISVTX != 0
@@ -193,8 +191,7 @@ pub(crate) fn private_dir_is_valid(dir: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: geteuid has no preconditions.
-        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+        metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o077 == 0
     }
     #[cfg(windows)]
     {
@@ -557,8 +554,7 @@ mod endpoint_dir_safety_tests {
 
     #[test]
     fn socket_fallback_is_absolute_when_tmpdir_is_relative_or_empty() {
-        // SAFETY: geteuid has no preconditions.
-        let namespace = format!("kettle-{}", unsafe { libc::geteuid() });
+        let namespace = format!("kettle-{}", rustix::process::geteuid().as_raw());
         let expected = Path::new("/tmp").join(&namespace);
         for temp in ["", "rel/tmp"] {
             assert_eq!(super::private_temp_dir_from(Path::new(temp)), expected);
@@ -572,8 +568,7 @@ mod endpoint_dir_safety_tests {
     #[test]
     fn socket_fallback_rejects_a_relative_candidate_that_fits() {
         let socket = "ctl-test.sock";
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
+        let uid = rustix::process::geteuid().as_raw();
         let expected = Path::new("/tmp").join(format!("kettle-{uid}")).join(socket);
         assert_eq!(
             super::length_safe_unix_socket_path(socket, Path::new("rel/tmp")),
@@ -618,8 +613,7 @@ mod endpoint_dir_safety_tests {
 
     #[test]
     fn a_directory_we_own_is_safe() {
-        // SAFETY: geteuid has no preconditions.
-        let us = unsafe { libc::geteuid() };
+        let us = rustix::process::geteuid().as_raw();
         assert!(unix_dir_is_safe_for_endpoint(true, us, 0o40700));
         assert!(!unix_dir_is_safe_for_endpoint(
             true,
@@ -645,8 +639,7 @@ mod endpoint_dir_safety_tests {
     // predictable, uid-derived endpoint directory.
     #[test]
     fn a_directory_another_user_owns_is_rejected() {
-        // SAFETY: geteuid has no preconditions.
-        let squatter = unsafe { libc::geteuid() }.wrapping_add(1);
+        let squatter = rustix::process::geteuid().as_raw().wrapping_add(1);
         assert!(!unix_dir_is_safe_for_endpoint(true, squatter, 0o40700));
         assert!(!unix_dir_is_safe_for_endpoint(
             true,
@@ -667,8 +660,7 @@ mod endpoint_dir_safety_tests {
 
     #[test]
     fn a_symlink_or_file_is_rejected() {
-        // SAFETY: geteuid has no preconditions.
-        let us = unsafe { libc::geteuid() };
+        let us = rustix::process::geteuid().as_raw();
         assert!(!unix_dir_is_safe_for_endpoint(false, us, 0o40700));
         assert!(!unix_dir_is_safe_for_endpoint(
             false,

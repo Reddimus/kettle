@@ -234,8 +234,7 @@ fn gsettings_is_found_only_as_an_executable_file_on_an_absolute_path() {
 #[test]
 fn a_gsettings_this_process_may_not_run_does_not_hide_a_working_one() {
     use std::os::unix::fs::PermissionsExt as _;
-    // SAFETY: geteuid takes no arguments and cannot fail.
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().as_raw() == 0 {
         eprintln!("skipped: root may run a file with any execute bit");
         return;
     }

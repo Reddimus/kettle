@@ -249,8 +249,7 @@ mod file_manager {
                     .map_err(|_| OpenFailure::Viewer)?;
                 let identity = process::identity(pid).map_err(|_| OpenFailure::Viewer)?;
                 let executable = process::executable(identity).map_err(|_| OpenFailure::Viewer)?;
-                // SAFETY: geteuid has no preconditions.
-                if uid != unsafe { libc::geteuid() } || !permitted(&executable) {
+                if uid != rustix::process::geteuid().as_raw() || !permitted(&executable) {
                     return Err(OpenFailure::Viewer);
                 }
                 let held = kettle_ctl::agent_launch::HeldExecutable::open(&executable)

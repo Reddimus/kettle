@@ -84,8 +84,7 @@ impl Transaction {
         let file = kettle_state::open_trusted_file_read(&path)?;
         let metadata = file.metadata()?;
         // Trusted reads also accept root-owned files; provenance must be ours alone.
-        // SAFETY: geteuid has no preconditions.
-        if metadata.uid() != unsafe { libc::geteuid() }
+        if metadata.uid() != rustix::process::geteuid().as_raw()
             || metadata.mode() & 0o7777 != 0o600
             || metadata.len() > MAX_RECORD_BYTES
         {
@@ -147,8 +146,7 @@ impl Transaction {
     }
 
     pub(crate) fn matches(&self, name: &str, metadata: &Metadata) -> bool {
-        // SAFETY: geteuid has no preconditions.
-        if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+        if !metadata.is_dir() || metadata.uid() != rustix::process::geteuid().as_raw() {
             return false;
         }
         match &self.record.identity {
@@ -236,8 +234,7 @@ pub(crate) fn load_reported(path: &Path) -> ReportedLeftovers {
     let read = || -> io::Result<ReportedLeftovers> {
         let file = kettle_state::open_trusted_file_read(path)?;
         let metadata = file.metadata()?;
-        // SAFETY: geteuid has no preconditions.
-        if metadata.uid() != unsafe { libc::geteuid() }
+        if metadata.uid() != rustix::process::geteuid().as_raw()
             || metadata.mode() & 0o7777 != 0o600
             || metadata.len() > MAX_REPORT_BYTES
         {

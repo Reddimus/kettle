@@ -1783,8 +1783,7 @@ fn require_owned_session_file(file: &File) -> io::Result<std::fs::Metadata> {
 
     let metadata = file.metadata()?;
     if metadata.file_type().is_file()
-        // SAFETY: geteuid takes no pointers and only queries the effective process identity.
-        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.uid() == rustix::process::geteuid().as_raw()
         && metadata.nlink() == 1
     {
         Ok(metadata)
@@ -2456,8 +2455,7 @@ fn session_directory_matches_path(directory: &SessionDirectory) -> io::Result<bo
 
     let current = std::fs::symlink_metadata(&directory.path)?;
     Ok(current.file_type().is_dir()
-        // SAFETY: geteuid takes no pointers and only queries the effective process identity.
-        && current.uid() == unsafe { libc::geteuid() }
+        && current.uid() == rustix::process::geteuid().as_raw()
         && current.mode() & 0o777 == 0o700
         && current.dev() == directory.device
         && current.ino() == directory.inode)
@@ -2511,8 +2509,7 @@ fn open_session_directory(path: &Path) -> io::Result<SessionDirectory> {
         .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.file_type().is_dir()
-        // SAFETY: geteuid takes no pointers and only queries the effective process identity.
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != rustix::process::geteuid().as_raw()
         || metadata.mode() & 0o777 != 0o700
     {
         return Err(io::Error::new(
@@ -2589,8 +2586,7 @@ fn remove_session_directory(directory: SessionDirectory) -> io::Result<()> {
 
     let current = std::fs::symlink_metadata(&directory.path)?;
     if !current.file_type().is_dir()
-        // SAFETY: geteuid takes no pointers and only queries the effective process identity.
-        || current.uid() != unsafe { libc::geteuid() }
+        || current.uid() != rustix::process::geteuid().as_raw()
         || current.mode() & 0o777 != 0o700
         || current.dev() != directory.device
         || current.ino() != directory.inode
@@ -3466,8 +3462,7 @@ mod tests {
     #[test]
     fn a_copy_that_will_not_go_still_counts_until_cleanup() {
         use std::os::unix::fs::PermissionsExt as _;
-        // SAFETY: `geteuid` has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             eprintln!("root deletes whatever a directory's mode says; skipped");
             return;
         }

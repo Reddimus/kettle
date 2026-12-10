@@ -770,8 +770,7 @@ fn owned_component_is_repairable(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     if metadata.file_type().is_symlink() {
         if follows_namespace_link(metadata.uid(), euid) {
             return Ok(false);
@@ -839,8 +838,7 @@ fn repair_private_dir_mode(path: &Path) -> io::Result<()> {
 
     // Both checks now read the object we hold open, not the name.
     let metadata = directory.metadata()?;
-    // SAFETY: geteuid has no preconditions.
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.uid() != rustix::process::geteuid().as_raw() {
         return Ok(());
     }
     #[cfg(target_os = "macos")]
@@ -1715,8 +1713,7 @@ pub(crate) mod unix {
     }
 
     fn current_user() -> u32 {
-        // SAFETY: geteuid has no preconditions.
-        unsafe { libc::geteuid() }
+        rustix::process::geteuid().as_raw()
     }
 
     const PRIVATE_FILE_MODE: u32 = 0o600;
@@ -8098,8 +8095,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_preexisting_link_requires_trusted_ownership_and_one_name() {
-        // SAFETY: geteuid has no preconditions.
-        let current = unsafe { libc::geteuid() };
+        let current = rustix::process::geteuid().as_raw();
         let foreign = if current == 1 { 2 } else { 1 };
         let path = Path::new("/trusted-parent/config");
 

@@ -124,6 +124,7 @@ notify-rust.workspace = true
 # platform-specific errno accessors.
 errno = "0.3"
 libc = "0.2"
+rustix = { workspace = true, features = ["process"] }
 
 # Live screen-pointer queries during torn-tab drags —
 # the X11 counterpart of the Windows GetCursorPos drift correction. The WM's

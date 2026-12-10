@@ -1024,9 +1024,8 @@ mod tests {
         let mine = dir.path().join("viewer");
         std::fs::write(&mine, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // SAFETY: `geteuid` has no preconditions. As root, the program is
-        // root's own, which is what trust means here.
-        if unsafe { libc::geteuid() } != 0 {
+        // As root, the program is root's own, which is what trust means here.
+        if rustix::process::geteuid().as_raw() != 0 {
             assert!(
                 !trusted_program(&mine),
                 "a user's own program is not trusted"

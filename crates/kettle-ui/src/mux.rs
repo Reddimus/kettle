@@ -12332,8 +12332,7 @@ mod node_tests {
         );
         // Run by others but not by its owner, this user: none for the pane.
         std::fs::set_permissions(&kettle, std::fs::Permissions::from_mode(0o011)).unwrap();
-        // SAFETY: geteuid takes no pointers and only queries the effective process identity.
-        if unsafe { libc::geteuid() } != 0 {
+        if rustix::process::geteuid().as_raw() != 0 {
             assert!(
                 super::path_with_kettle(&path, &app).is_some(),
                 "a kettle only others may run is none"

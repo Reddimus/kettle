@@ -346,8 +346,7 @@ fn exec_rejects_an_explicit_missing_cwd_before_spawn() {
 fn exec_rejects_an_unsearchable_cwd_before_spawn() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().as_raw() == 0 {
         eprintln!("skipping unsearchable cwd test: root can search the directory");
         return;
     }

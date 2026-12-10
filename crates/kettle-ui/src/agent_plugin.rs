@@ -1102,9 +1102,8 @@ mod tests {
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
         let unreadable = sideload_disabled(&sources);
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
-        // SAFETY: `geteuid` has no preconditions. Root searches any
-        // directory whatever its mode.
-        if unsafe { libc::geteuid() } != 0 {
+        // Root searches any directory whatever its mode.
+        if rustix::process::geteuid().as_raw() != 0 {
             assert!(unreadable, "its directory cannot be searched");
         }
     }

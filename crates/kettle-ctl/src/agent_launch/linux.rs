@@ -189,8 +189,7 @@ fn acceptable(file: &File, metadata: &Metadata) -> bool {
 /// one and default to umask 002, so `npm install -g` and other user installs
 /// leave files group-writable. Debian's OpenSSH accepts the same.
 pub fn owned_and_writable_by_owner_alone(file: &File, metadata: &Metadata) -> bool {
-    // SAFETY: geteuid has no preconditions.
-    let user = unsafe { libc::geteuid() };
+    let user = rustix::process::geteuid().as_raw();
     let mode = metadata.mode();
     (metadata.uid() == user || metadata.uid() == 0)
         && mode & 0o6002 == 0
