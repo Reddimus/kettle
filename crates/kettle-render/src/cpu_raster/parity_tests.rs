@@ -9,7 +9,9 @@
 //! parity table. With `KETTLE_CPU_PARITY_DIR` set, each case also writes its
 //! GPU frame, CPU frame and a difference image there as PNGs.
 //!
-//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set.
+//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set. On
+//! Linux the GPU side is lavapipe, the CPU renderer's reference, and a host
+//! without it skips ([`parity_config`]).
 
 use kettle_core::{GraphicsBudget, ImageData, ImageSourceCrop, ImageSourceRect};
 
@@ -27,7 +29,9 @@ use super::{
 use crate::backend::DeviceRef;
 use crate::builtin_glyphs::{BuiltinKey, Strokes};
 use crate::glyphpipe::{GlyphClip, GlyphInstance, GlyphPipeline, RasterGlyph};
-use crate::gpu_tests::{gpu_test_config, gpu_test_guard};
+use crate::gpu_tests::{
+    gpu_test_config, gpu_test_guard, is_parity_reference, no_parity_reference, parity_config,
+};
 use crate::imgpipe::{ImageItem, ImagePipeline};
 use crate::outline::{OutlineInstance, OutlinePipeline};
 use crate::present::PresentationPipeline;
@@ -54,7 +58,10 @@ struct Gpu {
 }
 
 fn gpu(label: &str) -> Option<Gpu> {
-    let resolved = pollster::block_on(crate::resolve_headless_adapter(&gpu_test_config(), label));
+    let resolved = pollster::block_on(crate::resolve_headless_adapter(
+        &parity_config(&gpu_test_config()),
+        label,
+    ));
     let (instance, adapter) = match resolved {
         Ok(found) => found,
         Err(e) => {
@@ -69,6 +76,10 @@ fn gpu(label: &str) -> Option<Gpu> {
     let info = adapter.get_info();
     eprintln!("cpu-parity adapter: {} ({:?})", info.name, info.backend);
     let lavapipe = info.backend == wgpu::Backend::Vulkan && info.name.starts_with("llvmpipe");
+    if !is_parity_reference(info.backend == wgpu::Backend::Vulkan, &info.name) {
+        no_parity_reference(label, &info.name);
+        return None;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
         required_limits: crate::gpu::live_device_limits(adapter.limits()),

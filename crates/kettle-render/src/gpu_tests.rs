@@ -53,6 +53,88 @@ pub(crate) fn gpu_test_config() -> Config {
     }
 }
 
+/// `cfg` as the GPU side of a CPU parity check draws it.
+///
+/// The CPU renderer draws windows only on Linux, where its tolerances are
+/// measured against lavapipe. Hardware drivers round sRGB stores and blends
+/// within the shader language's freedom: an RTX 2080 lands up to 4 codes
+/// from lavapipe on translucent glyph edges. So on Linux parity pins
+/// lavapipe by name, even where a hardware adapter would be preferred, and
+/// a host without it skips ([`is_parity_reference`]). Elsewhere parity uses
+/// the host's adapter, as CI's WARP and paravirtual Metal runners do.
+/// `gpu-force-software` would not do: on Linux it moves the renderer itself
+/// to the CPU.
+pub(crate) fn parity_config(cfg: &Config) -> Config {
+    if !cfg!(target_os = "linux") {
+        return cfg.clone();
+    }
+    Config {
+        gpu_name: "llvmpipe".into(),
+        gpu_backend: kettle_config::GpuBackend::Vulkan,
+        ..cfg.clone()
+    }
+}
+
+/// Whether an adapter is the one [`parity_config`] asks for. A pinned name
+/// that is not installed falls back to the host's adapter, so a parity check
+/// confirms what it got before comparing.
+pub(crate) fn is_parity_reference(vulkan: bool, name: &str) -> bool {
+    !cfg!(target_os = "linux") || (vulkan && name.starts_with("llvmpipe"))
+}
+
+/// Skip a parity check whose GPU side is not lavapipe, saying so.
+pub(crate) fn no_parity_reference(label: &str, adapter: &str) {
+    eprintln!(
+        "{label}: parity skipped; it is measured against lavapipe, which is not \
+         installed here (adapter: {adapter})"
+    );
+}
+
+/// Whether `renderer` draws on the parity reference, reporting a skip if not.
+pub(crate) fn renderer_is_parity_reference(renderer: &Renderer, label: &str) -> bool {
+    let info = renderer.gpu().adapter_info();
+    let reference = is_parity_reference(info.backend == "Vulkan", &info.name);
+    if !reference {
+        no_parity_reference(label, &info.name);
+    }
+    reference
+}
+
+/// How this host's adapter relates to the parity reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParityHost {
+    /// The host's own adapter is the reference, as on CI; or there is none.
+    Reference,
+    /// Another adapter is preferred, and lavapipe is installed beside it.
+    PinnedReference,
+    /// Another adapter, and no lavapipe.
+    NoReference,
+}
+
+/// Resolve [`ParityHost`] once per process.
+pub(crate) fn parity_host() -> ParityHost {
+    static HOST: std::sync::OnceLock<ParityHost> = std::sync::OnceLock::new();
+    *HOST.get_or_init(|| {
+        let info = |cfg: &Config| {
+            pollster::block_on(crate::resolve_headless_adapter(cfg, "parity host"))
+                .ok()
+                .map(|(_, adapter)| adapter.get_info())
+        };
+        let reference = |info: &wgpu::AdapterInfo| {
+            is_parity_reference(info.backend == wgpu::Backend::Vulkan, &info.name)
+        };
+        let cfg = gpu_test_config();
+        match info(&cfg) {
+            None => ParityHost::Reference,
+            Some(host) if reference(&host) => ParityHost::Reference,
+            Some(_) if info(&parity_config(&cfg)).is_some_and(|pinned| reference(&pinned)) => {
+                ParityHost::PinnedReference
+            }
+            Some(_) => ParityHost::NoReference,
+        }
+    })
+}
+
 #[test]
 fn gpu_pipelines_compile_and_render_offscreen() {
     let _serialized = gpu_test_guard();
