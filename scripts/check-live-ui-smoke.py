@@ -1210,25 +1210,17 @@ class NvimSidebarWaitState:
 
 
 def path_is_link(path: Path) -> bool:
-    """Recognize symlinks and Windows reparse points without following them.
-
-    ``Path.is_junction`` exists only on Python 3.12+, while the live-smoke
-    helper has no such interpreter floor. Windows exposes the reparse bit on
-    ``lstat`` metadata on every supported Python, so cleanup remains fail-closed
-    on older runners too.
-    """
+    """Recognize symlinks and Windows reparse points without following them."""
     if path.is_symlink():
         return True
-    if platform.system() == "Windows":
-        try:
-            attributes = int(getattr(os.lstat(path), "st_file_attributes"))
-        except FileNotFoundError:
-            return False
-        return bool(
-            attributes & int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-        )
-    is_junction = getattr(path, "is_junction", None)
-    return callable(is_junction) and bool(is_junction())
+    if platform.system() != "Windows":
+        return False
+    # Path.is_symlink() is false for a junction; its reparse bit is not.
+    try:
+        attributes = int(getattr(os.lstat(path), "st_file_attributes"))
+    except FileNotFoundError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def assert_no_reparse_ancestry(path: Path) -> None:
@@ -8141,26 +8133,12 @@ def cwd_title_command(
 ) -> str:
     """Build a command that `cd`s into `expected_path`, reports it as the
     pane's cwd, sets `title` via OSC 2, emits `marker`, then sleeps so the
-    reported cwd/title stay put while the smoke polls
-    `list_panes`/`ui_geometry`.
+    cwd and title stay put while the smoke polls.
 
-    Windows: `Set-Location` into the fixture dir, then report `$PWD.Path`
-    (native, backslash-separated, exactly what `Set-Location` resolved to)
-    via OSC 9;9 — the ConEmu/Windows Terminal "set working directory"
-    convention kettle's VT engine takes VERBATIM, no `file://` URI encoding
-    or separator translation (see `kettle-vt::extract::parse_osc9_9`). That
-    keeps the reported cwd byte-identical to `expected_path` (also
-    native-backslash), which matters because `abbreviate_home` does a
-    literal `$HOME`-prefix string match. Mirrors `notification_command`'s
-    `[Console]::Write` shape.
-    POSIX: `cd` then `printf`, reporting via OSC 7 (`file://` URI) and
-    substituting the shell's own `$PWD`, as the pre-existing Unix-only
-    smokes already did.
-
-    `windows` follows `agent_auth_command`'s override pattern: `None` (the
-    default at every call site) defers to the real host, while an explicit
-    `True`/`False` lets `live_helper_selftest` exercise both command shapes
-    from a single host OS.
+    POSIX reports `$PWD` as an OSC 7 `file://` URI. Windows reports `$PWD.Path`
+    through OSC 9;9, which Kettle takes verbatim (`parse_osc9_9` in kettle-vt),
+    so the cwd stays byte-identical to `expected_path` for `abbreviate_home`'s
+    literal `$HOME`-prefix match. `windows=None` follows the host.
     """
     use_windows = platform.system() == "Windows" if windows is None else windows
     marker_left, marker_right = split_marker(marker)
@@ -8815,51 +8793,23 @@ def live_helper_selftest() -> None:
     hidden_error = (
         "kettle ctl: server error [busy]: " + HIDDEN_WINDOW_SCREENSHOT_MESSAGE + "\n"
     )
+    ssh_connection = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
+    ssh_client = {"SSH_CLIENT": "192.0.2.1 50000 22"}
     assert is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"},
-        stdout="",
-        stderr=hidden_error,
+        "Windows", ssh_connection, stdout="", stderr=hidden_error
     )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows", {}, stdout="", stderr=hidden_error
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Linux",
-        {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"},
-        stdout="",
-        stderr=hidden_error,
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr=hidden_error.replace("[busy]", "[internal]"),
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr=hidden_error.replace("restore it", "try to restore it"),
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout='{"error":"unrelated"}\n',
-        stderr=hidden_error,
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr="\n" + hidden_error,
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr=hidden_error + "\n",
-    )
+    for system, environment, stdout, stderr in (
+        ("Windows", {}, "", hidden_error),
+        ("Linux", ssh_connection, "", hidden_error),
+        ("Windows", ssh_client, "", hidden_error.replace("[busy]", "[internal]")),
+        ("Windows", ssh_client, "", hidden_error.replace("restore it", "try to restore it")),
+        ("Windows", ssh_client, '{"error":"unrelated"}\n', hidden_error),
+        ("Windows", ssh_client, "", "\n" + hidden_error),
+        ("Windows", ssh_client, "", hidden_error + "\n"),
+    ):
+        assert not is_optional_remote_windows_screenshot_error(
+            system, environment, stdout=stdout, stderr=stderr
+        ), (system, environment, stdout, stderr)
 
     class Pre312WindowsPath:
         def is_symlink(self) -> bool:
@@ -9616,43 +9566,18 @@ def live_helper_selftest() -> None:
             "padding": {"x": 8.0, "y": 8.0},
             "pane_titlebars": [
                 {
-                    "pane": 1,
-                    "focused": True,
-                    "rect": {
-                        "x": 0.0,
-                        "y": bar_y,
-                        "width": 110.0,
-                        "height": 20.0,
-                    },
-                    "pane_rect": {
-                        "x": 0.0,
-                        "y": 20.0,
-                        "width": 110.0,
-                        "height": 120.0,
-                    },
-                    "fitted_title": "  fixture-one",
+                    "pane": pane,
+                    "focused": pane == 1,
+                    "rect": {"x": x, "y": bar_y, "width": 110.0, "height": 20.0},
+                    "pane_rect": {"x": x, "y": 20.0, "width": 110.0, "height": 120.0},
+                    "fitted_title": title,
                     "cols": 11,
                     "rows": 6,
-                },
-                {
-                    "pane": 2,
-                    "focused": False,
-                    "rect": {
-                        "x": 110.0,
-                        "y": bar_y,
-                        "width": 110.0,
-                        "height": 20.0,
-                    },
-                    "pane_rect": {
-                        "x": 110.0,
-                        "y": 20.0,
-                        "width": 110.0,
-                        "height": 120.0,
-                    },
-                    "fitted_title": "  fixture-two",
-                    "cols": 11,
-                    "rows": 6,
-                },
+                }
+                for pane, x, title in (
+                    (1, 0.0, "  fixture-one"),
+                    (2, 110.0, "  fixture-two"),
+                )
             ],
         }
 
@@ -9860,9 +9785,6 @@ def live_helper_selftest() -> None:
         cargo_fixture.resolve()
     )
 
-    # cwd_title_command (tab-title/split-titlebar fixtures): exercise both
-    # command shapes from whichever host runs this self-test, with the same
-    # `windows=` override `agent_auth_command` uses above.
     cwd_marker = "KETTLE_CWD_TITLE_TEST_MARKER"
     cwd_title = "..PI-1/platform"
     win_cwd_command = cwd_title_command(
@@ -9871,10 +9793,6 @@ def live_helper_selftest() -> None:
     posix_cwd_command = cwd_title_command(
         "/tmp/kettle-fixture", cwd_title, cwd_marker, windows=False
     )
-    # Windows: OSC 9;9 (native path, verbatim) + OSC 2, NOT the OSC 7
-    # `file://` URI shape. A URI needs separator and percent-encoding
-    # translation, which `abbreviate_home`'s literal `$HOME`-prefix match
-    # can't tolerate.
     assert "Set-Location" in win_cwd_command
     assert "[Console]::Write" in win_cwd_command
     assert "]9;9;" in win_cwd_command
@@ -9885,7 +9803,6 @@ def live_helper_selftest() -> None:
     assert shell_quote(cwd_marker_left, windows=True) in win_cwd_command
     assert shell_quote(cwd_marker_right, windows=True) in win_cwd_command
     assert "Start-Sleep -Seconds 5" in win_cwd_command
-    # POSIX: `cd` + `printf` OSC 7 shape.
     assert "printf" in posix_cwd_command
     assert "file://localhost" in posix_cwd_command
     assert "Set-Location" not in posix_cwd_command
@@ -15022,6 +14939,15 @@ def focused_pane(live: LiveKettle, smoke: str) -> object:
     return hits[0]
 
 
+def split_right(live: LiveKettle, smoke: str) -> None:
+    live.json_ctl("perform_action", {"action": "split_right"})
+    for _ in range(50):
+        if len(live.json_ctl("ui_geometry").get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
+            return
+        time.sleep(0.1)
+    raise SystemExit(f"{smoke} smoke: split did not produce two panes")
+
+
 def wait_for_pane_text(live: LiveKettle, pane: object, needle: str, smoke: str) -> None:
     deadline = time.monotonic() + 15.0
     while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
@@ -15289,13 +15215,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         require_search(after_menu, "after the menu's Copy")
 
         # 5. The bar follows focus to another split.
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            if len(live.json_ctl("ui_geometry").get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("search-selection smoke: split did not produce two panes")
+        split_right(live, "search-selection")
         time.sleep(0.2)
         panes = live.json_ctl("list_panes").get("panes", [])
         second_pane = next(int(p["id"]) for p in panes if int(p["id"]) != first_pane)  # type: ignore[index]
@@ -15484,13 +15404,7 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
         return rects
 
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            if len(live.json_ctl("ui_geometry").get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("bell-flash smoke: split did not produce two panes")
+        split_right(live, "bell-flash")
         panes = live.json_ctl("list_panes").get("panes", [])
         ringing = next(int(p["id"]) for p in panes if p.get("focused"))  # type: ignore[index]
         quiet = next(int(p["id"]) for p in panes if not p.get("focused"))  # type: ignore[index]
@@ -16384,14 +16298,7 @@ def run_hover_wheel(kettle: str, root: Path) -> Path:
             else "printf 'hover-wheel-baseline\\n'"
         )
         live_shell_command(live, command_with_marker(command, marker), marker)
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            geometry = live.json_ctl("ui_geometry")
-            if len(geometry.get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("hover-wheel smoke: split did not produce two panes")
+        split_right(live, "hover-wheel")
         analysis = exercise_hovered_pane_wheel(live, out)
         write_json(out / "analysis.json", analysis)
     return out
@@ -17263,7 +17170,7 @@ def run_tearoff(kettle: str, root: Path) -> Path:
                 raise SystemExit(f"tearoff smoke: expected 2 tabs in window 1, got {tabs}")
             live.screenshot(out / "before-tear.png")
 
-            # v2.40.0: the new diagnostic surface the gesture smokes key off.
+            # The gesture smokes key off these diagnostics.
             bar = live.json_ctl("ui_geometry").get("tab_bar", {})
             for key in ("tear_lift", "dock_highlighted", "band"):
                 if key not in bar:
@@ -17392,10 +17299,8 @@ def run_window_app_id(kettle: str, root: Path) -> Path:
 def run_window_close_isolation(kettle: str, root: Path) -> Path:
     """Terminate one detached window's child and prove its sibling survives.
 
-    The reported failure involved Codex, but the child program is immaterial to
-    Kettle's reap/window-lifecycle path. Using the native shell makes the test
-    deterministic on every platform while exercising the same PTY exit event
-    that an exited CLI produces.
+    The native shell exits through the same PTY exit event as an agent CLI, and
+    does so deterministically on every platform.
     """
     launch_env: Dict[str, Optional[str]] = {}
     if platform.system() == "Linux":
@@ -18127,14 +18032,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             expect_fallthrough(result, f"single pane Alt+{key}")
             analysis["steps"].append({"label": f"single-pane-{key}", "dispatch": result})
 
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            geometry = live.json_ctl("ui_geometry")
-            if len(geometry.get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("alt-arrow-zoom smoke: split did not produce two panes")
+        split_right(live, "alt-arrow-zoom")
         second = focused_pane(live, "alt-arrow-zoom")
         if second == first:
             raise SystemExit("alt-arrow-zoom smoke: split_right did not focus the new pane")
@@ -18259,20 +18157,12 @@ def _dock_dismiss(out: Path) -> None:
 def run_dock_menu(kettle: str, root: Path) -> Path:
     """The macOS Dock context menu, end to end through the real Dock.
 
-    Right-clicking kettle's Dock icon used to show only what macOS supplies:
-    Options, Show All Windows, Hide, Quit. Rows above those come from
-    `applicationDockMenu:`, an optional `NSApplicationDelegate` method that
-    winit does not implement and kettle had no delegate code to add. The open
-    window list is separately gated on `NSApplication.windowsMenu`, which winit
-    never sets, so that was missing too.
-
-    Both halves are asserted here against the live Dock, plus the effect: this
-    clicks New Window and reads the window count back through the control
-    plane. Screenshots deliberately play no part — `docs/APPEARANCE-GATE.md`
-    records that the Dock is filtered out of automation captures at the
-    allowlist level. Accessibility enumeration is a different surface and does
-    reach it, though it returns empty often enough to need the retry below; an
-    empty enumeration is a failure, never a pass.
+    Kettle's rows come from `applicationDockMenu:`, which winit does not
+    implement, and the window list from `NSApplication.windowsMenu`, which
+    winit never sets. Both are read through Accessibility, which returns empty
+    often enough to need retries; an empty read fails. Clicking New Window is
+    checked through the control plane. Screenshots play no part: automation
+    captures filter out the Dock (`docs/APPEARANCE-GATE.md`).
     """
 
     if platform.system() != "Darwin":
@@ -18529,24 +18419,16 @@ end tell
 def run_line_edit_chords(kettle: str, root: Path) -> Path:
     """The two backspace chords macOS users arrive with, end to end.
 
-    `Cmd+Backspace` reached applications as nothing: Super has no legacy
-    terminal encoding, and no config could claim the chord either, because
-    `backspace` was not a bindable trigger and no action sent literal bytes.
-    Both halves are driven here — the `text:` action on every platform through
-    `perform_action`, and the shipped macOS default through the same keybind
-    resolver the window key path uses.
+    `Cmd+Backspace` has no terminal encoding, so a bindable `text:` action
+    clears the line: driven on every platform through `perform_action`, and as
+    the shipped macOS default through the keybind resolver the window key path
+    uses.
 
-    `Opt+Backspace` in the search bar is the same root cause inside Kettle's own
-    chrome: `word_modifier` read the masked modifiers, so `delete_word_backward`
-    was written, tested and unreachable. The oracle is a query that matches only
-    if a whole word was deleted — one character short still finds nothing — and
-    it is read from `ui_geometry.search.has_match`, which reports match state
-    without exposing the private query.
-
-    What this canNOT reach is the mask itself. `send_keys` builds its modifiers
-    straight from the token and never consults `macos-option-as-alt`, so it
-    would deliver `ESC DEL` against the broken code too. The winit-to-`ws.mods`
-    link is covered by unit tests, a source census, and one manual key press.
+    `Opt+Backspace` deletes a word in Kettle's search bar. The oracle is a
+    query that matches only if a whole word was deleted, read from
+    `ui_geometry.search.has_match` without exposing the query. `send_keys`
+    never consults `macos-option-as-alt`, so the winit-to-`ws.mods` link is left
+    to unit tests, a source census and a manual key press.
     """
 
     out = root / f"line-edit-chords-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -18967,10 +18849,8 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
 
     Claude Code heads every message with `⏺` U+23FA, which is `Emoji=Yes` with
     `Emoji_Presentation=No`: one column wide, text by default. Nothing below
-    kettle consults that property. cosmic-text takes the first family in its
-    cascade whose cmap has the codepoint, and on macOS the text faces lack this
-    one, so it landed on Apple Color Emoji and drew a two-cell colour square
-    over a one-cell slot.
+    kettle consults that property, and cosmic-text's first family with the
+    codepoint on macOS is Apple Color Emoji.
 
     A monochrome glyph is one ink blended against one background, so every
     pixel it can produce lies on the straight line between those two colours in
@@ -18983,14 +18863,10 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
     Only the glyph's own cell is read. Window chrome carries the per-window
     accent hue, which is colourful by design and says nothing about the glyph.
 
-    The block cursor reshapes its own glyph and draws it last, so it makes the
-    same presentation choice in production. That path is deliberately NOT
-    checked here. A phase that parked the cursor on the bullet passed on macOS
-    even with the cursor's choice reverted, and under Xvfb the filled block
-    never appears at all because nothing gives the window focus, so it would
-    have been a phase that neither ran in CI nor detected its own defect. The
-    source guard `the_block_cursor_makes_the_same_presentation_choice` covers
-    the wiring instead.
+    The block cursor reshapes its own glyph and must make the same choice. A
+    cursor phase here would not fail against that bug and never runs under
+    Xvfb, so `the_block_cursor_makes_the_same_presentation_choice_as_the_pane`
+    in kettle-render covers it.
     """
     out, cfg = smoke_fixture(
         root,
@@ -20243,9 +20119,8 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit(f"zoomed-layout-keys smoke: zoomed {mods}+{key} changed focus or zoom")
 
-        # The owner's report: Codex in a zoomed split shows "shift+← to
-        # answer". Shift+Arrow resize goes to a program that owns the keyboard
-        # in any layout, and a zoomed split must not swallow it.
+        # Shift+Arrow resize goes to a program that owns the keyboard in any
+        # layout (Codex in a zoomed split shows "shift+← to answer").
         result = dispatch(live, "zoomed-kitty-shift-left", "left", "shift")
         if result.get("terminal_fallthrough") is not True or result.get("dispatched") is not False:
             raise SystemExit(f"zoomed-layout-keys smoke: zoomed Shift+Left must reach the program: {result}")
@@ -20394,8 +20269,7 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
     `Mux::reap` prunes the dead pane and promotes the sibling into the whole
     rectangle. The renderer paints from a live layout, so the survivor looks
     right immediately whether or not its PTY moved; only the grid and the tty
-    winsize tell the truth. Splitting away from an agent CLI and typing `exit`
-    used to leave it painting into the box it had inside the split.
+    winsize tell the truth.
 
     Two reap sites can service this, the one in `redraw` and the one in
     `about_to_wait_inner`, and whichever runs first wins. This scenario cannot
@@ -20569,25 +20443,15 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
 
 
 def run_touchpad_scroll(kettle: str, root: Path) -> Path:
-    """Reproduce a Windows Precision Touchpad scroll gesture end to end.
+    """Scroll the way a Windows Precision Touchpad does, end to end.
 
-    Precision touchpads emit a stream of WM_MOUSEWHEEL messages carrying far
-    less than WHEEL_DELTA(120) each, which winit reports as fractional
-    `LineDelta` notches. Before v2.41.0 kettle quantized every event on its own
-    and each one rounded to zero, so touchpad scrolling was completely dead —
-    and no test caught it, because the only synthetic wheel path
-    (`wheel_lines`) injected pre-quantized whole lines and therefore skipped the
-    broken conversion entirely.
-
-    This drives the raw `wheel_delta` form, which runs the real sub-detent
-    accumulator end to end: ctl -> WheelAccum -> dispatch -> scroll_display.
-
-    Note it cannot be run against a pre-fix binary as a bisect probe, because
-    `wheel_delta` shipped WITH the fix and an older build rejects the parameter
-    outright. The numeric defect itself is pinned by the unit test
-    `wheel_accum_carries_sub_notch_residue` in crates/kettle-ui/src/input.rs,
-    which fails the moment the per-event rounding is reintroduced. This
-    scenario's job is to prove the whole live path is wired up.
+    Such a touchpad sends WM_MOUSEWHEEL messages carrying far less than
+    WHEEL_DELTA(120) each, which winit reports as fractional `LineDelta`
+    notches. The raw `wheel_delta` form drives the real sub-detent accumulator:
+    ctl -> WheelAccum -> dispatch -> scroll_display. `wheel_lines` would skip
+    it with whole lines. The unit test `wheel_accum_carries_sub_notch_residue`
+    in crates/kettle-ui/src/input.rs pins the arithmetic; this proves the live
+    path is wired up.
     """
     out, cfg = smoke_fixture(
         root,
@@ -20720,17 +20584,11 @@ def macos_session_locked(ioreg_plist: bytes) -> Optional[bool]:
 def live_session_failure_reason() -> Optional[str]:
     """Return why the live-UI smoke cannot run here, or None if it can.
 
-    macOS has no DISPLAY/WAYLAND_DISPLAY -- it draws through the Quartz window
-    server -- so the original X11/Wayland-only check skipped unconditionally on
-    Darwin. `just agent-tui-smoke` therefore exited 0 having tested nothing,
-    which reads identically to a pass. A live smoke now fails closed when it
-    cannot prove that a usable graphical session exists.
-
-    On Darwin the question is whether this process can reach the window server
-    at all. `launchctl managername` answers it: a logged-in GUI session reports
-    `Aqua`, while an SSH session reports `Background` or `StandardIO`. An Aqua
-    bootstrap can still be locked, in which case Metal cannot present a live
-    drawable, so the console lock state is a second required precondition.
+    A smoke fails, rather than passing untested, when it cannot prove a usable
+    graphical session. macOS has no DISPLAY/WAYLAND_DISPLAY; there `launchctl
+    managername` reports `Aqua` for a logged-in GUI session and `Background` or
+    `StandardIO` over SSH. A locked Aqua session cannot present a Metal
+    drawable, so the console must also be unlocked.
     """
     system = platform.system()
     if system == "Windows":
