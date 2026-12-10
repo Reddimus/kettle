@@ -460,7 +460,7 @@ class GeometryTests(unittest.TestCase):
     def test_single_visible_settings_row_can_omit_heading_and_value_rows_have_no_steps(self):
         geometry = geometry_fixture("settings")
         settings = geometry["settings"]
-        settings["rows"][1].update(index=3, step_rects=None)
+        settings["rows"][1].update(index=4, step_rects=None)
         capture.assert_geometry(geometry, "settings", (1280, 820))
         settings["rows"].pop()
         settings["groups"].clear()
