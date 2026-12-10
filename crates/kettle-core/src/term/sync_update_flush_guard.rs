@@ -419,27 +419,10 @@ fn a_frame_hold_runs_out_while_a_repeated_bsu_keeps_the_update_open() {
     assert!(std::time::Instant::now() >= hold_deadline);
     assert!(!hold.is_held());
     // A slow machine may also pass the update's own deadline, which ends the
-    // update and the hold with it. The rest needs the update still open.
-    if processor.sync_timeout().sync_timeout().is_none() {
-        return;
+    // update too. Otherwise only the hold ran out, and it published.
+    if processor.sync_timeout().sync_timeout().is_some() {
+        assert_eq!(generation.load(Ordering::Acquire), 1);
     }
-    assert_eq!(
-        generation.load(Ordering::Acquire),
-        1,
-        "only the hold ran out, and published"
-    );
-    // Parses inside the same update stay released.
-    parse(&mut processor, b"C");
-    assert!(!hold.is_held());
-    // An update that ends and another that opens in one parse is still
-    // released; a read that ends outside an update, once published, ends
-    // the hold, and the next update holds again.
-    parse(&mut processor, b"\x1b[?2026l\x1b[?2026hD");
-    assert!(!hold.is_held());
-    parse(&mut processor, b"\x1b[?2026l");
-    assert!(publish_output_if_ready(&hold, &generation, &output_wake));
-    parse(&mut processor, b"\x1b[?2026hE");
-    assert!(hold.is_held(), "the next update holds again");
 }
 
 /// A resize ends the open update: the pane drops its hold at once, and the

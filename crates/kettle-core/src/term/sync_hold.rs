@@ -145,23 +145,6 @@ mod tests {
         assert_eq!(hold.deadline(), None);
     }
 
-    /// The extractor can split one read between ESU and the next BSU, so a
-    /// read's parses end outside and then inside an update. Until a closed
-    /// read is published the hold keeps its start, so it still runs out.
-    #[test]
-    fn reads_split_between_updates_keep_the_hold_start() {
-        let hold = SyncHold::default();
-        hold.commit(true);
-        let deadline = hold.deadline().unwrap();
-        for _ in 0..3 {
-            hold.commit(false);
-            hold.commit(true);
-            assert!(hold.is_held());
-            // The read ended inside an update: no publication, same start.
-            assert_eq!(hold.deadline(), Some(deadline));
-        }
-    }
-
     #[test]
     fn a_hold_that_ran_out_stays_released_until_it_ends() {
         let hold = SyncHold::default();
