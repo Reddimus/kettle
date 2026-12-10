@@ -1228,7 +1228,7 @@ impl App {
             reset_modal_results(ws);
             if let Some(nav) = ws.settings_nav.as_mut().filter(|nav| nav.search_focused) {
                 nav.reconcile(
-                    &crate::settings::categories(&self.gpu_choices),
+                    &crate::settings::categories(&self.gpu_choices, &self.font_choices),
                     &self.cfg,
                     &self.ui_text,
                 );
@@ -1295,7 +1295,7 @@ impl App {
             AccessibilityAction::Focus | AccessibilityAction::Click
         ) && let Some(settings) = self.settings_overlay_projection(ws)
         {
-            let cats = crate::settings::categories(&self.gpu_choices);
+            let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
             let (surface, scale) = ws.window.as_ref().map_or(((800.0, 600.0), 1.0), |window| {
                 let size = window.inner_size();
                 (

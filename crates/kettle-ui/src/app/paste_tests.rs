@@ -3137,7 +3137,7 @@ fn the_settings_link_sends_nothing_and_opens_settings_at_paste_protection() {
         }
     }
     // Settings opens on the Paste protection row of Behavior.
-    let categories = crate::settings::categories(&[]);
+    let categories = crate::settings::categories(&[], &[]);
     let mut nav = crate::settings::SettingsNav {
         category: 3,
         field: 1,
@@ -3181,7 +3181,7 @@ fn the_settings_link_is_cancel_then_settings_for_queued_input_and_broadcast() {
         ));
         (ws, captures)
     };
-    let categories = crate::settings::categories(&[]);
+    let categories = crate::settings::categories(&[], &[]);
 
     // While the question is unanswered, input that comes ready behind it is
     // refused, not delivered.

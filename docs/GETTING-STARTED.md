@@ -91,12 +91,14 @@ to open **Settings**:
 Settings save automatically and most apply live. See [Settings](SETTINGS.md#when-changes-apply)
 for timing and [Configuration](CONFIG.md#settings-display-text) for invalid-setting notices.
 
-**Change the font family.** If the config file does not exist, run
-`kettle --write-default-config`. In the command palette (`Ctrl+Shift+K` or
-`Shift+Cmd+P` on macOS), choose **Open config file with default app**. Set
-`font-family = Hack` (use the name of an installed font), then save the file.
-If the font does not update, choose **Reload config** in the palette.
-See [Configuration](CONFIG.md#keys) for more font options.
+**Change the font family.** Step **Font family** on the Appearance page
+through your installed monospaced fonts. For a font it does not list, edit the
+config file: if it does not exist, run `kettle --write-default-config`. In the
+command palette (`Ctrl+Shift+K` or `Shift+Cmd+P` on macOS), choose **Open
+config file with default app**. Set `font-family = Hack` (use the name of an
+installed font), then save the file. If the font does not update, choose
+**Reload config** in the palette. See [Configuration](CONFIG.md#keys) for more
+font options.
 
 ## 4. Splits, tabs, and navigation
 

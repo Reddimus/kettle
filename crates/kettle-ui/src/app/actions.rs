@@ -368,12 +368,18 @@ impl App {
                 },
             );
         }
+        self.font_choices = crate::settings::font_choices(
+            ws.renderer
+                .iter()
+                .flat_map(kettle_render::Renderer::monospace_families),
+            &self.cfg.font_family,
+        );
         ws.settings_nav = Some(crate::settings::SettingsNav::default());
     }
 
     /// Move an open Settings overlay to the row that edits config `key`.
     pub(super) fn focus_settings_key(&mut self, ws: &mut WindowState, key: &str) {
-        let categories = crate::settings::categories(&self.gpu_choices);
+        let categories = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         if let Some(nav) = ws.settings_nav.as_mut() {
             nav.focus_key(&categories, key);
         }

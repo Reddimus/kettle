@@ -451,6 +451,8 @@ pub struct App {
     /// Settings adapter choices, filled by the process-wide discovery worker.
     gpu_choices: Vec<(String, String)>,
     gpu_discovery_pending: bool,
+    /// Settings font family choices, from `settings::font_choices`.
+    font_choices: Vec<String>,
     /// The UI's language, fixed for the process. Kettle-owned text goes
     /// through it; terminal content, user names and config values do not.
     ui_text: kettle_i18n::Translator,

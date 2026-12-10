@@ -1941,7 +1941,7 @@ fn keybind_mutations_reconcile_settings_nav_and_block_hidden_rows() {
 
     let mut cfg = kettle_config::Config::default();
     let tr = kettle_i18n::Translator::default();
-    let cats = crate::settings::categories(&[]);
+    let cats = crate::settings::categories(&[], &[]);
     let split_act = Action::from_name("split_right").unwrap();
     let close_act = Action::from_name("close_pane").unwrap();
     let split_trig = Trigger::new(Mods::CTRL | Mods::ALT, Key::Char('r'));
@@ -2007,7 +2007,7 @@ fn settings_nav_reconcile_cancels_capture_when_focus_moves_or_hides() {
 
     let mut cfg = kettle_config::Config::default();
     let tr = kettle_i18n::Translator::default();
-    let cats = crate::settings::categories(&[]);
+    let cats = crate::settings::categories(&[], &[]);
     let find_field = |key: &str| {
         cats.iter()
             .enumerate()
@@ -2334,7 +2334,7 @@ fn dont_ask_again_checkbox_is_a_keyboard_stop_that_toggles() {
 
 #[test]
 fn settings_scroll_offset_clears_on_keyboard_navigation_and_category_switch() {
-    let cats = crate::settings::categories(&[]);
+    let cats = crate::settings::categories(&[], &[]);
     let cfg = kettle_config::Config::default();
     let mut nav = crate::settings::SettingsNav {
         scroll_offset: Some(4),
@@ -2482,7 +2482,7 @@ fn confirm_dialog_takes_vim_movement_letters() {
 fn settings_field_pointer_routes_chevrons_clicks_and_wheels() {
     use super::{SettingsFieldPointer, settings_field_pointer_dir};
     use crate::settings::{FieldKind, categories, is_keybind, is_text};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let fields: Vec<_> = cats.iter().flat_map(|cat| cat.fields.iter()).collect();
     let field = |pick: &dyn Fn(&crate::settings::Field) -> bool| {
         *fields.iter().find(|field| pick(field)).unwrap()

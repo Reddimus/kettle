@@ -96,8 +96,6 @@ All of them snap when [`reduce-motion`](CONFIG.md#keys) holds motion back:
 
 ### Appearance
 
-Set `font-family` in the [config file](CONFIG.md#keys).
-
 #### Colors and text
 
 | Option | Config key | Notes |
@@ -105,6 +103,7 @@ Set `font-family` in the [config file](CONFIG.md#keys).
 | Appearance | `theme-mode` | `Follow system` (default), `Light`, `Dark`, or `Fixed theme`. |
 | Theme | `theme`, `light-theme`, `dark-theme` | Cycle curated matching themes with `←`/`→` or the row's `‹`/`›`, or open the [Theme picker](#theme-picker) for all 500+ themes. |
 | Minimum contrast | `minimum-contrast` | `Off` · `3` · `4.5` · `7`. Lifts terminal text colors to meet WCAG contrast against the background (custom values show until stepped). |
+| Font family | `font-family` | Installed monospaced fonts and the bundled `JetBrainsMono Nerd Font`, by name. A family the config names stays listed even when it is not installed. Bold and italic families stay in the [config file](CONFIG.md#keys). |
 | Font size | `font-size` | `6–72 px`. |
 
 #### Window

@@ -19,7 +19,7 @@ fn empty_settings_results_cancel_capture_and_swallow_row_keys() {
     use kettle_config::{Action, Key as BindingKey, Mods, Trigger};
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let mut cfg = Config {
         vim_menu_nav: true,
         ..Default::default()
@@ -68,7 +68,7 @@ fn empty_settings_results_cancel_capture_and_swallow_row_keys() {
 /// rows behind a solid background.
 #[test]
 fn jumps_skip_rows_that_do_not_apply() {
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config {
         cursor_blink: false,
         ..Config::default()
@@ -194,7 +194,7 @@ fn list_keys_move_and_shift_steps_numbers_coarsely() {
     let right = Key::Named(NamedKey::ArrowRight);
     let left = Key::Named(NamedKey::ArrowLeft);
     let l = Key::Character("L".into());
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let field = |key: &str| {
         cats.iter()
             .flat_map(|cat| &cat.fields)
@@ -230,7 +230,7 @@ fn list_keys_move_and_shift_steps_numbers_coarsely() {
 #[test]
 fn list_keys_move_through_search_results() {
     use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config::default();
     let mut nav = SettingsNav {
         query: "tab".into(),
@@ -269,7 +269,7 @@ fn list_keys_move_through_search_results() {
 /// alone, since they could only step it up; choices still cycle.
 #[test]
 fn arrows_set_switches_and_space_leaves_numbers_alone() {
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let field = |key: &str| {
         cats.iter()
             .flat_map(|cat| &cat.fields)
@@ -370,7 +370,7 @@ fn a_pending_restart_lasts_until_the_change_is_undone() {
 #[test]
 fn a_search_that_chose_nothing_leaves_the_row_it_began_on() {
     use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config::default();
     let graphics = category(&cats, Text::SettingsCategoryGraphics);
     let start = SettingsNav {
@@ -423,7 +423,7 @@ fn a_search_that_chose_nothing_leaves_the_row_it_began_on() {
     let chosen = (nav.category, nav.field);
     assert_eq!(press(&mut nav, NamedKey::Escape), SearchRoute::Handled);
     assert_eq!((nav.category, nav.field), chosen);
-    assert_eq!(focused(&cats, &nav), "font-size");
+    assert_eq!(focused(&cats, &nav), "font-family");
 }
 
 /// A GPU recovery rebuilds the device from the saved config: a saved GPU
@@ -561,7 +561,7 @@ fn a_gpu_recovery_keeps_changes_its_adapter_ignored_pending() {
 #[test]
 fn a_search_refocused_after_a_result_keeps_it() {
     use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config::default();
     let graphics = category(&cats, Text::SettingsCategoryGraphics);
     for macos in [true, false] {
@@ -626,7 +626,7 @@ fn page_keys_move_by_the_rows_in_view() {
         row_command(&Key::Character("d".into()), Mods::CONTROL, true),
         Some(RowCommand::Move(RowMove::HalfDown))
     );
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config::default();
     let mut nav = SettingsNav {
         query: "o".into(),
@@ -649,10 +649,11 @@ fn page_keys_move_by_the_rows_in_view() {
     assert_eq!(press(Key::Named(NamedKey::PageDown), Mods::empty()), 10);
     assert_eq!(press(Key::Named(NamedKey::PageDown), Mods::empty()), 20);
     assert_eq!(press(Key::Named(NamedKey::PageUp), Mods::empty()), 10);
+    assert_eq!(press(Key::Named(NamedKey::ArrowDown), Mods::empty()), 11);
     // Five rows on is Background image, which does not apply with a solid
     // background; the half page stops on the row before it.
-    assert_eq!(press(Key::Character("d".into()), Mods::CONTROL), 14);
-    assert_eq!(press(Key::Character("u".into()), Mods::CONTROL), 9);
+    assert_eq!(press(Key::Character("d".into()), Mods::CONTROL), 15);
+    assert_eq!(press(Key::Character("u".into()), Mods::CONTROL), 10);
 
     let cfg = Config {
         cursor_blink: false,
@@ -661,6 +662,7 @@ fn page_keys_move_by_the_rows_in_view() {
     let appearance = category(&cats, Text::SettingsCategoryAppearance);
     let mut nav = SettingsNav {
         category: appearance,
+        field: 1,
         visible_rows: 4,
         ..Default::default()
     };
@@ -668,16 +670,16 @@ fn page_keys_move_by_the_rows_in_view() {
         nav.move_focus(&cats, &cfg, to);
         nav.field
     };
-    assert_eq!(moves(RowMove::PageDown), 3);
-    assert_eq!(moves(RowMove::PageDown), 6);
-    assert_eq!(moves(RowMove::HalfDown), 8);
+    assert_eq!(moves(RowMove::PageDown), 4);
+    assert_eq!(moves(RowMove::PageDown), 7);
+    assert_eq!(moves(RowMove::HalfDown), 9);
     assert_eq!(
         moves(RowMove::PageDown),
-        10,
+        11,
         "the page ends on a row that does not apply, so it stops before it"
     );
-    assert_eq!(moves(RowMove::PageUp), 7);
-    assert_eq!(moves(RowMove::HalfUp), 5);
+    assert_eq!(moves(RowMove::PageUp), 8);
+    assert_eq!(moves(RowMove::HalfUp), 6);
 }
 
 /// A page that ends on a row that does not apply, with no row that does
@@ -687,7 +689,7 @@ fn page_keys_move_by_the_rows_in_view() {
 /// Animation, and Page Up and Ctrl+U come back. They stayed put.
 #[test]
 fn a_page_crosses_a_row_that_does_not_apply() {
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config {
         background_type: kettle_config::BackgroundType::Starfield,
         ..Config::default()
@@ -732,7 +734,7 @@ fn a_page_crosses_a_row_that_does_not_apply() {
 #[test]
 fn search_results_page_by_painted_rows() {
     use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config {
         background_type: kettle_config::BackgroundType::Starfield,
         ..Config::default()
@@ -829,7 +831,7 @@ fn q_closes_and_ctrl_page_keys_switch_category() {
     }
     // With results listed, the search hands both to the rows: `q` closes,
     // and Ctrl+Page Down leaves the search for the next category.
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config::default();
     let mut nav = SettingsNav {
         query: "tab".into(),
@@ -861,7 +863,7 @@ fn q_closes_and_ctrl_page_keys_switch_category() {
 #[test]
 fn the_search_field_keeps_its_letters_and_ctrl_j_enters_the_results() {
     use winit::keyboard::{Key, ModifiersState as Mods};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     for vim in [false, true] {
         let cfg = Config {
             vim_menu_nav: vim,
@@ -930,7 +932,7 @@ fn the_search_field_keeps_its_letters_and_ctrl_j_enters_the_results() {
 #[test]
 fn settings_search_shift_tab_returns_to_category_rail_and_ctrl_f_b_page() {
     use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let cfg = Config::default();
 
     // Shift+Tab from focused search exits search and passes to category switching.
@@ -1028,7 +1030,7 @@ fn settings_search_shift_tab_returns_to_category_rail_and_ctrl_f_b_page() {
 /// 0 is an ordinary value still clamps to 0.
 #[test]
 fn a_decrease_stops_at_the_smallest_limit_before_unlimited() {
-    let cats = categories(&[]);
+    let cats = categories(&[], &[]);
     let field = |key: &str| {
         cats.iter()
             .flat_map(|cat| cat.fields.iter())
