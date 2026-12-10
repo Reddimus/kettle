@@ -265,6 +265,26 @@ them without turning on anything else. They print at that first frame; a window
 that starts hidden prints them at the end of its startup, without a first
 frame, and a startup that exits before any frame prints how far it got.
 
+```mermaid
+sequenceDiagram
+    accTitle: A plain launch joins the running Kettle
+    accDescr: A no-argument launch asks this build's primary to open a window and exits once it is open, becomes the primary if none answers, and runs on its own if the primary cannot take it.
+    participant L as New launch
+    participant A as Primary's activation worker
+    participant U as Primary's UI thread
+    L->>A: open_window, with an idempotency key
+    alt the primary takes it
+        A->>U: hand off the request
+        U-->>A: the OS window is open
+        A-->>L: activated
+        Note over L: exits
+    else no primary answers
+        Note over L: takes this build's lock and becomes the primary
+    else busy, incompatible, or timed out
+        Note over L: runs as a separate process
+    end
+```
+
 A no-argument GUI launch first uses the private activation endpoint under the
 per-user runtime/state directory. One advisory lock elects a primary. The
 endpoint accepts versioned `open_window`, `focus_or_open`, and

@@ -2,6 +2,25 @@
 
 Part of the [Architecture overview](../ARCHITECTURE.md). Which thread owns what, and the invariants that keep the UI thread from blocking.
 
+```mermaid
+flowchart LR
+    accTitle: Kettle's threads
+    accDescr: The main thread owns every window, input, and all GPU work, each pane adds a pump, a parser, and an input worker, and slow system calls run on bounded workers.
+    pty["PTY"] --> pump
+    subgraph pane["Each pane"]
+        pump["PTY pump"] -->|"bounded buffers"| parser["Parser thread"]
+        input["Input worker"]
+    end
+    parser -->|"under a Mutex"| grid[("Terminal grid")]
+    parser -->|"at most one wake"| main["Main thread<br/>winit loop, windows, input,<br/>all GPU work, Lua"]
+    main -->|"snapshot"| grid
+    main -->|"keys and pastes"| input
+    input --> pty
+    main -->|"64-message queue"| notify["Desktop-notification worker"]
+    main -->|"up to 4 at once"| launch["System launchers"]
+    main -->|"one-slot request"| profiles["Profile-inventory worker"]
+```
+
 Profile menus and actions on every platform read one event-loop-owned
 `profile_inventory` cache, including the new-tab dropdown, terminal Profile
 submenu, command palette, profile cycling and macOS menu bar. One owned worker
