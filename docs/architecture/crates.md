@@ -97,6 +97,10 @@ diagnostics. Its rules:
   between fork and exec, holds a copy of every descriptor, and `flock(2)`
   keeps the lock until one copy unlocks or the last one closes. Configuration
   persistence holds one lock across read, validate, backup and replace.
+- **Deletes check identity.** Recording retention keeps a candidate locked
+  while `kettle-state` proves the path still names the open file, then deletes
+  that kernel object (Windows) or the verified leaf relative to its held
+  parent (Unix).
 
 Screenshots have two separate policies. UI and default screenshots are private
 state under Kettle-owned, verified directories. An explicit ctl or MCP `path` is
@@ -119,6 +123,24 @@ same verifier, so an unsafe directory cannot turn an edit into a `RunCommand`
 trigger. An explicit `--config FILE` keeps bounded regular-file loading for
 project or shared configs. A failed live read keeps the last good
 configuration instead of falling back to defaults.
+
+`kettle-update` composes the `kettle-state` primitives into one
+managed-install transaction; [update verification](../UPDATES.md#verification-and-recovery)
+covers the signed feed, archive checks and journal. Linux installs also keep
+`share/kettle/install-files.json`, which binds the prefix and owner to the
+path, mode, size and SHA-256 of every managed file and lists the directories
+Kettle created. Install, update and uninstall walk paths without following
+links and verify that record before changing anything, so uninstall removes
+only recorded files and empty recorded directories, never a shared XDG prefix.
+Before writing, the installer publishes `install-pending.json` naming every
+file it is about to write; a retry or uninstall adopts a file that differs from
+the record only when it matches that receipt, never because its bytes happen
+to be equal. Changelog archives install only from manifest-verified files
+named exactly `docs/changelog/CHANGELOG-<major>.x.md`. An update publishes the
+media worker before the GUI in the same transaction, and a running old GUI
+rejects the new worker at the build handshake. An older updater may deliver the
+worker as a capsule, which the first new process promotes in a second
+transaction under the same lock.
 
 ### Where the App's code lives
 
