@@ -17,11 +17,13 @@ import os
 import sys
 args = sys.argv[1:]
 assert args.pop(0) == "-n", args
-assert args[0] in ("sed", "env"), args
+assert args[0] in ("sed", "env", "tee"), args
 if args[0] == "sed":
     args[0] = "/usr/bin/sed"
     if sys.platform == "darwin":
         args.insert(2, "")
+elif args[0] == "tee":
+    args[0] = "/usr/bin/tee"
 else:
     args[0] = "/usr/bin/env"
 os.execvp(args[0], args)
@@ -135,6 +137,31 @@ class PackageSetupTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         missing = self.shell('rewrite_ci_mirrors "$2"', str(self.root / "missing"))
         self.assertEqual(missing.returncode, 0, missing.stderr)
+
+    def test_only_an_empty_ubuntu_sources_is_rewritten(self) -> None:
+        sources = self.root / "sources.list.d" / "ubuntu.sources"
+        sources.parent.mkdir()
+        os_release = self.root / "os-release"
+        os_release.write_text('NAME="Ubuntu"\nVERSION_CODENAME=resolute\n')
+        restore = 'restore_empty_ubuntu_sources "$2" "$3"'
+
+        sources.write_text("URIs: mirror+file:/etc/apt/apt-mirrors.txt\n")
+        result = self.shell(restore, str(self.root), str(os_release))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sources.read_text(), "URIs: mirror+file:/etc/apt/apt-mirrors.txt\n")
+
+        sources.write_text("")
+        result = self.shell(restore, str(self.root), str(os_release))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = sources.read_text()
+        self.assertIn("URIs: https://archive.ubuntu.com/ubuntu\n", text)
+        self.assertIn("Suites: resolute resolute-updates resolute-backports\n", text)
+        self.assertIn("Suites: resolute-security\n", text)
+
+        sources.unlink()
+        result = self.shell(restore, str(self.root), str(os_release))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(sources.exists())
 
     def test_install_is_noninteractive_bounded_and_preserves_arguments(self) -> None:
         packages = ["libx11-dev", "literal; echo unexpected", "--help"]
