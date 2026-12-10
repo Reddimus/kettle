@@ -358,13 +358,7 @@ fn a_theme_schedule_redraws_whoever_blinks_the_cursor() {
 #[test]
 fn theme_changes_reach_every_panes_color_scheme() {
     let src = production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-            .to_string()
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     assert!(
         body("redraw").contains(
             "self.maybe_sync_native_theme(ws);\n        self.maybe_sync_color_scheme(ws);"
@@ -719,13 +713,7 @@ fn font_reload_between_recovery_attempts_survives_an_unchanged_reload() {
         .unwrap();
     assert!(restore.contains("set_font_family(cfg.font_family.clone())"));
     assert!(restore.contains("set_cell_scale(cfg.cell_width, cfg.cell_height)"));
-    let recovery = source
-        .split("fn try_recover_gpu(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let recovery = kettle_test_support::method_body(&source, "try_recover_gpu");
     assert_eq!(
         recovery.matches("restore_gpu_renderer_state(").count(),
         2,
@@ -817,7 +805,7 @@ fn profile_switch_uses_one_prepared_snapshot_if_target_disappears_after_read() {
 
     let root = kettle_test_support::private_tempdir("kettle-profile-switch-snapshot-");
     let path = root.join("work.config");
-    std::fs::write(&path, "font-size = 19.5\n").unwrap();
+    kettle_test_support::write_private_file(&path, "font-size = 19.5\n").unwrap();
     let mut active = None;
     let mut trust = ConfigTrust::ExplicitPath;
     let mut prepared = None;
@@ -841,8 +829,8 @@ fn profile_switch_read_failure_preserves_state_and_prepared_reload_is_path_bound
     let root = kettle_test_support::private_tempdir("kettle-profile-switch-path-");
     let first = root.join("a.config");
     let second = root.join("b.config");
-    std::fs::write(&first, "font-size = 19.5\n").unwrap();
-    std::fs::write(&second, "font-size = 22\n").unwrap();
+    kettle_test_support::write_private_file(&first, "font-size = 19.5\n").unwrap();
+    kettle_test_support::write_private_file(&second, "font-size = 22\n").unwrap();
     let mut active = Some(second.clone());
     let mut trust = ConfigTrust::ExplicitPath;
     let mut prepared = None;
@@ -863,11 +851,7 @@ fn profile_switch_read_failure_preserves_state_and_prepared_reload_is_path_bound
 #[test]
 fn a_reload_puts_an_open_pickers_preview_back_before_painting() {
     let src = production_source();
-    let apply = src
-        .split("fn apply_reloaded_config(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("apply_reloaded_config");
+    let apply = kettle_test_support::method_body(&src, "apply_reloaded_config");
     let schedule = apply
         .find("self.poll_theme_schedule(ws);")
         .expect("the schedule poll");
@@ -971,10 +955,7 @@ fn a_side_switch_under_the_picker_rebases_what_it_puts_back() {
 
     let src = production_source();
     let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|body| body.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
+        kettle_test_support::method_body(&src, name)
             .to_string()
     };
     for follower in ["poll_theme_schedule", "apply_initial_os_theme_preference"] {

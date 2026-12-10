@@ -151,8 +151,7 @@ fn check_config_decodes_utf16_bom_at_resolved_default_path() {
 #[test]
 fn inaccessible_default_config_is_an_error() {
     use std::os::unix::fs::PermissionsExt as _;
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().as_raw() == 0 {
         return;
     }
     let root = kettle_test_support::private_tempdir("kettle-config-inaccessible-");

@@ -565,11 +565,7 @@ fn side_tab_rows_keep_the_active_tab_and_plus_in_view() {
 #[test]
 fn the_side_tab_bar_places_rows_through_side_tab_rows() {
     let src = production_source();
-    let body = src
-        .split("fn tab_bar_vertical(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("tab_bar_vertical body");
+    let body = kettle_test_support::method_body(&src, "tab_bar_vertical");
     assert!(body.contains("let layout = side_tab_rows(labels.len(), active, rows);"));
     assert!(body.contains("row_y(layout.top + i - layout.first)"));
     assert!(!body.contains("i as f32 * height"));
@@ -711,11 +707,7 @@ fn split_new_tab_button_places_arrow_left_of_plus() {
 #[test]
 fn tab_add_event_recomputes_chrome_hover_after_layout_changes() {
     let src = production_source();
-    let body = src
-        .split("fn fire_tab_add_event(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("fire_tab_add_event body");
+    let body = kettle_test_support::method_body(&src, "fire_tab_add_event");
     assert!(
         body.contains("self.sync_cursor_icon(ws);"),
         "adding a tab must recompute hover after a vertical new-tab button moves"
@@ -734,13 +726,7 @@ fn tab_bar_controls_reconcile_focus_owners() {
         .unwrap();
     assert_eq!(controls.matches("self.press_tab_scroll_arrow(ws, &bar, ").count(), 2);
     // `+` opens its tab on release, through the helper both releases share.
-    let plus = src
-        .split("fn act_on_strip_release(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let plus = kettle_test_support::method_body(&src, "act_on_strip_release");
     assert_eq!(
         plus.matches("self.note_focus_change(ws, pre);").count(),
         1,
@@ -748,13 +734,7 @@ fn tab_bar_controls_reconcile_focus_owners() {
     );
     assert_eq!(plus.matches("let pre = self.focus_key(ws);").count(), 1);
     // An arrow that moves the selection reconciles them too.
-    let arrow = src
-        .split("fn press_tab_scroll_arrow(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let arrow = kettle_test_support::method_body(&src, "press_tab_scroll_arrow");
     assert!(arrow.contains("let pre = self.focus_key(ws);"));
     assert!(arrow.contains("self.note_focus_change(ws, pre);"));
 }
@@ -2767,11 +2747,7 @@ fn native_and_ctl_tab_closes_act_on_release_through_one_helper() {
         "native and ctl releases close through one helper"
     );
     assert!(!flat.contains("letclose=bcode==1||"), "no press closes a tab");
-    let helper: String = source
-        .split("fn close_tab_with_pointer(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("the close helper")
+    let helper: String = kettle_test_support::method_body(&source, "close_tab_with_pointer")
         .split_whitespace()
         .collect();
     let asked = helper

@@ -1148,7 +1148,7 @@ struct ConfigSessions {
 fn config_sessions(prefix: &str) -> ConfigSessions {
     let dir = kettle_test_support::private_tempdir(prefix);
     let config_dir = dir.path().join("kettle");
-    std::fs::create_dir_all(&config_dir).unwrap();
+    kettle_test_support::create_private_dir_all(&config_dir).unwrap();
     let sessions = ConfigSessions {
         default_session: config_dir.join("session.json"),
         default_config: config_dir.join("config"),
@@ -1157,7 +1157,7 @@ fn config_sessions(prefix: &str) -> ConfigSessions {
         _dir: dir,
     };
     for file in [&sessions.default_config, &sessions.a, &sessions.b] {
-        std::fs::write(file, "").unwrap();
+        kettle_test_support::write_private_file(file, "").unwrap();
     }
     sessions
 }

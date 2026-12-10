@@ -2045,7 +2045,6 @@ pub(crate) fn is_unbind_token(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The production source of this file, excluding test-only items.
     fn production_source() -> String {
         let production = kettle_test_support::production_source(include_str!("keybinds.rs"));
         assert!(

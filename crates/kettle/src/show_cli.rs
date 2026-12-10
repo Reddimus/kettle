@@ -651,8 +651,7 @@ mod tests {
             opened.unwrap_err(),
             Refusal::Kettle(FailureCode::FileNotRegular)
         );
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             eprintln!("skipped the unreadable-file case: root reads past mode bits");
             return;
         }

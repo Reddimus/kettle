@@ -856,8 +856,7 @@ fn report_blocked_linux_rollback(
         .ok()
         .filter(|file| {
             file.metadata().is_ok_and(|metadata| {
-                // SAFETY: geteuid has no preconditions.
-                metadata.uid() == unsafe { libc::geteuid() }
+                metadata.uid() == rustix::process::geteuid().as_raw()
                     && metadata.mode() & 0o7777 == 0o600
                     && metadata.len() == 64
             })
@@ -1084,8 +1083,7 @@ fn open_trusted_linux_install_prefix(prefix: &Path) -> Result<File, UpdateError>
             "Linux install prefix must be an absolute non-root path".into(),
         ));
     }
-    // SAFETY: geteuid has no preconditions.
-    let effective_uid = unsafe { libc::geteuid() };
+    let effective_uid = rustix::process::geteuid().as_raw();
     let components = prefix.components().collect::<Vec<_>>();
     let mut directory = open_anchored_directory(Path::new("/")).map_err(|error| {
         UpdateError::UnmanagedInstall(format!("cannot anchor Linux filesystem root: {error}"))
@@ -1921,8 +1919,7 @@ fn untrusted_directories_on_path(
     let Ok(directory) = directory.canonicalize() else {
         return (writable, foreign);
     };
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     let trusted = |uid: u32| uid == euid || uid == 0;
     let mut chain = directory.ancestors().collect::<Vec<_>>();
     chain.reverse();
@@ -3864,8 +3861,7 @@ fn unix_install_provenance_bytes(
         // this record is not owned by the prefix owner either. `install-unix.py`
         // also records `os.geteuid()`, and a record written by one has to be
         // readable by the other.
-        // SAFETY: geteuid has no preconditions.
-        owner_uid: unsafe { libc::geteuid() },
+        owner_uid: rustix::process::geteuid().as_raw(),
         files: files.into_values().collect(),
         directories: directories
             .into_iter()
@@ -7797,6 +7793,22 @@ mod tests {
 
         fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755)).unwrap();
         open_trusted_linux_install_prefix(&prefix).unwrap();
+
+        // Only a root-owned sticky ancestor is exempt from the write check.
+        assert!(open_trusted_linux_install_prefix(Path::new("/")).is_err());
+        let shared = root.path().join("shared");
+        let nested = shared.join("kettle");
+        fs::create_dir_all(&nested).unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o755)).unwrap();
+        for mode in [0o775, 0o1777] {
+            fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                open_trusted_linux_install_prefix(&nested).is_err(),
+                "{mode:o}"
+            );
+        }
+        fs::set_permissions(&prefix, fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(open_trusted_linux_install_prefix(&prefix).is_err());
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -7842,8 +7854,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         // Root ignores the mode bits, so the setup cannot be arranged there.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             eprintln!("skipped: running as root, where a 0500 directory is still writable");
             return;
         }
@@ -8065,10 +8076,11 @@ mod tests {
             declared_path: &str,
             actual_bytes: &[u8],
             with_extra: bool,
+            edit: fn(&mut PackageManifest),
         ) -> Vec<VerifiedPackageFile> {
             let expected = b"binary";
             let mode = cfg!(unix).then_some(0o755);
-            let manifest = serde_json::to_vec(&PackageManifest {
+            let mut manifest = PackageManifest {
                 schema: 1,
                 product: "kettle".into(),
                 target: current_target().unwrap().into(),
@@ -8079,8 +8091,9 @@ mod tests {
                     sha256: hex::encode(Sha256::digest(expected)),
                     mode,
                 }],
-            })
-            .unwrap();
+            };
+            edit(&mut manifest);
+            let manifest = serde_json::to_vec(&manifest).unwrap();
             let mut files = vec![
                 VerifiedPackageFile {
                     relative: PathBuf::from("kettle"),
@@ -8103,20 +8116,30 @@ mod tests {
             files
         }
 
-        VerifiedPackage::from_files(package("kettle", b"binary", false), &fake_update(), None)
-            .unwrap();
-        assert!(
-            VerifiedPackage::from_files(package("kettle", b"binary", true), &fake_update(), None)
-                .is_err()
-        );
-        assert!(
-            VerifiedPackage::from_files(package("KETTLE", b"binary", false), &fake_update(), None)
-                .is_err()
-        );
-        assert!(
-            VerifiedPackage::from_files(package("kettle", b"mutated", false), &fake_update(), None)
-                .is_err()
-        );
+        let keep: fn(&mut PackageManifest) = |_| {};
+        VerifiedPackage::from_files(
+            package("kettle", b"binary", false, keep),
+            &fake_update(),
+            None,
+        )
+        .unwrap();
+        for files in [
+            package("kettle", b"binary", true, keep),
+            package("KETTLE", b"binary", false, keep),
+            package("kettle", b"mutated", false, keep),
+            // Same size, other bytes; then the mode alone.
+            package("kettle", b"binarz", false, keep),
+            package("kettle", b"binary", false, |m| {
+                m.files[0].mode = Some(0o644)
+            }),
+            // Each identity field on its own.
+            package("kettle", b"binary", false, |m| m.schema = 2),
+            package("kettle", b"binary", false, |m| m.product = "other".into()),
+            package("kettle", b"binary", false, |m| m.target = "other".into()),
+            package("kettle", b"binary", false, |m| m.version = "98.0.0".into()),
+        ] {
+            assert!(VerifiedPackage::from_files(files, &fake_update(), None).is_err());
+        }
     }
 
     #[test]
@@ -8907,8 +8930,7 @@ mod tests {
             product: "kettle".into(),
             managed_by: "kettle-installer".into(),
             prefix: root.path().to_str().unwrap().into(),
-            // SAFETY: geteuid has no preconditions.
-            owner_uid: unsafe { libc::geteuid() },
+            owner_uid: rustix::process::geteuid().as_raw(),
             files: Vec::new(),
             directories: Vec::new(),
         };
@@ -9327,7 +9349,11 @@ mod tests {
             let prefix = root.path().join("install");
             create_linux_install_dir_all(&prefix, &prefix.join("bin"));
             create_linux_install_dir_all(&prefix, &prefix.join("share/kettle"));
-            fs::copy(std::env::current_exe().unwrap(), prefix.join("bin/kettle")).unwrap();
+            kettle_test_support::copy_executable_fixture(
+                &std::env::current_exe().unwrap(),
+                &prefix.join("bin/kettle"),
+            )
+            .unwrap();
             fs::write(
                 prefix.join("share/kettle/install.json"),
                 marker_json(env!("CARGO_PKG_VERSION")).unwrap(),
@@ -11025,8 +11051,7 @@ mod tests {
         // thing.
         assert_eq!(
             after.owner_uid,
-            // SAFETY: geteuid has no preconditions.
-            unsafe { libc::geteuid() },
+            rustix::process::geteuid().as_raw(),
             "provenance must record the uid that published the files"
         );
     }

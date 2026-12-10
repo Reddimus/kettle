@@ -307,11 +307,7 @@ fn a_modified_backspace_keeps_its_encoding_through_the_binding_remap() {
 #[test]
 fn queued_key_events_keep_press_and_release_on_the_same_panes() {
     let src = production_source();
-    let body = src
-        .split("fn defer_terminal_input(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("defer_terminal_input body");
+    let body = kettle_test_support::method_body(&src, "defer_terminal_input");
     assert!(
         body.contains(".filter(|_| !prepare_input)")
             && body.contains("ws.terminal_key_recipients.remove(&event.physical_key)"),
@@ -414,11 +410,7 @@ fn the_control_plane_modal_order_matches_the_real_key_handler() {
     // variant to *its own* handler. Swapping two arms in that match would
     // leave both orders identical above while typing palette keys into the
     // SSH launcher.
-    let dispatch = src
-        .split("fn ctl_dispatch_ui_key(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("ctl_dispatch_ui_key present");
+    let dispatch = kettle_test_support::method_body(&src, "ctl_dispatch_ui_key");
     for (variant, handler) in [
         ("TextModal::Confirm", "self.confirm_dialog_key("),
         ("TextModal::ContextMenu", "self.context_menu_key("),

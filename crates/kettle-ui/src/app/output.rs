@@ -1527,11 +1527,13 @@ mod exit_behavior_tests {
 #[cfg(all(test, unix))]
 #[test]
 fn a_failed_held_pane_restart_retains_output_and_pane_identity() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("once");
-    std::fs::write(&script, "#!/bin/sh\nprintf 'final-output\\n'\nexit 3\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    kettle_test_support::write_executable_fixture(
+        &script,
+        "#!/bin/sh\nprintf 'final-output\\n'\nexit 3\n",
+    )
+    .unwrap();
     let cfg = Config::default();
     let geometry = PtyGeometry::from_cell_size(80, 24, 8, 16);
     let mut mux = Mux::new();

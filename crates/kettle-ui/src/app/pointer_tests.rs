@@ -51,13 +51,7 @@ fn control_selection_cap_preserves_utf8_boundaries() {
 #[test]
 fn a_preview_lane_owns_presses_and_wheels_over_it() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     for name in ["ctl_mouse_press", "window_event_inner"] {
         let press = body(name);
         let lane = press
@@ -92,13 +86,7 @@ fn a_preview_lane_owns_presses_and_wheels_over_it() {
 #[test]
 fn native_and_ctl_wheels_share_the_wheel_route() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     let native = source
         .split("WindowEvent::MouseWheel { delta, phase, .. } => {")
         .nth(1)
@@ -122,11 +110,7 @@ fn native_and_ctl_wheels_share_the_wheel_route() {
 #[test]
 fn a_preview_lane_drops_wheel_motion_before_it_is_banked() {
     let source = super::production_source();
-    let ctl = source
-        .split("fn ctl_mouse_wheel_delta(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("ctl_mouse_wheel_delta");
+    let ctl = kettle_test_support::method_body(&source, "ctl_mouse_wheel_delta");
     let native = source
         .split("WindowEvent::MouseWheel { delta, phase, .. } => {")
         .nth(1)
@@ -465,22 +449,14 @@ fn hover_outside_the_pane_reports_nothing_to_its_program() {
 #[test]
 fn mouse_and_focus_reports_use_chronological_user_input() {
     let source = production_source();
-    let mouse = source
-        .split("fn send_mouse_to(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("target-aware mouse sender");
+    let mouse = kettle_test_support::method_body(&source, "send_mouse_to");
     // Presses and drags use the pointer path; a release takes the
     // user lane's room for releases. Both stay in order with typing.
     assert!(mouse.contains("pane.feed_pointer_input(&seq)"));
     assert!(mouse.contains("pane.feed_mouse_release(&seq)"));
     assert!(!mouse.contains("queue_protocol_reply"));
 
-    let focus = source
-        .split("fn sync_pane_focus_reports(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("focus report sync");
+    let focus = kettle_test_support::method_body(&source, "sync_pane_focus_reports");
     assert!(focus.contains("let result = pane.feed_focus_report(focus);"));
     assert!(!focus.contains("queue_protocol_reply"));
 
@@ -491,19 +467,11 @@ fn mouse_and_focus_reports_use_chronological_user_input() {
         .and_then(|body| body.split("\n    pub fn ").next())
         .expect("focus-report sender");
     assert!(focus_sender.contains("enqueue_focus_report"));
-    let release_lane = mux
-        .split("fn enqueue_mouse_release(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("mouse-release lane");
+    let release_lane = kettle_test_support::method_body(&mux, "enqueue_mouse_release");
     assert!(release_lane.contains("&self.user_tx,"));
     assert!(!focus_sender.contains("with_completion_input_admission"));
 
-    let terminal_replies = source
-        .split("fn pane_event_reply(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("terminal reply formatter");
+    let terminal_replies = kettle_test_support::method_body(&source, "pane_event_reply");
     assert!(terminal_replies.contains("TermEvent::PtyWrite(s) => Some(s)"));
     let drain = source
         .split("fn drain_pane_events(")
@@ -799,11 +767,7 @@ fn selection_copy_requires_the_gesture_owner() {
 #[test]
 fn native_and_control_selection_motion_share_the_drag_threshold() {
     let src = production_source();
-    let control = src
-        .split("fn ctl_mouse_move(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("ctl mouse move body");
+    let control = kettle_test_support::method_body(&src, "ctl_mouse_move");
     assert!(control.contains("note_selection_drag_motion(ws);"));
 
     let native = src
@@ -852,11 +816,7 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         "fresh and extended selections must share origin and button ownership"
     );
 
-    let close_modals = src
-        .split("fn close_all_modals(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("shared modal transition");
+    let close_modals = kettle_test_support::method_body(&src, "close_all_modals");
     assert!(
         close_modals.contains("self.finish_selection_gesture(ws);"),
         "every modal transition must commit copy-on-select before ending pointer ownership"
@@ -866,11 +826,7 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         "opening another modal must close the theme picker, which reverts its preview"
     );
 
-    let finish_selection = src
-        .split("fn finish_selection_gesture(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("shared selection completion transition");
+    let finish_selection = kettle_test_support::method_body(&src, "finish_selection_gesture");
     let copy_at = finish_selection
         .find("self.copy_selection(ws);")
         .expect("copy-on-select is committed");
@@ -885,11 +841,7 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         "copying requires selecting_pane and must precede the clear"
     );
 
-    let install_confirm = src
-        .split("fn install_confirm_dialog(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("shared confirmation transition");
+    let install_confirm = kettle_test_support::method_body(&src, "install_confirm_dialog");
     let finish_at = install_confirm
         .find("self.finish_selection_gesture(ws);")
         .expect("confirmation completes terminal selection ownership");
@@ -919,21 +871,13 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         "confirmations must not bypass the shared pointer-ownership transition"
     );
 
-    let show_context_menu = src
-        .split("fn show_context_menu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("shared context-menu transition");
+    let show_context_menu = kettle_test_support::method_body(&src, "show_context_menu");
     assert!(
         show_context_menu.contains("self.finish_selection_gesture(ws);"),
         "a context menu must commit copy-on-select before taking the pointer"
     );
 
-    let update_selection = src
-        .split("fn update_selection(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("selection update body");
+    let update_selection = kettle_test_support::method_body(&src, "update_selection");
     assert_eq!(
         update_selection
             .matches("self.finish_selection_gesture(ws);")
@@ -946,32 +890,20 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         "selection invalidation must not bypass copy-on-select"
     );
 
-    let redraw = src
-        .split("fn redraw(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("redraw body");
+    let redraw = kettle_test_support::method_body(&src, "redraw");
     assert!(
         redraw.contains("self.finish_selection_gesture(ws);")
             && !redraw.contains("clear_selection_gesture(ws);"),
         "frame-time pane invalidation must preserve copy-on-select"
     );
 
-    let control_move = src
-        .split("fn ctl_mouse_move(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("control mouse move body");
+    let control_move = kettle_test_support::method_body(&src, "ctl_mouse_move");
     assert!(
         control_move.contains("ws.selection_autoscroll_edge = 0;"),
         "a control move inside the client must clear a stale native edge latch"
     );
 
-    let control_release = src
-        .split("fn ctl_mouse_release(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("control mouse release body");
+    let control_release = kettle_test_support::method_body(&src, "ctl_mouse_release");
     let native_release = src
         .split("state: ElementState::Released,")
         .nth(1)
@@ -1349,13 +1281,7 @@ fn wheel_font_change_clears_the_scaled_zoom_baseline() {
 #[test]
 fn command_palette_cancels_an_armed_titlebar_drag() {
     let src = production_source();
-    let modal = src
-        .split("fn close_all_modals(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let modal = kettle_test_support::method_body(&src, "close_all_modals");
     assert!(
         modal.contains("ws.pane_drag = None;"),
         "modal pointer ownership must cancel an existing pane drag before release"
@@ -1464,16 +1390,6 @@ fn a_pointer_over_reordered_text_maps_to_the_logical_cell() {
     assert_eq!(bidi_point(Some(&map), 30, Side::Left), (30, Side::Left));
 }
 
-/// The body of `fn name(` in `source`, up to its closing brace at method
-/// indentation.
-fn pointer_fn_body<'a>(source: &'a str, name: &str) -> &'a str {
-    source
-        .split(&format!("fn {name}("))
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap_or_else(|| panic!("{name} present"))
-}
-
 /// A pane's titlebar is Kettle's chrome, not the terminal: every button
 /// pressed there stays Kettle's. The primary arms a pane drag, the secondary
 /// opens Kettle's menu for the pane, and the middle only focuses it. None
@@ -1486,14 +1402,14 @@ fn a_pane_titlebar_keeps_every_button_from_the_program() {
     assert_eq!(pane_titlebar_press(1), PaneTitlebarPress::Focus);
     assert_eq!(pane_titlebar_press(2), PaneTitlebarPress::Menu);
     let source = production_source();
-    let titlebar = pointer_fn_body(&source, "press_pane_drag");
+    let titlebar = kettle_test_support::method_body(&source, "press_pane_drag");
     assert!(
         !titlebar.contains("button != 0"),
         "no button falls through a titlebar"
     );
     assert!(titlebar.contains("self.open_context_menu(ws, px, py, offer_copied);"));
     for name in ["ctl_mouse_press", "window_event_inner"] {
-        let press = pointer_fn_body(&source, name);
+        let press = kettle_test_support::method_body(&source, name);
         let at = |needle: &str| {
             press
                 .find(needle)
@@ -1503,7 +1419,7 @@ fn a_pane_titlebar_keeps_every_button_from_the_program() {
         assert!(titlebar < at("self.send_mouse(ws, bcode, true, false)"));
         assert!(titlebar < at("self.open_context_menu(ws, px, py, offer_copied);"));
     }
-    let native = pointer_fn_body(&source, "window_event_inner");
+    let native = kettle_test_support::method_body(&source, "window_event_inner");
     assert!(
         native.find("self.press_pane_drag(ws, bcode)").unwrap()
             < native.find("self.paste_primary(ws);").unwrap(),
@@ -1533,9 +1449,10 @@ fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
         Some(CursorIcon::Grabbing)
     );
     let source = production_source();
-    let chain: String = pointer_fn_body(&source, "sync_cursor_icon_with_media_receipt_hover")
-        .split_whitespace()
-        .collect();
+    let chain: String =
+        kettle_test_support::method_body(&source, "sync_cursor_icon_with_media_receipt_hover")
+            .split_whitespace()
+            .collect();
     assert!(chain.contains(
         "letdrag_icon=tab_drag_cursor_icon(&ws.detach_drag).or(pane_titlebar_cursor_icon(false,ws.pane_drag.as_ref().is_some_and(|drag|drag.live),));"
     ));
@@ -1547,9 +1464,9 @@ fn a_pane_titlebar_shows_the_arrow_and_a_carried_pane_the_closed_hand() {
         .expect("the divider's resize cursor");
     assert!(titlebar < seam);
     // The hand comes as the press becomes a drag, and goes with its release.
-    let drag = pointer_fn_body(&source, "drag_pane");
+    let drag = kettle_test_support::method_body(&source, "drag_pane");
     assert!(drag.contains("self.sync_cursor_icon(ws);"));
-    let release = pointer_fn_body(&source, "release_pane_drag");
+    let release = kettle_test_support::method_body(&source, "release_pane_drag");
     assert!(release.contains("self.sync_cursor_icon(ws);"));
 }
 
@@ -1661,7 +1578,7 @@ fn a_second_press_on_the_same_tab_soon_after_is_a_double_click() {
 #[test]
 fn a_double_click_on_a_tab_renames_it_instead_of_arming_a_drag() {
     let source = production_source();
-    let helper: String = pointer_fn_body(&source, "double_click_tab")
+    let helper: String = kettle_test_support::method_body(&source, "double_click_tab")
         .split_whitespace()
         .collect();
     assert!(helper.contains(
@@ -1669,7 +1586,7 @@ fn a_double_click_on_a_tab_renames_it_instead_of_arming_a_drag() {
     ));
     assert!(helper.contains("ws.tab_click=Some((now,idx,at.0,at.1));"));
     for name in ["ctl_mouse_press", "window_event_inner"] {
-        let press: String = pointer_fn_body(&source, name)
+        let press: String = kettle_test_support::method_body(&source, name)
             .split_whitespace()
             .collect();
         let double = press

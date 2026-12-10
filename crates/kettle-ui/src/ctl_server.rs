@@ -1548,24 +1548,35 @@ fn connection_loop(
             idle_deadline = Instant::now() + policy.request_idle;
             if is_subscribe && resp.ok {
                 // Switch to event-only streaming for the rest of the
-                // connection's life (no more requests read on this handle). Use
-                // a bounded recv so an IDLE subscriber whose client vanished is
-                // detected within the keepalive window: on timeout we write a
-                // harmless `ping` event; a failed write means the peer is gone,
-                // so we disconnect (bounding the ConnState+thread leak to the
-                // timeout rather than "until the next real event").
+                // connection's life (no more requests read on this handle).
+                // Probe the peer between events, as the reply wait above does,
+                // so a subscriber whose client exited frees its slot at once
+                // instead of at the next keepalive `ping`. Eight such slots
+                // would otherwise lock every client out for a keepalive period.
+                let mut next_ping = Instant::now() + policy.subscriber_keepalive;
                 loop {
-                    match event_rx.recv_timeout(policy.subscriber_keepalive) {
+                    let wait = next_ping
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(200));
+                    match event_rx.recv_timeout(wait) {
                         Ok(ev) => {
                             if write_event_line(&mut conn, &ev, policy.write).is_err() {
                                 break 'outer;
                             }
+                            next_ping = Instant::now() + policy.subscriber_keepalive;
                         }
                         Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            if conn.peer_disconnected() {
+                                break 'outer;
+                            }
+                            if Instant::now() < next_ping {
+                                continue;
+                            }
                             let ping = Event::new("ping", None, serde_json::Value::Null);
                             if write_event_line(&mut conn, &ping, policy.write).is_err() {
                                 break 'outer;
                             }
+                            next_ping = Instant::now() + policy.subscriber_keepalive;
                         }
                         Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break 'outer,
                     }
@@ -1880,7 +1891,6 @@ fn wait_for_poll(
 mod tests {
     use super::*;
 
-    /// The production source of this file, excluding test-only items.
     fn production_source() -> String {
         let production = kettle_test_support::production_source(include_str!("ctl_server.rs"));
         assert!(
@@ -3423,29 +3433,7 @@ mod tests {
             subscriber_keepalive: Duration::from_secs(1),
         };
         let (endpoint, rx) = start_test_accept_loop("subscriber-backpressure", policy);
-        let mut client = kettle_ctl::transport::connect(&endpoint).expect("connect subscriber");
-        let (conn_id, event_tx) = recv_new_conn(&rx, Duration::from_secs(1));
-        client
-            .write_all_until(
-                br#"{"v":1,"id":1,"method":"subscribe","params":{}}
-"#,
-                Instant::now() + Duration::from_secs(1),
-                None,
-            )
-            .expect("send subscribe request");
-        let reply = loop {
-            match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(CtlServerMsg::Request { reply, request, .. }) => {
-                    assert_eq!(request.method(), Method::Subscribe);
-                    break reply;
-                }
-                Ok(_) => {}
-                Err(error) => panic!("subscribe was not dispatched: {error}"),
-            }
-        };
-        reply
-            .send(Response::ok(1, serde_json::json!({"subscribed": true})))
-            .expect("reply to subscribe");
+        let (_client, conn_id, event_tx) = subscribe_test_client(&endpoint, &rx);
 
         let payload = "x".repeat(48 * 1024);
         for sequence in 0..EVENT_QUEUE_CAP {
@@ -3471,6 +3459,67 @@ mod tests {
             }
         }
         prove_fresh_request_is_served(&endpoint, &rx);
+    }
+
+    #[test]
+    fn a_subscriber_whose_client_exits_frees_its_slot_before_the_keepalive() {
+        let policy = ConnectionPolicy {
+            request_idle: Duration::from_secs(1),
+            frame_assembly: Duration::from_millis(200),
+            write: Duration::from_millis(200),
+            response_wait: Duration::from_secs(1),
+            subscriber_keepalive: Duration::from_secs(60),
+        };
+        let (endpoint, rx) = start_test_accept_loop("subscriber-exit", policy);
+        let (mut client, conn_id, _event_tx) = subscribe_test_client(&endpoint, &rx);
+        // Read the reply first, so the server is streaming when the client exits.
+        assert!(
+            client
+                .wait_readable(Duration::from_secs(2))
+                .expect("wait for the subscribe reply")
+        );
+        assert_ne!(client.read(&mut [0u8; 128]).expect("read the reply"), 0);
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(CtlServerMsg::Disconnect {
+                    conn_id: disconnected,
+                }) if disconnected == conn_id => break,
+                Ok(_) => {}
+                Err(error) => panic!("an exited subscriber kept its slot: {error}"),
+            }
+        }
+    }
+
+    fn subscribe_test_client(
+        endpoint: &str,
+        rx: &InboxReceiver,
+    ) -> (CtlStream, u64, Sender<Event>) {
+        let mut client = kettle_ctl::transport::connect(endpoint).expect("connect subscriber");
+        let (conn_id, event_tx) = recv_new_conn(rx, Duration::from_secs(1));
+        client
+            .write_all_until(
+                br#"{"v":1,"id":1,"method":"subscribe","params":{}}
+"#,
+                Instant::now() + Duration::from_secs(1),
+                None,
+            )
+            .expect("send subscribe request");
+        let reply = loop {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(CtlServerMsg::Request { reply, request, .. }) => {
+                    assert_eq!(request.method(), Method::Subscribe);
+                    break reply;
+                }
+                Ok(_) => {}
+                Err(error) => panic!("subscribe was not dispatched: {error}"),
+            }
+        };
+        reply
+            .send(Response::ok(1, serde_json::json!({"subscribed": true})))
+            .expect("reply to subscribe");
+        (client, conn_id, event_tx)
     }
 
     #[test]

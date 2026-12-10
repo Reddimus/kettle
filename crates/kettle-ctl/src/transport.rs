@@ -356,8 +356,7 @@ impl CtlStream {
                 if rc != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // SAFETY: geteuid has no preconditions.
-                Ok(credentials.uid == unsafe { libc::geteuid() })
+                Ok(credentials.uid == rustix::process::geteuid().as_raw())
             }
             #[cfg(any(
                 target_os = "macos",
@@ -376,8 +375,7 @@ impl CtlStream {
                 if rc != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // SAFETY: geteuid has no preconditions.
-                Ok(uid == unsafe { libc::geteuid() })
+                Ok(uid == rustix::process::geteuid().as_raw())
             }
             #[cfg(all(
                 unix,
@@ -1264,8 +1262,7 @@ mod imp {
             };
         }
         if stat.st_mode & libc::S_IFMT != libc::S_IFSOCK
-            // SAFETY: geteuid has no preconditions.
-            || stat.st_uid != unsafe { libc::geteuid() }
+            || stat.st_uid != rustix::process::geteuid().as_raw()
         {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,

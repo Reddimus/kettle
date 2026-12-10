@@ -770,8 +770,7 @@ fn owned_component_is_repairable(path: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     if metadata.file_type().is_symlink() {
         if follows_namespace_link(metadata.uid(), euid) {
             return Ok(false);
@@ -839,8 +838,7 @@ fn repair_private_dir_mode(path: &Path) -> io::Result<()> {
 
     // Both checks now read the object we hold open, not the name.
     let metadata = directory.metadata()?;
-    // SAFETY: geteuid has no preconditions.
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.uid() != rustix::process::geteuid().as_raw() {
         return Ok(());
     }
     #[cfg(target_os = "macos")]
@@ -1715,8 +1713,7 @@ pub(crate) mod unix {
     }
 
     fn current_user() -> u32 {
-        // SAFETY: geteuid has no preconditions.
-        unsafe { libc::geteuid() }
+        rustix::process::geteuid().as_raw()
     }
 
     const PRIVATE_FILE_MODE: u32 = 0o600;
@@ -7826,6 +7823,8 @@ mod tests {
         let error = validate_trusted_directory(&directory).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(error.to_string().contains("mode 775"), "{error}");
+        let error = validate_private_file_parent(&directory.join("state.json")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
             std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
             0o775,
@@ -8098,8 +8097,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_preexisting_link_requires_trusted_ownership_and_one_name() {
-        // SAFETY: geteuid has no preconditions.
-        let current = unsafe { libc::geteuid() };
+        let current = rustix::process::geteuid().as_raw();
         let foreign = if current == 1 { 2 } else { 1 };
         let path = Path::new("/trusted-parent/config");
 
@@ -8206,32 +8204,56 @@ mod tests {
         validate_trusted_directory(&directory).unwrap();
         open_trusted_file_read(&path).unwrap();
 
-        let status = std::process::Command::new("chmod")
-            .args(["+a", "everyone allow add_file,delete_child"])
-            .arg(&directory)
-            .status()
-            .expect("run macOS chmod for the directory ACL fixture");
-        assert!(status.success(), "install the directory ACL fixture");
-        let error = validate_trusted_directory(&directory).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(error.to_string().contains("ACL principal"), "{error}");
+        let chmod = |args: &[&str], target: &Path| {
+            let status = std::process::Command::new("chmod")
+                .args(args)
+                .arg(target)
+                .status()
+                .expect("run macOS chmod for the ACL fixture");
+            assert!(status.success(), "chmod {args:?}");
+        };
+        let refused = |error: io::Error, right: &str| {
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{right}");
+            assert!(
+                error.to_string().contains("ACL principal"),
+                "{right}: {error}"
+            );
+        };
 
-        let status = std::process::Command::new("chmod")
-            .arg("-N")
-            .arg(&directory)
-            .status()
-            .expect("remove the directory ACL fixture");
-        assert!(status.success(), "remove the directory ACL fixture");
+        // One right per fixture, so a right missing from a mask is caught.
+        for right in [
+            "add_file",
+            "add_subdirectory",
+            "delete_child",
+            "delete",
+            "writeattr",
+            "writeextattr",
+            "writesecurity",
+            "chown",
+        ] {
+            chmod(&["+a", &format!("everyone allow {right}")], &directory);
+            refused(validate_trusted_directory(&directory).unwrap_err(), right);
+            chmod(&["-N"], &directory);
+        }
+        for right in [
+            "write",
+            "append",
+            "delete",
+            "writeattr",
+            "writeextattr",
+            "writesecurity",
+            "chown",
+        ] {
+            chmod(&["+a", &format!("everyone allow {right}")], &path);
+            refused(open_trusted_file_read(&path).unwrap_err(), right);
+            chmod(&["-N"], &path);
+        }
 
-        let status = std::process::Command::new("chmod")
-            .args(["+a", "everyone allow write,delete,writesecurity"])
-            .arg(&path)
-            .status()
-            .expect("run macOS chmod for the file ACL fixture");
-        assert!(status.success(), "install the file ACL fixture");
-        let error = open_trusted_file_read(&path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(error.to_string().contains("ACL principal"), "{error}");
+        // Harmless entries must not end the scan before a later grant.
+        chmod(&["+a", "everyone allow read"], &path);
+        chmod(&["+a#", "1", "everyone allow readattr"], &path);
+        chmod(&["+a#", "2", "everyone allow write"], &path);
+        refused(open_trusted_file_read(&path).unwrap_err(), "third entry");
     }
 
     #[cfg(windows)]

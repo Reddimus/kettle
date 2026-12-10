@@ -331,11 +331,7 @@ fn every_lua_event_and_url_handler_dispatch_drains_commands() {
         1,
         "all raw LuaEngine::fire_event calls must stay inside fire_lua_event"
     );
-    let open_url = source
-        .split("fn open_url(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("open_url helper");
+    let open_url = kettle_test_support::method_body(&source, "open_url");
     let handler = open_url
         .find("try_url_handler(uri)")
         .expect("Lua URL handler dispatch");

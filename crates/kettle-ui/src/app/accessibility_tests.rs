@@ -971,11 +971,7 @@ fn modal_text_actions_reach_the_open_editor() {
             && handler.contains("self.modal_text_accessibility_action(ws, kind, request);"),
         "a screen reader's caret or text change on a modal input must reach its editor"
     );
-    let action = src
-        .split("fn modal_text_accessibility_action(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("modal_text_accessibility_action body");
+    let action = kettle_test_support::method_body(&src, "modal_text_accessibility_action");
     let composing = action
         .find("if ws.ime_preedit.is_some() {")
         .expect("an active composition is left alone");
@@ -2408,11 +2404,7 @@ fn settings_reset_button_is_operable_and_republished() {
     ] {
         assert!(key.contains(line), "{line}");
     }
-    let reset = src
-        .split("fn settings_reset_selected(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("settings_reset_selected");
+    let reset = kettle_test_support::method_body(&src, "settings_reset_selected");
     assert!(reset.contains(".filter(|nav| !nav.search_focused && !nav.capturing)"));
     assert!(reset.contains("self.settings_reset(ws, &cats, cat, fld);"));
 }
@@ -2938,25 +2930,13 @@ fn picker_selection_requests_only_highlight_and_choose_acts() {
     assert!(select.contains("PickerRequest::Select(selected) => self.select_picker_option(ws, selected),"));
     assert!(!select.contains("press_picker_enter"), "a selection never presses Enter");
     assert!(choose.contains("self.press_picker_enter(ws, event_loop);"));
-    let highlight = production_source()
-        .split_once("fn select_picker_option(")
-        .unwrap()
-        .1
-        .split("\n    }\n")
-        .next()
-        .unwrap()
+    let highlight = kettle_test_support::method_body(&production_source(), "select_picker_option")
         .to_string();
     assert!(highlight.contains("self.sync_theme_preview(ws);"), "the theme picker previews it");
     for key in ["palette_key", "theme_picker_key", "layout_picker_key", "ssh_key"] {
         assert!(!highlight.contains(key), "{key}");
     }
-    let press = production_source()
-        .split_once("fn press_picker_enter(")
-        .unwrap()
-        .1
-        .split("\n    }\n")
-        .next()
-        .unwrap()
+    let press = kettle_test_support::method_body(&production_source(), "press_picker_enter")
         .to_string();
     for call in [
         "self.palette_key(ws, &key, None, event_loop)",
@@ -4303,13 +4283,7 @@ fn an_accessibility_selection_previews_its_theme_after_a_held_hover() {
         Some(preview.as_str()),
         theme_picker_selection(ws.theme_picker_input.as_ref().unwrap(), &tr)
     );
-    let select = production_source()
-        .split_once("fn select_picker_option(")
-        .unwrap()
-        .1
-        .split("\n    }\n")
-        .next()
-        .unwrap()
+    let select = kettle_test_support::method_body(&production_source(), "select_picker_option")
         .to_string();
     let bookkeeping = select.find("select_accessible_picker_option(ws, selected)").unwrap();
     assert!(bookkeeping < select.find("self.sync_theme_preview(ws);").unwrap());

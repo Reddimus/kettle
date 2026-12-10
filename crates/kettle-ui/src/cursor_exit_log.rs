@@ -326,8 +326,7 @@ fn read_context(path: &std::path::Path) -> Option<Context> {
     if !private_context(
         metadata.is_file(),
         metadata.uid(),
-        // SAFETY: geteuid takes no pointers and only reads the effective process identity.
-        unsafe { libc::geteuid() },
+        rustix::process::geteuid().as_raw(),
         metadata.mode(),
         metadata.nlink(),
         metadata.len(),

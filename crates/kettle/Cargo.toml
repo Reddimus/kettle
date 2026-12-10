@@ -77,6 +77,7 @@ tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { workspace = true, features = ["process"] }
 # Native Codex sends termination signals before closing its MCP transport.
 signal-hook = "0.4.4"
 # The macOS ACL check the worker's file shares with the external decoder's.

@@ -1135,11 +1135,7 @@ fn reduced_motion_reaches_the_background_before_it_is_scheduled_or_drawn() {
         .find("self.sync_background_motion(renderer, std::time::Instant::now());")
         .expect("each frame passes reduced motion");
     assert!(drawn < redraw.find(".render_frame_with_status_and_pre_present(").unwrap());
-    let sync = src
-        .split("fn sync_background_motion(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("sync_background_motion");
+    let sync = kettle_test_support::method_body(&src, "sync_background_motion");
     assert!(sync.contains("renderer.set_background_motion(self.motion_allowed(), now);"));
 }
 

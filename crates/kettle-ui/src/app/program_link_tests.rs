@@ -3,7 +3,6 @@ use super::{production_source, take_opener_slot};
 #[cfg(unix)]
 #[test]
 fn a_custom_file_handler_is_reaped_after_exit() {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, Instant};
 
     let root = tempfile::tempdir().unwrap();
@@ -13,12 +12,11 @@ fn a_custom_file_handler_is_reaped_after_exit() {
     let handler = root.join("handler");
     let pid_file = root.join("pid");
     std::fs::write(&pid_file, b"").unwrap();
-    std::fs::write(
+    kettle_test_support::write_executable_fixture(
         &handler,
         b"#!/bin/sh\nprintf '%s\\n' \"$$\" > \"${0%/*}/pid\"\n",
     )
     .unwrap();
-    std::fs::set_permissions(&handler, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     super::open_checked_file(
         &pid_file,
@@ -217,11 +215,7 @@ fn file_link_openers_are_bounded() {
 #[test]
 fn file_links_are_checked_off_the_ui_thread_before_any_opener() {
     let src = production_source();
-    let body = src
-        .split("fn open_url(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("open_url");
+    let body = kettle_test_support::method_body(&src, "open_url");
     let local = body
         .find("let Some(path) = kettle_core::links::local_file_path(uri) else {")
         .expect("open_url decodes a local file link");

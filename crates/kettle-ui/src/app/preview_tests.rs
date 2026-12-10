@@ -30,13 +30,7 @@ fn a_preview_lane_takes_no_keys_until_given_the_keyboard() {
 #[test]
 fn a_lane_is_out_of_reach_where_it_cannot_be_seen_or_pressed() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     let report = body("report_mouse");
     let held = report.find("MouseAt::Held {").expect("held drags");
     let motion = report
@@ -85,11 +79,7 @@ fn the_shelf_shortcut_toggles_the_focused_panes_lane() {
         &kettle_config::keybinds::Action::OpenMediaShelf
     ));
     let source = super::production_source();
-    let open = source
-        .split("fn open_media_shelf(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("open_media_shelf");
+    let open = kettle_test_support::method_body(&source, "open_media_shelf");
     let close = open
         .find("if ws.preview_panels.contains_key(&pane) {\n            self.close_preview(ws, pane);\n            return;")
         .expect("the shortcut closes the focused pane's lane");
@@ -712,13 +702,7 @@ fn a_command_line_card_needs_the_panes_own_terminal_and_foreground() {
 #[test]
 fn a_hook_card_that_does_not_come_names_its_reason() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     let show = body("ctl_show");
     for word in ["UNTRACED", "NOT_LAUNCHED"] {
         assert!(
@@ -751,13 +735,7 @@ fn a_hook_card_that_does_not_come_names_its_reason() {
 #[test]
 fn cards_are_for_verified_harnesses_and_retire_with_their_item() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     let show = body("ctl_show");
     assert!(show.contains("(Some(target), Some(owner)) if route.verified =>"));
     // Each harness's card is placed and sized as that harness prints it.

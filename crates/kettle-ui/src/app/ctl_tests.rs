@@ -440,20 +440,14 @@ fn control_pane_drag_arms_moves_and_drops_a_pane() {
     ws.mux.kill_children();
     let src = production_source();
     for (method, call) in [
-        ("fn ctl_mouse_press(", "self.press_pane_drag(ws, bcode)"),
-        ("fn ctl_mouse_move(", "self.drag_pane(ws)"),
+        ("ctl_mouse_press", "self.press_pane_drag(ws, bcode)"),
+        ("ctl_mouse_move", "self.drag_pane(ws)"),
         (
-            "fn ctl_mouse_release(",
+            "ctl_mouse_release",
             "self.release_pane_drag(ws, bcode, event_loop)",
         ),
     ] {
-        let body = src
-            .split(method)
-            .nth(1)
-            .unwrap()
-            .split("\n    }\n")
-            .next()
-            .unwrap();
+        let body = kettle_test_support::method_body(&src, method);
         assert!(
             body.contains(call),
             "control input must use shared pane gesture handling: {call}"
@@ -512,13 +506,7 @@ fn a_single_line_correlated_command_keeps_the_normal_editor_input_path() {
 #[test]
 fn pane_close_lifecycle_removes_control_attachments() {
     let source = production_source();
-    let close = source
-        .split("fn fire_pane_close_event(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let close = kettle_test_support::method_body(&source, "fire_pane_close_event");
     assert!(
         close.contains("detach_pane(pane_id)"),
         "pane teardown must remove historical control attachments"

@@ -72,13 +72,7 @@ fn the_renderer_actually_consumes_the_contrast_and_bell_helpers() {
 #[test]
 fn confirm_text_renders_above_its_menu_chrome_background() {
     let src = production_source();
-    let scene = src
-        .split_once("fn encode_scene_pass(")
-        .unwrap()
-        .1
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let scene = kettle_test_support::method_body(&src, "encode_scene_pass");
     let menu = scene.find("self.menu_text_renderer").unwrap();
     let surfaces = scene.rfind("self.rounded_surfaces").unwrap();
     let text = scene.find("self.confirmation_text_renderer").unwrap();

@@ -640,8 +640,9 @@ fn require_empty_staging(directory: &File, path: &Path) -> Result<(), UpdateErro
 /// substituted by another user between `mkdirat` and `openat`.
 fn staging_is_ours(directory: &File) -> Result<bool, UpdateError> {
     let stat = directory.metadata()?;
-    // SAFETY: geteuid has no preconditions.
-    Ok(stat.is_dir() && stat.uid() == unsafe { libc::geteuid() } && stat.mode() & 0o777 == 0o700)
+    Ok(stat.is_dir()
+        && stat.uid() == rustix::process::geteuid().as_raw()
+        && stat.mode() & 0o777 == 0o700)
 }
 
 fn c_name(name: &std::ffi::OsStr) -> Result<std::ffi::CString, UpdateError> {
@@ -922,8 +923,7 @@ fn sweep_interrupted_updates(parent: &Path, records: &Path) {
         return;
     };
     let transactions = Transaction::load_all(records);
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     for transaction in transactions {
         let mut pending = false;
         for name in transaction.names() {
@@ -1240,8 +1240,7 @@ fn remove_provably_earlier_bundle(
     if !writable_held(parent_dir) {
         return Ok(false);
     }
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     let metadata = candidate.metadata()?;
     if !metadata.is_dir() || metadata.uid() != euid || metadata.mode() & 0o7777 != 0o700 {
         return Ok(false);
@@ -1352,8 +1351,7 @@ impl Quarantine {
     fn return_to_origin(self) -> Result<(), UpdateError> {
         let file = kettle_state::open_trusted_file_read(&self.path.join(ORIGIN_RECORD))?;
         let metadata = file.metadata()?;
-        // SAFETY: geteuid has no preconditions.
-        let euid = unsafe { libc::geteuid() };
+        let euid = rustix::process::geteuid().as_raw();
         if metadata.uid() != euid
             || metadata.mode() & 0o7777 != 0o600
             || metadata.len() > MAX_ORIGIN_BYTES

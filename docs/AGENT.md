@@ -919,8 +919,8 @@ absolute five-second assembly deadline that byte-by-byte drips do not extend.
 Responses and events have five-second writes. UI-dispatched replies have a
 610-second ceiling (the longest `run_command` is 600 seconds), and subscribers
 receive a bounded keepalive every 20 seconds so an unread stream eventually
-backpressures and is reclaimed. These are availability limits, not permission
-boundaries.
+backpressures and is reclaimed. A subscriber whose client exits frees its slot
+at once. These are availability limits, not permission boundaries.
 
 On the client side, a request that ends without its response — a deadline, a
 cancellation, a breach of the buffered-event bound, malformed data — retires

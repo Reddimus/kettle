@@ -48,6 +48,11 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
   `applied`. A Linux CPU window resized past 256 MiB of pixels no longer
   loses its presenter, falls back to the GPU, or stalls the next resize
   (#1100).
+- A `kettle ctl events` client that exits now frees its control connection at
+  once. Eight that exited together used to lock every other control client out
+  for up to 20 seconds.
+- With the software renderer, a deleted large image no longer counts
+  against the pane's image limit until the window redraws (#1109).
 - On macOS the quick terminal's first show waited 300 ms before it started
   to slide in. It now starts at once.
 - Kettle refuses OSC 8 hyperlinks with a C0 control byte in the address (#1081).

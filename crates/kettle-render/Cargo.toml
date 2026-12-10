@@ -84,7 +84,7 @@ libc = "0.2.191"
 # Maps each wl_shm buffer's memfd.
 memmap2 = "0.9.12"
 # memfd_create, ftruncate and seals for those buffers.
-rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
+rustix = { workspace = true, features = ["fs", "std"] }
 # X11 presentation (MIT-SHM, falling back to PutImage) and the Wayland
 # fallback. No KMS: Kettle always presents to a window.
 softbuffer = { version = "0.4.8", default-features = false, features = [

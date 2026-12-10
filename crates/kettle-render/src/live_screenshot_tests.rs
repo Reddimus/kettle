@@ -37,11 +37,8 @@ fn pixels(width: u32, height: u32) -> Vec<u8> {
 #[test]
 fn cards_reach_the_screen_only_with_a_presented_frame() {
     let src = production_source();
-    let body = src
-        .split("pub fn render_frame_with_status_and_pre_present")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("render_frame_with_status_and_pre_present body");
+    let body =
+        kettle_test_support::method_body(&src, "render_frame_with_status_and_pre_present<F>");
     let normalized = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let commit = "self.commit_painted_cards();";
     let present = normalized
@@ -66,11 +63,7 @@ fn cards_reach_the_screen_only_with_a_presented_frame() {
     );
     // A CPU window's held frame puts what it painted on screen when the loop
     // commits it, and only there.
-    let held = src
-        .split("pub(crate) fn commit_held_paint(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("commit_held_paint");
+    let held = kettle_test_support::method_body(&src, "commit_held_paint");
     for field in ["painted_cards", "painted_shown"] {
         let assigned = format!("self.{field} = held.");
         assert_eq!(src.matches(&format!("self.{field} =")).count(), 1);
@@ -93,11 +86,8 @@ fn cards_reach_the_screen_only_with_a_presented_frame() {
 #[test]
 fn live_capture_is_encoded_before_swapchain_acquisition() {
     let src = production_source();
-    let body = src
-        .split("pub fn render_frame_with_status_and_pre_present")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("render_frame_with_status_and_pre_present body");
+    let body =
+        kettle_test_support::method_body(&src, "render_frame_with_status_and_pre_present<F>");
     let normalized = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let target = normalized
         .find("self.create_screenshot_target(target_size)")
@@ -463,6 +453,11 @@ fn crop_extracts_requested_rows_and_columns() {
             .collect::<Vec<_>>(),
         [1, 2, 4, 5]
     );
+
+    // An oversized control crop is clamped to the surface before allocating.
+    let (width, height, _) =
+        crop_screenshot(3, 2, pixels(3, 2), Some((1.0, 0.0, 1000.0, 1000.0))).unwrap();
+    assert_eq!((width, height), (2, 2));
 }
 
 #[test]

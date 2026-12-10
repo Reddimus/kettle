@@ -155,8 +155,7 @@ async fn receiver(
         .deserialize()?;
     let identity = process::identity(pid)
         .map_err(|_| zbus::Error::Failure("image viewer process unavailable".into()))?;
-    // SAFETY: geteuid has no preconditions.
-    if uid != unsafe { libc::geteuid() } || !held.matches(identity) {
+    if uid != rustix::process::geteuid().as_raw() || !held.matches(identity) {
         return Err(zbus::Error::Failure("image viewer identity changed".into()));
     }
     Ok(Receiver { name, identity })

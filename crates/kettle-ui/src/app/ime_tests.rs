@@ -148,13 +148,7 @@ fn ime_composition_cannot_follow_focus_to_another_pane() {
         );
     }
     let source = production_source();
-    let focus = source
-        .split("fn note_focus_change(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let focus = kettle_test_support::method_body(&source, "note_focus_change");
     assert!(focus.contains("end_modal_composition(ws);"));
 }
 
@@ -316,11 +310,7 @@ fn ime_commit_into_a_modal_leaves_the_pane_announcing() {
         !commit_arm.contains("note_accessibility_input("),
         "the commit arm must not mark the pane before the text is routed"
     );
-    let body = src
-        .split("fn commit_ime_text(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("commit_ime_text body");
+    let body = kettle_test_support::method_body(&src, "commit_ime_text");
     let last_modal = body.find("} else if ws.search.open {").expect("search arm");
     let write = body
         .find("if self.write_terminal_input(ws, text.as_bytes()).is_queued()")

@@ -6,11 +6,7 @@
 #[test]
 fn the_search_bar_word_modifier_reads_the_physical_option_key() {
     let src = production_source();
-    let body = src
-        .split("fn search_key(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("search_key body");
+    let body = kettle_test_support::method_body(&src, "search_key");
     let word_modifier = body
         .split("let word_modifier =")
         .nth(1)
@@ -624,16 +620,8 @@ fn search_bar_pointer_routing_is_wired_on_both_input_paths() {
         .nth(1)
         .and_then(|body| body.split("fn ctl_mouse_release").next())
         .expect("ctl_mouse_press body");
-    let ctl_release = src
-        .split("fn ctl_mouse_release(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("ctl_mouse_release body");
-    let ctl_move = src
-        .split("fn ctl_mouse_move(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("ctl_mouse_move body");
+    let ctl_release = kettle_test_support::method_body(&src, "ctl_mouse_release");
+    let ctl_move = kettle_test_support::method_body(&src, "ctl_mouse_move");
 
     for (label, body) in [("native press", native_press), ("ctl press", ctl_press)] {
         assert!(
@@ -678,30 +666,18 @@ fn search_bar_pointer_routing_is_wired_on_both_input_paths() {
         ),
         "the cursor icon over the grid must not turn into the arrow while searching"
     );
-    let open_menu = src
-        .split("fn open_context_menu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("open_context_menu body");
+    let open_menu = kettle_test_support::method_body(&src, "open_context_menu");
     assert!(
         open_menu.contains("self.close_modals_for_context_menu(ws);")
             && !open_menu.contains("self.close_all_modals(ws);"),
         "the right-click menu must leave an open search bar in place"
     );
-    let note_focus = src
-        .split("fn note_focus_change(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("note_focus_change body");
+    let note_focus = kettle_test_support::method_body(&src, "note_focus_change");
     assert!(
         note_focus.contains("self.retarget_search_to_focus(ws);"),
         "an open search bar must follow pane focus"
     );
-    let begin_selection = src
-        .split("fn begin_or_extend_mouse_selection(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("begin_or_extend_mouse_selection body");
+    let begin_selection = kettle_test_support::method_body(&src, "begin_or_extend_mouse_selection");
     assert!(
         begin_selection.contains("ws.search.editor.clear_selection();"),
         "a grid press must drop the editor selection so Copy reaches the grid"
@@ -1412,11 +1388,7 @@ fn review_regression_regex_default_filters_text_and_preserves_altgr() {
 #[test]
 fn review_regression_regex_shortcut_leaves_terminal_input_alone_when_search_is_closed() {
     let source = production_source();
-    let body = source
-        .split("fn chord_falls_through(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("shared native/control keyboard routing");
+    let body = kettle_test_support::method_body(&source, "chord_falls_through");
     let compact = body.split_whitespace().collect::<String>();
     assert!(
         compact.contains("!ws.search.open&&matches!(action,Action::ToggleSearchRegex)"),

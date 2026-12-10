@@ -2143,7 +2143,6 @@ pub(super) fn accessibility_pane_id(pane_id: u64) -> NodeId {
 
 pub(super) fn next_terminal_accessibility_row_id() -> NodeId {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    // Rust 1.99 renames fetch_update; try_update is unavailable at the MSRV.
     #[allow(deprecated)]
     let id = NEXT
         .fetch_update(

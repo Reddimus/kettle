@@ -6947,7 +6947,6 @@ impl Config {
     }
 }
 
-/// The production source of this file, excluding test-only items.
 #[cfg(test)]
 fn production_source() -> String {
     let production = kettle_test_support::production_source(include_str!("lib.rs"));
@@ -11693,6 +11692,14 @@ split_horiz = <Control><Shift>j
 
         let c = Config::parse_text("scrollback-memory = 0");
         assert_eq!(c.scrollback_bytes, 0, "0 disables the byte cap");
+
+        for (text, bytes) in [
+            ("scrollback-bytes = 2GB", 2_000_000_000),
+            ("scrollback-bytes = 2g", 2_000_000_000),
+            ("scrollback-bytes = 2GiB", 2 << 30),
+        ] {
+            assert_eq!(Config::parse_text(text).scrollback_bytes, bytes, "{text}");
+        }
 
         let ok = Config::detect_malformed_values(
             "scrollback-bytes = 10MB\n\

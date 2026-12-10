@@ -1637,8 +1637,10 @@ mod tests {
         });
         let reading = std::thread::spawn(move || {
             let mut received = Vec::new();
-            for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(100));
+            // One byte every 20 ms keeps well inside the stall limit even on
+            // a busy runner, and runs until the wait below is done.
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(20));
                 if read_slowly {
                     let mut byte = [0];
                     reader.read_exact(&mut byte).unwrap();

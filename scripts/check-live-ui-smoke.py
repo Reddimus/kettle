@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Cross-platform live UI diagnostics for Kettle.
 
-The shell scripts remain the Unix-friendly entrypoints. This script exists so
-Windows `just` recipes can run the same live tab/underline checks without Bash.
-It intentionally uses only Python stdlib plus `kettle ctl`.
+Each case drives a real Kettle window; docs/testing/live-ui-smokes.md lists
+them. It intentionally uses only Python stdlib plus `kettle ctl`.
 """
 
 from __future__ import annotations
@@ -37,7 +36,7 @@ import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Callable, ClassVar, Dict, List, Optional, Sequence, Set, Tuple
+from typing import IO, Callable, ClassVar, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 
 NVIM_SNAPSHOT_MAX_ENTRIES = 100_000
@@ -74,9 +73,19 @@ SPLIT_TITLEBAR_COLOR_HEX = {
 }
 
 
-def write_fixture_config(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+def write_fixture_config(path: Path, settings: Sequence[str]) -> None:
     # Selection probes must not replace a desktop clipboard as a side effect.
-    path.write_text("copy-on-select = false\n" + text, encoding=encoding)
+    path.write_text(
+        "copy-on-select = false\n" + "\n".join(settings) + "\n", encoding="utf-8"
+    )
+
+
+def smoke_fixture(root: Path, name: str, settings: Sequence[str]) -> Tuple[Path, Path]:
+    out = root / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = out / "config"
+    write_fixture_config(cfg, settings)
+    return out, cfg
 
 
 def is_optional_remote_windows_screenshot_error(
@@ -719,6 +728,13 @@ def _close_stable_process_handles(
     return errors
 
 
+def _close_failure_detail(handles: object, kind: str) -> str:
+    close_errors = _close_stable_process_handles(handles)
+    if not close_errors:
+        return ""
+    return f"; {kind} close failures: " + "; ".join(str(item) for item in close_errors)
+
+
 def _process_state(
     handle: StableProcessHandle, *, deadline: Optional[float] = None
 ) -> Optional[str]:
@@ -805,26 +821,14 @@ def _session_process_handles(
         except ProcessLookupError:
             continue
         except OSError as error:
-            close_errors = _close_stable_process_handles(handles)
-            detail = (
-                "; retained-handle close failures: "
-                + "; ".join(str(item) for item in close_errors)
-                if close_errors
-                else ""
-            )
+            detail = _close_failure_detail(handles, "retained-handle")
             raise RuntimeError(
                 f"could not inspect PTY session member {pid}: {error}{detail}"
             ) from error
         try:
             handle = _retain_session_member(pid, session_id)
         except (ProcessLookupError, OSError, RuntimeError) as error:
-            close_errors = _close_stable_process_handles(handles)
-            detail = (
-                "; retained-handle close failures: "
-                + "; ".join(str(item) for item in close_errors)
-                if close_errors
-                else ""
-            )
+            detail = _close_failure_detail(handles, "retained-handle")
             raise RuntimeError(
                 f"could not retain PTY session member {pid}: {error}{detail}"
             ) from error
@@ -835,13 +839,7 @@ def _session_process_handles(
         except ProcessLookupError:
             current_member = False
         except (OSError, RuntimeError, ValueError) as error:
-            close_errors = _close_stable_process_handles([handle, *handles.values()])
-            detail = (
-                "; stable-handle close failures: "
-                + "; ".join(str(item) for item in close_errors)
-                if close_errors
-                else ""
-            )
+            detail = _close_failure_detail([handle, *handles.values()], "stable-handle")
             raise RuntimeError(
                 f"could not recheck PTY session member {pid}: {error}{detail}"
             ) from error
@@ -858,13 +856,7 @@ def _session_process_handles(
             continue
         handles[handle.identity] = handle
     if anchor.identity not in handles:
-        close_errors = _close_stable_process_handles(handles)
-        detail = (
-            "; stable-handle close failures: "
-            + "; ".join(str(item) for item in close_errors)
-            if close_errors
-            else ""
-        )
+        detail = _close_failure_detail(handles, "stable-handle")
         raise RuntimeError(
             f"PTY session {session_id} lost its retained anchor{detail}"
         )
@@ -3863,14 +3855,9 @@ class AgentShellTarget:
         return shlex.quote(path)
 
     @staticmethod
-    def path_is_link(path: Path) -> bool:
-        """Recognize links and Windows junctions without following them."""
-        return path_is_link(path)
-
-    @classmethod
-    def validate_native_sandbox_path(cls, sandbox_path: str) -> Path:
+    def validate_native_sandbox_path(sandbox_path: str) -> Path:
         candidate = Path(sandbox_path)
-        if cls.path_is_link(candidate):
+        if path_is_link(candidate):
             raise ValueError(
                 f"refusing linked Neovim sandbox path: {candidate}"
             )
@@ -3931,14 +3918,14 @@ class AgentShellTarget:
             shutil.rmtree(root, ignore_errors=True)
             raise
 
-    @classmethod
-    def assert_snapshot_has_no_links(cls, root: Path) -> None:
+    @staticmethod
+    def assert_snapshot_has_no_links(root: Path) -> None:
         """Reject a copied tree that still points outside the snapshot."""
         for current, directories, files in os.walk(root, followlinks=False):
             current_path = Path(current)
             for name in [*directories, *files]:
                 candidate = current_path / name
-                if cls.path_is_link(candidate):
+                if path_is_link(candidate):
                     raise RuntimeError(
                         "Neovim snapshot retained a symlink or junction: "
                         f"{candidate}"
@@ -4076,7 +4063,7 @@ class AgentShellTarget:
         budget: SnapshotCopyBudget,
     ) -> None:
         """Dereference a tree without unbounded recursion or special files."""
-        if target.exists() or cls.path_is_link(target):
+        if target.exists() or path_is_link(target):
             raise RuntimeError(
                 f"Neovim snapshot destination already exists: {target}"
             )
@@ -4234,7 +4221,7 @@ class AgentShellTarget:
         if self.mode == "wsl":
             return
         root = self.validate_native_sandbox_path(sandbox_path)
-        if not root.is_dir() or self.path_is_link(root):
+        if not root.is_dir() or path_is_link(root):
             raise ValueError(f"Neovim sandbox is not a plain directory: {root}")
 
         for name in ("home", "config", "data", "state", "cache", "run"):
@@ -4981,7 +4968,7 @@ finally:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     entry_path = Path(entry.path)
-                    if entry.is_symlink() or self.path_is_link(entry_path):
+                    if entry.is_symlink() or path_is_link(entry_path):
                         # Descendants have already drained and the sandbox root
                         # is owner-private. Remove the link object itself; never
                         # recurse into or chmod its target. Configured Neovim
@@ -6774,15 +6761,6 @@ def rect_center(rect: Dict[str, float]) -> Tuple[float, float]:
     return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
 
 
-def rect_contains(rect: Dict[str, float], x: int, y: int, margin: int = 3) -> bool:
-    return (
-        x >= rect["x"] - margin
-        and x < rect["x"] + rect["width"] + margin
-        and y >= rect["y"] - margin
-        and y < rect["y"] + rect["height"] + margin
-    )
-
-
 def changed_pixels(a_path: Path, b_path: Path, y0: float, y1: float) -> List[Tuple[int, int]]:
     aw, ah, a = read_rgba_png(a_path)
     bw, bh, b = read_rgba_png(b_path)
@@ -7127,286 +7105,6 @@ def wait_for_resize(
     )
 
 
-def active_rect(geometry: Dict[str, object]) -> Tuple[Dict[str, float], int]:
-    tab_bar = geometry["tab_bar"]  # type: ignore[index]
-    active = [s for s in tab_bar["segments"] if s.get("active")]  # type: ignore[index]
-    if len(active) != 1:
-        raise SystemExit(f"live-ui smoke: expected one active tab, got {active}")
-    return active[0]["rect"], int(active[0]["index"])
-
-
-def tab_segment_layout_error(
-    tab_bar: Dict[str, object], *, scale: float = 1.0, tolerance: float = 1.0
-) -> Optional[str]:
-    raw_segments = tab_bar.get("segments")
-    if not isinstance(raw_segments, list) or not raw_segments:
-        return "tab bar has no segments"
-    try:
-        rects = [segment["rect"] for segment in raw_segments]
-        widths = [float(rect["width"]) for rect in rects]
-        xs = [float(rect["x"]) for rect in rects]
-    except (KeyError, TypeError, ValueError):
-        return "tab bar contains malformed segment rectangles"
-    if any(width <= 0.0 for width in widths):
-        return f"tab segment widths must be positive: {widths}"
-
-    first_x = xs[0]
-    first_width = widths[0]
-    for index, x in enumerate(xs):
-        expected_x = first_x + first_width * index
-        if abs(x - expected_x) > tolerance:
-            return (
-                "tab segment boundary is not aligned to the common seam: "
-                f"index={index} x={x} expected={expected_x}"
-            )
-
-    # Legacy layouts divided the entire strip into equal tabs.
-    if all(abs(width - first_width) <= tolerance for width in widths[1:]):
-        return None
-
-    if not all(
-        abs(width - first_width) <= tolerance for width in widths[1:-1]
-    ):
-        return f"non-final tab segments are not equal: {widths}"
-    try:
-        new_tab = tab_bar["new_tab"]
-        new_tab_menu = tab_bar["new_tab_menu"]
-        new_tab_width = float(new_tab["width"])
-        new_tab_menu_width = float(new_tab_menu["width"])
-        new_tab_x = float(new_tab["x"])
-        new_tab_menu_x = float(new_tab_menu["x"])
-    except (KeyError, TypeError, ValueError):
-        return "tab bar contains malformed new-tab button rectangles"
-    if new_tab_width <= 0.0 or new_tab_menu_width < 0.0:
-        return "tab bar contains invalid new-tab button widths"
-    gap = 4.0 * scale
-    button_width = new_tab_width + new_tab_menu_width + 8.0 * scale + gap
-    if new_tab_menu_width > 0.0:
-        button_width += gap
-    expected_last_width = first_width - button_width
-    if expected_last_width <= 0.0 or abs(widths[-1] - expected_last_width) > tolerance:
-        return (
-            "final tab does not reserve the new-tab button strip: "
-            f"width={widths[-1]} expected={expected_last_width}"
-        )
-    button_left = min(
-        x
-        for x, width in (
-            (new_tab_x, new_tab_width),
-            (new_tab_menu_x, new_tab_menu_width),
-        )
-        if width > 0.0
-    )
-    last_right = xs[-1] + widths[-1]
-    strip_left = button_left - gap
-    if abs(last_right - strip_left) > tolerance:
-        return (
-            "final tab does not meet the new-tab button strip: "
-            f"right={last_right} strip_left={strip_left}"
-        )
-    return None
-
-
-def tab_bar_geometry_signature(geometry: Dict[str, object]) -> Tuple[object, ...]:
-    tab_bar = geometry.get("tab_bar")
-    if not isinstance(tab_bar, dict):
-        raise RuntimeError("tabbar smoke: ui_geometry has no tab_bar")
-    segments = tab_bar.get("segments")
-    if not isinstance(segments, list):
-        raise RuntimeError("tabbar smoke: ui_geometry has malformed segments")
-    segment_signature = []
-    for segment in segments:
-        if not isinstance(segment, dict) or not isinstance(segment.get("rect"), dict):
-            raise RuntimeError("tabbar smoke: ui_geometry has malformed segment")
-        rect = segment["rect"]
-        segment_signature.append(
-            (
-                segment.get("index"),
-                segment.get("active"),
-                segment.get("title"),
-                segment.get("fitted_title"),
-                segment.get("path"),
-                rect.get("x"),
-                rect.get("width"),
-            )
-        )
-    return tuple(segment_signature)
-
-
-def wait_for_stable_tab_bar(
-    read_geometry: Callable[[], Dict[str, object]],
-    *,
-    timeout_seconds: float = 5.0,
-    quiet_seconds: float = 0.5,
-    poll_seconds: float = 0.05,
-    monotonic: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
-) -> Dict[str, object]:
-    if timeout_seconds <= 0 or quiet_seconds < 0 or poll_seconds <= 0:
-        raise ValueError("tab-bar stability waits require positive bounded timing")
-    started = monotonic()
-    stable_since = started
-    last_signature: Optional[Tuple[object, ...]] = None
-    last_geometry: Dict[str, object] = {}
-    polls = 0
-    while True:
-        last_geometry = read_geometry()
-        signature = tab_bar_geometry_signature(last_geometry)
-        polls += 1
-        now = monotonic()
-        if signature != last_signature:
-            last_signature = signature
-            stable_since = now
-        elif now - stable_since >= quiet_seconds:
-            return last_geometry
-        if now - started >= timeout_seconds:
-            raise RuntimeError(
-                "tabbar smoke: timed out waiting for pre-input title geometry "
-                f"to settle after {polls} polls; signature={last_signature!r}"
-            )
-        sleep(min(poll_seconds, timeout_seconds - (now - started)))
-
-
-def run_tabbar(kettle: str, root: Path) -> Path:
-    out = root / f"tabbar-click-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 220",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
-    )
-    with LiveKettle(kettle, cfg, out / "kettle.log") as live:
-        for i in (1, 2):
-            geo = live.json_ctl("ui_geometry")
-            (out / f"geometry-plus-{i}.json").write_text(json.dumps(geo, indent=2) + "\n")
-            x, y = rect_center(geo["tab_bar"]["new_tab"])  # type: ignore[index]
-            live.ctl("send_mouse", params={"event": "click", "x": x, "y": y, "button": "left"})
-            time.sleep(0.2)
-
-        tabs = live.json_ctl("list_tabs")
-        (out / "tabs-created.json").write_text(json.dumps(tabs, indent=2) + "\n")
-        if len(tabs.get("tabs", [])) < 3:
-            raise SystemExit("tabbar smoke: expected at least 3 tabs")
-
-        before = wait_for_stable_tab_bar(
-            lambda: live.json_ctl("ui_geometry")
-        )
-        (out / "geometry-before-press.json").write_text(json.dumps(before, indent=2) + "\n")
-        live.screenshot(out / "before-press.png")
-        layout_error = tab_segment_layout_error(
-            before["tab_bar"], scale=float(before["scale_factor"])  # type: ignore[arg-type]
-        )
-        if layout_error is not None:
-            raise SystemExit(
-                f"tabbar smoke: invalid homogeneous segment layout: {layout_error}"
-            )
-        seg = before["tab_bar"]["segments"][1]["rect"]  # type: ignore[index]
-        x, y = rect_center(seg)
-        live.ctl("send_mouse", params={"event": "press", "x": x, "y": y, "button": "left"})
-        time.sleep(0.1)
-        pressed = live.json_ctl("ui_geometry")
-        (out / "geometry-pressed.json").write_text(json.dumps(pressed, indent=2) + "\n")
-        live.screenshot(out / "pressed.png")
-        cx, cy = pressed["cursor"]  # type: ignore[index]
-        live.ctl("send_mouse", params={"event": "move", "x": float(cx) + 6.0, "y": cy})
-        time.sleep(0.1)
-        jittered = live.json_ctl("ui_geometry")
-        (out / "geometry-jittered.json").write_text(json.dumps(jittered, indent=2) + "\n")
-        live.screenshot(out / "jittered.png")
-        cx, cy = jittered["cursor"]  # type: ignore[index]
-        live.ctl("send_mouse", params={"event": "release", "x": cx, "y": cy, "button": "left"})
-        time.sleep(0.1)
-        released = live.json_ctl("ui_geometry")
-        (out / "geometry-released.json").write_text(json.dumps(released, indent=2) + "\n")
-        live.screenshot(out / "released.png")
-
-    before_active = [s for s in before["tab_bar"]["segments"] if s.get("active")]  # type: ignore[index]
-    if len(before_active) != 1:
-        raise SystemExit(f"tabbar smoke: expected one resting active tab, got {before_active}")
-    before_active = before_active[0]
-    resting_full = before_active["rect"]
-
-    if not pressed.get("tab_drag_active") or not pressed.get("tab_drag_armed"):
-        raise SystemExit("tabbar smoke: press did not remain click-armed")
-    if pressed.get("tab_drag_visible"):
-        raise SystemExit("tabbar smoke: drag ghost became visible during a plain click")
-    if not jittered.get("tab_drag_active") or not jittered.get("tab_drag_armed"):
-        raise SystemExit("tabbar smoke: small tab-click jitter promoted to drag")
-    if jittered.get("tab_drag_visible"):
-        raise SystemExit("tabbar smoke: drag ghost became visible during small click jitter")
-    active = [s for s in pressed["tab_bar"]["segments"] if s.get("active")]  # type: ignore[index]
-    if len(active) != 1:
-        raise SystemExit(f"tabbar smoke: expected one active tab after press, got {active}")
-    if released.get("tab_drag_active") or released.get("tab_drag_armed") or released.get("tab_drag_visible"):
-        raise SystemExit("tabbar smoke: release left drag state latched")
-
-    before_rect, before_idx = active_rect(before)
-    pressed_active_rect, pressed_idx = active_rect(pressed)
-    pressed_active = [s for s in pressed["tab_bar"]["segments"] if s.get("active")][0]  # type: ignore[index]
-    pressed_close = pressed_active["close"]
-    bar = pressed["tab_bar"]  # type: ignore[index]
-    y0 = float(bar["y"])
-    y1 = y0 + float(bar["height"])
-    changed = changed_pixels(out / "before-press.png", out / "pressed.png", y0, y1)
-    outside = [
-        (x, y)
-        for x, y in changed
-        if not (
-            rect_contains(before_rect, x, y)
-            or rect_contains(pressed_active_rect, x, y)
-            or rect_contains(pressed_close, x, y)
-        )
-    ]
-    if outside:
-        xs = [x for x, _ in outside]
-        ys = [y for _, y in outside]
-        raise SystemExit(
-            "tabbar smoke: press changed pixels outside old/new active tab rects: "
-            f"outside={len(outside)} bbox=({min(xs)},{min(ys)},{max(xs)+1},{max(ys)+1})"
-        )
-
-    chrome_rects = [s["rect"] for s in bar["segments"]]  # type: ignore[index]
-    chrome_rects.append(bar["new_tab"])
-    if bar["new_tab_menu"]["width"] > 0:
-        chrome_rects.append(bar["new_tab_menu"])
-    release_changed = changed_pixels(out / "pressed.png", out / "released.png", y0, y1)
-    release_outside = [
-        (x, y)
-        for x, y in release_changed
-        if not any(rect_contains(rect, x, y) for rect in chrome_rects)
-    ]
-    if release_outside:
-        raise SystemExit("tabbar smoke: release changed pixels outside tab chrome")
-
-    analysis = {
-        "before_active": before_idx,
-        "pressed_active": pressed_idx,
-        "before_active_rect": before_rect,
-        "before_active_hit_rect": resting_full,
-        "pressed_active_rect": pressed_active_rect,
-        "press_changed_pixels": len(changed),
-        "press_outside_allowed_rects": len(outside),
-        "release_changed_pixels": len(release_changed),
-        "release_outside_chrome_pixels": len(release_outside),
-    }
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
-    return out
-
-
 def make_git_fixture(repo: Path) -> None:
     require_cmd("git")
     require_cmd("delta")
@@ -7520,27 +7218,24 @@ def run_underline(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = off",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #080808",
-                "foreground = #f8f8f8",
-                "minimum-contrast = 0",
-                # The path overlay checks below measure resting detected-link
-                # underlines, which are drawn only on hover by default.
-                "link-underline = always",
-                "window-padding-x = 0",
-                "window-padding-y = 0",
-                "window-width = 100",
-                "window-height = 32",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = off",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #080808",
+            "foreground = #f8f8f8",
+            "minimum-contrast = 0",
+            # The path overlay checks below measure resting detected-link
+            # underlines, which are drawn only on hover by default.
+            "link-underline = always",
+            "window-padding-x = 0",
+            "window-padding-y = 0",
+            "window-width = 100",
+            "window-height = 32",
+        ],
     )
     extra_args = ["-d", str(repo), *AgentShellTarget().launch_args()]
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
@@ -7889,6 +7584,16 @@ def write_image_receipt_fixture(path: Path, width: int = 640, height: int = 360)
     path.write_bytes(data)
 
 
+def require_clipboard_owner(owner: subprocess.Popen, failure: str) -> subprocess.Popen:
+    time.sleep(0.1)
+    if owner.poll() not in (None, 0):
+        stderr = (owner.stderr.read() if owner.stderr else b"").decode(
+            "utf-8", errors="replace"
+        )
+        raise SystemExit(failure + stderr)
+    return owner
+
+
 def set_bitmap_clipboard(path: Path) -> Optional[subprocess.Popen]:
     """Replace the desktop clipboard with one PNG bitmap for an explicit smoke."""
     system = platform.system()
@@ -7947,16 +7652,9 @@ def set_bitmap_clipboard(path: Path) -> Optional[subprocess.Popen]:
             )
         finally:
             source.close()
-        time.sleep(0.1)
-        if owner.poll() not in (None, 0):
-            stderr = (owner.stderr.read() if owner.stderr else b"").decode(
-                "utf-8", errors="replace"
-            )
-            raise SystemExit(
-                "image-paste-receipt smoke: Wayland clipboard provider failed:\n"
-                + stderr
-            )
-        return owner
+        return require_clipboard_owner(
+            owner, "image-paste-receipt smoke: Wayland clipboard provider failed:\n"
+        )
     elif os.environ.get("DISPLAY") and shutil.which("xclip"):
         # Keep the selection owner in the foreground. A daemonized xclip
         # inherits run()'s capture pipes and prevents communicate() reaching EOF.
@@ -8094,16 +7792,9 @@ def set_file_list_clipboard(paths: Sequence[Path]) -> Optional[subprocess.Popen]
         assert owner.stdin is not None
         owner.stdin.write("\n".join(path.as_uri() for path in paths).encode("utf-8"))
         owner.stdin.close()
-        time.sleep(0.1)
-        if owner.poll() not in (None, 0):
-            stderr = (owner.stderr.read() if owner.stderr else b"").decode(
-                "utf-8", errors="replace"
-            )
-            raise SystemExit(
-                "video-paste-receipt smoke: Wayland clipboard provider failed:\n"
-                + stderr
-            )
-        return owner
+        return require_clipboard_owner(
+            owner, "video-paste-receipt smoke: Wayland clipboard provider failed:\n"
+        )
     elif os.environ.get("DISPLAY") and shutil.which("xclip"):
         owner = subprocess.Popen(
             ["xclip", "-quiet", "-selection", "clipboard", "-target", "text/uri-list", "-in"],
@@ -8114,15 +7805,9 @@ def set_file_list_clipboard(paths: Sequence[Path]) -> Optional[subprocess.Popen]
         assert owner.stdin is not None
         owner.stdin.write("\n".join(path.as_uri() for path in paths).encode("utf-8"))
         owner.stdin.close()
-        time.sleep(0.1)
-        if owner.poll() not in (None, 0):
-            stderr = (owner.stderr.read() if owner.stderr else b"").decode(
-                "utf-8", errors="replace"
-            )
-            raise SystemExit(
-                "video-paste-receipt smoke: X11 clipboard provider failed:\n" + stderr
-            )
-        return owner
+        return require_clipboard_owner(
+            owner, "video-paste-receipt smoke: X11 clipboard provider failed:\n"
+        )
     else:
         raise SystemExit(
             "video-paste-receipt smoke: no file-list clipboard writer; install "
@@ -8788,6 +8473,19 @@ def darwin_zombie(pid: int) -> bool:
     return stat.returncode == 0 and stat.stdout.strip().startswith("Z")
 
 
+@contextlib.contextmanager
+def expect_error(
+    error_type: type | Tuple[type, ...], not_raised: str, *needles: str
+) -> Iterator[None]:
+    try:
+        yield
+    except error_type as error:
+        for needle in needles:
+            assert needle in str(error)
+    else:
+        raise AssertionError(not_raised)
+
+
 def darwin_zombie_selftest() -> None:
     """A zombie still answers kill(0) but has no task to retain: a stable
     handle reports it gone rather than failing to verify it."""
@@ -8800,12 +8498,8 @@ def darwin_zombie_selftest() -> None:
         while not darwin_zombie(child.pid):
             assert time.monotonic() < deadline, "the child never became a zombie"
             time.sleep(0.01)
-        try:
+        with expect_error(ProcessLookupError, "a zombie was retained as a live process"):
             StableProcessHandle.open(child.pid).close()
-        except ProcessLookupError:
-            pass
-        else:
-            raise AssertionError("a zombie was retained as a live process")
     finally:
         child.wait()
 
@@ -9067,12 +8761,8 @@ def live_helper_selftest() -> None:
     assert agent_grid_monitor("Darwin") == (1366, 768)
     assert agent_grid_monitor("Linux") == (1440, 900)
     for padding in (-1.0, float("nan")):
-        try:
+        with expect_error(ValueError, f"padding {padding} must be rejected"):
             default_startup_target_width({"padding": {"x": padding}})
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"padding {padding} must be rejected")
 
     with tempfile.TemporaryDirectory(prefix="kettle-receipt-fixture-") as temp:
         fixture = Path(temp) / "fixture.png"
@@ -9365,16 +9055,14 @@ def live_helper_selftest() -> None:
         tracked.write_text("dirty two\n", encoding="utf-8")
         second = repository_source_sha256(repository)
         assert first != second, "an edit within an already-dirty file was invisible"
-        try:
+        with expect_error(
+            RuntimeError,
+            "tracked/index files did not consume the global provenance file limit",
+            "file limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_entries=1),
-            )
-        except RuntimeError as error:
-            assert "file limit" in str(error)
-        else:
-            raise AssertionError(
-                "tracked/index files did not consume the global provenance file limit"
             )
         untracked = repository / "untracked.txt"
         untracked.write_text("one\n", encoding="utf-8")
@@ -9388,24 +9076,24 @@ def live_helper_selftest() -> None:
         untracked.write_text("two\n", encoding="utf-8")
         second = repository_source_sha256(repository)
         assert first != second, "an edit within an untracked file was invisible"
-        try:
+        with expect_error(
+            RuntimeError,
+            "repository provenance file limit was not enforced",
+            "file limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_entries=0),
             )
-        except RuntimeError as error:
-            assert "file limit" in str(error)
-        else:
-            raise AssertionError("repository provenance file limit was not enforced")
-        try:
+        with expect_error(
+            RuntimeError,
+            "repository provenance byte limit was not enforced",
+            "aggregate byte limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_bytes=1),
             )
-        except RuntimeError as error:
-            assert "aggregate byte limit" in str(error)
-        else:
-            raise AssertionError("repository provenance byte limit was not enforced")
         real_open = os.open
         real_close = os.close
         opened_fds: Set[int] = set()
@@ -9422,16 +9110,16 @@ def live_helper_selftest() -> None:
         os.open = tracking_open  # type: ignore[assignment]
         os.close = tracking_close  # type: ignore[assignment]
         try:
-            try:
+            with expect_error(
+                RuntimeError,
+                "the direct provenance byte limit did not fire",
+                "aggregate byte limit",
+            ):
                 repository_file_digest(
                     repository,
                     Path("untracked.txt"),
                     RepositoryProvenanceBudget(max_bytes=0),
                 )
-            except RuntimeError as error:
-                assert "aggregate byte limit" in str(error)
-            else:
-                raise AssertionError("the direct provenance byte limit did not fire")
         finally:
             os.open = real_open  # type: ignore[assignment]
             os.close = real_close  # type: ignore[assignment]
@@ -9440,15 +9128,15 @@ def live_helper_selftest() -> None:
             f"{sorted(opened_fds)}"
         )
         started = time.monotonic()
-        try:
+        with expect_error(
+            RuntimeError,
+            "the parent-side provenance deadline did not fire",
+            "time limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(timeout_s=0.001),
             )
-        except RuntimeError as error:
-            assert "time limit" in str(error)
-        else:
-            raise AssertionError("the parent-side provenance deadline did not fire")
         assert time.monotonic() - started < 10.0, (
             "repository provenance exceeded its parent-enforced timeout"
         )
@@ -9627,14 +9315,11 @@ def live_helper_selftest() -> None:
                 # Exercise Windows deletion itself, not just callback order.  The
                 # contained process deliberately opened this file without delete
                 # sharing, so a pre-drain tree removal must be refused by the OS.
-                try:
+                with expect_error(
+                    OSError,
+                    "Windows removed a sandbox before its contained Job drained",
+                ):
                     real_rmtree(native_job_root)
-                except OSError:
-                    pass
-                else:
-                    raise AssertionError(
-                        "Windows removed a sandbox before its contained Job drained"
-                    )
                 assert native_job_root.exists() and held_file.exists(), (
                     "the pre-drain deletion probe did not retain the locked sandbox"
                 )
@@ -9712,7 +9397,7 @@ def live_helper_selftest() -> None:
                     check=False,
                 )
                 assert linked.returncode == 0, (linked.stdout, linked.stderr)
-                assert native_job_target.path_is_link(junction)
+                assert path_is_link(junction)
                 native_job_target.cleanup_nvim_sandbox_host(
                     str(junction_root), windows_job=junction_job
                 )
@@ -9725,7 +9410,7 @@ def live_helper_selftest() -> None:
                 if junction_job is not None:
                     with contextlib.suppress(BaseException):
                         junction_job.close()
-                if junction is not None and native_job_target.path_is_link(junction):
+                if junction is not None and path_is_link(junction):
                     junction.rmdir()
                 if external_file is not None and external_file.exists():
                     external_file.chmod(stat.S_IWRITE | stat.S_IREAD)
@@ -9781,14 +9466,12 @@ def live_helper_selftest() -> None:
                 f"killpg:{pid}:{sig}"
             )
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "an unexpected worker communication error was discarded",
+                    "intentional communicate failure",
+                ):
                     _run_repository_worker(["unused"], 2.0)
-                except RuntimeError as error:
-                    assert "intentional communicate failure" in str(error)
-                else:
-                    raise AssertionError(
-                        "an unexpected worker communication error was discarded"
-                    )
                 deadline = time.monotonic() + 2
                 while time.monotonic() < deadline and "reaped" not in communication_actions:
                     time.sleep(0.01)
@@ -9865,30 +9548,28 @@ def live_helper_selftest() -> None:
 
         globals()["stream_git_output"] = status_entry_sentinel
         try:
-            try:
+            with expect_error(
+                RuntimeError,
+                "the streaming status entry cap did not fire",
+                "status-entry limit",
+            ):
                 _repository_source_identity_impl(
                     repository,
                     RepositoryProvenanceBudget(max_scan_entries=0),
                 )
-            except RuntimeError as error:
-                assert "status-entry limit" in str(error)
-            else:
-                raise AssertionError("the streaming status entry cap did not fire")
         finally:
             globals()["stream_git_output"] = real_stream_git_output
         assert not status_consumed_past_limit, (
             "status traversal continued after crossing its record cap"
         )
-        try:
+        with expect_error(
+            RuntimeError,
+            "repository status entry limit was not enforced while streaming",
+            "status-entry limit",
+        ):
             repository_source_sha256(
                 repository,
                 RepositoryProvenanceBudget(max_scan_entries=0),
-            )
-        except RuntimeError as error:
-            assert "status-entry limit" in str(error)
-        else:
-            raise AssertionError(
-                "repository status entry limit was not enforced while streaming"
             )
         link = repository / "linked-directory"
         try:
@@ -9910,14 +9591,12 @@ def live_helper_selftest() -> None:
             fifo = repository / "untracked-fifo"
             os.mkfifo(fifo)
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "repository provenance must reject an untracked FIFO",
+                    "special file",
+                ):
                     repository_source_sha256(repository)
-                except RuntimeError as error:
-                    assert "special file" in str(error)
-                else:
-                    raise AssertionError(
-                        "repository provenance must reject an untracked FIFO"
-                    )
             finally:
                 fifo.unlink()
 
@@ -10028,7 +9707,11 @@ def live_helper_selftest() -> None:
         wrong_edge_rect = wrong_edge_titlebar["rect"]
         assert isinstance(wrong_edge_rect, dict)
         wrong_edge_rect["y"] = 20.0
-    try:
+    with expect_error(
+        RuntimeError,
+        "bottom titlebar fixture accepted a top-edge rectangle",
+        "wrong pane edge",
+    ):
         analyze_split_titlebar_frame(
             wrong_edge_geometry,
             220,
@@ -10037,10 +9720,6 @@ def live_helper_selftest() -> None:
             title_at_bottom=True,
             broadcast=False,
         )
-    except RuntimeError as error:
-        assert "wrong pane edge" in str(error)
-    else:
-        raise AssertionError("bottom titlebar fixture accepted a top-edge rectangle")
 
     wrong_color_geometry = titlebar_fixture_geometry(False)
     wrong_color_rows = [
@@ -10064,7 +9743,11 @@ def live_helper_selftest() -> None:
     wrong_color_rows[wrong_color_y][wrong_color_offset : wrong_color_offset + 4] = (
         b"\x00\x00\x00\xff"
     )
-    try:
+    with expect_error(
+        RuntimeError,
+        "titlebar fixture accepted the wrong configured color",
+        "transmit titlebar",
+    ):
         analyze_split_titlebar_frame(
             wrong_color_geometry,
             220,
@@ -10073,112 +9756,15 @@ def live_helper_selftest() -> None:
             title_at_bottom=False,
             broadcast=False,
         )
-    except RuntimeError as error:
-        assert "transmit titlebar" in str(error)
-    else:
-        raise AssertionError("titlebar fixture accepted the wrong configured color")
 
-    legacy_tab_bar = {
-        "segments": [
-            {"rect": {"x": 0.0, "width": 100.0}},
-            {"rect": {"x": 100.0, "width": 100.0}},
-            {"rect": {"x": 200.0, "width": 100.0}},
-        ],
-        "new_tab_menu": {"x": 300.0, "width": 0.0},
-        "new_tab": {"x": 300.0, "width": 0.0},
-    }
-    aligned_tab_bar = {
-        "segments": [
-            {"rect": {"x": 0.0, "width": 100.0}},
-            {"rect": {"x": 100.0, "width": 100.0}},
-            {"rect": {"x": 200.0, "width": 44.0}},
-        ],
-        "new_tab_menu": {"x": 248.0, "width": 20.0},
-        "new_tab": {"x": 272.0, "width": 20.0},
-    }
-    assert tab_segment_layout_error(legacy_tab_bar) is None
-    assert tab_segment_layout_error(aligned_tab_bar) is None
-    misplaced_button = json.loads(json.dumps(aligned_tab_bar))
-    misplaced_button["new_tab_menu"]["x"] = 244.0
-    assert "meet" in (tab_segment_layout_error(misplaced_button) or "")
     underline_pixels = [bytes((92, 124, 190, 255, 16, 16, 16, 255))]
     assert bright_at(underline_pixels, 0, 0, min_luminance=105_000)
     assert not bright_at(underline_pixels, 1, 0, min_luminance=105_000)
-    invalid_boundary = json.loads(json.dumps(aligned_tab_bar))
-    invalid_boundary["segments"][1]["rect"]["x"] = 97.0
-    assert "boundary" in (tab_segment_layout_error(invalid_boundary) or "")
-    invalid_last = json.loads(json.dumps(aligned_tab_bar))
-    invalid_last["segments"][-1]["rect"]["width"] = 65.0
-    assert "reserve" in (tab_segment_layout_error(invalid_last) or "")
-    invalid_width = json.loads(json.dumps(aligned_tab_bar))
-    invalid_width["segments"][0]["rect"]["width"] = 0.0
-    assert "positive" in (tab_segment_layout_error(invalid_width) or "")
-
-    class FakeClock:
-        def __init__(self) -> None:
-            self.value = 0.0
-
-        def monotonic(self) -> float:
-            return self.value
-
-        def sleep(self, seconds: float) -> None:
-            self.value += seconds
-
-    geometry_a = {"tab_bar": json.loads(json.dumps(aligned_tab_bar))}
-    geometry_b = {"tab_bar": json.loads(json.dumps(aligned_tab_bar))}
-    geometry_a["tab_bar"]["segments"][0]["title"] = "starting"
-    geometry_b["tab_bar"]["segments"][0]["title"] = "settled"
-    stable_sequence = [geometry_a, geometry_b, geometry_b, geometry_b]
-    stable_clock = FakeClock()
-
-    def read_stabilizing_geometry() -> Dict[str, object]:
-        if len(stable_sequence) > 1:
-            return stable_sequence.pop(0)
-        return stable_sequence[0]
-
-    settled = wait_for_stable_tab_bar(
-        read_stabilizing_geometry,
-        timeout_seconds=1.0,
-        quiet_seconds=0.2,
-        poll_seconds=0.1,
-        monotonic=stable_clock.monotonic,
-        sleep=stable_clock.sleep,
-    )
-    assert settled["tab_bar"]["segments"][0]["title"] == "settled"
-
-    timeout_clock = FakeClock()
-    timeout_poll = 0
-
-    def read_changing_geometry() -> Dict[str, object]:
-        nonlocal timeout_poll
-        timeout_poll += 1
-        geometry = json.loads(json.dumps(geometry_a))
-        geometry["tab_bar"]["segments"][0]["title"] = f"title-{timeout_poll}"
-        return geometry
-
-    try:
-        wait_for_stable_tab_bar(
-            read_changing_geometry,
-            timeout_seconds=0.25,
-            quiet_seconds=0.2,
-            poll_seconds=0.1,
-            monotonic=timeout_clock.monotonic,
-            sleep=timeout_clock.sleep,
-        )
-    except RuntimeError as error:
-        assert "timed out" in str(error)
-        assert "signature=" in str(error)
-    else:
-        raise AssertionError("changing tab titles did not hit the stability deadline")
 
     portable_diagnostics = create_default_diagnostic_root(windows=False)
     assert portable_diagnostics == Path("target/diagnostics").resolve()
-    try:
+    with expect_error(ValueError, "unsafe Windows private-directory prefix was accepted"):
         create_windows_private_directory("../escaped-")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe Windows private-directory prefix was accepted")
     if platform.system() == "Windows":
         windows_diagnostics = create_default_diagnostic_root()
         try:
@@ -10470,18 +10056,10 @@ def live_helper_selftest() -> None:
     assert "rm -rf --" not in cleanup_command
     assert "Remove-Item" not in cleanup_command
     assert cleanup_marker not in cleanup_command
-    try:
+    with expect_error(ValueError, "unsafe WSL cleanup path must be rejected"):
         wsl_target.cleanup_nvim_sandbox_host("/tmp/not-a-kettle-sandbox")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe WSL cleanup path must be rejected")
-    try:
+    with expect_error(ValueError, "unsafe WSL process target must be rejected"):
         wsl_target.terminate_nvim_sandbox_host("/tmp/not-a-kettle-sandbox")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe WSL process target must be rejected")
     wsl_cleanup_code = wsl_target.wsl_pidfd_cleanup_code()
     compile(wsl_cleanup_code, "<wsl-pidfd-cleanup>", "exec")
     assert "pidfd_open" in wsl_cleanup_code
@@ -10643,17 +10221,17 @@ def live_helper_selftest() -> None:
             except (NotImplementedError, OSError):
                 pass
             else:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a linked readiness marker was accepted",
+                    "small regular identity record",
+                ):
                     snapshot_target.wait_for_nvim_sandbox_marker(
                         native_sandbox_path,
                         "linked-ready",
                         "SELFTEST_READY",
                         timeout_s=0.1,
                     )
-                except RuntimeError as error:
-                    assert "small regular identity record" in str(error)
-                else:
-                    raise AssertionError("a linked readiness marker was accepted")
             assert (
                 native_root
                 / "data"
@@ -10686,18 +10264,16 @@ def live_helper_selftest() -> None:
             (native_root / "run" / "lazyvcs-loaded-source").write_text(
                 str(external) + "\n", encoding="utf-8"
             )
-            try:
+            with expect_error(
+                RuntimeError,
+                "a LazyVCS module outside the copied tree must be rejected",
+                "outside its snapshot",
+            ):
                 snapshot_target.lazyvcs_loaded_source_identity(
                     native_sandbox_path
                 )
-            except RuntimeError as error:
-                assert "outside its snapshot" in str(error)
-            else:
-                raise AssertionError(
-                    "a LazyVCS module outside the copied tree must be rejected"
-                )
             if root_link_created:
-                assert not snapshot_target.path_is_link(
+                assert not path_is_link(
                     native_root / "config" / "nvim"
                 )
             if nested_link_created:
@@ -10705,7 +10281,7 @@ def live_helper_selftest() -> None:
                 assert copied_link.read_text(encoding="utf-8") == (
                     "-- external fixture\n"
                 )
-                assert not snapshot_target.path_is_link(copied_link)
+                assert not path_is_link(copied_link)
             native_setup = snapshot_target.nvim_sandbox_setup_command(
                 sandbox_marker, sandbox_path=native_sandbox_path
             )
@@ -10802,12 +10378,12 @@ def live_helper_selftest() -> None:
         cleanup_probe._terminate_process = fail_process_cleanup  # type: ignore[method-assign]
         cleanup_probe.add_post_exit_cleanup(lambda: cleanup_ran.append(True))
         with contextlib.redirect_stderr(io.StringIO()):
-            try:
+            with expect_error(
+                RuntimeError,
+                "a process cleanup failure must still be reported",
+                "intentional termination failure",
+            ):
                 cleanup_probe.__exit__(None, None, None)
-            except RuntimeError as error:
-                assert "intentional termination failure" in str(error)
-            else:
-                raise AssertionError("a process cleanup failure must still be reported")
         assert cleanup_ran == [True], "post-exit cleanup was skipped after termination failed"
 
         cleanup_order: List[str] = []
@@ -10843,12 +10419,12 @@ def live_helper_selftest() -> None:
         startup_probe._remember_tracker_sessions = (  # type: ignore[method-assign]
             fail_startup_identity_probe
         )
-        try:
+        with expect_error(
+            SystemExit,
+            "a startup identity failure escaped cleanup",
+            "intentional startup identity uncertainty",
+        ):
             startup_probe._finish_startup()
-        except SystemExit as error:
-            assert "intentional startup identity uncertainty" in str(error)
-        else:
-            raise AssertionError("a startup identity failure escaped cleanup")
         startup_process.wait(timeout=3)
         assert startup_cleanup == ["temporary-path"]
 
@@ -10870,12 +10446,8 @@ def live_helper_selftest() -> None:
         interrupted_probe._await_control_server = (  # type: ignore[method-assign]
             interrupt_control_wait
         )
-        try:
+        with expect_error(KeyboardInterrupt, "an interrupted __enter__ escaped owned cleanup"):
             interrupted_probe._finish_startup()
-        except KeyboardInterrupt:
-            pass
-        else:
-            raise AssertionError("an interrupted __enter__ escaped owned cleanup")
         interrupted_process.wait(timeout=3)
         assert interrupt_cleanup == ["temporary-path"]
 
@@ -10899,12 +10471,12 @@ def live_helper_selftest() -> None:
 
             Path.write_text = reject_wrapper_write  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    OSError,
+                    "the PTY wrapper write failure did not fire",
+                    "intentional PTY wrapper write failure",
+                ):
                     failed_wrapper._prepare_unix_pty_tracker(["unused"])
-                except OSError as error:
-                    assert "intentional PTY wrapper write failure" in str(error)
-                else:
-                    raise AssertionError("the PTY wrapper write failure did not fire")
             finally:
                 Path.write_text = real_path_write_text  # type: ignore[assignment]
             assert (
@@ -10946,16 +10518,16 @@ def live_helper_selftest() -> None:
         def reject_job_creation(**_kwargs: object) -> WindowsKillJob:
             raise OSError("intentional Job construction failure")
 
-        try:
+        with expect_error(
+            OSError,
+            "the injected Job construction failure did not fire",
+            "intentional Job construction failure",
+        ):
             _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                 job_failure_target,
                 lambda _cleanup: None,
                 reject_job_creation,
             )
-        except OSError as error:
-            assert "intentional Job construction failure" in str(error)
-        else:
-            raise AssertionError("the injected Job construction failure did not fire")
         assert not job_failure_target.created, (
             "the Neovim sandbox was created before Windows containment existed"
         )
@@ -10979,16 +10551,16 @@ def live_helper_selftest() -> None:
             sandbox_failure_jobs.append(job)
             return job
 
-        try:
+        with expect_error(
+            OSError,
+            "the injected sandbox creation failure did not fire",
+            "intentional sandbox creation failure",
+        ):
             _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                 FailingSandboxFixture(),
                 lambda _cleanup: None,
                 make_sandbox_failure_job,  # type: ignore[arg-type]
             )
-        except OSError as error:
-            assert "intentional sandbox creation failure" in str(error)
-        else:
-            raise AssertionError("the injected sandbox creation failure did not fire")
         assert len(sandbox_failure_jobs) == 1 and sandbox_failure_jobs[0].closed, (
             "a sandbox creation failure leaked its already-created Windows Job"
         )
@@ -11013,15 +10585,15 @@ def live_helper_selftest() -> None:
             lambda _cls: FailingSubreaperFixture()
         )
         try:
-            try:
+            with expect_error(
+                RuntimeError,
+                "a failed subreaper rollback was suppressed",
+                "intentional native sandbox creation failure",
+                "intentional subreaper rollback failure",
+            ):
                 _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                     FailingNativeSandboxFixture(), lambda _cleanup: None
                 )
-            except RuntimeError as error:
-                assert "intentional native sandbox creation failure" in str(error)
-                assert "intentional subreaper rollback failure" in str(error)
-            else:
-                raise AssertionError("a failed subreaper rollback was suppressed")
         finally:
             platform.system = original_platform_system  # type: ignore[assignment]
             LinuxSubreaperScope.acquire = original_subreaper_acquire
@@ -11037,16 +10609,16 @@ def live_helper_selftest() -> None:
         def reject_cleanup_registration(_cleanup: Callable[[], None]) -> None:
             raise RuntimeError("intentional cleanup registration failure")
 
-        try:
+        with expect_error(
+            RuntimeError,
+            "the injected cleanup registration failure did not fire",
+            "intentional cleanup registration failure",
+        ):
             _create_owned_nvim_sandbox(  # type: ignore[arg-type]
                 registration_target,
                 reject_cleanup_registration,
                 make_fixture_job,  # type: ignore[arg-type]
             )
-        except RuntimeError as error:
-            assert "intentional cleanup registration failure" in str(error)
-        else:
-            raise AssertionError("the injected cleanup registration failure did not fire")
         assert registration_target.created and registration_target.cleaned
         assert registration_target.path is not None
         assert not registration_target.path.exists()
@@ -11183,12 +10755,12 @@ def live_helper_selftest() -> None:
 
             record_probe._open_owned_tracker_session = remember_probe_record  # type: ignore[method-assign]
             record_probe._pty_session_file.write_bytes(b"malformed\n123\n")
-            try:
+            with expect_error(
+                RuntimeError,
+                "a malformed PTY tracker record was accepted",
+                "invalid PTY session ownership record at line 1",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert "invalid PTY session ownership record at line 1" in str(error)
-            else:
-                raise AssertionError("a malformed PTY tracker record was accepted")
             assert retained_records == [123], (
                 "a malformed record prevented a later valid session from being retained"
             )
@@ -11214,23 +10786,23 @@ def live_helper_selftest() -> None:
 
             retained_records.clear()
             record_probe._pty_session_file.write_bytes(b"654\n")
-            try:
+            with expect_error(
+                RuntimeError,
+                "the PTY tracker ignored its absolute deadline",
+                "scan exceeded its time limit",
+            ):
                 record_probe._remember_tracker_sessions(deadline=time.monotonic())
-            except RuntimeError as error:
-                assert "scan exceeded its time limit" in str(error)
-            else:
-                raise AssertionError("the PTY tracker ignored its absolute deadline")
             assert not retained_records, (
                 "an expired tracker budget still started an ownership probe"
             )
 
             record_probe._pty_session_file.write_bytes(b"2\n" * 4097)
-            try:
+            with expect_error(
+                RuntimeError,
+                "the PTY tracker record-count limit was ignored",
+                f"more than {PTY_TRACKER_MAX_RECORDS} records",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert f"more than {PTY_TRACKER_MAX_RECORDS} records" in str(error)
-            else:
-                raise AssertionError("the PTY tracker record-count limit was ignored")
 
             retained_records.clear()
             record_probe._open_owned_tracker_session = remember_probe_record  # type: ignore[method-assign]
@@ -11254,23 +10826,23 @@ def live_helper_selftest() -> None:
             record_probe._pty_session_file.write_bytes(
                 b"1\n" * (PTY_TRACKER_MAX_BYTES // 2 + 1)
             )
-            try:
+            with expect_error(
+                RuntimeError,
+                "an oversized PTY tracker record was accepted",
+                f"exceeds {PTY_TRACKER_MAX_BYTES} bytes",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert f"exceeds {PTY_TRACKER_MAX_BYTES} bytes" in str(error)
-            else:
-                raise AssertionError("an oversized PTY tracker record was accepted")
 
             record_target = record_probe._pty_session_file.with_name("replacement")
             record_target.write_bytes(b"456\n")
             record_probe._pty_session_file.unlink()
             record_probe._pty_session_file.symlink_to(record_target)
-            try:
+            with expect_error(
+                RuntimeError,
+                "a replaced PTY tracker pathname was accepted",
+                "not the retained private file",
+            ):
                 record_probe._remember_tracker_sessions()
-            except RuntimeError as error:
-                assert "not the retained private file" in str(error)
-            else:
-                raise AssertionError("a replaced PTY tracker pathname was accepted")
             assert record_target.read_bytes() == b"456\n"
             replaced_writer = subprocess.run(
                 [record_env["SHELL"], "/usr/bin/true"],
@@ -11554,14 +11126,12 @@ def live_helper_selftest() -> None:
 
                 StableProcessHandle.open = classmethod(reject_live_tracker_handle)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a live PTY wrapper with no stable handle looked absent",
+                        "could not retain live owned PTY session",
+                    ):
                         tracker._remember_tracker_sessions()
-                    except RuntimeError as error:
-                        assert "could not retain live owned PTY session" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a live PTY wrapper with no stable handle looked absent"
-                        )
                     assert tracked.poll() is None
                     assert tracked.pid not in tracker._tracker_sessions
                 finally:
@@ -11575,14 +11145,12 @@ def live_helper_selftest() -> None:
                 # exact process instance after the transient error clears.
                 StableProcessHandle.open = classmethod(reject_live_tracker_handle)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "an unverifiable retained PTY wrapper looked absent",
+                        "could not verify retained process",
+                    ):
                         tracker._remember_tracker_sessions()
-                    except RuntimeError as error:
-                        assert "could not verify retained process" in str(error)
-                    else:
-                        raise AssertionError(
-                            "an unverifiable retained PTY wrapper looked absent"
-                        )
                     assert tracked.pid in tracker._tracker_sessions
                 finally:
                     StableProcessHandle.open = original_open
@@ -11603,16 +11171,12 @@ def live_helper_selftest() -> None:
                 StableProcessHandle.open = classmethod(reject_live_tracker_handle)
                 globals()["run"] = fail_live_parent_probe
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a live PTY wrapper with an uncertain parent looked absent",
+                        "could not retain or verify reported PTY session",
+                    ):
                         tracker._remember_tracker_sessions()
-                    except RuntimeError as error:
-                        assert "could not retain or verify reported PTY session" in str(
-                            error
-                        )
-                    else:
-                        raise AssertionError(
-                            "a live PTY wrapper with an uncertain parent looked absent"
-                        )
                 finally:
                     globals()["run"] = original_run
                     StableProcessHandle.open = original_open
@@ -11748,12 +11312,12 @@ def live_helper_selftest() -> None:
 
             globals()["_session_process_handles"] = fail_session_enumeration
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a session enumeration failure must be reported",
+                    "intentional session enumeration failure",
+                ):
                     terminate_owned_pty_session(failed_handle, grace_s=0.1)
-                except RuntimeError as error:
-                    assert "intentional session enumeration failure" in str(error)
-                else:
-                    raise AssertionError("a session enumeration failure must be reported")
                 failed_enumeration.wait(timeout=3)
             finally:
                 globals()["_session_process_handles"] = original_enumerator
@@ -11761,24 +11325,41 @@ def live_helper_selftest() -> None:
                 if failed_enumeration.returncode is None:
                     terminate_owned_process_group(failed_enumeration, grace_s=0.1)
 
-            recheck_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "child=os.fork()\n"
-                        "if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        "print(child,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert recheck_batch.stdout is not None
-            recheck_child = int(recheck_batch.stdout.readline().strip())
+            def spawn_session_batch(children: int) -> Tuple[subprocess.Popen, List[int]]:
+                batch = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import os,time\n"
+                            "children=[]\n"
+                            f"for _ in range({children}):\n"
+                            " child=os.fork()\n"
+                            " if child == 0: time.sleep(60); raise SystemExit(0)\n"
+                            " children.append(child)\n"
+                            "print(*children,flush=True)\n"
+                            "time.sleep(60)\n"
+                        ),
+                    ],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                assert batch.stdout is not None
+                return batch, [int(value) for value in batch.stdout.readline().split()]
+
+            def list_session(*pids: int) -> Callable[..., subprocess.CompletedProcess]:
+                def listed(
+                    argv: List[str], **kwargs: object
+                ) -> subprocess.CompletedProcess:
+                    if argv == ["ps", "-axo", "pid="]:
+                        listing = "".join(f"{pid}\n" for pid in pids)
+                        return subprocess.CompletedProcess(argv, 0, listing, "")
+                    return original_run(argv, **kwargs)
+
+                return listed
+
+            recheck_batch, (recheck_child,) = spawn_session_batch(1)
             recheck_anchor = StableProcessHandle.open(recheck_batch.pid)
             original_open = StableProcessHandle.__dict__["open"]
             original_run = globals()["run"]
@@ -11807,29 +11388,15 @@ def live_helper_selftest() -> None:
                     handle.matches_current = fail_recheck  # type: ignore[method-assign]
                 return handle
 
-            def list_only_recheck_session(
-                argv: List[str], **kwargs: object
-            ) -> subprocess.CompletedProcess:
-                if argv == ["ps", "-axo", "pid="]:
-                    return subprocess.CompletedProcess(
-                        argv,
-                        0,
-                        f"{recheck_batch.pid}\n{recheck_child}\n",
-                        "",
-                    )
-                return original_run(argv, **kwargs)
-
             StableProcessHandle.open = classmethod(open_with_recheck_failure)
-            globals()["run"] = list_only_recheck_session
+            globals()["run"] = list_session(recheck_batch.pid, recheck_child)
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "an internal PTY identity error leaked the acquired batch",
+                    "intentional internal identity uncertainty",
+                ):
                     _session_process_handles(recheck_anchor, recheck_batch.pid)
-                except RuntimeError as error:
-                    assert "intentional internal identity uncertainty" in str(error)
-                else:
-                    raise AssertionError(
-                        "an internal PTY identity error leaked the acquired batch"
-                    )
                 assert recheck_batch.pid in recheck_closes
                 assert recheck_child in recheck_closes
                 assert all(
@@ -11845,24 +11412,7 @@ def live_helper_selftest() -> None:
                 if recheck_batch.returncode is None:
                     terminate_owned_process_group(recheck_batch, grace_s=0.1)
 
-            getsid_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "child=os.fork()\n"
-                        "if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        "print(child,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert getsid_batch.stdout is not None
-            getsid_child = int(getsid_batch.stdout.readline().strip())
+            getsid_batch, (getsid_child,) = spawn_session_batch(1)
             getsid_anchor = StableProcessHandle.open(getsid_batch.pid)
             original_open = StableProcessHandle.__dict__["open"]
             original_getsid = os.getsid
@@ -11887,30 +11437,16 @@ def live_helper_selftest() -> None:
                     raise PermissionError("intentional preliminary getsid failure")
                 return original_getsid(pid)
 
-            def list_getsid_session(
-                argv: List[str], **kwargs: object
-            ) -> subprocess.CompletedProcess:
-                if argv == ["ps", "-axo", "pid="]:
-                    return subprocess.CompletedProcess(
-                        argv,
-                        0,
-                        f"{getsid_batch.pid}\n{getsid_child}\n",
-                        "",
-                    )
-                return original_run(argv, **kwargs)
-
             StableProcessHandle.open = classmethod(track_getsid_open)
             os.getsid = fail_late_getsid  # type: ignore[assignment]
-            globals()["run"] = list_getsid_session
+            globals()["run"] = list_session(getsid_batch.pid, getsid_child)
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a preliminary getsid error leaked the acquired handle batch",
+                    "intentional preliminary getsid failure",
+                ):
                     _session_process_handles(getsid_anchor, getsid_batch.pid)
-                except RuntimeError as error:
-                    assert "intentional preliminary getsid failure" in str(error)
-                else:
-                    raise AssertionError(
-                        "a preliminary getsid error leaked the acquired handle batch"
-                    )
                 assert getsid_batch.pid in getsid_closes, (
                     "a preliminary getsid error did not close prior retained handles"
                 )
@@ -11928,24 +11464,7 @@ def live_helper_selftest() -> None:
             # member and would abort the scan. That window measured 29-49us
             # locally. The injection is portable because it replaces the
             # retention primitive outright, so Linux CI pins it too.
-            teardown_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "child=os.fork()\n"
-                        "if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        "print(child,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert teardown_batch.stdout is not None
-            teardown_child = int(teardown_batch.stdout.readline().strip())
+            teardown_batch, (teardown_child,) = spawn_session_batch(1)
             teardown_anchor = StableProcessHandle.open(teardown_batch.pid)
             original_open = StableProcessHandle.__dict__["open"]
             original_getsid = os.getsid
@@ -11998,21 +11517,9 @@ def live_helper_selftest() -> None:
                     if id(handle) not in teardown_closed
                 ]
 
-            def list_teardown_session(
-                argv: List[str], **kwargs: object
-            ) -> subprocess.CompletedProcess:
-                if argv == ["ps", "-axo", "pid="]:
-                    return subprocess.CompletedProcess(
-                        argv,
-                        0,
-                        f"{teardown_batch.pid}\n{teardown_child}\n",
-                        "",
-                    )
-                return original_run(argv, **kwargs)
-
             StableProcessHandle.open = classmethod(teardown_open)
             os.getsid = teardown_getsid  # type: ignore[assignment]
-            globals()["run"] = list_teardown_session
+            globals()["run"] = list_session(teardown_batch.pid, teardown_child)
             try:
                 scanned = _session_process_handles(teardown_anchor, teardown_batch.pid)
                 try:
@@ -12078,29 +11585,7 @@ def live_helper_selftest() -> None:
                 if teardown_batch.returncode is None:
                     terminate_owned_process_group(teardown_batch, grace_s=0.1)
 
-            partial_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "children=[]\n"
-                        "for _ in range(2):\n"
-                        " child=os.fork()\n"
-                        " if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        " children.append(child)\n"
-                        "print(*children,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert partial_batch.stdout is not None
-            partial_children = [
-                int(value) for value in partial_batch.stdout.readline().split()
-            ]
+            partial_batch, partial_children = spawn_session_batch(2)
             partial_anchor = StableProcessHandle.open(partial_batch.pid)
             observations = [StableProcessHandle.open(pid) for pid in partial_children]
             anchor_duplicate = StableProcessHandle.open(partial_batch.pid)
@@ -12125,12 +11610,12 @@ def live_helper_selftest() -> None:
 
             globals()["_session_process_handles"] = partial_enumerator
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a mid-batch signal failure must be reported",
+                    "intentional mid-batch signal failure",
+                ):
                     terminate_owned_pty_session(partial_anchor, grace_s=0.1)
-                except RuntimeError as error:
-                    assert "intentional mid-batch signal failure" in str(error)
-                else:
-                    raise AssertionError("a mid-batch signal failure must be reported")
                 partial_batch.wait(timeout=3)
                 for observed in observations:
                     state = _process_state(observed) or ""
@@ -12149,29 +11634,7 @@ def live_helper_selftest() -> None:
                 if partial_batch.returncode is None:
                     terminate_owned_process_group(partial_batch, grace_s=0.1)
 
-            close_batch = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import os,time\n"
-                        "children=[]\n"
-                        "for _ in range(2):\n"
-                        " child=os.fork()\n"
-                        " if child == 0: time.sleep(60); raise SystemExit(0)\n"
-                        " children.append(child)\n"
-                        "print(*children,flush=True)\n"
-                        "time.sleep(60)\n"
-                    ),
-                ],
-                stdout=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            assert close_batch.stdout is not None
-            close_children = [
-                int(value) for value in close_batch.stdout.readline().split()
-            ]
+            close_batch, close_children = spawn_session_batch(2)
             close_anchor = StableProcessHandle.open(close_batch.pid)
             close_observations = [
                 StableProcessHandle.open(pid) for pid in close_children
@@ -12212,13 +11675,13 @@ def live_helper_selftest() -> None:
 
             globals()["_session_process_handles"] = close_failure_enumerator
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "PTY handle-close failures were discarded",
+                    "intentional duplicate close failure",
+                    "intentional final close failure",
+                ):
                     terminate_owned_pty_session(close_anchor, grace_s=0.1)
-                except RuntimeError as error:
-                    assert "intentional duplicate close failure" in str(error)
-                    assert "intentional final close failure" in str(error)
-                else:
-                    raise AssertionError("PTY handle-close failures were discarded")
                 close_batch.wait(timeout=3)
                 assert close_attempts == [
                     "duplicate",
@@ -12275,12 +11738,12 @@ def live_helper_selftest() -> None:
             wedged.ctl = timeout_ctl  # type: ignore[method-assign]
             try:
                 assert wedged._control_pty_inventory(timeout=0.01) is None
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a tracker close failure was discarded",
+                    "intentional tracker close failure",
+                ):
                     wedged._terminate_process()
-                except RuntimeError as error:
-                    assert "intentional tracker close failure" in str(error)
-                else:
-                    raise AssertionError("a tracker close failure was discarded")
                 outer.wait(timeout=3)
                 assert wedged_close_attempts == ["first", "second"]
                 assert not wedged._tracker_sessions
@@ -12384,16 +11847,12 @@ def live_helper_selftest() -> None:
                     assert sandbox_target._native_process_environment(
                         os.getpid(), protected_candidates=set()
                     ) == set()
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "an unreadable same-uid process environment must fail closed",
+                        "could not inspect same-user process environment",
+                    ):
                         sandbox_target._native_process_environment(os.getpid())
-                    except RuntimeError as error:
-                        assert "could not inspect same-user process environment" in str(
-                            error
-                        )
-                    else:
-                        raise AssertionError(
-                            "an unreadable same-uid process environment must fail closed"
-                        )
                 finally:
                     Path.open = original_path_open  # type: ignore[assignment]
                 subreaper_before = LinuxSubreaperScope._get()
@@ -12430,14 +11889,12 @@ def live_helper_selftest() -> None:
 
                 StableProcessHandle.open = classmethod(fail_stable_open)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a stable-handle resource failure looked like process exit",
+                        "intentional handle exhaustion",
+                    ):
                         _open_stable_process_if_present(4242, "fixture process")
-                    except RuntimeError as error:
-                        assert "intentional handle exhaustion" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a stable-handle resource failure looked like process exit"
-                        )
                 finally:
                     StableProcessHandle.open = original_stable_open
 
@@ -12462,14 +11919,12 @@ def live_helper_selftest() -> None:
                 LinuxSubreaperScope._get = classmethod(failing_verify_get)
                 LinuxSubreaperScope._set = classmethod(simulated_set)
                 try:
-                    try:
+                    with expect_error(
+                        OSError,
+                        "a failed subreaper verification did not abort acquisition",
+                        "intentional verification failure",
+                    ):
                         LinuxSubreaperScope.acquire()
-                    except OSError as error:
-                        assert "intentional verification failure" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a failed subreaper verification did not abort acquisition"
-                        )
                     assert simulated_state["value"] == 0
                     assert LinuxSubreaperScope._active_scopes == 0
                     assert LinuxSubreaperScope._original_state is None
@@ -12496,14 +11951,12 @@ def live_helper_selftest() -> None:
                 LinuxSubreaperScope._set = classmethod(retryable_set)
                 try:
                     retryable_scope = LinuxSubreaperScope.acquire()
-                    try:
+                    with expect_error(
+                        OSError,
+                        "a failed subreaper restoration looked successful",
+                        "intentional restoration failure",
+                    ):
                         retryable_scope.close()
-                    except OSError as error:
-                        assert "intentional restoration failure" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a failed subreaper restoration looked successful"
-                        )
                     assert not retryable_scope.closed
                     assert LinuxSubreaperScope._active_scopes == 1
                     retryable_scope.close()
@@ -12608,14 +12061,12 @@ def live_helper_selftest() -> None:
 
                 StableProcessHandle.open = classmethod(reject_matching_handle)
                 try:
-                    try:
+                    with expect_error(
+                        RuntimeError,
+                        "a matching process with no stable handle looked drained",
+                        "could not retain matching sandbox process",
+                    ):
                         sandbox_target.native_nvim_sandbox_handles(sandbox_root)
-                    except RuntimeError as error:
-                        assert "could not retain matching sandbox process" in str(error)
-                    else:
-                        raise AssertionError(
-                            "a matching process with no stable handle looked drained"
-                        )
                 finally:
                     StableProcessHandle.open = original_open
                 sandbox_target.terminate_native_nvim_sandbox_processes(
@@ -12774,7 +12225,12 @@ def live_helper_selftest() -> None:
                     return {}
 
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "native cleanup failures were discarded",
+                    "intentional STOP failure",
+                    "intentional close failure",
+                ):
                     sandbox_target.terminate_native_nvim_sandbox_processes(
                         Path(tempfile.gettempdir()) / "kettle-agent-tui-error-probe",
                         linux_subreaper=(
@@ -12783,11 +12239,6 @@ def live_helper_selftest() -> None:
                             else None
                         ),
                     )
-                except RuntimeError as error:
-                    assert "intentional STOP failure" in str(error)
-                    assert "intentional close failure" in str(error)
-                else:
-                    raise AssertionError("native cleanup failures were discarded")
             finally:
                 AgentShellTarget.native_nvim_sandbox_handles = original_handles
                 AgentShellTarget.native_nvim_sandbox_processes = original_processes
@@ -12837,7 +12288,11 @@ def live_helper_selftest() -> None:
                 lambda _cls, _root, **_kwargs: set()  # type: ignore[method-assign]
             )
             try:
-                try:
+                with expect_error(
+                    RuntimeError,
+                    "a duplicate handle close failure was discarded",
+                    "intentional duplicate close failure",
+                ):
                     sandbox_target.terminate_native_nvim_sandbox_processes(
                         Path(tempfile.gettempdir()) / "kettle-agent-tui-duplicate-probe",
                         linux_subreaper=(
@@ -12846,10 +12301,6 @@ def live_helper_selftest() -> None:
                             else None
                         ),
                     )
-                except RuntimeError as error:
-                    assert "intentional duplicate close failure" in str(error)
-                else:
-                    raise AssertionError("a duplicate handle close failure was discarded")
             finally:
                 AgentShellTarget.native_nvim_sandbox_handles = original_handles
                 AgentShellTarget.native_nvim_sandbox_processes = original_processes
@@ -12981,14 +12432,14 @@ def live_helper_selftest() -> None:
         assert regular_tree_identity(identity_source)["sha256"] == identity["sha256"], (
             "removing an empty directory did not restore the tree identity"
         )
-        try:
+        with expect_error(
+            RuntimeError,
+            "identity traversal must enforce its entry limit",
+            "entry limit",
+        ):
             regular_tree_identity(
                 identity_source, SnapshotCopyBudget(max_entries=1)
             )
-        except RuntimeError as error:
-            assert "entry limit" in str(error)
-        else:
-            raise AssertionError("identity traversal must enforce its entry limit")
 
         class SentinelEntry:
             path = str(identity_file)
@@ -13014,16 +12465,16 @@ def live_helper_selftest() -> None:
                 return SentinelEntry()
 
         sentinel_scan = SentinelScan()
-        try:
+        with expect_error(
+            RuntimeError,
+            "bounded entry collection accepted an excess entry",
+            "entry limit",
+        ):
             _bounded_sorted_directory_entries(
                 identity_source,
                 SnapshotCopyBudget(max_entries=0),
                 lambda _directory: sentinel_scan,
             )
-        except RuntimeError as error:
-            assert "entry limit" in str(error)
-        else:
-            raise AssertionError("bounded entry collection accepted an excess entry")
         assert sentinel_scan.consumed == 1, (
             "identity traversal read another entry after the cap fired"
         )
@@ -13091,14 +12542,11 @@ def live_helper_selftest() -> None:
 
             os.open = swap_ancestor_before_open  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    (OSError, RuntimeError),
+                    "identity followed an ancestor replaced with a symlink",
+                ):
                     regular_tree_identity(swap_root)
-                except (OSError, RuntimeError):
-                    pass
-                else:
-                    raise AssertionError(
-                        "identity followed an ancestor replaced with a symlink"
-                    )
             finally:
                 os.open = original_os_open  # type: ignore[assignment]
             assert outside_sentinel.read_text(encoding="utf-8") == "outside"
@@ -13136,14 +12584,11 @@ def live_helper_selftest() -> None:
 
             os.open = swap_cleanup_ancestor  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    (OSError, RuntimeError),
+                    "cleanup followed an ancestor replaced with a symlink",
+                ):
                     _remove_tree_by_fd(removal_root)
-                except (OSError, RuntimeError):
-                    pass
-                else:
-                    raise AssertionError(
-                        "cleanup followed an ancestor replaced with a symlink"
-                    )
             finally:
                 os.open = original_os_open  # type: ignore[assignment]
             assert swapped, "cleanup sabotage never reached the child open"
@@ -13183,14 +12628,11 @@ def live_helper_selftest() -> None:
 
             os.open = swap_cleanup_to_hardlink  # type: ignore[assignment]
             try:
-                try:
+                with expect_error(
+                    (OSError, RuntimeError),
+                    "cleanup accepted a directory replaced by a hard link",
+                ):
                     _remove_tree_by_fd(hardlink_root)
-                except (OSError, RuntimeError):
-                    pass
-                else:
-                    raise AssertionError(
-                        "cleanup accepted a directory replaced by a hard link"
-                    )
             finally:
                 os.open = original_os_open  # type: ignore[assignment]
             assert swapped, "hard-link sabotage never reached the child open"
@@ -13223,28 +12665,24 @@ def live_helper_selftest() -> None:
         source = fixture_root / "source"
         source.mkdir()
         (source / "too-large.lua").write_bytes(b"12345")
-        try:
+        with expect_error(
+            RuntimeError,
+            "oversized snapshot file must be rejected",
+            "per-file limit",
+        ):
             AgentShellTarget.copy_bounded_regular_tree(
                 source,
                 fixture_root / "copy-too-large",
                 SnapshotCopyBudget(max_file_bytes=4),
             )
-        except RuntimeError as error:
-            assert "per-file limit" in str(error)
-        else:
-            raise AssertionError("oversized snapshot file must be rejected")
 
         (source / "second.lua").write_text("-- second\n", encoding="utf-8")
-        try:
+        with expect_error(RuntimeError, "snapshot entry limit must be enforced", "entry limit"):
             AgentShellTarget.copy_bounded_regular_tree(
                 source,
                 fixture_root / "copy-too-many",
                 SnapshotCopyBudget(max_entries=1),
             )
-        except RuntimeError as error:
-            assert "entry limit" in str(error)
-        else:
-            raise AssertionError("snapshot entry limit must be enforced")
 
         cycle = source / "cycle"
         cycle_created = False
@@ -13267,31 +12705,27 @@ def live_helper_selftest() -> None:
 
         deep_source = fixture_root / "deep-source"
         (deep_source / "one" / "two").mkdir(parents=True)
-        try:
+        with expect_error(RuntimeError, "snapshot depth limit must be enforced", "depth limit"):
             AgentShellTarget.copy_bounded_regular_tree(
                 deep_source,
                 fixture_root / "copy-too-deep",
                 SnapshotCopyBudget(max_depth=1),
             )
-        except RuntimeError as error:
-            assert "depth limit" in str(error)
-        else:
-            raise AssertionError("snapshot depth limit must be enforced")
 
         aggregate_source = fixture_root / "aggregate-source"
         aggregate_source.mkdir()
         (aggregate_source / "one").write_bytes(b"123")
         (aggregate_source / "two").write_bytes(b"456")
-        try:
+        with expect_error(
+            RuntimeError,
+            "snapshot aggregate byte limit must be enforced",
+            "aggregate byte limit",
+        ):
             AgentShellTarget.copy_bounded_regular_tree(
                 aggregate_source,
                 fixture_root / "copy-too-large-in-aggregate",
                 SnapshotCopyBudget(max_bytes=5),
             )
-        except RuntimeError as error:
-            assert "aggregate byte limit" in str(error)
-        else:
-            raise AssertionError("snapshot aggregate byte limit must be enforced")
 
         metadata_source = fixture_root / "metadata-source"
         (metadata_source / ".git" / "objects" / "pack").mkdir(parents=True)
@@ -13318,22 +12752,22 @@ def live_helper_selftest() -> None:
             special_source = fixture_root / "special-source"
             special_source.mkdir()
             os.mkfifo(special_source / "fifo")
-            try:
+            with expect_error(
+                RuntimeError,
+                "identity traversal must reject special files",
+                "non-regular",
+            ):
                 regular_tree_identity(special_source)
-            except RuntimeError as error:
-                assert "non-regular" in str(error)
-            else:
-                raise AssertionError("identity traversal must reject special files")
-            try:
+            with expect_error(
+                RuntimeError,
+                "snapshot special files must be rejected",
+                "regular files and directories",
+            ):
                 AgentShellTarget.copy_bounded_regular_tree(
                     special_source,
                     fixture_root / "copy-special",
                     SnapshotCopyBudget(),
                 )
-            except RuntimeError as error:
-                assert "regular files and directories" in str(error)
-            else:
-                raise AssertionError("snapshot special files must be rejected")
 
     nvim_marker = "KETTLE_NVIM_RUNTIME_ONLY"
     marker_command = nvim_marker_command(
@@ -13631,12 +13065,8 @@ def live_helper_selftest() -> None:
     )
     assert conflicting_capability["supported"] is None
     assert conflicting_capability["capability_source"] == "conflicting-probes"
-    try:
+    with expect_error(ValueError, "unsafe tmux cleanup socket must be rejected"):
         cleanup_tmux_server(wsl_target, "unsafe")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unsafe tmux cleanup socket must be rejected")
 
     class FakeTmuxTarget:
         def __init__(self, result: subprocess.CompletedProcess):
@@ -13663,12 +13093,12 @@ def live_helper_selftest() -> None:
     failed_target = FakeTmuxTarget(
         subprocess.CompletedProcess([], 1, "", "permission denied")
     )
-    try:
+    with expect_error(
+        RuntimeError,
+        "unexpected tmux cleanup failure must be fatal",
+        "permission denied",
+    ):
         cleanup_tmux_server(failed_target, first_socket)  # type: ignore[arg-type]
-    except RuntimeError as error:
-        assert "permission denied" in str(error)
-    else:
-        raise AssertionError("unexpected tmux cleanup failure must be fatal")
 
 
 def nvim_string_expression(
@@ -14428,25 +13858,22 @@ def run_agent_tui(
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "cursor-blink = false",
-                "window-width = 120",
-                "window-height = 36",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "cursor-blink = false",
+            "window-width = 120",
+            "window-height = 36",
+        ],
     )
     extra_args = shell_target.launch_args()
     states: List[Dict[str, object]] = []
@@ -15339,35 +14766,30 @@ def run_agent_tui(
 
 def run_search_history(kettle: str, root: Path) -> Path:
     """Exercise Ctrl+Shift+F against matches that exist only in scrollback."""
-    out = root / f"search-history-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 100",
-                "window-height = 30",
-                "scrollback = 5000",
-                "scrollback-bytes = 0",
-                "search-wrap = true",
-                "invert-search = false",
-                "search-case-sensitive = always",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "search-history",
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 100",
+            "window-height = 30",
+            "scrollback = 5000",
+            "scrollback-bytes = 0",
+            "search-wrap = true",
+            "invert-search = false",
+            "search-case-sensitive = always",
+        ],
     )
 
     query = "KETTLE_SEARCH_HISTORY_HIT"
@@ -15625,6 +15047,32 @@ def run_search_history(kettle: str, root: Path) -> Path:
     return out
 
 
+def focused_pane(live: LiveKettle, smoke: str) -> object:
+    panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
+    hits = [p.get("id") for p in panes if p.get("focused")]
+    if len(hits) != 1:
+        raise SystemExit(f"{smoke} smoke: expected one focused pane: {panes}")
+    return hits[0]
+
+
+def wait_for_pane_text(live: LiveKettle, pane: object, needle: str, smoke: str) -> None:
+    deadline = time.monotonic() + 15.0
+    while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
+        if time.monotonic() > deadline:
+            raise SystemExit(f"{smoke} smoke: never saw {needle!r}")
+        time.sleep(0.1)
+
+
+def focus_native_window(live: LiveKettle, out: Path, smoke: str) -> None:
+    focus_live_kettle_window(live)
+    deadline = time.monotonic() + 10.0
+    while live.json_ctl("ui_geometry").get("window_focused") is not True:
+        if time.monotonic() > deadline:
+            live.screenshot(out / "focus-failed.png")
+            raise SystemExit(f"{smoke} smoke: the window never took focus")
+        time.sleep(0.1)
+
+
 def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
     """Prove the grid stays mouse-interactive under an open search bar.
 
@@ -15637,33 +15085,28 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
     """
     require_isolated_clipboard("search-selection", isolated_clipboard)
 
-    out = root / f"search-selection-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "language = en",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 110",
-                "window-height = 34",
-                "search-wrap = true",
-                "search-case-sensitive = always",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "search-selection",
+        [
+            "agent-server = full",
+            "language = en",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 110",
+            "window-height = 34",
+            "search-wrap = true",
+            "search-case-sensitive = always",
+        ],
     )
     extra_args = ["-e", "powershell.exe", "-NoLogo", "-NoProfile"] if platform.system() == "Windows" else []
 
@@ -15688,13 +15131,6 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         screen = live.json_ctl("read_screen", params)
         (out / f"{label}.screen.json").write_text(json.dumps(screen, indent=2) + "\n")
         return str(screen.get("selection", "")).replace("\r\n", "\n").rstrip("\n")
-
-    def focused_pane(live: LiveKettle) -> int:
-        panes = live.json_ctl("list_panes").get("panes", [])
-        focused = [int(p["id"]) for p in panes if p.get("focused")]  # type: ignore[index]
-        if len(focused) != 1:
-            raise SystemExit(f"search-selection smoke: expected one focused pane: {panes}")
-        return focused[0]
 
     def pane_text_point(
         live: LiveKettle, pane: int, needle: str, *, at_end: bool = False
@@ -15756,7 +15192,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
 
     states: List[Dict[str, object]] = []
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
-        first_pane = focused_pane(live)
+        first_pane = focused_pane(live, "search-selection")
         if platform.system() == "Windows":
             fill = "; ".join(
                 f"Write-Output ('{row_marker[:12]}' + '{row_marker[12:]}{index}')"
@@ -15901,19 +15337,19 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         panes = live.json_ctl("list_panes").get("panes", [])
         second_pane = next(int(p["id"]) for p in panes if int(p["id"]) != first_pane)  # type: ignore[index]
         after_split = require_search(search_geometry(live, "after-split"), "after the split")
-        if focused_pane(live) != second_pane or after_split.get("target_pane") != second_pane:
+        if focused_pane(live, "search-selection") != second_pane or after_split.get("target_pane") != second_pane:
             raise SystemExit(
                 "search-selection smoke: the bar did not follow focus to the new split: "
-                f"focused={focused_pane(live)} target={after_split.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={after_split.get('target_pane')}"
             )
         left_x, left_y = pane_text_point(live, first_pane, f"{row_marker}2")
         live.ctl("send_mouse", params={"event": "click", "x": left_x, "y": left_y, "button": "left"})
         time.sleep(0.2)
         followed = require_search(search_geometry(live, "click-left-pane"), "after clicking the first pane")
-        if focused_pane(live) != first_pane or followed.get("target_pane") != first_pane:
+        if focused_pane(live, "search-selection") != first_pane or followed.get("target_pane") != first_pane:
             raise SystemExit(
                 "search-selection smoke: clicking the first split did not move focus and the bar: "
-                f"focused={focused_pane(live)} target={followed.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={followed.get('target_pane')}"
             )
         typed = live.json_ctl("dispatch_ui_key", {"keys": list(f"{row_marker}3")})
         if typed.get("open") is not True:
@@ -15941,10 +15377,10 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         live.ctl("send_mouse", params={"event": "click", "x": rx, "y": ry, "button": "left"})
         time.sleep(0.2)
         back = require_search(search_geometry(live, "click-right-pane"), "after clicking the second pane")
-        if focused_pane(live) != second_pane or back.get("target_pane") != second_pane:
+        if focused_pane(live, "search-selection") != second_pane or back.get("target_pane") != second_pane:
             raise SystemExit(
                 "search-selection smoke: clicking the second split did not move focus and the bar back: "
-                f"focused={focused_pane(live)} target={back.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={back.get('target_pane')}"
             )
 
         # 6. Kettle's shortcuts still work while the bar has the keyboard.
@@ -15971,10 +15407,10 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         live.json_ctl("dispatch_ui_key", {"keys": ["ctrl+shift+n"]})
         time.sleep(0.2)
         moved = require_search(search_geometry(live, "shortcut-focus"), "after Ctrl+Shift+N")
-        if focused_pane(live) != first_pane or moved.get("target_pane") != first_pane:
+        if focused_pane(live, "search-selection") != first_pane or moved.get("target_pane") != first_pane:
             raise SystemExit(
                 "search-selection smoke: Ctrl+Shift+N did not move focus and the bar: "
-                f"focused={focused_pane(live)} target={moved.get('target_pane')}"
+                f"focused={focused_pane(live, 'search-selection')} target={moved.get('target_pane')}"
             )
 
         # 7. Esc closes the bar; the grid selection made under it survives.
@@ -16047,35 +15483,30 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
     smoke uses a deliberately strong step so the live path is unmistakable.
     """
 
-    out = root / f"bell-flash-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "theme = TokyoNight Night",
-                "minimum-contrast = 0",
-                "cursor-blink = false",
-                "bell = visual",
-                "bell-flash-intensity = 0.5",
-                # The flash is motion Kettle starts on its own; measure it
-                # whatever the host's Reduce Motion says.
-                "reduce-motion = off",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 110",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "bell-flash",
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "theme = TokyoNight Night",
+            "minimum-contrast = 0",
+            "cursor-blink = false",
+            "bell = visual",
+            "bell-flash-intensity = 0.5",
+            # The flash is motion Kettle starts on its own; measure it
+            # whatever the host's Reduce Motion says.
+            "reduce-motion = off",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 110",
+            "window-height = 30",
+        ],
     )
     extra_args = ["-e", "powershell.exe", "-NoLogo", "-NoProfile"] if platform.system() == "Windows" else []
 
@@ -16304,7 +15735,7 @@ def run_default_window_size(kettle: str, root: Path) -> Path:
             }
             log_file.touch(mode=0o600)
             log_file.chmod(0o600)
-        write_fixture_config(cfg, "\n".join(base + extra) + "\n")
+        write_fixture_config(cfg, base + extra)
         if diagnostic:
             cfg.chmod(0o600)
         started_ns = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW) if diagnostic else None
@@ -16385,29 +15816,24 @@ def run_default_window_size(kettle: str, root: Path) -> Path:
 def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
     """Drive bitmap clipboard paste through the live UI and capture its states."""
     require_isolated_clipboard("image-paste-receipt", isolated_clipboard)
-    out = root / f"image-paste-receipt-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "paste-images = on",
-                "paste-image-preview = on",
-                "window-width = 92",
-                "window-height = 28",
-                "window-position-x = 80",
-                "window-position-y = 80",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "image-paste-receipt",
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "paste-images = on",
+            "paste-image-preview = on",
+            "window-width = 92",
+            "window-height = 28",
+            "window-position-x = 80",
+            "window-position-y = 80",
+        ],
     )
     fixture = out / "clipboard-fixture.png"
     write_image_receipt_fixture(fixture)
@@ -16622,24 +16048,21 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "paste-files = on",
-                "paste-video-preview = on",
-                "window-width = 92",
-                "window-height = 28",
-                "window-position-x = 80",
-                "window-position-y = 80",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "paste-files = on",
+            "paste-video-preview = on",
+            "window-width = 92",
+            "window-height = 28",
+            "window-position-x = 80",
+            "window-position-y = 80",
+        ],
     )
     fixtures = [out / "first-video.mp4", out / "second-video.webm"]
     fixture_override = os.environ.get("KETTLE_SMOKE_VIDEO_FIXTURES")
@@ -17009,24 +16432,19 @@ def exercise_hovered_pane_wheel(live: LiveKettle, out: Path) -> Dict[str, int]:
 
 def run_hover_wheel(kettle: str, root: Path) -> Path:
     """Focused live scenario for adapters that cannot copy a swapchain image."""
-    out = root / f"hover-wheel-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 110",
-                "window-height = 34",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "hover-wheel",
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 110",
+            "window-height = 34",
+        ],
     )
     extra_args = AgentShellTarget().launch_args()
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
@@ -17052,32 +16470,27 @@ def run_hover_wheel(kettle: str, root: Path) -> Path:
 
 def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
     require_isolated_clipboard("interaction", isolated_clipboard)
-    out = root / f"interaction-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "shell = powershell.exe" if platform.system() == "Windows" else "shell = bash",
-                "language = en",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #090909",
-                "foreground = #f5f5f5",
-                "minimum-contrast = 0",
-                "ask-before-closing = always",
-                "window-padding-x = 8",
-                "window-padding-y = 8",
-                "window-width = 110",
-                "window-height = 34",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "interaction",
+        [
+            "agent-server = full",
+            "shell = powershell.exe" if platform.system() == "Windows" else "shell = bash",
+            "language = en",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #090909",
+            "foreground = #f5f5f5",
+            "minimum-contrast = 0",
+            "ask-before-closing = always",
+            "window-padding-x = 8",
+            "window-padding-y = 8",
+            "window-width = 110",
+            "window-height = 34",
+        ],
     )
     extra_args = AgentShellTarget().launch_args()
     states: List[Dict[str, object]] = []
@@ -17627,27 +17040,22 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
 
 
 def run_selection_autoscroll(kettle: str, root: Path) -> Path:
-    out = root / f"selection-autoscroll-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "tab-bar-position = bottom",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 90",
-                "window-height = 28",
-                "window-position-x = 160",
-                "window-position-y = 160",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "selection-autoscroll",
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "tab-bar-position = bottom",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 90",
+            "window-height = 28",
+            "window-position-x = 160",
+            "window-position-y = 160",
+        ],
     )
     extra_args = (
         ["-e", "powershell.exe", "-NoLogo", "-NoProfile"]
@@ -17924,27 +17332,22 @@ def run_tearoff(kettle: str, root: Path) -> Path:
     gesture needs REAL pointer input (the ctl `send_mouse` path cannot
     reach `maybe_tear_off` by design) — that lives in
     scripts/check-tearoff-live-smoke.sh, not here."""
-    out = root / f"tearoff-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "detachable-tabs = true",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "tearoff",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "tab-bar-position = top",
+            "detachable-tabs = true",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         events = EventStream(live, out / "events.ndjson")
@@ -18010,9 +17413,11 @@ def run_window_app_id(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "agent-server = full\nrecord = off\nrestore-session = false\n"
-        "update-policy = off\nshell-integration = false\nlogin-shell = false\n"
-        "ask-before-closing = never\n",
+        [
+            "agent-server = full", "record = off", "restore-session = false",
+            "update-policy = off", "shell-integration = false", "login-shell = false",
+            "ask-before-closing = never",
+        ],
     )
     with tempfile.TemporaryDirectory(prefix="kettle-app-id-") as temporary:
         scratch = Path(temporary)
@@ -18107,27 +17512,22 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
         launch_env["WAYLAND_DISPLAY"] = None
         launch_env["WAYLAND_SOCKET"] = None
 
-    out = root / f"window-close-isolation-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "detachable-tabs = true",
-                "ask-before-closing = never",
-                "exit-action = close",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "window-close-isolation",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "tab-bar-position = top",
+            "detachable-tabs = true",
+            "ask-before-closing = never",
+            "exit-action = close",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_env=launch_env) as live:
         initial = live.json_ctl("list_tabs")
@@ -18308,26 +17708,21 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
 
 
 def run_tab_title(kettle: str, root: Path) -> Path:
-    out = root / f"tab-title-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "tab-bar-position = top",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 220",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "tab-title",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "tab-bar-position = top",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 220",
+            "window-height = 30",
+        ],
     )
     nested = out / "fixture" / "Repos" / "SPI-1" / "platform"
     nested.mkdir(parents=True, exist_ok=True)
@@ -18642,49 +18037,45 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
         cfg = position_out / "config"
         write_fixture_config(
             cfg,
-            "\n".join(
-                [
-                    "agent-server = full",
-                    *(["shell = /bin/sh", "login-shell = false", "shell-integration = false"]
-                      if platform.system() != "Windows" else []),
-                    "tab-bar = always",
-                    "tab-bar-position = top",
-                    "status-bar = off",
-                    "show-titlebar = true",
-                    f"title-at-bottom = {str(title_at_bottom).lower()}",
-                    "title-hide-sizetext = true",
-                    "icon-bell = false",
-                    "scrollbar = never",
-                    "padding-x = 8",
-                    "padding-y = 8",
-                    "handle-size = 1",
-                    "unfocused-split-opacity = 1.0",
-                    "inactive-color-offset = 1.0",
-                    "inactive-bg-color-offset = 1.0",
-                    # This scenario samples exact RGBA. `background-opacity`
-                    # defaults to 0.86 on macOS and Windows, which lands every
-                    # sampled pixel at alpha 219 instead of 255, so the grid
-                    # edge can never match its expected colour. docs/CONFIG.md
-                    # names these two keys as the way to get a fully opaque
-                    # window; the dimming keys above are not enough.
-                    "background-opacity = 1.0",
-                    "window-blur = false",
-                    "restore-session = false",
-                    "update-check = false",
-                    f"title-transmit-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['transmit']}",
-                    f"title-receive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['receive']}",
-                    f"title-inactive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['inactive']}",
-                    "title-transmit-fg-color = #ffffff",
-                    "title-receive-fg-color = #ffffff",
-                    "title-inactive-fg-color = #ffffff",
-                    f"background = {SPLIT_TITLEBAR_COLOR_HEX['grid']}",
-                    "foreground = #f4f4f4",
-                    "window-width = 240",
-                    "window-height = 60",
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
+            [
+                "agent-server = full",
+                *(["shell = /bin/sh", "login-shell = false", "shell-integration = false"]
+                  if platform.system() != "Windows" else []),
+                "tab-bar = always",
+                "tab-bar-position = top",
+                "status-bar = off",
+                "show-titlebar = true",
+                f"title-at-bottom = {str(title_at_bottom).lower()}",
+                "title-hide-sizetext = true",
+                "icon-bell = false",
+                "scrollbar = never",
+                "padding-x = 8",
+                "padding-y = 8",
+                "handle-size = 1",
+                "unfocused-split-opacity = 1.0",
+                "inactive-color-offset = 1.0",
+                "inactive-bg-color-offset = 1.0",
+                # This scenario samples exact RGBA. `background-opacity`
+                # defaults to 0.86 on macOS and Windows, which lands every
+                # sampled pixel at alpha 219 instead of 255, so the grid
+                # edge can never match its expected colour. docs/CONFIG.md
+                # names these two keys as the way to get a fully opaque
+                # window; the dimming keys above are not enough.
+                "background-opacity = 1.0",
+                "window-blur = false",
+                "restore-session = false",
+                "update-check = false",
+                f"title-transmit-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['transmit']}",
+                f"title-receive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['receive']}",
+                f"title-inactive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['inactive']}",
+                "title-transmit-fg-color = #ffffff",
+                "title-receive-fg-color = #ffffff",
+                "title-inactive-fg-color = #ffffff",
+                f"background = {SPLIT_TITLEBAR_COLOR_HEX['grid']}",
+                "foreground = #f4f4f4",
+                "window-width = 240",
+                "window-height = 60",
+            ],
         )
         run_evidence = run_split_titlebar_position(
             kettle,
@@ -18707,26 +18098,21 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
 
 
 def run_zoom_keybind(kettle: str, root: Path) -> Path:
-    out = root / f"zoom-keybind-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "font-size = 13",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "zoom-keybind",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "font-size = 13",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
 
     def font_size(geo: Dict[str, object]) -> float:
@@ -18812,34 +18198,22 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
     docs/TESTING.md for that half).
     """
 
-    out = root / f"alt-arrow-zoom-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "font-size = 13",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "alt-arrow-zoom",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "font-size = 13",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
-
-    def focused_pane(live: LiveKettle) -> int:
-        panes = live.json_ctl("list_panes").get("panes", [])
-        focused = [int(p["id"]) for p in panes if p.get("focused")]  # type: ignore[index]
-        if len(focused) != 1:
-            raise SystemExit(f"alt-arrow-zoom smoke: expected one focused pane: {panes}")
-        return focused[0]
 
     def dispatch(live: LiveKettle, label: str, key: str) -> Dict[str, object]:
         result = live.json_ctl("dispatch_keybind", {"logical": key, "mods": "alt"})
@@ -18881,7 +18255,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
             return out
 
-        first = focused_pane(live)
+        first = focused_pane(live, "alt-arrow-zoom")
         for key in ("left", "right", "up", "down"):
             result = dispatch(live, f"single-pane-{key}", key)
             expect_fallthrough(result, f"single pane Alt+{key}")
@@ -18895,30 +18269,30 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             time.sleep(0.1)
         else:
             raise SystemExit("alt-arrow-zoom smoke: split did not produce two panes")
-        second = focused_pane(live)
+        second = focused_pane(live, "alt-arrow-zoom")
         if second == first:
             raise SystemExit("alt-arrow-zoom smoke: split_right did not focus the new pane")
 
         result = dispatch(live, "split-left", "left")
         expect_dispatched(result, "unzoomed Alt+Left", "FocusLeft")
-        if focused_pane(live) != first:
+        if focused_pane(live, "alt-arrow-zoom") != first:
             raise SystemExit("alt-arrow-zoom smoke: Alt+Left did not focus the left pane")
         analysis["steps"].append({"label": "split-left", "dispatch": result})
 
         result = dispatch(live, "split-left-edge", "left")
         expect_fallthrough(result, "outer-edge Alt+Left")
-        if focused_pane(live) != first:
+        if focused_pane(live, "alt-arrow-zoom") != first:
             raise SystemExit("alt-arrow-zoom smoke: an outer-edge chord moved focus")
         analysis["steps"].append({"label": "split-left-edge", "dispatch": result})
 
         for zoom_action in ("toggle_zoom", "scaled_zoom"):
             live.json_ctl("perform_action", {"action": zoom_action})
             time.sleep(0.15)
-            zoomed_focus = focused_pane(live)
+            zoomed_focus = focused_pane(live, "alt-arrow-zoom")
             for key in ("left", "right", "up", "down"):
                 result = dispatch(live, f"{zoom_action}-{key}", key)
                 expect_fallthrough(result, f"{zoom_action} Alt+{key}")
-                if focused_pane(live) != zoomed_focus:
+                if focused_pane(live, "alt-arrow-zoom") != zoomed_focus:
                     raise SystemExit(
                         f"alt-arrow-zoom smoke: {zoom_action} Alt+{key} changed focus"
                     )
@@ -18929,7 +18303,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             time.sleep(0.15)
             result = dispatch(live, f"after-{zoom_action}-right", "right")
             expect_dispatched(result, f"after {zoom_action} Alt+Right", "FocusRight")
-            if focused_pane(live) != second:
+            if focused_pane(live, "alt-arrow-zoom") != second:
                 raise SystemExit(
                     f"alt-arrow-zoom smoke: leaving {zoom_action} did not restore focus moves"
                 )
@@ -19038,28 +18412,23 @@ def run_dock_menu(kettle: str, root: Path) -> Path:
     if platform.system() != "Darwin":
         raise SystemExit("dock-menu smoke: cannot run (macOS only)")
 
-    out = root / f"dock-menu-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "language = en",
-                "shell = /bin/sh",
-                "login-shell = false",
-                "shell-integration = false",
-                "window-title-format = Kettle Dock smoke fixture",
-                "text-renderer = grid",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "window-width = 90",
-                "window-height = 24",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "dock-menu",
+        [
+            "agent-server = full",
+            "language = en",
+            "shell = /bin/sh",
+            "login-shell = false",
+            "shell-integration = false",
+            "window-title-format = Kettle Dock smoke fixture",
+            "text-renderer = grid",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "window-width = 90",
+            "window-height = 24",
+        ],
     )
 
     def running_kettles() -> List[str]:
@@ -19320,22 +18689,19 @@ def run_line_edit_chords(kettle: str, root: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "text-renderer = grid",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "record = off",
-                "scrollback = 2000",
-                "window-width = 100",
-                "window-height = 30",
-                "search-case-sensitive = always",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "text-renderer = grid",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "record = off",
+            "scrollback = 2000",
+            "window-width = 100",
+            "window-height = 30",
+            "search-case-sensitive = always",
+        ],
     )
 
     # The word delete has to be the difference between a match and no match:
@@ -19467,10 +18833,12 @@ def _run_update_toast_fixture(kettle: str, out: Path, fixture: Path) -> Path:
     cfg = out / "config"
     write_fixture_config(
         cfg,
-        "agent-server = full\ntab-bar = always\nrestore-session = false\n"
-        "update-policy = notify\nupdate-check-interval-hours = 24\n"
-        "window-width = 100\nwindow-height = 24\nreduce-motion = on\n"
-        "shell = /bin/sh\nlogin-shell = false\nshell-integration = false\nask-before-closing = never\n"
+        [
+            "agent-server = full", "tab-bar = always", "restore-session = false",
+            "update-policy = notify", "update-check-interval-hours = 24",
+            "window-width = 100", "window-height = 24", "reduce-motion = on",
+            "shell = /bin/sh", "login-shell = false", "shell-integration = false", "ask-before-closing = never",
+        ],
     )
     env = {"XDG_CONFIG_HOME": str(xdg), "XDG_STATE_HOME": str(fixture / "state")}
     native_redock = (platform.system() == "Linux" and os.environ.get("DISPLAY")
@@ -19762,30 +19130,25 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
     source guard `the_block_cursor_makes_the_same_presentation_choice` covers
     the wiring instead.
     """
-    out = root / f"text-presentation-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = off",
-                "status-bar = off",
-                "scrollbar = never",
-                "restore-session = false",
-                "update-check = false",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                # The oracle reads exact channels, so the window has to be
-                # opaque; `background-opacity` defaults to 0.86 on macOS.
-                "background-opacity = 1.0",
-                "window-blur = false",
-                "window-width = 40",
-                "window-height = 10",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "text-presentation",
+        [
+            "agent-server = full",
+            "tab-bar = off",
+            "status-bar = off",
+            "scrollbar = never",
+            "restore-session = false",
+            "update-check = false",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            # The oracle reads exact channels, so the window has to be
+            # opaque; `background-opacity` defaults to 0.86 on macOS.
+            "background-opacity = 1.0",
+            "window-blur = false",
+            "window-width = 40",
+            "window-height = 10",
+        ],
     )
 
     bullet = "\u23fa"
@@ -19924,8 +19287,10 @@ def run_cpu_idle(kettle: str, out: Path) -> None:
     cfg = out / "cpu-idle.cfg"
     write_fixture_config(
         cfg,
-        "renderer = cpu\nrestore-session = false\nrecord = false\n"
-        "check-for-updates = false\nstatus-bar = off\ncursor-blink = false\n",
+        [
+            "renderer = cpu", "restore-session = false", "record = false",
+            "check-for-updates = false", "status-bar = off", "cursor-blink = false",
+        ],
     )
     log = out / "cpu-idle.log"
     with LiveKettle(
@@ -19981,30 +19346,25 @@ def run_steady_uploads(kettle: str, root: Path, screenshots_only: bool = False) 
     anywhere else a window that never gets focus fails the smoke rather than
     skipping what it came to check.
     """
-    out = root / f"steady-uploads-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "renderer = gpu",
-                "agent-server = full",
-                "restore-session = false",
-                "update-check = false",
-                "status-bar = off",
-                # A short interval gives phase B about ten blink edges.
-                "cursor-blink = true",
-                "cursor-blink-interval = 200",
-                "cursor-blink-timeout = 0",
-                # This counts the GPU blink's frames. On macOS an idle window
-                # would hand its blink to the window server and present none.
-                "macos-cursor-blink-layer = false",
-                "window-width = 100",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "steady-uploads",
+        [
+            "renderer = gpu",
+            "agent-server = full",
+            "restore-session = false",
+            "update-check = false",
+            "status-bar = off",
+            # A short interval gives phase B about ten blink edges.
+            "cursor-blink = true",
+            "cursor-blink-interval = 200",
+            "cursor-blink-timeout = 0",
+            # This counts the GPU blink's frames. On macOS an idle window
+            # would hand its blink to the window server and present none.
+            "macos-cursor-blink-layer = false",
+            "window-width = 100",
+            "window-height = 30",
+        ],
     )
     keys = ("frames_presented", "buffer_writes", "buffer_bytes", "texture_writes", "text_prepares",
             "skipped_writes", "mapped_writes", "chrome_prepares")
@@ -20187,33 +19547,6 @@ finally:
 """
 
 
-def macos_shift_arrow(key_code: int) -> None:
-    """Post one real Shift+Arrow press and release at the HID tap."""
-    import ctypes
-
-    core_graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-    core_foundation = ctypes.CDLL(
-        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-    )
-    core_graphics.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
-    core_graphics.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
-    core_graphics.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-    core_graphics.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-    core_graphics.CGPreflightPostEventAccess.restype = ctypes.c_bool
-    core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
-    if not core_graphics.CGPreflightPostEventAccess():
-        raise SystemExit("program-keys smoke: grant Accessibility access to the invoking terminal")
-    shift = 0x20000  # kCGEventFlagMaskShift
-    for down in (True, False):
-        event = core_graphics.CGEventCreateKeyboardEvent(None, key_code, down)
-        if not event:
-            raise SystemExit("program-keys smoke: CGEventCreateKeyboardEvent failed")
-        core_graphics.CGEventSetFlags(event, shift)
-        core_graphics.CGEventPost(0, event)
-        core_foundation.CFRelease(event)
-        time.sleep(0.05)
-
-
 ZOOMED_KEYS_RECORDER = r"""
 import os, sys, termios, tty
 
@@ -20321,22 +19654,17 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
     reach it as `CSI ? 997 ; 2 n` (light) or `; 1 n` (dark), once per flip.
     Claude Code's automatic theme follows Kettle this way.
     """
-    out = root / f"color-scheme-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "restore-session = false",
-                "update-check = false",
-                "theme = TokyoNight Night",
-                "light-theme = TokyoNight Day",
-                "dark-theme = TokyoNight Night",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "color-scheme",
+        [
+            "agent-server = full",
+            "restore-session = false",
+            "update-check = false",
+            "theme = TokyoNight Night",
+            "light-theme = TokyoNight Day",
+            "dark-theme = TokyoNight Night",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(COLOR_SCHEME_RECORDER)
@@ -20408,16 +19736,13 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
     cfg = fixture / "config"
     write_fixture_config(
         cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "language = en",
-                "restore-session = false",
-                "update-check = false",
-                "theme = TokyoNight Night",
-            ]
-        )
-        + "\n"
+        [
+            "agent-server = full",
+            "language = en",
+            "restore-session = false",
+            "update-check = false",
+            "theme = TokyoNight Night",
+        ],
     )
 
     def theme(live: LiveKettle) -> str:
@@ -20573,13 +19898,10 @@ def run_remote_links(kettle: str, root: Path) -> Path:
     checked is that no confirmation comes up. tmux runs on a private server
     socket that the smoke kills when it finishes, never the owner's server.
     """
-    out = root / f"remote-links-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(["agent-server = full", "restore-session = false", "update-check = false"])
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "remote-links",
+        ["agent-server = full", "restore-session = false", "update-check = false"],
     )
     missing = f"/tmp/kettle-links-smoke-{os.getpid()}/nothing.txt"
     tmux = shutil.which("tmux")
@@ -20764,13 +20086,10 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
     write. Other hosts require a disposable display's isolated clipboard.
     """
     require_isolated_clipboard("raw-paste", isolated_clipboard)
-    out = root / f"raw-paste-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(["agent-server = full", "restore-session = false", "update-check = false"])
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "raw-paste",
+        ["agent-server = full", "restore-session = false", "update-check = false"],
     )
     markers = ("KETTLE_RAW_PASTE_ONE", "KETTLE_RAW_PASTE_TWO")
     text = "".join(f"printf '\\n%s\\n' {m}\n" for m in markers)
@@ -20845,12 +20164,8 @@ def recorder_path_quoting_selftest() -> None:
                 patch.object(platform, "system", return_value="Linux"),
                 patch.object(time, "sleep"),
             ):
-                try:
+                with expect_error(Started, "recorder was not launched"):
                     scenario("kettle", root)
-                except Started:
-                    pass
-                else:
-                    raise AssertionError("recorder was not launched")
             out = next(root.iterdir())
             assert shlex.split(live.command) == ["python3", str(out / "recorder.py"), str(out / "recorded.bin")]
 
@@ -20866,23 +20181,18 @@ def run_program_keys(kettle: str, root: Path) -> Path:
     split. Once it drops both modes, Shift+Left resizes the split again and no
     byte reaches it. Codex answers a queued question with exactly this key.
     """
-    out = root / f"program-keys-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "program-keys",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(PROGRAM_KEYS_RECORDER)
@@ -20895,13 +20205,6 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         if len(hits) != 1:
             raise SystemExit(f"program-keys smoke: expected one focused pane: {panes}")
         return hits[0]
-
-    def wait_screen(live: LiveKettle, pane: object, needle: str) -> None:
-        deadline = time.monotonic() + 15.0
-        while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
-            if time.monotonic() > deadline:
-                raise SystemExit(f"program-keys smoke: never saw {needle!r}")
-            time.sleep(0.1)
 
     def dispatch(live: LiveKettle, label: str) -> Dict[str, object]:
         result = live.json_ctl("dispatch_keybind", {"logical": "left", "mods": "shift"})
@@ -20923,13 +20226,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
     native = platform.system() == "Darwin"
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         if native:
-            focus_live_kettle_window(live)
-            deadline = time.monotonic() + 10.0
-            while live.json_ctl("ui_geometry").get("window_focused") is not True:
-                if time.monotonic() > deadline:
-                    live.screenshot(out / "focus-failed.png")
-                    raise SystemExit("program-keys smoke: the window never took focus")
-                time.sleep(0.1)
+            focus_native_window(live, out, "program-keys")
         live.json_ctl("perform_action", {"action": "split_right"})
         deadline = time.monotonic() + 10.0
         while len(live.json_ctl("list_panes").get("panes", [])) != 2:
@@ -20939,7 +20236,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         time.sleep(1.0)
         pane = focused(live).get("id")
         live.ctl("send_text", params={"pane": pane, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_screen(live, pane, "RECORDING-OWNED")
+        wait_for_pane_text(live, pane, "RECORDING-OWNED", "program-keys")
         time.sleep(0.3)
 
         owned = dispatch(live, "owned")
@@ -20949,7 +20246,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         if native:
             require_window_focus(live, "owned")
             before = cols(live)
-            macos_shift_arrow(123)
+            macos_chord(123, 0x20000, "program-keys smoke")  # Shift+Left
             time.sleep(0.8)
             recorded = log.read_bytes()
             after = cols(live)
@@ -20960,7 +20257,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
                 raise SystemExit(f"program-keys smoke: the split moved while the program owned the key: {before} -> {after}")
 
         live.ctl("send_text", params={"pane": pane, "text": "p"})
-        wait_screen(live, pane, "RECORDING-PLAIN")
+        wait_for_pane_text(live, pane, "RECORDING-PLAIN", "program-keys")
         time.sleep(0.3)
         plain = dispatch(live, "plain")
         if plain.get("dispatched") is not True or plain.get("action") != "ResizeLeft":
@@ -20970,7 +20267,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             require_window_focus(live, "plain")
             marker = len(log.read_bytes())
             before = cols(live)
-            macos_shift_arrow(123)
+            macos_chord(123, 0x20000, "program-keys smoke")  # Shift+Left
             time.sleep(0.8)
             after = cols(live)
             tail = log.read_bytes()[marker:]
@@ -20999,23 +20296,18 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
     again (and do nothing). `Ctrl+Shift+X`, the way out of zoom, is always
     Kettle's. The control route never writes PTY bytes.
     """
-    out = root / f"zoomed-layout-keys-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 120",
-                "window-height = 30",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "zoomed-layout-keys",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 120",
+            "window-height = 30",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(ZOOMED_KEYS_RECORDER)
@@ -21035,23 +20327,9 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             ):
                 focus_chords.append((key, mods, action))
 
-    def focused(live: LiveKettle) -> object:
-        panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
-        hits = [p.get("id") for p in panes if p.get("focused")]
-        if len(hits) != 1:
-            raise SystemExit(f"zoomed-layout-keys smoke: expected one focused pane: {panes}")
-        return hits[0]
-
     def visible_panes(live: LiveKettle) -> int:
         # The active tab's visible layout: one pane while zoomed.
         return len(live.json_ctl("ui_geometry").get("panes", []))  # type: ignore[arg-type]
-
-    def wait_screen(live: LiveKettle, pane: object, needle: str) -> None:
-        deadline = time.monotonic() + 15.0
-        while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
-            if time.monotonic() > deadline:
-                raise SystemExit(f"zoomed-layout-keys smoke: never saw {needle!r}")
-            time.sleep(0.1)
 
     steps: List[Dict[str, object]] = []
 
@@ -21072,13 +20350,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
 
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         if macos:
-            focus_live_kettle_window(live)
-            deadline = time.monotonic() + 10.0
-            while live.json_ctl("ui_geometry").get("window_focused") is not True:
-                if time.monotonic() > deadline:
-                    live.screenshot(out / "focus-failed.png")
-                    raise SystemExit("zoomed-layout-keys smoke: the window never took focus")
-                time.sleep(0.1)
+            focus_native_window(live, out, "zoomed-layout-keys")
         live.json_ctl("perform_action", {"action": "split_right"})
         deadline = time.monotonic() + 10.0
         while visible_panes(live) != 2:
@@ -21086,9 +20358,9 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
                 raise SystemExit("zoomed-layout-keys smoke: the split never appeared")
             time.sleep(0.1)
         time.sleep(1.0)
-        owner = focused(live)
+        owner = focused_pane(live, "zoomed-layout-keys")
         live.ctl("send_text", params={"pane": owner, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_screen(live, owner, "ZOOMKEYS-KITTY")
+        wait_for_pane_text(live, owner, "ZOOMKEYS-KITTY", "zoomed-layout-keys")
         time.sleep(0.3)
 
         # Unzoomed, the owner is the right pane: the cycling chords and the
@@ -21098,16 +20370,16 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
         for key, mods, action in focus_chords:
             result = dispatch(live, f"split-{mods}-{key}", key, mods)
             if key in ("right", "up", "down"):
-                if result.get("terminal_fallthrough") is not True or focused(live) != owner:
+                if result.get("terminal_fallthrough") is not True or focused_pane(live, "zoomed-layout-keys") != owner:
                     raise SystemExit(f"zoomed-layout-keys smoke: edge {mods}+{key} must reach the program: {result}")
                 continue
             if result.get("dispatched") is not True or result.get("action") != action:
                 raise SystemExit(f"zoomed-layout-keys smoke: unzoomed {mods}+{key} must run {action}: {result}")
-            if focused(live) != owner:
+            if focused_pane(live, "zoomed-layout-keys") != owner:
                 live.json_ctl("perform_action", {"action": "focus_next"})
-                if focused(live) != owner:
+                if focused_pane(live, "zoomed-layout-keys") != owner:
                     live.json_ctl("perform_action", {"action": "focus_prev"})
-            if focused(live) != owner:
+            if focused_pane(live, "zoomed-layout-keys") != owner:
                 raise SystemExit("zoomed-layout-keys smoke: could not return focus to the owner")
 
         live.json_ctl("perform_action", {"action": "toggle_zoom"})
@@ -21122,7 +20394,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             result = dispatch(live, f"zoomed-kitty-{mods}-{key}", key, mods)
             if result.get("terminal_fallthrough") is not True or result.get("dispatched") is not False:
                 raise SystemExit(f"zoomed-layout-keys smoke: zoomed {mods}+{key} must reach the program: {result}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit(f"zoomed-layout-keys smoke: zoomed {mods}+{key} changed focus or zoom")
 
         # The owner's report: Codex in a zoomed split shows "shift+← to
@@ -21135,13 +20407,13 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             if live.json_ctl("ui_geometry").get("window_focused") is not True:
                 raise SystemExit("zoomed-layout-keys smoke: zoomed Shift+Left: the window lost focus")
             marker = len(log.read_bytes())
-            macos_shift_arrow(123)
+            macos_chord(123, 0x20000, "zoomed-layout-keys smoke")  # Shift+Left
             time.sleep(0.8)
             got = log.read_bytes()[marker:]
             steps.append({"label": "zoomed-kitty-shift-left-native", "recorded": got.hex()})
             if b"\x1b[1;2D" not in got:
                 raise SystemExit(f"zoomed-layout-keys smoke: a real Shift+Left never reached the program: {got!r}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit("zoomed-layout-keys smoke: a native Shift+Left changed focus or zoom")
 
         if macos:
@@ -21151,19 +20423,19 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             steps.append({"label": "zoomed-kitty-native", "recorded": got.hex()})
             if not re.search(rb"\x1b\[110(:78)?;6u", got):
                 raise SystemExit(f"zoomed-layout-keys smoke: Ctrl+Shift+N never reached the program: {got!r}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit("zoomed-layout-keys smoke: a native Ctrl+Shift+N changed focus or zoom")
 
         # Zoomed, legacy encoding: the chords would arrive as other keys, so
         # they stay Kettle's, and do nothing.
         live.ctl("send_text", params={"pane": owner, "text": "l"})
-        wait_screen(live, owner, "ZOOMKEYS-LEGACY")
+        wait_for_pane_text(live, owner, "ZOOMKEYS-LEGACY", "zoomed-layout-keys")
         time.sleep(0.3)
         for key, mods, action in focus_chords:
             result = dispatch(live, f"zoomed-legacy-{mods}-{key}", key, mods)
             if result.get("terminal_fallthrough") is not False or result.get("action") != action:
                 raise SystemExit(f"zoomed-layout-keys smoke: legacy {mods}+{key} must stay Kettle's: {result}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit(f"zoomed-layout-keys smoke: legacy {mods}+{key} changed focus or zoom")
 
         if macos:
@@ -21173,7 +20445,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             steps.append({"label": "zoomed-legacy-native", "recorded": got.hex()})
             if got:
                 raise SystemExit(f"zoomed-layout-keys smoke: legacy Ctrl+Shift+N leaked bytes: {got!r}")
-            if focused(live) != owner or visible_panes(live) != 1:
+            if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit("zoomed-layout-keys smoke: legacy Ctrl+Shift+N changed focus or zoom")
 
         # The way out of zoom is always Kettle's.
@@ -21199,43 +20471,24 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
     (`CSI I`), zooming changes nothing, and a new tab and coming back report
     out and in again. Each change is reported exactly once.
     """
-    out = root / f"pane-focus-reports-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "pane-focus-reports",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
     recorder = out / "recorder.py"
     recorder.write_text(FOCUS_REPORTS_RECORDER)
     log = out / "recorded.bin"
     log.write_bytes(b"")
     steps: List[Dict[str, object]] = []
-
-    def focused(live: LiveKettle) -> object:
-        panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
-        hits = [p.get("id") for p in panes if p.get("focused")]
-        if len(hits) != 1:
-            raise SystemExit(f"pane-focus-reports smoke: expected one focused pane: {panes}")
-        return hits[0]
-
-    def wait_screen(live: LiveKettle, pane: object, needle: str) -> None:
-        deadline = time.monotonic() + 15.0
-        while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
-            if time.monotonic() > deadline:
-                raise SystemExit(f"pane-focus-reports smoke: never saw {needle!r}")
-            time.sleep(0.1)
 
     def step(live: LiveKettle, label: str, action: str, expected: bytes) -> None:
         marker = len(log.read_bytes())
@@ -21254,23 +20507,17 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
             if time.monotonic() > deadline:
                 if platform.system() != "Darwin":
                     raise SystemExit("pane-focus-reports smoke: the window never took focus")
-                focus_live_kettle_window(live)
-                deadline = time.monotonic() + 10.0
-                while live.json_ctl("ui_geometry").get("window_focused") is not True:
-                    if time.monotonic() > deadline:
-                        live.screenshot(out / "focus-failed.png")
-                        raise SystemExit("pane-focus-reports smoke: the window never took focus")
-                    time.sleep(0.1)
+                focus_native_window(live, out, "pane-focus-reports")
                 break
             time.sleep(0.1)
-        first = focused(live)
+        first = focused_pane(live, "pane-focus-reports")
         live.ctl("send_text", params={"pane": first, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_screen(live, first, "FOCUSREC-READY")
+        wait_for_pane_text(live, first, "FOCUSREC-READY", "pane-focus-reports")
         time.sleep(0.5)
         log.write_bytes(b"")
         step(live, "split away", "split_right", b"\x1b[O")
         step(live, "focus back", "focus_prev", b"\x1b[I")
-        if focused(live) != first:
+        if focused_pane(live, "pane-focus-reports") != first:
             raise SystemExit("pane-focus-reports smoke: focus_prev did not return to the recorder")
         step(live, "zoom", "toggle_zoom", b"")
         step(live, "unzoom", "toggle_zoom", b"")
@@ -21319,29 +20566,24 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
     keystroke or menu call would schedule the resize this test is trying to
     catch the absence of, and the whole thing would pass against the bug.
     """
-    out = root / f"split-exit-resize-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                # A split gives every pane a titlebar and a single pane has
-                # none, so the survivor only returns to its exact starting rows
-                # if the inset is given back too.
-                "show-titlebar = true",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 40",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "split-exit-resize",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            # A split gives every pane a titlebar and a single pane has
+            # none, so the survivor only returns to its exact starting rows
+            # if the inset is given back too.
+            "show-titlebar = true",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 40",
+        ],
     )
 
     def panes_of(live: LiveKettle) -> List[Dict[str, object]]:
@@ -21509,26 +20751,21 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
     which fails the moment the per-event rounding is reintroduced. This
     scenario's job is to prove the whole live path is wired up.
     """
-    out = root / f"touchpad-scroll-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
-        "\n".join(
-            [
-                "agent-server = full",
-                "tab-bar = always",
-                "status-bar = off",
-                "restore-session = false",
-                "update-check = false",
-                "font-size = 13",
-                "background = #101010",
-                "foreground = #f4f4f4",
-                "window-width = 100",
-                "window-height = 28",
-            ]
-        )
-        + "\n"
+    out, cfg = smoke_fixture(
+        root,
+        "touchpad-scroll",
+        [
+            "agent-server = full",
+            "tab-bar = always",
+            "status-bar = off",
+            "restore-session = false",
+            "update-check = false",
+            "font-size = 13",
+            "background = #101010",
+            "foreground = #f4f4f4",
+            "window-width = 100",
+            "window-height = 28",
+        ],
     )
 
     # One real gesture's worth of motion: ~0.08 of a detent per event, which is
@@ -21748,49 +20985,42 @@ def main() -> int:
             print("repository provenance timeout probe handshake failed", file=sys.stderr)
             return 2
         return _repository_provenance_timeout_probe(sys.argv[2:])
+    smokes: Dict[str, Callable[..., Path]] = {
+        "tab-title": run_tab_title,
+        "tearoff": run_tearoff,
+        "split-titlebar": run_split_titlebar,
+        "split-exit-resize": run_split_exit_resize,
+        "program-keys": run_program_keys,
+        "color-scheme": run_color_scheme,
+        "theme-picker": run_theme_picker,
+        "remote-links": run_remote_links,
+        "raw-paste": run_raw_paste,
+        "steady-uploads": run_steady_uploads,
+        "text-presentation": run_text_presentation,
+        "update-toast": run_update_toast,
+        "zoom-keybind": run_zoom_keybind,
+        "line-edit-chords": run_line_edit_chords,
+        "alt-arrow-zoom": run_alt_arrow_zoom,
+        "zoomed-layout-keys": run_zoomed_layout_keys,
+        "pane-focus-reports": run_pane_focus_reports,
+        "search-selection": run_search_selection,
+        "bell-flash": run_bell_flash,
+        "default-window-size": run_default_window_size,
+        "dock-menu": run_dock_menu,
+        "underline": run_underline,
+        "agent-tui": run_agent_tui,
+        "search-history": run_search_history,
+        "image-paste-receipt": run_image_paste_receipt,
+        "video-paste-receipt": run_video_paste_receipt,
+        "interaction": run_interaction,
+        "selection-autoscroll": run_selection_autoscroll,
+        "hover-wheel": run_hover_wheel,
+        "window-app-id": run_window_app_id,
+        "window-close-isolation": run_window_close_isolation,
+        "touchpad-scroll": run_touchpad_scroll,
+    }
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "case",
-        choices=[
-            "tabbar",
-            "tab-title",
-            "tearoff",
-            "split-titlebar",
-            "split-exit-resize",
-            "program-keys",
-            "color-scheme",
-            "theme-picker",
-            "remote-links",
-            "raw-paste",
-            "steady-uploads",
-            "text-presentation",
-            "update-toast",
-            "update-chip",
-            "zoom-keybind",
-            "line-edit-chords",
-            "alt-arrow-zoom",
-            "zoomed-layout-keys",
-            "pane-focus-reports",
-            "search-selection",
-            "bell-flash",
-            "default-window-size",
-            "dock-menu",
-            "underline",
-            "agent-tui",
-            "search-history",
-            "image-paste-receipt",
-            "video-paste-receipt",
-            "interaction",
-            "selection-autoscroll",
-            "hover-wheel",
-            "window-app-id",
-            "window-close-isolation",
-            "touchpad-scroll",
-            "session-check",
-            "self-test",
-            "all",
-        ],
-    )
+    parser.add_argument("case", choices=[*smokes, "session-check", "self-test"])
     kettle_source = parser.add_mutually_exclusive_group()
     kettle_source.add_argument(
         "--kettle", default=os.environ.get("KETTLE_BIN", "kettle")
@@ -21855,15 +21085,15 @@ def main() -> int:
         action="store_true",
         help=(
             "confirm a disposable desktop for clipboard-replacing cases: "
-            "interaction, search-selection, image/video receipts, all, and "
-            "raw-paste outside macOS; macOS raw-paste preserves captured formats"
+            "interaction, search-selection, image/video receipts, and raw-paste "
+            "outside macOS; macOS raw-paste preserves captured formats"
         ),
     )
     args = parser.parse_args()
 
     clipboard_cases = {
         "interaction", "search-selection", "image-paste-receipt",
-        "video-paste-receipt", "raw-paste", "all",
+        "video-paste-receipt", "raw-paste",
     }
     if args.isolated_clipboard and args.case not in clipboard_cases:
         parser.error("--isolated-clipboard applies only to clipboard-replacing cases")
@@ -21908,122 +21138,31 @@ def main() -> int:
         root.mkdir(parents=True, exist_ok=True)
     else:
         root = create_default_diagnostic_root()
-    if args.case in ("tabbar", "all"):
-        out = run_tabbar(args.kettle, root)
-        print(f"tabbar-click smoke: OK artifacts={out}")
-    if args.case in ("tab-title", "all"):
-        out = run_tab_title(args.kettle, root)
-        print(f"tab-title smoke: OK artifacts={out}")
-    if args.case in ("tearoff", "all"):
-        out = run_tearoff(args.kettle, root)
-        print(f"tearoff smoke: OK artifacts={out}")
-    if args.case in ("split-titlebar", "all"):
-        out = run_split_titlebar(args.kettle, root)
-        print(f"split-titlebar smoke: OK artifacts={out}")
-    if args.case in ("text-presentation", "all"):
-        if platform.system() == "Windows":
-            print("text-presentation smoke: skipped (no `sh` on native Windows)")
-        else:
-            out = run_text_presentation(args.kettle, root)
-            print(f"text-presentation smoke: OK artifacts={out}")
-    if args.case in ("update-toast", "update-chip", "all"):
-        if platform.system() == "Windows":
-            print("update-toast smoke: skipped (Unix cache-lock fixture)")
-        else:
-            out = run_update_toast(args.kettle, root)
-            print(f"update-toast smoke: OK artifacts={out}")
-    if args.case in ("split-exit-resize", "all"):
-        out = run_split_exit_resize(args.kettle, root)
-        print(f"split-exit-resize smoke: OK artifacts={out}")
-    if args.case in ("steady-uploads", "all"):
-        out = run_steady_uploads(args.kettle, root, args.screenshots_only)
-        if sys.platform.startswith("linux"):
-            run_cpu_idle(args.kettle, out)
-        print(f"steady-uploads smoke: OK artifacts={out}")
-    if args.case in ("program-keys", "all"):
-        out = run_program_keys(args.kettle, root)
-        print(f"program-keys smoke: OK artifacts={out}")
-    if args.case in ("color-scheme", "all"):
-        out = run_color_scheme(args.kettle, root)
-        print(f"color-scheme smoke: OK artifacts={out}")
-    if args.case in ("theme-picker", "all"):
-        out = run_theme_picker(args.kettle, root)
-        print(f"theme-picker smoke: OK artifacts={out}")
-    if args.case in ("remote-links", "all"):
-        out = run_remote_links(args.kettle, root)
-        print(f"remote-links smoke: OK artifacts={out}")
-    if args.case in ("raw-paste", "all"):
-        out = run_raw_paste(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"raw-paste smoke: OK artifacts={out}")
-    if args.case in ("zoom-keybind", "all"):
-        out = run_zoom_keybind(args.kettle, root)
-        print(f"zoom-keybind smoke: OK artifacts={out}")
-    if args.case in ("line-edit-chords", "all"):
-        out = run_line_edit_chords(args.kettle, root)
-        print(f"line-edit-chords smoke: OK artifacts={out}")
-    if args.case in ("alt-arrow-zoom", "all"):
-        out = run_alt_arrow_zoom(args.kettle, root)
-        print(f"alt-arrow-zoom smoke: OK artifacts={out}")
-    if args.case in ("zoomed-layout-keys", "all"):
-        out = run_zoomed_layout_keys(args.kettle, root)
-        print(f"zoomed-layout-keys smoke: OK artifacts={out}")
-    if args.case in ("pane-focus-reports", "all"):
-        out = run_pane_focus_reports(args.kettle, root)
-        print(f"pane-focus-reports smoke: OK artifacts={out}")
-    # macOS-only and driven through the real Dock via accessibility, so it is
-    # deliberately out of "all".
-    if args.case == "dock-menu":
-        out = run_dock_menu(args.kettle, root)
-        print(f"dock-menu smoke: OK artifacts={out}")
-    if args.case in ("underline", "all"):
+    if platform.system() == "Windows" and args.case == "text-presentation":
+        print("text-presentation smoke: skipped (no `sh` on native Windows)")
+        return 0
+    if platform.system() == "Windows" and args.case == "update-toast":
+        print("update-toast smoke: skipped (Unix cache-lock fixture)")
+        return 0
+    if args.case == "underline":
         missing = missing_commands("git", "delta", "less")
         if missing:
             raise SystemExit(
                 "underline-scroll smoke: cannot run "
                 f"({', '.join(missing)} not found)"
             )
-        else:
-            out = run_underline(args.kettle, root)
-            print(f"underline-scroll smoke: OK artifacts={out}")
-    if args.case in ("agent-tui", "all"):
+    if args.case == "steady-uploads":
+        out = run_steady_uploads(args.kettle, root, args.screenshots_only)
+        if sys.platform.startswith("linux"):
+            run_cpu_idle(args.kettle, out)
+    elif args.case == "agent-tui":
         out = run_agent_tui(args.kettle, root, shell_target)
-        print(f"agent-tui smoke: OK artifacts={out}")
-    if args.case in ("search-history", "all"):
-        out = run_search_history(args.kettle, root)
-        print(f"search-history smoke: OK artifacts={out}")
-    if args.case in ("search-selection", "all"):
-        out = run_search_selection(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"search-selection smoke: OK artifacts={out}")
-    if args.case in ("bell-flash", "all"):
-        out = run_bell_flash(args.kettle, root)
-        print(f"bell-flash smoke: OK artifacts={out}")
-    if args.case in ("default-window-size", "all"):
-        out = run_default_window_size(args.kettle, root)
-        print(f"default-window-size smoke: OK artifacts={out}")
-    if args.case == "image-paste-receipt":
-        out = run_image_paste_receipt(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"image-paste-receipt smoke: OK artifacts={out}")
-    if args.case == "video-paste-receipt":
-        out = run_video_paste_receipt(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"video-paste-receipt smoke: OK artifacts={out}")
-    if args.case in ("interaction", "all"):
-        out = run_interaction(args.kettle, root, isolated_clipboard=args.isolated_clipboard)
-        print(f"interaction smoke: OK artifacts={out}")
-    if args.case == "selection-autoscroll":
-        out = run_selection_autoscroll(args.kettle, root)
-        print(f"selection-autoscroll smoke: OK artifacts={out}")
-    if args.case == "hover-wheel":
-        out = run_hover_wheel(args.kettle, root)
-        print(f"hover-wheel smoke: OK artifacts={out}")
-    if args.case == "window-close-isolation":
-        out = run_window_close_isolation(args.kettle, root)
-        print(f"window-close-isolation smoke: OK artifacts={out}")
-    if args.case == "window-app-id":
-        out = run_window_app_id(args.kettle, root)
-        print(f"window-app-id smoke: OK artifacts={out}")
-    if args.case in ("touchpad-scroll", "all"):
-        out = run_touchpad_scroll(args.kettle, root)
-        print(f"touchpad-scroll smoke: OK artifacts={out}")
+    elif args.case in clipboard_cases:
+        out = smokes[args.case](args.kettle, root, isolated_clipboard=args.isolated_clipboard)
+    else:
+        out = smokes[args.case](args.kettle, root)
+    label = "underline-scroll" if args.case == "underline" else args.case
+    print(f"{label} smoke: OK artifacts={out}")
     return 0
 
 

@@ -169,12 +169,7 @@ fn copied_paths_lose_one_pair_of_quotes() {
 #[test]
 fn shift_right_click_and_lane_actions_are_wired() {
     let src = production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     assert!(src.contains(
         "if ws.mods.shift_key()\n                        && self.pointer_on_selection(ws, area) == Some(false)\n                        && self.extend_selection_to_cursor(ws, area, bcode)"
     ));
@@ -339,11 +334,7 @@ fn www_hints_are_normalized_only_for_opening() {
         assert!(kettle_core::links::is_safe_url(target));
     }
     let src = production_source();
-    let open = src
-        .split("fn open_pane_link(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("pane link opener");
+    let open = kettle_test_support::method_body(&src, "open_pane_link");
     let normalized = open
         .find("normalize_url(uri)")
         .expect("normalize the target");
@@ -378,18 +369,10 @@ fn shift_swaps_open_and_copy() {
     // Shift is the modifier, not the letter's case, so Caps Lock is not
     // Shift; the target's own pane, boundary and remoteness decide.
     let src = production_source();
-    let handler = src
-        .split("fn hint_key(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("hint key handler");
+    let handler = kettle_test_support::method_body(&src, "hint_key");
     assert!(handler.contains("let alternate = ws.mods.shift_key();"));
     assert!(!handler.contains("is_ascii_uppercase"));
-    let act = src
-        .split("fn act_hint(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("act_hint");
+    let act = kettle_test_support::method_body(&src, "act_hint");
     for needle in [
         "ws.mux.panes.get(&h.pane)",
         "pane.map(pane_path_origin)",
@@ -704,11 +687,7 @@ fn terminal_links_open_through_their_pane() {
         );
     }
     // A Lua handler's rewritten target meets the same pane gate.
-    let open_url = src
-        .split("fn open_url(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("open_url");
+    let open_url = kettle_test_support::method_body(&src, "open_url");
     let safe = open_url
         .find("if !kettle_core::links::is_safe_url(target)")
         .expect("the rewrite safety check");
@@ -757,11 +736,7 @@ fn terminal_links_open_through_their_pane() {
     assert!(src.contains(
         "self.ctl_driving = true;\n                    self.handle_ctl_request(ws, event_loop, conn_id, *request, reply);\n                    self.ctl_driving = false;"
     ));
-    let pull = src
-        .split("fn pull_preview(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("pull_preview");
+    let pull = kettle_test_support::method_body(&src, "pull_preview");
     let refused = pull
         .find("if self.ctl_driving {")
         .expect("the control refusal");
@@ -776,11 +751,7 @@ fn terminal_links_open_through_their_pane() {
         "pull_preview is the one place the witness is made"
     );
     // A lane is measured in its pane's own tab, which need not be showing.
-    let show = src
-        .split("fn show_media_item(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("show_media_item");
+    let show = kettle_test_support::method_body(&src, "show_media_item");
     assert!(show.contains(".partition_of(pane, self.area(ws), self.layout_style(ws))"));
     assert!(!show.contains("self.pane_partition("));
 }

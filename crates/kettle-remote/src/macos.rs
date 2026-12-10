@@ -299,8 +299,8 @@ fn same_user(pid: libc::c_int) -> bool {
     if written != size {
         return false;
     }
-    // SAFETY: libproc filled the whole struct; geteuid has no preconditions.
-    unsafe { info.assume_init().pbi_uid == libc::geteuid() }
+    // SAFETY: libproc filled the whole struct.
+    unsafe { info.assume_init() }.pbi_uid == rustix::process::geteuid().as_raw()
 }
 
 /// One same-user process's complete argv, for [`super::process_argv`].
@@ -699,8 +699,7 @@ mod tests {
     fn another_users_process_is_unavailable_not_incomplete() {
         // launchd is root's and its argv is unreadable to us; the walk must
         // still publish rather than hold the previous snapshot forever.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if rustix::process::geteuid().as_raw() == 0 {
             eprintln!("skipped: root can read launchd's argv");
             return;
         }

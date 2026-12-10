@@ -657,11 +657,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         "success, rejection, and a disappearing target must all consume the one-shot preview"
     );
 
-    let show = source
-        .split("fn show_media_paste_receipt(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("image receipt gate");
+    let show = kettle_test_support::method_body(&source, "show_media_paste_receipt");
     for gate in [
         "paths.len() == 1",
         "if !accepted_by_receipt_pane",
@@ -708,11 +704,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         .nth(1)
         .and_then(|rest| rest.split("Response::ok(").next())
         .expect("ui_geometry receipt projection");
-    let wait = source
-        .split("fn about_to_wait_inner(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("about_to_wait receipt cleanup");
+    let wait = kettle_test_support::method_body(&source, "about_to_wait_inner");
     assert!(
         wait.contains("!ws.mux.panes.contains_key(&receipt.pane_id)")
             && wait.contains("ws.media_paste_receipt = None;")
@@ -753,11 +745,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         2,
         "GPU recovery backoff must not postpone pending receipt cleanup"
     );
-    let ready = source
-        .split("fn user_event_inner(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("user event handler")
+    let ready = kettle_test_support::method_body(&source, "user_event_inner")
         .split("UserEvent::VideoPreviewReady {")
         .nth(1)
         .and_then(|rest| rest.split("UserEvent::Wakeup").next())
@@ -768,11 +756,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         "a worker reply goes through the window's expiry-checked finish"
     );
 
-    let ctl_press = source
-        .split("fn ctl_mouse_press(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("ctl mouse press body");
+    let ctl_press = kettle_test_support::method_body(&source, "ctl_mouse_press");
     assert!(
         ctl_press.contains("activate_media_paste_receipt_at("),
         "synthetic presses must not click through receipt chrome"
@@ -782,33 +766,21 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         "ctl presses must not invent native scrollbar semantics ahead of terminal input"
     );
 
-    let ctl_move = source
-        .split("fn ctl_mouse_move(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("ctl mouse move body");
+    let ctl_move = kettle_test_support::method_body(&source, "ctl_mouse_move");
     assert!(
         ctl_move.contains("update_media_paste_receipt_hover(ws)")
             && !ctl_move.contains("sync_cursor_icon"),
         "synthetic motion may expand the receipt but must not retarget native chrome hover or the OS cursor"
     );
 
-    let hit_test = source
-        .split("fn media_paste_receipt_geometry(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("receipt hit-test projection");
+    let hit_test = kettle_test_support::method_body(&source, "media_paste_receipt_geometry");
     assert!(
         hit_test.contains("self.media_paste_receipt_projection(ws)?")
             && !hit_test.contains("self.overlay("),
         "receipt hit-testing must project only the receipt and completion, never all window chrome"
     );
 
-    let activation = source
-        .split("fn activate_media_paste_receipt_at(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("receipt activation body");
+    let activation = kettle_test_support::method_body(&source, "activate_media_paste_receipt_at");
     assert!(
         activation.contains("receipt.right_gutter > 0.0")
             && activation.contains("pane_x + pane_w - receipt.right_gutter")
@@ -819,11 +791,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
             && activation.contains("self.open_media_paste_receipt(ws)"),
         "receipt activation must preserve the scrollbar, consume covered clicks, and honor its primary actions"
     );
-    let open = source
-        .split("fn open_media_paste_receipt(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("shared receipt open body");
+    let open = kettle_test_support::method_body(&source, "open_media_paste_receipt");
     assert!(
         open.contains("ws.mux.active_focus() == Some(receipt.pane_id)")
             && open.contains("MediaPasteReceiptKind::Image")
@@ -832,37 +800,21 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
             && open.contains("NotifyTitleImagePreviewUnavailable"),
         "only a retained image may open, after rechecking pane and file identity"
     );
-    let accessibility = source
-        .split("fn handle_accessibility_action(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("accessibility action body");
+    let accessibility = kettle_test_support::method_body(&source, "handle_accessibility_action");
     assert!(
         accessibility.contains("|(receipt, _)| receipt.openable")
             && accessibility.contains("self.open_media_paste_receipt(ws)")
             && accessibility.contains("ws.media_paste_receipt.take().is_some()"),
         "assistive clicks must open retained images and dismiss non-openable video receipts"
     );
-    let input_dismiss = source
-        .split("fn dismiss_media_paste_receipt_on_input(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("receipt input dismissal body");
+    let input_dismiss = kettle_test_support::method_body(&source, "dismiss_media_paste_receipt_on_input");
     assert!(
         input_dismiss.contains("Self::take_media_paste_receipt_on_input(ws)")
             && source.contains("Self::dismiss_media_paste_receipt_on_input(ws);"),
         "later input must remove a receipt whose command-line claim may be stale"
     );
-    let terminal_input = source
-        .split("fn write_terminal_input(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("terminal input body");
-    let broadcast_input = source
-        .split("fn broadcast_input(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("broadcast input body");
+    let terminal_input = kettle_test_support::method_body(&source, "write_terminal_input");
+    let broadcast_input = kettle_test_support::method_body(&source, "broadcast_input");
     let text_paste = source
         .split("fn deliver_text_paste(")
         .nth(1)
@@ -944,11 +896,7 @@ fn media_receipt_wiring_fails_closed_and_keeps_diagnostics_private() {
         "focus loss must not freeze the receipt lifetime"
     );
 
-    let action = source
-        .split("fn ctl_perform_action(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("ctl perform-action body");
+    let action = kettle_test_support::method_body(&source, "ctl_perform_action");
     assert!(
         action.contains("name == \"focus_window\"") && action.contains("self.reveal_window(ws);"),
         "live UI automation needs an idempotent focus action that never hides its target"
@@ -4355,10 +4303,7 @@ fn wheel_delta_nonzero_distinguishes_scrolling_from_zero_phase_end() {
 fn user_pastes_can_wait_for_the_clipboard_and_input_drops_the_wait() {
     let src = production_source();
     let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} body"))
+        kettle_test_support::method_body(&src, name)
             .to_string()
     };
     assert!(body("paste_clipboard").contains(".paste_for_user("));

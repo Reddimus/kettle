@@ -170,8 +170,7 @@ pub fn trust(path: &Path) -> Result<Tool, Refusal> {
     if !path.is_absolute() {
         return Err(Refusal::Relative);
     }
-    // SAFETY: geteuid has no preconditions.
-    let user = unsafe { libc::geteuid() };
+    let user = rustix::process::geteuid().as_raw();
     let mut resolved = PathBuf::from("/");
     check_directory(&resolved, &metadata(&resolved)?, user)?;
     let mut pending: Vec<OsString> = Vec::new();

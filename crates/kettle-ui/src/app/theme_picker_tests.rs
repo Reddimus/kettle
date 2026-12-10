@@ -1238,25 +1238,13 @@ fn the_contrast_button_takes_its_press_and_saves_through_settings() {
         None
     );
     let src = production_source();
-    let pointer = src
-        .split("fn picker_pointer(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let pointer = kettle_test_support::method_body(&src, "picker_pointer");
     assert!(pointer.contains("self.step_picker_contrast(ws)"));
-    let step = src
-        .split("fn step_picker_contrast(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let step = kettle_test_support::method_body(&src, "step_picker_contrast");
     assert!(step.contains("\"minimum-contrast\""));
     assert!(step.contains("self.settings_store("));
     // A press anywhere on the card counts as inside the picker.
-    let target = src
-        .split("fn modal_press_target(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let target = kettle_test_support::method_body(&src, "modal_press_target");
     assert!(target.contains("rect_contains(menu.card_rect(), x, y)"));
 }
 
@@ -1592,11 +1580,7 @@ fn the_contrast_button_is_a_button_and_the_sides_a_radio_group() {
     assert!(themes + 3 < super::PICKER_CONTRAST_A11Y_INDEX);
     const { assert!(super::PICKER_CONTRAST_A11Y_INDEX < super::PICKER_FOOTER_A11Y_INDEX) };
     let src = production_source();
-    let action = src
-        .split("fn handle_accessibility_action(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let action = kettle_test_support::method_body(&src, "handle_accessibility_action");
     let contrast = action
         .split("accessibility_theme_contrast(request.target_node)")
         .nth(1)
@@ -1816,13 +1800,7 @@ fn a_narrow_theme_picker_header_drops_the_tab_hint_first() {
         assert!(saw_full && saw_short);
     }
     let src = production_source();
-    let projection = src
-        .split("fn modal_text_projection(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let projection = kettle_test_support::method_body(&src, "modal_text_projection");
     assert!(projection.contains("field.hint = theme_picker_header_hint("));
 }
 
@@ -1951,26 +1929,14 @@ fn each_side_of_the_status_line_takes_a_press_and_a_screen_reader_click() {
         }
     }
     let src = production_source();
-    let pointer = src
-        .split("fn picker_pointer(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let pointer = kettle_test_support::method_body(&src, "picker_pointer");
     assert!(pointer.contains("FooterPress::Slot(slot) => self.switch_theme_slot(ws, slot)"));
-    let action = src
-        .split("fn handle_accessibility_action(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let action = kettle_test_support::method_body(&src, "handle_accessibility_action");
     assert!(action.contains("accessibility_theme_slot(request.target_node)"));
     assert!(action.contains("self.switch_theme_slot(ws, slot);"));
     // A screen reader's click is a user event, past `window_event`'s
     // preview sync, so switching previews the side's theme itself.
-    let switch = src
-        .split("fn switch_theme_slot(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap();
+    let switch = kettle_test_support::method_body(&src, "switch_theme_slot");
     assert!(switch.contains("self.sync_theme_preview(ws);"));
 }
 
@@ -2063,13 +2029,7 @@ fn enter_keeps_the_pick_through_the_save_and_its_reload() {
     // reads, and the reload wears the side that file names for the system,
     // never a theme from before it.
     let src = production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|body| body.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-            .to_string()
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name).to_string();
     let squash = |text: &str| {
         text.split_whitespace()
             .collect::<String>()

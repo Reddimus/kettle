@@ -1,7 +1,8 @@
 //! Whole frames through both backends: the same scene rendered by the GPU
-//! renderer (lavapipe in CI) and by the CPU renderer must agree within
-//! `cpu_raster`'s per-pipeline tolerance, and the CPU window path must draw
-//! into its presenter's buffer and commit through its pre-commit hook.
+//! renderer (lavapipe on Linux, `gpu_tests::parity_config`) and by the CPU
+//! renderer must agree within `cpu_raster`'s per-pipeline tolerance, and the
+//! CPU window path must draw into its presenter's buffer and commit through
+//! its pre-commit hook.
 //!
 //! Chrome text (tab titles, pane titles, the status bar, menus) is glyphon's
 //! and drawn by the CPU text compositor (`text.rs`); the chrome scene checks
@@ -16,7 +17,9 @@ use kettle_core::{Column, Line, Point};
 use super::RendererBackend;
 use super::cpu::{CpuPresentOutcome, CpuSurface, HeldFrameFlush};
 use crate::cpu_raster::pixels_to_rgba8;
-use crate::gpu_tests::{gpu_test_config, gpu_test_guard};
+use crate::gpu_tests::{
+    gpu_test_config, gpu_test_guard, parity_config, renderer_is_parity_reference,
+};
 use crate::headless_tests::{
     capture, capture_with_tabs, focused, no_gpu_adapter, pane, snapshot_of,
 };
@@ -32,21 +35,21 @@ fn assert_backends_agree(
 ) {
     let _serialized = gpu_test_guard();
     let (w, h) = size;
-    let frame = |backend| {
-        let mut renderer = Renderer::headless_for_tests_on(backend, cfg, w, h, 1.0, translucent)
-            .expect("builds")?;
-        Some(capture(
-            &mut renderer,
-            cfg,
-            &[pane(snap, w, h)],
-            &focused(true),
-        ))
+    let cfg = &parity_config(cfg);
+    let renderer = |backend| {
+        Renderer::headless_for_tests_on(backend, cfg, w, h, 1.0, translucent).expect("builds")
     };
-    let cpu = frame(RendererBackend::Cpu).expect("a CPU renderer needs no adapter");
-    let Some(gpu) = frame(RendererBackend::Gpu) else {
+    let frame =
+        |renderer: &mut Renderer| capture(renderer, cfg, &[pane(snap, w, h)], &focused(true));
+    let cpu = frame(&mut renderer(RendererBackend::Cpu).expect("a CPU renderer needs no adapter"));
+    let Some(mut gpu) = renderer(RendererBackend::Gpu) else {
         no_gpu_adapter();
         return;
     };
+    if !renderer_is_parity_reference(&gpu, name) {
+        return;
+    }
+    let gpu = frame(&mut gpu);
     assert!(crate::visual_parity_tests::compare(name, 1, &gpu, &cpu));
     // The frames are not trivially equal: the scene drew something.
     let first = cpu.get_pixel(0, 0).0;
@@ -101,10 +104,10 @@ fn a_starfield_draws_the_same_on_the_cpu_and_the_gpu() {
 fn chrome_text_draws_the_same_on_the_cpu_and_the_gpu() {
     let _serialized = gpu_test_guard();
     let (w, h) = (420, 200);
-    let cfg = kettle_config::Config {
+    let cfg = parity_config(&kettle_config::Config {
         show_titlebar: false,
         ..opaque()
-    };
+    });
     let snap = snapshot_of(48, 6, TEXT);
     let mut tabs = TabBar::hidden();
     tabs.height = 36.0;
@@ -119,25 +122,23 @@ fn chrome_text_draws_the_same_on_the_cpu_and_the_gpu() {
         active: true,
         activity: TabActivity::Normal,
     });
-    let frame = |backend| {
-        let mut renderer =
-            Renderer::headless_for_tests_on(backend, &cfg, w, h, 1.0, false).expect("builds")?;
+    let renderer =
+        |backend| Renderer::headless_for_tests_on(backend, &cfg, w, h, 1.0, false).expect("builds");
+    let frame = |renderer: &mut Renderer| {
         let mut view = pane(&snap, w, h - 36);
         view.rect = (0.0, 36.0, w as f32, (h - 36) as f32);
         view.terminal = view.rect;
-        Some(capture_with_tabs(
-            &mut renderer,
-            &cfg,
-            &[view],
-            &focused(true),
-            &tabs,
-        ))
+        capture_with_tabs(renderer, &cfg, &[view], &focused(true), &tabs)
     };
-    let cpu = frame(RendererBackend::Cpu).expect("a CPU renderer needs no adapter");
-    let Some(gpu) = frame(RendererBackend::Gpu) else {
+    let cpu = frame(&mut renderer(RendererBackend::Cpu).expect("a CPU renderer needs no adapter"));
+    let Some(mut gpu) = renderer(RendererBackend::Gpu) else {
         no_gpu_adapter();
         return;
     };
+    if !renderer_is_parity_reference(&gpu, "chrome") {
+        return;
+    }
+    let gpu = frame(&mut gpu);
     // The GPU drew the title: many pixels far from the tab's fill.
     let inked = |img: &image::RgbaImage, y0: u32, y1: u32| {
         let first = img.get_pixel(4, y0 + 2).0;
@@ -871,11 +872,12 @@ fn a_scale_change_reaches_the_cpu_presenter() {
 #[test]
 fn screenshot_scenes_draw_the_same_on_the_cpu_and_the_gpu() {
     use crate::DebugScene;
+    use crate::gpu_tests::{is_parity_reference, no_parity_reference};
     use kettle_config::RendererPreference;
     let _serialized = gpu_test_guard();
     let dir = kettle_test_support::private_tempdir("kettle-cpu-capture-");
     use kettle_config::Theme;
-    let mut cfg = kettle_config::Config::default();
+    let mut cfg = parity_config(&kettle_config::Config::default());
     let Ok((instance, adapter)) = pollster::block_on(crate::gpu::resolve_headless_adapter(
         &cfg,
         "screenshot parity",
@@ -883,7 +885,12 @@ fn screenshot_scenes_draw_the_same_on_the_cpu_and_the_gpu() {
         no_gpu_adapter();
         return;
     };
-    eprintln!("screenshot parity adapter: {:?}", adapter.get_info());
+    let info = adapter.get_info();
+    eprintln!("screenshot parity adapter: {info:?}");
+    if !is_parity_reference(info.backend == wgpu::Backend::Vulkan, &info.name) {
+        no_parity_reference("screenshot parity", &info.name);
+        return;
+    }
     drop(adapter);
     drop(instance);
 

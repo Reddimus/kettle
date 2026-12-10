@@ -18,7 +18,7 @@
 //!   rectangle ([`CpuRaster::draw_clipped`]). The pixels inside are exactly
 //!   the unclipped draw's, and banding follows the clipped area.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use kettle_core::PixelBuffer;
 
@@ -297,8 +297,8 @@ impl CpuRaster for SoftRaster {
 /// What makes two image draws draw the same pixels.
 #[derive(Clone, PartialEq, Eq)]
 struct ImageKey {
-    /// The decoded pixels' allocation. The cache holds a clone of the `Arc`,
-    /// so the address cannot be reused while the entry lives.
+    /// The decoded pixels' allocation. The cache holds a weak pin of it, so
+    /// the address cannot be reused while the entry lives.
     pixels: usize,
     width: u32,
     height: u32,
@@ -331,8 +331,9 @@ impl ImageKey {
 
 struct CachedImage {
     key: ImageKey,
-    /// Pins `key.pixels`.
-    _source: Arc<PixelBuffer>,
+    /// Pins `key.pixels` without keeping the pixels alive, so a deleted
+    /// image stays reclaimable by the image quota while the window is idle.
+    _source: Weak<PixelBuffer>,
     /// Where `pixels` lies in the target.
     rect: PixelRect,
     /// The draw over transparent black, `rect`'s size.
@@ -497,7 +498,7 @@ fn cache_image(
         });
     Some(CachedImage {
         key,
-        _source: image.rgba.clone(),
+        _source: Arc::downgrade(&image.rgba),
         rect,
         pixels,
     })
@@ -646,6 +647,33 @@ mod tests {
         assert!(
             raster.images.entry.is_none(),
             "a frame without the image frees its cache"
+        );
+    }
+
+    /// A deleted image's pixels must be reclaimable by the image quota while
+    /// the window is idle, before another frame drops the cache entry.
+    #[test]
+    fn a_cached_image_does_not_keep_its_pixels_alive() {
+        let (w, h) = (640u32, 400u32);
+        let screen = [w as f32, h as f32];
+        let scissor = PixelRect::new(0, 0, w, h);
+        let image = wallpaper(64, 40);
+        let instances = [stretched(screen, &image)];
+        let draw = CpuDraw::Images {
+            instances: &instances,
+            image: &image,
+            repeat: false,
+        };
+        let mut raster = SoftRaster::with_max_bands(1);
+        for _ in 0..2 {
+            raster.begin_frame();
+            raster.plan(screen, scissor, &draw);
+        }
+        assert!(raster.images.entry.is_some(), "the image was cached");
+        assert_eq!(
+            Arc::strong_count(&image.rgba),
+            1,
+            "the cache holds the pixels"
         );
     }
 
