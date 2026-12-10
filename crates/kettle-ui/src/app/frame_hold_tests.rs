@@ -15,10 +15,10 @@ fn held(frame: PaneFrame) -> (SnapshotKey, u64) {
     }
 }
 
-/// The captured snapshot's tag and whether it is the pane's own.
-fn captured(frame: PaneFrame) -> (u64, bool) {
+/// The captured snapshot's tag.
+fn captured(frame: PaneFrame) -> u64 {
     match frame {
-        PaneFrame::Capture(snapshot, own) => (snapshot.history_origin, own),
+        PaneFrame::Capture(snapshot) => snapshot.history_origin,
         PaneFrame::Held(..) => panic!("expected a capture"),
     }
 }
@@ -35,7 +35,7 @@ fn a_held_pane_keeps_its_last_frame_and_key() {
     );
     assert_eq!(
         captured(pool.frame_for(10, false, (80, 24), &[10, 20])),
-        (1, true),
+        1,
         "a pane with no open update is recaptured into its own snapshot"
     );
 }
@@ -43,10 +43,7 @@ fn a_held_pane_keeps_its_last_frame_and_key() {
 #[test]
 fn a_held_frame_that_no_longer_fits_the_grid_is_recaptured() {
     let mut pool = SnapshotPool::new(vec![tagged(80, 24, 1)], vec![(10, 5, 80, 24)]);
-    assert_eq!(
-        captured(pool.frame_for(10, true, (81, 24), &[10])),
-        (1, true)
-    );
+    assert_eq!(captured(pool.frame_for(10, true, (81, 24), &[10])), 1);
 }
 
 #[test]
@@ -56,14 +53,11 @@ fn a_pane_without_a_frame_never_takes_one_a_drawn_pane_owns() {
         vec![(10, 5, 80, 24), (30, 5, 80, 24)],
     );
     // Pane 40 was not drawn last frame; pane 30 is not drawn this one.
-    assert_eq!(
-        captured(pool.frame_for(40, true, (80, 24), &[10, 40])),
-        (3, false)
-    );
+    assert_eq!(captured(pool.frame_for(40, true, (80, 24), &[10, 40])), 3);
     assert_eq!(held(pool.frame_for(10, true, (80, 24), &[10, 40])).1, 1);
     assert_eq!(
         captured(pool.frame_for(50, false, (80, 24), &[10, 40, 50])),
-        (0, false),
+        0,
         "nothing left to reuse"
     );
 }
@@ -104,7 +98,7 @@ impl Frames {
             .iter()
             .map(|&id| {
                 let generation = mux.panes[&id].term.output_generation();
-                let (snapshot, key, held) = pane_frame(
+                let (snapshot, key, held, images) = pane_frame(
                     &mut pool,
                     (id, &mux.panes[&id]),
                     generation,
@@ -119,7 +113,7 @@ impl Frames {
                     .filter(|cell| cell.line == 0)
                     .map(|cell| cell.c)
                     .collect();
-                let ids = snapshot.images.iter().map(|image| image.id).collect();
+                let ids = images.iter().map(|image| image.id).collect();
                 self.snapshots.push(snapshot);
                 self.keys.push(key);
                 (row.trim_end().to_string(), held, ids)
@@ -232,53 +226,78 @@ fn image(id: u32) -> kettle_core::Placement {
     }
 }
 
-/// A held frame keeps the images it was drawn with while the update changes
-/// the registries. A captured frame reads them after its capture, unless an
-/// update began in between: then the pane keeps its last frame's images
-/// rather than ones the update may have changed part way.
+/// A held frame draws the images of its own moment while the update changes
+/// the registries, but keeps none of them alive: an image the update deletes
+/// is freed at once, and the held frame then draws without it.
 #[cfg(unix)]
 #[test]
-fn a_frame_draws_the_images_of_its_own_moment() {
+fn a_held_frame_keeps_its_images_without_keeping_them_alive() {
     let (mux, ids) = crate::app::tests::title_test_tab_mux(1);
     let pane = ids[0];
     let feed = |bytes: &[u8]| assert!(mux.panes[&pane].term.apply_local_output(bytes));
-    let version = std::cell::Cell::new(1);
+    let registry = std::cell::RefCell::new(vec![image(1)]);
     let mut frames = Frames::default();
-    let draw = |frames: &mut Frames, images: &dyn Fn() -> Vec<kettle_core::Placement>| {
-        frames.draw_with(&mux, &[pane], |_| images()).remove(0)
+    let mut draw = || {
+        frames
+            .draw_with(&mux, &[pane], |_| registry.borrow().clone())
+            .remove(0)
     };
-    let registries = || vec![image(version.get())];
 
     feed(b"OLD");
     wait_until("OLD", || shows(&mux, pane, "OLD"));
-    assert_eq!(draw(&mut frames, &registries).2, [Some(1)]);
+    assert_eq!(draw(), ("OLD".into(), false, vec![Some(1)]));
 
     let opened = std::time::Instant::now();
     feed(b"\x1b[?2026h\rNEW");
     wait_until("the update holds the pane", || is_held(&mux, pane));
-    version.set(2);
-    let (_, held, images) = draw(&mut frames, &registries);
-    if held {
-        assert_eq!(images, [Some(1)], "the held frame keeps its images");
+    registry.borrow_mut().push(image(2));
+    let frame = draw();
+    if frame.1 {
+        assert_eq!(frame, ("OLD".into(), true, vec![Some(1)]));
     } else {
         assert!(opened.elapsed() >= kettle_core::SYNC_UPDATE_TIMEOUT);
     }
+    let deleted = std::sync::Arc::downgrade(&registry.borrow()[0].img.rgba);
+    registry.borrow_mut().remove(0);
+    assert!(deleted.upgrade().is_none(), "no frame keeps an image alive");
+    let frame = draw();
+    if frame.1 {
+        assert_eq!(frame, ("OLD".into(), true, vec![]));
+    }
+
     feed(b"\x1b[?2026l");
     wait_until("ESU ends the hold", || !is_held(&mux, pane));
+    assert_eq!(draw(), ("NEW".into(), false, vec![Some(2)]));
+}
+
+/// A frame reads its images before the reader parses any more output, so
+/// they match the cells it captured even when an update begins meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_frame_reads_its_images_before_the_next_parse() {
+    let (mux, ids) = crate::app::tests::title_test_tab_mux(1);
+    let pane = ids[0];
+    let feed = |bytes: &[u8]| assert!(mux.panes[&pane].term.apply_local_output(bytes));
+    let mut frames = Frames::default();
+    feed(b"OLD");
+    wait_until("OLD", || shows(&mux, pane, "OLD"));
+    frames.draw(&mux, &[pane]);
+    feed(b"\rNEW");
+    wait_until("NEW", || shows(&mux, pane, "NEW"));
+
+    // The registries change with the grid; the update opens and draws while
+    // the frame reads them, unless the frame keeps the reader waiting.
+    let registries = || {
+        feed(b"\x1b[?2026h\rTORN");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        while !shows(&mux, pane, "TORN") && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        vec![image(if shows(&mux, pane, "TORN") { 3 } else { 2 })]
+    };
     assert_eq!(
-        draw(&mut frames, &registries),
+        frames.draw_with(&mux, &[pane], |_| registries()).remove(0),
         ("NEW".into(), false, vec![Some(2)])
     );
-
-    // An update opens between the capture and the image read.
-    let racing = || {
-        feed(b"\x1b[?2026h\rTORN");
-        wait_until("the update holds the pane", || is_held(&mux, pane));
-        version.set(3);
-        registries()
-    };
-    let (row, held, images) = draw(&mut frames, &racing);
-    assert_eq!((row.as_str(), held), ("NEW", false));
-    assert_eq!(images, [Some(2)], "not the images of the update that began");
     feed(b"\x1b[?2026l");
 }

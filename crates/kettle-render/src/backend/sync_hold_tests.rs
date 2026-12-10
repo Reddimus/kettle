@@ -36,20 +36,20 @@ impl Dimensions for Size {
     }
 }
 
-/// Draw `left` (focused) and `right` side by side; return the pixels.
+/// Draw `left` (focused) with `images` and `right` side by side; return the
+/// pixels.
 fn frame(
     renderer: &mut Renderer,
     cfg: &kettle_config::Config,
-    left: &PaneSnapshot,
+    (left, images): (&PaneSnapshot, &[kettle_core::Placement]),
     right: &PaneSnapshot,
     cursor_on: bool,
 ) -> Vec<u32> {
     let half = SIZE.0 as f32 / 2.0;
     let mut views = [pane(left, SIZE.0, SIZE.1), pane(right, SIZE.0, SIZE.1)];
-    views[0].images = left.images.as_slice();
+    views[0].images = images;
     views[1].id = 2;
     views[1].focused = false;
-    views[1].images = right.images.as_slice();
     for (index, view) in views.iter_mut().enumerate() {
         view.rect = (index as f32 * half, 0.0, half, SIZE.1 as f32);
         view.terminal = view.rect;
@@ -128,12 +128,12 @@ fn a_held_snapshot_draws_its_frame_across_a_blink_and_another_panes_redraw() {
     parser.advance(&mut term, b"OLD TEXT");
     let mut held = PaneSnapshot::default();
     held.capture(&term);
-    held.images = vec![red_image()];
+    let images = [red_image()];
 
     let before = frame(
         &mut renderer,
         &cfg,
-        &held,
+        (&held, &images),
         &snapshot_of(16, 4, b"one"),
         true,
     );
@@ -145,13 +145,13 @@ fn a_held_snapshot_draws_its_frame_across_a_blink_and_another_panes_redraw() {
     // cursor blinks off and on.
     parser.advance(&mut term, b"\x1b[?2026h\x1b[2J\x1b[HNEW");
     let other = snapshot_of(16, 4, b"two");
-    let off = frame(&mut renderer, &cfg, &held, &other, false);
+    let off = frame(&mut renderer, &cfg, (&held, &images), &other, false);
     assert_ne!(
         right_half(&off),
         right_half(&before),
         "the other pane redrew"
     );
-    let on = frame(&mut renderer, &cfg, &held, &other, true);
+    let on = frame(&mut renderer, &cfg, (&held, &images), &other, true);
     assert_eq!(
         left_half(&on),
         left_half(&before),
@@ -163,7 +163,7 @@ fn a_held_snapshot_draws_its_frame_across_a_blink_and_another_panes_redraw() {
     parser.advance(&mut term, b"\x1b[?2026l");
     let mut live = PaneSnapshot::default();
     live.capture(&term);
-    let after = frame(&mut renderer, &cfg, &live, &other, true);
+    let after = frame(&mut renderer, &cfg, (&live, &[]), &other, true);
     assert_ne!(left_half(&after), left_half(&before), "the update is drawn");
     assert_eq!(
         left_half(&after).iter().filter(|&&p| p == RED).count(),

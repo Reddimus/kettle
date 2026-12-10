@@ -1321,13 +1321,16 @@ impl App {
                     )
                 };
                 let si = metas.len();
-                // A reused snapshot keeps the images and marks it was drawn
-                // with, as a held one does.
-                let snapshot_ready = match pool.as_mut() {
-                    None => snaps.get(si).is_some(),
+                let (snapshot_ready, imgs) = match pool.as_mut() {
+                    // A reused snapshot draws the images and marks it was
+                    // drawn with, as a held one does.
+                    None => match snaps.get(si) {
+                        Some(snapshot) => (true, p.term.upgrade_placements(&snapshot.images)),
+                        None => (false, Vec::new()),
+                    },
                     Some(pool) => {
                         let output_generation = ws.pending_output_gen.get(id).copied().unwrap_or(0);
-                        let Some((snapshot, key, _held)) = crate::app::frame_hold::pane_frame(
+                        let Some((snapshot, key, _held, imgs)) = crate::app::frame_hold::pane_frame(
                             pool,
                             (*id, p),
                             output_generation,
@@ -1339,7 +1342,7 @@ impl App {
                         };
                         snaps.push(snapshot);
                         snapshot_keys.push(key);
-                        true
+                        (true, imgs)
                     }
                 };
                 if snapshot_ready {
@@ -1363,6 +1366,7 @@ impl App {
                         *id,
                         *r,
                         Some(*id) == focus,
+                        imgs,
                         title_parts.prefix,
                         title_parts.title,
                         title_parts.path,
@@ -1408,7 +1412,7 @@ impl App {
             .zip(snaps.iter())
             .map(
                 |(
-                    (id, r, f, prefix, title, path, cols, rows, bell, bell_flash, group_name),
+                    (id, r, f, imgs, prefix, title, path, cols, rows, bell, bell_flash, group_name),
                     snap,
                 )| {
                     PaneView {
@@ -1418,7 +1422,7 @@ impl App {
                         titlebar: r.titlebar,
                         snap,
                         focused: *f,
-                        images: snap.images.as_slice(),
+                        images: imgs.as_slice(),
                         inline_cards: ws.mux.panes.get(id).map(|pane| &pane.inline_cards),
                         tr: self.ui_text,
                         title_prefix: prefix.as_str(),

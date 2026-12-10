@@ -41,8 +41,8 @@ use portable_pty::{CommandBuilder, PtySize};
 use crate::event::{EventProxy, OutputWakeGate, TermEvent, Waker};
 use crate::images::{
     AnimEntry, Animations, ImageSourceCrop, ImageSourceRect, Images, Placement, PlacementParams,
-    RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, cascade_removed_relatives,
-    prune, relative_origin,
+    RelEntry, RelativeResolver, Relatives, VirtualEntry, Virtuals, WeakPlacement,
+    cascade_removed_relatives, prune, relative_origin,
 };
 use crate::persistence::{AsyncFileWriter, AsyncWriterStatus};
 use crate::shell_startup::ShellStartup;
@@ -7836,12 +7836,17 @@ impl Terminal {
         self.sync_hold.is_held()
     }
 
-    /// A counter that moves whenever a parse ends inside a synchronized
-    /// update or a hold is released. Two equal reads mean no update touched
-    /// the pane in between, so state read between them (its images, say)
-    /// belongs to the same frame as a grid captured under the second.
-    pub fn frame_hold_changes(&self) -> u64 {
-        self.sync_hold.changes()
+    /// Run `read` between two parses of this pane's output. The reader
+    /// changes the grid and the image registries together under one gate, so
+    /// what `read` sees of both comes from the same parse. The reader waits
+    /// for `read`; anything in it that takes the gate too, such as
+    /// [`Self::command_marks`] or a resize, deadlocks.
+    pub fn between_parses<R>(&self, read: impl FnOnce() -> R) -> R {
+        let _graphics_guard = self
+            .graphics_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        read()
     }
 
     /// Monotone counter of PTY reads this pane's reader thread has processed.
@@ -8777,6 +8782,17 @@ impl Terminal {
         let mut v = self.images.lock().map(|v| v.clone()).unwrap_or_default();
         self.apply_animation_frames(&mut v);
         v
+    }
+
+    /// The placements in `kept` whose pixels are still alive. Upgraded under
+    /// the image registry's lock, which byte-quota eviction holds while it
+    /// counts handles and evicts, so no handle appears in between.
+    pub fn upgrade_placements(&self, kept: &[WeakPlacement]) -> Vec<Placement> {
+        let _registry = self
+            .images
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.iter().filter_map(WeakPlacement::upgrade).collect()
     }
 
     /// Swap each placement's image for the frame its animation's playback
@@ -11108,9 +11124,9 @@ fn apply_image_quota(
     extractor: &mut Extractor,
 ) {
     // Preserve registry ownership through planning and removal, in the existing
-    // images -> virtuals -> anims -> relatives order. Render snapshots cannot
-    // appear between the live allocation count and eviction; no Term lock is
-    // acquired here.
+    // images -> virtuals -> anims -> relatives order. A frame takes its strong
+    // handles under these locks, so none appears between the live allocation
+    // count and eviction; no Term lock is acquired here.
     let (
         Ok(mut placements),
         Ok(mut virtuals),

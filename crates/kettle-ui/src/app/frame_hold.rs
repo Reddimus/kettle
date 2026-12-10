@@ -22,9 +22,8 @@ pub(super) type SnapshotKey = (u64, u64, usize, usize);
 pub(super) enum PaneFrame {
     /// The last frame's snapshot, unchanged, with its key.
     Held(SnapshotKey, PaneSnapshot),
-    /// A pooled snapshot to capture the grid into, and whether it is the
-    /// pane's own from its last frame.
-    Capture(PaneSnapshot, bool),
+    /// A pooled snapshot to capture the grid into.
+    Capture(PaneSnapshot),
 }
 
 /// The last frame's snapshots, for this frame to hold or recapture.
@@ -60,8 +59,8 @@ impl SnapshotPool {
             Some((key, snapshot)) if held && (snapshot.columns, snapshot.screen_lines) == grid => {
                 PaneFrame::Held(key, snapshot)
             }
-            Some((_, snapshot)) => PaneFrame::Capture(snapshot, true),
-            None => PaneFrame::Capture(self.take_spare(drawn), false),
+            Some((_, snapshot)) => PaneFrame::Capture(snapshot),
+            None => PaneFrame::Capture(self.take_spare(drawn)),
         }
     }
 
@@ -75,29 +74,27 @@ impl SnapshotPool {
 
     /// A snapshot no pane drawn this frame owns, to reuse its allocations.
     fn take_spare(&mut self, drawn: &[u64]) -> PaneSnapshot {
-        let mut snapshot = self
-            .entries
+        self.entries
             .iter_mut()
             .find(|entry| {
                 matches!(entry, Some((key, _)) if key.is_none_or(|key| !drawn.contains(&key.0)))
             })
             .and_then(Option::take)
             .map(|(_, snapshot)| snapshot)
-            .unwrap_or_default();
-        snapshot.images.clear();
-        snapshot.command_marks.clear();
-        snapshot
+            .unwrap_or_default()
     }
 }
 
 /// Capture `pane`'s frame from its grid, or keep its last one while a
-/// synchronized update holds it. Returns the snapshot, its key and whether
-/// it is held; `None` when the terminal lock is poisoned.
+/// synchronized update holds it. Returns the snapshot, its key, whether it
+/// is held and the images to draw with it; `None` when the terminal lock is
+/// poisoned.
 ///
 /// `output_generation` is the generation this frame sampled for the pane. A
-/// held frame keeps the key, images and scrollbar marks it was captured
-/// with. A captured one reads its images through `images` after the capture,
-/// and its marks.
+/// held frame keeps the key and scrollbar marks it was captured with, and
+/// draws those of its images the terminal has not freed since. A captured
+/// one reads its images through `images` before the reader parses again, so
+/// they match its cells.
 pub(super) fn pane_frame(
     pool: &mut SnapshotPool,
     (id, pane): (u64, &crate::mux::Pane),
@@ -105,45 +102,52 @@ pub(super) fn pane_frame(
     drawn: &[u64],
     typed_echo: &mut crate::typed_echo::TypedEcho,
     images: impl FnOnce() -> Vec<kettle_core::Placement>,
-) -> Option<(PaneSnapshot, SnapshotKey, bool)> {
+) -> Option<(PaneSnapshot, SnapshotKey, bool, Vec<kettle_core::Placement>)> {
     use kettle_core::Dimensions;
-    let term = {
-        // Waiting for the PTY reader to finish its parse.
-        kettle_core::profile_span!("term_lock");
-        pane.term.term.lock().ok()?
-    };
-    let grid = (term.grid().columns(), term.grid().screen_lines());
-    let (mut snapshot, own) = match pool.frame_for(id, pane.term.frame_held(&term), grid, drawn) {
-        PaneFrame::Held(key, snapshot) => return Some((snapshot, key, true)),
-        PaneFrame::Capture(snapshot, own) => (snapshot, own),
-    };
-    {
-        // Opened here rather than inside the capture: a span there costs its
-        // per-cell copy 11% in instructions with `profiling` on, by changing
-        // its code.
-        kettle_core::profile_span!("snapshot");
-        snapshot.capture_with_card_marks(&term, pane.inline_cards.needs_marks());
+    let (frame, images) = pane.term.between_parses(|| {
+        let term = {
+            // Waiting for the PTY reader to finish its parse.
+            kettle_core::profile_span!("term_lock");
+            pane.term.term.lock().ok()?
+        };
+        let grid = (term.grid().columns(), term.grid().screen_lines());
+        let frame = pool.frame_for(id, pane.term.frame_held(&term), grid, drawn);
+        let PaneFrame::Capture(mut snapshot) = frame else {
+            return Some((frame, Vec::new()));
+        };
+        {
+            // Opened here rather than inside the capture: a span there costs
+            // its per-cell copy 11% in instructions with `profiling` on, by
+            // changing its code.
+            kettle_core::profile_span!("snapshot");
+            snapshot.capture_with_card_marks(&term, pane.inline_cards.needs_marks());
+        }
+        // Under the lock, unlike the staged generation, so output published
+        // after this capture is newer than it.
+        typed_echo.note_capture(id, pane.term.output_generation());
+        drop(term); // lock released: the render is lock-free
+        Some((PaneFrame::Capture(snapshot), images()))
+    })?;
+    match frame {
+        PaneFrame::Held(key, snapshot) => {
+            let images = pane.term.upgrade_placements(&snapshot.images);
+            Some((snapshot, key, true, images))
+        }
+        PaneFrame::Capture(mut snapshot) => {
+            snapshot.images = images
+                .iter()
+                .map(kettle_core::Placement::downgrade)
+                .collect();
+            snapshot.command_marks = pane.term.command_marks();
+            let key = (
+                id,
+                output_generation,
+                snapshot.columns,
+                snapshot.screen_lines,
+            );
+            Some((snapshot, key, false, images))
+        }
     }
-    // Under the lock, unlike the staged generation, so output published
-    // after this capture is newer than it.
-    typed_echo.note_capture(id, pane.term.output_generation());
-    let captured = pane.term.frame_hold_changes();
-    drop(term); // lock released: the render is lock-free
-    // The images and marks are read after the lock. An update that began
-    // since may have changed them part way, so the pane's own snapshot then
-    // keeps the ones it was last drawn with.
-    let (images, marks) = (images(), pane.term.command_marks());
-    if !own || pane.term.frame_hold_changes() == captured {
-        snapshot.images = images;
-        snapshot.command_marks = marks;
-    }
-    let key = (
-        id,
-        output_generation,
-        snapshot.columns,
-        snapshot.screen_lines,
-    );
-    Some((snapshot, key, false))
 }
 
 #[cfg(test)]

@@ -628,13 +628,12 @@ that ended outside every update: the extractor splits a read around the
 controls it handles, so one read can end an update, report progress and open
 the next, and none of those parses ends the hold on its own.
 
-A captured frame reads the pane's images just after the capture. If an
-update began in between (`Terminal::frame_hold_changes` moved), the pane
-keeps the images of its last frame rather than ones the update may have
-changed part way. A context-menu frame that reuses snapshots leaves their
-images and marks alone, and a hidden window drops the images its snapshots
-kept, so pixels a program deleted are not kept charged to its graphics
-budget. A cursor blink, typing, another pane's output,
+A captured frame reads the pane's images before the reader parses again
+(`Terminal::between_parses`): the reader changes the grid and the image
+registries under one gate, so a frame's images always match its cells.
+Snapshots keep their images weakly. A held frame draws those still alive,
+while images a program deletes, or byte-quota eviction removes, are freed at
+once, even in a hidden window. A cursor blink, typing, another pane's output,
 an overlay fade or the quick terminal's slide redraw the window without
 showing a half-drawn update.
 

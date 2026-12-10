@@ -1636,12 +1636,6 @@ impl App {
                 }
                 if occluded {
                     Self::hide_cursor_layer(ws);
-                    // Snapshots keep the images they were drawn with, for a
-                    // frame a synchronized update holds. A hidden window
-                    // draws none, so let images the program deleted go.
-                    for snapshot in &mut ws.pane_snapshots {
-                        snapshot.images = Vec::new();
-                    }
                 }
                 if !occluded {
                     ws.frame_recovery.expedite(std::time::Instant::now());

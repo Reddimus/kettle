@@ -25,9 +25,6 @@ pub(crate) use alacritty_terminal::vte::ansi::SYNC_UPDATE_TIMEOUT;
 /// Whether a pane's frame is held, shared by its reader and its renderer.
 pub(crate) struct SyncHold {
     held: AtomicBool,
-    /// Moves with every parse that ends inside an update and every release,
-    /// so two equal reads saw no update activity between them.
-    changes: AtomicU64,
     /// A resize asked the reader to end the open update.
     end_requested: AtomicBool,
     /// Reader-owned: whether the last parse ended inside an update.
@@ -44,7 +41,6 @@ impl Default for SyncHold {
     fn default() -> Self {
         Self {
             held: AtomicBool::new(false),
-            changes: AtomicU64::new(0),
             end_requested: AtomicBool::new(false),
             open: AtomicBool::new(false),
             since: AtomicU64::new(0),
@@ -61,27 +57,12 @@ impl SyncHold {
         self.held.load(Ordering::Relaxed)
     }
 
-    /// A counter that moves whenever a parse ends inside an update or the
-    /// hold is released.
-    pub(crate) fn changes(&self) -> u64 {
-        self.changes.load(Ordering::Relaxed)
-    }
-
-    fn set_held(&self, held: bool) {
-        if held || self.held.load(Ordering::Relaxed) {
-            self.changes.fetch_add(1, Ordering::Relaxed);
-        }
-        self.held.store(held, Ordering::Relaxed);
-    }
-
     /// Record, under the terminal lock, whether the parser stopped inside an
     /// update.
     pub(crate) fn commit(&self, update_open: bool) {
         self.open.store(update_open, Ordering::Relaxed);
         if !update_open {
-            if self.held.load(Ordering::Relaxed) {
-                self.set_held(false);
-            }
+            self.held.store(false, Ordering::Relaxed);
             return;
         }
         if self.since.load(Ordering::Relaxed) == 0 {
@@ -90,7 +71,8 @@ impl SyncHold {
                 .saturating_add(1);
             self.since.store(began, Ordering::Relaxed);
         }
-        self.set_held(!self.ran_out.load(Ordering::Relaxed));
+        self.held
+            .store(!self.ran_out.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
     /// The reader published the pane's output. A read that ended outside an
@@ -114,7 +96,7 @@ impl SyncHold {
     /// The hold ran out: show the live grid until it ends.
     pub(crate) fn run_out(&self) {
         self.ran_out.store(true, Ordering::Relaxed);
-        self.set_held(false);
+        self.held.store(false, Ordering::Relaxed);
     }
 
     /// A resize ends the open update, as Ghostty, foot and kitty do. The pane
@@ -122,7 +104,7 @@ impl SyncHold {
     /// before it parses anything else.
     pub(crate) fn end_for_resize(&self) {
         self.end_requested.store(true, Ordering::Release);
-        self.set_held(false);
+        self.held.store(false, Ordering::Relaxed);
     }
 
     /// Take a resize's request to end the open update. The reader calls this
@@ -198,23 +180,6 @@ mod tests {
         hold.commit(true);
         assert!(hold.is_held(), "the next update is held again");
         assert!(hold.deadline().is_some());
-    }
-
-    #[test]
-    fn the_change_counter_moves_with_update_activity_only() {
-        let hold = SyncHold::default();
-        let idle = hold.changes();
-        hold.commit(false);
-        hold.published();
-        assert_eq!(hold.changes(), idle, "output outside updates");
-        hold.commit(true);
-        let opened = hold.changes();
-        assert_ne!(opened, idle);
-        hold.commit(true);
-        assert_ne!(hold.changes(), opened, "every parse inside an update");
-        let open = hold.changes();
-        hold.commit(false);
-        assert_ne!(hold.changes(), open, "the release");
     }
 
     #[test]

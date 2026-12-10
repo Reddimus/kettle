@@ -112,7 +112,7 @@ pub use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedCo
 pub use event::{EventProxy, TermEvent, TitleChange, Waker};
 pub use images::{
     ImageData, ImageRefusal, ImageSourceCrop, ImageSourceRect, Images, PixelBuffer, Placement,
-    PlacementParams,
+    PlacementParams, WeakPlacement,
 };
 pub use links::{Link, links, links_with_cwd};
 pub use search::{

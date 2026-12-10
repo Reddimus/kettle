@@ -131,9 +131,10 @@ impl SnapCell {
 pub struct PaneSnapshot {
     /// Completed commands for the scrollbar overlay. Filled by the UI.
     pub command_marks: Vec<kettle_core::term::CommandMark>,
-    /// Images placed in the pane. Filled by the UI with the cells, so a frame
-    /// a synchronized update holds keeps its images too.
-    pub images: Vec<kettle_core::Placement>,
+    /// The images drawn with these cells, held weakly so the terminal can
+    /// still free them. Filled by the UI, so a frame a synchronized update
+    /// holds draws them again while they live.
+    pub images: Vec<kettle_core::WeakPlacement>,
     /// Viewport cells in `display_iter` order (row-major, all columns).
     pub cells: Vec<SnapCell>,
     /// Full inline-card combining sequences, independent of SnapCell glyph marks.
