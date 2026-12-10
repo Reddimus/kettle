@@ -261,6 +261,31 @@ The modal-shortcut helper is in the trigger filter; this job does not run that
 helper. The core CI macOS leg runs it separately.
 Do not infer release-bundle acceptance from this debug fixture.
 
+## Linux UI qualification: `ui-qualification.yml`
+
+[.github/workflows/ui-qualification.yml](../../.github/workflows/ui-qualification.yml)
+runs only on manual dispatch. It builds one release binary, binds it to the
+source tree and the live-UI helper's hash, and has three fresh runner
+allocations each run every scenario in
+[`scripts/qualify-live-ui.py`](../../scripts/qualify-live-ui.py) 100 times
+against that same artifact. `steady-uploads` runs with `--screenshots-only`
+under Xvfb.
+
+- A failed case stops its allocation without a retry. Forced cleanup at the
+  deadline always fails qualification.
+- A nonzero exit passes only with a matching witness of the signal that
+  teardown sent to the live process-group leader; crashes and unwitnessed
+  signals fail.
+- The `qualification` job rejects missing allocations, changed artifacts,
+  failures, incomplete rounds, or fewer than 300 successes per scenario. Logs,
+  screenshots and receipts upload even when a job fails.
+
+Dispatch it against the final candidate, then inspect the
+`ui-qualification-result` and the three shard artifacts. A pass qualifies that candidate only; a changed helper or
+binary needs a fresh run. Promote a scenario into the required Linux build job
+in a separate reviewed change. Xvfb results do not establish physical-GPU or
+desktop-focus coverage.
+
 ## Nix package: `nix.yml`
 
 [.github/workflows/nix.yml](../../.github/workflows/nix.yml) runs on every PR and
