@@ -7487,7 +7487,7 @@ cell-height = 1.2\n";
             offenders.is_empty(),
             "internal audit-marker references must not reappear outside \
              the root CHANGELOG.md or docs/changelog archives; reword the \
-             rationale in timeless prose (see CONTRIBUTING.md):\n{}",
+             rationale in timeless prose (see AGENTS.md):\n{}",
             offenders.join("\n")
         );
     }

@@ -7,60 +7,17 @@ Keep each change focused and backed by tests for the behavior it changes. See
 Participation follows our [Code of Conduct](CODE_OF_CONDUCT.md). Please report
 security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-## Development workflow
+## Engineering rules
 
-- **Stay within crate boundaries:** Read the owning crate, nearby tests, and
-  `AGENTS.md` first. Reuse existing helpers, keep logic pure where practical,
-  and isolate I/O at the edges.
-- **Treat boundaries as untrusted:** Enforce explicit limits, permissions, and
-  fail-closed behavior across terminal input, escape parsing, local IPC, state
-  files, update archives, and installers.
-- **Write targeted tests:** Add a regression that fails without your fix
-  (unit tests alongside code, or cross-crate/subprocess checks in the owning
-  crate's `tests/` directory); use source guards only when behavior tests cannot
-  express a contract.
-- **Keep docs synchronized:** Update CLI help, guides, assets, and the
-  `[Unreleased]` changelog entry together when behavior changes, recording any
-  unfinished items on the roadmap or deferred-audit list.
-
-## Code and commit standards
-
-- Prefer ASCII unless Unicode is already required (or matches product UI).
-- Keep comments brief and explain non-obvious invariants or platform behavior
-  (cite upstream specs where compatibility requires it); omit PR history or
-  step-by-step narration.
-- Add all user-visible UI strings in both English and Spanish inside
-  `kettle-i18n` ([Translating](TRANSLATING.md)).
-- Keep the tree green before each focused commit and leave unrelated edits
-  untouched. Use `<crate>: <imperative summary>` subjects (such as
-  `kettle-ui: Keep pinned previews open while searching`) and note the bug,
-  fix, and test coverage in the commit body when non-obvious.
-
-## Validation
-
-Format changed crates while iterating, then run the workspace check and core gate:
-
-```sh
-cargo fmt -p <crate>
-cargo fmt --all --check
-just gauntlet
-```
-
-Run `just gauntlet-strict` for release or supply-chain edits (CI also checks
-MSRV (Rust 1.95) and native desktop gates; see
-[Testing](docs/testing/gates.md#what-strict-and-full-mean)). Always state which native,
-GPU, or UI checks actually ran and any skipped legs with their reasons.
+[AGENTS.md](AGENTS.md) holds the rules for every contributor, human or agent:
+keep the repository lean, and how to design, test, document, validate, commit,
+and open pull requests.
 
 ## Pull request checklist
 
-Before requesting review:
-
-- Explain the bug or trigger, user impact, and any security or compatibility
-  tradeoffs cleanly from a first-time reader's perspective (include visuals or
-  diagrams when helpful, and omit local-only context).
-- Confirm scope, crate ownership, regression coverage, and doc/asset updates
-  (including an `Unreleased` changelog entry for user-visible changes).
-- List every verification command executed and any platform skips.
+Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for a
+first-time reader: the trigger and user impact, the size change, and every
+verification command you ran, with any platform skips.
 
 PRs receive automated advisory review from Greptile under the
 [review policy](.github/review-policy.md) and

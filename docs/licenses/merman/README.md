@@ -16,6 +16,6 @@ values match `Cargo.lock`. Release archives include this directory at
 | `merman-ascii` | 0.9.4 | `986dbba1f22553552c07ca0df24952a0a05277e9eaa83dac6408d7e5f5c94bbc` |
 | `merman-editor-core` | 0.9.4 | `753075cf24f8fd8f0aeabce788d4b01be312caa07f7a7775945e461a3deb8d33` |
 | `merman-unicode-linebreak` | 0.9.4 | `5a529c723f2d33b453fab6f895d436e819206ccbaae0102ed5374fd8352326fc` |
-| `roughr-merman` | 0.12.6 | `e197669bd3b80a7952e04bd8226f71a266c5e1d456dc48e4d576e32c57570e36` |
+| `roughr-merman` | 0.12.8 | `cc7400edc7a51064f81f02ed1bde306e1ced613e3de621c1148ae4f93ad171a9` |
 
 Source: [Merman](https://github.com/Latias94/merman).
