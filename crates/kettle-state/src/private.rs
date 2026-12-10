@@ -7826,6 +7826,8 @@ mod tests {
         let error = validate_trusted_directory(&directory).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(error.to_string().contains("mode 775"), "{error}");
+        let error = validate_private_file_parent(&directory.join("state.json")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
             std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
             0o775,
