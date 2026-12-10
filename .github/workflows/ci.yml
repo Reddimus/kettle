@@ -125,7 +125,8 @@ jobs:
           tool: just@1.59.0
       - name: Install just from source
         if: steps.just.outcome == 'failure'
-        run: cargo install --locked just@1.59.0
+        # A restored cargo cache can already hold just.exe.
+        run: cargo install --locked --force just@1.59.0
       # Kept as two steps on purpose. Chaining them in one `run:` block reports
       # only the last command's exit code, which can mask a failing first one.
       - name: Justfile parse validation
