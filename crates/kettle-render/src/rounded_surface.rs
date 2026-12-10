@@ -211,7 +211,6 @@ impl RoundedSurfacePipeline {
         )
     }
 
-    /// Writes only what changed since the last upload (see `upload.rs`).
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
