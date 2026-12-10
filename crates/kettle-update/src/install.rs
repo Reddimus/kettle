@@ -7797,6 +7797,22 @@ mod tests {
 
         fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755)).unwrap();
         open_trusted_linux_install_prefix(&prefix).unwrap();
+
+        // Only a root-owned sticky ancestor is exempt from the write check.
+        assert!(open_trusted_linux_install_prefix(Path::new("/")).is_err());
+        let shared = root.path().join("shared");
+        let nested = shared.join("kettle");
+        fs::create_dir_all(&nested).unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o755)).unwrap();
+        for mode in [0o775, 0o1777] {
+            fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                open_trusted_linux_install_prefix(&nested).is_err(),
+                "{mode:o}"
+            );
+        }
+        fs::set_permissions(&prefix, fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(open_trusted_linux_install_prefix(&prefix).is_err());
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
