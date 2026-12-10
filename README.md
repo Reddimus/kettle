@@ -191,20 +191,8 @@ flowchart LR
     ui <-->|"Bounded frames"| worker["kettle-media-worker<br/>isolated process"]
 ```
 
-### Contributor workflow and verification gates
-
-```mermaid
-flowchart LR
-    accTitle: Contributor checks, smallest first
-    accDescr: A change runs crate tests, then just gauntlet, gauntlet-strict, and gauntlet-full, then multi-OS CI.
-    edit["Edit owning crate<br/>(see CONTRIBUTING.md)"] --> unit["cargo test -p CRATE<br/>cargo fmt --all --check"]
-    unit --> prepr["just gauntlet<br/>tests · Clippy · rustdoc · fixtures"]
-    prepr --> strict["just gauntlet-strict<br/>vendor · deny/audit · static · Mermaid"]
-    strict --> full["just gauntlet-full<br/>native GPU, UI, and packaging"]
-    full --> ci["Multi-OS CI<br/>Ubuntu · macOS · Windows · MSRV 1.95"]
-```
-
-See [Contributing](CONTRIBUTING.md) for crate ownership and workflow guidelines,
+See [Contributing](CONTRIBUTING.md) for crate ownership and the
+[checks to run before a pull request](CONTRIBUTING.md#pull-request-checklist),
 [Architecture](docs/ARCHITECTURE.md) for cross-crate invariants, and
 [Testing](docs/TESTING.md) for strict and native test gates.
 
