@@ -36,6 +36,11 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 
 ### Fixed
 
+- Resetting origin mode (`CSI ? 6 l`) homes the cursor, back tab (`CSI Z`)
+  stops at the left margin with origin mode off, Forward and Back Index shift
+  the scrolling region from any line, as DEC STD 070 specifies. DECRQM reports
+  DECCOLM (`? 3`) as permanently reset instead of unrecognized (#1094, #1097,
+  #1098, #1101).
 - On macOS the quick terminal's first show waited 300 ms before it started
   to slide in. It now starts at once.
 - Kettle refuses OSC 8 hyperlinks with a C0 control byte in the address (#1081).

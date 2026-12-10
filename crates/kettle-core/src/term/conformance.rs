@@ -4166,3 +4166,62 @@ fn rep_wraps_from_pending_wrap_under_decawm() {
     assert_eq!(row_text(&t, 1), "");
     assert!(t.grid().cursor.input_needs_wrap);
 }
+
+#[test]
+fn decom_reset_homes_the_cursor() {
+    let (mut t, mut p) = harness(6, 5);
+    feed(&mut t, &mut p, b"\x1b[2;4r\x1b[?6h\x1b[3;3H\x1b[?6l");
+    assert_eq!(t.grid().cursor.point, Point::new(Line(0), Column(0)));
+}
+
+#[test]
+fn cbt_stops_at_the_left_margin_without_origin_mode() {
+    for (start, cbt, column) in [(7, "Z", 5), (11, "2Z", 5), (5, "Z", 0)] {
+        let (mut t, mut p) = harness(20, 4);
+        feed(&mut t, &mut p, b"\x1b[?69h\x1b[6;15s");
+        feed(
+            &mut t,
+            &mut p,
+            format!("\x1b[1;{start}H\x1b[{cbt}").as_bytes(),
+        );
+        assert_eq!(
+            t.grid().cursor.point.column,
+            Column(column),
+            "{start} {cbt}"
+        );
+    }
+}
+
+#[test]
+fn horizontal_index_at_a_margin_shifts_the_region_from_any_line() {
+    for (cup, expected) in [
+        ("1;15H\x1b9", "     123456789"),
+        ("10;15H\x1b9", "     123456789"),
+        ("1;6H\x1b6", "      012345678"),
+    ] {
+        let (mut t, mut p) = harness(20, 10);
+        feed(&mut t, &mut p, b"\x1b[?69h\x1b[6;15s\x1b[3;8r");
+        for line in 3..=8 {
+            feed(
+                &mut t,
+                &mut p,
+                format!("\x1b[{line};6H0123456789").as_bytes(),
+            );
+        }
+        feed(&mut t, &mut p, format!("\x1b[{cup}").as_bytes());
+        let cursor = t.grid().cursor.point;
+        assert_eq!(row_text(&t, 0), "", "{cup:?}");
+        for line in 2..=7 {
+            assert_eq!(row_text(&t, line), expected, "{cup:?}");
+        }
+        assert_eq!(row_text(&t, 8), "", "{cup:?}");
+        assert_eq!(t.grid().cursor.point, cursor, "{cup:?}");
+    }
+}
+
+#[test]
+fn decrqm_reports_deccolm_as_permanently_reset() {
+    let (mut t, mut p, rx) = harness_rx(20, 4);
+    feed(&mut t, &mut p, b"\x1b[?3h\x1b[?3$p\x1b[?3l\x1b[?3$p");
+    assert_eq!(drain_pty(&rx), "\x1b[?3;4$y\x1b[?3;4$y");
+}

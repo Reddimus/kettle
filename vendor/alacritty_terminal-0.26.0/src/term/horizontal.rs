@@ -46,13 +46,18 @@ impl<T> Term<T> {
 }
 
 impl<T: EventListener> Term<T> {
+    /// DECIC and DECDC act only inside the scrolling rows; DECBI and DECFI
+    /// shift them from any line (DEC STD 070).
+    pub(super) fn edit_columns(&mut self, count: usize, insert: bool) {
+        let cursor = self.grid.cursor.point;
+        if self.scroll_region.contains(&cursor.line) {
+            self.scroll_columns(count, insert, cursor.column);
+        }
+    }
+
     pub(super) fn scroll_columns(&mut self, count: usize, insert: bool, column: Column) {
         let original = self.grid.cursor.point;
-        if self.conformance_level < 4
-            || count == 0
-            || !self.scroll_region.contains(&original.line)
-            || !self.cursor_in_horizontal_region()
-        {
+        if self.conformance_level < 4 || count == 0 || !self.cursor_in_horizontal_region() {
             return;
         }
         let columns = column..self.horizontal_region().end;
