@@ -8132,6 +8132,11 @@ mod tests {
             package("kettle", b"binary", true, keep),
             package("KETTLE", b"binary", false, keep),
             package("kettle", b"mutated", false, keep),
+            // Same size, other bytes; then the mode alone.
+            package("kettle", b"binarz", false, keep),
+            package("kettle", b"binary", false, |m| {
+                m.files[0].mode = Some(0o644)
+            }),
             // Each identity field on its own.
             package("kettle", b"binary", false, |m| m.schema = 2),
             package("kettle", b"binary", false, |m| m.product = "other".into()),
