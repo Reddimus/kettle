@@ -125,10 +125,16 @@ logical order, unlike VTE; BDSM (`CSI 8 h`/`l`) and SCP are not implemented.
 
 Sixel, Kitty graphics, and iTerm2 OSC 1337 are terminal output protocols,
 separate from the Codex/Claude attachment boundary below. Their registries
-follow the active screen: mode 47 preserves alternate graphics on entry and
-exit; mode 1047 preserves them on entry and clears them on exit; mode 1049
-saves/restores the cursor, clears alternate graphics on entry, and preserves
-them on exit. ED 2 clears only the active graphics buffer and RIS clears both.
+follow the active screen. The alternate-screen modes treat that screen's
+graphics this way:
+
+| Mode | On entry | On exit |
+| --- | --- | --- |
+| 47 | Keeps them | Keeps them |
+| 1047 | Keeps them | Clears them |
+| 1049 | Saves the cursor and clears them | Restores the cursor and keeps them |
+
+ED 2 clears only the active graphics buffer and RIS clears both.
 
 Each rendered placement is clipped to the intersection of its pane interior
 and exact terminal grid. Kettle crops destination geometry and source UVs by

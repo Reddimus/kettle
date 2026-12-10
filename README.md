@@ -21,9 +21,9 @@ and how to switch to system window frames.
 
 | Live theme picker & contrast preview | Command palette, splits, zoom & regex search |
 | --- | --- |
-| ![Live theme picker cycling across dark and light themes with contrast readout](docs/images/demo-themes.gif) | ![Command palette opening splits, zooming a pane, and running live search](docs/images/demo-splits-search.gif) |
+| ![Live theme picker cycling across dark and light themes with contrast readout](docs/images/demo-themes.gif)<br>*Type to filter; each theme applies as you move and shows its contrast. `Esc` restores yours.* | ![Command palette opening splits, zooming a pane, and running live search](docs/images/demo-splits-search.gif)<br>*`Ctrl+Shift+K` finds the split commands, `Ctrl+Shift+X` zooms a pane, `Ctrl+Shift+F` searches.* |
 | **Automatic shell integration & exit gutters** | **Typography, truecolor, emoji, ligatures & RTL** |
-| ![Prompt navigation with green and red exit gutters, arrival wash, and jump pill](docs/images/demo-shell-integration.gif) | ![SGR underlines, truecolor, box drawing, emoji, CJK, ligatures, RTL bidi, and OSC 8 links](docs/images/text-rendering.png) |
+| ![Prompt navigation with green and red exit gutters, arrival wash, and jump pill](docs/images/demo-shell-integration.gif)<br>*Green and red marks show how each command ended; `Ctrl+Up`/`Ctrl+Down` jump between prompts.* | ![SGR underlines, truecolor, box drawing, emoji, CJK, ligatures, RTL bidi, and OSC 8 links](docs/images/text-rendering.png) |
 
 ## Install
 
@@ -191,20 +191,8 @@ flowchart LR
     ui <-->|"Bounded frames"| worker["kettle-media-worker<br/>isolated process"]
 ```
 
-### Contributor workflow and verification gates
-
-```mermaid
-flowchart LR
-    accTitle: Contributor checks, smallest first
-    accDescr: A change runs crate tests, then just gauntlet, gauntlet-strict, and gauntlet-full, then multi-OS CI.
-    edit["Edit owning crate<br/>(see CONTRIBUTING.md)"] --> unit["cargo test -p CRATE<br/>cargo fmt --all --check"]
-    unit --> prepr["just gauntlet<br/>tests · Clippy · rustdoc · fixtures"]
-    prepr --> strict["just gauntlet-strict<br/>vendor · deny/audit · static · Mermaid"]
-    strict --> full["just gauntlet-full<br/>native GPU, UI, and packaging"]
-    full --> ci["Multi-OS CI<br/>Ubuntu · macOS · Windows · MSRV 1.95"]
-```
-
-See [Contributing](CONTRIBUTING.md) for crate ownership and workflow guidelines,
+See [Contributing](CONTRIBUTING.md) for crate ownership and the
+[checks to run before a pull request](CONTRIBUTING.md#pull-request-checklist),
 [Architecture](docs/ARCHITECTURE.md) for cross-crate invariants, and
 [Testing](docs/TESTING.md) for strict and native test gates.
 

@@ -15,6 +15,19 @@ and open pull requests.
 
 ## Pull request checklist
 
+Run checks from the smallest to the widest:
+
+```mermaid
+flowchart LR
+    accTitle: Contributor checks, smallest first
+    accDescr: A change runs crate tests, then just gauntlet, gauntlet-strict, and gauntlet-full, then multi-OS CI.
+    edit["Edit the owning crate<br/>(see the codebase map)"] --> unit["cargo test -p CRATE<br/>cargo fmt --all --check"]
+    unit --> prepr["just gauntlet<br/>tests · Clippy · rustdoc · fixtures"]
+    prepr --> strict["just gauntlet-strict<br/>vendor · deny/audit · static · Mermaid"]
+    strict --> full["just gauntlet-full<br/>native GPU, UI, and packaging"]
+    full --> ci["Multi-OS CI<br/>Ubuntu · macOS · Windows · MSRV 1.95"]
+```
+
 Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for a
 first-time reader: the trigger and user impact, the size change, and every
 verification command you ran, with any platform skips.

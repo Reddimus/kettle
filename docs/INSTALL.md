@@ -60,7 +60,9 @@ the launcher in `~/.local/share/applications`, and icons under
 `~/.local/share/icons/hicolor`. It uses an absolute PNG icon path so the user
 launcher does not depend on an icon cache. Add `~/.local/bin` to `PATH`. If the
 launcher does not appear, log out and back in. Press **Super** and type
-**kettle** to launch.
+**kettle** to launch, then run `kettle --version` to check the install:
+
+![A Kettle window on GNOME, its pane showing kettle --version and the reply kettle 6.0.0](images/linux-version.png)
 
 ### Uninstalling
 
@@ -83,7 +85,12 @@ Unzip `kettle-macos-universal.zip` and move `kettle.app` to `~/Applications`
 Developer ID signed, notarized and stapled. Local and PR preview bundles are
 unsigned development builds.
 
-Run CLI commands in a Kettle pane. From another terminal, use the bundle path:
+Run CLI commands in a Kettle pane, such as `kettle --version` to check the
+install:
+
+![A Kettle window on macOS, its pane showing kettle --version and the reply kettle 6.0.0](images/macos-version.png)
+
+From another terminal, use the bundle path:
 
 ```sh
 ~/Applications/kettle.app/Contents/MacOS/kettle --version
