@@ -700,8 +700,6 @@ mod tests {
             std::fs::create_dir_all(kettle.parent().unwrap()).unwrap();
             let source = base.path().join("kettle.sh");
             std::fs::write(&source, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").unwrap();
-            // Copied so that no child another test forks meanwhile holds it
-            // open for writing, which fails running it (ETXTBSY) on Linux.
             kettle_test_support::copy_executable_fixture(&source, &kettle).unwrap();
             let offered = prepare(
                 &base.path().join("kettle/agent-shell"),

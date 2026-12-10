@@ -356,8 +356,6 @@ pub(crate) mod tests {
     pub(crate) fn script(directory: &std::path::Path, name: &str, body: &str) -> Tool {
         let source = directory.join(format!("{name}.sh"));
         std::fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
-        // Copied so that no child another test forks meanwhile holds it
-        // open for writing, which fails running it (ETXTBSY) on Linux.
         let path = directory.join(name);
         kettle_test_support::copy_executable_fixture(&source, &path).unwrap();
         crate::tools::trust(&path).unwrap()

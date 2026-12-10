@@ -1863,13 +1863,19 @@ fn pty_stdin_eof_then_query_helper() {
 }
 
 #[cfg(unix)]
-fn make_stdin_raw() -> libc::termios {
+fn stdin_termios() -> libc::termios {
     // SAFETY: termios contains only integers and arrays of integers,
     // all of which admit an all-zero representation.
     let mut termios = unsafe { std::mem::zeroed::<libc::termios>() };
     // SAFETY: termios is exclusive writable output storage; fd 0 is the
     // fixture's stdin and a non-terminal fd causes an error.
     assert_eq!(unsafe { libc::tcgetattr(0, &mut termios) }, 0);
+    termios
+}
+
+#[cfg(unix)]
+fn make_stdin_raw() -> libc::termios {
+    let mut termios = stdin_termios();
     let original = termios;
     // SAFETY: tcgetattr initialized termios and cfmakeraw mutates only
     // this exclusive local copy.
@@ -2538,12 +2544,7 @@ fn pty_custom_termios_eof_helper() {
     };
     let mode = mode.to_str().unwrap();
 
-    // SAFETY: termios contains only integers and arrays of integers,
-    // all of which admit an all-zero representation.
-    let mut attrs = unsafe { std::mem::zeroed::<libc::termios>() };
-    // SAFETY: attrs is exclusive writable output storage for tcgetattr;
-    // fd 0 is this fixture's stdin and errors are asserted.
-    assert_eq!(unsafe { libc::tcgetattr(0, &mut attrs) }, 0);
+    let mut attrs = stdin_termios();
     attrs.c_lflag |= libc::ICANON | libc::IEXTEN;
     attrs.c_lflag &= !libc::ECHO;
     attrs.c_iflag &= !(libc::IGNCR | libc::ICRNL | libc::INLCR | libc::ISTRIP);
@@ -2640,14 +2641,8 @@ fn pty_custom_termios_eof_helper() {
     if mode == "extproc" {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         enable_apple_extproc(0);
-        // SAFETY: termios contains only integers and arrays of integers,
-        // all of which admit an all-zero representation.
-        let mut live = unsafe { std::mem::zeroed::<libc::termios>() };
-        // SAFETY: live is exclusive writable output storage for tcgetattr;
-        // fd 0 is this fixture's stdin and errors are asserted.
-        assert_eq!(unsafe { libc::tcgetattr(0, &mut live) }, 0);
         assert_ne!(
-            live.c_lflag & libc::EXTPROC,
+            stdin_termios().c_lflag & libc::EXTPROC,
             0,
             "EXTPROC fixture did not enable EXTPROC"
         );

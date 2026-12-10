@@ -7072,13 +7072,11 @@ wait
             let _ = std::io::stdout().flush();
         };
         announce(std::process::id());
-        // SAFETY: getppid has no preconditions.
-        let parent = unsafe { libc::getppid() };
+        let parent = std::os::unix::process::parent_id();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut children = Vec::new();
         while Instant::now() < deadline
-            // SAFETY: getppid has no preconditions.
-            && unsafe { libc::getppid() } == parent
+            && std::os::unix::process::parent_id() == parent
             && children.len() < 256
         {
             let child = std::process::Command::new("sleep")
