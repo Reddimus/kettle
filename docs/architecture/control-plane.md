@@ -681,6 +681,8 @@ plain right-click never does.
 
 ```mermaid
 graph LR
+    accTitle: Control-plane entry points
+    accDescr: kettle exec runs headless, while kettle ctl and kettle mcp reach the control server inside kettle-ui over local IPC.
     bin2["kettle (bin)"] --> exec["kettle exec<br/>headless one-shot<br/>(real PTY, no window)"]
     bin2 --> ctlcli["kettle ctl<br/>kettle-ctl client"]
     bin2 --> mcp["kettle mcp<br/>MCP bridge over stdio"]

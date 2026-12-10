@@ -31,6 +31,8 @@ implied parent directories, which do not consume archive entries.
 
 ```mermaid
 flowchart TD
+    accTitle: Release steps
+    accDescr: A prep PR and a cut PR merge to main, then a signed tag starts release.yml, which builds, signs, and publishes only for a verified tag.
     prep["1 · prep PR<br/>promote [Unreleased] to [X.Y.Z] — date"] --> prep_m{{"merged to main"}}
     prep_m --> cut["2 · cut PR<br/>scripts/release.sh X.Y.Z<br/>versions, Cargo.lock, flake.nix, docs<br/>commits with git commit -S"]
     cut --> cut_m{{"merged to main"}}

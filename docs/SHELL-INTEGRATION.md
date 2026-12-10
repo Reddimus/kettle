@@ -140,6 +140,8 @@ sit and whether a command is actively running (`C` seen without matching `D`):
 
 ```mermaid
 sequenceDiagram
+    accTitle: Shell marks around one command
+    accDescr: The shell marks the prompt, its folder, the start of input, and the command's start and exit code, and Kettle tracks idle and busy from them.
     autonumber
     participant Shell
     participant Kettle

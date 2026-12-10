@@ -6,6 +6,8 @@ Part of the [Architecture overview](../ARCHITECTURE.md). How PTY output becomes 
 
 ```mermaid
 sequenceDiagram
+    accTitle: Per-pane data flow
+    accDescr: Shell output goes through the pump and parser into the extractor and terminal grid, the UI draws it, and input returns through a bounded input worker.
     participant Shell
     participant PTY as portable-pty
     participant Pump as blocking pump
@@ -602,6 +604,8 @@ behave the same way.
 
 ```mermaid
 sequenceDiagram
+    accTitle: Synchronized output hold
+    accDescr: During a synchronized update the reader answers queries at once but holds the frame, so the UI draws the last snapshot until the update ends.
     participant App
     participant Reader as reader (vte + Term)
     participant Hold as SyncHold

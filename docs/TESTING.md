@@ -127,6 +127,8 @@ Wayland runner and the macOS geometry mode.
 
 ```mermaid
 flowchart LR
+    accTitle: What each test gate runs
+    accDescr: gauntlet-full includes gauntlet-strict, which includes gauntlet, while CI, fuzzing, and separate local runs cover the rest.
     focused["cargo test -p CRATE"] --> subset["Crate unit and integration tests"]
     full["just gauntlet-full"] --> strict["just gauntlet-strict"]
     strict --> standard["just gauntlet"]

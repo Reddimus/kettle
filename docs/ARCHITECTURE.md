@@ -68,6 +68,8 @@ starve typing.
 
 ```mermaid
 flowchart LR
+    accTitle: Data flow through the Kettle process
+    accDescr: PTY bytes pass the extractor and VT parser into the grid that the renderer draws, while the window loop handles control requests, input, and media jobs.
     shell["Shell or terminal app"] -->|"PTY bytes"| pump
     ctl["kettle ctl"] -->|"Local IPC"| control
     send["kettle --remote-send"] --> spool["Remote spool file"]

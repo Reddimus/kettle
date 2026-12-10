@@ -349,6 +349,8 @@ their owning pane's dimming after all lane content is drawn:
 
 ```mermaid
 flowchart LR
+    accTitle: Draw order of one frame
+    accDescr: A frame draws from the clear color and wallpaper up through panes, images, cards, text, preview lanes, and menus, with chrome text last.
     clear["Clear color"] --> wallpaper["Wallpaper"]
     wallpaper --> base["Pane bases and terminal/chrome quads"]
     base --> outlines["Pane outlines"]
