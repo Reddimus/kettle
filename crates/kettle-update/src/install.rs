@@ -8065,10 +8065,11 @@ mod tests {
             declared_path: &str,
             actual_bytes: &[u8],
             with_extra: bool,
+            edit: fn(&mut PackageManifest),
         ) -> Vec<VerifiedPackageFile> {
             let expected = b"binary";
             let mode = cfg!(unix).then_some(0o755);
-            let manifest = serde_json::to_vec(&PackageManifest {
+            let mut manifest = PackageManifest {
                 schema: 1,
                 product: "kettle".into(),
                 target: current_target().unwrap().into(),
@@ -8079,8 +8080,9 @@ mod tests {
                     sha256: hex::encode(Sha256::digest(expected)),
                     mode,
                 }],
-            })
-            .unwrap();
+            };
+            edit(&mut manifest);
+            let manifest = serde_json::to_vec(&manifest).unwrap();
             let mut files = vec![
                 VerifiedPackageFile {
                     relative: PathBuf::from("kettle"),
@@ -8103,20 +8105,25 @@ mod tests {
             files
         }
 
-        VerifiedPackage::from_files(package("kettle", b"binary", false), &fake_update(), None)
-            .unwrap();
-        assert!(
-            VerifiedPackage::from_files(package("kettle", b"binary", true), &fake_update(), None)
-                .is_err()
-        );
-        assert!(
-            VerifiedPackage::from_files(package("KETTLE", b"binary", false), &fake_update(), None)
-                .is_err()
-        );
-        assert!(
-            VerifiedPackage::from_files(package("kettle", b"mutated", false), &fake_update(), None)
-                .is_err()
-        );
+        let keep: fn(&mut PackageManifest) = |_| {};
+        VerifiedPackage::from_files(
+            package("kettle", b"binary", false, keep),
+            &fake_update(),
+            None,
+        )
+        .unwrap();
+        for files in [
+            package("kettle", b"binary", true, keep),
+            package("KETTLE", b"binary", false, keep),
+            package("kettle", b"mutated", false, keep),
+            // Each identity field on its own.
+            package("kettle", b"binary", false, |m| m.schema = 2),
+            package("kettle", b"binary", false, |m| m.product = "other".into()),
+            package("kettle", b"binary", false, |m| m.target = "other".into()),
+            package("kettle", b"binary", false, |m| m.version = "98.0.0".into()),
+        ] {
+            assert!(VerifiedPackage::from_files(files, &fake_update(), None).is_err());
+        }
     }
 
     #[test]
