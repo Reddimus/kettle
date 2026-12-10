@@ -80,6 +80,14 @@ def write_fixture_config(path: Path, settings: Sequence[str]) -> None:
     )
 
 
+def smoke_fixture(root: Path, name: str, settings: Sequence[str]) -> Tuple[Path, Path]:
+    out = root / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = out / "config"
+    write_fixture_config(cfg, settings)
+    return out, cfg
+
+
 def is_optional_remote_windows_screenshot_error(
     system: str,
     environment: Dict[str, str],
@@ -14758,11 +14766,9 @@ def run_agent_tui(
 
 def run_search_history(kettle: str, root: Path) -> Path:
     """Exercise Ctrl+Shift+F against matches that exist only in scrollback."""
-    out = root / f"search-history-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "search-history",
         [
             "agent-server = full",
             "text-renderer = grid",
@@ -15079,11 +15085,9 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
     """
     require_isolated_clipboard("search-selection", isolated_clipboard)
 
-    out = root / f"search-selection-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "search-selection",
         [
             "agent-server = full",
             "language = en",
@@ -15479,11 +15483,9 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
     smoke uses a deliberately strong step so the live path is unmistakable.
     """
 
-    out = root / f"bell-flash-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "bell-flash",
         [
             "agent-server = full",
             "text-renderer = grid",
@@ -15814,11 +15816,9 @@ def run_default_window_size(kettle: str, root: Path) -> Path:
 def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
     """Drive bitmap clipboard paste through the live UI and capture its states."""
     require_isolated_clipboard("image-paste-receipt", isolated_clipboard)
-    out = root / f"image-paste-receipt-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "image-paste-receipt",
         [
             "agent-server = full",
             "text-renderer = grid",
@@ -16432,11 +16432,9 @@ def exercise_hovered_pane_wheel(live: LiveKettle, out: Path) -> Dict[str, int]:
 
 def run_hover_wheel(kettle: str, root: Path) -> Path:
     """Focused live scenario for adapters that cannot copy a swapchain image."""
-    out = root / f"hover-wheel-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "hover-wheel",
         [
             "agent-server = full",
             "text-renderer = grid",
@@ -16472,11 +16470,9 @@ def run_hover_wheel(kettle: str, root: Path) -> Path:
 
 def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False) -> Path:
     require_isolated_clipboard("interaction", isolated_clipboard)
-    out = root / f"interaction-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "interaction",
         [
             "agent-server = full",
             "shell = powershell.exe" if platform.system() == "Windows" else "shell = bash",
@@ -17044,11 +17040,9 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
 
 
 def run_selection_autoscroll(kettle: str, root: Path) -> Path:
-    out = root / f"selection-autoscroll-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "selection-autoscroll",
         [
             "agent-server = full",
             "text-renderer = grid",
@@ -17338,11 +17332,9 @@ def run_tearoff(kettle: str, root: Path) -> Path:
     gesture needs REAL pointer input (the ctl `send_mouse` path cannot
     reach `maybe_tear_off` by design) — that lives in
     scripts/check-tearoff-live-smoke.sh, not here."""
-    out = root / f"tearoff-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "tearoff",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -17520,11 +17512,9 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
         launch_env["WAYLAND_DISPLAY"] = None
         launch_env["WAYLAND_SOCKET"] = None
 
-    out = root / f"window-close-isolation-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "window-close-isolation",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -17718,11 +17708,9 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
 
 
 def run_tab_title(kettle: str, root: Path) -> Path:
-    out = root / f"tab-title-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "tab-title",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -18110,11 +18098,9 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
 
 
 def run_zoom_keybind(kettle: str, root: Path) -> Path:
-    out = root / f"zoom-keybind-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "zoom-keybind",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -18212,11 +18198,9 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
     docs/TESTING.md for that half).
     """
 
-    out = root / f"alt-arrow-zoom-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "alt-arrow-zoom",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -18428,11 +18412,9 @@ def run_dock_menu(kettle: str, root: Path) -> Path:
     if platform.system() != "Darwin":
         raise SystemExit("dock-menu smoke: cannot run (macOS only)")
 
-    out = root / f"dock-menu-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "dock-menu",
         [
             "agent-server = full",
             "language = en",
@@ -19148,11 +19130,9 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
     source guard `the_block_cursor_makes_the_same_presentation_choice` covers
     the wiring instead.
     """
-    out = root / f"text-presentation-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "text-presentation",
         [
             "agent-server = full",
             "tab-bar = off",
@@ -19366,11 +19346,9 @@ def run_steady_uploads(kettle: str, root: Path, screenshots_only: bool = False) 
     anywhere else a window that never gets focus fails the smoke rather than
     skipping what it came to check.
     """
-    out = root / f"steady-uploads-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "steady-uploads",
         [
             "renderer = gpu",
             "agent-server = full",
@@ -19676,11 +19654,9 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
     reach it as `CSI ? 997 ; 2 n` (light) or `; 1 n` (dark), once per flip.
     Claude Code's automatic theme follows Kettle this way.
     """
-    out = root / f"color-scheme-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "color-scheme",
         [
             "agent-server = full",
             "restore-session = false",
@@ -19922,11 +19898,10 @@ def run_remote_links(kettle: str, root: Path) -> Path:
     checked is that no confirmation comes up. tmux runs on a private server
     socket that the smoke kills when it finishes, never the owner's server.
     """
-    out = root / f"remote-links-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg, ["agent-server = full", "restore-session = false", "update-check = false"]
+    out, cfg = smoke_fixture(
+        root,
+        "remote-links",
+        ["agent-server = full", "restore-session = false", "update-check = false"],
     )
     missing = f"/tmp/kettle-links-smoke-{os.getpid()}/nothing.txt"
     tmux = shutil.which("tmux")
@@ -20111,11 +20086,10 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
     write. Other hosts require a disposable display's isolated clipboard.
     """
     require_isolated_clipboard("raw-paste", isolated_clipboard)
-    out = root / f"raw-paste-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg, ["agent-server = full", "restore-session = false", "update-check = false"]
+    out, cfg = smoke_fixture(
+        root,
+        "raw-paste",
+        ["agent-server = full", "restore-session = false", "update-check = false"],
     )
     markers = ("KETTLE_RAW_PASTE_ONE", "KETTLE_RAW_PASTE_TWO")
     text = "".join(f"printf '\\n%s\\n' {m}\n" for m in markers)
@@ -20207,11 +20181,9 @@ def run_program_keys(kettle: str, root: Path) -> Path:
     split. Once it drops both modes, Shift+Left resizes the split again and no
     byte reaches it. Codex answers a queued question with exactly this key.
     """
-    out = root / f"program-keys-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "program-keys",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -20324,11 +20296,9 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
     again (and do nothing). `Ctrl+Shift+X`, the way out of zoom, is always
     Kettle's. The control route never writes PTY bytes.
     """
-    out = root / f"zoomed-layout-keys-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "zoomed-layout-keys",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -20501,11 +20471,9 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
     (`CSI I`), zooming changes nothing, and a new tab and coming back report
     out and in again. Each change is reported exactly once.
     """
-    out = root / f"pane-focus-reports-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "pane-focus-reports",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -20598,11 +20566,9 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
     keystroke or menu call would schedule the resize this test is trying to
     catch the absence of, and the whole thing would pass against the bug.
     """
-    out = root / f"split-exit-resize-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "split-exit-resize",
         [
             "agent-server = full",
             "tab-bar = always",
@@ -20785,11 +20751,9 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
     which fails the moment the per-event rounding is reintroduced. This
     scenario's job is to prove the whole live path is wired up.
     """
-    out = root / f"touchpad-scroll-{time.strftime('%Y%m%d-%H%M%S')}"
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = out / "config"
-    write_fixture_config(
-        cfg,
+    out, cfg = smoke_fixture(
+        root,
+        "touchpad-scroll",
         [
             "agent-server = full",
             "tab-bar = always",
