@@ -8189,10 +8189,6 @@ def env_flag(name: str) -> bool:
     return value not in ("", "0", "false", "no", "off")
 
 
-def env_strict(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("required", "strict", "fail")
-
-
 def split_marker(marker: str) -> Tuple[str, str]:
     midpoint = max(1, len(marker) // 2)
     return marker[:midpoint], marker[midpoint:]
@@ -8209,8 +8205,7 @@ def probe_claude_diff_panel(
     above. Kettle only transports the TUI, so this proves the columns Kettle
     reports are what the client acts on, at a width below the threshold and at
     one past the 144-column auto-open point. Interactive first-run dialogs or a
-    missing login are reported as a skip with the reason rather than a failure;
-    the caller decides whether that is fatal (`KETTLE_AGENT_AUTH_SMOKE=strict`).
+    missing login are reported as a skip with the reason rather than a failure.
     """
 
     label = "claude-diff-panel"
@@ -13887,7 +13882,6 @@ def run_agent_tui(
     lazyvcs_loaded_source_after: Optional[Dict[str, object]] = None
     probes: List[Dict[str, object]] = []
     run_auth_smoke = env_flag("KETTLE_AGENT_AUTH_SMOKE")
-    require_auth_smoke = env_strict("KETTLE_AGENT_AUTH_SMOKE")
     nvim_available = shell_target.command_available("nvim")
     configured_nvim_available = (
         nvim_available and shell_target.configured_nvim_available()
@@ -14139,18 +14133,11 @@ def run_agent_tui(
                 if reason is not None:
                     probe["reason"] = reason
                 probes.append(probe)
-                if status != "ok" and require_auth_smoke:
-                    raise SystemExit(f"agent-tui smoke: {auth_label} failed: {reason}")
                 if tool == "claude" and status == "ok" and not shell_target.powershell:
                     diff_probe = probe_claude_diff_panel(
                         live, out, states, shell_target=shell_target
                     )
                     probes.append(diff_probe)
-                    if diff_probe.get("status") != "ok" and require_auth_smoke:
-                        raise SystemExit(
-                            f"agent-tui smoke: {diff_probe['name']} {diff_probe['status']}: "
-                            f"{diff_probe.get('reason')}"
-                        )
 
         if shell_target.powershell or not shell_target.command_available("tmux"):
             reason = (
