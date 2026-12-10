@@ -14,6 +14,21 @@ GNU Stow or `ln -s` makes it, when the link sits in a folder only you can change
 and points straight at a folder of yours, not through another link. Passing
 `--config FILE` trusts that explicit path within a 1 MiB regular-file limit.
 
+```mermaid
+flowchart TD
+    accTitle: Where Kettle's settings come from
+    accDescr: Kettle reads one config file over its built-in defaults, applies launch flags last, and rereads the file after each change, keeping the running settings when a reread is refused.
+    pick["One file: --config FILE,<br/>else --profile NAME, else the default path"] --> read{"Read the file"}
+    read -->|"Read, or missing"| values["File values over built-in defaults<br/>(bad lines skipped and named in a notice)"]
+    read -->|"Refused at launch"| defaults["Built-in defaults, with a notice"]
+    values --> flags["Launch flags win, such as<br/>--accent, -T, or --agent-server"]
+    defaults --> flags
+    flags --> running["Running settings"]
+    running -->|"Save, Settings change,<br/>Reload config, or profile switch"| reread{"Read the file again"}
+    reread -->|"Read, or missing"| values
+    reread -->|"Refused: unsafe folder, over 1 MiB,<br/>or not a regular file"| keep["Keep the running settings<br/>and show a notice"]
+```
+
 ### Syntax
 
 - Write one `key = value` per line (`=` splits key and value; surrounding
