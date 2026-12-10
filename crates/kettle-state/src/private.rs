@@ -2909,7 +2909,7 @@ pub(crate) mod unix {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: Successful openat returned a new fd, whose sole ownership moves to File.
+        // SAFETY: fd is the staging directory openat just opened; only File owns it.
         let directory = unsafe { File::from_raw_fd(fd) };
         if directory.metadata()?.uid() != current_user() {
             return Err(io::Error::new(
@@ -2988,7 +2988,7 @@ pub(crate) mod unix {
                 "staged export",
             ));
         }
-        // SAFETY: Successful openat returned a new fd, whose sole ownership moves to File.
+        // SAFETY: fd is the payload openat just created; only File owns it.
         let file = unsafe { File::from_raw_fd(fd) };
         let staged = CreatedUserSelectedFile::new(file, cleanup);
         require_user_owned_regular(&staged, staged_path)?;
@@ -3282,7 +3282,7 @@ pub(crate) mod unix {
                     ),
                 ));
             }
-            // SAFETY: Successful openat returned a new fd, whose sole ownership moves to File.
+            // SAFETY: stage_fd is the staging directory openat just opened; only File owns it.
             let staging = unsafe { File::from_raw_fd(stage_fd) };
             let staging_identity = FileIdentity::from_metadata(&staging.metadata()?);
             let remove_staging_if_same = || -> io::Result<()> {
@@ -3328,7 +3328,7 @@ pub(crate) mod unix {
                 if fd < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // SAFETY: Successful openat returned a new fd, whose sole ownership moves to File.
+                // SAFETY: fd is the screenshot openat just created; only File owns it.
                 let file = unsafe { File::from_raw_fd(fd) };
                 require_user_owned_regular(&file, path)?;
                 restrict_private_object(&file)?;
@@ -4989,23 +4989,28 @@ mod windows {
         Ok((file, resolved))
     }
 
-    pub(super) fn truncate_open_file(file: &File, len: u64) -> io::Result<()> {
-        // SAFETY: `file` owns a valid handle. ReOpenFile resolves that same
-        // kernel object rather than a path and returns a separately owned
-        // handle with FILE_WRITE_DATA, which an append handle lacks.
+    /// Opens a second handle to `file`'s kernel object with `access`, resolving
+    /// no path.
+    fn reopen(file: &File, access: u32, flags: u32) -> io::Result<OwnedHandle> {
+        // SAFETY: `file` owns a valid handle for ReOpenFile to duplicate.
         let handle = unsafe {
             ReOpenFile(
                 file.as_raw_handle() as HANDLE,
-                FILE_WRITE_DATA,
+                access,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_OPEN_REPARSE_POINT,
+                flags,
             )
         };
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: ReOpenFile transferred ownership of this valid handle.
-        let writable = File::from(unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) });
+        // SAFETY: ReOpenFile succeeded, so `handle` is valid and nothing else owns it.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) })
+    }
+
+    pub(super) fn truncate_open_file(file: &File, len: u64) -> io::Result<()> {
+        // An append handle lacks FILE_WRITE_DATA.
+        let writable = File::from(reopen(file, FILE_WRITE_DATA, FILE_FLAG_OPEN_REPARSE_POINT)?);
         writable.set_len(len)
     }
 
@@ -5014,21 +5019,10 @@ mod windows {
             FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
             FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx,
         };
-        // SAFETY: ReOpenFile targets the held kernel file, with cooperative
-        // sharing; the exclusive byte-range lock remains on the original handle.
-        let handle = unsafe {
-            ReOpenFile(
-                file.as_raw_handle() as HANDLE,
-                DELETE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
+        // The exclusive byte-range lock stays on the original handle.
+        let Ok(deletion) = reopen(file, DELETE, FILE_FLAG_OPEN_REPARSE_POINT) else {
             return;
-        }
-        // SAFETY: ReOpenFile transferred ownership of this valid handle.
-        let deletion = unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) };
+        };
         let disposition = FILE_DISPOSITION_INFO_EX {
             Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
         };
@@ -5057,21 +5051,7 @@ mod windows {
         // `open_existing_private_file` shares deletion but does not request
         // DELETE itself. ReOpenFile grants that access to the same kernel file
         // object, so no pathname is resolved between validation and deletion.
-        // SAFETY: file owns the live handle for ReOpenFile; DELETE and the
-        // share/attribute flags are valid, and success returns a separately owned handle.
-        let handle = unsafe {
-            ReOpenFile(
-                file.as_raw_handle() as HANDLE,
-                DELETE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: ReOpenFile transferred ownership of this valid handle.
-        let deletion = unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) };
+        let deletion = reopen(&file, DELETE, FILE_FLAG_OPEN_REPARSE_POINT)?;
         mark_for_deletion(deletion.as_raw_handle() as HANDLE)?;
         drop(deletion);
         drop(file);
@@ -5955,40 +5935,20 @@ mod windows {
     }
 
     fn reopen_for_acl(file: &File) -> io::Result<OwnedHandle> {
-        // SAFETY: `file` owns a valid handle. ReOpenFile resolves that same
-        // kernel object rather than a path and returns a separately owned
-        // handle with the rights used below.
-        let handle = unsafe {
-            ReOpenFile(
-                file.as_raw_handle() as HANDLE,
-                READ_CONTROL | WRITE_DAC,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: ReOpenFile transferred ownership of this valid handle.
-        Ok(unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) })
+        reopen(
+            file,
+            READ_CONTROL | WRITE_DAC,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
     }
 
     fn reopen_for_owner(file: &File) -> io::Result<OwnedHandle> {
-        // SAFETY: `file` owns a valid handle. ReOpenFile resolves that same
-        // kernel object and the exact private DACL grants TokenUser WRITE_OWNER.
-        let handle = unsafe {
-            ReOpenFile(
-                file.as_raw_handle() as HANDLE,
-                READ_CONTROL | WRITE_OWNER,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: ReOpenFile transferred ownership of this valid handle.
-        Ok(unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) })
+        // The exact private DACL grants TokenUser WRITE_OWNER.
+        reopen(
+            file,
+            READ_CONTROL | WRITE_OWNER,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
     }
 
     struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
