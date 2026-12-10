@@ -10,13 +10,27 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).with_name("generate-grapheme-tables.py")
-spec = importlib.util.spec_from_file_location("grapheme_generator", SCRIPT)
-generator = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(generator)
+
+def load(name):
+    script = Path(__file__).with_name(f"generate-{name}-tables.py")
+    spec = importlib.util.spec_from_file_location(f"{name}_generator", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-class GraphemeTables(unittest.TestCase):
+bidi = load("bidi")
+grapheme = load("grapheme")
+
+
+def invoke(generator, output, check=False):
+    arguments = [generator.__file__, *(["--check"] if check else [])]
+    with patch.object(generator, "OUTPUT", output), patch("sys.argv", arguments):
+        with redirect_stdout(StringIO()):
+            generator.main()
+
+
+class UnicodeTables(unittest.TestCase):
     def generated_ranges(self, output, name):
         match = re.search(rf"\bconst {name}:.*?= &\[\n(.*?)\n\];", output, re.S)
         self.assertIsNotNone(match, f"missing generated {name} table")
@@ -25,31 +39,47 @@ class GraphemeTables(unittest.TestCase):
             for a, b in re.findall(r"\(0x([0-9A-F]+), 0x([0-9A-F]+)\)", match[1])
         ]
 
-    def invoke(self, output, check=False):
-        arguments = [str(SCRIPT), *(["--check"] if check else [])]
-        with patch.object(generator, "OUTPUT", output), patch("sys.argv", arguments):
-            with redirect_stdout(StringIO()):
-                generator.main()
-
     def test_generation_reproduces_the_checked_in_tables_and_verifies_them(self):
         with tempfile.TemporaryDirectory() as scratch:
-            output = Path(scratch) / "tables.rs"
-            self.invoke(output)
-            self.assertEqual(output.read_bytes(), generator.OUTPUT.read_bytes())
-            self.invoke(output, check=True)
+            for generator in (bidi, grapheme):
+                with self.subTest(generator.__name__):
+                    output = Path(scratch) / f"{generator.__name__}.rs"
+                    invoke(generator, output)
+                    self.assertEqual(output.read_bytes(), generator.OUTPUT.read_bytes())
+                    invoke(generator, output, check=True)
+
+    def test_verification_refuses_missing_and_modified_tables(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for generator in (bidi, grapheme):
+                with self.subTest(generator.__name__):
+                    output = Path(scratch) / f"{generator.__name__}.rs"
+                    with self.assertRaises(SystemExit):
+                        invoke(generator, output, check=True)
+                    invoke(generator, output)
+                    output.write_text("// stale output\n", encoding="utf-8")
+                    with self.assertRaises(SystemExit):
+                        invoke(generator, output, check=True)
+
+    def test_bidi_inputs_give_the_expected_tables(self):
+        self.assertEqual(len(bidi.mirrors()), 428)
+        forms = dict(bidi.forms())
+        self.assertEqual(forms[0x628], [0xFE8F, 0xFE90, 0xFE91, 0xFE92])
+        self.assertEqual(forms[0x627], [0xFE8D, 0xFE8E, None, None])
+        # The lam-alef ligatures decompose to two letters: not single forms.
+        self.assertNotIn(0x644, [base for base, slots in forms.items() if 0xFEFB in slots])
 
     def test_width_properties_include_extend_mc_and_registered_variations(self):
-        marks = list(generator.spacing_marks())
+        marks = list(grapheme.spacing_marks())
         self.assertTrue(any(a <= 0xBBE <= b for a, b, _ in marks))
         self.assertTrue(any(a <= 0x93E <= b for a, b, _ in marks))
         self.assertFalse(any(a <= 0xE33 <= b for a, b, _ in marks))
-        variations = list(generator.records("emoji-variation-bases.txt"))
+        variations = list(grapheme.records("emoji-variation-bases.txt"))
         self.assertEqual(sum(b - a + 1 for a, b, _ in variations), 371)
         self.assertTrue(any(a <= 0x231A <= b for a, b, _ in variations))
         self.assertTrue(any(a <= 0x1F21A <= b for a, b, _ in variations))
 
     def test_virama_width_exceptions_preserve_full_spacing_mark_classification(self):
-        output = generator.generate()
+        output = grapheme.generate()
         exceptions = {
             cp
             for a, b in self.generated_ranges(output, "VIRAMA_SPACING_MARK")
@@ -67,7 +97,7 @@ class GraphemeTables(unittest.TestCase):
         self.assertTrue({0xBBE, 0x1B43, 0x1BAA, 0x1BF2, 0x1BF3} <= marks)
 
     def test_virama_table_intersects_partial_ranges_without_including_neighbors(self):
-        original_records = generator.records
+        original_records = grapheme.records
 
         def records(name):
             if name == "IndicSyllabicCategory.txt":
@@ -83,10 +113,10 @@ class GraphemeTables(unittest.TestCase):
 
         marks = [(0x1B43, 0x1B44, ""), (16, 20, ""), (2, 4, ""), (8, 10, "")]
         with (
-            patch.object(generator, "records", records),
-            patch.object(generator, "spacing_marks", side_effect=lambda: iter(marks)),
+            patch.object(grapheme, "records", records),
+            patch.object(grapheme, "spacing_marks", side_effect=lambda: iter(marks)),
         ):
-            output = generator.generate()
+            output = grapheme.generate()
         self.assertEqual(
             self.generated_ranges(output, "VIRAMA_SPACING_MARK"),
             [(3, 4), (8, 8), (16, 18), (0x1B44, 0x1B44)],
@@ -95,16 +125,6 @@ class GraphemeTables(unittest.TestCase):
             self.generated_ranges(output, "SPACING_MARK"),
             [(2, 4), (8, 10), (16, 20), (0x1B43, 0x1B44)],
         )
-
-    def test_verification_refuses_missing_and_modified_tables(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            output = Path(scratch) / "tables.rs"
-            with self.assertRaises(SystemExit):
-                self.invoke(output, check=True)
-            self.invoke(output)
-            output.write_text("// stale output\n", encoding="utf-8")
-            with self.assertRaises(SystemExit):
-                self.invoke(output, check=True)
 
 
 if __name__ == "__main__":
