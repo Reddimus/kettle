@@ -14956,6 +14956,20 @@ def wait_for_pane_text(live: LiveKettle, pane: object, needle: str, smoke: str) 
         time.sleep(0.1)
 
 
+def start_recorder(
+    live: LiveKettle, out: Path, program: str, pane: object, ready: str, smoke: str
+) -> Path:
+    """Run a byte-recorder `program` in `pane` and return the file it logs to."""
+    recorder = out / "recorder.py"
+    recorder.write_text(program)
+    log = out / "recorded.bin"
+    log.write_bytes(b"")
+    command = f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"
+    live.ctl("send_text", params={"pane": pane, "text": command})
+    wait_for_pane_text(live, pane, ready, smoke)
+    return log
+
+
 def focus_native_window(live: LiveKettle, out: Path, smoke: str) -> None:
     focus_live_kettle_window(live)
     deadline = time.monotonic() + 10.0
@@ -19387,10 +19401,6 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
             "dark-theme = TokyoNight Night",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(COLOR_SCHEME_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
 
     def wait_log(expected: bytes, label: str) -> None:
         deadline = time.monotonic() + 10.0
@@ -19403,12 +19413,8 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
 
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         time.sleep(1.0)
-        live.ctl("send_text", params={"text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        deadline = time.monotonic() + 15.0
-        while "SCHEME-READY" not in screen_text(live.json_ctl("read_screen")):
-            if time.monotonic() > deadline:
-                raise SystemExit("color-scheme smoke: the recorder never started")
-            time.sleep(0.1)
+        pane = focused_pane(live, "color-scheme")
+        log = start_recorder(live, out, COLOR_SCHEME_RECORDER, pane, "SCHEME-READY", "color-scheme")
         dark, light = b"\x1b[?997;1n", b"\x1b[?997;2n"
         wait_log(dark, "the query answers dark for a dark theme")
         live.json_ctl("perform_action", {"action": "toggle_light_dark"})
@@ -19849,42 +19855,22 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
 
 
 def recorder_path_quoting_selftest() -> None:
-    from unittest.mock import patch
-
     class Started(Exception):
         pass
 
     class Live:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def json_ctl(self, method, params=None):
-            return {
-                "window_focused": True,
-                "panes": [{"id": 1, "focused": False}, {"id": 2, "focused": True}],
-            }
-
         def ctl(self, method, *, params):
             assert method == "send_text"
             self.command = params["text"]
             raise Started
 
     with tempfile.TemporaryDirectory(prefix="kettle-recorder-paths-") as temp:
-        for scenario in (run_color_scheme, run_program_keys, run_zoomed_layout_keys, run_pane_focus_reports):
-            root = Path(temp) / scenario.__name__ / "O'Brien $HOME"
-            live = Live()
-            with (
-                patch(__name__ + ".LiveKettle", return_value=live),
-                patch.object(platform, "system", return_value="Linux"),
-                patch.object(time, "sleep"),
-            ):
-                with expect_error(Started, "recorder was not launched"):
-                    scenario("kettle", root)
-            out = next(root.iterdir())
-            assert shlex.split(live.command) == ["python3", str(out / "recorder.py"), str(out / "recorded.bin")]
+        out = Path(temp) / "O'Brien $HOME"
+        out.mkdir()
+        live = Live()
+        with expect_error(Started, "recorder was not launched"):
+            start_recorder(live, out, "", 1, "READY", "fixture")  # type: ignore[arg-type]
+        assert shlex.split(live.command) == ["python3", str(out / "recorder.py"), str(out / "recorded.bin")]
 
 
 def run_program_keys(kettle: str, root: Path) -> Path:
@@ -19907,10 +19893,6 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             "window-height = 30",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(PROGRAM_KEYS_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
 
     def focused(live: LiveKettle) -> Dict[str, object]:
         panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
@@ -19948,8 +19930,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             time.sleep(0.1)
         time.sleep(1.0)
         pane = focused(live).get("id")
-        live.ctl("send_text", params={"pane": pane, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_for_pane_text(live, pane, "RECORDING-OWNED", "program-keys")
+        log = start_recorder(live, out, PROGRAM_KEYS_RECORDER, pane, "RECORDING-OWNED", "program-keys")
         time.sleep(0.3)
 
         owned = dispatch(live, "owned")
@@ -20018,10 +19999,6 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             "window-height = 30",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(ZOOMED_KEYS_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
     macos = platform.system() == "Darwin"
     ctrl_shift = 0x40000 | 0x20000  # kCGEventFlagMaskControl | Shift
     n_key = 45  # kVK_ANSI_N
@@ -20068,8 +20045,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             time.sleep(0.1)
         time.sleep(1.0)
         owner = focused_pane(live, "zoomed-layout-keys")
-        live.ctl("send_text", params={"pane": owner, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_for_pane_text(live, owner, "ZOOMKEYS-KITTY", "zoomed-layout-keys")
+        log = start_recorder(live, out, ZOOMED_KEYS_RECORDER, owner, "ZOOMKEYS-KITTY", "zoomed-layout-keys")
         time.sleep(0.3)
 
         # Unzoomed, the owner is the right pane: the cycling chords and the
@@ -20188,10 +20164,6 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
             "window-height = 28",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(FOCUS_REPORTS_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
     steps: List[Dict[str, object]] = []
 
     def step(live: LiveKettle, label: str, action: str, expected: bytes) -> None:
@@ -20215,8 +20187,7 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
                 break
             time.sleep(0.1)
         first = focused_pane(live, "pane-focus-reports")
-        live.ctl("send_text", params={"pane": first, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_for_pane_text(live, first, "FOCUSREC-READY", "pane-focus-reports")
+        log = start_recorder(live, out, FOCUS_REPORTS_RECORDER, first, "FOCUSREC-READY", "pane-focus-reports")
         time.sleep(0.5)
         log.write_bytes(b"")
         step(live, "split away", "split_right", b"\x1b[O")
