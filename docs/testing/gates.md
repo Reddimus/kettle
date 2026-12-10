@@ -196,11 +196,7 @@ Portable Unix coverage includes `exec_internal_capture_preserves_raw_strip_tail_
 `exec_sigterm_and_sigint_follow_bounded_cancellation`, and
 `mcp_capture_matches_internal_in_process_capture`. They pin the byte tail cap,
 raw/stripped output, nonzero status, cwd, geometry, startup diagnostics and exact
-MCP text/structured content, including existing truncation semantics. The
-internal-capture regression was run before implementation on macOS and failed
-with 125 instead of 7: the CLI tried to spawn the unknown internal switch as
-the command. The portable signal regression also failed against the original
-source: SIGTERM produced no numeric exit code instead of 130.
+MCP text/structured content, including existing truncation semantics.
 `exec::supervisor::tests::supervisor_*` also run on Unix: both pipes
 under pressure, ignored SIGTERM escalation, outer timeout, inherited writers,
 argument boundaries, and refusal to spawn with autoreaping SIGCHLD.
@@ -430,7 +426,11 @@ Restricted sandboxes can skip those tests.
 The full workspace suite includes offscreen wgpu tests.
 Most parser, state, and UI-decision tests need no GPU or child process.
 An adapter-less host can skip GPU coverage, so inspect the test output.
-A passing Cargo summary with a skip is reduced coverage.
+A passing Cargo summary with a skip is reduced coverage. Renderer tests print a
+`*_GPU_SKIP` marker without an adapter, and a marker such as
+`EMOJI_FONT_SKIP` or `ARABIC_FONT_SKIP` when the host lacks a face they need.
+`KETTLE_ARABIC_FONT_DIR` can point the Arabic tests at a folder holding
+`NotoSansArabic-Regular.ttf` and `DejaVuSans.ttf` without installing them.
 Real-decoder tests in `kettle-media-native` and `kettle-media-worker` pass
 without running when no trusted ffmpeg is installed. On Linux, the HEIF and
 AVIF still tests need ffmpeg 7.1 or later. The two-image HEIF fixture checks

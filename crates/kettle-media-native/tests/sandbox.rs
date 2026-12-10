@@ -221,7 +221,8 @@ fn attempt(dir: &Path, held: &File) {
         };
         report("prlimit_self", limits(0));
         // SAFETY: getppid has no preconditions.
-        report("prlimit_parent", limits(unsafe { libc::getppid() }));
+        let parent = unsafe { libc::getppid() };
+        report("prlimit_parent", limits(parent));
         let fcntl = |command: libc::c_int, argument: libc::c_int| {
             // SAFETY: `held_fd` is open for the probe's life; these commands
             // take an integer argument.
@@ -231,11 +232,7 @@ fn attempt(dir: &Path, held: &File) {
                 Ok(())
             }
         };
-        // SAFETY: getppid has no preconditions.
-        report(
-            "fcntl_setown",
-            fcntl(libc::F_SETOWN, unsafe { libc::getppid() }),
-        );
+        report("fcntl_setown", fcntl(libc::F_SETOWN, parent));
         // F_SETSIG, which the libc crate does not name on every target.
         report("fcntl_setsig", fcntl(10, libc::SIGUSR1));
     }

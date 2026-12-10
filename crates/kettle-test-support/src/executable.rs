@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Copy a program to a new fixture path and wait up to five seconds for
-/// inherited writable descriptors to close before returning it for execution.
+/// inherited writable descriptors to close, so running it cannot fail with
+/// ETXTBSY on Linux while another test forks.
 pub fn copy_executable_fixture(source: &Path, path: &Path) -> std::io::Result<()> {
     let mut source = std::fs::File::open(source)?;
     publish_executable(path, |writer| std::io::copy(&mut source, writer).map(drop))

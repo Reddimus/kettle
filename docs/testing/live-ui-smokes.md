@@ -246,7 +246,7 @@ shells. The shell path tests verify that piped Codex fixtures cannot inherit
 the runner's controlling terminal. Fish checks run only when fish is installed.
 The CI fish job exercises Fish 3.7, 4.2 and 4.9, and the Linux build job also
 installs fish. A real ccx run and real card delivery end to end through a user
-wrapper are not part of CI. The [manual ccx acceptance](acceptance.md#ccx-entry-script-acceptance)
+wrapper are not part of CI. The [manual ccx acceptance](acceptance.md#ccx-entry-script)
 records the verified entry recipe and tested versions; that scoped result does
 not make CI exercise the live integration.
 

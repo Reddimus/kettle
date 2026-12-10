@@ -137,6 +137,10 @@ Configure `paste-protection` in your config file or **Settings → Behavior**:
 | `always` | Any line break (`CR`/`LF`) or bracketed-paste end marker, even inside bracketed paste. |
 | `off` | Never ask before pasting. |
 
+Here the dialog stops a paste that hides an end marker before `rm -rf build`:
+
+![The Confirm paste dialog: it explains that the text contains ESC[201~, the code that ends a bracketed paste, previews make test and rm -rf build with the escape shown as an ESC badge, lists the finding, and offers Cancel, Paste without controls, Paste as one line and a red Paste button](images/paste-protection.png)
+
 - **Preview and findings:** The dialog shows up to three lines and 160 columns,
   rendering control characters as outlined ASCII badges (`ESC`, `BEL`, `DEL`,
   `^C`, `CSI`, `U+202E`). If a severe control falls farther down, an ellipsis

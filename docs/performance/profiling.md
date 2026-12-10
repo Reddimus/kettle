@@ -35,13 +35,10 @@ spans.
 **Cost.** Without the feature, `kettle_core::profile_span!` expands to
 nothing, so a default build carries no span code and its field expressions are
 never evaluated. With the feature but no `KETTLE_TRACE`, each span is a
-disabled `tracing` callsite, a level check and a branch. Counted with
-callgrind on the render gate workloads (arm64 Linux), the frame spans then
-add 86 to 267 instructions to a 30 to 84 million instruction frame. A span
-inside `PaneSnapshot::capture` cost its per-cell copy 11% more instructions
-by changing how it compiled, so the `snapshot` span sits in the caller. The
-trace file is flushed at most every 100 ms, so it may lose its last 100 ms
-when Kettle exits.
+disabled `tracing` callsite, a level check and a branch: a few hundred
+instructions on a frame of tens of millions. The trace file is flushed every
+100 ms and when Kettle exits normally on Unix; elsewhere, or after an abort,
+it may miss its last 100 ms.
 
 The benches keep their symbols (`[profile.bench]`), so a sampling profiler
 can also be pointed at one workload: `cargo bench -p kettle-core --bench gate

@@ -246,25 +246,9 @@ impl AsyncFileWriter {
         self.request_finish();
     }
 
-    /// Recorder-only, since the session log has no overload/finish protocol
-    /// of its own. Gated like `mod record` so a plain build omits it instead
-    /// of carrying dead code.
-    #[cfg(any(feature = "asciicast", test))]
-    pub(crate) fn stop_overloaded(&mut self) {
-        self.stop_with(AsyncWriterStatus::Overloaded);
-    }
-
     pub(crate) fn request_finish(&mut self) {
         self.finish_requested = true;
         drop(self.sender.take());
-    }
-
-    /// Recorder-only, since the session log has no overload/finish protocol
-    /// of its own. Gated like `mod record` so a plain build omits it instead
-    /// of carrying dead code.
-    #[cfg(any(feature = "asciicast", test))]
-    pub(crate) fn finish_requested(&self) -> bool {
-        self.finish_requested
     }
 
     pub(crate) fn try_join(&mut self) -> bool {
@@ -283,11 +267,21 @@ impl AsyncFileWriter {
         }
         true
     }
+}
 
-    /// Recorder-only, since the session log has no overload/finish protocol
-    /// of its own. Gated like `mod record` so a plain build omits it instead
-    /// of carrying dead code.
-    #[cfg(any(feature = "asciicast", test))]
+/// Recorder-only, since the session log has no overload/finish protocol of its
+/// own. Gated like `mod record` so a plain build omits it instead of carrying
+/// dead code.
+#[cfg(any(feature = "asciicast", test))]
+impl AsyncFileWriter {
+    pub(crate) fn stop_overloaded(&mut self) {
+        self.stop_with(AsyncWriterStatus::Overloaded);
+    }
+
+    pub(crate) fn finish_requested(&self) -> bool {
+        self.finish_requested
+    }
+
     pub(crate) fn finish_with_timeout(&mut self, timeout: Duration) -> bool {
         self.request_finish();
         let deadline = Instant::now() + timeout;

@@ -598,16 +598,18 @@ mod tests {
     #[cfg(unix)]
     const REPAIR_CHILD_ENV: &str = "KETTLE_UI_DIAGNOSTIC_REPAIR_CHILD";
 
-    /// Run `body` in a re-executed child running this one test alone.
+    /// Run `body` in a re-executed child running this one test alone, with
+    /// `XDG_CACHE_HOME` set to the owner-only scratch root it is given.
     ///
     /// The scratch root has to look like an XDG base, and `kettle_base_dirs`
     /// reads the real environment. The harness runs tests on a thread pool, so
     /// `set_var` in the shared harness process is a data race against every
     /// other test's `getenv`. It also leaks the variable into whatever runs
     /// afterwards, pointing at a scratch directory that no longer exists.
-    /// `kettle-ctl`'s permissive-umask tests re-exec for the same reason.
+    /// `kettle-ctl`'s permissive-umask tests re-exec for the same reason. The
+    /// root is owner-only because it is part of the private-path trust chain.
     #[cfg(unix)]
-    fn in_child(name: &str, body: impl FnOnce()) {
+    fn in_child(name: &str, body: impl FnOnce(&std::path::Path)) {
         if std::env::var_os(REPAIR_CHILD_ENV).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", name, "--nocapture"])
@@ -617,7 +619,11 @@ mod tests {
             assert!(status.success(), "diagnostic-repair child failed: {status}");
             return;
         }
-        body();
+        let root = kettle_test_support::private_tempdir("kettle-runtime-diagnostics-");
+        // SAFETY: the re-executed child runs this test alone, before it starts
+        // any thread.
+        unsafe { std::env::set_var("XDG_CACHE_HOME", root.path()) };
+        body(root.path());
     }
 
     /// A machine that ran an older kettle under a 002 umask already has a
@@ -637,21 +643,16 @@ mod tests {
         in_child(
             "runtime_diagnostics::tests::\
              an_existing_group_writable_cache_directory_is_repaired_before_writing",
-            || {
+            |root| {
                 use std::os::unix::fs::PermissionsExt as _;
 
-                let root = kettle_test_support::private_tempdir("kettle-diag-repair-");
-                let kettle_dir = root.path().join("kettle");
+                let kettle_dir = root.join("kettle");
                 let diagnostics = kettle_dir.join("diagnostics");
                 std::fs::create_dir_all(&diagnostics).expect("pre-existing tree");
                 for dir in [&kettle_dir, &diagnostics] {
                     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o775))
                         .expect("pre-existing mode");
                 }
-                // SAFETY: the re-executed child runs this test alone, before it
-                // starts any thread. The base list keys on the real environment,
-                // so the scratch root has to look like a base.
-                unsafe { std::env::set_var("XDG_CACHE_HOME", root.path()) };
 
                 let shared = Shared {
                     phase: Mutex::new(PhaseState {
@@ -667,7 +668,7 @@ mod tests {
                     windows: AtomicUsize::new(1),
                     stop: AtomicBool::new(false),
                     stall_written: AtomicBool::new(false),
-                    cache_dir: Some(root.path().to_path_buf()),
+                    cache_dir: Some(root.to_path_buf()),
                     version: "test".to_string(),
                 };
                 let phase = shared.phase.lock().unwrap().clone();
@@ -694,10 +695,7 @@ mod tests {
     fn a_published_incident_is_always_complete() {
         in_child(
             "runtime_diagnostics::tests::a_published_incident_is_always_complete",
-            || {
-                let root = kettle_test_support::private_tempdir("kettle-runtime-atomic-test-");
-                // SAFETY: only the isolated child reaches this closure.
-                unsafe { std::env::set_var("XDG_CACHE_HOME", root.path()) };
+            |root| {
                 let shared = Arc::new(Shared {
                     phase: Mutex::new(PhaseState {
                         name: "redraw",
@@ -712,10 +710,10 @@ mod tests {
                     windows: AtomicUsize::new(1),
                     stop: AtomicBool::new(false),
                     stall_written: AtomicBool::new(false),
-                    cache_dir: Some(root.path().to_path_buf()),
+                    cache_dir: Some(root.to_path_buf()),
                     version: "test".to_string(),
                 });
-                let dir = diagnostic_dir(Some(root.path()));
+                let dir = diagnostic_dir(Some(root));
                 let done = Arc::new(AtomicBool::new(false));
                 let reader = {
                     let (dir, done) = (dir.clone(), done.clone());
@@ -757,18 +755,15 @@ mod tests {
     fn a_stuck_phase_is_recorded_once() {
         in_child(
             "runtime_diagnostics::tests::a_stuck_phase_is_recorded_once",
-            || {
-                let root = kettle_test_support::private_tempdir("kettle-runtime-stall-test-");
-                // SAFETY: only the isolated child reaches this closure.
-                unsafe { std::env::set_var("XDG_CACHE_HOME", root.path()) };
+            |root| {
                 let stall = Duration::from_millis(300);
                 let tracker = RuntimeTracker::start_with(
-                    Some(root.path().to_path_buf()),
+                    Some(root.to_path_buf()),
                     "test".to_string(),
                     stall,
                     stall,
                 );
-                let dir = diagnostic_dir(Some(root.path()));
+                let dir = diagnostic_dir(Some(root));
                 let incidents = || published_incidents(&dir).len();
 
                 tracker.set_phase("redraw");
@@ -800,17 +795,14 @@ mod tests {
     fn a_hang_after_gpu_init_is_recorded_at_its_own_deadline() {
         in_child(
             "runtime_diagnostics::tests::a_hang_after_gpu_init_is_recorded_at_its_own_deadline",
-            || {
-                let root = kettle_test_support::private_tempdir("kettle-runtime-stall-order-");
-                // SAFETY: only the isolated child reaches this closure.
-                unsafe { std::env::set_var("XDG_CACHE_HOME", root.path()) };
+            |root| {
                 let tracker = RuntimeTracker::start_with(
-                    Some(root.path().to_path_buf()),
+                    Some(root.to_path_buf()),
                     "test".to_string(),
                     Duration::from_millis(300),
                     Duration::from_secs(5),
                 );
-                let dir = diagnostic_dir(Some(root.path()));
+                let dir = diagnostic_dir(Some(root));
                 let incidents = || published_incidents(&dir).len();
 
                 let _resumed = tracker.enter("resumed");
@@ -842,17 +834,9 @@ mod tests {
     fn incident_is_private_and_rotated() {
         in_child(
             "runtime_diagnostics::tests::incident_is_private_and_rotated",
-            || {
+            |root| {
                 use std::os::unix::fs::PermissionsExt as _;
 
-                // The cache root is part of the private-path trust chain. Use
-                // an owner-only scratch guard and make it the real XDG cache
-                // base, rather than creating an ad-hoc child at the ambient
-                // umask. The re-executed child makes that environment change
-                // safe for the parallel Rust test harness.
-                let root = kettle_test_support::private_tempdir("kettle-runtime-diagnostic-test-");
-                // SAFETY: only the isolated child reaches this closure.
-                unsafe { std::env::set_var("XDG_CACHE_HOME", root.path()) };
                 let shared = Shared {
                     phase: Mutex::new(PhaseState {
                         name: "redraw",
@@ -867,14 +851,14 @@ mod tests {
                     windows: AtomicUsize::new(2),
                     stop: AtomicBool::new(false),
                     stall_written: AtomicBool::new(false),
-                    cache_dir: Some(root.path().to_path_buf()),
+                    cache_dir: Some(root.to_path_buf()),
                     version: "test".to_string(),
                 };
                 for _ in 0..12 {
                     let phase = shared.phase.lock().unwrap().clone();
                     write_incident(&shared, "test", &phase, Some("safe error")).unwrap();
                 }
-                let dir = diagnostic_dir(Some(root.path()));
+                let dir = diagnostic_dir(Some(root));
                 let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
                 assert_eq!(
                     files.len(),

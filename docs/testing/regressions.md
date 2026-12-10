@@ -215,11 +215,10 @@ over a scrolled-back pane never lands on it; that leaving the window ends a
 press; and, with `App::area`'s `pane_area`, that the button and the label
 stay out of the search bar at every window size and bar placement.
 `accessibility_id_tests` checks that no two AccessKit ids collide.
-Checked live with Orca in a private headless GNOME session on Ubuntu 26.04
-(2026-11-14): Orca spoke "Viewing history" on the first Shift+PageUp from live
-output, not on the two that scrolled further, and again on the first
-Shift+PageUp after Ctrl+End returned to live output; AT-SPI showed one
-`object:announcement` each time. VoiceOver and Narrator were not checked.
+To check it live, run Orca in a private headless GNOME session: it speaks
+"Viewing history" on the first Shift+PageUp from live output, not on later ones
+that scroll further, and again on the first Shift+PageUp after Ctrl+End returns
+to live output, and AT-SPI shows one `object:announcement` each time.
 
 The renderer recovery tests include successful device creation on a backend
 that failed while drawing, checking that another backend is tried first.
@@ -249,8 +248,8 @@ and wakes once. It needs no PTY, GPU, sleeps or scheduler timing.
 output_frame_preserves_publication_after_cached_grid_reads` pauses frame
 preparation with new grid text and the old generation, exercises the real link
 cache, then drives the real publication helper with a no-text local parser
-turn. The pre-fix order consumes the invalidation while retaining old links;
-the fixed frame cutoff retains a retry. It also checks snapshot-reuse tags and
+turn. Consuming the invalidation while keeping the old links must fail; the
+frame cutoff keeps a retry. It also checks snapshot-reuse tags and
 the late-wake/presentation recheck. This Unix fixture needs a local PTY, but no
 GPU or control socket. The UI tests
 `hover_generation_candidate_preserves_racing_output_as_pending`,

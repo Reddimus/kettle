@@ -162,8 +162,8 @@ failure, and fix its cause. A passing rerun does not erase a failure.
   runner and macOS geometry checks.
 - [Live UI smokes](testing/live-ui-smokes.md): smokes against real windows, how
   to run a helper and how to read its result.
-- [Terminal conformance](testing/conformance.md): esctest2 and ucs-detect
-  results.
+- [Terminal conformance](testing/conformance.md): esctest2 and ucs-detect,
+  and their reference results.
 - [Performance gate](testing/performance-gate.md): what it measures, why it
   does not flake, and how to refresh its baseline.
 - [Fuzzing](testing/fuzzing.md): what CI runs and how to run it locally.
@@ -174,6 +174,5 @@ failure, and fix its cause. A passing rerun does not erase a failure.
 - [CI](testing/ci.md): every workflow and how to read its evidence.
 - [Accessibility checks](testing/accessibility.md): Settings values, static
   text names and accessibility tree semantics.
-- [Acceptance and qualification records](testing/acceptance.md): dated
-  acceptance runs, qualification scopes and the standing publication
-  contract.
+- [Acceptance checks](testing/acceptance.md): native acceptance procedures
+  that need a real desktop, client or published package.

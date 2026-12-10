@@ -2790,10 +2790,10 @@ mod tests {
         );
     }
 
-    /// The four Alt tests below each pin only the unnegotiated case, but
+    /// The Alt reference test below pins only the unnegotiated case, but
     /// `modifyOtherKeys` changes these keys' shape entirely. An implementation
     /// that silently fell back to the legacy bytes at level 1 or 2 would keep
-    /// every exact test green and satisfy the sweep (the fallback still starts
+    /// that test green and satisfy the sweep (the fallback still starts
     /// with ESC). Pin the negotiated forms as their own contract.
     #[test]
     fn the_alt_chords_keep_their_modify_other_keys_forms_at_every_level() {
@@ -2845,66 +2845,26 @@ mod tests {
         );
     }
 
+    /// xterm ctlseqs, "Alt and Meta Keys": with altSendsEscape enabled and
+    /// modifyOtherKeys off, Alt prefixes the key, or its Control result, with
+    /// ESC. Kettle's legacy Alt policy corresponds to that resource setting.
+    /// https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
     #[test]
-    fn alt_escape_matches_xterm_reference_for_alt_sends_escape() {
-        // xterm ctlseqs, "Alt and Meta Keys": with altSendsEscape enabled,
-        // Alt prefixes the key with ESC. Kettle's legacy Alt policy corresponds
-        // to that resource setting.
-        // https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
-        assert_eq!(
-            encode(
-                &Key::Named(NamedKey::Escape),
-                None,
-                ModifiersState::ALT,
-                TermMode::empty(),
-            ),
-            Some(b"\x1b\x1b".to_vec()),
-        );
-    }
-
-    #[test]
-    fn alt_tab_matches_xterm_reference_for_alt_sends_escape() {
-        // xterm ctlseqs, "Alt and Meta Keys": with altSendsEscape enabled,
-        // Alt prefixes the key with ESC when modifyOtherKeys is disabled.
-        // https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
-        assert_eq!(
-            encode(
-                &Key::Named(NamedKey::Tab),
-                None,
-                ModifiersState::ALT,
-                TermMode::empty(),
-            ),
-            Some(b"\x1b\t".to_vec()),
-        );
-    }
-
-    #[test]
-    fn ctrl_alt_backspace_matches_xterm_reference_for_alt_sends_escape() {
-        // xterm ctlseqs, "Alt and Meta Keys": altSendsEscape prefixes the
-        // Control result, so Ctrl+Alt+Backspace is ESC followed by BS.
-        // https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
-        let mods = ModifiersState::CONTROL | ModifiersState::ALT;
-        assert_eq!(
-            encode(
-                &Key::Named(NamedKey::Backspace),
-                None,
-                mods,
-                TermMode::empty(),
-            ),
-            Some(b"\x1b\x08".to_vec()),
-        );
-    }
-
-    #[test]
-    fn ctrl_alt_space_matches_xterm_reference_for_alt_sends_escape() {
-        // xterm ctlseqs, "Alt and Meta Keys": altSendsEscape prefixes the
-        // Control result, so Ctrl+Alt+Space is ESC followed by NUL.
-        // https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
-        let mods = ModifiersState::CONTROL | ModifiersState::ALT;
-        assert_eq!(
-            encode(&Key::Named(NamedKey::Space), None, mods, TermMode::empty(),),
-            Some(b"\x1b\0".to_vec()),
-        );
+    fn alt_chords_match_xterm_reference_for_alt_sends_escape() {
+        let alt = ModifiersState::ALT;
+        let ctrl_alt = ModifiersState::CONTROL | ModifiersState::ALT;
+        for (key, mods, expected) in [
+            (NamedKey::Escape, alt, b"\x1b\x1b".as_slice()),
+            (NamedKey::Tab, alt, b"\x1b\t".as_slice()),
+            (NamedKey::Backspace, ctrl_alt, b"\x1b\x08".as_slice()),
+            (NamedKey::Space, ctrl_alt, b"\x1b\0".as_slice()),
+        ] {
+            assert_eq!(
+                encode(&Key::Named(key), None, mods, TermMode::empty()),
+                Some(expected.to_vec()),
+                "{key:?} with {mods:?}"
+            );
+        }
     }
 
     #[test]
