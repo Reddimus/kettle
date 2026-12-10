@@ -92,33 +92,6 @@ class LiveUiTests(unittest.TestCase):
                 config = launch.call_args.args[1].read_text()
                 self.assertIn(f'shell = {shell}', config.splitlines())
 
-    def test_search_selection_pins_english_menu_labels(self):
-        class StopFixture(Exception):
-            pass
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            patch.dict(os.environ, {'LANG': 'es_ES.UTF-8'}),
-            patch.object(checker, 'LiveKettle', side_effect=StopFixture) as launch,
-        ):
-            with self.assertRaises(StopFixture):
-                checker.run_search_selection('fixture', Path(directory), isolated_clipboard=True)
-            config = launch.call_args.args[1].read_text()
-        self.assertIn('language = en', config.splitlines())
-
-    def test_search_history_launches_posix_shell_even_when_shell_is_fish(self):
-        class StopFixture(Exception):
-            pass
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            patch.dict(os.environ, {'SHELL': '/usr/bin/fish'}),
-            patch.object(checker.platform, 'system', return_value='Linux'),
-            patch.object(checker, 'LiveKettle', side_effect=StopFixture) as launch,
-        ):
-            with self.assertRaises(StopFixture):
-                checker.run_search_history('fixture', Path(directory))
-        self.assertEqual(launch.call_args.kwargs['extra_args'],
-                         ['-e', 'bash', '--noprofile', '--norc'])
-
     @unittest.skipUnless(shutil.which('bash') and os.name != 'nt', 'requires a POSIX Bash')
     def test_lazyvcs_git_overrides_cannot_modify_external_repository(self):
         self.check_lazyvcs_git_overrides(windows=False)
@@ -1250,7 +1223,7 @@ class LiveUiTests(unittest.TestCase):
             ):
                 self.assertEqual(native.candidate_pids(candidate), [123, 456])
 
-    def test_interaction_and_dock_pin_english_menu_labels(self):
+    def test_menu_scenarios_pin_english_menu_labels(self):
         class Configured(Exception):
             pass
         with tempfile.TemporaryDirectory() as directory:
@@ -1258,7 +1231,7 @@ class LiveUiTests(unittest.TestCase):
                 self.assertIn("language = en", cfg.read_text().splitlines(),
                               "English menu assertions inherited the host language")
                 raise Configured()
-            for scenario in (checker.run_interaction, checker.run_dock_menu):
+            for scenario in (checker.run_interaction, checker.run_dock_menu, checker.run_search_selection):
                 with (
                     self.subTest(scenario=scenario.__name__),
                     patch.object(checker.platform, "system", return_value="Darwin"),
@@ -1267,7 +1240,7 @@ class LiveUiTests(unittest.TestCase):
                     patch.object(checker, "LiveKettle", side_effect=launch),
                 ):
                     with self.assertRaises(Configured):
-                        options = {"isolated_clipboard": True} if scenario is checker.run_interaction else {}
+                        options = {} if scenario is checker.run_dock_menu else {"isolated_clipboard": True}
                         scenario("unused", Path(directory), **options)
 
     def test_interaction_fixtures_select_posix_shell(self):
@@ -1278,7 +1251,7 @@ class LiveUiTests(unittest.TestCase):
                 self.assertEqual(kwargs.get("extra_args"), ["-e", "bash", "--noprofile", "--norc"],
                                  "POSIX fixture inherited a possibly incompatible login shell")
                 raise Launched()
-            for scenario in (checker.run_interaction, checker.run_hover_wheel):
+            for scenario in (checker.run_interaction, checker.run_hover_wheel, checker.run_search_history):
                 with (
                     self.subTest(scenario=scenario.__name__),
                     patch.object(checker.platform, "system", return_value="Darwin"),
