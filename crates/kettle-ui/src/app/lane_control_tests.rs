@@ -1867,25 +1867,13 @@ fn lane_crops_are_wired() {
 #[test]
 fn viewer_retains_keyboard_ownership_until_it_closes() {
     let source = super::production_source();
-    let release = source
-        .split("fn exit_preview_focus(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let release = kettle_test_support::method_body(&source, "exit_preview_focus");
     let flat = release.split_whitespace().collect::<Vec<_>>().join(" ");
     let modal = flat
         .find("if ws.preview_overlay.is_some() { return; }")
         .expect("a background viewer must still own the keyboard");
     assert!(modal < flat.find("ws.preview_focus.take()").unwrap());
-    let close = source
-        .split("fn restore_overlay_origin(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let close = kettle_test_support::method_body(&source, "restore_overlay_origin");
     assert!(
         close.find("ws.preview_overlay = None;").unwrap()
             < close.find("self.exit_preview_focus(ws);").unwrap()

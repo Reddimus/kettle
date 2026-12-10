@@ -3,11 +3,7 @@ fn software_recovery_title_notice_is_translated() {
     use kettle_i18n::{Language, Text, Translator};
 
     let src = production_source();
-    let desired = src
-        .split("fn desired_window_title(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap();
+    let desired = kettle_test_support::method_body(&src, "desired_window_title");
     // rustfmt may split the call across lines; compare without whitespace.
     let compact: String = desired.split_whitespace().collect();
     assert!(compact.contains("self.ui_text.text(kettle_i18n::Text::WindowTitleSoftwareFallback)"));
@@ -82,11 +78,7 @@ fn live_gpu_context_uses_event_loop_owned_display_handle() {
             && recovery_body.contains("event_loop.owned_display_handle()"),
         "GPU recovery must rebuild with the event-loop display connection"
     );
-    let stash = src
-        .split("fn stash_gpu_windows_for_recovery(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("stash_gpu_windows_for_recovery");
+    let stash = kettle_test_support::method_body(&src, "stash_gpu_windows_for_recovery");
     assert!(
         recovery_body.contains("Self::stash_gpu_windows_for_recovery(ws, &mut self.windows)")
             && stash.contains("Self::stash_renderer_for_gpu_recovery(ws)")
@@ -267,11 +259,7 @@ fn gpu_picker_checks_persist_results_before_flagging_restart() {
 #[test]
 fn gpu_recovery_updates_the_running_graphics() {
     let src = production_source();
-    let recover = src
-        .split("fn try_recover_gpu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("try_recover_gpu");
+    let recover = kettle_test_support::method_body(&src, "try_recover_gpu");
     let flat: String = recover.split_whitespace().collect();
     let installed = flat.find("self.gpu=Some(new_gpu);").expect("installs the device");
     let updated = flat
@@ -334,13 +322,7 @@ fn command_deadlines_are_maintained_before_gpu_recovery() {
 #[test]
 fn recovery_initialization_arms_and_disarms_the_shared_watchdog() {
     let source = production_source();
-    let recovery = source
-        .split("fn try_recover_gpu(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let recovery = kettle_test_support::method_body(&source, "try_recover_gpu");
     let armed = recovery
         .find("GpuInitWatchdog::arm()")
         .expect("GPU recovery must arm a fresh initialization watchdog");
@@ -440,11 +422,7 @@ fn a_lost_gpu_with_no_window_on_it_is_released() {
     );
 
     let src = production_source();
-    let release = src
-        .split("fn release_unused_lost_gpu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("release_unused_lost_gpu");
+    let release = kettle_test_support::method_body(&src, "release_unused_lost_gpu");
     let flat: String = release.split_whitespace().collect();
     for reset in [
         "self.gpu=None;",

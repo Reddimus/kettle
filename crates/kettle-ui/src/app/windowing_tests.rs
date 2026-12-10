@@ -471,11 +471,7 @@ fn every_tab_bar_position_reorders_by_drag() {
         .nth(1)
         .and_then(|body| body.split("WindowEvent::").next())
         .expect("native CursorMoved arm");
-    let ctl_move = src
-        .split("fn ctl_mouse_move(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("ctl_mouse_move body");
+    let ctl_move = kettle_test_support::method_body(&src, "ctl_mouse_move");
     for (label, body) in [("native move", native_move), ("ctl move", ctl_move)] {
         let reorder = body
             .find("self.reorder_active_tab_for_cursor(ws)")

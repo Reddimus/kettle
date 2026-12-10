@@ -425,11 +425,7 @@ fn the_menu_snapshot_reads_the_focused_panes_group() {
 
     // The menu bar's snapshot is that reading plus `broadcast-default`.
     let source = production_source();
-    let sync = source
-        .split("fn sync_macos_menu(")
-        .nth(1)
-        .expect("sync_macos_menu");
-    let sync = &sync[..sync.find("\n    }\n").unwrap_or(sync.len())];
+    let sync = kettle_test_support::method_body(&source, "sync_macos_menu");
     for needle in [
         "ws.map(BroadcastKind::of_window)",
         "broadcast: broadcast.0",
@@ -449,11 +445,7 @@ fn the_right_click_menu_has_the_broadcast_submenu() {
     use kettle_i18n::{Language, Text, Translator};
     use kettle_render::MenuToggle;
     let source = production_source();
-    let body = source
-        .split("fn context_menu_items(")
-        .nth(1)
-        .expect("context_menu_items");
-    let body = &body[..body.find("\n    }\n").unwrap_or(body.len())];
+    let body = kettle_test_support::method_body(&source, "context_menu_items");
     assert!(body.contains("BroadcastKind::of_window(ws)"));
     assert!(body.contains("broadcast_rows(self.cfg.broadcast_default, broadcast, pane_group)"));
     for tr in [Translator::new(Language::En), Translator::new(Language::Es)] {

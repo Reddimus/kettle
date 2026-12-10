@@ -91,13 +91,7 @@ fn pane_rect_shift_invalidates_layout_key() {
 #[test]
 fn ime_preedit_layer_covers_terminal_text_before_cursor() {
     let src = super::production_source();
-    let scene = src
-        .split("fn encode_scene_pass(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let scene = kettle_test_support::method_body(&src, "encode_scene_pass");
     let terminal = scene.find("self.text_renderer").unwrap();
     let background = scene.find("self.ime_quads.draw(&mut pass)");
     assert!(

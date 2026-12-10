@@ -1634,17 +1634,9 @@ fn ssh_a_host_list_change_moves_the_launcher_back_to_row_zero() {
     assert_eq!(enter(&ws, &cfg.ssh_hosts), Some(Connect("me@db".into())));
     // A reload runs it for every window, and a write for every other one.
     let src = production_source();
-    let reload = src
-        .split("fn apply_reloaded_config(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap();
+    let reload = kettle_test_support::method_body(&src, "apply_reloaded_config");
     assert!(reload.contains("sync_ssh_hosts(ws, &self.cfg.ssh_hosts);"));
-    let finish = src
-        .split("fn finish_ssh_host_effect(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap();
+    let finish = kettle_test_support::method_body(&src, "finish_ssh_host_effect");
     assert!(finish.contains("for sibling in self.windows.values_mut() {"));
     assert!(finish.contains("sync_ssh_hosts(sibling, &self.cfg.ssh_hosts);"));
 }

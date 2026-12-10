@@ -79,11 +79,7 @@ fn the_shelf_shortcut_toggles_the_focused_panes_lane() {
         &kettle_config::keybinds::Action::OpenMediaShelf
     ));
     let source = super::production_source();
-    let open = source
-        .split("fn open_media_shelf(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("open_media_shelf");
+    let open = kettle_test_support::method_body(&source, "open_media_shelf");
     let close = open
         .find("if ws.preview_panels.contains_key(&pane) {\n            self.close_preview(ws, pane);\n            return;")
         .expect("the shortcut closes the focused pane's lane");

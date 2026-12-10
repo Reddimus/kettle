@@ -442,11 +442,7 @@ fn windows_child_exit_drain_has_two_distinct_bounds() {
 #[test]
 fn lifecycle_wakes_are_drained_before_the_output_generation_gate() {
     let src = production_source();
-    let inner = src
-        .split("fn user_event_inner(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("user_event_inner body");
+    let inner = kettle_test_support::method_body(&src, "user_event_inner");
     let wake = inner
         .split("UserEvent::Wakeup => {")
         .nth(1)

@@ -1,10 +1,7 @@
 /// The body of production function `name` (the App's source with
 /// `pub(super) ` dropped).
 fn production_fn(src: &str, name: &str) -> String {
-    src.split(&format!("fn {name}("))
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap_or_else(|| panic!("fn {name}"))
+    kettle_test_support::method_body(src, name)
         .to_string()
 }
 

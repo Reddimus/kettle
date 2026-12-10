@@ -31,11 +31,7 @@ fn focus_reports_follow_the_pane_that_holds_the_keyboard() {
 #[test]
 fn focus_reports_are_reconciled_after_every_dispatch() {
     let source = production_source();
-    let finish = source
-        .split("fn finish_window_dispatch(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("finish_window_dispatch body");
+    let finish = kettle_test_support::method_body(&source, "finish_window_dispatch");
     let sync = finish
         .find("self.sync_pane_focus_reports(&mut ws);")
         .expect("finish_window_dispatch reconciles focus reports");
@@ -49,11 +45,7 @@ fn focus_reports_are_reconciled_after_every_dispatch() {
         .and_then(|body| body.split("WindowEvent::").next())
         .expect("focus event arm");
     assert!(!focus_arm.contains("feed_focus_report"));
-    let sync_body = source
-        .split("fn sync_pane_focus_reports(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("focus report sync");
+    let sync_body = kettle_test_support::method_body(&source, "sync_pane_focus_reports");
     assert!(sync_body.contains("(ws.os_focus_known && ws.window_focused)"));
     assert!(sync_body.contains("TermMode::FOCUS_IN_OUT"));
 }

@@ -160,12 +160,10 @@ fn every_broadcast_input_ingress_crosses_the_window_boundary() {
     // broadcast must take its existing group path before either helper can
     // interpret the optional single-pane target.
     for (entry, targeted_delivery) in [
-        ("fn deliver_text_paste(", "paste_text_into_target"),
-        ("fn deliver_path_paste(", "paste_paths_into_target"),
+        ("deliver_text_paste", "paste_text_into_target"),
+        ("deliver_path_paste", "paste_paths_into_target"),
     ] {
-        let body = src.split(entry).nth(1).expect("paste delivery body");
-        let end = body.find("\n    }\n").unwrap_or(body.len());
-        let body = &body[..end];
+        let body = kettle_test_support::method_body(&src, entry);
         let broadcast = body
             .find("if ws.mux.is_broadcast_on()")
             .expect("paste delivery keeps broadcast semantics");

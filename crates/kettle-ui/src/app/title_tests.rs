@@ -330,11 +330,7 @@ fn an_unanswered_bell_marks_the_native_title_only_without_a_tab_strip() {
         false
     ));
     let src = production_source();
-    let desired = src
-        .split("fn desired_window_title(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("desired_window_title");
+    let desired = kettle_test_support::method_body(&src, "desired_window_title");
     assert!(desired.contains(
         "ws.mux.focused_bell_pane().is_some() && self.tab_bar_h(ws) <= 0.0,"
     ));
@@ -369,18 +365,10 @@ fn the_user_set_window_title_is_sanitized_before_it_reaches_the_window() {
         .expect("window title-edit arm present");
     assert!(arm.contains("self.sync_window_title(ws);"));
     assert!(!arm.contains("w.set_title("));
-    let sync = src
-        .split("fn sync_window_title(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap();
+    let sync = kettle_test_support::method_body(&src, "sync_window_title");
     assert!(sync.contains("let want = self.desired_window_title(ws);"));
     assert!(!sync.contains("window_title_override"));
-    let desired = src
-        .split("fn desired_window_title(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .unwrap();
+    let desired = kettle_test_support::method_body(&src, "desired_window_title");
     assert!(desired.contains("Some(forced) => sanitize_title(forced),"));
     let base = desired.find("ws.window_title_override").unwrap();
     let recording = desired.find("recording_window_title(").unwrap();
