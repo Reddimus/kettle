@@ -82,7 +82,7 @@ fn workspace_floor_agrees_with_ci_nix_and_current_build_docs() {
     for (path, expected) in [
         ("README.md", format!("MSRV-{floor}-blue")),
         ("README.md", format!("requires Rust {floor} or newer")),
-        ("CONTRIBUTING.md", format!("MSRV (Rust {floor})")),
+        ("AGENTS.md", format!("MSRV (Rust {floor})")),
         (
             "packaging/nix/README.md",
             format!("workspace MSRV ({floor})"),
@@ -98,6 +98,7 @@ fn workspace_floor_agrees_with_ci_nix_and_current_build_docs() {
     // No current-build document may keep another floor beside this one.
     for path in [
         "README.md",
+        "AGENTS.md",
         "CONTRIBUTING.md",
         "packaging/nix/README.md",
         "docs/INSTALL.md",
