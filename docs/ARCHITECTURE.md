@@ -230,5 +230,3 @@ from the protocols rather than copying GPL-derived shell scripts.
   discovery.
 - [Media worker and inline media](architecture/media.md): the media crates and
   worker process, inline media cards and the video viewer.
-- [Archived Windows performance evidence boundary](architecture/archived-windows-perf.md):
-  the Windows comparison harness that Kettle 4.0 removed.

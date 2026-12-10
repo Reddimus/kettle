@@ -788,12 +788,6 @@ rule, the preflight parsers and the vtebench patches without a desktop.
 the platform scripts. Those timings are useful regression evidence but are not
 cross-terminal claims unless the peer tools measure the same boundary.
 
-The former Windows PowerShell acquisition and scoring suite was removed when
-Kettle stopped distributing Windows builds in 4.0.0. Historical Windows
-measurements remain in
-[`docs/performance/windows-archive.md`](../../docs/performance/windows-archive.md)
-with their original scope.
-
 ### Retained startup and native diagnostics
 
 Evidence postprocessing reads files and prints diagnostic JSON to stdout. It

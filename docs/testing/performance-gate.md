@@ -6,7 +6,7 @@ Part of the [Testing overview](../TESTING.md). How the CI performance gate measu
 [`perf-gate.yml`](ci.md#performance-gate-perf-gateyml)) measures the output path's
 hot code and the `just bench` probes, and compares them with
 [`scripts/perf/gate-baseline.json`](../../scripts/perf/gate-baseline.json).
-[The gated workloads](../performance/gate-workloads.md#the-gated-workloads) lists the workloads.
+[The gated workloads](#the-gated-workloads) lists the workloads.
 
 | Measured | How | Gated |
 |---|---|---|
@@ -93,3 +93,43 @@ fall behind the code. Keep the iteration under a few hundred million
 instructions: callgrind, with its cache simulation, runs 25 to 50 times
 slower than native, and far slower still through large reallocations, which
 is why the diagram-copy workloads use 64 KiB inputs.
+
+## The gated workloads
+
+The baseline holds each workload's counts for its whole measured run; divide
+by its `iterations` for one iteration. `cargo bench -p <crate> --bench gate`
+times the same workloads natively, and the Criterion benches (`extract`,
+`parse`, `stream`, `frame`) time them with statistics.
+
+| Workload | Input per iteration |
+|---|---|
+| `vt/extract/plain_flood`, `vt/parse/plain_flood`, `core/stream/plain_flood` | 1 MiB of ASCII lines |
+| `vt/extract/sgr_heavy`, `vt/parse/sgr_heavy`, `core/stream/sgr_heavy` | 1 MiB of SGR-coloured words |
+| `vt/extract/non_ascii_flood`, `vt/parse/non_ascii_flood`, `core/stream/non_ascii_flood` | 1 MiB of CJK, emoji and Cyrillic |
+| `vt/extract/osc_spam` | 1 MiB of title, cwd and prompt OSCs |
+| `vt/parse/full_redraw`, `core/stream/full_redraw` | 100 repaints of a 187x51 screen |
+| `core/stream/log` | 12,000 coloured log lines |
+| `vt/kitty_delete/max_depth_relative_chain`, `core/kitty_delete/core_registry_max_depth_relative_chain` | deleting the root of the deepest relative image chain |
+| `core/diagram_copy/directives_64k`, `core/diagram_copy/front_matter_64k` | 64 KiB of diagram directive blocks or front-matter openers |
+| `render/frame/full_redraw`, `render/frame/scroll`, `render/frame/unchanged` | a 1600x1000 frame with every row changed, one line scrolled, or nothing changed |
+| `render/snapshot/full_screen` | capturing a coloured 187x51 screen |
+
+The probes run a copy of the release binary (symbols kept) at a fixed path,
+with a fixed environment and only Kettle's bundled fonts: `startup`
+(`kettle --version`), `screenshot` (`kettle --screenshot`) and
+`screenshot_menu` (`kettle --screenshot-menu`). Their heap figures are DHAT's:
+every block allocated, and the most live at once.
+
+How to read them together:
+
+- **Parse, then grid.** `vt/parse/*` is the extractor and the VT state
+  machine alone; `core/stream/*` adds the grid and scrollback behind them.
+  On ASCII the grid costs far more than the parse: writing cells, and moving
+  every scrolled line into the compressed cold store, which leads a sampling
+  profile of `core/stream/plain_flood`.
+- **Frames.** `render/frame/unchanged` is the raster floor of a dense,
+  coloured screen; `full_redraw` adds shaping every row. `scroll` shows the
+  shaped-row reuse: one new row shaped, on lighter content.
+- **Allocations.** The parse path allocates once per 64 KiB read, the
+  stream path about once per line that scrolls into history, and a snapshot
+  nothing once its buffers have grown.
