@@ -30,7 +30,6 @@ fn legacy_cells_within(
         }
     };
     for line in range.start.line.0..=range.end.line.0 {
-        // A line break, and what a wrapped wide character adds.
         add(8)?;
         let first = if range.is_block || line == range.start.line.0 {
             range.start.column.0
@@ -69,8 +68,6 @@ fn legacy_screen_text_of(t: &Term<EventProxy>, scrollback_lines: usize) -> Scree
     let display_adjust = if take == 0 { display_offset as i32 } else { 0 };
     for r in -(take as i32)..rows as i32 {
         line.clear();
-        // Spacer-aware so the agent screen-scrape doesn't inject a space after
-        // every wide (CJK/emoji) glyph.
         legacy_append_row_text(grid, r - display_adjust, cols, &mut line);
         text.push_str(line.trim_end());
         text.push('\n');
@@ -83,9 +80,6 @@ fn legacy_screen_text_of(t: &Term<EventProxy>, scrollback_lines: usize) -> Scree
         history_size,
         display_offset,
         cursor: (cur.line.0.max(0) as usize, cur.column.0),
-        // DEC ?25 visibility. vim/fzf/less hide the cursor, and an agent
-        // placing keystrokes by cursor position needs to know when the
-        // reported point is meaningless.
         cursor_visible: t
             .mode()
             .contains(alacritty_terminal::term::TermMode::SHOW_CURSOR),
