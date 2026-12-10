@@ -53,10 +53,14 @@ durable, fully-tested cycles (lint · build · test · docs · commit · CI).
 - With an unknown `dark-theme` or `light-theme` name, `kettle --check-config`
   now shows the theme Kettle actually draws.
 - Kettle ignores misspelt theme names in the config and keeps the earlier theme.
-- DECRQM for synchronized output (`CSI ? 2026 $ p`) always answered `2`
-  (reset). A query made inside an open update now answers `1` (set). Kettle
-  still answers it when the update ends, or after the 150 ms timeout, together
-  with the output it follows.
+- Queries inside a DEC 2026 synchronized update (DECRQM, cursor position,
+  DA1 and the rest) went unanswered until the update ended, up to 150 ms
+  later, and DECRQM 2026 always answered `2`. Kettle now keeps parsing during
+  an update and answers each query at once, in order: a cursor position
+  report counts the text the update drew before it, and DECRQM 2026 answers
+  `1` while an update is open. Only the screen waits: each pane keeps showing
+  its last frame, images included, until ESU, the 150 ms timeout or 2 MiB of
+  output. Resizing a pane ends its update (#1051).
 - An out-of-range value in a semicolon-separated RGB color no longer resets
   colors or changes text styling.
 - HEIF and AVIF previews now use the designated primary picture and apply

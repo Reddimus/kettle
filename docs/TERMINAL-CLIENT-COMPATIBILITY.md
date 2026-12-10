@@ -46,13 +46,13 @@ placements. Chunked queries reply once on completion, retaining the first
 image id and the latest nonzero quiet setting. `q=1` suppresses success and
 `q=2` suppresses all replies. File, temporary-file and shared-memory transfer
 queries return `ENOTSUP`; direct transfer is supported. Replies reach the PTY
-in wire order before a following DA1 reply. A query answers immediately during
-DEC 2026 synchronized output; the engine can hold the DA1 reply until the
-update ends.
+in wire order before a following DA1 reply.
 
-The other queries in the table are held with a synchronized update's output.
-They are answered in order when it ends, or at the 150 ms timeout, from the
-state at their place in the stream. DECRQM 2026 answers `1` there.
+Inside a DEC 2026 synchronized update every query in the table is answered at
+once, in wire order, from the state at its place in the stream: a cursor
+position report counts the text the update drew before it. Only the pane's
+frame waits for ESU or the 150 ms timeout. DECRQM 2026 answers `1` while an
+update is open and `2` outside one.
 
 What the answers change:
 
@@ -170,15 +170,13 @@ the newest image with that number. A delete refused for conflicting identifiers
 leaves partial uploads intact. Unrecognized action codes never become uploads
 or return success replies.
 
-Ordinary replies follow the same graphics ordering as placement. During DEC 2026
-synchronized output, they follow journal replay at commit or the existing 150 ms
-synchronized-output timeout. A child may wait for its reply before ending the
-update without indefinitely blocking that handshake. Capability queries retain
-the immediate path above. Animation frame and composition commands (`a=f`,
-`a=c`) likewise complete after actual admission and the animation refresh,
-including synchronized replay. Frame replies include the actual one-based
-frame number (`r`); composition replies do not include `r`. This coverage does
-not establish complete Kitty response conformance.
+Ordinary replies follow the same graphics ordering as placement, inside a DEC
+2026 synchronized update too, so a child may wait for its reply before ending
+the update. Animation frame and composition commands (`a=f`, `a=c`) likewise
+complete after actual admission and the animation refresh. Frame replies
+include the actual one-based frame number (`r`); composition replies do not
+include `r`. This coverage does not establish complete Kitty response
+conformance.
 
 Frame 1 is the root. Frame uploads edit an existing nonzero `r`, or append when
 `r` is omitted, zero, or beyond the last frame. An appended partial frame starts

@@ -818,10 +818,10 @@ retain their legacy handling. The tracker records the matching begin's clock
 and absolute document row, so an earlier queued command cannot supply either.
 A timeout or disconnected requester cancels the expected token without
 interrupting the shell command. Controller admission arms the tracker before
-enqueueing input and cancels it if input is rejected. Correlated boundaries
-inside DEC 2026 share the bounded graphics marker journal, preserving their
-text offsets before capture; their original receipt timestamps still determine
-duration. Only a matching completion requests a semantic owner wake, including
+enqueueing input and cancels it if input is rejected. The parser applies a DEC
+2026 synchronized update as it arrives, so correlated boundaries inside one
+apply in wire order with the text around them; their receipt timestamps
+determine duration. Only a matching completion requests a semantic owner wake, including
 when paint wakes are disabled for a hidden window.
 
 `get_state.features.command_correlation` advertises the server version.

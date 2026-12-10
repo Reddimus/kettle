@@ -2,7 +2,7 @@
 //! grid line (history-aware) so they scroll with the text.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 pub use kettle_vt::kitty::{AnimationState, current_frame};
@@ -31,7 +31,7 @@ pub struct ImageSourceCrop {
 }
 
 #[derive(Clone)]
-pub struct Placement {
+pub struct Placement<I = ImageData> {
     /// Monotonic document-row id derived from the grid's `history_origin`.
     ///
     /// A capped scrollback ring reuses its relative line numbers, so storing
@@ -47,7 +47,7 @@ pub struct Placement {
     /// Exact painted extent in cell units, including fractional cells.
     pub display_cols: f32,
     pub display_rows: f32,
-    pub img: ImageData,
+    pub img: I,
     /// Optional source pixels within `img`; `None` samples the full image.
     pub source_rect: Option<ImageSourceRect>,
     /// Permanent normalized vertical crop within `source_rect` (or the full
@@ -65,6 +65,57 @@ pub struct Placement {
 }
 
 pub type Images = Arc<Mutex<Vec<Placement>>>;
+
+/// A placement a frame keeps for a later one without keeping its pixels
+/// alive: a strong handle would keep pixels the terminal deleted charged to
+/// its budget, out of byte-quota eviction's reach.
+pub type WeakPlacement = Placement<(u32, u32, Weak<PixelBuffer>)>;
+
+impl Placement {
+    /// This placement with a weak handle to its pixels.
+    pub fn downgrade(&self) -> WeakPlacement {
+        let ImageData {
+            width,
+            height,
+            ref rgba,
+        } = self.img;
+        self.with_img((width, height, Arc::downgrade(rgba)))
+    }
+}
+
+impl WeakPlacement {
+    pub(crate) fn upgrade(&self) -> Option<Placement> {
+        let (width, height, ref rgba) = self.img;
+        let rgba = rgba.upgrade()?;
+        Some(self.with_img(ImageData {
+            width,
+            height,
+            rgba,
+        }))
+    }
+}
+
+impl<I> Placement<I> {
+    fn with_img<J>(&self, img: J) -> Placement<J> {
+        Placement {
+            abs_line: self.abs_line,
+            col: self.col,
+            cell_cols: self.cell_cols,
+            cell_rows: self.cell_rows,
+            x_offset_cells: self.x_offset_cells,
+            y_offset_cells: self.y_offset_cells,
+            display_cols: self.display_cols,
+            display_rows: self.display_rows,
+            img,
+            source_rect: self.source_rect,
+            source_crop: self.source_crop,
+            id: self.id,
+            placement_id: self.placement_id,
+            kitty_params: self.kitty_params,
+            z: self.z,
+        }
+    }
+}
 
 /// A kitty `U=1` virtual image: stored by id, fit into `cols`×`rows` cells,
 /// and drawn wherever Unicode-placeholder cells reference its id.

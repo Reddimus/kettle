@@ -1623,14 +1623,17 @@ mod tests {
         native_pane("REPLY_FIXTURE", 4);
     }
 
+    /// The parser applies an update as it arrives: its text and command
+    /// marks are in place while the update is open. Only the pane's frame is
+    /// held until it ends.
     #[test]
-    fn r2_sync_marks_and_text_stay_invisible_until_commit() {
-        sync_marks_and_text_stay_invisible_until_commit(true);
+    fn r2_sync_marks_and_text_apply_while_the_frame_is_held() {
+        sync_marks_and_text_apply_while_the_frame_is_held(true);
         #[cfg(unix)]
-        sync_marks_and_text_stay_invisible_until_commit(false);
+        sync_marks_and_text_apply_while_the_frame_is_held(false);
     }
 
-    fn sync_marks_and_text_stay_invisible_until_commit(raw: bool) {
+    fn sync_marks_and_text_apply_while_the_frame_is_held(raw: bool) {
         let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
         let (resume_tx, resume_rx) = crossbeam_channel::bounded(1);
         let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1668,8 +1671,9 @@ mod tests {
                         .any(|n| n.title == "HOLD");
                     if held {
                         let resume = Resume(resume_tx.clone(), armed.clone());
-                        assert_text(pane, 2, "   ");
-                        assert_rows(pane, &[]);
+                        assert!(pane.frame_held(&pane.term.lock().unwrap()));
+                        assert_text(pane, 2, "NEW");
+                        assert_rows(pane, &[(2, 7)]);
                         drop(resume);
                         break;
                     }
@@ -1680,21 +1684,6 @@ mod tests {
         );
         assert_text(&pane, 2, "NEW");
         assert_rows(&pane, &[(2, 7)]);
-    }
-
-    #[test]
-    fn r2_sync_marker_bound_preserves_old_results_and_recovers() {
-        let mut wire = command(1, "KEEP", 11);
-        wire.push_str("\x1b[?2026h");
-        for _ in 0..100 {
-            wire.push_str(&command(3, "NEW", 7));
-        }
-        wire.push_str("\x1b[?2026l");
-        wire.push_str(&command(6, "FRESH", 9));
-        let pane = pane(&wire, 4);
-        assert_text(&pane, 0, "KEEP");
-        assert_text(&pane, 5, "FRESH");
-        assert_rows(&pane, &[(0, 11), (5, 9)]);
     }
 
     #[test]

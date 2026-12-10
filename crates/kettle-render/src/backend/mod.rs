@@ -38,6 +38,8 @@ mod cpu_damage_tests;
 mod cpu_parity_tests;
 #[cfg(test)]
 mod cpu_tests;
+#[cfg(test)]
+mod sync_hold_tests;
 
 use crate::GpuContext;
 

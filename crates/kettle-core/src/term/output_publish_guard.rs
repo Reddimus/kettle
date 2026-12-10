@@ -5,8 +5,8 @@ use alacritty_terminal::index::{Column, Line, Point};
 
 use super::fuzzing::SyncGraphicsHarness;
 use super::{
-    GraphicsActionContext, GraphicsRegistries, PtyGeometry, SyncGraphicsContext,
-    advance_terminal_bytes_with_commit_hook, commit_local_geometry, publish_output_if_ready,
+    GraphicsRegistries, ParseContext, PtyGeometry, advance_terminal_bytes_with_commit_hook,
+    commit_local_geometry, publish_output_if_ready,
 };
 use crate::event::OutputWakeGate;
 
@@ -61,37 +61,28 @@ fn search_tolerates_grid_commit_before_output_publication() {
 
         let SyncGraphicsHarness {
             term,
-            proxy,
             processor,
             extractor,
-            deferred,
+            marks,
             active_alternate,
             images,
             virtuals,
             anims,
             relatives,
             inactive,
-            geometry,
+            hold,
             ..
         } = &mut harness;
-        let mut context = SyncGraphicsContext {
+        let mut context = ParseContext {
+            hold,
             active_alternate,
-            deferred,
+            marks,
             registries: GraphicsRegistries {
                 inactive,
                 images,
                 virtuals,
                 anims,
                 relatives,
-            },
-            actions: GraphicsActionContext {
-                inactive,
-                images,
-                virtuals,
-                anims,
-                relatives,
-                geometry,
-                proxy,
             },
             extractor,
         };
@@ -125,11 +116,7 @@ fn search_tolerates_grid_commit_before_output_publication() {
             },
         );
         assert!(interleaved);
-        assert!(publish_output_if_ready(
-            processor,
-            &generation,
-            &output_wake
-        ));
+        assert!(publish_output_if_ready(hold, &generation, &output_wake));
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
         let term = term.lock().unwrap();
         let published = generation.load(Ordering::Acquire);
@@ -163,67 +150,59 @@ fn reader_sidechannels_share_the_generation_ordered_output_gate() {
         reader.contains("publish_output_if_ready("),
         "PTY reads must publish through the synchronized-output guard"
     );
-    let helper_start = source
-        .find("fn publish_output_if_ready(")
-        .expect("output publication guard present");
-    let helper_tail = &source[helper_start..];
-    let helper_end = helper_tail
-        .find("\n}\n\n")
-        .map(|offset| offset + 2)
-        .expect("output publication guard end");
-    let helper = &helper_tail[..helper_end];
-    let pending = helper
-        .find("sync_timeout().is_some()")
-        .expect("DEC 2026 pending-state check present");
-    let generation = helper
-        .find("out_gen.fetch_add(")
-        .expect("output generation publication present");
-    let wake = helper
-        .find("output_wake.request();")
-        .expect("gated output wake present");
-    assert!(
-        pending < generation && generation < wake,
-        "pending sync must suppress publication; otherwise Release generation precedes wake"
-    );
-    let stamp = helper
-        .find("output_wake.stamp_publication();")
-        .expect("output publication is stamped");
-    assert!(
-        pending < stamp && stamp < generation,
-        "the publication stamp must precede the Release generation it belongs to"
-    );
+    let helper = function_body(&source, "fn publish_output_if_ready(");
+    let held = helper
+        .find("hold.is_held()")
+        .expect("DEC 2026 frame-hold check present");
+    let publication = helper
+        .find("publish_output(out_gen, output_wake);")
+        .expect("output publication present");
+    assert!(held < publication, "a held frame must suppress publication");
 }
 
-/// Both places that publish output stamp its time before the `Release`
+fn function_body<'a>(source: &'a str, owner: &str) -> &'a str {
+    let start = source.find(owner).expect("function present");
+    let tail = &source[start..];
+    &tail[..tail.find("\n}\n").expect("function end")]
+}
+
+/// Every place that publishes output stamps its time before the `Release`
 /// generation increment, so a UI reader that acquires the new generation and
 /// then reads `Terminal::output_published_at` gets that publication's time or
 /// a later one's, never the previous publication's.
 #[test]
 fn every_output_publication_is_stamped_before_its_generation() {
     let source = super::production_source();
-    for owner in ["fn publish_output_if_ready(", "fn force_sync_update_flush("] {
-        let start = source.find(owner).expect("publication site present");
-        let tail = &source[start..];
-        let body = &tail[..tail.find("\n}\n").expect("publication site end")];
-        let stamp = body
-            .find("output_wake.stamp_publication();")
-            .unwrap_or_else(|| panic!("{owner} must stamp its publication"));
-        let generation = body
-            .find(".fetch_add(1, std::sync::atomic::Ordering::Release);")
-            .unwrap_or_else(|| panic!("{owner} must bump the generation"));
-        let wake = body
-            .find("output_wake.request();")
-            .unwrap_or_else(|| panic!("{owner} must request a wake"));
+    let body = function_body(&source, "fn publish_output(");
+    let stamp = body
+        .find("output_wake.stamp_publication();")
+        .expect("publication is stamped");
+    let generation = body
+        .find(".fetch_add(1, std::sync::atomic::Ordering::Release);")
+        .expect("publication bumps the generation");
+    let wake = body
+        .find("output_wake.request();")
+        .expect("publication requests a wake");
+    assert!(
+        stamp < generation && generation < wake,
+        "stamp, then Release generation, then wake"
+    );
+    for owner in [
+        "fn publish_output_if_ready(",
+        "fn force_sync_update_flush(",
+        "fn enforce_sync_deadlines(",
+    ] {
+        let body = function_body(&source, owner);
         assert!(
-            stamp < generation && generation < wake,
-            "{owner}: stamp, then Release generation, then wake"
-        );
-        assert_eq!(
-            body.matches("stamp_publication()").count(),
-            1,
-            "{owner} stamps once per publication"
+            body.contains("publish_output(") && !body.contains("stamp_publication()"),
+            "{owner} publishes through publish_output"
         );
     }
+    assert_eq!(
+        source.matches("output_wake.stamp_publication();").count(),
+        1,
+        "only publish_output stamps"
+    );
 }
 
 #[test]

@@ -50,9 +50,7 @@ pub mod sixel;
 pub use command::{CommandShell, CommandToken};
 pub use completion::{CompletionCandidate, CompletionKind, CompletionList, CompletionUpdate};
 pub use control::AnsiStripper;
-pub use extract::{
-    Chunk, ChunkRef, DeferredGraphics, Extractor, PrivateOutputFilter, Progress, PromptKind,
-};
+pub use extract::{Chunk, ChunkRef, Extractor, PrivateOutputFilter, Progress, PromptKind};
 pub use graphics_limits::{GraphicsBudget, GraphicsLimits, GraphicsReservation};
 pub use image::{ImageData, ImageRefusal, PixelBuffer, Placed, PlacementGeometry, PlacementParams};
 

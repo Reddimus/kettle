@@ -312,6 +312,13 @@ face (option D) remains a separate follow-up; font selection is unchanged.
 
 ## Render pass order
 
+Each frame draws every pane from a `PaneSnapshot` the UI captured under the
+pane's terminal lock. While a DEC 2026 synchronized update is open the UI
+hands the renderer the pane's last snapshot again, images included, instead
+of capturing a grid the parser is part way through; see
+[Synchronized output](terminal-core.md#synchronized-output). Both backends draw
+it like any other snapshot.
+
 The renderer's per-pane text buffers, per-row shaping keys, style keys, and
 titlebar caches are indexed by the process-global pane id carried in
 `PaneView`. Visible pane order can change when a split is rotated, a tab moves

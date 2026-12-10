@@ -9,8 +9,6 @@ fn animation_graphics_frame_and_composition_replies_preserve_core_refresh() {
         }
         harness.feed(b"\x1b_Ga=f,i=401,f=24,s=1,v=1;/wAA\x1b\\");
         if synchronized {
-            assert!(ordinary_reply_bytes(&harness).is_empty());
-            assert!(harness.anims.lock().unwrap().get(&401).is_none());
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(ordinary_reply_bytes(&harness), ["\x1b_Gi=401,r=2;OK\x1b\\"]);
@@ -25,13 +23,6 @@ fn animation_graphics_frame_and_composition_replies_preserve_core_refresh() {
         }
         harness.feed(b"\x1b_Ga=c,i=401,r=1,c=2,w=1,h=1,C=1\x1b\\");
         if synchronized {
-            assert!(ordinary_reply_bytes(&harness).is_empty());
-            assert_eq!(
-                harness.anims.lock().unwrap().get(&401).unwrap().imgs[1]
-                    .rgba
-                    .as_slice(),
-                &[255, 0, 0, 255]
-            );
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(ordinary_reply_bytes(&harness), ["\x1b_Gi=401;OK\x1b\\"]);
@@ -45,21 +36,19 @@ fn animation_graphics_frame_and_composition_replies_preserve_core_refresh() {
 
 use super::fuzzing::{SyncGraphicsHarness, registries};
 use super::{
-    DeferredGraphicsJournal, GraphicsActionContext, GraphicsEvent, GraphicsEventBatch,
-    GraphicsRegistries, GraphicsScroll, GraphicsScrollDirection, ImageHistoryPruner, Images,
-    PTY_PUMP_QUEUE_DEPTH, Placement, PtyGeometry, RelEntry, SharedTerm, SyncFlushContext,
-    SyncGraphicsContext, SyncGraphicsDispatch, TermSize, VersionedPtyGeometry, VirtualEntry,
+    GraphicsEvent, GraphicsEventBatch, GraphicsRegistries, GraphicsScroll, GraphicsScrollDirection,
+    ImageHistoryPruner, Images, PTY_PUMP_QUEUE_DEPTH, ParseContext, Placement, PtyGeometry,
+    RelEntry, SharedTerm, SyncFlushContext, TermSize, VersionedPtyGeometry, VirtualEntry,
     advance_terminal_bytes_with_commit_hook, apply_graphics_batch, apply_graphics_event,
-    apply_sync_dispatch, chunk_needs_graphics_gate, clear_reflowed_regular_placements,
-    commit_local_geometry, finish_deferred_sync, receive_pty_chunk, recompute_kitty_placements,
-    scroll_regular_placements,
+    chunk_needs_graphics_gate, clear_reflowed_regular_placements, commit_local_geometry,
+    receive_pty_chunk, recompute_kitty_placements, scroll_regular_placements,
 };
 use crate::event::{OutputWakeGate, TermEvent};
 use crate::{EventProxy, ImageData, Waker};
 use alacritty_terminal::Term;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Config as TermConfig;
-use alacritty_terminal::vte::ansi::{Processor, SYNC_MARKER_CAPACITY};
+use alacritty_terminal::vte::ansi::Processor;
 use kettle_vt::{Chunk, Extractor, PlacementParams};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -159,7 +148,6 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
             if synchronized {
                 pane.feed(b"\x1b[?2026h");
                 pane.feed(osc.as_bytes());
-                assert!(pane.images.lock().unwrap().is_empty());
                 pane.feed(b"\x1b[?2026l");
             } else {
                 let placed = pane
@@ -219,8 +207,6 @@ fn ordinary_graphics_no_cursor_movement_is_an_accepted_placement() {
         }
         harness.feed(b"\x1b_Ga=T,i=381,p=9,f=24,s=1,v=1,C=1;AAAA\x1b\\");
         if synchronized {
-            assert!(ordinary_reply_bytes(&harness).is_empty());
-            assert!(harness.active_ids().is_empty());
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(ordinary_reply_bytes(&harness), ["\x1b_Gi=381,p=9;OK\x1b\\"]);
@@ -336,10 +322,8 @@ fn ordinary_graphics_rejected_crop_preserves_an_existing_physical_placement() {
 #[test]
 fn ordinary_graphics_virtual_acknowledgement_follows_registration() {
     let mut harness = SyncGraphicsHarness::new();
+    // Inside an update the reply follows registration at once.
     harness.feed(b"\x1b[?2026h\x1b_Ga=T,i=383,p=11,U=1,c=2,r=3,f=24,s=1,v=1;AAAA\x1b\\");
-    assert!(ordinary_reply_bytes(&harness).is_empty());
-    assert!(harness.virtuals.lock().unwrap().is_empty());
-    harness.feed(b"\x1b[?2026l");
     assert_eq!(
         ordinary_reply_bytes(&harness),
         ["\x1b_Gi=383,p=11;OK\x1b\\"]
@@ -493,7 +477,6 @@ fn ordinary_graphics_cyclic_relative_update_preserves_its_previous_parent() {
                 format!("\x1b_Ga=p,i=2,p=1,P=3,Q={parent_placement},H=2,q=1\x1b\\").as_bytes(),
             );
             if synchronized {
-                assert!(ordinary_reply_bytes(&harness).is_empty());
                 harness.feed(b"\x1b[?2026l");
             }
             let replies = ordinary_reply_bytes(&harness);
@@ -536,6 +519,8 @@ fn ordinary_graphics_rejected_relative_update_preserves_its_previous_parent() {
     assert!(harness.relatives.lock().unwrap().is_empty());
 }
 
+/// A kitty graphics query and the DA1 after it are answered at once and in
+/// wire order, inside a synchronized update as outside one.
 #[test]
 fn kitty_query_echoes_id_before_device_attributes_even_during_sync() {
     for synchronized in [false, true] {
@@ -544,51 +529,22 @@ fn kitty_query_echoes_id_before_device_attributes_even_during_sync() {
             harness.feed(b"\x1b[?2026h");
         }
         harness.feed(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
-        if synchronized {
-            let immediate: Vec<_> = harness
-                .replies
-                .try_iter()
-                .filter_map(|event| {
-                    if let TermEvent::PtyWrite(reply) = event {
-                        Some(reply)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            assert_eq!(immediate, ["\x1b_Gi=31;OK\x1b\\"]);
-            harness.feed(b"\x1b[?2026l");
-            assert_eq!(
-                harness
-                    .replies
-                    .try_iter()
-                    .filter_map(|event| {
-                        if let TermEvent::PtyWrite(reply) = event {
-                            Some(reply)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<String>(),
-                crate::event::PRIMARY_DA_REPLY
-            );
-        } else {
-            let replies: String = harness
-                .replies
-                .try_iter()
-                .filter_map(|event| {
-                    if let TermEvent::PtyWrite(reply) = event {
-                        Some(reply)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            assert_eq!(
-                replies,
-                format!("\x1b_Gi=31;OK\x1b\\{}", crate::event::PRIMARY_DA_REPLY)
-            );
-        }
+        let replies: String = harness
+            .replies
+            .try_iter()
+            .filter_map(|event| {
+                if let TermEvent::PtyWrite(reply) = event {
+                    Some(reply)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            format!("\x1b_Gi=31;OK\x1b\\{}", crate::event::PRIMARY_DA_REPLY),
+            "synchronized: {synchronized}"
+        );
         assert!(harness.active_ids().is_empty());
         harness.feed(b"\x1b_Ga=p,i=31\x1b\\");
         assert!(
@@ -752,7 +708,6 @@ fn active_count_pressure_preserves_same_id_on_the_inactive_screen() {
             .as_bytes(),
         );
         if synchronized {
-            assert_eq!(harness.active_ids(), [1]);
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(harness.active_ids(), [1, cap + 1]);
@@ -791,7 +746,6 @@ fn count_eviction_keeps_a_retired_snapshot_alive_without_hiding_the_new_id() {
             .as_bytes(),
         );
         if synchronized {
-            assert_eq!(harness.active_ids(), (1..=cap).collect::<Vec<_>>());
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(harness.active_ids(), (2..=cap + 1).collect::<Vec<_>>());
@@ -829,7 +783,6 @@ fn quota_eviction_releases_visible_virtual_relative_and_animation_owners() {
             .as_bytes(),
         );
         if synchronized {
-            assert!(root.upgrade().is_some());
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(harness.active_ids(), (2..=cap + 1).collect::<Vec<_>>());
@@ -957,8 +910,6 @@ fn chunked_retransmission_releases_all_active_placement_and_animation_owners_whe
         }
         harness.feed(b"\x1b_Gm=0;/w==\x1b\\");
         if synchronized {
-            assert_eq!(harness.images.lock().unwrap().len(), 1);
-            assert!(root.upgrade().is_some());
             harness.feed(b"\x1b[?2026l");
         }
         assert!(harness.images.lock().unwrap().is_empty());
@@ -989,7 +940,6 @@ fn relative_q_spatial_deletion_uses_the_selected_parent_placement() {
         }
         harness.feed(b"\x1b_Ga=d,d=p,x=5,y=3\x1b\\");
         if synchronized {
-            assert!(harness.relatives.lock().unwrap().contains_key(&(52, 5)));
             harness.feed(b"\x1b[?2026l");
         }
         assert!(
@@ -1014,7 +964,6 @@ fn zero_image_number_retransmission_retires_pixels_and_animation() {
         }
         harness.feed(b"\x1b_Ga=t,i=7,I=0,f=32,s=1,v=1;BQYH/w==\x1b\\");
         if synchronized {
-            assert_eq!(harness.active_ids(), [7]);
             harness.feed(b"\x1b[?2026l");
         }
         assert!(harness.active_ids().is_empty());
@@ -1094,10 +1043,6 @@ fn frame_composition_offsets_refresh_all_placement_kinds() {
         }
         harness.feed(b"\x1b_Ga=c,i=1,r=2,c=1,w=1,h=1,X=1,Y=1,x=0,y=0,C=1\x1b\\");
         if synchronized {
-            assert_eq!(
-                harness.images.lock().unwrap()[0].img.rgba.as_slice(),
-                &[255, 0, 0, 255].repeat(4)
-            );
             harness.feed(b"\x1b[?2026l");
         }
         let expected = [
@@ -1155,10 +1100,6 @@ fn assert_root_frame_edit_refreshes_all_existing_placement_kinds(synchronized: b
     }
     harness.feed(b"\x1b_Ga=f,i=1,r=1,X=1,f=32,s=1,v=1;BQYH/w==\x1b\\");
     if synchronized {
-        assert_eq!(
-            harness.images.lock().unwrap()[0].img.rgba.as_slice(),
-            &[1, 2, 3, 255]
-        );
         harness.feed(b"\x1b[?2026l");
     }
     let placements = harness.images.lock().unwrap();
@@ -1508,13 +1449,11 @@ fn plain_scroll_and_resize_share_one_graphics_order() {
     let reader_anims = anims.clone();
     let reader_relatives = relatives.clone();
     let reader_inactive = inactive.clone();
-    let reader_geometry = geometry.clone();
     let reader_gate = graphics_gate.clone();
     let reader_order = order.clone();
-    let reader_proxy = proxy.clone();
     let reader = std::thread::spawn(move || {
         let chunk = Chunk::Pass(b"\n".to_vec());
-        let mut deferred = DeferredGraphicsJournal::new();
+        let marks = super::CommandMarkFeed::default();
         let graphics_related = chunk_needs_graphics_gate(&chunk);
         let _graphics_guard = graphics_related.then(|| {
             reader_gate
@@ -1526,24 +1465,17 @@ fn plain_scroll_and_resize_share_one_graphics_order() {
         };
         let mut extractor = Extractor::new();
         let mut active_alternate = false;
-        let mut context = SyncGraphicsContext {
+        let hold = super::SyncHold::default();
+        let mut context = ParseContext {
+            hold: &hold,
             active_alternate: &mut active_alternate,
-            deferred: &mut deferred,
+            marks: &marks,
             registries: GraphicsRegistries {
                 inactive: &reader_inactive,
                 images: &reader_images,
                 virtuals: &reader_virtuals,
                 anims: &reader_anims,
                 relatives: &reader_relatives,
-            },
-            actions: GraphicsActionContext {
-                inactive: &reader_inactive,
-                images: &reader_images,
-                virtuals: &reader_virtuals,
-                anims: &reader_anims,
-                relatives: &reader_relatives,
-                geometry: &reader_geometry,
-                proxy: &reader_proxy,
             },
             extractor: &mut extractor,
         };
@@ -1663,25 +1595,18 @@ fn synchronized_images_follow_enter_and_leave_wire_order() {
     assert_eq!(harness.inactive_ids(), vec![2, 3]);
 }
 
+/// The parser applies an update as it arrives, graphics included: an image
+/// is placed at its position in the stream and moves the cursor for the text
+/// after it while the update is still open. Only the pane's frame waits.
 #[test]
-fn synchronized_image_cursor_movement_precedes_later_text_and_stays_invisible_mid_update() {
+fn synchronized_image_cursor_movement_precedes_later_text() {
     let mut harness = SyncGraphicsHarness::new();
     let mut update = b"\x1b[?2026h\x1b[2;2H".to_vec();
     update.extend(kitty_image(9, 1, 2, 2));
     update.extend_from_slice(b"X");
     harness.feed(&update);
 
-    assert!(
-        harness.images.lock().unwrap().is_empty(),
-        "graphics must remain invisible until the synchronized update commits"
-    );
-    assert_eq!(
-        harness.term.lock().unwrap().grid()[Point::new(Line(2), Column(3))].c,
-        ' ',
-        "text must remain buffered with the image"
-    );
-
-    harness.feed(b"\x1b[?2026l");
+    assert!(harness.hold.is_held(), "the update is still open");
     let placements = harness.images.lock().unwrap();
     assert_eq!(placements.len(), 1);
     assert_eq!(
@@ -1698,13 +1623,15 @@ fn synchronized_image_cursor_movement_precedes_later_text_and_stays_invisible_mi
     assert_eq!(term.grid().cursor.point, Point::new(Line(2), Column(4)));
 }
 
+/// EOF ends an open update at once and publishes the frame it held, with
+/// the graphics the update placed.
 #[test]
-fn synchronized_graphics_replay_before_forced_eof_publication() {
+fn eof_inside_an_update_publishes_its_graphics() {
     let mut harness = SyncGraphicsHarness::new();
     let mut update = b"\x1b[?2026h\x1b[2;2H".to_vec();
     update.extend(kitty_image(10, 1, 2, 1));
     harness.feed(&update);
-    assert!(harness.images.lock().unwrap().is_empty());
+    assert!(harness.hold.is_held());
 
     let (tx, rx) = crossbeam_channel::bounded(PTY_PUMP_QUEUE_DEPTH);
     tx.send(None).unwrap();
@@ -1715,105 +1642,20 @@ fn synchronized_graphics_replay_before_forced_eof_publication() {
         wakes_for_callback.fetch_add(1, Ordering::Relaxed);
     });
     let output_wake = OutputWakeGate::new(waker);
-    let graphics_gate = Mutex::new(());
-    let mut image_pruner = ImageHistoryPruner::default();
-
-    let SyncGraphicsHarness {
-        term,
-        processor,
-        extractor,
-        deferred,
-        active_alternate,
-        images,
-        virtuals,
-        anims,
-        relatives,
-        inactive,
-        geometry,
-        replies: _,
-        proxy,
-        ..
-    } = &mut harness;
-    let mut on_graphics = |dispatch: SyncGraphicsDispatch<'_>| {
-        assert_eq!(
-            generation.load(Ordering::Acquire),
-            0,
-            "deferred graphics must replay before output publication"
-        );
-        assert_eq!(
-            wakes.load(Ordering::Relaxed),
-            0,
-            "deferred graphics must replay before the redraw wake"
-        );
-        let finishes_sync = matches!(&dispatch, SyncGraphicsDispatch::Batch(_));
-        let mut context = SyncGraphicsContext {
-            active_alternate,
-            deferred,
-            registries: GraphicsRegistries {
-                inactive,
-                images,
-                virtuals,
-                anims,
-                relatives,
-            },
-            actions: GraphicsActionContext {
-                inactive,
-                images,
-                virtuals,
-                anims,
-                relatives,
-                geometry,
-                proxy,
-            },
-            extractor,
-        };
-        apply_sync_dispatch(dispatch, &mut context);
-        if finishes_sync {
-            finish_deferred_sync(&mut context);
-        }
-    };
     let mut sync_flush = SyncFlushContext {
-        term,
-        images,
-        graphics_gate: &graphics_gate,
-        image_pruner: &mut image_pruner,
-        on_graphics: &mut on_graphics,
+        hold: &harness.hold,
+        term: &harness.term,
         out_gen: &generation,
         output_wake: &output_wake,
     };
 
-    assert!(receive_pty_chunk(processor, &rx, &mut sync_flush).is_none());
+    assert!(receive_pty_chunk(&mut harness.processor, &rx, &mut sync_flush).is_none());
     assert_eq!(generation.load(Ordering::Acquire), 1);
     assert_eq!(wakes.load(Ordering::Relaxed), 1);
-    let placements = images.lock().unwrap();
+    assert!(!harness.hold.is_held());
+    let placements = harness.images.lock().unwrap();
     assert_eq!(placements.len(), 1);
     assert_eq!((placements[0].id, placements[0].col), (Some(10), 1));
-}
-
-#[test]
-fn synchronized_graphics_overflow_fails_closed_and_resets_decoder_state() {
-    let mut harness = SyncGraphicsHarness::new();
-    harness.feed(b"\x1b[?2026h");
-    let mut images = Vec::new();
-    for id in 1..=SYNC_MARKER_CAPACITY as u32 + 1 {
-        images.extend(kitty_image(id, 1, 1, 1));
-    }
-    harness.feed(&images);
-
-    assert!(harness.deferred.overflowed);
-    assert!(harness.deferred.entries.is_empty());
-    assert!(harness.images.lock().unwrap().is_empty());
-
-    harness.feed(b"\x1b[?2026l");
-    assert!(!harness.deferred.overflowed);
-    assert!(harness.deferred.entries.is_empty());
-    assert!(harness.images.lock().unwrap().is_empty());
-
-    harness.feed(b"\x1b_Ga=p,i=1,p=2\x1b\\");
-    assert!(
-        harness.images.lock().unwrap().is_empty(),
-        "overflow recovery must clear deferred kitty image data"
-    );
 }
 
 #[test]
@@ -2545,7 +2387,6 @@ fn selected_frame_playback_rebases_the_core_clock() {
         }
         harness.feed(b"\x1b_Ga=a,i=7,c=3\x1b\\");
         if synchronized {
-            assert_eq!(harness.anims.lock().unwrap()[&7].started, old_start);
             harness.feed(b"\x1b[?2026l");
         }
         let rebased = {
@@ -2592,7 +2433,6 @@ fn repeated_frame_selection_rebases_playback_without_resetting_gap_updates() {
         }
         harness.feed(b"\x1b_Ga=a,i=7,c=1\x1b\\");
         if synchronized {
-            assert_eq!(harness.anims.lock().unwrap()[&7].started, old_start);
             harness.feed(b"\x1b[?2026l");
         }
         let rebased = {

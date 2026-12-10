@@ -1287,11 +1287,19 @@ impl App {
         // never holds a Term mutex. Holding them across the frame starves the
         // PTY parser on `term.lock()` under output flood. Also pass the pane's
         // title so the per-pane titlebar can render it.
+        //
+        // A pane that a DEC 2026 synchronized update holds keeps its last
+        // snapshot, images and scrollbar marks included: the parser applies
+        // the update as it arrives, so its grid may be half drawn.
         let mut snaps = std::mem::take(&mut ws.pane_snapshots);
         let mut snapshot_keys = std::mem::take(&mut ws.pane_snapshot_keys);
-        if !reuse_pane_snapshots {
-            snapshot_keys.clear();
-        }
+        let mut pool = (!reuse_pane_snapshots).then(|| {
+            crate::app::frame_hold::SnapshotPool::new(
+                std::mem::take(&mut snaps),
+                std::mem::take(&mut snapshot_keys),
+            )
+        });
+        let drawn: Vec<u64> = layout.iter().map(|(id, _)| *id).collect();
         let mut metas = Vec::with_capacity(layout.len());
         ws.typed_echo.begin_capture();
         let home = crate::mux::home_dir_string();
@@ -1301,52 +1309,43 @@ impl App {
                 // all three before renderer-side visibility culling so a busy
                 // class cannot hide the others, while offscreen entries do not
                 // consume the smaller frame-wide draw quota.
-                let per_class_limit = kettle_core::GraphicsLimits::default().placements;
-                let imgs = round_robin_bounded(
-                    [
-                        p.term.placements(),
-                        p.term.placeholder_tiles(),
-                        p.term.relative_tiles(),
-                    ],
-                    per_class_limit.saturating_mul(3),
-                );
+                let images = || {
+                    let per_class_limit = kettle_core::GraphicsLimits::default().placements;
+                    round_robin_bounded(
+                        [
+                            p.term.placements(),
+                            p.term.placeholder_tiles(),
+                            p.term.relative_tiles(),
+                        ],
+                        per_class_limit.saturating_mul(3),
+                    )
+                };
                 let si = metas.len();
-                let snapshot_ready = if reuse_pane_snapshots {
-                    snaps.get(si).is_some()
-                } else {
-                    let output_generation = ws.pending_output_gen.get(id).copied().unwrap_or(0);
-                    let locked = {
-                        // Waiting for the PTY reader to finish its parse.
-                        kettle_core::profile_span!("term_lock");
-                        p.term.term.lock()
-                    };
-                    let Ok(g) = locked else {
-                        continue;
-                    };
-                    if snaps.len() <= si {
-                        snaps.push(PaneSnapshot::default());
+                let (snapshot_ready, imgs) = match pool.as_mut() {
+                    // A reused snapshot draws the images and marks it was
+                    // drawn with, as a held one does.
+                    None => match snaps.get(si) {
+                        Some(snapshot) => (true, p.term.upgrade_placements(&snapshot.images)),
+                        None => (false, Vec::new()),
+                    },
+                    Some(pool) => {
+                        let output_generation = ws.pending_output_gen.get(id).copied().unwrap_or(0);
+                        let Some((snapshot, key, _held, imgs)) = crate::app::frame_hold::pane_frame(
+                            pool,
+                            (*id, p),
+                            output_generation,
+                            &drawn,
+                            &mut ws.typed_echo,
+                            images,
+                        ) else {
+                            continue;
+                        };
+                        snaps.push(snapshot);
+                        snapshot_keys.push(key);
+                        (true, imgs)
                     }
-                    {
-                        // Opened here rather than inside the capture: a span
-                        // there costs its per-cell copy 11% in instructions
-                        // with `profiling` on, by changing its code.
-                        kettle_core::profile_span!("snapshot");
-                        snaps[si].capture_with_card_marks(&g, p.inline_cards.needs_marks());
-                    }
-                    // Under the lock, unlike the staged generation above, so
-                    // output published after this capture is newer than it.
-                    ws.typed_echo.note_capture(*id, p.term.output_generation());
-                    drop(g); // lock released — the render below is lock-free
-                    snapshot_keys.push((
-                        *id,
-                        output_generation,
-                        snaps[si].columns,
-                        snaps[si].screen_lines,
-                    ));
-                    true
                 };
                 if snapshot_ready {
-                    snaps[si].command_marks = p.term.command_marks();
                     let cwd = p.term.current_dir_or_native();
                     let mut title_parts = pane_title_parts(
                         &self.cfg.agent_badge,

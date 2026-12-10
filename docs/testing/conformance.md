@@ -140,11 +140,20 @@ portable policy: differences from esctest's X server conversion and physical
 xy input validation are explicit exceptions. Its RGB values are not substituted
 into the implementation.
 
+Synchronized output (DEC 2026) tests in `term::conformance` cover each row of
+issue #1051: DECRQM, DSR 6, DSR 5, DA1 and kitty `a=q` inside an open update
+answer at once and in wire order, a cursor position report counts the text the
+update drew, DECRQM 2026 answers `1` inside and `2` outside, and an update
+ends at the timeout and at the 2 MiB cap. The frame hold has its own tests:
+`term::sync_update_flush_guard` (run-out, resize), `app::frame_hold` (a held
+pane through a cursor blink, another pane's output, ESU and the timeout, over
+real PTYs) and `backend::sync_hold_tests` (the CPU frame of a held snapshot).
+
 ANSI keyboard-mode tests exercise defaults, every chunk boundary, RIS,
 DECSTR, capability withdrawal, fixed headless reports, and hardware-report
 refusal. Real PTYs cover split UTF-8 against a child's unfinished control and
 synchronized-update source changes and deadlines. Hard reset clears partial
-local controls, including a reset buffered inside a synchronized update. Queue fixtures cover
+local controls, including a reset inside a synchronized update. Queue fixtures cover
 backpressure, stopped readers, parser acknowledgment, rejected messages,
 keyboard lock, and mouse/focus ordering without local echo. A pasted echo of
 over 64 pieces releases the graphics gate and terminal lock between pieces,

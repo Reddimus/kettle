@@ -105,12 +105,14 @@ pub use alacritty_terminal::term::{
     cell::Flags, viewport_to_point,
 };
 pub use alacritty_terminal::vi_mode::ViMotion;
+/// How long a DEC 2026 synchronized update may hold a pane's frame.
+pub use alacritty_terminal::vte::ansi::SYNC_UPDATE_TIMEOUT;
 pub use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor};
 
 pub use event::{EventProxy, TermEvent, TitleChange, Waker};
 pub use images::{
     ImageData, ImageRefusal, ImageSourceCrop, ImageSourceRect, Images, PixelBuffer, Placement,
-    PlacementParams,
+    PlacementParams, WeakPlacement,
 };
 pub use links::{Link, links, links_with_cwd};
 pub use search::{

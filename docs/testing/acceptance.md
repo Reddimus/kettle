@@ -260,9 +260,9 @@ after a late stop. These tests document the existing contracts; they do not
 claim either race was fixed.
 
 The synchronized-output regression previously returned exit status 1 with an
-empty capture in Bash, Zsh and Fish. Correlated boundaries now share the
-bounded DEC 2026 marker journal: portable tests cover byte-offset anchors,
-explicit and forced flush, original marker times, cancellation and overflow.
+empty capture in Bash, Zsh and Fish. Correlated boundaries inside a DEC 2026
+update apply in wire order as the parser reaches them: portable tests cover
+their row anchors and original marker times.
 The native probe also leaves synchronization active through command completion
 and requires the command's text in its successful capture. A matching
 completion wakes the semantic owner even when paint wakes are disabled;
