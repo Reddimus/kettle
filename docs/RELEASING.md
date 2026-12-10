@@ -90,8 +90,8 @@ treatment and icon details that unit and image tests cannot establish:
   space; and the `>_` mark remains centered and legible at normal and magnified
   Dock sizes.
 
-Record each run in [`APPEARANCE-GATE.md`](APPEARANCE-GATE.md), including the
-checks that did not run and why.
+Record each run in the release-cut pull request, including the checks that did
+not run and why. [`APPEARANCE-GATE.md`](APPEARANCE-GATE.md) says how to drive it.
 
 The package compiles `packaging/macos/AppIcon.icon` through Xcode's asset
 pipeline with a macOS 11 deployment target. The emitted asset catalog and loose

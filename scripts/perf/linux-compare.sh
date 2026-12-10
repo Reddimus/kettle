@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Compare Kettle against installed Linux terminal peers with the same
-# Hyperfine methodology used for the Ubuntu numbers in docs/performance/v2.md.
+# Compare Kettle against installed Linux terminal peers with Hyperfine;
+# scripts/perf/README.md explains the run.
 
 set -euo pipefail
 

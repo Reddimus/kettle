@@ -1678,7 +1678,7 @@ This ccx recipe was verified on Ubuntu 26.04.1 with ccx 2.6.26 and Claude
 Code 2.1.317 on 2026-11-03, using a private profile and Xvfb. A real
 `kettle_show` call returned `delivery: "card"` without `card_reason` and
 rendered one inline SVG card through ccx's separate PTY. See the
-[acceptance scope](testing/acceptance.md#ccx-entry-script-acceptance) before testing another
+[acceptance scope](testing/acceptance.md#ccx-entry-script) before testing another
 version. Try the recipe in a throwaway profile first.
 
 The script must be user-owned and not writable by others. It refuses to run

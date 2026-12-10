@@ -11,15 +11,15 @@ in the [measurement history](#measurement-history).
 
 | Workload | Hardware | Baseline | Tolerance | Detail |
 |---|---|---|---|---|
-| VT parser over a 1 MiB ASCII flood (extractor + state machine) | Ubuntu 24.04 x86_64, the CI job's image, under callgrind on one CPU | 4.6 million instructions per MiB | gated: +2% instructions, allocations exact | [gated workloads](performance/gate-workloads.md) |
-| Output into a 187x51 grid with full scrollback (ASCII, coloured, CJK and emoji, log, full-screen redraw) | same | 122.0 million instructions per MiB of ASCII | gated: +2% instructions, allocations exact | [gated workloads](performance/gate-workloads.md) |
-| CPU-renderer frame, 1600x1000: all rows changed, one line scrolled, nothing changed | same | 102.6 million, 26.8 million and 42.6 million instructions per frame | gated: +2% instructions, allocations exact | [gated workloads](performance/gate-workloads.md) |
-| `kettle --version`, `--screenshot`, `--screenshot-menu` (the `just bench` probes) | same | 0.46 million, 67.2 million and 84.3 million instructions after loading; 6.4 MiB peak heap for `--screenshot` | gated: +2% instructions, +1% heap | [gated workloads](performance/gate-workloads.md) |
-| 1,000,000 lines of output into scrollback | i9-10900K, Ubuntu 26.04, headless GNOME | 0.69 s, +15.0 MiB (15.8 B/line), 24.6 ms to narrow; 6.0.0 before cold storage: 1.47 s, +2,367 MiB | measured, 6 runs | [cold scrollback storage](performance/v6.md#v600--cold-scrollback-storage-and-lazy-reflow-linux) |
-| 16 MiB paste into a bracketed-paste reader | i9-10900K, Ubuntu 26.04 | 209.7 ms (76 MiB/s); Ghostty 389.7 ms | measured, 3 runs | [large pastes](performance/v6.md#v600--large-pastes-and-full-screen-redraw-linux) |
-| Full-screen redraw 60 times a second for 5 s | i9-10900K, CPU renderer | 224 frames shown of 300 updates; before: 111 | measured, 3 runs | [full-screen redraw](performance/v6.md#a-full-screen-redraw-60-times-a-second) |
-| Launch to first frame, idle memory (`renderer = auto`) | i9-10900K, headless GNOME, 1600x1000 | 652.7 ms; 35.8 MiB PSS idle | measured, 5 runs | [Linux comparison](performance/v6.md#linux-headless-wayland-comparison-quiet-load-ubuntu-2604) |
-| VT extractor, 1 MiB ASCII flood | i9-10900K / Apple M5 Max | 26.4 / 40.5 GiB/s | measured, Criterion | [extractor throughput](performance/v6.md#vt-extractor-throughput-cargo-bench---locked--p-kettle-vt---bench-extract) |
+| VT parser over a 1 MiB ASCII flood (extractor + state machine) | Ubuntu 24.04 x86_64, the CI job's image, under callgrind on one CPU | 4.6 million instructions per MiB | gated: +2% instructions, allocations exact | [gated workloads](testing/performance-gate.md#the-gated-workloads) |
+| Output into a 187x51 grid with full scrollback (ASCII, coloured, CJK and emoji, log, full-screen redraw) | same | 122.0 million instructions per MiB of ASCII | gated: +2% instructions, allocations exact | [gated workloads](testing/performance-gate.md#the-gated-workloads) |
+| CPU-renderer frame, 1600x1000: all rows changed, one line scrolled, nothing changed | same | 102.6 million, 26.8 million and 42.6 million instructions per frame | gated: +2% instructions, allocations exact | [gated workloads](testing/performance-gate.md#the-gated-workloads) |
+| `kettle --version`, `--screenshot`, `--screenshot-menu` (the `just bench` probes) | same | 0.46 million, 67.2 million and 84.3 million instructions after loading; 6.4 MiB peak heap for `--screenshot` | gated: +2% instructions, +1% heap | [gated workloads](testing/performance-gate.md#the-gated-workloads) |
+| 1,000,000 lines of output into scrollback | i9-10900K, Ubuntu 26.04, headless GNOME | 0.69 s, +15.0 MiB (15.8 B/line), 24.6 ms to narrow; 6.0.0 before cold storage: 1.47 s, +2,367 MiB | measured, 6 runs | [cold scrollback storage](https://github.com/Reddimus/kettle/blob/7efe58c74/docs/performance/v6.md#v600--cold-scrollback-storage-and-lazy-reflow-linux) |
+| 16 MiB paste into a bracketed-paste reader | i9-10900K, Ubuntu 26.04 | 209.7 ms (76 MiB/s); Ghostty 389.7 ms | measured, 3 runs | [large pastes](https://github.com/Reddimus/kettle/blob/7efe58c74/docs/performance/v6.md#v600--large-pastes-and-full-screen-redraw-linux) |
+| Full-screen redraw 60 times a second for 5 s | i9-10900K, CPU renderer | 224 frames shown of 300 updates; before: 111 | measured, 3 runs | [full-screen redraw](https://github.com/Reddimus/kettle/blob/7efe58c74/docs/performance/v6.md#a-full-screen-redraw-60-times-a-second) |
+| Launch to first frame, idle memory (`renderer = auto`) | i9-10900K, headless GNOME, 1600x1000 | 652.7 ms; 35.8 MiB PSS idle | measured, 5 runs | [Linux comparison](https://github.com/Reddimus/kettle/blob/7efe58c74/docs/performance/v6.md#linux-headless-wayland-comparison-quiet-load-ubuntu-2604) |
+| VT extractor, 1 MiB ASCII flood | i9-10900K / Apple M5 Max | 26.4 / 40.5 GiB/s | measured, Criterion | [extractor throughput](https://github.com/Reddimus/kettle/blob/7efe58c74/docs/performance/v6.md#vt-extractor-throughput-cargo-bench---locked--p-kettle-vt---bench-extract) |
 
 Instruction counts stand in for CPU time because they repeat exactly on a
 shared runner, where wall-clock time does not; a regression in time that
@@ -66,8 +66,8 @@ passes, but asks for a refreshed baseline so the gain is kept.
 
 See [Performance gate](testing/performance-gate.md) for why the counts do
 not flake and how to refresh the baseline, and
-[The gated workloads](performance/gate-workloads.md) for every committed
-count.
+[the gated workloads](testing/performance-gate.md#the-gated-workloads) for
+what each one measures.
 
 ## Run the benchmarks
 
@@ -96,10 +96,7 @@ cargo build --release -p kettle
 
 `scripts/bench.sh` requires GNU `time` (on macOS, `gtime` from
 `brew install gnu-time`). Output goes to stdout; pipe
-to a file or markdown table as you like. Its
-[methodology](performance/v1.md#methodology-notes) and
-[exclusions](performance/v1.md#legacy-microbench-exclusions) are recorded
-with the 1.x numbers.
+to a file or markdown table as you like.
 
 Kettle 4.0+ maintains macOS and Linux comparators in-tree
 ([`scripts/perf/README.md`](../scripts/perf/README.md); `just linux-perf`,
@@ -111,17 +108,6 @@ trace; see [Profiling](performance/profiling.md).
 
 ## Measurement history
 
-Each page keeps its runs with their version, host and conditions:
-
-- [6.0.0](performance/v6.md): cold scrollback storage, large pastes and
-  full-screen redraw, candidate checks, first-window GPU start-up on Linux,
-  and compact scrollback rows.
-- [5.0.0](performance/v5.md): release checks and the media worker's bounds.
-- [4.x](performance/v4.md): macOS standings for 4.5.2 through 4.7.0, and
-  context-menu interaction latency.
-- [Archived Windows measurements](performance/windows-archive.md): the
-  four-terminal comparator smoke and the six-terminal gate, from before 4.0.
-- [2.x](performance/v2.md): the cross-terminal harness and the 2.x
-  performance work.
-- [1.x and the bench script](performance/v1.md): the original Linux and
-  Windows baselines, how to read them, and the `bench.sh` methodology.
+The per-release write-ups up to 6.0.0, with each run's version, host and
+conditions, are in the
+[repository history](https://github.com/Reddimus/kettle/tree/7efe58c74/docs/performance).
