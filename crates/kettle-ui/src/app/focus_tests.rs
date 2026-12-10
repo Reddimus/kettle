@@ -133,13 +133,7 @@ fn every_armed_pane_is_cleared_only_on_focus_loss() {
 #[test]
 fn restarts_run_focus_change_cleanup() {
     let src = production_source();
-    let body = src
-        .split("fn process_pending_pane_restarts(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let body = kettle_test_support::method_body(&src, "process_pending_pane_restarts");
     assert!(
         body.contains("self.note_focus_change(ws, pre);"),
         "a replacement tab must clean up the old focus owner"

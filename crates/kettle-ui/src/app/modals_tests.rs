@@ -118,13 +118,7 @@ fn a_confirm_dialog_outranks_every_overlay_including_the_one_that_raised_it() {
 #[test]
 fn a_modal_leaves_the_preview_lanes_in_place() {
     let source = super::production_source();
-    let body = |name: &str| {
-        source
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name} present"))
-    };
+    let body = |name: &str| kettle_test_support::method_body(&source, name);
     for name in [
         "close_all_modals",
         "install_confirm_dialog",

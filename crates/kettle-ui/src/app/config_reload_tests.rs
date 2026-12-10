@@ -358,13 +358,7 @@ fn a_theme_schedule_redraws_whoever_blinks_the_cursor() {
 #[test]
 fn theme_changes_reach_every_panes_color_scheme() {
     let src = production_source();
-    let body = |name: &str| {
-        src.split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|rest| rest.split("\n    }\n").next())
-            .unwrap_or_else(|| panic!("{name}"))
-            .to_string()
-    };
+    let body = |name: &str| kettle_test_support::method_body(&src, name);
     assert!(
         body("redraw").contains(
             "self.maybe_sync_native_theme(ws);\n        self.maybe_sync_color_scheme(ws);"
