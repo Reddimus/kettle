@@ -471,12 +471,13 @@ and SRM permanently set, and attempts to change them are ignored.
 
 DECIC and DECDC shift columns across the scrolling region only when the
 cursor begins within both sets of margins. DECBI and DECFI move by one
-column or shift the region at its horizontal edge. They use the same bounded
-horizontal-edit helpers as ICH/DCH, retaining wide-cell pairing, cursor state,
-surrounding columns and history. Intersecting selections, including a linked
-leading spacer in history, are invalidated; selections outside the affected
-cells survive. Linked spacers are retired before any row shifts, and DECBI
-uses physical single-column movement independently of reverse-wrap modes.
+column or, from any line, shift the region at its horizontal edge. They use
+the same bounded horizontal-edit helpers as ICH/DCH, retaining wide-cell
+pairing, cursor state, surrounding columns and history. Intersecting
+selections, including a linked leading spacer in history, are invalidated;
+selections outside the affected cells survive. Linked spacers are retired
+before any row shifts, and DECBI uses physical single-column movement
+independently of reverse-wrap modes.
 Rectangle selection invalidation also follows affected cells rather than
 whole rows. Retained image placements stay anchored.
 

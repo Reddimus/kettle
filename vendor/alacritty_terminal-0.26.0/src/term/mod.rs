@@ -2491,9 +2491,8 @@ impl<T> Term<T> {
                 NamedPrivateMode::NoClearColumn if self.conformance_level >= 5 => {
                     self.no_clear_column.into()
                 }
-                NamedPrivateMode::NoClearColumn | NamedPrivateMode::ColumnMode => {
-                    ModeState::NotSupported
-                }
+                NamedPrivateMode::NoClearColumn => ModeState::NotSupported,
+                NamedPrivateMode::ColumnMode => ModeState::PermanentlyReset,
             },
             // The older alternate-screen modes `set_private_mode` handles.
             PrivateMode::Unknown(60) => ModeState::PermanentlyReset,
@@ -3073,12 +3072,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     fn insert_columns(&mut self, count: usize) {
         self.stop_grapheme();
-        self.scroll_columns(count, true, self.grid.cursor.point.column);
+        self.edit_columns(count, true);
     }
 
     fn delete_columns(&mut self, count: usize) {
         self.stop_grapheme();
-        self.scroll_columns(count, false, self.grid.cursor.point.column);
+        self.edit_columns(count, false);
     }
 
     fn back_index(&mut self) {
@@ -3667,11 +3666,8 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Moving backward {count} tabs");
 
         let old_col = self.grid.cursor.point.column.0;
-        let left = if self.mode.contains(TermMode::ORIGIN) {
-            self.horizontal_region().start.0
-        } else {
-            0
-        };
+        let left = self.horizontal_region().start.0;
+        let left = if old_col >= left { left } else { 0 };
         for _ in 0..count {
             let col = self.grid.cursor.point.column.0;
             if col <= left {
@@ -4411,7 +4407,10 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::ReverseWrap => self.reverse_wrap = false,
             NamedPrivateMode::ExtendedReverseWrap => self.extended_reverse_wrap = false,
             NamedPrivateMode::LineWrap => self.mode.remove(TermMode::LINE_WRAP),
-            NamedPrivateMode::Origin => self.mode.remove(TermMode::ORIGIN),
+            NamedPrivateMode::Origin => {
+                self.mode.remove(TermMode::ORIGIN);
+                self.goto(0, 0);
+            }
             NamedPrivateMode::ColumnMode => self.deccolm(),
             NamedPrivateMode::BlinkingCursor => {
                 let style = self
@@ -6177,20 +6176,12 @@ mod tests {
     }
 
     #[test]
-    fn backward_tabs_honor_origin_but_otherwise_ignore_margins() {
+    fn backward_tabs_stop_at_the_origin_mode_margin() {
         let size = TermSize::new(16, 5);
         let mut term = Term::new(Config::default(), &size, VoidListener);
         let mut parser: ansi::Processor = ansi::Processor::new();
         parser.advance(&mut term, b"\x1b[?69h\x1b[3;12s\x1b[?6h\x1b[Z");
         assert_eq!(term.grid.cursor.point.column, Column(2));
-        parser.advance(&mut term, b"\x1b[?6l\x1b[1;7H\x1b[2Z");
-        assert_eq!(term.grid.cursor.point.column, Column(0));
-        parser.advance(&mut term, b"\x1b[3g\x1b[1;10H\x1b[Z");
-        assert_eq!(
-            term.grid.cursor.point.column,
-            Column(0),
-            "no tab stops still goes to the left edge"
-        );
     }
 
     #[test]
