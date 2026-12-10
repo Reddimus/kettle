@@ -6947,7 +6947,6 @@ impl Config {
     }
 }
 
-/// The production source of this file, excluding test-only items.
 #[cfg(test)]
 fn production_source() -> String {
     let production = kettle_test_support::production_source(include_str!("lib.rs"));

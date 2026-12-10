@@ -1880,7 +1880,6 @@ fn wait_for_poll(
 mod tests {
     use super::*;
 
-    /// The production source of this file, excluding test-only items.
     fn production_source() -> String {
         let production = kettle_test_support::production_source(include_str!("ctl_server.rs"));
         assert!(
