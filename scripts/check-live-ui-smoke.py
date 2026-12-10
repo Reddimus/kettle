@@ -15810,14 +15810,8 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         capture_receipt_lane(live, compact_shot, compact_rect)
         states.append({"label": "compact", "screenshot": str(compact_shot)})
 
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "move",
-                "x": float(compact_rect["x"]) + float(compact_rect["width"]) / 2.0,
-                "y": float(compact_rect["y"]) + float(compact_rect["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(compact_rect)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
         hovered_geo, hovered = wait_for_image_receipt(live, expanded=True)
         write_json(out / "hovered.geometry.json", hovered_geo)
         hovered_rect = hovered.get("rect")
@@ -15844,15 +15838,8 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         dismiss = hovered.get("dismiss_rect")
         if not isinstance(dismiss, dict):
             raise SystemExit("image-paste-receipt smoke: receipt omitted its dismiss target")
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "click",
-                "button": 0,
-                "x": float(dismiss["x"]) + float(dismiss["width"]) / 2.0,
-                "y": float(dismiss["y"]) + float(dismiss["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(dismiss)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "click", "button": 0, "x": center_x, "y": center_y})
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             if live.json_ctl("ui_geometry").get("image_paste_receipt") is None:
@@ -16059,14 +16046,8 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         rect = expanded.get("rect")
         if not isinstance(rect, dict) or not isinstance(expanded.get("preview_rect"), dict):
             raise SystemExit("video-paste-receipt smoke: expanded card omitted its poster geometry")
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "move",
-                "x": float(rect["x"]) + float(rect["width"]) / 2.0,
-                "y": float(rect["y"]) + float(rect["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(rect)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
         screen = live.json_ctl("read_screen")
         # read_screen reports physical rows, including soft-wrapped filenames.
         pasted = "".join(screen_text(screen).splitlines())
@@ -16090,14 +16071,8 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         capture_receipt_lane(live, compact_shot, compact_rect)
         states.append({"label": "compact", "screenshot": str(compact_shot)})
 
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "move",
-                "x": float(compact_rect["x"]) + float(compact_rect["width"]) / 2.0,
-                "y": float(compact_rect["y"]) + float(compact_rect["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(compact_rect)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
         hovered_geo, hovered = wait_for_media_receipt(
             live, kind="video", expanded=True, preview_ready=True
         )
@@ -16116,15 +16091,8 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         dismiss = hovered.get("dismiss_rect")
         if not isinstance(dismiss, dict):
             raise SystemExit("video-paste-receipt smoke: card omitted its dismiss target")
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "click",
-                "button": 0,
-                "x": float(dismiss["x"]) + float(dismiss["width"]) / 2.0,
-                "y": float(dismiss["y"]) + float(dismiss["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(dismiss)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "click", "button": 0, "x": center_x, "y": center_y})
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             if live.json_ctl("ui_geometry").get("media_paste_receipt") is None:
