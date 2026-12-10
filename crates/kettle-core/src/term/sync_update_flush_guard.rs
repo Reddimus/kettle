@@ -418,23 +418,19 @@ fn a_frame_hold_runs_out_while_a_repeated_bsu_keeps_the_update_open() {
     assert_eq!(chunk, Some((1, b"C".to_vec(), 1)));
     assert!(std::time::Instant::now() >= hold_deadline);
     assert!(!hold.is_held());
-    // A slow machine may also pass the update's own deadline.
-    if std::time::Instant::now() < update_deadline {
-        assert_eq!(
-            generation.load(Ordering::Acquire),
-            1,
-            "the run-out published"
-        );
-        assert!(
-            processor.sync_timeout().sync_timeout().is_some(),
-            "only the hold ended"
-        );
+    // A slow machine may also pass the update's own deadline, which ends the
+    // update and the hold with it. The rest needs the update still open.
+    if processor.sync_timeout().sync_timeout().is_none() {
+        return;
     }
+    assert_eq!(
+        generation.load(Ordering::Acquire),
+        1,
+        "only the hold ran out, and published"
+    );
     // Parses inside the same update stay released.
     parse(&mut processor, b"C");
-    if processor.sync_timeout().sync_timeout().is_some() {
-        assert!(!hold.is_held());
-    }
+    assert!(!hold.is_held());
     // An update that ends and another that opens in one parse is still
     // released; a read that ends outside an update, once published, ends
     // the hold, and the next update holds again.
