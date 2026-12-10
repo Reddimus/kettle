@@ -86,7 +86,7 @@ to open **Settings**:
   can record shortcuts interactively by pressing a key chord)
 - `Esc` — close the panel
 
-![The Settings overlay on its Appearance page, with categories on the left and key hints below them](images/settings-appearance.png)
+![The Settings overlay on its Keybinds page: each action with its shortcut, and a footer saying Enter rebinds the highlighted one](images/settings-keybinds.png)
 
 Settings save automatically and most apply live. See [Settings](SETTINGS.md#when-changes-apply)
 for timing and [Configuration](CONFIG.md#settings-display-text) for invalid-setting notices.
@@ -106,7 +106,7 @@ See [Configuration](CONFIG.md#keys) for more font options.
 | Split top / bottom | `Ctrl+Shift+O`, or `Shift+Cmd+D` (macOS) |
 | New tab | `Ctrl+Shift+T`, or `Cmd+T` (macOS) |
 | Close pane | `Ctrl+Shift+W` |
-| Close tab | `Cmd+W` (macOS) |
+| Close tab | `Cmd+W` (macOS); on Linux, the tab's close button (×) or [bind close_tab](CONFIG.md#keybind-grammar) |
 | Focus pane in direction (Linux) | `Alt+Arrow` |
 | Focus pane in direction (macOS) | `Cmd+Opt+Arrow` or `Ctrl+Cmd+Arrow` |
 | Cycle panes | `Ctrl+Shift+N` / `Ctrl+Shift+P` |
@@ -117,6 +117,8 @@ See [Configuration](CONFIG.md#keys) for more font options.
 | Command palette | `Ctrl+Shift+K`, or `Shift+Cmd+P` (macOS) |
 
 ![Splitting panes from the command palette, searching their output, and zooming one pane](images/demo-splits-search.gif)
+
+*`Ctrl+Shift+K` finds the split commands, `Ctrl+Shift+X` zooms a pane, `Ctrl+Shift+F` searches.*
 
 Run `kettle --list-keybinds` or pick **Keyboard Shortcuts** in the Help or
 new-tab menu to inspect every active shortcut. Empty-query command palettes
