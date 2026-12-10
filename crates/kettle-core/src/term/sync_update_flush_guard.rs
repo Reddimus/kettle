@@ -91,13 +91,14 @@ fn omitted_sync_terminator_flushes_and_wakes_at_deadline() {
 
     let generation = Arc::new(AtomicU64::new(0));
     let (tx, rx) = crossbeam_channel::bounded(PTY_PUMP_QUEUE_DEPTH);
-    let delay = deadline
-        .saturating_duration_since(std::time::Instant::now())
-        .saturating_add(std::time::Duration::from_millis(50));
     let published_first = generation.clone();
     let sender = std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        // The timeout, not this chunk, ended the update.
+        // The timeout, not this chunk, must end the update. A busy runner can
+        // wake the reader late, so wait for the publish instead of a fixed time.
+        let give_up = deadline + std::time::Duration::from_secs(10);
+        while published_first.load(Ordering::Acquire) == 0 && std::time::Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let before = published_first.load(Ordering::Acquire);
         tx.send(Some((1, b"x".to_vec(), 1))).unwrap();
         before
