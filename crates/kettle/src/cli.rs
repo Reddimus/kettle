@@ -732,7 +732,7 @@ pub(crate) struct SetupArgs {
     #[arg(long, value_enum, default_value_t = SetupAgent::Codex, conflicts_with_all = ["launch_codex", "launch_claude"])]
     pub(crate) agent: SetupAgent,
     /// The shell to print for (default: the one `SHELL` names). Rejected
-    /// with --agent agy.
+    /// with --agent agy and with --form entry, which prints POSIX sh.
     #[arg(long, value_enum, conflicts_with_all = ["status", "launch_codex", "launch_claude"])]
     pub(crate) shell: Option<SetupShell>,
     /// What --print writes: the `function` Kettle defines (default), a

@@ -824,6 +824,19 @@ mod tests {
             verify_manifest(&tampered, &signature, &public),
             Err(UpdateError::InvalidSignature)
         ));
+
+        for (len, refused) in [
+            (0, true),
+            (MAX_MANIFEST_BYTES, false),
+            (MAX_MANIFEST_BYTES + 1, true),
+        ] {
+            let result = verify_manifest(&vec![b' '; len], &signature, &public);
+            assert_eq!(
+                matches!(result, Err(UpdateError::ResponseTooLarge(_))),
+                refused,
+                "{len}-byte manifest"
+            );
+        }
     }
 
     #[test]
@@ -837,6 +850,67 @@ mod tests {
         bad = manifest();
         bad.tag = "v99.0.1".into();
         assert!(validate_manifest(&bad).is_err());
+
+        // Each row breaks exactly one rule.
+        let rejected: [fn(&mut Manifest); 7] = [
+            |m| m.product = "other".into(),
+            |m| {
+                m.version = "99.0.0-rc.1".into();
+                m.tag = "v99.0.0-rc.1".into();
+            },
+            |m| m.assets.clear(),
+            |m| m.assets[0].size = 0,
+            |m| m.assets[0].size = MAX_ARTIFACT_BYTES + 1,
+            |m| m.assets[0].name = "kettle-a\\b.tar.gz".into(),
+            |m| m.assets[0].name = "kettle-..tar.gz".into(),
+        ];
+        for change in rejected {
+            let mut bad = manifest();
+            change(&mut bad);
+            assert!(validate_manifest(&bad).is_err(), "{bad:?}");
+        }
+        let mut largest = manifest();
+        largest.assets[0].size = MAX_ARTIFACT_BYTES;
+        validate_manifest(&largest).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn reverify_rejects_an_update_that_differs_from_its_signed_manifest() {
+        let (bytes, signature, public) = signed_manifest();
+        let signed = SignedManifest {
+            manifest: String::from_utf8(bytes).unwrap(),
+            signature: String::from_utf8(signature).unwrap(),
+        };
+        let CheckOutcome::UpdateAvailable(update) = evaluate_manifest(
+            manifest(),
+            "1.0.0",
+            current_target(),
+            "https://example.invalid",
+            Some(signed),
+        )
+        .unwrap() else {
+            panic!("expected newer release");
+        };
+        let published = parse_rfc3339_seconds(&manifest().published_at).unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(u64::try_from(published).unwrap());
+        assert_eq!(
+            reverify_available_update(&update, &public, now).unwrap(),
+            manifest()
+        );
+
+        let mut older = update.clone();
+        older.version = Version::new(98, 0, 0);
+        let mut retagged = update.clone();
+        retagged.tag = "v98.0.0".into();
+        let mut swapped = update;
+        swapped.asset.as_mut().unwrap().sha256 = "b".repeat(64);
+        for changed in [older, retagged, swapped] {
+            assert!(matches!(
+                reverify_available_update(&changed, &public, now),
+                Err(UpdateError::MalformedManifest(_))
+            ));
+        }
     }
 
     #[test]

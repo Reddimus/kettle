@@ -463,6 +463,11 @@ fn crop_extracts_requested_rows_and_columns() {
             .collect::<Vec<_>>(),
         [1, 2, 4, 5]
     );
+
+    // An oversized control crop is clamped to the surface before allocating.
+    let (width, height, _) =
+        crop_screenshot(3, 2, pixels(3, 2), Some((1.0, 0.0, 1000.0, 1000.0))).unwrap();
+    assert_eq!((width, height), (2, 2));
 }
 
 #[test]
