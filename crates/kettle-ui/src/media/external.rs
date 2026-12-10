@@ -385,7 +385,9 @@ fn watch(mut child: std::process::Child, failed: impl FnOnce(OpenFailure)) {
     }
 }
 
-/// One of the [`MAX_OPENS`] slots, given back when dropped.
+/// One of the [`MAX_OPENS`] slots, given back when dropped. It bounds the
+/// work of opening, not how long the viewer stays up, so an open gives it
+/// back once the viewer has started.
 struct Slot;
 
 impl Slot {
@@ -473,9 +475,6 @@ fn open_with_handoff(
         drop(copies);
         match opened {
             Ok(child) => {
-                // The slot bounds the work of opening, not how long the
-                // viewer stays up: Eye of GNOME runs until the user closes
-                // it.
                 drop(slot);
                 if let Some(child) = child {
                     watch(child, failed);
