@@ -248,9 +248,6 @@ pub(crate) fn startup_files(
 /// defines `codex` unless the user has one, defined or autoloadable. A
 /// `.zshrc` that replaces `precmd_functions` outright drops the hook, and
 /// the shell gets no `codex` from Kettle.
-///
-/// The function goes in as it is, never re-indented: a newline inside the
-/// quoted path is part of the path.
 fn zsh_definition(function: &str, name: &str) -> String {
     let marker = format!("KETTLE_OWN_{}", name.to_ascii_uppercase());
     let title = if name == "codex" {
@@ -295,9 +292,6 @@ fn zsh_definition(function: &str, name: &str) -> String {
 /// The fish code a pane's fish runs after the user's configuration (`fish
 /// -C`), for the Kettle at `executable`: in an interactive shell, it defines
 /// `codex` unless the user has one, defined or autoloadable.
-///
-/// The function goes in as it is, never re-indented: a newline inside the
-/// quoted path is part of the path.
 pub(crate) fn fish_code(executable: &Path, agents: Agents) -> Result<String, FunctionError> {
     let mut code = String::new();
     for name in agents.names() {
@@ -374,7 +368,7 @@ pub(crate) fn prepare(
 /// Why new panes get no startup while the integration is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellRefusal {
-    /// Kettle runs from a translocated copy, whose path does not last.
+    /// See [`FunctionError::Translocated`].
     Translocated,
     /// The startup files could not be written, or failed their check.
     Unavailable,
