@@ -335,6 +335,13 @@ Linux the `--screenshot` integration tests (`bell_visual`, `menu_visual`,
 `backend::cpu_draw::tests` checks that banding and the wallpaper cache leave
 pixels unchanged.
 
+On Linux every CPU parity check, the visual-parity replays included, draws
+its GPU side on lavapipe: the CPU renderer's limits are measured against it,
+and a hardware driver may round blends a few codes differently. A host that
+prefers a hardware adapter still compares against lavapipe, and runs each
+visual fixture on its own adapter first. A host without lavapipe reports the
+comparison as skipped. Elsewhere parity uses the host's adapter.
+
 `backend::cpu_damage_tests` (Linux) is the damage-tracking equivalence
 harness. It drives a real CPU window renderer through seeded random
 sessions of typing, cursor moves and blinks, selection drags, scrolling,
@@ -444,7 +451,14 @@ Live smokes need a usable window-system session as well.
 
 For private-path and trusted-decoder changes, repeat focused tests under
 umask `002`. Fixtures must create private roots explicitly rather than inherit
-ambient permissions. Existing unrelated directories must keep their modes.
+ambient permissions: `kettle_test_support::private_tempdir`,
+`create_private_dir_all` and `write_private_file` do. Existing unrelated
+directories must keep their modes.
+
+A test that writes a program and then runs it creates it with
+`kettle_test_support::write_executable_fixture` or `copy_executable_fixture`.
+Otherwise a child that another test thread forks can hold the file open for
+writing until it execs, and Linux refuses to run it (`ETXTBSY`).
 
 `staged_replacement_and_discard_remove_reservations_in_a_writable_parent` creates
 an explicitly mode-0775 export parent and checks that replacement and discarded

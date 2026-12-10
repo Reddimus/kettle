@@ -7,7 +7,7 @@ pub mod mutate;
 pub mod perf_corpus;
 pub mod perf_gate;
 #[cfg(unix)]
-pub use executable::copy_executable_fixture;
+pub use executable::{copy_executable_fixture, write_executable_fixture};
 pub use log_capture::lines_logged;
 
 use std::path::Path;
@@ -918,6 +918,36 @@ pub fn private_tempdir(prefix: &str) -> PrivateTempDir {
     }
 }
 
+/// Create `path` and any missing parents owner-only (0700 on Unix), as
+/// Kettle creates its own state directories. An explicit mode keeps Kettle's
+/// trust checks from refusing the fixture under a permissive umask such as
+/// 002, which would leave it group-writable.
+pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(path)
+}
+
+/// Write `contents` to `path` owner-only (0600 on Unix, whatever the umask),
+/// as Kettle writes its own config and state files.
+pub fn write_private_file(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    std::fs::write(path, contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod sweep_tests {
     #[test]
@@ -1438,13 +1468,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn private_tempdir_has_owner_only_permissions() {
+    fn private_fixtures_have_owner_only_permissions() {
         use std::os::unix::fs::PermissionsExt as _;
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
         let dir = super::private_tempdir("kettle-test-support-");
-        assert_eq!(
-            std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(mode(dir.path()), 0o700);
+        // Start from modes no umask produces, so only an explicit mode passes.
+        let nested = dir.path().join("open/kettle");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o777)).unwrap();
+        super::create_private_dir_all(&nested).unwrap();
+        assert_eq!(mode(&nested), 0o700);
+        let config = nested.join("config");
+        std::fs::write(&config, "").unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o666)).unwrap();
+        super::write_private_file(&config, "font-size = 13\n").unwrap();
+        assert_eq!(mode(&config), 0o600);
+        assert_eq!(std::fs::read(&config).unwrap(), b"font-size = 13\n");
     }
 }

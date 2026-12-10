@@ -9355,7 +9355,11 @@ mod tests {
             let prefix = root.path().join("install");
             create_linux_install_dir_all(&prefix, &prefix.join("bin"));
             create_linux_install_dir_all(&prefix, &prefix.join("share/kettle"));
-            fs::copy(std::env::current_exe().unwrap(), prefix.join("bin/kettle")).unwrap();
+            kettle_test_support::copy_executable_fixture(
+                &std::env::current_exe().unwrap(),
+                &prefix.join("bin/kettle"),
+            )
+            .unwrap();
             fs::write(
                 prefix.join("share/kettle/install.json"),
                 marker_json(env!("CARGO_PKG_VERSION")).unwrap(),

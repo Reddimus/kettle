@@ -1,15 +1,29 @@
 //! Unix executable fixtures whose copy completes before another thread executes them.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Copy a program to a new fixture path and wait up to five seconds for
 /// inherited writable descriptors to close before returning it for execution.
 pub fn copy_executable_fixture(source: &Path, path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let mut source = std::fs::File::open(source)?;
+    publish_executable(path, |writer| std::io::copy(&mut source, writer).map(drop))
+}
+
+/// Write a script to a new fixture path, then wait as
+/// [`copy_executable_fixture`] does before returning it for execution.
+pub fn write_executable_fixture(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    publish_executable(path, |writer| writer.write_all(contents.as_ref()))
+}
+
+fn publish_executable(
+    path: &Path,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
     let mut writer = std::fs::File::create_new(path)?;
-    std::io::copy(&mut source, &mut writer)?;
+    fill(&mut writer)?;
     writer.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     finish_fixture_copy(writer, path, Duration::from_secs(5))
 }

@@ -14,6 +14,10 @@ use super::{FRAME_CALLBACK_TIMEOUT, FrameError, PresentOutcome};
 
 const W: u32 = 64;
 const H: u32 = 32;
+/// A frame timeout no test step outlasts, however loaded the runner. A test
+/// about the timeout keeps this while it checks a frame is still held, then
+/// shortens it to one its sleep is sure to pass.
+const WITHIN_TIMEOUT: Duration = Duration::from_secs(3600);
 
 fn r(x: u32, y: u32, w: u32, h: u32) -> Rect {
     Rect::new(x, y, w, h)
@@ -256,7 +260,7 @@ fn a_hidden_surface_keeps_at_most_one_frame_callback() {
     let Some((server, mut client, mut p)) = fixture(Config::default()) else {
         return;
     };
-    p.frame_timeout = Duration::from_millis(30);
+    p.frame_timeout = WITHIN_TIMEOUT;
     let mut scene = Scene::new();
     scene.present(&mut p, r(0, 0, W, H), 1);
     client.roundtrip();
@@ -264,6 +268,7 @@ fn a_hidden_surface_keeps_at_most_one_frame_callback() {
         scene.present(&mut p, r(0, 0, 1, 1), 2),
         PresentOutcome::Deferred
     );
+    p.frame_timeout = Duration::from_millis(30);
     for i in 0..3 {
         std::thread::sleep(Duration::from_millis(40));
         let out = scene.present(&mut p, r(i, 0, 1, 1), 3 + i);
@@ -285,6 +290,7 @@ fn a_hidden_surface_keeps_at_most_one_frame_callback() {
         );
     }
     // Shown again: the withheld callback comes, and pacing resumes on it.
+    p.frame_timeout = WITHIN_TIMEOUT;
     server.fire_frames(&mut client);
     assert_eq!(
         scene.present(&mut p, r(5, 5, 1, 1), 9),
@@ -356,11 +362,12 @@ fn a_frame_callback_past_its_timeout_has_no_deadline() {
     let Some((_server, mut client, mut p)) = fixture(Config::default()) else {
         return;
     };
-    p.frame_timeout = Duration::from_millis(30);
+    p.frame_timeout = WITHIN_TIMEOUT;
     let mut scene = Scene::new();
     scene.present(&mut p, r(0, 0, W, H), 1);
     client.roundtrip();
     assert!(p.frame_deadline().is_some());
+    p.frame_timeout = Duration::from_millis(30);
     std::thread::sleep(Duration::from_millis(40));
     assert!(
         !p.frame_pending(),
@@ -374,11 +381,15 @@ fn a_frame_deferred_past_its_timeout_is_due_at_once() {
     let Some((_server, mut client, mut p)) = fixture(Config::default()) else {
         return;
     };
-    p.frame_timeout = Duration::from_millis(30);
+    p.frame_timeout = WITHIN_TIMEOUT;
     let mut scene = Scene::new();
     scene.present(&mut p, r(0, 0, W, H), 1);
     client.roundtrip();
-    scene.present(&mut p, r(1, 1, 2, 2), 2);
+    assert_eq!(
+        scene.present(&mut p, r(1, 1, 2, 2), 2),
+        PresentOutcome::Deferred
+    );
+    p.frame_timeout = Duration::from_millis(30);
     std::thread::sleep(Duration::from_millis(40));
     let deadline = p.pending_deadline().expect("deferred");
     assert!(deadline <= Instant::now());

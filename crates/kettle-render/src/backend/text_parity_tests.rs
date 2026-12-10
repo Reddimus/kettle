@@ -12,7 +12,9 @@
 //! With `KETTLE_CPU_PARITY_DIR` set, it also writes the GPU frame, the CPU
 //! frame and an amplified difference there as PNGs.
 //!
-//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set. The CJK,
+//! A host with no adapter skips, unless `KETTLE_REQUIRE_GPU` is set. On
+//! Linux the GPU side is lavapipe, the CPU renderer's reference, and a host
+//! without it skips (`gpu_tests::parity_config`). The CJK,
 //! Arabic and emoji cases shape with the host's fonts (Noto on Tower); a case
 //! whose script found no face fails under `KETTLE_REQUIRE_GPU`, so a parity
 //! run cannot pass on fallback boxes alone.
@@ -26,7 +28,9 @@ use kettle_i18n::{Language, Text, Translator};
 use super::*;
 use crate::backend::{DeviceRef, ScenePass};
 use crate::cpu_raster::{CpuFramebuffer, PixelRect};
-use crate::gpu_tests::{gpu_test_config, gpu_test_guard};
+use crate::gpu_tests::{
+    gpu_test_config, gpu_test_guard, is_parity_reference, no_parity_reference, parity_config,
+};
 use crate::{SwashCache, TextBuffer};
 
 /// The largest difference allowed in any channel.
@@ -44,7 +48,7 @@ struct Gpu {
 
 fn gpu() -> Option<Gpu> {
     let resolved = pollster::block_on(crate::resolve_headless_adapter(
-        &gpu_test_config(),
+        &parity_config(&gpu_test_config()),
         "cpu-text-parity",
     ));
     let (instance, adapter) = match resolved {
@@ -58,7 +62,12 @@ fn gpu() -> Option<Gpu> {
             return None;
         }
     };
-    eprintln!("cpu-text-parity adapter: {}", adapter.get_info().name);
+    let info = adapter.get_info();
+    eprintln!("cpu-text-parity adapter: {}", info.name);
+    if !is_parity_reference(info.backend == wgpu::Backend::Vulkan, &info.name) {
+        no_parity_reference("cpu-text-parity", &info.name);
+        return None;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cpu-text-parity"),
         required_limits: crate::gpu::live_device_limits(adapter.limits()),

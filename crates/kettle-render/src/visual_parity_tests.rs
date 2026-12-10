@@ -1,12 +1,14 @@
 //! Replay existing headless visual fixtures on both renderers. Each replay
 //! starts with fresh renderers and follows the same state changes, so cached
-//! frames and first frames are both checked.
+//! frames and first frames are both checked. The GPU replay draws on lavapipe,
+//! the CPU renderer's reference (`gpu_tests::parity_config`).
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
 
 use image::{GenericImageView, Rgba, RgbaImage};
 
+use crate::gpu_tests::{ParityHost, is_parity_reference, parity_config, parity_host};
 use crate::{Config, Renderer, RendererBackend};
 
 macro_rules! parity_scene {
@@ -29,6 +31,8 @@ enum Pass {
         frame: usize,
         failed: usize,
     },
+    /// The CPU replay alone, for its own checks, with nothing to compare.
+    Replay,
 }
 
 thread_local! {
@@ -57,6 +61,21 @@ pub(crate) fn check_scene(name: &'static str, scene: fn()) {
     if !cfg!(target_os = "linux") {
         scene();
         return;
+    }
+    // A host that prefers another adapter runs the fixture there first, so
+    // its checks still cover that adapter, then replays it on lavapipe.
+    match parity_host() {
+        ParityHost::Reference => {}
+        ParityHost::PinnedReference => scene(),
+        ParityHost::NoReference => {
+            scene();
+            run(Pass::Replay, scene);
+            eprintln!(
+                "visual parity {name}: skipped; it is measured against lavapipe, which is not \
+                 installed here"
+            );
+            return;
+        }
     }
     let Pass::Record(expected) = run(Pass::Record(VecDeque::new()), scene) else {
         unreachable!()
@@ -114,28 +133,49 @@ pub(crate) fn renderer_with_mapping(
     translucent: bool,
     allow_mapping: bool,
 ) -> anyhow::Result<Option<Renderer>> {
-    if PASS.with_borrow(|pass| matches!(pass, Some(Pass::Compare { .. }))) {
-        Renderer::headless_for_tests_on(
+    let pass = PASS.with_borrow(|pass| match pass {
+        None => None,
+        Some(Pass::Record(_)) => Some(RendererBackend::Gpu),
+        Some(Pass::Compare { .. } | Pass::Replay) => Some(RendererBackend::Cpu),
+    });
+    match pass {
+        Some(RendererBackend::Cpu) => Renderer::headless_for_tests_on(
             RendererBackend::Cpu,
             cfg,
             width,
             height,
             scale,
             translucent,
-        )
-    } else {
-        let gpu = Renderer::headless_for_tests_with_mapping(
+        ),
+        None => Renderer::headless_for_tests_with_mapping(
             cfg,
             width,
             height,
             scale,
             translucent,
             allow_mapping,
-        )?;
-        if gpu.is_none() && PASS.with_borrow(Option::is_some) {
-            crate::headless_tests::no_gpu_adapter();
+        ),
+        Some(RendererBackend::Gpu) => {
+            let gpu = Renderer::headless_for_tests_with_mapping(
+                &parity_config(cfg),
+                width,
+                height,
+                scale,
+                translucent,
+                allow_mapping,
+            )?;
+            match &gpu {
+                None => crate::headless_tests::no_gpu_adapter(),
+                Some(gpu) => {
+                    let info = gpu.gpu().adapter_info();
+                    assert!(
+                        is_parity_reference(info.backend == "Vulkan", &info.name),
+                        "the GPU replay is not on lavapipe: {info:?}"
+                    );
+                }
+            }
+            Ok(gpu)
         }
-        Ok(gpu)
     }
 }
 
@@ -158,6 +198,7 @@ pub(crate) fn observe(backend: RendererBackend, image: &RgbaImage) {
                 .expect("CPU replay captured an extra frame");
             *failed += usize::from(!compare(name, *frame, &gpu, image));
         }
+        Some(Pass::Replay) => assert_eq!(backend, RendererBackend::Cpu),
         None => {}
     });
 }
