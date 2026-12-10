@@ -9,8 +9,6 @@ environment state. PNGs are recompressed losslessly.
 - `kettle-hero.png` — native macOS 6.0.0 window (`macos-titlebar-style = tabs`,
   TokyoNight Night, 1380x757 points) with real `cargo test` output beside the
   pinned [terminal-pipeline.svg](terminal-pipeline.svg) preview lane.
-- `settings-appearance.png` — native Linux/GNOME 6.0.0 window showing the
-  searchable **Settings** overlay (`Ctrl+,`) on the Appearance page.
 - `media-viewer.png` — native Ubuntu 6.0.0 window showing the centered SVG media
   viewer opened from `kettle show`.
 
@@ -87,9 +85,15 @@ prompt that shows the folder name:
   split side by side where each pane ran `cd` and `cat`; Kettle was stopped
   with `SIGTERM` after its session save, then relaunched and resized to
   880x300.
-- `settings-search.png` (960x600) — **Settings**, `Ctrl+F`, then `font`.
 - `settings-keybinds.png` (960x600) — **Settings**, then `Tab` eight times to
   the Keybinds page.
+
+These come from PR #1141's build in the same GNOME session, with only the
+bundled fonts and a Bash prompt that shows the folder name:
+
+- `settings-appearance.png` (1280x820) — **Settings** on the Appearance page,
+  opened from a `kettle` folder, with `accent-color = #7dcfff`.
+- `settings-search.png` (960x600) — **Settings**, `Ctrl+F`, then `font`.
 
 These come from commit `7efe58c74` or are crops of other images:
 
