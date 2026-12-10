@@ -58,6 +58,8 @@ unrelated fixes.
   [MUX-SERVER-DESIGN.md](MUX-SERVER-DESIGN.md).
 * Add live PTY adoption for cross-process pane transfer after the ownership and
   rollback model is proven.
+* Show when an agent in a pane is waiting for input, using the existing
+  command-notify signals.
 * Add persistent in-terminal annotations with scrollback-stable positions.
 * Add CPU and memory widgets to the status bar without polling on the render
   path.
