@@ -11,6 +11,27 @@ rewrite_ci_mirrors() {
   done
 }
 
+# Some hosted runners boot with an empty ubuntu.sources, which leaves apt with
+# no Ubuntu archive (actions/runner-images#15501).
+restore_empty_ubuntu_sources() {
+  local sources="$1/sources.list.d/ubuntu.sources" codename
+  [[ -f "$sources" && ! -s "$sources" ]] || return 0
+  codename=$(sed -n 's/^VERSION_CODENAME=//p' "$2")
+  sudo -n tee "$sources" >/dev/null <<EOF
+Types: deb
+URIs: https://archive.ubuntu.com/ubuntu
+Suites: $codename $codename-updates $codename-backports
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: https://security.ubuntu.com/ubuntu
+Suites: $codename-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+}
+
 install_ci_packages() {
   local apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60)
   sudo -n env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" update
@@ -23,6 +44,7 @@ main() {
     return 64
   fi
   # Hosted images use both direct sources and mirror+file lists.
+  restore_empty_ubuntu_sources /etc/apt /etc/os-release
   rewrite_ci_mirrors /etc/apt
   install_ci_packages "$@"
 }
