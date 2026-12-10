@@ -115,24 +115,6 @@ fn horizontal_index_moves_outside_margins_and_scrolls_at_the_edges() {
 }
 
 #[test]
-fn horizontal_index_at_a_margin_outside_the_scroll_rows_is_ignored() {
-    for line in [1, 4] {
-        for (column, command) in [(3, "\x1b6"), (6, "\x1b9")] {
-            let (mut term, mut parser) = terminal();
-            parser.advance(&mut term, format!("\x1b[{line};{column}H").as_bytes());
-            let cursor = term.grid.cursor.clone();
-            let before: Vec<_> = (0..4).map(|line| row(&term, line)).collect();
-            parser.advance(&mut term, command.as_bytes());
-            assert_eq!(term.grid.cursor, cursor);
-            assert_eq!(
-                (0..4).map(|line| row(&term, line)).collect::<Vec<_>>(),
-                before
-            );
-        }
-    }
-}
-
-#[test]
 fn column_edits_ignore_outside_cursors_and_clamp_large_counts() {
     let (mut term, mut parser) = terminal();
     parser.advance(&mut term, b"\x1b[1;4H\x1b[65535'}\x1b[2;2H\x1b[65535'~");

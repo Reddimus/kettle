@@ -84,17 +84,15 @@ fn script(data: &[u8]) -> Vec<Step> {
 }
 
 fn call(extractor: &mut Extractor, call: u8) {
-    match call % 11 {
+    match call % 9 {
         0 => extractor.enter_alternate_screen(false),
         1 => extractor.enter_alternate_screen(true),
         2 => extractor.leave_alternate_screen(false),
         3 => extractor.leave_alternate_screen(true),
         4 => extractor.clear_active_graphics(),
         5 => extractor.reset_all_graphics(),
-        6 => extractor.set_graphics_deferred(true),
-        7 => extractor.set_graphics_deferred(false),
-        8 => extractor.set_raw_tap(true),
-        9 => extractor.set_raw_tap(false),
+        6 => extractor.set_raw_tap(true),
+        7 => extractor.set_raw_tap(false),
         _ => extractor.clear_reflowed_regular_placements(),
     }
 }

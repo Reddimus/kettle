@@ -57,7 +57,7 @@ fn refused_paste_notification_toasts_or_falls_back_to_its_window() {
     });
     let toast = ws.notification_toasts.visible().unwrap();
     assert_eq!(toast.message.body, body);
-    assert_eq!(toast.label.as_deref(), Some("Kettle"));
+    assert_eq!(toast.label, None);
     assert!(windows[&1].notification_toasts.is_empty());
 
     // A toast waits while search covers the terminal, so a paste refused
@@ -82,7 +82,7 @@ fn refused_paste_notification_toasts_or_falls_back_to_its_window() {
     fallback_desktop_notification(&mut windows, None, &mut pending, sent.unwrap());
     let toast = windows[&2].notification_toasts.visible().unwrap();
     assert_eq!(toast.message.body, body);
-    assert_eq!(toast.label.as_deref(), Some("Kettle"));
+    assert_eq!(toast.label, None);
     assert!(windows[&1].notification_toasts.is_empty());
 }
 

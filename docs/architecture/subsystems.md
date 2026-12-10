@@ -748,8 +748,8 @@ erases from the anchor row down and puts the cursor there, so a startup
 `clear` in any of its byte orders keeps the restored rows in view. ED 3
 never touches the guard. Any other erase (ED 0/1, ED 2 away from home, ISO
 or DEC selective erase), a primary-screen scroll, the alternate screen, RIS,
-DECALN, DECCOLM and the first OSC 133 A prompt mark (applied in wire order
-through the synchronized-output marker queue) disarm it, after which the
+DECALN, DECCOLM and the first OSC 133 A prompt mark (applied in wire order,
+inside a synchronized update too) disarm it, after which the
 engine behaves as upstream. User input reaches it through an atomic flag:
 `Pane::record_user_input`, which every user-input writer calls, sets it
 without locking the terminal, and the engine reads it under the terminal

@@ -410,6 +410,18 @@ pub(crate) trait CpuSurface: Send {
     /// The window is now `width` x `height` physical pixels at `scale`.
     fn resize(&mut self, width: u32, height: u32, scale: f64);
 
+    /// The largest window, at most `width` x `height`, this surface can
+    /// present at `scale`.
+    fn fit(&self, width: u32, height: u32, scale: f64) -> (u32, u32) {
+        #[cfg(target_os = "linux")]
+        return crate::cpu_present::fit_extent(width, height, scale, None);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = scale;
+            (width, height)
+        }
+    }
+
     /// The size the next buffer gets, which may round the window's size up
     /// (an integer-scale Wayland buffer is a multiple of the scale).
     fn buffer_size(&self) -> (u32, u32);

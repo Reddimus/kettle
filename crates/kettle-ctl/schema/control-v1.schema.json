@@ -2570,7 +2570,7 @@
     },
     "resize_window_params": {
       "type": "object",
-      "description": "Capability: mutate. Consumes window, width and height; unknown fields are ignored. Absent window targets focus; explicit null is rejected. Dimensions are physical-pixel client-area dimensions.",
+      "description": "Capability: mutate. Consumes window, width and height; unknown fields are ignored. Absent window targets focus; explicit null is rejected. Dimensions are physical-pixel client-area dimensions. A size larger than the window's renderer can draw and present is reduced to the largest it can, height first.",
       "properties": {
         "window": {
           "$ref": "#/$defs/u64"
@@ -2619,7 +2619,7 @@
         },
         "applied": {
           "$ref": "#/$defs/window_size",
-          "description": "Immediate request_inner_size return, or requested size when no immediate size is returned; later compositor behavior is asynchronous."
+          "description": "The size applied to the window's renderer: requested, reduced to what the renderer can draw and present, then to any smaller size request_inner_size returns at once. Later compositor behavior is asynchronous."
         }
       },
       "required": [

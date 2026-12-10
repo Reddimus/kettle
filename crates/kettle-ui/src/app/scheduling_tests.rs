@@ -507,12 +507,12 @@ fn animation_ticks_keep_remaining_deadline_between_turns() {
 fn typed_echo_diagnostics_sample_under_the_lock_and_observe_each_present() {
     let src = production_source();
     let capture = src
-        .split_once("snaps[si].capture_with_card_marks(&g, p.inline_cards.needs_marks());")
+        .split_once("snapshot.capture_with_card_marks(&term, pane.inline_cards.needs_marks());")
         .expect("redraw captures pane snapshots")
         .1;
-    let unlock = capture.find("drop(g);").expect("capture drops the lock");
+    let unlock = capture.find("drop(term);").expect("capture drops the lock");
     assert!(
-        capture[..unlock].contains(".note_capture(*id, p.term.output_generation());"),
+        capture[..unlock].contains(".note_capture(id, pane.term.output_generation());"),
         "the frame's generation must be sampled under the terminal lock"
     );
     let presented = src

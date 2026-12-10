@@ -36,41 +36,32 @@ fn harness() -> SyncGraphicsHarness {
 /// reader holds them for local output.
 fn with_context<R>(
     pane: &mut SyncGraphicsHarness,
-    parse: impl FnOnce(&mut Processor, &SharedTerm, &mut SyncGraphicsContext<'_>) -> R,
+    parse: impl FnOnce(&mut Processor, &SharedTerm, &mut ParseContext<'_>) -> R,
 ) -> R {
     let SyncGraphicsHarness {
         term,
-        proxy,
         processor,
         extractor,
-        deferred,
+        marks,
         active_alternate,
         images,
         virtuals,
         anims,
         relatives,
         inactive,
-        geometry,
+        hold,
         ..
     } = pane;
-    let mut context = SyncGraphicsContext {
+    let mut context = ParseContext {
+        hold,
         active_alternate,
-        deferred,
+        marks,
         registries: GraphicsRegistries {
             inactive,
             images,
             virtuals,
             anims,
             relatives,
-        },
-        actions: GraphicsActionContext {
-            inactive,
-            images,
-            virtuals,
-            anims,
-            relatives,
-            geometry,
-            proxy,
         },
         extractor,
     };

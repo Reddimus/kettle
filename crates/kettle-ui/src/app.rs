@@ -67,6 +67,7 @@ pub(crate) fn app_source() -> String {
         include_str!("app/cursor.rs"),
         include_str!("app/exit.rs"),
         include_str!("app/focus.rs"),
+        include_str!("app/frame_hold.rs"),
         include_str!("app/gpu_recovery.rs"),
         include_str!("app/hints.rs"),
         include_str!("app/ime.rs"),
@@ -138,6 +139,7 @@ mod ctl_snapshot;
 mod cursor;
 mod exit;
 mod focus;
+mod frame_hold;
 mod hints;
 mod ime;
 mod keyboard;

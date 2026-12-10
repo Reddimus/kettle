@@ -208,7 +208,7 @@ from the protocols rather than copying GPL-derived shell scripts.
   module map.
 - [Terminal core](architecture/terminal-core.md): per-pane data flow, output
   generations, <a id="scrollback-row-storage"></a>[scrollback row storage](architecture/terminal-core.md#scrollback-row-storage),
-  typed echo, Unicode grapheme cells, synchronized graphics publication,
+  typed echo, Unicode grapheme cells, synchronized output and the frame hold,
   search, extended colours and transcript stripping.
 - [Extractor and graphics](architecture/graphics.md): the extractor ahead of
   the VT engine and the kitty graphics pipeline.

@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 use super::book::{BUSY_RECHECK, Choice, IDLE_RELEASE, MAX_BUFFERS, SlotBook};
 use super::damage::{DamageHistory, HISTORY_FRAMES, MAX_DAMAGE_RECTS, Rect, normalize};
 use super::soft::{SoftAges, force_opaque};
-use super::{MAX_BUFFER_BYTES, MAX_BUFFER_SIDE, PixelFormat, buffer_extent, check_extent};
+use super::{
+    MAX_BUFFER_BYTES, MAX_BUFFER_SIDE, PixelFormat, buffer_extent, check_extent, fit_extent,
+};
 
 const W: u32 = 100;
 const H: u32 = 50;
@@ -448,4 +450,37 @@ fn forcing_opaque_sets_only_the_alpha_byte_of_the_rects() {
     assert_eq!(px[(3 * W + 5) as usize], 0xff12_3456);
     assert_eq!(px[(4 * W + 5) as usize], 0xff12_3456);
     assert_eq!(px[(5 * W + 5) as usize], 0x0012_3456);
+}
+
+/// Every fitted window's buffer passes the presenter's own checks, at any
+/// scale; a size that fits is kept, and the height gives way first.
+#[test]
+fn a_fitted_extent_is_one_the_presenter_allocates() {
+    assert_eq!(fit_extent(1600, 1000, 1.0, None), (1600, 1000));
+    assert_eq!(fit_extent(0, 0, 1.0, None), (1, 1));
+    assert_eq!(fit_extent(u32::MAX, u32::MAX, 1.0, None), (16_384, 4_096));
+    assert_eq!(fit_extent(8_192, 8_192, 1.0, None), (8_192, 8_192));
+    for scale in [1.0, 1.5, 2.0, 3.0, 7.0] {
+        for (w, h) in [
+            (u32::MAX, u32::MAX),
+            (16_384, 16_384),
+            (16_383, 9_000),
+            (20_000, 300),
+            (300, 20_000),
+            (1, u32::MAX),
+        ] {
+            let (fw, fh) = fit_extent(w, h, scale, None);
+            assert!(fw <= w.max(1) && fh <= h.max(1));
+            let (bw, bh) = buffer_extent(fw, fh, scale);
+            assert!(check_extent(bw, bh).is_ok(), "{w}x{h}@{scale} -> {bw}x{bh}");
+            for limit in [4 << 20, 16 << 20] {
+                let (fw, fh) = fit_extent(w, h, scale, Some(limit));
+                let (bw, bh) = buffer_extent(fw, fh, scale);
+                assert!(
+                    super::soft::check_put_image(bw, bh, limit).is_ok(),
+                    "{bw}x{bh}"
+                );
+            }
+        }
+    }
 }

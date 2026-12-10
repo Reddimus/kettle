@@ -104,9 +104,6 @@ pub enum Chunk {
         gaps: Vec<i32>,
         state: crate::kitty::AnimationState,
     },
-    /// A complete graphics control string held for an out-of-band DEC 2026
-    /// marker. It has not mutated any graphics-protocol store yet.
-    DeferredGraphics(DeferredGraphics),
     /// A shell-integration mark at the current cursor line.
     Prompt(PromptKind),
     /// Working-directory report (OSC 7), absolute path.
@@ -187,26 +184,6 @@ impl<F: for<'s> FnMut(&mut Extractor, ChunkRef<'s>)> FeedSink for SliceSink<F> {
 
     fn on_pass_slice(&mut self, ext: &mut Extractor, slice: &[u8]) {
         (self.0)(ext, ChunkRef::Pass(slice));
-    }
-}
-
-/// One process-budgeted graphics control string deferred by DEC 2026.
-pub struct DeferredGraphics {
-    bytes: Vec<u8>,
-    _reservation: GraphicsReservation,
-}
-
-impl DeferredGraphics {
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl std::fmt::Debug for DeferredGraphics {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeferredGraphics")
-            .field("bytes", &self.bytes.len())
-            .finish_non_exhaustive()
     }
 }
 
@@ -781,19 +758,6 @@ enum Mode {
     Osc,
 }
 
-fn is_graphics_sequence(mode: Mode, seq: &[u8]) -> bool {
-    match mode {
-        Mode::Dcs => seq.iter().position(|&byte| byte == b'q').is_some_and(|q| {
-            seq[..q]
-                .iter()
-                .all(|byte| byte.is_ascii_digit() || *byte == b';')
-        }),
-        Mode::Apc => seq.first() == Some(&b'G'),
-        Mode::Osc => seq.starts_with(b"1337;File="),
-        Mode::Pass => false,
-    }
-}
-
 /// How a control string was terminated on the wire.
 ///
 /// `EscSt` and `C1St` mean the same thing to the VT engine, but they are
@@ -826,7 +790,6 @@ struct SequenceContext {
     mode: Mode,
     terminator: SeqTerminator,
     prefix: Vec<u8>,
-    defer_graphics: bool,
 }
 
 pub struct Extractor {
@@ -846,7 +809,6 @@ pub struct Extractor {
     kitty_alternate: KittyState,
     graphics_screen: GraphicsScreen,
     graphics_epoch: Option<u64>,
-    defer_graphics: bool,
     budget: GraphicsBudget,
     seq_reservation: Option<GraphicsReservation>,
     discarding_seq: bool,
@@ -926,7 +888,6 @@ impl Extractor {
             kitty_alternate: KittyState::new(budget.clone()),
             graphics_screen: GraphicsScreen::Primary,
             graphics_epoch: Some(0),
-            defer_graphics: false,
             budget,
             seq_reservation: None,
             discarding_seq: false,
@@ -1034,50 +995,6 @@ impl Extractor {
     pub fn clear_reflowed_regular_placements(&mut self) {
         self.kitty_primary.clear_relative_placements();
         self.kitty_alternate.clear_relative_placements();
-    }
-
-    /// Defer complete graphics strings without parsing or mutating their
-    /// buffer-local stores.
-    pub fn set_graphics_deferred(&mut self, deferred: bool) {
-        self.defer_graphics = deferred;
-    }
-
-    /// Consume a saved graphics control at its synchronized-output marker.
-    /// Reuse its allocation and lease without disturbing the live PTY parser.
-    pub fn replay_graphics_with<F>(&mut self, graphics: DeferredGraphics, handle: F)
-    where
-        F: FnMut(&mut Self, Chunk),
-    {
-        let DeferredGraphics {
-            mut bytes,
-            _reservation: reservation,
-        } = graphics;
-        // DeferredGraphics is constructed only by finish_seq, with a normalized
-        // ESC introducer and either BEL or ESC ST around a complete payload.
-        let mode = match bytes[1] {
-            b'P' => Mode::Dcs,
-            b'_' => Mode::Apc,
-            b']' => Mode::Osc,
-            _ => unreachable!("deferred graphics introducer"),
-        };
-        let terminator = if mode == Mode::Osc && bytes.last() == Some(&0x07) {
-            SeqTerminator::Bel
-        } else {
-            SeqTerminator::EscSt
-        };
-        let payload_end = bytes.len() - terminator.bytes(mode).len();
-        bytes.copy_within(2..payload_end, 0);
-        bytes.truncate(payload_end - 2);
-        let context = SequenceContext {
-            mode,
-            terminator,
-            prefix: Vec::new(),
-            defer_graphics: false,
-        };
-        let mut out = Vec::with_capacity(1);
-        let mut sink = OwnedSink(handle);
-        self.dispatch_seq(bytes, Some(reservation), context, &mut out, &mut sink);
-        self.handle_pending_chunks(&mut out, &mut sink);
     }
 
     /// Apply a metadata-only quota plan to both screen namespaces. The core
@@ -1787,7 +1704,6 @@ impl Extractor {
             mode: std::mem::replace(&mut self.mode, Mode::Pass),
             terminator: self.term,
             prefix: std::mem::take(&mut self.seq_prefix),
-            defer_graphics: self.defer_graphics,
         };
         self.private_completion = false;
         self.dispatch_seq(seq, reservation, context, out, sink);
@@ -1897,72 +1813,6 @@ impl Extractor {
             // untouched original. With nobody tapping, this stays the ordinary
             // single Pass chunk it has always been.
             terminal_only = self.raw_tap;
-        }
-
-        let immediate_query = context.defer_graphics
-            && mode == Mode::Apc
-            && seq.first() == Some(&b'G')
-            && std::str::from_utf8(&seq[1..])
-                .ok()
-                .is_some_and(|body| self.kitty().is_query(body));
-        if context.defer_graphics && !immediate_query && is_graphics_sequence(mode, &seq) {
-            self.emit_raw_control(&context, &seq, out);
-            let terminator_len = if terminator == SeqTerminator::Bel && mode == Mode::Osc {
-                1
-            } else {
-                2
-            };
-            let Some(raw_len) = seq
-                .len()
-                .checked_add(2)
-                .and_then(|len| len.checked_add(terminator_len))
-            else {
-                return;
-            };
-            // DeferredGraphics retains `seq`'s heap allocation until replay, so
-            // the reservation must cover `seq.capacity()` (not just `raw_len`).
-            let charge = raw_len.max(seq.capacity());
-            let mut reservation = match seq_reservation {
-                Some(mut reservation) => {
-                    if !reservation.try_grow_to(charge) {
-                        return;
-                    }
-                    reservation
-                }
-                None => {
-                    let Some(reservation) = self.budget.reserve_transient_cpu(charge) else {
-                        return;
-                    };
-                    reservation
-                }
-            };
-            if seq.try_reserve_exact(2 + terminator_len).is_err() {
-                return;
-            }
-            if seq.capacity() > charge && !reservation.try_grow_to(seq.capacity()) {
-                return;
-            }
-            let payload_len = seq.len();
-            seq.resize(raw_len, 0);
-            seq.copy_within(0..payload_len, 2);
-            seq[0] = 0x1b;
-            seq[1] = match mode {
-                Mode::Dcs => b'P',
-                Mode::Apc => b'_',
-                Mode::Osc => b']',
-                Mode::Pass => return,
-            };
-            if terminator_len == 1 {
-                seq[raw_len - 1] = 0x07;
-            } else {
-                seq[raw_len - 2] = 0x1b;
-                seq[raw_len - 1] = b'\\';
-            }
-            out.push(Chunk::DeferredGraphics(DeferredGraphics {
-                bytes: seq,
-                _reservation: reservation,
-            }));
-            return;
         }
 
         enum R {
@@ -3602,115 +3452,6 @@ mod tests {
             vec![11],
             "the old data must be unavailable immediately, while data transmitted after deletion survives"
         );
-    }
-
-    #[test]
-    fn deferred_graphics_preserve_wire_bytes_without_mutating_kitty_state() {
-        const TRANSMIT: &[u8] = b"\x1b_Ga=t,i=7,f=32,s=1,v=1;AQIDBA==\x1b\\";
-        const PUT: &[u8] = b"\x1b_Ga=p,i=7,p=9\x1b\\";
-
-        let mut ex = Extractor::isolated();
-        ex.set_graphics_deferred(true);
-        let deferred = ex.feed(TRANSMIT);
-        assert_eq!(deferred.len(), 1);
-        let raw = match &deferred[0] {
-            Chunk::DeferredGraphics(graphics) => graphics.as_bytes(),
-            other => panic!("expected deferred kitty APC, got {other:?}"),
-        };
-        assert_eq!(raw, TRANSMIT);
-
-        ex.set_graphics_deferred(false);
-        assert!(
-            !ex.feed(PUT)
-                .iter()
-                .any(|chunk| matches!(chunk, Chunk::Image(_))),
-            "deferring the transmit must not populate the active kitty store"
-        );
-
-        ex.feed(raw);
-        assert!(
-            ex.feed(PUT)
-                .iter()
-                .any(|chunk| matches!(chunk, Chunk::Image(placed) if placed.id == Some(7) && placed.placement_id == 9)),
-            "replaying the deferred bytes must mutate kitty state at that exact point"
-        );
-    }
-
-    #[test]
-    fn all_supported_graphics_controls_defer_with_exact_terminators() {
-        for raw in [
-            &b"\x1bPq~\x1b\\"[..],
-            &b"\x1b_Ga=d,d=A\x1b\\"[..],
-            &b"\x1b]1337;File=inline=1:AAAA\x07"[..],
-        ] {
-            let mut ex = Extractor::isolated();
-            ex.set_graphics_deferred(true);
-            let chunks = ex.feed(raw);
-            assert_eq!(chunks.len(), 1, "unexpected chunks for {raw:?}");
-            match &chunks[0] {
-                Chunk::DeferredGraphics(graphics) => assert_eq!(graphics.as_bytes(), raw),
-                other => panic!("expected deferred graphics for {raw:?}, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn deferred_graphics_replay_preserves_partial_parser_and_deferral() {
-        let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits::default()).unwrap();
-        let mut ex = Extractor::with_budget(budget.clone());
-        ex.set_graphics_deferred(true);
-        let mut deferred = ex.feed(b"\x1b_Ga=t,i=7,f=32,s=1,v=1;AQIDBA==\x1b\\");
-        let Chunk::DeferredGraphics(graphics) = deferred.pop().unwrap() else {
-            panic!("expected a deferred upload");
-        };
-        ex.set_raw_tap(true);
-        assert!(ex.feed(b"\x1b]2;partial").is_empty());
-        let mut replayed = Vec::new();
-        ex.replay_graphics_with(graphics, |_, chunk| replayed.push(chunk));
-        assert!(
-            replayed
-                .iter()
-                .any(|chunk| matches!(chunk, Chunk::GraphicsReply(_)))
-        );
-        let title = ex.feed(b" title\x07");
-        assert_eq!(tapped(&title), b"\x1b]2;partial title\x07");
-        assert!(ex.defer_graphics, "replay must not disable later deferral");
-        ex.set_graphics_deferred(false);
-        assert!(ex.feed(b"\x1b_Ga=p,i=7;\x1b\\").iter().any(|chunk| {
-            matches!(chunk, Chunk::Image(placed) if placed.img.rgba[..] == [1, 2, 3, 4])
-        }));
-        drop((ex, replayed, title));
-        assert_eq!(budget.usage(), (0, 0, 0, 0));
-    }
-
-    #[test]
-    fn deferred_graphics_replay_matches_wire_replay_for_all_protocols() {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(png(1, 1));
-        let iterm_bel = format!("\x1b]1337;File=inline=1:{encoded}\x07");
-        let iterm_st = format!("\x1b]1337;File=inline=1:{encoded}\x1b\\");
-        for raw in [
-            &b"\x1bPq~\x1b\\"[..],
-            &b"\x1b_Ga=d,d=A\x1b\\"[..],
-            &b"\x1b_Ga=t,i=7,f=32,s=1,v=1;AQIDBA==\x9c"[..],
-            &b"\x1b]1337;File=inline=1:AAAA\x07"[..],
-            &b"\x1b]1337;File=inline=1:AAAA\x1b\\"[..],
-            iterm_bel.as_bytes(),
-            iterm_st.as_bytes(),
-        ] {
-            let mut ex = Extractor::isolated();
-            ex.set_graphics_deferred(true);
-            let mut chunks = ex.feed(raw);
-            let Chunk::DeferredGraphics(graphics) = chunks.pop().unwrap() else {
-                panic!("expected deferred graphics");
-            };
-            let mut immediate = Extractor::isolated();
-            immediate.set_raw_tap(true);
-            let expected = immediate.feed(graphics.as_bytes());
-            ex.set_raw_tap(true);
-            let mut replayed = Vec::new();
-            ex.replay_graphics_with(graphics, |_, chunk| replayed.push(chunk));
-            assert_eq!(format!("{replayed:?}"), format!("{expected:?}"));
-        }
     }
 
     #[test]
@@ -6212,80 +5953,5 @@ mod animation_graphics_reply_tests {
         drop(out);
         drop(tight_ex);
         assert_eq!(tight_budget.usage(), (0, 0, 0, 0));
-    }
-
-    #[test]
-    fn deferred_graphics_reservation_covers_retained_capacity() {
-        let budget = crate::GraphicsBudget::isolated(crate::GraphicsLimits {
-            transient_cpu_bytes: 256 * 1024,
-            ..crate::GraphicsLimits::default()
-        })
-        .unwrap();
-        let mut ex = Extractor::with_budget(budget.clone());
-        ex.set_graphics_deferred(true);
-
-        let stream_deferred = |ex: &mut Extractor, id: u32| -> Option<super::DeferredGraphics> {
-            let header = format!("\x1b_Ga=t,i={id},f=32,s=1,v=1;");
-            assert!(ex.feed(header.as_bytes()).is_empty());
-            let total = 70 * 1024;
-            let step = 4096;
-            let mut sent = 0;
-            while sent < total {
-                let len = (total - sent).min(step);
-                let chunk = vec![b'A'; len];
-                assert!(ex.feed(&chunk).is_empty());
-                sent += len;
-            }
-            ex.feed(b"\x1b\\")
-                .into_iter()
-                .find_map(|chunk| match chunk {
-                    Chunk::DeferredGraphics(graphics) => Some(graphics),
-                    _ => None,
-                })
-        };
-
-        let first = stream_deferred(&mut ex, 1).expect("first deferred graphics must succeed");
-        let first_cap = first.bytes.capacity();
-        assert!(
-            first_cap > first.as_bytes().len(),
-            "geometric growth should leave spare capacity: cap={first_cap}, len={}",
-            first.as_bytes().len()
-        );
-        assert_eq!(budget.transient_usage().0, first_cap);
-
-        let mut held = vec![first];
-        let mut rejected = false;
-        for id in 2..=6 {
-            if let Some(graphics) = stream_deferred(&mut ex, id) {
-                held.push(graphics);
-            } else {
-                rejected = true;
-                break;
-            }
-        }
-        assert!(
-            rejected,
-            "repeated deferred graphics must eventually hit transient_cpu_bytes limit"
-        );
-        let total_cap: usize = held.iter().map(|graphics| graphics.bytes.capacity()).sum();
-        assert!(
-            total_cap <= budget.limits().transient_cpu_bytes,
-            "retained capacity {total_cap} exceeded transient budget {}",
-            budget.limits().transient_cpu_bytes
-        );
-        assert_eq!(budget.transient_usage().0, total_cap);
-
-        // Replay the first deferred string and drop the remainder; all budget must return.
-        ex.set_graphics_deferred(false);
-        let mut replayed = Vec::new();
-        let mut iter = held.into_iter();
-        if let Some(first) = iter.next() {
-            ex.replay_graphics_with(first, |_, chunk| replayed.push(chunk));
-        }
-        drop(replayed);
-        drop(iter);
-        drop(ex);
-        assert_eq!(budget.transient_usage().0, 0);
-        assert_eq!(budget.usage(), (0, 0, 0, 0));
     }
 }

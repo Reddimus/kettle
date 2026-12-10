@@ -994,3 +994,27 @@ fn screenshot_scenes_draw_the_same_on_the_cpu_and_the_gpu() {
     }
     assert!(failed.is_empty(), "screenshot parity failed: {failed:?}");
 }
+
+/// A window resized past what the presenter allocates is clipped to the
+/// largest buffer it does allocate, so the presenter is never lost (#1100).
+#[cfg(target_os = "linux")]
+#[test]
+fn an_oversized_cpu_window_is_clipped_to_what_its_presenter_allocates() {
+    use crate::cpu_present::{MAX_BUFFER_BYTES, MAX_BUFFER_SIDE};
+
+    let cfg = kettle_config::Config::default();
+    let (mut renderer, log) = window(&cfg, false);
+    for (width, height) in [(u32::MAX, u32::MAX), (16_384, 16_384), (20_000, 300)] {
+        renderer.resize(width, height);
+        let (w, h) = *log.lock().unwrap().sizes.last().unwrap();
+        assert!(
+            w <= MAX_BUFFER_SIDE
+                && h <= MAX_BUFFER_SIDE
+                && w as usize * h as usize * 4 <= MAX_BUFFER_BYTES,
+            "{width}x{height} gave the presenter {w}x{h}"
+        );
+        assert_eq!(renderer.surface_size(), (w, h));
+    }
+    renderer.resize(640, 480);
+    assert_eq!(log.lock().unwrap().sizes.last(), Some(&(640, 480)));
+}

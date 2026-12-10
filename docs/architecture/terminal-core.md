@@ -457,7 +457,7 @@ allocation, and the reader parses it from there in pieces of one PTY read
 so a pasted echo of any size leaves redraws and new input waiting for one
 piece at most. The receipt follows the last piece. Only the first echo allocates a
 second VT/UTF-8 processor, so a partial child control cannot absorb typed text.
-Switching sources commits the prior source's synchronized update before the
+Switching sources ends the prior source's synchronized update before the
 other stream mutates the shared grid; an idle source retains the ordinary
 parser deadline. Hard reset invalidates the other stream's unfinished parser
 state, including a reset followed by re-enabling echo in the same read. Echo bytes bypass the child graphics extractor and private
@@ -471,12 +471,13 @@ and SRM permanently set, and attempts to change them are ignored.
 
 DECIC and DECDC shift columns across the scrolling region only when the
 cursor begins within both sets of margins. DECBI and DECFI move by one
-column or shift the region at its horizontal edge. They use the same bounded
-horizontal-edit helpers as ICH/DCH, retaining wide-cell pairing, cursor state,
-surrounding columns and history. Intersecting selections, including a linked
-leading spacer in history, are invalidated; selections outside the affected
-cells survive. Linked spacers are retired before any row shifts, and DECBI
-uses physical single-column movement independently of reverse-wrap modes.
+column or, from any line, shift the region at its horizontal edge. They use
+the same bounded horizontal-edit helpers as ICH/DCH, retaining wide-cell
+pairing, cursor state, surrounding columns and history. Intersecting
+selections, including a linked leading spacer in history, are invalidated;
+selections outside the affected cells survive. Linked spacers are retired
+before any row shifts, and DECBI uses physical single-column movement
+independently of reverse-wrap modes.
 Rectangle selection invalidation also follows affected cells rather than
 whole rows. Retained image placements stay anchored.
 
@@ -588,24 +589,107 @@ inside the reserved columns; cached cursor frames use the row's actual display
 choice. Fallback checks rasterize without populating another unbounded bitmap
 cache and run only for changed rows.
 
-### Synchronized graphics publication
+### Synchronized output
 
-Graphics controls inside DEC 2026 use the same atomic commit boundary. While
-an update is open, the extractor retains each complete Sixel, Kitty, or iTerm2
-display control string without decoding it. Kitty capability queries and their
-continuations answer immediately through the PTY reply channel. Each deferred
-display control inserts a bounded, out-of-band VTE marker at the current
-synchronized byte offset. PTY bytes cannot forge a
-marker. When VTE commits the buffered text, marker callbacks first apply the
-terminal engine's preceding screen/cursor journal events and then replay that
-one graphics control against the exact buffer and cursor state at its wire
-position. Image cursor movement therefore precedes later buffered text. The
-reader suppresses its normal generation increment and redraw wake while an
-update is pending; a close, deadline, or EOF publishes only after every marker
-has replayed. The marker and deferred-control queues each cap at 256 entries.
-Overflow or a journal/marker mismatch is sticky for that update and fails
-closed by clearing both buffer-local graphics stores and resynchronizing the
-extractor to the engine's active screen.
+A DEC 2026 synchronized update (BSU `CSI ? 2026 h` … ESU `CSI ? 2026 l`)
+pauses only what reaches the screen. The vendored `vte` parses the update as
+it arrives, so text, graphics, OSC 133 marks, titles and notifications apply
+in wire order, and every query inside it (DECRQM, DSR, DA1, kitty `a=q`, …)
+is answered at once from the state at its place in the stream. A cursor
+position report counts the text the update drew before it, and DECRQM 2026
+answers `1` while an update is open. Ghostty, foot, Contour and kitty 0.33+
+behave the same way.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Reader as reader (vte + Term)
+    participant Hold as SyncHold
+    participant UI as redraw
+    App->>Reader: BSU, text, CSI 6 n
+    Reader-->>App: cursor position report, at once
+    Reader->>Hold: held (under the Term lock)
+    UI->>Hold: held? (under the Term lock)
+    Note over UI: draws the pane's last snapshot, images included
+    App->>Reader: ESU
+    Reader->>Hold: released, then publish
+    UI->>Reader: capture the grid
+```
+
+**The frame hold.** After each parse, under the terminal lock, the reader
+records in the pane's `SyncHold` whether the parse ended inside an update.
+`App::redraw` reads it under the same lock when it would capture the pane
+(`Terminal::frame_held`), so the flag always matches the grid beside it. A
+held pane draws its last `PaneSnapshot` again: cells, cursor, selection,
+images (`PaneSnapshot::images`) and scrollbar marks. Snapshots now stay with
+their pane between frames (`app::frame_hold::SnapshotPool`). Publication
+follows the same flag, so an open update wakes nothing, and ending one
+publishes exactly one redraw. A hold lasts until the reader publishes a read
+that ended outside every update: the extractor splits a read around the
+controls it handles, so one read can end an update, report progress and open
+the next, and none of those parses ends the hold on its own.
+
+A captured frame reads the pane's images before the reader parses again
+(`Terminal::between_parses`): the reader changes the grid and the image
+registries under one gate, so a frame's images always match its cells.
+Snapshots keep their images weakly. A held frame draws those still alive,
+while images a program deletes, or byte-quota eviction removes, are freed at
+once, even in a hidden window. A cursor blink, typing, another pane's output,
+an overlay fade or the quick terminal's slide redraw the window without
+showing a half-drawn update.
+
+The hold reuses the frame the pane last drew rather than copying the grid at
+BSU, as kitty does. Many programs wrap every frame in BSU and ESU, so a copy
+per BSU would run on the parser's hot path: a snapshot capture of a 187x51
+pane costs about 2.2 M instructions (`render/snapshot/full_screen`), some five
+times what parsing a full-screen repaint does (`core/stream/full_redraw`).
+Reuse costs one flag read per pane per frame and nothing per BSU. What it gives up: a pane with no
+frame of its own yet (a tab just shown, a new split) is captured as it is,
+since there is no earlier frame of it to keep, and that capture is then held.
+A held frame whose size no longer matches the grid is recaptured.
+
+**Bounds.** Terminal output is untrusted, so an update always ends:
+
+- at ESU (any `CSI ? … 2026 … l`);
+- at the 150 ms `SYNC_UPDATE_TIMEOUT` after the last BSU, enforced by the
+  reader even while no bytes arrive, and at once on EOF;
+- once 2 MiB have been parsed inside it. The parser keeps only a byte count:
+  nothing is buffered, and each processor no longer allocates the 2 MiB
+  buffer upstream `vte` held updates in.
+
+Ending an update resets mode 2026, releases the hold and publishes. The hold
+itself also runs out 150 ms after it began, even when updates follow one
+another so closely that no read ends between them, or a repeated BSU keeps
+moving the parser's deadline. It then stays released, and the pane shows its
+live grid, until the hold ends. A stream of back-to-back updates faster than
+the reader therefore paints at least every 150 ms, though such a frame can be
+part way through an update. Ghostty and foot, which also stop drawing during
+an update rather than copy the screen, draw only when a frame happens to fall
+between two updates; their one-second timeout restarts at every BSU.
+
+**User actions during a hold** follow the reference terminals where they
+agree:
+
+| Action | Kettle | Ghostty | foot | kitty | Contour |
+|---|---|---|---|---|---|
+| Resize that changes the grid | ends the update | ends it | ends it | ends it | keeps it |
+| Viewport scroll | waits for the update | waits | waits | ends it | waits |
+| Selection | waits for the update | waits | waits | ends it | waits |
+| Find bar | searches the live grid; highlights may lead the held cells until the update ends | waits | draws the live grid | separate pager | waits |
+| Tab switch, new split | last frame of the pane, or the grid as it is | last frame | — | copy from BSU | waits |
+
+The other terminals' entries come from their sources (2026-12). Where they
+have no handler for an action, the entry follows from where their renderer
+stops drawing during an update.
+
+A resize releases the hold at once and asks the reader to end the parser's
+update before it parses anything after it, so the resized grid shows
+immediately and a DECRQM after it answers `2`. Switching the reader between
+the child's output and a typed echo ends the open update the same way.
+
+Readers other than the renderer (`kettle ctl` screen reads, search, links,
+accessibility, session saves) read the live grid, as before, and may see a
+part-drawn update for at most the hold.
 
 Output-trigger snapshots drain a separate bounded copy of the terminal's row
 mutation journal under the grid lock. Consumed matches move with retained rows

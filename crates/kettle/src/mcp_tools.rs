@@ -378,8 +378,10 @@ fn full_tool_specs() -> Vec<Value> {
         json!({
             "name": "kettle_resize_window",
             "description": "Request a live Kettle window client-area resize and let the normal \
-                renderer/PTY resize path process it. Use for resize-overlay and split/grid \
-                diagnostics. Requires the agent server in `full` mode.",
+                renderer/PTY resize path process it. A size larger than the renderer can draw \
+                and present is reduced, and the result's `applied` size says to what. Use for \
+                resize-overlay and split/grid diagnostics. Requires the agent server in `full` \
+                mode.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

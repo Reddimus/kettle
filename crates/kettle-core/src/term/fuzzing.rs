@@ -38,7 +38,7 @@ pub(super) struct SyncGraphicsHarness {
     pub(super) proxy: EventProxy,
     pub(super) processor: Processor,
     pub(super) extractor: Extractor,
-    pub(super) deferred: DeferredGraphicsJournal,
+    pub(super) marks: CommandMarkFeed,
     pub(super) correlation: Arc<Mutex<command_correlation::CommandCorrelation>>,
     pub(super) active_alternate: bool,
     pub(super) images: Images,
@@ -47,6 +47,7 @@ pub(super) struct SyncGraphicsHarness {
     pub(super) relatives: Relatives,
     pub(super) inactive: InactiveGraphics,
     pub(super) geometry: Arc<Mutex<VersionedPtyGeometry>>,
+    pub(super) hold: SyncHold,
     /// Whether a chunk other than graphics fails the feed: the graphics
     /// tests send only graphics; a fuzz script sends anything.
     graphics_only: bool,
@@ -77,7 +78,7 @@ impl SyncGraphicsHarness {
             proxy,
             processor: Processor::new(),
             extractor: Extractor::new(),
-            deferred: DeferredGraphicsJournal::new(),
+            marks: CommandMarkFeed::default(),
             correlation: Arc::new(Mutex::new(
                 command_correlation::CommandCorrelation::default(),
             )),
@@ -91,6 +92,7 @@ impl SyncGraphicsHarness {
                 geometry,
                 generation: 0,
             })),
+            hold: SyncHold::default(),
             graphics_only,
         }
     }
@@ -102,7 +104,7 @@ impl SyncGraphicsHarness {
             proxy,
             processor,
             extractor,
-            deferred,
+            marks,
             correlation,
             active_alternate,
             images,
@@ -111,14 +113,16 @@ impl SyncGraphicsHarness {
             relatives,
             inactive,
             geometry,
+            hold,
             graphics_only,
         } = self;
         extractor.feed_with(bytes, |extractor, chunk| match chunk {
             Chunk::GraphicsReply(reply) => send_graphics_reply(proxy, reply),
             Chunk::Pass(bytes) => {
-                let mut context = SyncGraphicsContext {
+                let mut context = ParseContext {
+                    hold,
                     active_alternate,
-                    deferred,
+                    marks,
                     registries: GraphicsRegistries {
                         inactive,
                         images,
@@ -126,28 +130,16 @@ impl SyncGraphicsHarness {
                         anims,
                         relatives,
                     },
-                    actions: GraphicsActionContext {
-                        inactive,
-                        images,
-                        virtuals,
-                        anims,
-                        relatives,
-                        geometry,
-                        proxy,
-                    },
                     extractor,
                 };
                 advance_terminal_bytes(processor, term, &bytes, &mut context);
             }
-            Chunk::DeferredGraphics(graphics) => deferred.defer(processor, graphics),
             Chunk::Prompt(PromptKind::CorrelatedOutputStart(token)) => {
                 command_correlation::CommandMarker::record(
                     correlation,
                     command_correlation::CommandBoundary::Begin(token),
                     std::time::Instant::now(),
-                    processor,
                     term,
-                    deferred,
                     proxy,
                 );
             }
@@ -156,9 +148,7 @@ impl SyncGraphicsHarness {
                     correlation,
                     command_correlation::CommandBoundary::End(token, 1, code),
                     std::time::Instant::now(),
-                    processor,
                     term,
-                    deferred,
                     proxy,
                 );
             }
@@ -184,65 +174,6 @@ impl SyncGraphicsHarness {
                 );
             }
         });
-    }
-
-    #[cfg(test)]
-    pub(super) fn flush_sync(&mut self) {
-        let Self {
-            term,
-            processor,
-            extractor,
-            deferred,
-            active_alternate,
-            images,
-            virtuals,
-            anims,
-            relatives,
-            inactive,
-            geometry,
-            proxy,
-            ..
-        } = self;
-        let mut context = SyncGraphicsContext {
-            active_alternate,
-            deferred,
-            registries: GraphicsRegistries {
-                inactive,
-                images,
-                virtuals,
-                anims,
-                relatives,
-            },
-            actions: GraphicsActionContext {
-                inactive,
-                images,
-                virtuals,
-                anims,
-                relatives,
-                geometry,
-                proxy,
-            },
-            extractor,
-        };
-        let mut on_graphics = |dispatch: SyncGraphicsDispatch<'_>| {
-            let finishes_sync = matches!(&dispatch, SyncGraphicsDispatch::Batch(_));
-            apply_sync_dispatch(dispatch, &mut context);
-            if finishes_sync {
-                finish_deferred_sync(&mut context);
-            }
-        };
-        force_sync_update_flush(
-            processor,
-            &mut SyncFlushContext {
-                term,
-                images,
-                graphics_gate: &Mutex::new(()),
-                image_pruner: &mut ImageHistoryPruner::default(),
-                on_graphics: &mut on_graphics,
-                out_gen: &AtomicU64::new(0),
-                output_wake: &OutputWakeGate::new(Arc::new(|| {})),
-            },
-        );
     }
 
     /// Commit a resize's local half, as [`Terminal::try_resize_geometry`]

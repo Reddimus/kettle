@@ -1556,34 +1556,26 @@ fn decsc_restores_sgr_attributes() {
     );
 }
 
-/// Synchronized output (DEC private mode 2026 / BSU·ESU). While a
-/// sync block is open the engine MUST buffer mutations so a renderer that
-/// locks the grid never samples a half-drawn frame; the buffered changes
-/// apply atomically on close. This lets well-behaved TUIs repaint without
-/// tearing. The bytes go through kettle's REAL pipeline (`feed_ex` →
-/// Extractor → Processor), so this also guards that a future `Extractor`
-/// change cannot swallow the `?2026` toggles.
+/// Synchronized output (DEC private mode 2026 / BSU·ESU). The emulator keeps
+/// processing output inside an update; only what reaches the screen waits
+/// (the reader's frame hold, `SyncHold`). The bytes go through kettle's REAL
+/// pipeline (`feed_ex` → Extractor → Processor), so this also guards that a
+/// future `Extractor` change cannot swallow the `?2026` toggles.
 #[test]
-fn synchronized_update_defers_grid_mutation_until_close() {
+fn synchronized_update_keeps_parsing_its_output() {
     let (mut t, mut p) = harness(6, 2);
     let mut ex = Extractor::new();
     feed_ex(&mut t, &mut p, &mut ex, b"A");
     assert_eq!(t.grid()[Point::new(Line(0), Column(0))].c, 'A');
-    // Open a synchronized update, return to col 0 and overwrite with 'B',
-    // but DO NOT close the block yet.
     feed_ex(&mut t, &mut p, &mut ex, b"\x1b[?2026h\rB");
-    assert_eq!(
-        t.grid()[Point::new(Line(0), Column(0))].c,
-        'A',
-        "grid mutated mid-synchronized-update (mode 2026 not honored)"
-    );
-    // Close the block — the buffered write now applies atomically.
-    feed_ex(&mut t, &mut p, &mut ex, b"\x1b[?2026l");
+    assert!(p.sync_timeout().sync_timeout().is_some(), "BSU opened it");
     assert_eq!(
         t.grid()[Point::new(Line(0), Column(0))].c,
         'B',
-        "synchronized update not flushed on close"
+        "output inside the update is applied as it arrives"
     );
+    feed_ex(&mut t, &mut p, &mut ex, b"\x1b[?2026l");
+    assert!(p.sync_timeout().sync_timeout().is_none(), "ESU closed it");
 }
 
 #[test]
@@ -2157,55 +2149,136 @@ fn synchronized_output_applies_content() {
 fn decrqm_reports_synchronized_output_mode() {
     let (mut t, mut p, rx) = harness_rx(8, 2);
     feed(&mut t, &mut p, b"\x1b[?2026$p");
-    assert_eq!(drain_pty(&rx), "\x1b[?2026;2$y", "no update is open");
-    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l");
-    assert_eq!(drain_pty(&rx), "\x1b[?2026;1$y", "asked inside the update");
-    feed(&mut t, &mut p, b"\x1b[?2026$p");
-    assert_eq!(drain_pty(&rx), "\x1b[?2026;2$y", "the update ended");
+    assert_eq!(drain_pty(&rx), SYNC_RESET, "no update is open");
+    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), SYNC_SET, "asked inside the update");
+    feed(&mut t, &mut p, b"\x1b[?2026l\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), SYNC_RESET, "the update ended");
 }
 
-/// The parser holds everything inside a synchronized update, queries
-/// included, so a query is answered when the update ends: at ESU, at the
-/// timeout, or when the buffer cap forces it. The reply describes the state
-/// where the query sat in the stream: mode 2026 set, and the held output
-/// before the query already applied.
+const SYNC_SET: &str = "\x1b[?2026;1$y";
+const SYNC_RESET: &str = "\x1b[?2026;2$y";
+
+/// The rows of #1051: a query inside a synchronized update is answered at
+/// once, while the update stays open, from the state at its place in the
+/// stream. Only what reaches the screen waits for ESU.
 #[test]
-fn queries_inside_a_synchronized_update_answer_from_their_place_in_the_stream() {
-    let set = "\x1b[?2026;1$y";
-    for (input, reply) in [
-        (&b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l"[..], set.to_string()),
-        (b"\x1b[?2026hAB\x1b[6n\x1b[?2026l", "\x1b[1;3R".to_string()),
-        (b"\x1b[?2026h\x1b[c\x1b[?2026l", "\x1b[?6;4;52c".to_string()),
+fn queries_inside_a_synchronized_update_answer_immediately() {
+    let da1 = crate::event::PRIMARY_DA_REPLY;
+    for (input, reply, open) in [
+        (&b"\x1b[?2026$p"[..], SYNC_RESET, false),
+        (b"\x1b[?2026h\x1b[?2026$p", SYNC_SET, true),
+        (b"\x1b[?2026h\x1b[?2026$pABC", SYNC_SET, true),
+        (b"\x1b[?2026h\x1b[6n", "\x1b[1;1R", true),
+        (b"\x1b[?2026h\x1b[c", da1, true),
+        // CPR reflects the text the update drew before it.
+        (b"\x1b[?2026hAB\x1b[6n", "\x1b[1;3R", true),
+        (b"\x1b[?2026h\x1b[5n", "\x1b[0n", true),
         (
-            b"\x1b[?2026h\x1b[?2026$pA\x1b[6n\x1b[c\x1b[?2026l\x1b[?2026$p",
-            format!("{set}\x1b[1;2R\x1b[?6;4;52c\x1b[?2026;2$y"),
+            b"\x1b[?2026h\x1b[?2004h\x1b[?2004$p",
+            "\x1b[?2004;1$y",
+            true,
         ),
     ] {
         let (mut t, mut p, rx) = harness_rx(8, 2);
         feed(&mut t, &mut p, input);
+        let input = String::from_utf8_lossy(input);
+        assert_eq!(drain_pty(&rx), reply, "{input:?}");
         assert_eq!(
-            drain_pty(&rx),
-            reply,
-            "{:?}",
-            String::from_utf8_lossy(input)
+            p.sync_timeout().sync_timeout().is_some(),
+            open,
+            "{input:?} leaves the update as it was"
         );
     }
 
-    // Without ESU the text and the reply wait together.
+    // Answered while open, so ESU adds nothing; the text is already applied.
     let (mut t, mut p, rx) = harness_rx(8, 2);
     feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$pABC");
+    assert_eq!(drain_pty(&rx), SYNC_SET);
+    assert_eq!(row_text(&t, 0), "ABC", "the parser keeps going");
+    feed(&mut t, &mut p, b"\x1b[?2026l");
     assert_eq!(drain_pty(&rx), "");
-    assert_eq!(row_text(&t, 0), "", "held text stays off the grid");
-    p.stop_sync(&mut t); // what the reader does at the timeout
-    assert_eq!(drain_pty(&rx), set);
-    assert_eq!(row_text(&t, 0), "ABC");
+    feed(&mut t, &mut p, b"\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), SYNC_RESET, "the update ended");
+}
 
-    // The buffer cap forces the same replay.
+/// Replies inside an update leave in stream order, each from its place in
+/// the stream, before the update ends.
+#[test]
+fn replies_inside_a_synchronized_update_keep_stream_order() {
     let (mut t, mut p, rx) = harness_rx(8, 2);
-    feed(&mut t, &mut p, b"\x1b[?2026h\x1b[?2026$p");
-    feed(&mut t, &mut p, &vec![0; 2 * 1024 * 1024]);
-    assert!(p.sync_timeout().sync_timeout().is_none(), "cap ended it");
-    assert_eq!(drain_pty(&rx), set);
+    feed(
+        &mut t,
+        &mut p,
+        b"\x1b[?2026h\x1b[?2026$pA\x1b[6n\x1b[c\x1b[6n",
+    );
+    assert_eq!(
+        drain_pty(&rx),
+        format!(
+            "{SYNC_SET}\x1b[1;2R{}\x1b[1;2R",
+            crate::event::PRIMARY_DA_REPLY
+        )
+    );
+    feed(
+        &mut t,
+        &mut p,
+        b"\x1b[?2026l\x1b[?2026$p\x1b[?2026h\x1b[?2026$p",
+    );
+    assert_eq!(drain_pty(&rx), format!("{SYNC_RESET}{SYNC_SET}"));
+}
+
+/// A kitty graphics query inside an update is answered at once, in wire
+/// order with the VT queries around it.
+#[test]
+fn kitty_graphics_query_inside_a_synchronized_update_answers_in_order() {
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    let mut ex = Extractor::new();
+    let mut replies = String::new();
+    for chunk in ex.feed(b"\x1b[?2026h\x1b[c\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[6n") {
+        match chunk {
+            Chunk::Pass(bytes) => {
+                p.advance(&mut t, &bytes);
+                replies.push_str(&drain_pty(&rx));
+            }
+            Chunk::GraphicsReply(reply) => replies.push_str(&reply.encode()),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        replies,
+        format!(
+            "{}\x1b_Gi=31;OK\x1b\\\x1b[1;1R",
+            crate::event::PRIMARY_DA_REPLY
+        )
+    );
+    assert!(p.sync_timeout().sync_timeout().is_some(), "still open");
+}
+
+/// Without ESU an update ends at the reader's timeout or at the 2 MiB cap.
+/// Its output is already applied; ending it resets the mode.
+#[test]
+fn a_synchronized_update_ends_at_its_timeout_or_byte_cap() {
+    // The reader calls `stop_sync` at the timeout.
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    feed(&mut t, &mut p, b"\x1b[?2026hABC");
+    assert_eq!(row_text(&t, 0), "ABC");
+    p.stop_sync(&mut t);
+    assert!(p.sync_timeout().sync_timeout().is_none());
+    feed(&mut t, &mut p, b"\x1b[?2026$p");
+    assert_eq!(drain_pty(&rx), SYNC_RESET);
+
+    // 2 MiB inside one update end it; what follows is outside it.
+    const CAP: usize = 2 * 1024 * 1024;
+    let (mut t, mut p, rx) = harness_rx(8, 2);
+    feed(&mut t, &mut p, b"\x1b[?2026h");
+    feed(&mut t, &mut p, &vec![0; CAP - 1]);
+    assert!(p.sync_timeout().sync_timeout().is_some(), "under the cap");
+    feed(&mut t, &mut p, b"\0\x1b[?2026$p");
+    assert!(
+        p.sync_timeout().sync_timeout().is_none(),
+        "the cap ended it"
+    );
+    assert_eq!(drain_pty(&rx), SYNC_RESET);
 }
 
 #[test]
@@ -4092,4 +4165,63 @@ fn rep_wraps_from_pending_wrap_under_decawm() {
     assert_eq!(row_text(&t, 0), "abc");
     assert_eq!(row_text(&t, 1), "");
     assert!(t.grid().cursor.input_needs_wrap);
+}
+
+#[test]
+fn decom_reset_homes_the_cursor() {
+    let (mut t, mut p) = harness(6, 5);
+    feed(&mut t, &mut p, b"\x1b[2;4r\x1b[?6h\x1b[3;3H\x1b[?6l");
+    assert_eq!(t.grid().cursor.point, Point::new(Line(0), Column(0)));
+}
+
+#[test]
+fn cbt_stops_at_the_left_margin_without_origin_mode() {
+    for (start, cbt, column) in [(7, "Z", 5), (11, "2Z", 5), (5, "Z", 0)] {
+        let (mut t, mut p) = harness(20, 4);
+        feed(&mut t, &mut p, b"\x1b[?69h\x1b[6;15s");
+        feed(
+            &mut t,
+            &mut p,
+            format!("\x1b[1;{start}H\x1b[{cbt}").as_bytes(),
+        );
+        assert_eq!(
+            t.grid().cursor.point.column,
+            Column(column),
+            "{start} {cbt}"
+        );
+    }
+}
+
+#[test]
+fn horizontal_index_at_a_margin_shifts_the_region_from_any_line() {
+    for (cup, expected) in [
+        ("1;15H\x1b9", "     123456789"),
+        ("10;15H\x1b9", "     123456789"),
+        ("1;6H\x1b6", "      012345678"),
+    ] {
+        let (mut t, mut p) = harness(20, 10);
+        feed(&mut t, &mut p, b"\x1b[?69h\x1b[6;15s\x1b[3;8r");
+        for line in 3..=8 {
+            feed(
+                &mut t,
+                &mut p,
+                format!("\x1b[{line};6H0123456789").as_bytes(),
+            );
+        }
+        feed(&mut t, &mut p, format!("\x1b[{cup}").as_bytes());
+        let cursor = t.grid().cursor.point;
+        assert_eq!(row_text(&t, 0), "", "{cup:?}");
+        for line in 2..=7 {
+            assert_eq!(row_text(&t, line), expected, "{cup:?}");
+        }
+        assert_eq!(row_text(&t, 8), "", "{cup:?}");
+        assert_eq!(t.grid().cursor.point, cursor, "{cup:?}");
+    }
+}
+
+#[test]
+fn decrqm_reports_deccolm_as_permanently_reset() {
+    let (mut t, mut p, rx) = harness_rx(20, 4);
+    feed(&mut t, &mut p, b"\x1b[?3h\x1b[?3$p\x1b[?3l\x1b[?3$p");
+    assert_eq!(drain_pty(&rx), "\x1b[?3;4$y\x1b[?3;4$y");
 }

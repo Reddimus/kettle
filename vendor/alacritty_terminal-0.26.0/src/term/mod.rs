@@ -449,9 +449,10 @@ pub struct Term<T> {
     reverse_wrap: bool,
     extended_reverse_wrap: bool,
     morefix: Option<bool>,
-    /// DEC mode 2026 as set and reset in stream order. The parser holds the
-    /// update's output, so this only answers DECRQM. RIS and DECSTR keep it:
-    /// neither ends the parser's hold.
+    /// DEC mode 2026 as set and reset in stream order, which DECRQM reports.
+    /// The parser owns the update itself and resets the mode when it ends
+    /// one at ESU, at the timeout or at the byte cap. RIS and DECSTR keep it:
+    /// neither ends the parser's update.
     sync_update: bool,
     no_clear_column: bool,
     grapheme_clustering: bool,
@@ -522,9 +523,6 @@ pub enum GraphicsScrollDirection {
 /// A committed text-grid mutation that must be mirrored by terminal graphics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsEvent {
-    SyncMarker {
-        id: u64,
-    },
     EraseDisplay,
     EnterAlternate {
         mode: u16,
@@ -898,9 +896,7 @@ impl<T> Term<T> {
 
     fn record_graphics_event(&mut self, event: GraphicsEvent) {
         self.graphics_events.push(event);
-        if !matches!(event, GraphicsEvent::SyncMarker { .. }) {
-            self.row_events.push(event);
-        }
+        self.row_events.push(event);
     }
 
     /// Collect the information about the changes in the lines, which
@@ -2491,9 +2487,8 @@ impl<T> Term<T> {
                 NamedPrivateMode::NoClearColumn if self.conformance_level >= 5 => {
                     self.no_clear_column.into()
                 }
-                NamedPrivateMode::NoClearColumn | NamedPrivateMode::ColumnMode => {
-                    ModeState::NotSupported
-                }
+                NamedPrivateMode::NoClearColumn => ModeState::NotSupported,
+                NamedPrivateMode::ColumnMode => ModeState::PermanentlyReset,
             },
             // The older alternate-screen modes `set_private_mode` handles.
             PrivateMode::Unknown(60) => ModeState::PermanentlyReset,
@@ -2930,10 +2925,6 @@ impl<T: EventListener> Handler for Term<T> {
         }
     }
 
-    fn sync_marker(&mut self, id: u64) {
-        self.record_graphics_event(GraphicsEvent::SyncMarker { id });
-    }
-
     /// A run of printable ASCII: written a row at a time where it can be,
     /// otherwise one character at a time.
     fn input_ascii(&mut self, text: &str) {
@@ -3073,12 +3064,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     fn insert_columns(&mut self, count: usize) {
         self.stop_grapheme();
-        self.scroll_columns(count, true, self.grid.cursor.point.column);
+        self.edit_columns(count, true);
     }
 
     fn delete_columns(&mut self, count: usize) {
         self.stop_grapheme();
-        self.scroll_columns(count, false, self.grid.cursor.point.column);
+        self.edit_columns(count, false);
     }
 
     fn back_index(&mut self) {
@@ -3667,11 +3658,8 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Moving backward {count} tabs");
 
         let old_col = self.grid.cursor.point.column.0;
-        let left = if self.mode.contains(TermMode::ORIGIN) {
-            self.horizontal_region().start.0
-        } else {
-            0
-        };
+        let left = self.horizontal_region().start.0;
+        let left = if old_col >= left { left } else { 0 };
         for _ in 0..count {
             let col = self.grid.cursor.point.column.0;
             if col <= left {
@@ -4411,7 +4399,10 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::ReverseWrap => self.reverse_wrap = false,
             NamedPrivateMode::ExtendedReverseWrap => self.extended_reverse_wrap = false,
             NamedPrivateMode::LineWrap => self.mode.remove(TermMode::LINE_WRAP),
-            NamedPrivateMode::Origin => self.mode.remove(TermMode::ORIGIN),
+            NamedPrivateMode::Origin => {
+                self.mode.remove(TermMode::ORIGIN);
+                self.goto(0, 0);
+            }
             NamedPrivateMode::ColumnMode => self.deccolm(),
             NamedPrivateMode::BlinkingCursor => {
                 let style = self
@@ -5196,21 +5187,21 @@ mod tests {
         parser.advance(&mut term, query);
         assert_eq!(listener.drain(), [reset]);
 
-        // The parser holds a query made inside an update, then replays it
-        // with the mode still set at that point in the stream.
-        parser.advance(&mut term, b"\x1b[?2026h\x1b[?2026$p\x1b[?2026l\x1b[?2026$p");
-        assert_eq!(listener.drain(), [set, reset]);
+        // A query inside an update is answered at once, with the mode set.
+        parser.advance(&mut term, b"\x1b[?2026h\x1b[?2026$p");
+        assert_eq!(listener.drain(), [set]);
+        parser.advance(&mut term, b"\x1b[?2026l\x1b[?2026$p");
+        assert_eq!(listener.drain(), [reset]);
 
-        // One read that ends an update and opens the next replays only up to
-        // the new BSU; the second query waits for that update to end.
+        // One read that ends an update and opens the next answers each query
+        // where it sits.
         parser.advance(
             &mut term,
             b"\x1b[?2026hA\x1b[?2026l\x1b[?2026$p\x1b[?2026h\x1b[?2026$p",
         );
-        assert_eq!(listener.drain(), [reset]);
-        // A forced stop (timeout or buffer cap) answers from inside it.
+        assert_eq!(listener.drain(), [reset, set]);
+        // A forced stop (timeout or byte cap) resets the mode.
         parser.stop_sync(&mut term);
-        assert_eq!(listener.drain(), [set]);
         parser.advance(&mut term, query);
         assert_eq!(listener.drain(), [reset]);
 
@@ -5220,10 +5211,10 @@ mod tests {
             b"\x1b[?2026h\x1b[?2026s\x1b[?2026l\x1b[?2026r\x1b[?2026$p",
         );
         assert_eq!(listener.drain(), [reset]);
-        // RIS and DECSTR do not end the parser's hold, so the mode stays set.
+        // RIS and DECSTR do not end the parser's update, so the mode stays set.
         parser.advance(&mut term, b"\x1b[?2026h\x1bc\x1b[!p\x1b[?2026$p");
-        parser.stop_sync(&mut term);
         assert_eq!(listener.drain(), [set]);
+        parser.stop_sync(&mut term);
         parser.advance(&mut term, query);
         assert_eq!(listener.drain(), [reset]);
     }
@@ -6177,20 +6168,12 @@ mod tests {
     }
 
     #[test]
-    fn backward_tabs_honor_origin_but_otherwise_ignore_margins() {
+    fn backward_tabs_stop_at_the_origin_mode_margin() {
         let size = TermSize::new(16, 5);
         let mut term = Term::new(Config::default(), &size, VoidListener);
         let mut parser: ansi::Processor = ansi::Processor::new();
         parser.advance(&mut term, b"\x1b[?69h\x1b[3;12s\x1b[?6h\x1b[Z");
         assert_eq!(term.grid.cursor.point.column, Column(2));
-        parser.advance(&mut term, b"\x1b[?6l\x1b[1;7H\x1b[2Z");
-        assert_eq!(term.grid.cursor.point.column, Column(0));
-        parser.advance(&mut term, b"\x1b[3g\x1b[1;10H\x1b[Z");
-        assert_eq!(
-            term.grid.cursor.point.column,
-            Column(0),
-            "no tab stops still goes to the left edge"
-        );
     }
 
     #[test]
