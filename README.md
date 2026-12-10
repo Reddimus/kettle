@@ -1,11 +1,5 @@
 # kettle 🫖
 
-[![CI](https://github.com/Reddimus/kettle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Reddimus/kettle/actions/workflows/ci.yml)
-[![Audit](https://github.com/Reddimus/kettle/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/Reddimus/kettle/actions/workflows/audit.yml)
-[![Latest release](https://img.shields.io/github/v/release/Reddimus/kettle?label=release&color=blue)](https://github.com/Reddimus/kettle/releases/latest)
-[![MSRV](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](Cargo.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
 Kettle is a fast terminal for macOS and Linux. Open tabs and
 split panes, restore previous sessions, and preview images, diagrams, documents,
 and videos alongside your coding agents.
@@ -13,6 +7,12 @@ and videos alongside your coding agents.
 ![Kettle on macOS with terminal output beside an SVG preview](docs/images/kettle-hero.png)
 
 *Kettle 6.0 on macOS with TokyoNight Night. [Capture notes](docs/images/README.md)*
+
+[![CI](https://github.com/Reddimus/kettle/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Reddimus/kettle/actions/workflows/ci.yml)
+[![Audit](https://github.com/Reddimus/kettle/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/Reddimus/kettle/actions/workflows/audit.yml)
+[![Latest release](https://img.shields.io/github/v/release/Reddimus/kettle?label=release&color=blue)](https://github.com/Reddimus/kettle/releases/latest)
+[![MSRV](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 See [Configuration](docs/CONFIG.md#platform-titlebars) for platform titlebars
 and how to switch to system window frames.
