@@ -311,11 +311,7 @@ fn the_shift_menu_hint_wraps_to_fit_instead_of_being_cut_off() {
 #[test]
 fn the_hint_is_wired_into_reports_menus_notices_and_expiry() {
     let src = production_source();
-    let report = src
-        .split("fn report_mouse(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("report_mouse");
+    let report = kettle_test_support::method_body(&src, "report_mouse");
     let sent = report
         .find("let report = self.send_mouse_to(ws, pane_id, MouseAt::Pointer(rect), btn, pressed, motion);")
         .expect("the press is sent first");
@@ -324,11 +320,7 @@ fn the_hint_is_wired_into_reports_menus_notices_and_expiry() {
         .expect("a reported press raises the hint");
     assert!(sent < raised);
 
-    let menu = src
-        .split("fn open_context_menu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("open_context_menu");
+    let menu = kettle_test_support::method_body(&src, "open_context_menu");
     let grouped = menu
         .find("let mut items = grouped_terminal_menu(items, tr);")
         .expect("grouping");

@@ -95,13 +95,7 @@ fn a_confirm_dialog_outranks_every_overlay_including_the_one_that_raised_it() {
         )),
     ]
     .join("\n");
-    let pass = render
-        .split("fn encode_scene_pass(")
-        .nth(1)
-        .unwrap()
-        .split("\n    }\n")
-        .next()
-        .unwrap();
+    let pass = kettle_test_support::method_body(&render, "encode_scene_pass");
     let settings_text = pass.find("self.menu_text_renderer").unwrap();
     let surfaces = pass.rfind("self.rounded_surfaces").unwrap();
     let modal_text = pass.find("self.confirmation_text_renderer").unwrap();
@@ -312,11 +306,7 @@ fn side_button_forward_is_modal_gated_and_releases_pair_with_presses() {
     );
     // A press the search bar keeps from the terminal is not one it saw.
     let send = production_source();
-    let send_to = send
-        .split("fn send_mouse_to(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("send_mouse_to");
+    let send_to = kettle_test_support::method_body(&send, "send_mouse_to");
     assert!(send_to.contains(
         "ws.held_buttons.any(),\n        ) {\n            return MouseReport::Swallowed;"
     ));
@@ -1643,11 +1633,7 @@ fn a_refused_capture_key_is_reported_in_the_settings_row() {
 #[test]
 fn settings_reset_is_one_edit_then_a_reload() {
     let src = production_source();
-    let reset = src
-        .split("fn settings_reset(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("settings_reset");
+    let reset = kettle_test_support::method_body(&src, "settings_reset");
     let flat: String = reset.split_whitespace().collect();
     assert!(
         flat.contains(
@@ -1665,11 +1651,7 @@ fn settings_reset_is_one_edit_then_a_reload() {
     );
     assert_eq!(flat.matches("settings_store(").count(), 0);
     assert_eq!(flat.matches("reload_config(").count(), 1);
-    let reset_pref: String = src
-        .split("fn reset_pref(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap()
+    let reset_pref: String = kettle_test_support::method_body(&src, "reset_pref")
         .split_whitespace()
         .collect();
     assert!(reset_pref.contains("Ok(Some(saved))=>{"));
@@ -1758,11 +1740,7 @@ fn settings_hover_follows_the_pointer_and_leaves_the_focus_alone() {
         "nothing else records a hover as shown"
     );
     for name in ["track_settings_hover", "settings_hover"] {
-        let body = src
-            .split(&format!("fn {name}("))
-            .nth(1)
-            .and_then(|body| body.split("\n    }\n").next())
-            .unwrap();
+        let body = kettle_test_support::method_body(&src, name);
         assert!(
             !body.contains("settings_nav"),
             "{name} must not touch the keyboard focus"
@@ -1779,11 +1757,7 @@ fn settings_hover_follows_the_pointer_and_leaves_the_focus_alone() {
 #[test]
 fn settings_page_keys_take_the_rows_in_view_from_the_layout() {
     let src = production_source();
-    let body: String = src
-        .split("fn settings_search_key(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .unwrap()
+    let body: String = kettle_test_support::method_body(&src, "settings_search_key")
         .split_whitespace()
         .collect();
     assert!(body.contains(concat!(
@@ -1873,11 +1847,7 @@ fn keybind_reset_with_conflicting_default_opens_confirm_dialog() {
 
     // Confirm dispatch executes perform_reset_keybind.
     let src = production_source();
-    let dispatch = src
-        .split("fn dispatch_confirm_action_arms(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("dispatch_confirm_action_arms");
+    let dispatch = kettle_test_support::method_body(&src, "dispatch_confirm_action_arms");
     assert!(dispatch.contains("ConfirmAction::ResetKeybind { action_name }"));
     assert!(dispatch.contains("self.perform_reset_keybind(ws, action_name)"));
 }
@@ -2012,11 +1982,7 @@ fn keybind_mutations_reconcile_settings_nav_and_block_hidden_rows() {
     assert_eq!((nav.category, nav.field), after[0]);
 
     let src = production_source();
-    let settings_key = src
-        .split("fn settings_key(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("settings_key");
+    let settings_key = kettle_test_support::method_body(&src, "settings_key");
     assert_eq!(
         settings_key.matches("self.reconcile_settings_nav(ws)").count(),
         2,
@@ -2025,21 +1991,13 @@ fn keybind_mutations_reconcile_settings_nav_and_block_hidden_rows() {
     assert!(settings_key.contains("Some(RowCommand::Value(value)) if row_visible"));
     assert!(settings_key.contains("Some(RowCommand::Reset) if row_visible"));
 
-    let dispatch = src
-        .split("fn dispatch_confirm_action_arms(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("dispatch_confirm_action_arms");
+    let dispatch = kettle_test_support::method_body(&src, "dispatch_confirm_action_arms");
     assert!(dispatch.contains("self.reconcile_settings_nav(ws)"));
 
     let reset_selected = finding_body(&src, "settings_reset_selected");
     assert!(reset_selected.contains("visible_fields_for"));
 
-    let reload = src
-        .split("fn apply_reloaded_config(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("apply_reloaded_config");
+    let reload = kettle_test_support::method_body(&src, "apply_reloaded_config");
     assert!(reload.contains("nav.reconcile("));
 }
 

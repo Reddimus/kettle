@@ -78,11 +78,7 @@ fn a_backspace_binding_remap_still_leaves_the_word_delete_alone() {
 #[test]
 fn the_pty_key_path_never_reads_the_masked_modifiers() {
     let src = production_source();
-    let body = src
-        .split("fn write_terminal_key_event(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("write_terminal_key_event body");
+    let body = kettle_test_support::method_body(&src, "write_terminal_key_event");
 
     assert_eq!(
         body.matches("pty_key_modifiers(ws, &event.logical_key)")
@@ -382,11 +378,7 @@ fn a_bound_alt_chord_runs_its_shortcut_instead_of_typing() {
 #[test]
 fn search_key_filters_control_chars() {
     let src = production_source();
-    let arm = src
-        .split("fn search_key(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("search_key present");
+    let arm = kettle_test_support::method_body(&src, "search_key");
     assert!(
         arm.contains("crate::modal_input::accept_text(text, ws.mods)"),
         "search_key must filter typed text through the shared modal rule, \
@@ -1907,11 +1899,7 @@ fn keyboard_and_control_routes_share_the_program_key_decision() {
             .count(),
         2
     );
-    let search = src
-        .split("fn search_bar_shortcut(")
-        .nth(1)
-        .and_then(|rest| rest.split("\n    }\n").next())
-        .expect("search_bar_shortcut");
+    let search = kettle_test_support::method_body(&src, "search_bar_shortcut");
     assert!(search.contains("self.adaptive_focus_chord_falls_through(ws, trigger, &action)"));
     assert!(!search.contains("chord_falls_through(ws, trigger, &action) ||"));
     assert!(!search.contains("self.chord_falls_through("));
@@ -1973,11 +1961,7 @@ fn keybind_rebind_conflict_is_gated_behind_confirmation() {
     );
     // The confirm dialog's dispatch must finish the SAME way the
     // direct path does — no separate, divergent apply logic.
-    let dispatch = src
-        .split("fn dispatch_confirm_action_arms(")
-        .nth(1)
-        .and_then(|s| s.split("\n    }\n").next())
-        .expect("dispatch_confirm_action_arms body present");
+    let dispatch = kettle_test_support::method_body(&src, "dispatch_confirm_action_arms");
     assert!(
         dispatch.contains("ConfirmAction::RebindKeybind {")
             && dispatch.contains("self.apply_keybind_rebind(trig, act, action_name);"),

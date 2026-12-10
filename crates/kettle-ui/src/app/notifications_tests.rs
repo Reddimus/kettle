@@ -258,18 +258,10 @@ fn the_focused_bell_mark_is_set_by_visual_bells_and_settled_on_every_dispatch() 
     let clear = drain.find("ws.mux.clear_focused_pane_bell();").unwrap();
     let sync = drain.find("self.sync_focused_bell(ws);").unwrap();
     assert!(clear < sync);
-    let finish = src
-        .split("fn finish_window_dispatch(")
-        .nth(1)
-        .and_then(|b| b.split("\n    }\n").next())
-        .expect("finish_window_dispatch");
+    let finish = kettle_test_support::method_body(&src, "finish_window_dispatch");
     let settle = finish.find("self.sync_focused_bell(&mut ws);").unwrap();
     assert!(settle < finish.rfind("self.windows.insert(seq, ws);").unwrap());
-    let sync_body = src
-        .split("fn sync_focused_bell(")
-        .nth(1)
-        .and_then(|b| b.split("\n    }\n").next())
-        .expect("sync_focused_bell");
+    let sync_body = kettle_test_support::method_body(&src, "sync_focused_bell");
     assert!(sync_body.contains("ws.mux.settle_focused_bells();"));
     assert!(!sync_body.contains("window_focused"));
     let focus_arm = src

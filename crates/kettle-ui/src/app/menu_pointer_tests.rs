@@ -675,11 +675,7 @@ fn a_menu_opened_from_the_keyboard_is_placed_for_the_cursor_line() {
         .expect("then sits beside the cursor's line");
     assert!(open < placed);
     assert!(arm.contains("let line = self.text_line_anchor(ws, point);"));
-    let line = src
-        .split("fn text_line_anchor(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the cursor's line");
+    let line = kettle_test_support::method_body(&src, "text_line_anchor");
     assert!(line.contains("MenuAnchor::line(x, y - cell_h * 0.5, y + cell_h * 0.5)"));
 }
 
@@ -887,11 +883,7 @@ fn a_first_motion_off_a_menu_opened_under_the_pointer_clears_its_highlight() {
 #[test]
 fn a_menu_opened_at_the_pointer_starts_as_entered() {
     let src = super::super::production_source();
-    let show = src
-        .split("fn show_context_menu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the shared menu transition");
+    let show = kettle_test_support::method_body(&src, "show_context_menu");
     assert!(
         show.contains("let at_pointer = (px, py) == (ws.cursor.x as f32, ws.cursor.y as f32);")
     );
@@ -936,21 +928,13 @@ fn a_line_menu_with_no_room_for_a_row_beside_its_line_is_not_placed() {
 #[test]
 fn a_keyboard_menu_follows_its_line_through_a_resize_or_closes() {
     let src = super::super::production_source();
-    let resize = src
-        .split("fn apply_window_resize(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the resize");
+    let resize = kettle_test_support::method_body(&src, "apply_window_resize");
     let reflow = resize.find("self.resize_all(ws);").expect("the reflow");
     let follow = resize
         .find("self.follow_line_menu(ws);")
         .expect("a keyboard menu follows its line");
     assert!(reflow < follow, "after the reflow moved the line");
-    let place = src
-        .split("fn place_context_menu_at_line(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the line placement");
+    let place = kettle_test_support::method_body(&src, "place_context_menu_at_line");
     assert!(place.contains("ws.context_menu_session.line = true;"));
     assert!(place.contains("} else {\n            ws.context_menu = None;\n        }"));
 }
@@ -977,17 +961,9 @@ fn ui_geometry_reports_what_a_menu_was_placed_around() {
         .expect("ui_geometry's menu");
     assert!(menu.contains("\"anchor\": menu_anchor_json(target.context_menu_session.anchor),"));
     assert!(menu.contains("\"rect\": rect_json((ax, ay, panel_w, panel_h)),"));
-    let show = src
-        .split("fn show_context_menu(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the shared menu transition");
+    let show = kettle_test_support::method_body(&src, "show_context_menu");
     assert!(show.contains("ws.context_menu_session.anchor = Some(MenuAnchor::point(px, py));"));
-    let line = src
-        .split("fn place_context_menu_at_line(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the line placement");
+    let line = kettle_test_support::method_body(&src, "place_context_menu_at_line");
     assert!(line.contains("ws.context_menu_session.anchor = Some(anchor);"));
 }
 
@@ -1017,28 +993,16 @@ fn leaving_the_window_from_a_submenu_still_closes_it() {
     assert_eq!(cascade.pointer.due_hit(MenuHit::Row(0)), MenuHit::Row(0));
 
     let src = super::super::production_source();
-    let tick = src
-        .split("fn context_menu_pointer_tick(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the deadline");
+    let tick = kettle_test_support::method_body(&src, "context_menu_pointer_tick");
     assert!(
         tick.split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .contains(".pointer .due_hit(self.context_menu_pointer_hit(ws, &panels));")
     );
-    let left = src
-        .split("fn context_menu_pointer_left(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the window exit");
+    let left = kettle_test_support::method_body(&src, "context_menu_pointer_left");
     assert!(left.contains("ws.context_menu_session.pointer.left_window();"));
-    let moved = src
-        .split("fn update_menu_highlight_from_cursor(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("a motion");
+    let moved = kettle_test_support::method_body(&src, "update_menu_highlight_from_cursor");
     assert!(moved.contains("ws.context_menu_session.pointer.moved_in_window();"));
 }
 
@@ -1069,10 +1033,6 @@ fn moving_a_menu_closes_the_submenus_that_hung_off_it() {
     assert_eq!(menu.anchor, (400.0, 540.0));
 
     let src = super::super::production_source();
-    let line = src
-        .split("fn place_context_menu_at_line(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("the line placement");
+    let line = kettle_test_support::method_body(&src, "place_context_menu_at_line");
     assert!(line.contains("&& place_menu_root(menu, placement.origin)"));
 }

@@ -784,11 +784,7 @@ fn the_startup_sizing_cell_follows_the_default_font_size() {
 #[test]
 fn window_constructors_size_through_the_shared_startup_rule() {
     let src = production_source();
-    let attrs = src
-        .split("fn window_attributes(")
-        .nth(1)
-        .and_then(|body| body.split("\n    }\n").next())
-        .expect("window_attributes body");
+    let attrs = kettle_test_support::method_body(&src, "window_attributes");
     assert!(
         attrs.contains("let (w, h) = startup_inner_size(&self.cfg, monitor);")
             && attrs.contains("attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));"),
