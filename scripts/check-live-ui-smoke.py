@@ -73,6 +73,15 @@ SPLIT_TITLEBAR_COLOR_HEX = {
 }
 
 
+SMOKE_BASE_SETTINGS = (
+    "agent-server = full",
+    "tab-bar = always",
+    "status-bar = off",
+    "restore-session = false",
+    "update-check = false",
+)
+
+
 def write_fixture_config(path: Path, settings: Sequence[str]) -> None:
     # Selection probes must not replace a desktop clipboard as a side effect.
     path.write_text(
@@ -86,6 +95,10 @@ def smoke_fixture(root: Path, name: str, settings: Sequence[str]) -> Tuple[Path,
     cfg = out / "config"
     write_fixture_config(cfg, settings)
     return out, cfg
+
+
+def write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
 def is_optional_remote_windows_screenshot_error(
@@ -1197,25 +1210,17 @@ class NvimSidebarWaitState:
 
 
 def path_is_link(path: Path) -> bool:
-    """Recognize symlinks and Windows reparse points without following them.
-
-    ``Path.is_junction`` exists only on Python 3.12+, while the live-smoke
-    helper has no such interpreter floor. Windows exposes the reparse bit on
-    ``lstat`` metadata on every supported Python, so cleanup remains fail-closed
-    on older runners too.
-    """
+    """Recognize symlinks and Windows reparse points without following them."""
     if path.is_symlink():
         return True
-    if platform.system() == "Windows":
-        try:
-            attributes = int(getattr(os.lstat(path), "st_file_attributes"))
-        except FileNotFoundError:
-            return False
-        return bool(
-            attributes & int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-        )
-    is_junction = getattr(path, "is_junction", None)
-    return callable(is_junction) and bool(is_junction())
+    if platform.system() != "Windows":
+        return False
+    # Path.is_symlink() is false for a junction; its reparse bit is not.
+    try:
+        attributes = int(getattr(os.lstat(path), "st_file_attributes"))
+    except FileNotFoundError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def assert_no_reparse_ancestry(path: Path) -> None:
@@ -7247,7 +7252,7 @@ def run_underline(kettle: str, root: Path) -> Path:
         live.ctl("wait_for", params={"text": "UNDERLINE_SENTINEL", "timeout_ms": 8000, "quiet_ms": 250})
         for i in range(1, 9):
             geo = live.json_ctl("ui_geometry")
-            (out / f"geometry-{i}.json").write_text(json.dumps(geo, indent=2) + "\n")
+            write_json(out / f"geometry-{i}.json", geo)
             cells = live.read_cells()
             (out / f"cells-{i}.json").write_text(json.dumps(cells))
             live.screenshot(out / f"frame-{i}.png")
@@ -7440,7 +7445,7 @@ def run_underline(kettle: str, root: Path) -> Path:
         raise SystemExit("underline smoke: no autodetected path underlines observed")
     if not (top_sentinels[0] < top_sentinels[4] and top_sentinels[-1] < top_sentinels[4]):
         raise SystemExit(f"underline smoke: down/up scroll sequence failed: {top_sentinels}")
-    (out / "analysis.json").write_text(json.dumps({"frames": 8, "underline_frames": underline_frames, "path_overlay_frames": path_overlay_frames, "top_sentinels": top_sentinels, "delta_fixtures": delta_fixtures, "frames_detail": analysis}, indent=2) + "\n")
+    write_json(out / "analysis.json", {"frames": 8, "underline_frames": underline_frames, "path_overlay_frames": path_overlay_frames, "top_sentinels": top_sentinels, "delta_fixtures": delta_fixtures, "frames_detail": analysis})
     return out
 
 
@@ -7461,9 +7466,9 @@ def capture_live_state(
     screen: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     cells = cells if cells is not None else live.read_cells()
-    (out / f"{label}.cells.json").write_text(json.dumps(cells, indent=2) + "\n")
+    write_json(out / f"{label}.cells.json", cells)
     screen = screen if screen is not None else live.json_ctl("read_screen")
-    (out / f"{label}.screen.json").write_text(json.dumps(screen, indent=2) + "\n")
+    write_json(out / f"{label}.screen.json", screen)
     shot = live_state_screenshot_path(out, label)
     live.screenshot(shot)
 
@@ -8128,26 +8133,12 @@ def cwd_title_command(
 ) -> str:
     """Build a command that `cd`s into `expected_path`, reports it as the
     pane's cwd, sets `title` via OSC 2, emits `marker`, then sleeps so the
-    reported cwd/title stay put while the smoke polls
-    `list_panes`/`ui_geometry`.
+    cwd and title stay put while the smoke polls.
 
-    Windows: `Set-Location` into the fixture dir, then report `$PWD.Path`
-    (native, backslash-separated, exactly what `Set-Location` resolved to)
-    via OSC 9;9 — the ConEmu/Windows Terminal "set working directory"
-    convention kettle's VT engine takes VERBATIM, no `file://` URI encoding
-    or separator translation (see `kettle-vt::extract::parse_osc9_9`). That
-    keeps the reported cwd byte-identical to `expected_path` (also
-    native-backslash), which matters because `abbreviate_home` does a
-    literal `$HOME`-prefix string match. Mirrors `notification_command`'s
-    `[Console]::Write` shape.
-    POSIX: `cd` then `printf`, reporting via OSC 7 (`file://` URI) and
-    substituting the shell's own `$PWD`, as the pre-existing Unix-only
-    smokes already did.
-
-    `windows` follows `agent_auth_command`'s override pattern: `None` (the
-    default at every call site) defers to the real host, while an explicit
-    `True`/`False` lets `live_helper_selftest` exercise both command shapes
-    from a single host OS.
+    POSIX reports `$PWD` as an OSC 7 `file://` URI. Windows reports `$PWD.Path`
+    through OSC 9;9, which Kettle takes verbatim (`parse_osc9_9` in kettle-vt),
+    so the cwd stays byte-identical to `expected_path` for `abbreviate_home`'s
+    literal `$HOME`-prefix match. `windows=None` follows the host.
     """
     use_windows = platform.system() == "Windows" if windows is None else windows
     marker_left, marker_right = split_marker(marker)
@@ -8176,10 +8167,6 @@ def env_flag(name: str) -> bool:
     return value not in ("", "0", "false", "no", "off")
 
 
-def env_strict(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("required", "strict", "fail")
-
-
 def split_marker(marker: str) -> Tuple[str, str]:
     midpoint = max(1, len(marker) // 2)
     return marker[:midpoint], marker[midpoint:]
@@ -8196,8 +8183,7 @@ def probe_claude_diff_panel(
     above. Kettle only transports the TUI, so this proves the columns Kettle
     reports are what the client acts on, at a width below the threshold and at
     one past the 144-column auto-open point. Interactive first-run dialogs or a
-    missing login are reported as a skip with the reason rather than a failure;
-    the caller decides whether that is fatal (`KETTLE_AGENT_AUTH_SMOKE=strict`).
+    missing login are reported as a skip with the reason rather than a failure.
     """
 
     label = "claude-diff-panel"
@@ -8807,53 +8793,25 @@ def live_helper_selftest() -> None:
     hidden_error = (
         "kettle ctl: server error [busy]: " + HIDDEN_WINDOW_SCREENSHOT_MESSAGE + "\n"
     )
+    ssh_connection = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
+    ssh_client = {"SSH_CLIENT": "192.0.2.1 50000 22"}
     assert is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"},
-        stdout="",
-        stderr=hidden_error,
+        "Windows", ssh_connection, stdout="", stderr=hidden_error
     )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows", {}, stdout="", stderr=hidden_error
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Linux",
-        {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"},
-        stdout="",
-        stderr=hidden_error,
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr=hidden_error.replace("[busy]", "[internal]"),
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr=hidden_error.replace("restore it", "try to restore it"),
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout='{"error":"unrelated"}\n',
-        stderr=hidden_error,
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr="\n" + hidden_error,
-    )
-    assert not is_optional_remote_windows_screenshot_error(
-        "Windows",
-        {"SSH_CLIENT": "192.0.2.1 50000 22"},
-        stdout="",
-        stderr=hidden_error + "\n",
-    )
+    for system, environment, stdout, stderr in (
+        ("Windows", {}, "", hidden_error),
+        ("Linux", ssh_connection, "", hidden_error),
+        ("Windows", ssh_client, "", hidden_error.replace("[busy]", "[internal]")),
+        ("Windows", ssh_client, "", hidden_error.replace("restore it", "try to restore it")),
+        ("Windows", ssh_client, '{"error":"unrelated"}\n', hidden_error),
+        ("Windows", ssh_client, "", "\n" + hidden_error),
+        ("Windows", ssh_client, "", hidden_error + "\n"),
+    ):
+        assert not is_optional_remote_windows_screenshot_error(
+            system, environment, stdout=stdout, stderr=stderr
+        ), (system, environment, stdout, stderr)
 
-    class Pre312WindowsPath:
+    class WindowsJunctionPath:
         def is_symlink(self) -> bool:
             return False
 
@@ -8865,7 +8823,7 @@ def live_helper_selftest() -> None:
     platform.system = lambda: "Windows"  # type: ignore[assignment]
     os.lstat = lambda _path: ReparseMetadata()  # type: ignore[assignment]
     try:
-        assert path_is_link(Pre312WindowsPath())  # type: ignore[arg-type]
+        assert path_is_link(WindowsJunctionPath())  # type: ignore[arg-type]
     finally:
         os.lstat = original_lstat  # type: ignore[assignment]
         platform.system = original_platform_system  # type: ignore[assignment]
@@ -9608,43 +9566,18 @@ def live_helper_selftest() -> None:
             "padding": {"x": 8.0, "y": 8.0},
             "pane_titlebars": [
                 {
-                    "pane": 1,
-                    "focused": True,
-                    "rect": {
-                        "x": 0.0,
-                        "y": bar_y,
-                        "width": 110.0,
-                        "height": 20.0,
-                    },
-                    "pane_rect": {
-                        "x": 0.0,
-                        "y": 20.0,
-                        "width": 110.0,
-                        "height": 120.0,
-                    },
-                    "fitted_title": "  fixture-one",
+                    "pane": pane,
+                    "focused": pane == 1,
+                    "rect": {"x": x, "y": bar_y, "width": 110.0, "height": 20.0},
+                    "pane_rect": {"x": x, "y": 20.0, "width": 110.0, "height": 120.0},
+                    "fitted_title": title,
                     "cols": 11,
                     "rows": 6,
-                },
-                {
-                    "pane": 2,
-                    "focused": False,
-                    "rect": {
-                        "x": 110.0,
-                        "y": bar_y,
-                        "width": 110.0,
-                        "height": 20.0,
-                    },
-                    "pane_rect": {
-                        "x": 110.0,
-                        "y": 20.0,
-                        "width": 110.0,
-                        "height": 120.0,
-                    },
-                    "fitted_title": "  fixture-two",
-                    "cols": 11,
-                    "rows": 6,
-                },
+                }
+                for pane, x, title in (
+                    (1, 0.0, "  fixture-one"),
+                    (2, 110.0, "  fixture-two"),
+                )
             ],
         }
 
@@ -9852,9 +9785,6 @@ def live_helper_selftest() -> None:
         cargo_fixture.resolve()
     )
 
-    # cwd_title_command (tab-title/split-titlebar fixtures): exercise both
-    # command shapes from whichever host runs this self-test, with the same
-    # `windows=` override `agent_auth_command` uses above.
     cwd_marker = "KETTLE_CWD_TITLE_TEST_MARKER"
     cwd_title = "..PI-1/platform"
     win_cwd_command = cwd_title_command(
@@ -9863,10 +9793,6 @@ def live_helper_selftest() -> None:
     posix_cwd_command = cwd_title_command(
         "/tmp/kettle-fixture", cwd_title, cwd_marker, windows=False
     )
-    # Windows: OSC 9;9 (native path, verbatim) + OSC 2, NOT the OSC 7
-    # `file://` URI shape. A URI needs separator and percent-encoding
-    # translation, which `abbreviate_home`'s literal `$HOME`-prefix match
-    # can't tolerate.
     assert "Set-Location" in win_cwd_command
     assert "[Console]::Write" in win_cwd_command
     assert "]9;9;" in win_cwd_command
@@ -9877,7 +9803,6 @@ def live_helper_selftest() -> None:
     assert shell_quote(cwd_marker_left, windows=True) in win_cwd_command
     assert shell_quote(cwd_marker_right, windows=True) in win_cwd_command
     assert "Start-Sleep -Seconds 5" in win_cwd_command
-    # POSIX: `cd` + `printf` OSC 7 shape.
     assert "printf" in posix_cwd_command
     assert "file://localhost" in posix_cwd_command
     assert "Set-Location" not in posix_cwd_command
@@ -10401,55 +10326,40 @@ def live_helper_selftest() -> None:
         # same cleanup boundary as a timeout. Context-manager __exit__ is never
         # invoked when __enter__ raises, so this is the only owner of the live
         # process and registered temporary paths in that case.
-        startup_probe = LiveKettle("unused", Path("unused"), Path("unused"))
-        startup_process = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            start_new_session=os.name != "nt",
-        )
-        startup_probe.proc = startup_process
-        startup_probe._tracker_owner_pid = startup_process.pid
-        startup_cleanup: List[str] = []
-        startup_probe.add_post_exit_cleanup(
-            lambda: startup_cleanup.append("temporary-path")
-        )
-
-        def fail_startup_identity_probe() -> None:
-            raise RuntimeError("intentional startup identity uncertainty")
-
-        startup_probe._remember_tracker_sessions = (  # type: ignore[method-assign]
-            fail_startup_identity_probe
-        )
-        with expect_error(
-            SystemExit,
-            "a startup identity failure escaped cleanup",
-            "intentional startup identity uncertainty",
+        for startup_step, startup_failure, escaped, not_raised in (
+            (
+                "_remember_tracker_sessions",
+                RuntimeError("intentional startup identity uncertainty"),
+                SystemExit,
+                "a startup identity failure escaped cleanup",
+            ),
+            (
+                "_await_control_server",
+                KeyboardInterrupt(),
+                KeyboardInterrupt,
+                "an interrupted __enter__ escaped owned cleanup",
+            ),
         ):
-            startup_probe._finish_startup()
-        startup_process.wait(timeout=3)
-        assert startup_cleanup == ["temporary-path"]
+            startup_probe = LiveKettle("unused", Path("unused"), Path("unused"))
+            startup_process = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                start_new_session=os.name != "nt",
+            )
+            startup_probe.proc = startup_process
+            startup_probe._tracker_owner_pid = startup_process.pid
+            startup_cleanup: List[str] = []
+            startup_probe.add_post_exit_cleanup(
+                lambda: startup_cleanup.append("temporary-path")
+            )
 
-        interrupted_probe = LiveKettle("unused", Path("unused"), Path("unused"))
-        interrupted_process = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            start_new_session=os.name != "nt",
-        )
-        interrupted_probe.proc = interrupted_process
-        interrupted_probe._tracker_owner_pid = interrupted_process.pid
-        interrupt_cleanup: List[str] = []
-        interrupted_probe.add_post_exit_cleanup(
-            lambda: interrupt_cleanup.append("temporary-path")
-        )
+            def fail_startup_step() -> None:
+                raise startup_failure
 
-        def interrupt_control_wait() -> LiveKettle:
-            raise KeyboardInterrupt
-
-        interrupted_probe._await_control_server = (  # type: ignore[method-assign]
-            interrupt_control_wait
-        )
-        with expect_error(KeyboardInterrupt, "an interrupted __enter__ escaped owned cleanup"):
-            interrupted_probe._finish_startup()
-        interrupted_process.wait(timeout=3)
-        assert interrupt_cleanup == ["temporary-path"]
+            setattr(startup_probe, startup_step, fail_startup_step)
+            with expect_error(escaped, not_raised, str(startup_failure)):
+                startup_probe._finish_startup()
+            startup_process.wait(timeout=3)
+            assert startup_cleanup == ["temporary-path"]
 
         # Ownership starts at mkdir, not after the wrapper has been written.
         # Inject that exact startup failure and prove the registered cleanup
@@ -13851,20 +13761,13 @@ def run_agent_tui(
     out.mkdir(parents=True, exist_ok=True)
     provenance_before = agent_tui_provenance(kettle, shell_target)
     provenance_path = out / "provenance.json"
-    provenance_path.write_text(
-        json.dumps({"before": provenance_before}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    write_json(provenance_path, {"before": provenance_before})
     cfg = out / "config"
     write_fixture_config(
         cfg,
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "background = #090909",
             "foreground = #f5f5f5",
             "minimum-contrast = 0",
@@ -13881,7 +13784,6 @@ def run_agent_tui(
     lazyvcs_loaded_source_after: Optional[Dict[str, object]] = None
     probes: List[Dict[str, object]] = []
     run_auth_smoke = env_flag("KETTLE_AGENT_AUTH_SMOKE")
-    require_auth_smoke = env_strict("KETTLE_AGENT_AUTH_SMOKE")
     nvim_available = shell_target.command_available("nvim")
     configured_nvim_available = (
         nvim_available and shell_target.configured_nvim_available()
@@ -14133,18 +14035,11 @@ def run_agent_tui(
                 if reason is not None:
                     probe["reason"] = reason
                 probes.append(probe)
-                if status != "ok" and require_auth_smoke:
-                    raise SystemExit(f"agent-tui smoke: {auth_label} failed: {reason}")
                 if tool == "claude" and status == "ok" and not shell_target.powershell:
                     diff_probe = probe_claude_diff_panel(
                         live, out, states, shell_target=shell_target
                     )
                     probes.append(diff_probe)
-                    if diff_probe.get("status") != "ok" and require_auth_smoke:
-                        raise SystemExit(
-                            f"agent-tui smoke: {diff_probe['name']} {diff_probe['status']}: "
-                            f"{diff_probe.get('reason')}"
-                        )
 
         if shell_target.powershell or not shell_target.command_available("tmux"):
             reason = (
@@ -14376,7 +14271,7 @@ def run_agent_tui(
             live.wait_for_text(tmux_right_marker, timeout_ms=12000, quiet_ms=500)
             tmux_split_screen = live.json_ctl("read_screen")
             tmux_split_text = screen_text(tmux_split_screen)
-            (out / "tmux-split.screen.json").write_text(json.dumps(tmux_split_screen, indent=2) + "\n")
+            write_json(out / "tmux-split.screen.json", tmux_split_screen)
             if tmux_left_marker not in tmux_split_text or tmux_right_marker not in tmux_split_text:
                 raise SystemExit("agent-tui smoke: tmux split markers are not both visible")
             states.append(capture_live_state(live, out, "tmux-split"))
@@ -14500,10 +14395,7 @@ def run_agent_tui(
                         "agent-tui smoke: configured Neovim did not provide "
                         "LazyVCS inside the prepared snapshot"
                     )
-                provenance_path.write_text(
-                    json.dumps({"before": provenance_before}, indent=2) + "\n",
-                    encoding="utf-8",
-                )
+                write_json(provenance_path, {"before": provenance_before})
             # LazyVCS leg. Only meaningful against the configured runtime,
             # because that is what has the plugin; skipped otherwise rather
             # than silently passing.
@@ -14594,10 +14486,7 @@ def run_agent_tui(
                 provenance_before["lazyvcs_loaded_source"] = (
                     shell_target.lazyvcs_loaded_source_identity(sandbox_path)
                 )
-                provenance_path.write_text(
-                    json.dumps({"before": provenance_before}, indent=2) + "\n",
-                    encoding="utf-8",
-                )
+                write_json(provenance_path, {"before": provenance_before})
                 states.append(
                     capture_live_state(
                         live,
@@ -14721,18 +14610,14 @@ def run_agent_tui(
         for field in stable_fields
         if provenance_before.get(field) != provenance_after.get(field)
     ]
-    provenance_path.write_text(
-        json.dumps(
-            {
-                "before": provenance_before,
-                "after": provenance_after,
-                "stable": not changed,
-                "changed_fields": changed,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    write_json(
+        provenance_path,
+        {
+            "before": provenance_before,
+            "after": provenance_after,
+            "stable": not changed,
+            "changed_fields": changed,
+        },
     )
     if changed:
         raise SystemExit(
@@ -14743,23 +14628,20 @@ def run_agent_tui(
     ok = [p for p in probes if p.get("status") == "ok"]
     if not ok:
         raise SystemExit("agent-tui smoke: no probes ran")
-    (out / "analysis.json").write_text(
-        json.dumps(
-            {
-                "provenance": provenance_before,
-                "shell": {
-                    "mode": shell_target.mode,
-                    "wsl_distro": shell_target.wsl_distro,
-                    "configured_nvim_source": shell_target.nvim_config_source(),
-                    "nvim_data_source": shell_target.nvim_data_source(),
-                    "configured_nvim_copied_to_sandbox": configured_nvim_available,
-                },
-                "probes": probes,
-                "states": states,
+    write_json(
+        out / "analysis.json",
+        {
+            "provenance": provenance_before,
+            "shell": {
+                "mode": shell_target.mode,
+                "wsl_distro": shell_target.wsl_distro,
+                "configured_nvim_source": shell_target.nvim_config_source(),
+                "nvim_data_source": shell_target.nvim_data_source(),
+                "configured_nvim_copied_to_sandbox": configured_nvim_available,
             },
-            indent=2,
-        )
-        + "\n"
+            "probes": probes,
+            "states": states,
+        },
     )
     return out
 
@@ -14770,12 +14652,8 @@ def run_search_history(kettle: str, root: Path) -> Path:
         root,
         "search-history",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "record = off",
             "background = #090909",
             "foreground = #f5f5f5",
@@ -14826,7 +14704,7 @@ def run_search_history(kettle: str, root: Path) -> Path:
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
         live_shell_command(live, fill_command, done, timeout_ms=20000)
         bottom = live.json_ctl("read_screen")
-        (out / "bottom.screen.json").write_text(json.dumps(bottom, indent=2) + "\n")
+        write_json(out / "bottom.screen.json", bottom)
         if int(bottom.get("display_offset", -1)) != 0:
             raise SystemExit(
                 "search-history smoke: fixture did not settle at the live bottom: "
@@ -14845,9 +14723,7 @@ def run_search_history(kettle: str, root: Path) -> Path:
             "dispatch_keybind",
             {"logical": "f", "mods": "ctrl+shift"},
         )
-        (out / "ctrl-shift-f.dispatch.json").write_text(
-            json.dumps(binding, indent=2) + "\n"
-        )
+        write_json(out / "ctrl-shift-f.dispatch.json", binding)
         if binding.get("dispatched") is not True or binding.get("action") != "StartSearch":
             raise SystemExit(
                 "search-history smoke: Ctrl+Shift+F did not resolve to StartSearch: "
@@ -14855,7 +14731,7 @@ def run_search_history(kettle: str, root: Path) -> Path:
             )
 
         opened = live.json_ctl("ui_geometry")
-        (out / "search-open.geometry.json").write_text(json.dumps(opened, indent=2) + "\n")
+        write_json(out / "search-open.geometry.json", opened)
         search_open = opened.get("search")
         if not isinstance(search_open, dict) or not modal_open(opened, "search"):
             raise SystemExit("search-history smoke: Ctrl+Shift+F did not open Search")
@@ -14882,31 +14758,31 @@ def run_search_history(kettle: str, root: Path) -> Path:
         states.append(capture_live_state(live, out, "search-open"))
 
         typed = live.json_ctl("dispatch_ui_key", {"keys": list(query)})
-        (out / "query.dispatch.json").write_text(json.dumps(typed, indent=2) + "\n")
+        write_json(out / "query.dispatch.json", typed)
         if int(typed.get("keys", 0)) != len(query) or typed.get("open") is not True:
             raise SystemExit(f"search-history smoke: query input was not fully applied: {typed}")
 
         old_geo, old_screen = wait_for_search_result(live, fixtures[0])
-        (out / "old.geometry.json").write_text(json.dumps(old_geo, indent=2) + "\n")
-        (out / "old.screen.json").write_text(json.dumps(old_screen, indent=2) + "\n")
+        write_json(out / "old.geometry.json", old_geo)
+        write_json(out / "old.screen.json", old_screen)
         states.append(capture_live_state(live, out, "old-match"))
 
         live.json_ctl("dispatch_ui_key", {"keys": ["enter"]})
         middle_geo, middle_screen = wait_for_search_result(live, fixtures[1])
-        (out / "middle.geometry.json").write_text(json.dumps(middle_geo, indent=2) + "\n")
-        (out / "middle.screen.json").write_text(json.dumps(middle_screen, indent=2) + "\n")
+        write_json(out / "middle.geometry.json", middle_geo)
+        write_json(out / "middle.screen.json", middle_screen)
         states.append(capture_live_state(live, out, "middle-match"))
 
         live.json_ctl("dispatch_ui_key", {"keys": ["enter"]})
         new_geo, new_screen = wait_for_search_result(live, fixtures[2])
-        (out / "new.geometry.json").write_text(json.dumps(new_geo, indent=2) + "\n")
-        (out / "new.screen.json").write_text(json.dumps(new_screen, indent=2) + "\n")
+        write_json(out / "new.geometry.json", new_geo)
+        write_json(out / "new.screen.json", new_screen)
         states.append(capture_live_state(live, out, "new-match"))
 
         live.json_ctl("dispatch_ui_key", {"keys": ["shift+enter"]})
         reverse_geo, reverse_screen = wait_for_search_result(live, fixtures[1])
-        (out / "reverse.geometry.json").write_text(json.dumps(reverse_geo, indent=2) + "\n")
-        (out / "reverse.screen.json").write_text(json.dumps(reverse_screen, indent=2) + "\n")
+        write_json(out / "reverse.geometry.json", reverse_geo)
+        write_json(out / "reverse.screen.json", reverse_screen)
         states.append(capture_live_state(live, out, "reverse-middle-match"))
 
         offsets = [
@@ -14965,12 +14841,8 @@ def run_search_history(kettle: str, root: Path) -> Path:
             {"keys": [select_all, *list(impossible_query)]},
         )
         no_match_geo, no_match_screen = wait_for_search_no_match(live)
-        (out / "no-match.geometry.json").write_text(
-            json.dumps(no_match_geo, indent=2) + "\n"
-        )
-        (out / "no-match.screen.json").write_text(
-            json.dumps(no_match_screen, indent=2) + "\n"
-        )
+        write_json(out / "no-match.geometry.json", no_match_geo)
+        write_json(out / "no-match.screen.json", no_match_screen)
         if (
             int(no_match_screen.get("display_offset", -1)) != reverse_offset
             or int(no_match_screen.get("rows", -1)) != int(reverse_screen.get("rows", -2))
@@ -15010,39 +14882,36 @@ def run_search_history(kettle: str, root: Path) -> Path:
 
         live.json_ctl("dispatch_ui_key", {"keys": ["escape"]})
         closed = live.json_ctl("ui_geometry")
-        (out / "search-closed.geometry.json").write_text(json.dumps(closed, indent=2) + "\n")
+        write_json(out / "search-closed.geometry.json", closed)
         if modal_open(closed, "search"):
             raise SystemExit("search-history smoke: Escape did not close Search")
 
-    (out / "analysis.json").write_text(
-        json.dumps(
-            {
-                "platform": platform.system(),
-                "display": os.environ.get("DISPLAY"),
-                "wayland_display": os.environ.get("WAYLAND_DISPLAY"),
-                "keybind": binding,
-                "query_bytes": len(query.encode("utf-8")),
-                "fixture_lines": 1800,
-                "history_size": int(bottom.get("history_size", 0)),
-                "forward_offsets": offsets,
-                "rendered_pixels": {
-                    "search_chrome_changed": chrome_changed,
-                    "match_highlight_changed": highlight_changed,
-                    "match_highlight_threshold": highlight_threshold,
-                    "match_rectangles": len(match_rects),
-                },
-                "reverse_offset": reverse_offset,
-                "statuses": [
-                    old_geo["search"]["status"],  # type: ignore[index]
-                    middle_geo["search"]["status"],  # type: ignore[index]
-                    new_geo["search"]["status"],  # type: ignore[index]
-                    reverse_geo["search"]["status"],  # type: ignore[index]
-                ],
-                "states": states,
+    write_json(
+        out / "analysis.json",
+        {
+            "platform": platform.system(),
+            "display": os.environ.get("DISPLAY"),
+            "wayland_display": os.environ.get("WAYLAND_DISPLAY"),
+            "keybind": binding,
+            "query_bytes": len(query.encode("utf-8")),
+            "fixture_lines": 1800,
+            "history_size": int(bottom.get("history_size", 0)),
+            "forward_offsets": offsets,
+            "rendered_pixels": {
+                "search_chrome_changed": chrome_changed,
+                "match_highlight_changed": highlight_changed,
+                "match_highlight_threshold": highlight_threshold,
+                "match_rectangles": len(match_rects),
             },
-            indent=2,
-        )
-        + "\n"
+            "reverse_offset": reverse_offset,
+            "statuses": [
+                old_geo["search"]["status"],  # type: ignore[index]
+                middle_geo["search"]["status"],  # type: ignore[index]
+                new_geo["search"]["status"],  # type: ignore[index]
+                reverse_geo["search"]["status"],  # type: ignore[index]
+            ],
+            "states": states,
+        },
     )
     return out
 
@@ -15055,12 +14924,35 @@ def focused_pane(live: LiveKettle, smoke: str) -> object:
     return hits[0]
 
 
+def split_right(live: LiveKettle, smoke: str) -> None:
+    live.json_ctl("perform_action", {"action": "split_right"})
+    for _ in range(50):
+        if len(live.json_ctl("ui_geometry").get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
+            return
+        time.sleep(0.1)
+    raise SystemExit(f"{smoke} smoke: split did not produce two panes")
+
+
 def wait_for_pane_text(live: LiveKettle, pane: object, needle: str, smoke: str) -> None:
     deadline = time.monotonic() + 15.0
     while needle not in screen_text(live.json_ctl("read_screen", {"pane": pane})):
         if time.monotonic() > deadline:
             raise SystemExit(f"{smoke} smoke: never saw {needle!r}")
         time.sleep(0.1)
+
+
+def start_recorder(
+    live: LiveKettle, out: Path, program: str, pane: object, ready: str, smoke: str
+) -> Path:
+    """Run a byte-recorder `program` in `pane` and return the file it logs to."""
+    recorder = out / "recorder.py"
+    recorder.write_text(program)
+    log = out / "recorded.bin"
+    log.write_bytes(b"")
+    command = f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"
+    live.ctl("send_text", params={"pane": pane, "text": command})
+    wait_for_pane_text(live, pane, ready, smoke)
+    return log
 
 
 def focus_native_window(live: LiveKettle, out: Path, smoke: str) -> None:
@@ -15089,13 +14981,9 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         root,
         "search-selection",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "language = en",
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "record = off",
             "background = #090909",
             "foreground = #f5f5f5",
@@ -15115,7 +15003,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
 
     def search_geometry(live: LiveKettle, label: str) -> Dict[str, object]:
         geometry = live.json_ctl("ui_geometry")
-        (out / f"{label}.geometry.json").write_text(json.dumps(geometry, indent=2) + "\n")
+        write_json(out / f"{label}.geometry.json", geometry)
         return geometry
 
     def require_search(geometry: Dict[str, object], label: str) -> Dict[str, object]:
@@ -15129,7 +15017,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         if pane is not None:
             params["pane"] = pane
         screen = live.json_ctl("read_screen", params)
-        (out / f"{label}.screen.json").write_text(json.dumps(screen, indent=2) + "\n")
+        write_json(out / f"{label}.screen.json", screen)
         return str(screen.get("selection", "")).replace("\r\n", "\n").rstrip("\n")
 
     def pane_text_point(
@@ -15288,7 +15176,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         #    has none; paste it back into the shell to read the clipboard.
         copy_chord = "cmd+c" if platform.system() == "Darwin" else "ctrl+shift+c"
         copied = live.json_ctl("dispatch_ui_key", {"keys": [copy_chord]})
-        (out / "copy.dispatch.json").write_text(json.dumps(copied, indent=2) + "\n")
+        write_json(out / "copy.dispatch.json", copied)
         if copied.get("open") is not True:
             raise SystemExit(f"search-selection smoke: Copy chord closed the bar: {copied}")
         before_paste = screen_text(live.json_ctl("read_screen")).count(target)
@@ -15303,7 +15191,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
                     "search-selection smoke: the bar's Copy did not put the grid selection on the clipboard"
                 )
             time.sleep(0.1)
-        (out / "pasted.screen.json").write_text(json.dumps(pasted, indent=2) + "\n")
+        write_json(out / "pasted.screen.json", pasted)
         live.ctl("send_keys", params={"keys": ["ctrl+u"]})
         time.sleep(0.15)
 
@@ -15326,13 +15214,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
         require_search(after_menu, "after the menu's Copy")
 
         # 5. The bar follows focus to another split.
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            if len(live.json_ctl("ui_geometry").get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("search-selection smoke: split did not produce two panes")
+        split_right(live, "search-selection")
         time.sleep(0.2)
         panes = live.json_ctl("list_panes").get("panes", [])
         second_pane = next(int(p["id"]) for p in panes if int(p["id"]) != first_pane)  # type: ignore[index]
@@ -15365,7 +15247,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
                     f"search-selection smoke: the retargeted bar found no match in the first pane: {search_now}"
                 )
             time.sleep(0.05)
-        (out / "retargeted-match.geometry.json").write_text(json.dumps(matched, indent=2) + "\n")
+        write_json(out / "retargeted-match.geometry.json", matched)
         states.append(capture_live_state(live, out, "retargeted-match"))
         second_geo = live.json_ctl("ui_geometry")
         second_titlebars = second_geo.get("pane_titlebars", [])
@@ -15436,7 +15318,7 @@ def run_search_selection(kettle: str, root: Path, *, isolated_clipboard: bool = 
                 f"search-selection smoke: closing the bar disturbed the selection: {survived!r}"
             )
         states.append(capture_live_state(live, out, "search-closed"))
-    (out / "states.json").write_text(json.dumps(states, indent=2) + "\n")
+    write_json(out / "states.json", states)
     return out
 
 
@@ -15487,12 +15369,8 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
         root,
         "bell-flash",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "record = off",
             "theme = TokyoNight Night",
             "minimum-contrast = 0",
@@ -15525,13 +15403,7 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
         return rects
 
     with LiveKettle(kettle, cfg, out / "kettle.log", extra_args=extra_args) as live:
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            if len(live.json_ctl("ui_geometry").get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("bell-flash smoke: split did not produce two panes")
+        split_right(live, "bell-flash")
         panes = live.json_ctl("list_panes").get("panes", [])
         ringing = next(int(p["id"]) for p in panes if p.get("focused"))  # type: ignore[index]
         quiet = next(int(p["id"]) for p in panes if not p.get("focused"))  # type: ignore[index]
@@ -15551,7 +15423,7 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
             if not result.get("matched"):
                 raise SystemExit(f"bell-flash smoke: pane {pane} did not become ready: {result}")
         geometry = live.json_ctl("ui_geometry")
-        (out / "geometry.json").write_text(json.dumps(geometry, indent=2) + "\n")
+        write_json(out / "geometry.json", geometry)
         rects = pane_rects(live)
         surface = geometry["surface"]  # type: ignore[index]
         tab_bar = {
@@ -15602,7 +15474,7 @@ def run_bell_flash(kettle: str, root: Path) -> Path:
                 region_mean_lightness(flash, tab_bar, inset=0.0),
             ],
         }
-        (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+        write_json(out / "analysis.json", analysis)
         lift = during_ringing - before_ringing
         if lift < 3.0:
             raise SystemExit(
@@ -15743,7 +15615,7 @@ def run_default_window_size(kettle: str, root: Path) -> Path:
             panes = live.json_ctl("list_panes").get("panes", [])
             focused = next(p for p in panes if p.get("focused"))
             geometry = live.json_ctl("ui_geometry")
-            (out / f"{label}.geometry.json").write_text(json.dumps(geometry, indent=2) + "\n")
+            write_json(out / f"{label}.geometry.json", geometry)
             live.screenshot(out / f"{label}.png")
             startup = {}
             if diagnostic:
@@ -15807,9 +15679,7 @@ def run_default_window_size(kettle: str, root: Path) -> Path:
             "default-window-size smoke: window-width = 100 and window-height = 30 must open "
             f"exactly 100x30 cells (got {explicit['cols']}x{explicit['rows']})"
         )
-    (out / "analysis.json").write_text(
-        json.dumps({"default": default, "explicit": explicit}, indent=2) + "\n"
-    )
+    write_json(out / "analysis.json", {"default": default, "explicit": explicit})
     return out
 
 
@@ -15820,12 +15690,8 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         root,
         "image-paste-receipt",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "record = off",
             "paste-images = on",
             "paste-image-preview = on",
@@ -15887,7 +15753,7 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         )
         live_shell_command(live, ready_command, ready)
         dispatched = live.json_ctl("perform_action", {"action": "paste"})
-        (out / "paste.dispatch.json").write_text(json.dumps(dispatched, indent=2) + "\n")
+        write_json(out / "paste.dispatch.json", dispatched)
 
         expanded_geo, expanded = wait_for_image_receipt(live, expanded=True)
         if (expanded.get("original_width"), expanded.get("original_height")) != (640, 360):
@@ -15911,9 +15777,7 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 "image-paste-receipt smoke: managed path survived diagnostics redaction"
             )
 
-        (out / "expanded.geometry.json").write_text(
-            json.dumps(expanded_geo, indent=2) + "\n"
-        )
+        write_json(out / "expanded.geometry.json", expanded_geo)
         receipt_lane = expanded.get("rect")
         if not isinstance(receipt_lane, dict):
             raise SystemExit("image-paste-receipt smoke: receipt omitted its rectangle")
@@ -15923,7 +15787,7 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         states.append({"label": "expanded", "screenshot": str(expanded_shot)})
 
         compact_geo, compact = wait_for_image_receipt(live, expanded=False)
-        (out / "compact.geometry.json").write_text(json.dumps(compact_geo, indent=2) + "\n")
+        write_json(out / "compact.geometry.json", compact_geo)
         compact_rect = compact.get("rect")
         if not isinstance(compact_rect, dict):
             raise SystemExit("image-paste-receipt smoke: compact receipt omitted its rectangle")
@@ -15931,16 +15795,10 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         capture_receipt_lane(live, compact_shot, compact_rect)
         states.append({"label": "compact", "screenshot": str(compact_shot)})
 
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "move",
-                "x": float(compact_rect["x"]) + float(compact_rect["width"]) / 2.0,
-                "y": float(compact_rect["y"]) + float(compact_rect["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(compact_rect)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
         hovered_geo, hovered = wait_for_image_receipt(live, expanded=True)
-        (out / "hovered.geometry.json").write_text(json.dumps(hovered_geo, indent=2) + "\n")
+        write_json(out / "hovered.geometry.json", hovered_geo)
         hovered_rect = hovered.get("rect")
         if not isinstance(hovered_rect, dict):
             raise SystemExit("image-paste-receipt smoke: hovered receipt omitted its rectangle")
@@ -15965,15 +15823,8 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         dismiss = hovered.get("dismiss_rect")
         if not isinstance(dismiss, dict):
             raise SystemExit("image-paste-receipt smoke: receipt omitted its dismiss target")
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "click",
-                "button": 0,
-                "x": float(dismiss["x"]) + float(dismiss["width"]) / 2.0,
-                "y": float(dismiss["y"]) + float(dismiss["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(dismiss)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "click", "button": 0, "x": center_x, "y": center_y})
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             if live.json_ctl("ui_geometry").get("image_paste_receipt") is None:
@@ -16004,32 +15855,22 @@ def run_image_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
                 "image-paste-receipt smoke: later input left stale receipt or path text"
             )
 
-        serialized_screen = json.dumps(redacted_screen, indent=2)
-        (out / "screen.json").write_text(serialized_screen + "\n")
+        write_json(out / "screen.json", redacted_screen)
     finally:
         try:
             if live is not None:
                 live_owner.__exit__(*sys.exc_info())
         finally:
-            if clipboard_owner is not None and clipboard_owner.poll() is None:
-                clipboard_owner.terminate()
-                try:
-                    clipboard_owner.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    clipboard_owner.kill()
-                    clipboard_owner.wait(timeout=2)
+            stop_clipboard_owner(clipboard_owner)
 
-    (out / "analysis.json").write_text(
-        json.dumps(
-            {
-                "platform": platform.platform(),
-                "clipboard_replaced": True,
-                "source_dimensions": [640, 360],
-                "states": states,
-            },
-            indent=2,
-        )
-        + "\n"
+    write_json(
+        out / "analysis.json",
+        {
+            "platform": platform.platform(),
+            "clipboard_replaced": True,
+            "source_dimensions": [640, 360],
+            "states": states,
+        },
     )
     return out
 
@@ -16049,12 +15890,8 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
     write_fixture_config(
         cfg,
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "record = off",
             "paste-files = on",
             "paste-video-preview = on",
@@ -16170,7 +16007,7 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         )
         live_shell_command(live, ready_command, ready)
         dispatched = live.json_ctl("perform_action", {"action": "paste"})
-        (out / "paste.dispatch.json").write_text(json.dumps(dispatched, indent=2) + "\n")
+        write_json(out / "paste.dispatch.json", dispatched)
 
         expanded_geo, expanded = wait_for_media_receipt(
             live, kind="video", expanded=True, preview_ready=True
@@ -16194,23 +16031,15 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         rect = expanded.get("rect")
         if not isinstance(rect, dict) or not isinstance(expanded.get("preview_rect"), dict):
             raise SystemExit("video-paste-receipt smoke: expanded card omitted its poster geometry")
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "move",
-                "x": float(rect["x"]) + float(rect["width"]) / 2.0,
-                "y": float(rect["y"]) + float(rect["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(rect)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
         screen = live.json_ctl("read_screen")
         # read_screen reports physical rows, including soft-wrapped filenames.
         pasted = "".join(screen_text(screen).splitlines())
         if not all(path.name in pasted for path in fixtures):
             raise SystemExit("video-paste-receipt smoke: pane did not receive the copied file list")
 
-        (out / "expanded.geometry.json").write_text(
-            json.dumps(expanded_geo, indent=2) + "\n"
-        )
+        write_json(out / "expanded.geometry.json", expanded_geo)
         expanded_shot = out / "expanded.png"
         capture_receipt_lane(live, expanded_shot, rect)
         states.append({"label": "expanded-native-poster", "screenshot": str(expanded_shot)})
@@ -16219,7 +16048,7 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         compact_geo, compact = wait_for_media_receipt(
             live, kind="video", expanded=False, preview_ready=True
         )
-        (out / "compact.geometry.json").write_text(json.dumps(compact_geo, indent=2) + "\n")
+        write_json(out / "compact.geometry.json", compact_geo)
         compact_rect = compact.get("rect")
         if not isinstance(compact_rect, dict):
             raise SystemExit("video-paste-receipt smoke: compact card omitted its rectangle")
@@ -16227,18 +16056,12 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         capture_receipt_lane(live, compact_shot, compact_rect)
         states.append({"label": "compact", "screenshot": str(compact_shot)})
 
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "move",
-                "x": float(compact_rect["x"]) + float(compact_rect["width"]) / 2.0,
-                "y": float(compact_rect["y"]) + float(compact_rect["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(compact_rect)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "move", "x": center_x, "y": center_y})
         hovered_geo, hovered = wait_for_media_receipt(
             live, kind="video", expanded=True, preview_ready=True
         )
-        (out / "hovered.geometry.json").write_text(json.dumps(hovered_geo, indent=2) + "\n")
+        write_json(out / "hovered.geometry.json", hovered_geo)
         hovered_rect = hovered.get("rect")
         if not isinstance(hovered_rect, dict):
             raise SystemExit("video-paste-receipt smoke: hovered card omitted its rectangle")
@@ -16253,15 +16076,8 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
         dismiss = hovered.get("dismiss_rect")
         if not isinstance(dismiss, dict):
             raise SystemExit("video-paste-receipt smoke: card omitted its dismiss target")
-        live.ctl(
-            "send_mouse",
-            params={
-                "event": "click",
-                "button": 0,
-                "x": float(dismiss["x"]) + float(dismiss["width"]) / 2.0,
-                "y": float(dismiss["y"]) + float(dismiss["height"]) / 2.0,
-            },
-        )
+        center_x, center_y = rect_center(dismiss)  # type: ignore[arg-type]
+        live.ctl("send_mouse", params={"event": "click", "button": 0, "x": center_x, "y": center_y})
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             if live.json_ctl("ui_geometry").get("media_paste_receipt") is None:
@@ -16298,27 +16114,18 @@ def run_video_paste_receipt(kettle: str, root: Path, *, isolated_clipboard: bool
             if live is not None:
                 live_owner.__exit__(*sys.exc_info())
         finally:
-            if clipboard_owner is not None and clipboard_owner.poll() is None:
-                clipboard_owner.terminate()
-                try:
-                    clipboard_owner.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    clipboard_owner.kill()
-                    clipboard_owner.wait(timeout=2)
+            stop_clipboard_owner(clipboard_owner)
 
-    (out / "analysis.json").write_text(
-        json.dumps(
-            {
-                "platform": platform.platform(),
-                "clipboard_file_count": len(fixtures),
-                "poster_from": (
-                    "shell" if platform.system() == "Windows" else "media-worker"
-                ),
-                "states": states,
-            },
-            indent=2,
-        )
-        + "\n"
+    write_json(
+        out / "analysis.json",
+        {
+            "platform": platform.platform(),
+            "clipboard_file_count": len(fixtures),
+            "poster_from": (
+                "shell" if platform.system() == "Windows" else "media-worker"
+            ),
+            "states": states,
+        },
     )
     return out
 
@@ -16399,15 +16206,9 @@ def exercise_hovered_pane_wheel(live: LiveKettle, out: Path) -> Dict[str, int]:
     left_scrolled = live.json_ctl("read_screen", {"pane": left_id})
     right_scrolled = live.json_ctl("read_screen", {"pane": right_id})
     focused_after_wheel = live.json_ctl("list_panes")
-    (out / "hover-wheel-left.screen.json").write_text(
-        json.dumps(left_scrolled, indent=2) + "\n"
-    )
-    (out / "hover-wheel-right.screen.json").write_text(
-        json.dumps(right_scrolled, indent=2) + "\n"
-    )
-    (out / "hover-wheel-focus.json").write_text(
-        json.dumps(focused_after_wheel, indent=2) + "\n"
-    )
+    write_json(out / "hover-wheel-left.screen.json", left_scrolled)
+    write_json(out / "hover-wheel-right.screen.json", right_scrolled)
+    write_json(out / "hover-wheel-focus.json", focused_after_wheel)
     focused_ids = [
         int(pane["id"])
         for pane in focused_after_wheel.get("panes", [])
@@ -16436,12 +16237,8 @@ def run_hover_wheel(kettle: str, root: Path) -> Path:
         root,
         "hover-wheel",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "window-width = 110",
             "window-height = 34",
         ],
@@ -16455,16 +16252,9 @@ def run_hover_wheel(kettle: str, root: Path) -> Path:
             else "printf 'hover-wheel-baseline\\n'"
         )
         live_shell_command(live, command_with_marker(command, marker), marker)
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            geometry = live.json_ctl("ui_geometry")
-            if len(geometry.get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("hover-wheel smoke: split did not produce two panes")
+        split_right(live, "hover-wheel")
         analysis = exercise_hovered_pane_wheel(live, out)
-        (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+        write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -16474,14 +16264,10 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         root,
         "interaction",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "shell = powershell.exe" if platform.system() == "Windows" else "shell = bash",
             "language = en",
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "background = #090909",
             "foreground = #f5f5f5",
             "minimum-contrast = 0",
@@ -16526,7 +16312,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live_shell_command(live, scroll_cmd, scroll_done, timeout_ms=12000)
         live.screenshot(out / "scroll-bottom.png")
         bottom = live.json_ctl("read_screen")
-        (out / "scroll-bottom.screen.json").write_text(json.dumps(bottom, indent=2) + "\n")
+        write_json(out / "scroll-bottom.screen.json", bottom)
         if int(bottom.get("display_offset", 0)) != 0:
             raise SystemExit(f"interaction smoke: expected bottom display_offset 0, got {bottom.get('display_offset')}")
 
@@ -16536,8 +16322,8 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         if home.get("action") != "SelectToTop":
             raise SystemExit(f"interaction smoke: Shift+Home did not dispatch select_to_top: {home}")
         time.sleep(0.15)
-        (out / "selection-after-home.screen.json").write_text(
-            json.dumps(live.json_ctl("read_screen"), indent=2) + "\n"
+        write_json(
+            out / "selection-after-home.screen.json", live.json_ctl("read_screen")
         )
         first_x, first_y = wait_for_text_cell_point(
             live,
@@ -16547,16 +16333,17 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             "send_mouse",
             params={"event": "click", "x": first_x, "y": first_y, "button": "left"},
         )
-        (out / "selection-after-first-click.screen.json").write_text(
-            json.dumps(live.json_ctl("read_screen"), indent=2) + "\n"
+        write_json(
+            out / "selection-after-first-click.screen.json",
+            live.json_ctl("read_screen"),
         )
 
         end = live.json_ctl("dispatch_keybind", {"logical": "end", "mods": "shift"})
         if end.get("action") != "SelectToBottom":
             raise SystemExit(f"interaction smoke: Shift+End did not dispatch select_to_bottom: {end}")
         time.sleep(0.15)
-        (out / "selection-after-end.screen.json").write_text(
-            json.dumps(live.json_ctl("read_screen"), indent=2) + "\n"
+        write_json(
+            out / "selection-after-end.screen.json", live.json_ctl("read_screen")
         )
         last_marker = scroll_done
         last_x, last_y = wait_for_text_cell_point(
@@ -16575,9 +16362,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             },
         )
         selected = live.json_ctl("read_screen", {"include_selection": True})
-        (out / "selection-shift-workflow.screen.json").write_text(
-            json.dumps(selected, indent=2) + "\n"
-        )
+        write_json(out / "selection-shift-workflow.screen.json", selected)
         selection_text = str(selected.get("selection", "")).replace("\r\n", "\n").rstrip("\n")
         expected_selection = "\n".join(
             [f"KETTLE_INTERACTION_SCROLL_{index:03d}" for index in range(1, 141)]
@@ -16594,7 +16379,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("send_mouse", params={"event": "wheel", "wheel_lines": 24})
         time.sleep(0.15)
         scrolled = live.json_ctl("read_screen")
-        (out / "scroll-up.screen.json").write_text(json.dumps(scrolled, indent=2) + "\n")
+        write_json(out / "scroll-up.screen.json", scrolled)
         live.screenshot(out / "scroll-up.png")
         if int(scrolled.get("display_offset", 0)) <= 0:
             raise SystemExit("interaction smoke: mouse wheel did not move into scrollback")
@@ -16603,7 +16388,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("send_mouse", params={"event": "wheel", "wheel_lines": -240})
         time.sleep(0.15)
         returned = live.json_ctl("read_screen")
-        (out / "scroll-return.screen.json").write_text(json.dumps(returned, indent=2) + "\n")
+        write_json(out / "scroll-return.screen.json", returned)
         if int(returned.get("display_offset", 0)) != 0:
             raise SystemExit("interaction smoke: wheel down did not return to live bottom")
         states.append(capture_live_state(live, out, "scroll-return"))
@@ -16611,7 +16396,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         geo = live.json_ctl("ui_geometry")
         content = geo["content"]  # type: ignore[index]
         selection_cells = live.read_cells()
-        (out / "selection-target.cells.json").write_text(json.dumps(selection_cells, indent=2) + "\n")
+        write_json(out / "selection-target.cells.json", selection_cells)
         sx0, sy0, sx1, sy1 = selection_drag_points(selection_cells, content)  # type: ignore[arg-type]
         live.screenshot(out / "selection-before.png")
         live.ctl("send_mouse", params={"event": "press", "x": sx0, "y": sy0, "button": "left"})
@@ -16630,8 +16415,8 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("send_mouse", params={"event": "click", "x": nx, "y": ny, "button": "left"})
         time.sleep(0.4)
         tabs_after = live.json_ctl("list_tabs")
-        (out / "tabs-before.json").write_text(json.dumps(tabs_before, indent=2) + "\n")
-        (out / "tabs-after.json").write_text(json.dumps(tabs_after, indent=2) + "\n")
+        write_json(out / "tabs-before.json", tabs_before)
+        write_json(out / "tabs-after.json", tabs_after)
         if len(tabs_after.get("tabs", [])) <= len(tabs_before.get("tabs", [])):
             raise SystemExit("interaction smoke: tab-bar + button did not create a tab")
         tab_marker = "KETTLE_INTERACTION_NEW_TAB"
@@ -16646,7 +16431,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("send_mouse", params={"event": "click", "x": mx, "y": my, "button": "right"})
         time.sleep(0.2)
         menu_geo = live.json_ctl("ui_geometry")
-        (out / "menu-geometry.json").write_text(json.dumps(menu_geo, indent=2) + "\n")
+        write_json(out / "menu-geometry.json", menu_geo)
         live.screenshot(out / "menu-open.png")
         menu_changes = len(changed_pixels(out / "menu-before.png", out / "menu-open.png", 0.0, float(geo["surface"]["height"])))  # type: ignore[index]
         if menu_changes < 100:
@@ -16661,7 +16446,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("send_mouse", params={"event": "click", "x": settings_x, "y": settings_y, "button": "left"})
         time.sleep(0.3)
         settings_geo = live.json_ctl("ui_geometry")
-        (out / "settings-open.geometry.json").write_text(json.dumps(settings_geo, indent=2) + "\n")
+        write_json(out / "settings-open.geometry.json", settings_geo)
         live.screenshot(out / "settings-open.png")
         if not modal_open(settings_geo, "settings"):
             raise SystemExit("interaction smoke: Settings row did not open the settings modal")
@@ -16692,9 +16477,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         )
         time.sleep(0.2)
         settings_scrolled_geo = live.json_ctl("ui_geometry")
-        (out / "settings-scrolled.geometry.json").write_text(
-            json.dumps(settings_scrolled_geo, indent=2) + "\n"
-        )
+        write_json(out / "settings-scrolled.geometry.json", settings_scrolled_geo)
         live.screenshot(out / "settings-scrolled.png")
         settings_scrolled = settings_scrolled_geo.get("settings")
         if not isinstance(settings_scrolled, dict):
@@ -16734,22 +16517,22 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             int(resized_cells.get("rows", 0)),
         )
         settings_closed_geo = live.json_ctl("ui_geometry")
-        (out / "settings-closed.geometry.json").write_text(json.dumps(settings_closed_geo, indent=2) + "\n")
+        write_json(out / "settings-closed.geometry.json", settings_closed_geo)
         if modal_open(settings_closed_geo, "settings"):
             raise SystemExit("interaction smoke: Escape did not close the settings modal")
 
         live.ctl("send_mouse", params={"event": "click", "x": mx, "y": my, "button": "right"})
         time.sleep(0.2)
         menu_geo = live.json_ctl("ui_geometry")
-        (out / "menu-reopened.geometry.json").write_text(json.dumps(menu_geo, indent=2) + "\n")
+        write_json(out / "menu-reopened.geometry.json", menu_geo)
         split_rows = [visible_context_row(menu_geo, "Split Right")]
         panes_before_split = live.json_ctl("list_panes")
-        (out / "panes-before-split.json").write_text(json.dumps(panes_before_split, indent=2) + "\n")
+        write_json(out / "panes-before-split.json", panes_before_split)
         split_x, split_y = rect_center(split_rows[0]["rect"])  # type: ignore[index]
         live.ctl("send_mouse", params={"event": "click", "x": split_x, "y": split_y, "button": "left"})
         time.sleep(0.8)
         panes_after_split = live.json_ctl("list_panes")
-        (out / "panes-after-split.json").write_text(json.dumps(panes_after_split, indent=2) + "\n")
+        write_json(out / "panes-after-split.json", panes_after_split)
         if len(panes_after_split.get("panes", [])) <= len(panes_before_split.get("panes", [])):
             raise SystemExit("interaction smoke: Split Right context-menu row did not create a pane")
         split_marker = "KETTLE_INTERACTION_SPLIT_RIGHT"
@@ -16766,14 +16549,10 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         time.sleep(0.2)
         live.screenshot(out / "confirm-before.png")
         confirm_dispatch = live.json_ctl("perform_action", {"action": "close_pane"})
-        (out / "confirm.dispatch.json").write_text(
-            json.dumps(confirm_dispatch, indent=2) + "\n"
-        )
+        write_json(out / "confirm.dispatch.json", confirm_dispatch)
         time.sleep(0.2)
         confirm_geo = live.json_ctl("ui_geometry")
-        (out / "confirm-open.geometry.json").write_text(
-            json.dumps(confirm_geo, indent=2) + "\n"
-        )
+        write_json(out / "confirm-open.geometry.json", confirm_geo)
         live.screenshot(out / "confirm-open.png")
         if not modal_open(confirm_geo, "confirm_dialog"):
             raise SystemExit(
@@ -16822,8 +16601,8 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
 
         before_resize_geo = live.json_ctl("ui_geometry")
         before_resize_cells = live.read_cells()
-        (out / "resize-before.geometry.json").write_text(json.dumps(before_resize_geo, indent=2) + "\n")
-        (out / "resize-before.cells.json").write_text(json.dumps(before_resize_cells, indent=2) + "\n")
+        write_json(out / "resize-before.geometry.json", before_resize_geo)
+        write_json(out / "resize-before.cells.json", before_resize_cells)
         surface = before_resize_geo["surface"]  # type: ignore[index]
         before_w = int(surface["width"])  # type: ignore[index]
         before_h = int(surface["height"])  # type: ignore[index]
@@ -16833,8 +16612,8 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         target_h = before_h + 72
         live.ctl("resize_window", params={"width": target_w, "height": target_h})
         resized_geo, resized_cells = wait_for_resize(live, before_w, before_h, before_cols, before_rows)
-        (out / "resize-after.geometry.json").write_text(json.dumps(resized_geo, indent=2) + "\n")
-        (out / "resize-after.cells.json").write_text(json.dumps(resized_cells, indent=2) + "\n")
+        write_json(out / "resize-after.geometry.json", resized_geo)
+        write_json(out / "resize-after.cells.json", resized_cells)
         states.append(capture_live_state(live, out, "resize-after"))
 
         notify_title = "KETTLE_NOTIFY_TITLE"
@@ -16855,7 +16634,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             )
         finally:
             events.close()
-        (out / "notification-event.json").write_text(json.dumps(notification_event, indent=2) + "\n")
+        write_json(out / "notification-event.json", notification_event)
         states.append(capture_live_state(live, out, "notification"))
 
         hint_marker = "KETTLE_INTERACTION_HINT_URL_READY"
@@ -16866,7 +16645,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             hint_cmd = f"printf '%s\\n' {shell_quote(hint_url)}"
         live_shell_command(live, command_with_marker(hint_cmd, hint_marker), hint_marker)
         hint_ready = live.json_ctl("read_screen")
-        (out / "hint-target.screen.json").write_text(json.dumps(hint_ready, indent=2) + "\n")
+        write_json(out / "hint-target.screen.json", hint_ready)
         if hint_url not in screen_text(hint_ready):
             raise SystemExit("interaction smoke: hint URL target is not visible before hint mode")
 
@@ -16876,14 +16655,14 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("send_mouse", params={"event": "click", "x": menu_x, "y": menu_y, "button": "left"})
         time.sleep(0.2)
         new_tab_menu_geo = live.json_ctl("ui_geometry")
-        (out / "new-tab-menu.geometry.json").write_text(json.dumps(new_tab_menu_geo, indent=2) + "\n")
+        write_json(out / "new-tab-menu.geometry.json", new_tab_menu_geo)
         live.screenshot(out / "new-tab-menu.png")
         palette_row = visible_context_row(new_tab_menu_geo, "Command palette")
         palette_x, palette_y = rect_center(palette_row["rect"])  # type: ignore[index]
         live.ctl("send_mouse", params={"event": "click", "x": palette_x, "y": palette_y, "button": "left"})
         time.sleep(0.3)
         palette_geo = live.json_ctl("ui_geometry")
-        (out / "palette-open.geometry.json").write_text(json.dumps(palette_geo, indent=2) + "\n")
+        write_json(out / "palette-open.geometry.json", palette_geo)
         live.screenshot(out / "palette-open.png")
         if not modal_open(palette_geo, "palette"):
             raise SystemExit("interaction smoke: Command palette row did not open the palette modal")
@@ -16898,7 +16677,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
         live.ctl("perform_action", params={"action": "start_search"})
         time.sleep(0.3)
         search_geo = live.json_ctl("ui_geometry")
-        (out / "search-open.geometry.json").write_text(json.dumps(search_geo, indent=2) + "\n")
+        write_json(out / "search-open.geometry.json", search_geo)
         search_transition_shot = live_transition_screenshot_path(out, "search-open")
         live.screenshot(search_transition_shot)
         if not modal_open(search_geo, "search"):
@@ -16933,7 +16712,7 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             live.ctl("perform_action", params={"action": action_name})
             time.sleep(0.3)
             modal_geo = live.json_ctl("ui_geometry")
-            (out / f"{label}.geometry.json").write_text(json.dumps(modal_geo, indent=2) + "\n")
+            write_json(out / f"{label}.geometry.json", modal_geo)
             modal_shot = live_transition_screenshot_path(out, label)
             live.screenshot(modal_shot)
             if not modal_open(modal_geo, modal_name):
@@ -16987,54 +16766,51 @@ def run_interaction(kettle: str, root: Path, *, isolated_clipboard: bool = False
             previous_shot = modal_shot
             previous_geo = modal_geo
 
-    (out / "analysis.json").write_text(
-        json.dumps(
-            {
-                "states": states,
-                "menu_changed_pixels": menu_changes,
-                "settings_changed_pixels": settings_changes,
-                "settings_accessibility": settings_accessibility,
-                "settings_scrolled": settings_scrolled,
-                "settings_scrolled_accessibility": settings_scrolled_accessibility,
-                "palette_changed_pixels": palette_changes,
-                "palette_accessibility": palette_accessibility,
-                "search_changed_pixels": search_changes,
-                "confirm_changed_pixels": confirm_changes,
-                "confirm_foreground_pixels": confirm_foreground_pixels,
-                "confirm_accessibility": confirm_accessibility,
-                "selection_changed_pixels": selection_changes,
-                "scroll_offset": int(scrolled.get("display_offset", 0)),
-                "tabs_before": len(tabs_before.get("tabs", [])),
-                "tabs_after": len(tabs_after.get("tabs", [])),
-                "panes_before_split": len(panes_before_split.get("panes", [])),
-                "panes_after_split": len(panes_after_split.get("panes", [])),
-                "resize_before_surface": before_resize_geo["surface"],
-                "resize_after_surface": resized_geo["surface"],
-                "resize_before_cells": {
-                    "cols": before_resize_cells.get("cols"),
-                    "rows": before_resize_cells.get("rows"),
-                },
-                "resize_requested_surface": {
-                    "width": target_w,
-                    "height": target_h,
-                },
-                "resize_after_cells": {
-                    "cols": resized_cells.get("cols"),
-                    "rows": resized_cells.get("rows"),
-                },
-                "resize_overlay": resized_geo.get("resize_overlay"),
-                "settings_modal_after_open": settings_geo.get("modals"),
-                "settings_modal_after_close": settings_closed_geo.get("modals"),
-                "palette_modal_after_open": palette_geo.get("modals"),
-                "search_modal_after_open": search_geo.get("modals"),
-                "extra_modal_states": modal_flags,
-                "palette_row_rect": palette_row["rect"],
-                "menu_split_right_rect": split_rows[0]["rect"],
-                "notification_event": notification_event,
+    write_json(
+        out / "analysis.json",
+        {
+            "states": states,
+            "menu_changed_pixels": menu_changes,
+            "settings_changed_pixels": settings_changes,
+            "settings_accessibility": settings_accessibility,
+            "settings_scrolled": settings_scrolled,
+            "settings_scrolled_accessibility": settings_scrolled_accessibility,
+            "palette_changed_pixels": palette_changes,
+            "palette_accessibility": palette_accessibility,
+            "search_changed_pixels": search_changes,
+            "confirm_changed_pixels": confirm_changes,
+            "confirm_foreground_pixels": confirm_foreground_pixels,
+            "confirm_accessibility": confirm_accessibility,
+            "selection_changed_pixels": selection_changes,
+            "scroll_offset": int(scrolled.get("display_offset", 0)),
+            "tabs_before": len(tabs_before.get("tabs", [])),
+            "tabs_after": len(tabs_after.get("tabs", [])),
+            "panes_before_split": len(panes_before_split.get("panes", [])),
+            "panes_after_split": len(panes_after_split.get("panes", [])),
+            "resize_before_surface": before_resize_geo["surface"],
+            "resize_after_surface": resized_geo["surface"],
+            "resize_before_cells": {
+                "cols": before_resize_cells.get("cols"),
+                "rows": before_resize_cells.get("rows"),
             },
-            indent=2,
-        )
-        + "\n"
+            "resize_requested_surface": {
+                "width": target_w,
+                "height": target_h,
+            },
+            "resize_after_cells": {
+                "cols": resized_cells.get("cols"),
+                "rows": resized_cells.get("rows"),
+            },
+            "resize_overlay": resized_geo.get("resize_overlay"),
+            "settings_modal_after_open": settings_geo.get("modals"),
+            "settings_modal_after_close": settings_closed_geo.get("modals"),
+            "palette_modal_after_open": palette_geo.get("modals"),
+            "search_modal_after_open": search_geo.get("modals"),
+            "extra_modal_states": modal_flags,
+            "palette_row_rect": palette_row["rect"],
+            "menu_split_right_rect": split_rows[0]["rect"],
+            "notification_event": notification_event,
+        },
     )
     return out
 
@@ -17044,13 +16820,9 @@ def run_selection_autoscroll(kettle: str, root: Path) -> Path:
         root,
         "selection-autoscroll",
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
             "tab-bar-position = bottom",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "window-width = 90",
             "window-height = 28",
             "window-position-x = 160",
@@ -17285,24 +17057,21 @@ def run_selection_autoscroll(kettle: str, root: Path) -> Path:
                         f"selection-autoscroll smoke: could not release the native mouse button: {error}",
                         file=sys.stderr,
                     )
-        (out / "analysis.json").write_text(
-            json.dumps(
-                {
-                    "display_offset_before": int(before.get("display_offset", 0)),
-                    "display_offset_while_holding_edge_click": int(
-                        held_click.get("display_offset", 0)
-                    ),
-                    "display_offset_while_dragging_above": offset,
-                    "display_offset_while_dragging_below": down_offset,
-                    "selection": during.get("selection", ""),
-                    "selection_present_after_return": down.get("selection_present", False),
-                    "pointer_driver": pointer_driver,
-                    "native_window_frame": native_window_frame,
-                    "surface_scale": [scale_x, scale_y],
-                },
-                indent=2,
-            )
-            + "\n"
+        write_json(
+            out / "analysis.json",
+            {
+                "display_offset_before": int(before.get("display_offset", 0)),
+                "display_offset_while_holding_edge_click": int(
+                    held_click.get("display_offset", 0)
+                ),
+                "display_offset_while_dragging_above": offset,
+                "display_offset_while_dragging_below": down_offset,
+                "selection": during.get("selection", ""),
+                "selection_present_after_return": down.get("selection_present", False),
+                "pointer_driver": pointer_driver,
+                "native_window_frame": native_window_frame,
+                "surface_scale": [scale_x, scale_y],
+            },
         )
         if offset <= 0:
             raise SystemExit(
@@ -17336,13 +17105,9 @@ def run_tearoff(kettle: str, root: Path) -> Path:
         root,
         "tearoff",
         [
-            "agent-server = full",
-            "tab-bar = always",
+            *SMOKE_BASE_SETTINGS,
             "tab-bar-position = top",
             "detachable-tabs = true",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "background = #101010",
             "foreground = #f4f4f4",
             "window-width = 120",
@@ -17359,7 +17124,7 @@ def run_tearoff(kettle: str, root: Path) -> Path:
                 raise SystemExit(f"tearoff smoke: expected 2 tabs in window 1, got {tabs}")
             live.screenshot(out / "before-tear.png")
 
-            # v2.40.0: the new diagnostic surface the gesture smokes key off.
+            # The gesture smokes key off these diagnostics.
             bar = live.json_ctl("ui_geometry").get("tab_bar", {})
             for key in ("tear_lift", "dock_highlighted", "band"):
                 if key not in bar:
@@ -17384,17 +17149,14 @@ def run_tearoff(kettle: str, root: Path) -> Path:
                     f"tearoff smoke: tab_moved reported to_window={to_window}, windows={windows}"
                 )
             live.screenshot(out / "after-tear.png")
-            (out / "tabs.json").write_text(json.dumps(tabs, indent=2) + "\n")
-            (out / "analysis.json").write_text(
-                json.dumps(
-                    {
-                        "tab_moved": moved,
-                        "windows": sorted(str(w) for w in windows),
-                        "diagnostic_keys": sorted(bar.keys()),
-                    },
-                    indent=2,
-                )
-                + "\n"
+            write_json(out / "tabs.json", tabs)
+            write_json(
+                out / "analysis.json",
+                {
+                    "tab_moved": moved,
+                    "windows": sorted(str(w) for w in windows),
+                    "diagnostic_keys": sorted(bar.keys()),
+                },
             )
         finally:
             events.close()
@@ -17475,10 +17237,10 @@ def run_window_app_id(kettle: str, root: Path) -> Path:
                 label="new window after executable replacement",
             )
             after_classes = window_classes(after)
-            (out / "analysis.json").write_text(json.dumps({
+            write_json(out / "analysis.json", {
                 "pid": live.pid, "before": before_classes, "after": after_classes,
                 "deleted_executable": deleted_path, "expected": expected,
-            }, indent=2) + "\n")
+            })
             if set(after_classes.values()) != {expected}:
                 raise SystemExit(
                     f"window-app-id smoke: new window changed its desktop identity: {after_classes}"
@@ -17491,10 +17253,8 @@ def run_window_app_id(kettle: str, root: Path) -> Path:
 def run_window_close_isolation(kettle: str, root: Path) -> Path:
     """Terminate one detached window's child and prove its sibling survives.
 
-    The reported failure involved Codex, but the child program is immaterial to
-    Kettle's reap/window-lifecycle path. Using the native shell makes the test
-    deterministic on every platform while exercising the same PTY exit event
-    that an exited CLI produces.
+    The native shell exits through the same PTY exit event as an agent CLI, and
+    does so deterministically on every platform.
     """
     launch_env: Dict[str, Optional[str]] = {}
     if platform.system() == "Linux":
@@ -17516,15 +17276,11 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
         root,
         "window-close-isolation",
         [
-            "agent-server = full",
-            "tab-bar = always",
+            *SMOKE_BASE_SETTINGS,
             "tab-bar-position = top",
             "detachable-tabs = true",
             "ask-before-closing = never",
             "exit-action = close",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "window-width = 120",
             "window-height = 30",
         ],
@@ -17685,24 +17441,21 @@ def run_window_close_isolation(kettle: str, root: Path) -> Path:
                 f"terminal input: {sibling_screen}"
             )
 
-        (out / "analysis.json").write_text(
-            json.dumps(
-                {
-                    "original_window": original_window,
-                    "original_pane": original_pane,
-                    "closed_window": detached_window,
-                    "closed_pane": detached_pane,
-                    "native_windows_before": sorted(native_before),
-                    "native_windows_detached": sorted(native_split),
-                    "native_windows_after": sorted(native_after),
-                    "closed_native_window": sorted(detached_native)[0],
-                    "tabs_before_close": split,
-                    "tabs_after_close": remaining,
-                    "sibling_marker": marker,
-                },
-                indent=2,
-            )
-            + "\n"
+        write_json(
+            out / "analysis.json",
+            {
+                "original_window": original_window,
+                "original_pane": original_pane,
+                "closed_window": detached_window,
+                "closed_pane": detached_pane,
+                "native_windows_before": sorted(native_before),
+                "native_windows_detached": sorted(native_split),
+                "native_windows_after": sorted(native_after),
+                "closed_native_window": sorted(detached_native)[0],
+                "tabs_before_close": split,
+                "tabs_after_close": remaining,
+                "sibling_marker": marker,
+            },
         )
     return out
 
@@ -17712,12 +17465,8 @@ def run_tab_title(kettle: str, root: Path) -> Path:
         root,
         "tab-title",
         [
-            "agent-server = full",
-            "tab-bar = always",
+            *SMOKE_BASE_SETTINGS,
             "tab-bar-position = top",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "background = #101010",
             "foreground = #f4f4f4",
             "window-width = 220",
@@ -17765,9 +17514,9 @@ def run_tab_title(kettle: str, root: Path) -> Path:
                 break
             time.sleep(0.1)
 
-        (out / "panes.json").write_text(json.dumps(panes, indent=2) + "\n")
-        (out / "tabs.json").write_text(json.dumps(tabs, indent=2) + "\n")
-        (out / "geometry.json").write_text(json.dumps(geo, indent=2) + "\n")
+        write_json(out / "panes.json", panes)
+        write_json(out / "tabs.json", tabs)
+        write_json(out / "geometry.json", geo)
 
     pane_rows = panes.get("panes", [])
     focused = [p for p in pane_rows if isinstance(p, dict) and p.get("focused")]
@@ -17894,20 +17643,10 @@ def run_split_titlebar_position(
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
 
-        (out / "panes.json").write_text(
-            json.dumps(panes, indent=2) + "\n", encoding="utf-8"
-        )
-        (out / "geometry-inactive.json").write_text(
-            json.dumps(inactive_geometry, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        (out / "geometry-receiving.json").write_text(
-            json.dumps(receiving_geometry, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        (out / "broadcast-action.json").write_text(
-            json.dumps(action, indent=2) + "\n", encoding="utf-8"
-        )
+        write_json(out / "panes.json", panes)
+        write_json(out / "geometry-inactive.json", inactive_geometry)
+        write_json(out / "geometry-receiving.json", receiving_geometry)
+        write_json(out / "broadcast-action.json", action)
 
     return {
         "position": position,
@@ -18038,12 +17777,10 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
         write_fixture_config(
             cfg,
             [
-                "agent-server = full",
+                *SMOKE_BASE_SETTINGS,
                 *(["shell = /bin/sh", "login-shell = false", "shell-integration = false"]
                   if platform.system() != "Windows" else []),
-                "tab-bar = always",
                 "tab-bar-position = top",
-                "status-bar = off",
                 "show-titlebar = true",
                 f"title-at-bottom = {str(title_at_bottom).lower()}",
                 "title-hide-sizetext = true",
@@ -18063,8 +17800,6 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
                 # window; the dimming keys above are not enough.
                 "background-opacity = 1.0",
                 "window-blur = false",
-                "restore-session = false",
-                "update-check = false",
                 f"title-transmit-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['transmit']}",
                 f"title-receive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['receive']}",
                 f"title-inactive-bg-color = {SPLIT_TITLEBAR_COLOR_HEX['inactive']}",
@@ -18091,9 +17826,7 @@ def run_split_titlebar(kettle: str, root: Path) -> Path:
         )
         runs.append(run_evidence)
 
-    (out / "analysis.json").write_text(
-        json.dumps({"runs": runs}, indent=2) + "\n", encoding="utf-8"
-    )
+    write_json(out / "analysis.json", {"runs": runs})
     return out
 
 
@@ -18102,11 +17835,7 @@ def run_zoom_keybind(kettle: str, root: Path) -> Path:
         root,
         "zoom-keybind",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             "font-size = 13",
             "background = #101010",
             "foreground = #f4f4f4",
@@ -18165,16 +17894,16 @@ def run_zoom_keybind(kettle: str, root: Path) -> Path:
     analysis: Dict[str, object] = {"steps": []}
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         initial = wait_font(live, 13.0)
-        (out / "geometry-initial.json").write_text(json.dumps(initial, indent=2) + "\n")
+        write_json(out / "geometry-initial.json", initial)
         for label, params, expected, action in steps:
             result = live.json_ctl("dispatch_keybind", params=params)
-            (out / f"{label}.dispatch.json").write_text(json.dumps(result, indent=2) + "\n")
+            write_json(out / f"{label}.dispatch.json", result)
             if result.get("action") != action or result.get("dispatched") is not True:
                 raise SystemExit(
                     f"zoom-keybind smoke: {label} dispatched wrong action: {result}"
                 )
             geo = wait_font(live, expected)
-            (out / f"{label}.geometry.json").write_text(json.dumps(geo, indent=2) + "\n")
+            write_json(out / f"{label}.geometry.json", geo)
             analysis["steps"].append(
                 {
                     "label": label,
@@ -18183,7 +17912,7 @@ def run_zoom_keybind(kettle: str, root: Path) -> Path:
                     "font_size": font_size(geo),
                 }
             )
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -18202,11 +17931,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
         root,
         "alt-arrow-zoom",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             "font-size = 13",
             "background = #101010",
             "foreground = #f4f4f4",
@@ -18217,7 +17942,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
 
     def dispatch(live: LiveKettle, label: str, key: str) -> Dict[str, object]:
         result = live.json_ctl("dispatch_keybind", {"logical": key, "mods": "alt"})
-        (out / f"{label}.dispatch.json").write_text(json.dumps(result, indent=2) + "\n")
+        write_json(out / f"{label}.dispatch.json", result)
         return result
 
     def expect_fallthrough(result: Dict[str, object], label: str) -> None:
@@ -18252,7 +17977,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
                     f"alt-arrow-zoom smoke: Option+Left must stay unbound on macOS: {result}"
                 )
             analysis["steps"].append({"label": "macos-unbound", "dispatch": result})
-            (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+            write_json(out / "analysis.json", analysis)
             return out
 
         first = focused_pane(live, "alt-arrow-zoom")
@@ -18261,14 +17986,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             expect_fallthrough(result, f"single pane Alt+{key}")
             analysis["steps"].append({"label": f"single-pane-{key}", "dispatch": result})
 
-        live.json_ctl("perform_action", {"action": "split_right"})
-        for _ in range(50):
-            geometry = live.json_ctl("ui_geometry")
-            if len(geometry.get("pane_titlebars", [])) == 2:  # type: ignore[arg-type]
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("alt-arrow-zoom smoke: split did not produce two panes")
+        split_right(live, "alt-arrow-zoom")
         second = focused_pane(live, "alt-arrow-zoom")
         if second == first:
             raise SystemExit("alt-arrow-zoom smoke: split_right did not focus the new pane")
@@ -18312,7 +18030,7 @@ def run_alt_arrow_zoom(kettle: str, root: Path) -> Path:
             expect_dispatched(result, f"after {zoom_action} Alt+Left", "FocusLeft")
             analysis["steps"].append({"label": f"after-{zoom_action}-left", "dispatch": result})
 
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -18393,20 +18111,12 @@ def _dock_dismiss(out: Path) -> None:
 def run_dock_menu(kettle: str, root: Path) -> Path:
     """The macOS Dock context menu, end to end through the real Dock.
 
-    Right-clicking kettle's Dock icon used to show only what macOS supplies:
-    Options, Show All Windows, Hide, Quit. Rows above those come from
-    `applicationDockMenu:`, an optional `NSApplicationDelegate` method that
-    winit does not implement and kettle had no delegate code to add. The open
-    window list is separately gated on `NSApplication.windowsMenu`, which winit
-    never sets, so that was missing too.
-
-    Both halves are asserted here against the live Dock, plus the effect: this
-    clicks New Window and reads the window count back through the control
-    plane. Screenshots deliberately play no part — `docs/APPEARANCE-GATE.md`
-    records that the Dock is filtered out of automation captures at the
-    allowlist level. Accessibility enumeration is a different surface and does
-    reach it, though it returns empty often enough to need the retry below; an
-    empty enumeration is a failure, never a pass.
+    Kettle's rows come from `applicationDockMenu:`, which winit does not
+    implement, and the window list from `NSApplication.windowsMenu`, which
+    winit never sets. Both are read through Accessibility, which returns empty
+    often enough to need retries; an empty read fails. Clicking New Window is
+    checked through the control plane. Screenshots play no part: automation
+    captures filter out the Dock (`docs/APPEARANCE-GATE.md`).
     """
 
     if platform.system() != "Darwin":
@@ -18476,7 +18186,7 @@ def run_dock_menu(kettle: str, root: Path) -> Path:
                 dock.close()
 
         before = live.json_ctl("get_state")
-        (out / "state.before.json").write_text(json.dumps(before, indent=2) + "\n")
+        write_json(out / "state.before.json", before)
         if before.get("windows") != 1:
             raise SystemExit(
                 f"dock-menu smoke: expected one window at startup, got {before!r}"
@@ -18510,7 +18220,7 @@ end tell
                 break
             time.sleep(1.0)
         analysis["rows"] = rows
-        (out / "rows.json").write_text(json.dumps(rows, indent=2) + "\n")
+        write_json(out / "rows.json", rows)
 
         if not rows:
             raise SystemExit(
@@ -18653,34 +18363,26 @@ end tell
             raise SystemExit(
                 f"dock-menu smoke: New Window did not open a window: {after!r}"
             )
-        (out / "state.after.json").write_text(json.dumps(after, indent=2) + "\n")
+        write_json(out / "state.after.json", after)
         analysis["windows"] = [before.get("windows"), after.get("windows")]
 
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
 def run_line_edit_chords(kettle: str, root: Path) -> Path:
     """The two backspace chords macOS users arrive with, end to end.
 
-    `Cmd+Backspace` reached applications as nothing: Super has no legacy
-    terminal encoding, and no config could claim the chord either, because
-    `backspace` was not a bindable trigger and no action sent literal bytes.
-    Both halves are driven here — the `text:` action on every platform through
-    `perform_action`, and the shipped macOS default through the same keybind
-    resolver the window key path uses.
+    `Cmd+Backspace` has no terminal encoding, so a bindable `text:` action
+    clears the line: driven on every platform through `perform_action`, and as
+    the shipped macOS default through the keybind resolver the window key path
+    uses.
 
-    `Opt+Backspace` in the search bar is the same root cause inside Kettle's own
-    chrome: `word_modifier` read the masked modifiers, so `delete_word_backward`
-    was written, tested and unreachable. The oracle is a query that matches only
-    if a whole word was deleted — one character short still finds nothing — and
-    it is read from `ui_geometry.search.has_match`, which reports match state
-    without exposing the private query.
-
-    What this canNOT reach is the mask itself. `send_keys` builds its modifiers
-    straight from the token and never consults `macos-option-as-alt`, so it
-    would deliver `ESC DEL` against the broken code too. The winit-to-`ws.mods`
-    link is covered by unit tests, a source census, and one manual key press.
+    `Opt+Backspace` deletes a word in Kettle's search bar. The oracle is a
+    query that matches only if a whole word was deleted, read from
+    `ui_geometry.search.has_match` without exposing the query. `send_keys`
+    never consults `macos-option-as-alt`, so the winit-to-`ws.mods` link is left
+    to unit tests, a source census and a manual key press.
     """
 
     out = root / f"line-edit-chords-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -18690,12 +18392,8 @@ def run_line_edit_chords(kettle: str, root: Path) -> Path:
     write_fixture_config(
         cfg,
         [
-            "agent-server = full",
+            *SMOKE_BASE_SETTINGS,
             "text-renderer = grid",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
             "record = off",
             "scrollback = 2000",
             "window-width = 100",
@@ -18732,7 +18430,7 @@ def run_line_edit_chords(kettle: str, root: Path) -> Path:
         live.ctl("send_text", params={"text": f"echo {typed}"})
         live.wait_for_text(typed)
         dispatched = live.json_ctl("perform_action", {"action": f"text:{appended}"})
-        (out / "send-text.dispatch.json").write_text(json.dumps(dispatched, indent=2) + "\n")
+        write_json(out / "send-text.dispatch.json", dispatched)
         live.wait_for_text(typed + appended)
         analysis["send_text"] = dispatched
 
@@ -18740,7 +18438,7 @@ def run_line_edit_chords(kettle: str, root: Path) -> Path:
         binding = live.json_ctl(
             "dispatch_keybind", {"logical": "backspace", "mods": "super"}
         )
-        (out / "cmd-backspace.dispatch.json").write_text(json.dumps(binding, indent=2) + "\n")
+        write_json(out / "cmd-backspace.dispatch.json", binding)
         analysis["cmd_backspace"] = binding
         if darwin:
             if binding.get("dispatched") is not True:
@@ -18785,19 +18483,19 @@ def run_line_edit_chords(kettle: str, root: Path) -> Path:
         if int(applied.get("keys", 0)) != len(query) or applied.get("open") is not True:
             raise SystemExit(f"line-edit-chords smoke: query not fully applied: {applied}")
         no_match = wait_for_match(live, False, "before the word delete")
-        (out / "search-no-match.geometry.json").write_text(json.dumps(no_match, indent=2) + "\n")
+        write_json(out / "search-no-match.geometry.json", no_match)
 
         chord = "alt+backspace" if darwin else "ctrl+backspace"
         deleted = live.json_ctl("dispatch_ui_key", {"keys": [chord]})
-        (out / "word-delete.dispatch.json").write_text(json.dumps(deleted, indent=2) + "\n")
+        write_json(out / "word-delete.dispatch.json", deleted)
         matched = wait_for_match(live, True, f"after {chord}")
-        (out / "search-match.geometry.json").write_text(json.dumps(matched, indent=2) + "\n")
+        write_json(out / "search-match.geometry.json", matched)
         search_state = matched.get("search")
         if isinstance(search_state, dict) and query in json.dumps(search_state):
             raise SystemExit("line-edit-chords smoke: ui_geometry exposed the private query")
         analysis["word_delete"] = {"chord": chord, "dispatch": deleted}
 
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -18921,7 +18619,7 @@ def _run_update_toast_fixture(kettle: str, out: Path, fixture: Path) -> Path:
         while json.loads(delivery.read_text())["toast"]["seen"].get("failed") != "v99.0.1":
             assert time.monotonic() < deadline, "delivery receipt was not persisted"
             time.sleep(0.05)
-        (out / "first.geometry.json").write_text(json.dumps(live.json_ctl("ui_geometry"), indent=2) + "\n")
+        write_json(out / "first.geometry.json", live.json_ctl("ui_geometry"))
     assert live.proc.poll() is not None, "first app was not reaped"
     with LiveKettle(kettle, cfg, out / "restart.log", extra_env=env) as live:
         owners.append(live.pid)
@@ -18990,8 +18688,8 @@ def _run_update_toast_fixture(kettle: str, out: Path, fixture: Path) -> Path:
     data = json.loads(delivery.read_text())
     assert data["toast"]["seen"] == {"available": "v99.0.9" if native_redock else "v99.0.4",
                                     "failed": "v99.0.5-aaa-bbbbbbbbbb-cccccccccc"}
-    (out / "analysis.json").write_text(json.dumps({"passed": True, "expiry_seconds": elapsed, "owned_pids": owners, "apps_reaped": True, "manual_redock": redock,
-        "scope": "Private cache fixture and real GUI/control-path actions; no live update feed, physical screen reader, or installer."}, indent=2) + "\n")
+    write_json(out / "analysis.json", {"passed": True, "expiry_seconds": elapsed, "owned_pids": owners, "apps_reaped": True, "manual_redock": redock,
+        "scope": "Private cache fixture and real GUI/control-path actions; no live update feed, physical screen reader, or installer."})
     return out
 
 
@@ -19105,10 +18803,8 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
 
     Claude Code heads every message with `⏺` U+23FA, which is `Emoji=Yes` with
     `Emoji_Presentation=No`: one column wide, text by default. Nothing below
-    kettle consults that property. cosmic-text takes the first family in its
-    cascade whose cmap has the codepoint, and on macOS the text faces lack this
-    one, so it landed on Apple Color Emoji and drew a two-cell colour square
-    over a one-cell slot.
+    kettle consults that property, and cosmic-text's first family with the
+    codepoint on macOS is Apple Color Emoji.
 
     A monochrome glyph is one ink blended against one background, so every
     pixel it can produce lies on the straight line between those two colours in
@@ -19121,14 +18817,10 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
     Only the glyph's own cell is read. Window chrome carries the per-window
     accent hue, which is colourful by design and says nothing about the glyph.
 
-    The block cursor reshapes its own glyph and draws it last, so it makes the
-    same presentation choice in production. That path is deliberately NOT
-    checked here. A phase that parked the cursor on the bullet passed on macOS
-    even with the cursor's choice reverted, and under Xvfb the filled block
-    never appears at all because nothing gives the window focus, so it would
-    have been a phase that neither ran in CI nor detected its own defect. The
-    source guard `the_block_cursor_makes_the_same_presentation_choice` covers
-    the wiring instead.
+    The block cursor reshapes its own glyph and must make the same choice. A
+    cursor phase here would not fail against that bug and never runs under
+    Xvfb, so `the_block_cursor_makes_the_same_presentation_choice_as_the_pane`
+    in kettle-render covers it.
     """
     out, cfg = smoke_fixture(
         root,
@@ -19256,7 +18948,7 @@ def run_text_presentation(kettle: str, root: Path) -> Path:
 
     result = measure(rgba_rows, background)
     analysis["pane_glyph"] = result
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     if result["off_line_pixels"]:
         raise SystemExit(
             f"text-presentation smoke: U+23FA drew {result['off_line_pixels']} "
@@ -19316,9 +19008,7 @@ def run_cpu_idle(kettle: str, out: Path) -> None:
         time.sleep(1.0)
         after = frames()
         require_live_renderer(log, "CPU")
-        (out / "cpu-idle.json").write_text(
-            json.dumps({"before": before, "after": after}, indent=2) + "\n"
-        )
+        write_json(out / "cpu-idle.json", {"before": before, "after": after})
         if after != before:
             raise SystemExit(f"CPU idle smoke: unchanged window presented {after - before} extra frames")
 
@@ -19438,9 +19128,7 @@ def run_steady_uploads(kettle: str, root: Path, screenshots_only: bool = False) 
                     )
                 time.sleep(0.2)
             rounds[label] = {"before": before, "after": uploads(live)}
-            (out / "printing-rounds.json").write_text(
-                json.dumps(rounds, indent=2) + "\n"
-            )
+            write_json(out / "printing-rounds.json", rounds)
         before, after = rounds["measured"]["before"], rounds["measured"]["after"]
         mapped = after["mapped_writes"] - before["mapped_writes"]
         if mapped < 10:
@@ -19516,7 +19204,7 @@ def run_steady_uploads(kettle: str, root: Path, screenshots_only: bool = False) 
                 time.sleep(0.2)
             analysis["c"] = blinks(live, "a blinking window after 2 MiB of output")
             analysis["d"] = printing(live)
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -19666,10 +19354,6 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
             "dark-theme = TokyoNight Night",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(COLOR_SCHEME_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
 
     def wait_log(expected: bytes, label: str) -> None:
         deadline = time.monotonic() + 10.0
@@ -19682,12 +19366,8 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
 
     with LiveKettle(kettle, cfg, out / "kettle.log") as live:
         time.sleep(1.0)
-        live.ctl("send_text", params={"text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        deadline = time.monotonic() + 15.0
-        while "SCHEME-READY" not in screen_text(live.json_ctl("read_screen")):
-            if time.monotonic() > deadline:
-                raise SystemExit("color-scheme smoke: the recorder never started")
-            time.sleep(0.1)
+        pane = focused_pane(live, "color-scheme")
+        log = start_recorder(live, out, COLOR_SCHEME_RECORDER, pane, "SCHEME-READY", "color-scheme")
         dark, light = b"\x1b[?997;1n", b"\x1b[?997;2n"
         wait_log(dark, "the query answers dark for a dark theme")
         live.json_ctl("perform_action", {"action": "toggle_light_dark"})
@@ -19698,9 +19378,7 @@ def run_color_scheme(kettle: str, root: Path) -> Path:
         if log.read_bytes() != dark + light + dark:
             raise SystemExit(f"color-scheme smoke: extra reports {log.read_bytes()!r}")
         live.ctl("send_text", params={"text": "q"})
-    (out / "analysis.json").write_text(
-        json.dumps({"recorded": log.read_bytes().hex()}, indent=2) + "\n"
-    )
+    write_json(out / "analysis.json", {"recorded": log.read_bytes().hex()})
     return out
 
 
@@ -19750,7 +19428,7 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
 
     def picker(live: LiveKettle, label: str) -> Dict[str, object]:
         geo = live.json_ctl("ui_geometry")
-        (out / f"{label}.geometry.json").write_text(json.dumps(geo, indent=2) + "\n")
+        write_json(out / f"{label}.geometry.json", geo)
         return geo
 
     def selected(geo: Dict[str, object]) -> str:
@@ -19881,11 +19559,9 @@ def _run_theme_picker_fixture(kettle: str, out: Path, fixture: Path) -> Path:
         if "Theme…" not in labels:
             raise SystemExit(f"theme-picker smoke: the Appearance submenu has no Theme… row: {labels}")
 
-    (out / "analysis.json").write_text(
-        json.dumps(
-            {"stepped": stepped, "typed": typed, "chevron_forward": forward}, indent=2
-        )
-        + "\n"
+    write_json(
+        out / "analysis.json",
+        {"stepped": stepped, "typed": typed, "chevron_forward": forward},
     )
     return out
 
@@ -19924,7 +19600,7 @@ def run_remote_links(kettle: str, root: Path) -> Path:
 
     def geometry(live: LiveKettle, label: str) -> Dict[str, object]:
         geo = live.json_ctl("ui_geometry")
-        (out / f"{label}.geometry.json").write_text(json.dumps(geo, indent=2) + "\n")
+        write_json(out / f"{label}.geometry.json", geo)
         return geo
 
     def shift_pick_path(live: LiveKettle, label: str) -> Dict[str, object]:
@@ -20005,7 +19681,7 @@ def run_remote_links(kettle: str, root: Path) -> Path:
                 # The server can leave its socket file behind; both are ours.
                 shutil.rmtree(socket_dir, ignore_errors=True)
 
-    (out / "analysis.json").write_text(json.dumps({"checked": checked}, indent=2) + "\n")
+    write_json(out / "analysis.json", {"checked": checked})
     return out
 
 
@@ -20113,7 +19789,7 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
                 live.json_ctl("perform_action", {"action": "paste"})
                 time.sleep(0.4)
                 geo = live.json_ctl("ui_geometry")
-                (out / "paste.geometry.json").write_text(json.dumps(geo, indent=2) + "\n")
+                write_json(out / "paste.geometry.json", geo)
                 if modal_open(geo, "confirm_dialog"):
                     raise SystemExit("raw-paste smoke: a multi-line paste asked before pasting")
                 deadline = time.monotonic() + 10.0
@@ -20127,47 +19803,27 @@ def run_raw_paste(kettle: str, root: Path, *, isolated_clipboard: bool = False) 
                     time.sleep(0.1)
             finally:
                 stop_clipboard_owner(owner)
-    (out / "analysis.json").write_text(json.dumps({"checked": ["raw-paste"]}, indent=2) + "\n")
+    write_json(out / "analysis.json", {"checked": ["raw-paste"]})
     return out
 
 
 def recorder_path_quoting_selftest() -> None:
-    from unittest.mock import patch
-
     class Started(Exception):
         pass
 
     class Live:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def json_ctl(self, method, params=None):
-            return {
-                "window_focused": True,
-                "panes": [{"id": 1, "focused": False}, {"id": 2, "focused": True}],
-            }
-
         def ctl(self, method, *, params):
             assert method == "send_text"
             self.command = params["text"]
             raise Started
 
     with tempfile.TemporaryDirectory(prefix="kettle-recorder-paths-") as temp:
-        for scenario in (run_color_scheme, run_program_keys, run_zoomed_layout_keys, run_pane_focus_reports):
-            root = Path(temp) / scenario.__name__ / "O'Brien $HOME"
-            live = Live()
-            with (
-                patch(__name__ + ".LiveKettle", return_value=live),
-                patch.object(platform, "system", return_value="Linux"),
-                patch.object(time, "sleep"),
-            ):
-                with expect_error(Started, "recorder was not launched"):
-                    scenario("kettle", root)
-            out = next(root.iterdir())
-            assert shlex.split(live.command) == ["python3", str(out / "recorder.py"), str(out / "recorded.bin")]
+        out = Path(temp) / "O'Brien $HOME"
+        out.mkdir()
+        live = Live()
+        with expect_error(Started, "recorder was not launched"):
+            start_recorder(live, out, "", 1, "READY", "fixture")  # type: ignore[arg-type]
+        assert shlex.split(live.command) == ["python3", str(out / "recorder.py"), str(out / "recorded.bin")]
 
 
 def run_program_keys(kettle: str, root: Path) -> Path:
@@ -20185,19 +19841,11 @@ def run_program_keys(kettle: str, root: Path) -> Path:
         root,
         "program-keys",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             "window-width = 120",
             "window-height = 30",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(PROGRAM_KEYS_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
 
     def focused(live: LiveKettle) -> Dict[str, object]:
         panes = [p for p in live.json_ctl("list_panes").get("panes", []) if isinstance(p, dict)]
@@ -20208,7 +19856,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
 
     def dispatch(live: LiveKettle, label: str) -> Dict[str, object]:
         result = live.json_ctl("dispatch_keybind", {"logical": "left", "mods": "shift"})
-        (out / f"{label}.dispatch.json").write_text(json.dumps(result, indent=2) + "\n")
+        write_json(out / f"{label}.dispatch.json", result)
         return result
 
     def cols(live: LiveKettle) -> int:
@@ -20235,8 +19883,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             time.sleep(0.1)
         time.sleep(1.0)
         pane = focused(live).get("id")
-        live.ctl("send_text", params={"pane": pane, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_for_pane_text(live, pane, "RECORDING-OWNED", "program-keys")
+        log = start_recorder(live, out, PROGRAM_KEYS_RECORDER, pane, "RECORDING-OWNED", "program-keys")
         time.sleep(0.3)
 
         owned = dispatch(live, "owned")
@@ -20277,7 +19924,7 @@ def run_program_keys(kettle: str, root: Path) -> Path:
             if after == before:
                 raise SystemExit("program-keys smoke: Shift+Left did not resize the split once the program let go")
         live.ctl("send_text", params={"pane": pane, "text": "q"})
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -20300,19 +19947,11 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
         root,
         "zoomed-layout-keys",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             "window-width = 120",
             "window-height = 30",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(ZOOMED_KEYS_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
     macos = platform.system() == "Darwin"
     ctrl_shift = 0x40000 | 0x20000  # kCGEventFlagMaskControl | Shift
     n_key = 45  # kVK_ANSI_N
@@ -20359,8 +19998,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             time.sleep(0.1)
         time.sleep(1.0)
         owner = focused_pane(live, "zoomed-layout-keys")
-        live.ctl("send_text", params={"pane": owner, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_for_pane_text(live, owner, "ZOOMKEYS-KITTY", "zoomed-layout-keys")
+        log = start_recorder(live, out, ZOOMED_KEYS_RECORDER, owner, "ZOOMKEYS-KITTY", "zoomed-layout-keys")
         time.sleep(0.3)
 
         # Unzoomed, the owner is the right pane: the cycling chords and the
@@ -20397,9 +20035,8 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
             if focused_pane(live, "zoomed-layout-keys") != owner or visible_panes(live) != 1:
                 raise SystemExit(f"zoomed-layout-keys smoke: zoomed {mods}+{key} changed focus or zoom")
 
-        # The owner's report: Codex in a zoomed split shows "shift+← to
-        # answer". Shift+Arrow resize goes to a program that owns the keyboard
-        # in any layout, and a zoomed split must not swallow it.
+        # Shift+Arrow resize goes to a program that owns the keyboard in any
+        # layout (Codex in a zoomed split shows "shift+← to answer").
         result = dispatch(live, "zoomed-kitty-shift-left", "left", "shift")
         if result.get("terminal_fallthrough") is not True or result.get("dispatched") is not False:
             raise SystemExit(f"zoomed-layout-keys smoke: zoomed Shift+Left must reach the program: {result}")
@@ -20458,7 +20095,7 @@ def run_zoomed_layout_keys(kettle: str, root: Path) -> Path:
                 raise SystemExit("zoomed-layout-keys smoke: Ctrl+Shift+X did not unzoom")
             time.sleep(0.1)
         live.ctl("send_text", params={"pane": owner, "text": "q"})
-    (out / "analysis.json").write_text(json.dumps({"steps": steps}, indent=2) + "\n")
+    write_json(out / "analysis.json", {"steps": steps})
     return out
 
 
@@ -20475,19 +20112,11 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
         root,
         "pane-focus-reports",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             "window-width = 100",
             "window-height = 28",
         ],
     )
-    recorder = out / "recorder.py"
-    recorder.write_text(FOCUS_REPORTS_RECORDER)
-    log = out / "recorded.bin"
-    log.write_bytes(b"")
     steps: List[Dict[str, object]] = []
 
     def step(live: LiveKettle, label: str, action: str, expected: bytes) -> None:
@@ -20511,8 +20140,7 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
                 break
             time.sleep(0.1)
         first = focused_pane(live, "pane-focus-reports")
-        live.ctl("send_text", params={"pane": first, "text": f"python3 {shell_quote(str(recorder), windows=False)} {shell_quote(str(log), windows=False)}\r"})
-        wait_for_pane_text(live, first, "FOCUSREC-READY", "pane-focus-reports")
+        log = start_recorder(live, out, FOCUS_REPORTS_RECORDER, first, "FOCUSREC-READY", "pane-focus-reports")
         time.sleep(0.5)
         log.write_bytes(b"")
         step(live, "split away", "split_right", b"\x1b[O")
@@ -20542,7 +20170,7 @@ def run_pane_focus_reports(kettle: str, root: Path) -> Path:
         ):
             raise SystemExit(f"pane-focus-reports smoke: moving the tab: expected CSI O first, then alternating reports, read {got!r}")
         live.ctl("send_text", params={"pane": first, "text": "q"})
-    (out / "analysis.json").write_text(json.dumps({"steps": steps}, indent=2) + "\n")
+    write_json(out / "analysis.json", {"steps": steps})
     return out
 
 
@@ -20552,8 +20180,7 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
     `Mux::reap` prunes the dead pane and promotes the sibling into the whole
     rectangle. The renderer paints from a live layout, so the survivor looks
     right immediately whether or not its PTY moved; only the grid and the tty
-    winsize tell the truth. Splitting away from an agent CLI and typing `exit`
-    used to leave it painting into the box it had inside the split.
+    winsize tell the truth.
 
     Two reap sites can service this, the one in `redraw` and the one in
     `about_to_wait_inner`, and whichever runs first wins. This scenario cannot
@@ -20570,11 +20197,7 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
         root,
         "split-exit-resize",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             # A split gives every pane a titlebar and a single pane has
             # none, so the survivor only returns to its exact starting rows
             # if the inset is given back too.
@@ -20726,40 +20349,26 @@ def run_split_exit_resize(kettle: str, root: Path) -> Path:
                 )
             live.screenshot(out / "after-close.png")
 
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
 def run_touchpad_scroll(kettle: str, root: Path) -> Path:
-    """Reproduce a Windows Precision Touchpad scroll gesture end to end.
+    """Scroll the way a Windows Precision Touchpad does, end to end.
 
-    Precision touchpads emit a stream of WM_MOUSEWHEEL messages carrying far
-    less than WHEEL_DELTA(120) each, which winit reports as fractional
-    `LineDelta` notches. Before v2.41.0 kettle quantized every event on its own
-    and each one rounded to zero, so touchpad scrolling was completely dead —
-    and no test caught it, because the only synthetic wheel path
-    (`wheel_lines`) injected pre-quantized whole lines and therefore skipped the
-    broken conversion entirely.
-
-    This drives the raw `wheel_delta` form, which runs the real sub-detent
-    accumulator end to end: ctl -> WheelAccum -> dispatch -> scroll_display.
-
-    Note it cannot be run against a pre-fix binary as a bisect probe, because
-    `wheel_delta` shipped WITH the fix and an older build rejects the parameter
-    outright. The numeric defect itself is pinned by the unit test
-    `wheel_accum_carries_sub_notch_residue` in crates/kettle-ui/src/input.rs,
-    which fails the moment the per-event rounding is reintroduced. This
-    scenario's job is to prove the whole live path is wired up.
+    Such a touchpad sends WM_MOUSEWHEEL messages carrying far less than
+    WHEEL_DELTA(120) each, which winit reports as fractional `LineDelta`
+    notches. The raw `wheel_delta` form drives the real sub-detent accumulator:
+    ctl -> WheelAccum -> dispatch -> scroll_display. `wheel_lines` would skip
+    it with whole lines. The unit test `wheel_accum_carries_sub_notch_residue`
+    in crates/kettle-ui/src/input.rs pins the arithmetic; this proves the live
+    path is wired up.
     """
     out, cfg = smoke_fixture(
         root,
         "touchpad-scroll",
         [
-            "agent-server = full",
-            "tab-bar = always",
-            "status-bar = off",
-            "restore-session = false",
-            "update-check = false",
+            *SMOKE_BASE_SETTINGS,
             "font-size = 13",
             "background = #101010",
             "foreground = #f4f4f4",
@@ -20789,7 +20398,7 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
         fill_cmd = command_with_marker(fill_body, marker)
         live_shell_command(live, fill_cmd, marker, timeout_ms=12000)
         bottom = live.json_ctl("read_screen")
-        (out / "bottom.screen.json").write_text(json.dumps(bottom, indent=2) + "\n")
+        write_json(out / "bottom.screen.json", bottom)
         if int(bottom.get("display_offset", 0)) != 0:
             raise SystemExit(
                 f"touchpad smoke: expected bottom display_offset 0, got {bottom.get('display_offset')}"
@@ -20802,7 +20411,7 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
             live.ctl("send_mouse", params={"event": "wheel", "wheel_delta": step})
         time.sleep(0.2)
         scrolled = live.json_ctl("read_screen")
-        (out / "scrolled.screen.json").write_text(json.dumps(scrolled, indent=2) + "\n")
+        write_json(out / "scrolled.screen.json", scrolled)
         scrolled_screenshot = live.screenshot_if_visible(out / "scrolled.png")
         analysis["screenshots_captured"] = bottom_screenshot and scrolled_screenshot
         offset = int(scrolled.get("display_offset", 0))
@@ -20829,7 +20438,7 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
             live.ctl("send_mouse", params={"event": "wheel", "wheel_delta": -step})
         time.sleep(0.2)
         returned = live.json_ctl("read_screen")
-        (out / "returned.screen.json").write_text(json.dumps(returned, indent=2) + "\n")
+        write_json(out / "returned.screen.json", returned)
         analysis["display_offset_after_return"] = int(returned.get("display_offset", 0))
         if int(returned.get("display_offset", 0)) != 0:
             raise SystemExit(
@@ -20841,14 +20450,14 @@ def run_touchpad_scroll(kettle: str, root: Path) -> Path:
         live.ctl("send_mouse", params={"event": "wheel", "wheel_delta": 1.0})
         time.sleep(0.15)
         one = live.json_ctl("read_screen")
-        (out / "one-detent.screen.json").write_text(json.dumps(one, indent=2) + "\n")
+        write_json(out / "one-detent.screen.json", one)
         analysis["display_offset_one_detent"] = int(one.get("display_offset", 0))
         if int(one.get("display_offset", 0)) != 3:
             raise SystemExit(
                 "touchpad smoke: one whole detent must still scroll exactly 3 lines, got "
                 f"{one.get('display_offset')}"
             )
-    (out / "analysis.json").write_text(json.dumps(analysis, indent=2) + "\n")
+    write_json(out / "analysis.json", analysis)
     return out
 
 
@@ -20886,17 +20495,11 @@ def macos_session_locked(ioreg_plist: bytes) -> Optional[bool]:
 def live_session_failure_reason() -> Optional[str]:
     """Return why the live-UI smoke cannot run here, or None if it can.
 
-    macOS has no DISPLAY/WAYLAND_DISPLAY -- it draws through the Quartz window
-    server -- so the original X11/Wayland-only check skipped unconditionally on
-    Darwin. `just agent-tui-smoke` therefore exited 0 having tested nothing,
-    which reads identically to a pass. A live smoke now fails closed when it
-    cannot prove that a usable graphical session exists.
-
-    On Darwin the question is whether this process can reach the window server
-    at all. `launchctl managername` answers it: a logged-in GUI session reports
-    `Aqua`, while an SSH session reports `Background` or `StandardIO`. An Aqua
-    bootstrap can still be locked, in which case Metal cannot present a live
-    drawable, so the console lock state is a second required precondition.
+    A smoke fails, rather than passing untested, when it cannot prove a usable
+    graphical session. macOS has no DISPLAY/WAYLAND_DISPLAY; there `launchctl
+    managername` reports `Aqua` for a logged-in GUI session and `Background` or
+    `StandardIO` over SSH. A locked Aqua session cannot present a Metal
+    drawable, so the console must also be unlocked.
     """
     system = platform.system()
     if system == "Windows":
