@@ -370,7 +370,7 @@ pub(crate) fn survivors(shape: &Shape, st: &State, c: u32, rows: u64) -> SmallSe
 }
 
 /// The display-offset change a column change makes for the line's last
-/// `below` old rows, those under the view's bottom edge. The grid counts
+/// `below` old rows, those below the reflow anchor. The grid counts
 /// it per old row: a narrowing adds the rows it pushes while processing the
 /// row, less the row's own, and a widening takes one off for each row it
 /// pulls empty. `open`: the line is the cold part of an open line, stepped
@@ -378,7 +378,7 @@ pub(crate) fn survivors(shape: &Shape, st: &State, c: u32, rows: u64) -> SmallSe
 ///
 /// The sum takes a few walks over the line's runs, not its rows: it is the
 /// rows the loop has pushed when it is done with the line, less those it
-/// had pushed when it reached the first row below the view, less `below`.
+/// had pushed when it reached the first row below the anchor, less `below`.
 pub fn offset_delta(shape: &Shape, st: &State, w: u32, c: u32, open: bool, below: u64) -> i64 {
     let k = if open { st.k } else { st.k.max(1) };
     let below = min(below, k);
