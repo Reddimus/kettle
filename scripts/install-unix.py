@@ -283,7 +283,7 @@ def _preflight_directories(
     ]
     chmod_paths = [
         path
-        for path, (mode, uid) in writable.items()
+        for path, (_, uid) in writable.items()
         if path not in sticky_world_paths and (uid == effective_uid or effective_uid == 0)
     ]
     admin_paths = [

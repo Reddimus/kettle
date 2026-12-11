@@ -871,8 +871,9 @@ mod tests {
             "expected shared .bash_history and MAILCHECK=60, got: {output:?}"
         );
 
-        // Inherited HISTFILE and MAILCHECK (including empty HISTFILE) stay untouched.
-        for (hist, mail) in [("/custom/hist", "120"), ("", "600")] {
+        // Inherited HISTFILE and MAILCHECK (including ~/.sh_history and empty
+        // HISTFILE) stay untouched.
+        for (hist, mail) in [("/custom/.sh_history", "120"), ("", "600")] {
             let output = run(
                 bash,
                 &[

@@ -1537,7 +1537,12 @@ fn prepare_managed_install_for_update_at(
         Err(error) => {
             if let Ok(canonical) = executable.canonicalize()
                 && let Ok((prefix, marker)) = linux_layout_paths(&canonical)
-                && fs::symlink_metadata(&marker).is_ok_and(|meta| meta.file_type().is_file())
+                && open_trusted_linux_install_prefix(&prefix).is_err()
+                && fs::symlink_metadata(prefix.join("share"))
+                    .is_ok_and(|meta| meta.file_type().is_dir())
+                && fs::symlink_metadata(prefix.join("share/kettle"))
+                    .is_ok_and(|meta| meta.file_type().is_dir())
+                && read_install_marker(&marker).is_ok()
             {
                 require_trusted_install_directories(
                     &prefix,
@@ -9800,7 +9805,7 @@ mod tests {
     #[test]
     fn linux_update_refuses_untrusted_write_directories_before_downloading() {
         use std::os::unix::fs::PermissionsExt as _;
-        let (_root, install) = group_writable_doc_install();
+        let (root, install) = group_writable_doc_install();
         let prefix = install.prefix.clone();
         let before = install_tree(&prefix);
         let running = semver::Version::new(2, 52, 0);
@@ -9867,6 +9872,34 @@ mod tests {
         let unmanaged_exe = unmanaged.join("bin/kettle");
         fs::write(&unmanaged_exe, b"bin").unwrap();
         fs::set_permissions(&unmanaged, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            prepare_managed_install_for_update_at(&unmanaged_exe, &running),
+            Err(UpdateError::UnmanagedInstall(_))
+        ));
+
+        // A local-dev install remains UnmanagedInstall even when its prefix or a
+        // destination directory is group-writable.
+        fs::create_dir_all(unmanaged.join("share/kettle")).unwrap();
+        fs::create_dir_all(unmanaged.join("share/doc/kettle")).unwrap();
+        let local_dev_marker = format!(
+            "{{\"schema\":1,\"product\":\"kettle\",\"managed_by\":\"kettle-installer\",\"channel\":\"local-dev\",\"target\":\"{}\",\"version\":\"2.52.0\"}}\n",
+            current_target().unwrap()
+        );
+        fs::write(
+            unmanaged.join("share/kettle/install.json"),
+            local_dev_marker,
+        )
+        .unwrap();
+        assert!(matches!(
+            prepare_managed_install_for_update_at(&unmanaged_exe, &running),
+            Err(UpdateError::UnmanagedInstall(_))
+        ));
+        fs::set_permissions(&unmanaged, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            unmanaged.join("share/doc/kettle"),
+            fs::Permissions::from_mode(0o775),
+        )
+        .unwrap();
         assert!(matches!(
             prepare_managed_install_for_update_at(&unmanaged_exe, &running),
             Err(UpdateError::UnmanagedInstall(_))

@@ -1119,7 +1119,7 @@ fi
         unix_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(unix_mod)
         expected = set(unix_mod._standard_directories())
-        self.assertEqual(expected - online_ancestors, set())
+        self.assertEqual(online_ancestors, expected)
 
     def test_installer_failure_keeps_stdout_and_stderr_ordered(self):
         prefix = self.root / "prefix"
