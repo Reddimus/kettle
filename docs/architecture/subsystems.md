@@ -10,11 +10,14 @@ restore, system appearance and shell startup.
 Hover, Enter and the arrows go through pure functions in
 `app/menu_pointer.rs`, so menu behaviour is testable without a window:
 
-- A submenu row opens after a short dwell (a click or Right opens it at once).
-  An open submenu stays while the pointer crosses its parent's rows inside the
-  triangle from the pointer to the submenu's facing side, and gives way after
-  a delay once the pointer leaves that triangle or rests. A pointer at rest
-  sends no events, so `about_to_wait` wakes once at the pending deadline
+- A submenu row opens after a short dwell (a click or Right opens it at once),
+  and uses a shorter warm dwell while browsing sibling submenus right after
+  closing one. An open submenu stays while the pointer crosses its parent's
+  rows inside the triangle from the pointer to the submenu's facing side,
+  switching after a delay at rest or a brief stray grace if an active diagonal
+  approach turns away. Straight vertical or away motion off an open parent row
+  closes the submenu and highlights the hovered row immediately. A pointer at
+  rest sends no events, so `about_to_wait` wakes once at the pending deadline
   (`context_menu_pointer_tick`).
 - The lit row is always one Enter can run: hovering a disabled row leaves the
   highlight where it was. A pointer leaving the menu with no submenu open

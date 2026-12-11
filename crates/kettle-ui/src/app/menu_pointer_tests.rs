@@ -83,7 +83,7 @@ fn hovering_a_plain_row_lights_it_and_enter_runs_it() {
         menu_pointer_moved(
             &mut menu,
             &mut pointer,
-            MenuHit::Panel,
+            MenuHit::Panel { active: true },
             &panels,
             (90.0, 36.0),
             now + ms(32)
@@ -401,9 +401,9 @@ fn turning_away_after_aiming_and_crossing_a_separator_never_resets_the_wait() {
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
-    // Crossing a separator (`Panel`) must NOT wipe the pending switch timer.
+    // Crossing a parent separator (`Panel { active: false }`) must NOT wipe the pending switch timer.
     assert_eq!(
-        cascade.hover(MenuHit::Panel, (120.0, 48.0), 48),
+        cascade.hover(MenuHit::Panel { active: false }, (120.0, 48.0), 48),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
@@ -425,14 +425,14 @@ fn resting_on_a_panel_divider_after_aiming_expires_switch_without_spinning() {
         MenuHoverEffect::None
     );
     assert!(cascade.pointer.deadline().is_some());
-    // Move onto a divider / panel margin and stay still until the switch is due.
+    // Move onto a parent divider / margin and stay still until the switch is due.
     assert_eq!(
-        cascade.hover(MenuHit::Panel, (120.0, 48.0), 32),
+        cascade.hover(MenuHit::Panel { active: false }, (120.0, 48.0), 32),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
     assert_eq!(
-        cascade.hover(MenuHit::Panel, (120.0, 48.0), 16 + 150),
+        cascade.hover(MenuHit::Panel { active: false }, (120.0, 48.0), 16 + 150),
         MenuHoverEffect::Redraw
     );
     assert!(cascade.menu.drill_stack.is_empty());
@@ -444,6 +444,38 @@ fn resting_on_a_panel_divider_after_aiming_expires_switch_without_spinning() {
 }
 
 #[test]
+fn reaching_active_submenu_separator_clears_switch_without_closing() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    assert_eq!(
+        cascade.hover(pane, (120.0, 36.0), 16),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.pointer.deadline().is_some());
+    assert_eq!(
+        cascade.hover(MenuHit::Panel { active: true }, (180.0, 36.0), 32),
+        MenuHoverEffect::None
+    );
+    assert_eq!(cascade.pointer.deadline(), None);
+    assert!(cascade.split_still_open());
+}
+
+#[test]
+fn integer_stair_step_diagonal_crossing_row_seam_keeps_submenu_open() {
+    let mut cascade = Cascade::new(false);
+    let split = MenuHit::ParentRow { depth: 0, index: 0 };
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    // Start on Split, move diagonally in 1 px integer steps, then cross the
+    // row seam onto Pane with a single-axis (0, +1) packet.
+    assert_eq!(cascade.hover(split, (91.0, 22.0), 1), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(split, (92.0, 23.0), 2), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(split, (93.0, 23.0), 3), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(split, (94.0, 24.0), 4), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(pane, (94.0, 25.0), 5), MenuHoverEffect::None);
+    assert!(cascade.split_still_open());
+}
+
+#[test]
 fn high_rate_small_delta_vertical_motion_beside_submenu_does_not_latch_aim() {
     let mut cascade = Cascade::new(false);
     let pane = MenuHit::ParentRow { depth: 0, index: 1 };
@@ -451,13 +483,48 @@ fn high_rate_small_delta_vertical_motion_beside_submenu_does_not_latch_aim() {
         cascade.hover(MenuHit::ParentRow { depth: 0, index: 0 }, (150.0, 22.0), 5),
         MenuHoverEffect::None
     );
-    // 1000 Hz vertical step (dy = 1.5 <= 2.0, dx = 0.25) beside the submenu.
+    // 1000 Hz vertical step (dy = 1.5 <= 2.0, dx = 0.2) beside the submenu.
     assert_eq!(
-        cascade.hover(pane, (150.25, 23.5), 6),
+        cascade.hover(pane, (150.2, 23.5), 6),
         MenuHoverEffect::Redraw
     );
     assert!(cascade.menu.drill_stack.is_empty());
     assert_eq!(cascade.menu.highlight, 1);
+}
+
+#[test]
+fn steep_diagonal_aim_into_tall_submenu_keeps_it_open() {
+    let mut menu = state(vec![
+        submenu("Split", Action::SplitRight),
+        submenu("Pane", Action::ClosePane),
+    ]);
+    assert!(menu.enter_submenu(0));
+    let mut pointer = MenuPointer::default();
+    let panels = [(10.0, 10.0, 160.0, 72.0), (170.0, 10.0, 160.0, 400.0)];
+    let t0 = Instant::now();
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 0, index: 0 },
+            &panels,
+            (140.0, 22.0),
+            t0
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 0, index: 1 },
+            &panels,
+            (146.0, 52.0),
+            t0 + ms(16)
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(menu.drill_stack.len(), 1);
 }
 
 #[test]

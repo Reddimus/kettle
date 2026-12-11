@@ -11,8 +11,9 @@ pub(super) enum MenuHit {
     Row(usize),
     /// Row `index` of the parent level `depth`; the menu itself is depth 0.
     ParentRow { depth: usize, index: usize },
-    /// A panel, but no row: a separator or a scroll strip.
-    Panel,
+    /// A panel, but no row (a separator, padding, or scroll strip). `active`
+    /// is true on the deepest open panel and false on a parent panel.
+    Panel { active: bool },
     /// No panel.
     Outside,
 }
@@ -54,6 +55,9 @@ pub(super) const SUBMENU_STRAY_GRACE: std::time::Duration = std::time::Duration:
 pub(crate) struct MenuPointer {
     /// Where the pointer was at the last hover event.
     last: Option<(f32, f32)>,
+    /// Trailing anchor ~6 px behind `last` so 1–2 px integer stair-steps keep
+    /// their true diagonal trajectory across row seams.
+    trail: Option<(f32, f32)>,
     /// A submenu row waiting out its dwell.
     open: Option<PendingOpen>,
     /// An open submenu the pointer has left while aiming toward it (or off all panels).
@@ -200,11 +204,15 @@ impl ContextMenuSession {
 /// where it was.
 ///
 /// A submenu opens once the pointer has rested on its row for
-/// [`SUBMENU_OPEN_DELAY`]. An open submenu stays while the pointer crosses
-/// other rows of its parent inside the triangle from its last position to the
-/// submenu's near edge, as macOS and GTK menus do, and gives way after
-/// [`SUBMENU_SWITCH_DELAY`] outside that triangle or at rest. Off every panel
-/// it gives way the same way, and every submenu closes.
+/// [`SUBMENU_OPEN_DELAY`] (or [`SUBMENU_WARM_OPEN_DELAY`] while browsing
+/// sibling submenus right after closing one). An open submenu stays while the
+/// pointer crosses other rows of its parent inside the triangle toward the
+/// submenu's facing side, switching after [`SUBMENU_SWITCH_DELAY`] at rest or
+/// [`SUBMENU_STRAY_GRACE`] if an active diagonal approach turns away. Straight
+/// vertical or away motion off an open parent row closes the submenu and
+/// highlights the hovered row immediately. Off every panel, an open submenu
+/// closes after [`SUBMENU_SWITCH_DELAY`] unless the pointer heads back toward
+/// it.
 pub(super) fn menu_pointer_moved(
     menu: &mut ContextMenuState,
     pointer: &mut MenuPointer,
@@ -214,6 +222,37 @@ pub(super) fn menu_pointer_moved(
     now: std::time::Instant,
 ) -> MenuHoverEffect {
     let from = pointer.last.replace(at);
+    let aim_from = match from {
+        Some(prev) => {
+            let dx = at.0 - prev.0;
+            let dy = at.1 - prev.1;
+            let step_sq = dx * dx + dy * dy;
+            let anchor = if step_sq < 9.0 {
+                pointer.trail.unwrap_or(prev)
+            } else {
+                prev
+            };
+            if step_sq >= 36.0 {
+                pointer.trail = Some(at);
+            } else {
+                match pointer.trail {
+                    None => pointer.trail = Some(prev),
+                    Some(trail) => {
+                        let tdx = at.0 - trail.0;
+                        let tdy = at.1 - trail.1;
+                        if tdx * tdx + tdy * tdy >= 36.0 {
+                            pointer.trail = Some(prev);
+                        }
+                    }
+                }
+            }
+            Some(anchor)
+        }
+        None => {
+            pointer.trail = Some(at);
+            None
+        }
+    };
     let over = hit != MenuHit::Outside;
     let was_inside = std::mem::replace(&mut pointer.inside, over);
     pointer.entered |= over;
@@ -223,11 +262,18 @@ pub(super) fn menu_pointer_moved(
             return hover_row(menu, pointer, index, now);
         }
         MenuHit::ParentRow { depth, index } => (depth, index),
-        MenuHit::Panel => {
-            // A separator or scroll strip pauses a dwell-open, but preserves
-            // an in-flight switch timer while sweeping across dividers; once
-            // that timer expires at rest, consume it and close open submenus
-            // so `deadline()` never spins.
+        MenuHit::Panel { active: true } => {
+            // Reached the active submenu's panel (on a separator or padding):
+            // drop any pending parent switch just like `MenuHit::Row`.
+            pointer.open = None;
+            pointer.switch = None;
+            return MenuHoverEffect::None;
+        }
+        MenuHit::Panel { active: false } => {
+            // A parent divider or scroll strip pauses a dwell-open, while
+            // preserving an in-flight switch timer during sweeps; once that
+            // timer expires at rest, consume it and close open submenus so
+            // `deadline()` never spins.
             pointer.open = None;
             if let Some(switch) = pointer.switch
                 && now >= switch.due()
@@ -255,7 +301,14 @@ pub(super) fn menu_pointer_moved(
             // way after the grace delay unless the pointer heads back toward
             // it; then every submenu closes and no row is lit.
             if !pointer.entered
-                || !outside_submenu_gives_way(pointer, panels.last().copied(), from, at, now)
+                || !outside_submenu_gives_way(
+                    pointer,
+                    panels.last().copied(),
+                    from,
+                    aim_from,
+                    at,
+                    now,
+                )
             {
                 return MenuHoverEffect::None;
             }
@@ -275,20 +328,28 @@ pub(super) fn menu_pointer_moved(
         return MenuHoverEffect::None;
     }
     // Level `depth + 1` is the submenu the parent row opened.
-    let outcome = parent_submenu_gives_way(pointer, panels.get(depth + 1).copied(), from, at, now);
+    let outcome = parent_submenu_gives_way(
+        pointer,
+        panels.get(depth + 1).copied(),
+        from,
+        aim_from,
+        at,
+        now,
+    );
     if outcome == ParentSwitch::Hold {
         return MenuHoverEffect::None;
     }
     while menu.drill_stack.len() > depth {
         menu.leave_submenu();
     }
-    pointer.warm_until = Some(now + SUBMENU_WARM_WINDOW);
     menu.highlight = index;
     if matches!(menu.items.get(index), Some(ContextMenuItem::Submenu { .. })) {
         if outcome == ParentSwitch::SwitchAfterRest {
             // The pointer already rested on this row for `SUBMENU_SWITCH_DELAY`.
+            pointer.warm_until = None;
             MenuHoverEffect::OpenSubmenu(index)
         } else {
+            pointer.warm_until = Some(now + SUBMENU_WARM_WINDOW);
             pointer.open = Some(PendingOpen {
                 depth: menu.drill_stack.len(),
                 index,
@@ -297,12 +358,13 @@ pub(super) fn menu_pointer_moved(
             MenuHoverEffect::Redraw
         }
     } else {
+        pointer.warm_until = Some(now + SUBMENU_WARM_WINDOW);
         MenuHoverEffect::Redraw
     }
 }
 
 /// Decide whether an open submenu (`submenu`) gives way to another parent row
-/// as the pointer moves from `from` to `at`.
+/// as the pointer moves from `from` (trailing `aim_from`) to `at`.
 ///
 /// Motion heading diagonally into the submenu keeps it open (switching only if
 /// the pointer stops for [`SUBMENU_SWITCH_DELAY`], or strays off-aim for
@@ -312,14 +374,15 @@ fn parent_submenu_gives_way(
     pointer: &mut MenuPointer,
     submenu: Option<kettle_render::Rect4>,
     from: Option<(f32, f32)>,
+    aim_from: Option<(f32, f32)>,
     at: (f32, f32),
     now: std::time::Instant,
 ) -> ParentSwitch {
     let moved = from != Some(at);
     let aiming = moved
-        && from
+        && aim_from
             .zip(submenu)
-            .is_some_and(|(from, submenu)| aims_at(from, at, submenu));
+            .is_some_and(|(anchor, submenu)| aims_at(anchor, at, submenu));
     if aiming {
         pointer.switch = Some(PendingSwitch {
             moved: now,
@@ -360,14 +423,15 @@ fn outside_submenu_gives_way(
     pointer: &mut MenuPointer,
     submenu: Option<kettle_render::Rect4>,
     from: Option<(f32, f32)>,
+    aim_from: Option<(f32, f32)>,
     at: (f32, f32),
     now: std::time::Instant,
 ) -> bool {
     let moved = from != Some(at);
     let aiming = moved
-        && from
+        && aim_from
             .zip(submenu)
-            .is_some_and(|(from, submenu)| aims_at(from, at, submenu));
+            .is_some_and(|(anchor, submenu)| aims_at(anchor, at, submenu));
     let switch = pointer.switch.get_or_insert(PendingSwitch {
         moved: now,
         strayed: None,
@@ -417,7 +481,11 @@ fn hover_row(
         return lit;
     }
     let depth = menu.drill_stack.len();
-    let delay = if pointer.warm_until.is_some_and(|until| now <= until) {
+    let warm = pointer.warm_until.is_some_and(|until| now <= until);
+    let delay = if warm {
+        if changed {
+            pointer.warm_until = Some(now + SUBMENU_WARM_WINDOW);
+        }
         SUBMENU_WARM_OPEN_DELAY
     } else {
         SUBMENU_OPEN_DELAY
@@ -434,6 +502,7 @@ fn hover_row(
         return lit;
     }
     pointer.open = None;
+    pointer.warm_until = None;
     MenuHoverEffect::OpenSubmenu(index)
 }
 
@@ -454,7 +523,11 @@ fn aims_at(from: (f32, f32), to: (f32, f32), (x, y, w, h): kettle_render::Rect4)
     // not latch the submenu aim triangle, while preserving overlapping submenus
     // approached from directly above or below (`x..=x + w`).
     let beside = from.0 < x || from.0 > x + w;
-    if (dy > 2.0 && dx <= 2.0) || (beside && dy > 0.0 && dx * 3.0 < dy) {
+    // Reject near-vertical movement (<~9.5 deg from vertical beside a submenu,
+    // or <= 2 px horizontal jitter) so fast or high-rate vertical sweeps do not
+    // latch the safe triangle, while preserving steep diagonal aim (up to 6:1)
+    // into tall submenus and overlapping submenus approached from above/below.
+    if (dy > 2.0 && dx <= 2.0) || (beside && dy > 0.0 && dx * 6.0 < dy) {
         return false;
     }
     let toward = |p: (f32, f32)| (p.0 - from.0, p.1 - from.1);

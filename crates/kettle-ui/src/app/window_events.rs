@@ -339,7 +339,9 @@ impl App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                ws.link_hover_key = Some(current_links_scan_key(ws));
+                if !self.pointer_modal_open(ws) {
+                    ws.link_hover_key = Some(current_links_scan_key(ws));
+                }
                 ws.cursor = position;
                 ws.native_pointer = Some(position);
                 self.track_toast_press(ws);
