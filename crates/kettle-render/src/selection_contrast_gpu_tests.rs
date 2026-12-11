@@ -22,11 +22,13 @@ fn gpu_selection_perimeter_and_row_seams_match_the_resolved_fill() {
                 eprintln!("SELECTION_GPU_SKIPPED: no adapter");
                 return;
             };
-            for (name, program_background) in [
-                ("TokyoNight Night", false),
-                ("Kettle Day", false),
-                ("Nord", true),
+            for (name, program_background, opacity) in [
+                ("TokyoNight Night", false, 0.86),
+                ("TokyoNight Night", false, 1.0),
+                ("Kettle Day", false, 1.0),
+                ("Nord", true, 1.0),
             ] {
+                cfg.background_opacity = opacity;
                 let mut bytes = b"\x1b[?25l".to_vec();
                 if program_background {
                     bytes.extend_from_slice(b"\x1b[48;2;240;240;240m\x1b[2J");
@@ -59,7 +61,7 @@ fn gpu_selection_perimeter_and_row_seams_match_the_resolved_fill() {
                     let overlay = Overlay {
                         window_focused: focused,
                         cursor_visible: false,
-                        window_opaque: true,
+                        window_opaque: opacity == 1.0,
                         pane_statuses: vec![status],
                         ..Overlay::default()
                     };
@@ -85,7 +87,7 @@ fn gpu_selection_perimeter_and_row_seams_match_the_resolved_fill() {
                     let fills = theme::PaneSelectionFills::new(
                         &cfg.theme,
                         cfg.theme.background,
-                        1.0,
+                        f64::from(opacity),
                         &mut MinimumContrastCache::default(),
                     );
                     let background = if program_background {
@@ -122,15 +124,16 @@ fn gpu_selection_perimeter_and_row_seams_match_the_resolved_fill() {
                     );
                     let top = (oy + ch).round() as u32;
                     let stroke = at(x, top);
+                    let shown = color::over(Rgb::new(255, 255, 255), background, f64::from(opacity), false);
                     let minimum = if focused { 3.0 } else { 2.0 };
-                    if color::contrast_ratio(actual, background) < minimum {
+                    if color::contrast_ratio(actual, shown) < minimum {
                         assert_ne!(
                             stroke, actual,
                             "{name}, scale {scale}, focused={focused}: the low-separation fill needs a perimeter"
                         );
                         assert!(
-                            color::contrast_ratio(stroke, background) >= minimum,
-                            "{name}: painted perimeter {stroke:?}"
+                            color::contrast_ratio(stroke, shown) >= 3.0,
+                            "{name} at {opacity}, focused={focused}: perimeter {stroke:?} on {shown:?}"
                         );
                     } else {
                         assert_eq!(stroke, actual, "a visible fill needs no extra perimeter");
@@ -145,7 +148,7 @@ fn gpu_selection_perimeter_and_row_seams_match_the_resolved_fill() {
                         frame
                             .save(
                                 std::path::Path::new(&directory)
-                                    .join(format!("{name}-{scale}-{mode:?}-{focused}.png")),
+                                    .join(format!("{name}-{opacity}-{scale}-{mode:?}-{focused}.png")),
                             )
                             .expect("save review capture");
                     }
