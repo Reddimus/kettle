@@ -1102,10 +1102,10 @@ impl Stats {
 }
 
 /// What a column change did to the cold rows: the display-offset change from
-/// rows below the view, and the open newest line's carry into the hot pass.
+/// rows below the anchor, and the open newest line's carry into the hot pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reflowed {
-    /// The change to the display offset from rows below the view.
+    /// The change to the display offset from rows below the anchor.
     pub offset: i64,
     /// Cells (fewer than one row at the new width) to start the hot pass.
     pub carry: Vec<Cell>,
@@ -4894,7 +4894,7 @@ impl ColdStore {
 
     /// Lazily recount every cold line for a column change from `self.width` to
     /// `to` (both at least 2). Rows with an id at or past `below` are below
-    /// the view: [`Reflowed::offset`] is the change their rewrap makes to the
+    /// the anchor: [`Reflowed::offset`] is the change their rewrap makes to the
     /// display offset, and [`Reflowed::carry`] holds the open newest line's
     /// carry cells (fewer than `to`) to start the hot pass. Ids start again
     /// from [`ColdStore::base`].

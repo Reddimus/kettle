@@ -801,18 +801,6 @@ fn grid_resize(rows: &[Row<Cell>], w: usize, c: usize, offset: usize) -> (Vec<Ro
     (history(&grid), grid.display_offset)
 }
 
-/// The view moves by the attribution of the history rows below it: with
-/// one screen line, rows whose buffer index `1 + t` (the `t`th newest) is
-/// below `offset`.
-fn expected_offset(attribution: &[i32], offset: usize, history: usize) -> usize {
-    let below = offset.saturating_sub(1).min(attribution.len());
-    let sum: i64 = attribution[attribution.len() - below..]
-        .iter()
-        .map(|&a| i64::from(a))
-        .sum();
-    ((offset as i64 + sum).max(0) as usize).min(history)
-}
-
 /// Check `reflow_ref` against `Grid::resize` for `rows` (whole lines) from
 /// `w` to `c`, at several view offsets.
 fn check_against_grid(rows: &[Row<Cell>], w: usize, c: usize) -> Vec<Row<Cell>> {
@@ -828,9 +816,11 @@ fn check_against_grid(rows: &[Row<Cell>], w: usize, c: usize) -> Vec<Row<Cell>> 
             );
         }
         let offset = offset.min(n);
+        let below = offset.saturating_sub(usize::from(c > w));
+        let delta = fuzzing::attribution_below(&attribution, below as u64);
         assert_eq!(
             got_offset,
-            expected_offset(&attribution, offset, got.len()),
+            (offset as i64 + delta).min(got.len() as i64) as usize,
             "offset {offset}, {w} -> {c}"
         );
     }
@@ -1010,10 +1000,10 @@ fn check_shapes(lines: &[Vec<Row<Cell>>], w0: usize, widths: &[usize]) -> Vec<St
     check(&grid, &states, w);
     for &c in widths {
         // The view a few rows up, so the attribution moves it.
-        let offset = 7;
+        let offset = 7.min(grid.history_size());
         grid.display_offset = offset;
         let mut expected = offset as i64;
-        let mut left = offset as u64 - 1;
+        let mut left = offset.saturating_sub(usize::from(c > w)) as u64;
         for (shape, st) in shapes.iter().zip(&states).rev() {
             let b = left.min(st.k);
             expected += rewrap::offset_delta(shape, st, w as u32, c as u32, false, b);
@@ -1461,6 +1451,13 @@ fn leading_spacer() -> Cell {
 }
 
 impl Hot {
+    fn rows_below_anchor(&self, columns: usize) -> usize {
+        if self.display_offset == 0 {
+            return 0;
+        }
+        self.display_offset + self.lines - usize::from(columns > self.columns)
+    }
+
     fn reflow(&mut self, columns: usize, carry: Vec<Cell>) {
         match columns.cmp(&self.columns) {
             std::cmp::Ordering::Greater => self.grow_columns(columns, carry),
@@ -1470,6 +1467,7 @@ impl Hot {
     }
 
     fn grow_columns(&mut self, columns: usize, carry: Vec<Cell>) {
+        let below_anchor = self.rows_below_anchor(columns);
         let should_reflow = |row: &Row<Cell>| -> bool {
             let len = Column(row.len());
             len.0 > 0 && len < columns && row[len - 1].flags.contains(Flags::WRAPLINE)
@@ -1530,11 +1528,12 @@ impl Hot {
                 self.cursor.column = target.column;
                 let line_delta = self.cursor.line - target.line;
                 if line_delta != 0 && row.is_clear() {
+                    self.display_offset = self.display_offset.saturating_sub(1);
                     continue;
                 }
                 cursor_line_delta += line_delta.0 as usize;
             } else if row.is_clear() {
-                if i < self.display_offset {
+                if i < below_anchor {
                     self.display_offset = self.display_offset.saturating_sub(1);
                 }
                 if i < cursor_buffer_line {
@@ -1564,6 +1563,9 @@ impl Hot {
             );
             let overflow = cursor_line_delta.saturating_sub(available);
             reversed.truncate(reversed.len() + overflow - cursor_line_delta);
+            self.display_offset = self
+                .display_offset
+                .saturating_sub(cursor_line_delta - overflow);
             self.cursor.line = max(self.cursor.line - overflow, Line(0));
         }
         for row in &mut reversed {
@@ -1576,6 +1578,7 @@ impl Hot {
     }
 
     fn shrink_columns(&mut self, columns: usize, carry: Vec<Cell>) {
+        let below_anchor = self.rows_below_anchor(columns);
         self.columns = columns;
         if self.input_needs_wrap {
             self.input_needs_wrap = false;
@@ -1681,7 +1684,7 @@ impl Hot {
                         wrapped.resize_with(columns, Cell::default);
                     }
                     row = Row::from_vec(wrapped, occ);
-                    if i < self.display_offset {
+                    if i < below_anchor {
                         self.display_offset += 1;
                     }
                 }
@@ -1930,9 +1933,8 @@ fn check_resizes(scene: &Scene, cold: Cold, widths: &[usize]) -> SplitSeen {
             input_needs_wrap: grid.cursor.input_needs_wrap,
             offset: grid.display_offset,
         };
-        // The cold pass. Rows from `first_below` on are under the view.
         let total = hot.rows_above + hot.rows.len();
-        let first_below = total.saturating_sub(hot.display_offset) as u64;
+        let first_below = total.saturating_sub(hot.rows_below_anchor(c)) as u64;
         let mut got = Vec::new();
         let mut delta = 0i64;
         let mut carry = Vec::new();
@@ -2464,7 +2466,7 @@ fn walk_attribution(shape: &Shape, st: &State, w: u32, c: u32, open: bool) -> Ve
 }
 
 /// `offset_delta` takes a few walks over runs; it sums what the per-row
-/// walk gives, for every count of rows below the view, on lines from
+/// walk gives, for every count of rows below the anchor, on lines from
 /// printing (closed and open, written, stepped and trimmed).
 #[test]
 fn offset_delta_sums_the_per_row_walk() {
@@ -2594,7 +2596,7 @@ fn a_line_of_ten_million_rows_steps_by_runs() {
     assert!(at2.k > i32::MAX as u64, "row counts pass i32::MAX");
     assert_eq!(no_alloc("rows_nat", || rewrap::rows_nat(&shape, 0, 2)), k2);
     assert!(rewrap::is_natural(&shape, &at2, 2));
-    // The view's bottom edge `b` rows up, in the narrow rows after the run:
+    // The anchor `b` rows up, in the narrow rows after the run:
     // each old row below it adds 249 rows.
     for b in [1, 2, 1_000, 1_000_000, POST / 500] {
         let got = no_alloc("offset_delta", || {
@@ -2611,7 +2613,7 @@ fn a_line_of_ten_million_rows_steps_by_runs() {
     let at7 = no_alloc("step 2 -> 7", || rewrap::step(&shape, &at2, 2, 7));
     assert_eq!(at7.k, a(7).rows_to(CELLS));
     assert_eq!(at7, rewrap::natural(&shape, 0, 7, false));
-    // Old rows of 2 cells below the view: the new rows covering them, and
+    // Old rows of 2 cells below the anchor: the new rows covering them, and
     // one dropped for each that a pull emptied.
     for b in [1u64, 3, 7, 1_000_001] {
         let j = k2 - b;
@@ -3005,7 +3007,7 @@ fn line_positions_and_row_counts_cross_u32_max() {
         assert_eq!(next.k, a.rows_to(n), "rows after {w0} -> {c}");
         assert_eq!(next.l, ALL);
         assert!(rewrap::is_natural(&shape, &next, c));
-        // Everything below the view moves by the change in rows.
+        // Everything below the anchor moves by the change in rows.
         assert_eq!(
             rewrap::offset_delta(&shape, &st, w0, c, false, st.k),
             next.k as i64 - st.k as i64

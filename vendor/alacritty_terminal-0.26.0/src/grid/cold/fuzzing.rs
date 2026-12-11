@@ -893,7 +893,7 @@ pub(crate) fn attribution_below(attribution: &[i32], below: u64) -> i64 {
 }
 
 /// Check [`rewrap::offset_delta`] against an attribution list for several
-/// counts of rows below the view.
+/// counts of rows below the anchor.
 fn check_offsets(
     shape: &Shape,
     st: &rewrap::State,
@@ -907,7 +907,7 @@ fn check_offsets(
         assert_eq!(
             rewrap::offset_delta(shape, st, w as u32, c as u32, open, below),
             attribution_below(attribution, below),
-            "offset of {below} rows below the view, {w} -> {c}, open {open}"
+            "offset of {below} rows below the anchor, {w} -> {c}, open {open}"
         );
     }
 }

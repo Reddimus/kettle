@@ -13,7 +13,7 @@ use crate::index::Column;
 use crate::term::cell::{Cell, Flags};
 
 /// Per original row of a run, oldest first, how a column change moves the
-/// rows below the view: `+n` for the rows a narrowing adds while
+/// rows below the anchor: `+n` for the rows a narrowing adds while
 /// processing it, `-1` when a widening drops it. [`super::rewrap`] sums the
 /// same rule without a list ([`super::rewrap::offset_delta`]).
 pub type Attribution = Vec<i32>;

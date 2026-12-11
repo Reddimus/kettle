@@ -749,13 +749,10 @@ fn run_scripted_step(rng: &mut Rng, pair: &mut Pair, m: &mut Metrics) -> bool {
                     false
                 } else {
                     pair.feed_str(&s);
-                    // Half the time align the viewport right at the cold/hot
-                    // boundary (`display_offset == ring`) so dropping a
-                    // `Carry::Spacer` shifts `display_offset` by one row.
-                    let ring = lines + pair.model.grid().hot_history_rows();
-                    if rng.chance(1, 2) && pair.oracle.grid().history_size() >= ring {
+                    let last_cold = pair.model.grid().hot_history_rows() + 1;
+                    if rng.chance(1, 2) && pair.oracle.grid().history_size() >= last_cold {
                         let cur = pair.oracle.grid().display_offset();
-                        let delta = ring as i32 - cur as i32;
+                        let delta = last_cold as i32 - cur as i32;
                         if delta != 0 {
                             pair.oracle.scroll_display(Scroll::Delta(delta));
                             pair.model.scroll_display(Scroll::Delta(delta));
@@ -1234,6 +1231,26 @@ fn scripted_widening_c_minus_1_at_cold_end_before_wide_cell() {
     }
 }
 
+#[test]
+fn reflow_keeps_the_top_of_scrollback_in_view() {
+    for (rows_up, expected) in [(3, ['a'; 5]), (2, ['g', 'k', 'i', 'g', 'a'])] {
+        let mut pair = Pair::fixed(8, 4, 100, 1, TINY_CAPS);
+        pair.feed_str("old\r\nabcdefghijklmno\r\nnext\r\n12345678\r\nABCDEFGH\r\ntail\r\n");
+        pair.oracle.scroll_display(Scroll::Delta(rows_up));
+        pair.model.scroll_display(Scroll::Delta(rows_up));
+        let sizes = [(6, 4), (10, 4), (8, 4), (6, 7), (16, 4)];
+        for ((cols, lines), first) in sizes.into_iter().zip(expected) {
+            pair.resize_checked(cols, lines, None, true);
+            compare(&pair, true);
+            let top = pair.model.grid().display_iter().next().unwrap().cell.c;
+            assert_eq!(top, first, "{rows_up} up at {cols}x{lines}");
+        }
+        pair.model.scroll_display(Scroll::Bottom);
+        pair.model.resize(TermSize::new(6, 4));
+        assert_eq!(pair.model.grid().display_offset(), 0);
+    }
+}
+
 /// Spacer-only carry (`Carry::Spacer`) and marking a wide cell at an open
 /// line's end when the record holding the wide cell left the store.
 #[test]
@@ -1244,15 +1261,14 @@ fn scripted_spacer_only_carry_and_open_wide_end() {
     //   row 2 (hot):  "<wide>xy" (wide char at col 0, wraps)
     //   row 3..4 (screen): "1234", "56"
     // Widening 4 -> 7 fills row 0 with "abcdefg" (7 cells = c) and leaves the
-    // leading spacer alone as `Carry::Spacer`; with `display_offset == ring`
-    // (3), dropping that carry leaves `display_offset` off by one row.
+    // leading spacer alone as `Carry::Spacer` at the top of the view.
     let mut pair = Pair::fixed(4, 2, 200, 1, TINY_CAPS);
     pair.feed_str("p0\r\np1\r\nabcdefg\u{754c}xy123456");
     let store = pair.model.grid().cold_store().unwrap();
     assert_eq!(store.rows(), 4, "expected 4 cold rows before widen");
     assert!(store.line_open());
-    pair.oracle.scroll_display(Scroll::Delta(3));
-    pair.model.scroll_display(Scroll::Delta(3));
+    pair.oracle.scroll_display(Scroll::Delta(2));
+    pair.model.scroll_display(Scroll::Delta(2));
 
     let before = pair.model.grid().cold_stats();
     pair.resize_checked(7, 2, None, true);
