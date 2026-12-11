@@ -1380,6 +1380,58 @@ module._uninstall(arguments)
                 self.assertEqual(managed.read_bytes(), before)
                 self.assertEqual(unrelated.read_bytes(), b"keep")
 
+    def test_group_writable_directories_are_reported_together_with_chmod_remedy(self):
+        prefix = self.root / "umask002"
+        prefix.mkdir(mode=0o755)
+        for rel in ("bin", "share", "share/unrelated"):
+            directory = prefix / rel
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o775)
+        prefix.chmod(0o775)
+        self.prefix = prefix
+
+        refused = self.run_installer()
+        self.assertNotEqual(refused.returncode, 0)
+        for path in (prefix, prefix / "bin", prefix / "share"):
+            self.assertIn(f"{path} (mode 0775)", refused.stderr)
+        self.assertNotIn("unrelated", refused.stderr)
+        self.assertIn("umask 002", refused.stderr)
+        self.assertIn("Nothing was changed.", refused.stderr)
+        self.assertIn(f"chmod go-w {prefix} {prefix / 'bin'} {prefix / 'share'}", refused.stderr)
+        self.assertFalse((prefix / ".kettle-update.lock").exists())
+        self.assertFalse((prefix / "bin/kettle").exists())
+
+        for path in (prefix, prefix / "bin", prefix / "share"):
+            path.chmod(0o755)
+        # An unrelated group-writable sibling must not block installation.
+        self.assertEqual(self.run_installer().returncode, 0)
+
+        # World-writable directories report their mode without the umask-002 note,
+        # and uninstall reports the same remedy before removing anything.
+        (prefix / "bin").chmod(0o777)
+        uninstall_refused = self.run_installer("--uninstall")
+        self.assertNotEqual(uninstall_refused.returncode, 0)
+        self.assertIn(f"{prefix / 'bin'} (mode 0777)", uninstall_refused.stderr)
+        self.assertNotIn("umask 002", uninstall_refused.stderr)
+        self.assertIn("Nothing was removed.", uninstall_refused.stderr)
+        self.assertIn(f"chmod go-w {prefix / 'bin'}", uninstall_refused.stderr)
+        self.assertTrue((prefix / "bin/kettle").exists())
+
+        (prefix / "bin").chmod(0o755)
+        self.assertEqual(self.run_installer("--uninstall").returncode, 0)
+
+        # A symlink at bin fails preflight cleanly before creating anything.
+        sym_prefix = self.root / "sym-bin"
+        sym_prefix.mkdir(mode=0o755)
+        target = self.root / "sym-target"
+        target.mkdir(mode=0o755)
+        (sym_prefix / "bin").symlink_to(target)
+        self.prefix = sym_prefix
+        sym_refused = self.run_installer()
+        self.assertNotEqual(sym_refused.returncode, 0)
+        self.assertIn(f"{sym_prefix / 'bin'} is a symlink or not a directory", sym_refused.stderr)
+        self.assertFalse((sym_prefix / ".kettle-update.lock").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

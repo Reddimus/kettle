@@ -1069,6 +1069,47 @@ fi
         )
         self.assertFalse((self.root / "prefix").exists())
 
+    def test_group_writable_target_directories_fail_before_downloading(self):
+        prefix = self.root / "prefix"
+        prefix.mkdir(mode=0o755)
+        prefix.chmod(0o700)
+        for rel in ("bin", "share", "share/unrelated"):
+            directory = prefix / rel
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o775)
+        archive = self._archive(include_manifest=True)
+
+        refused = self._run(archive, version="v3.1.1", signed=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(
+            self.curl_log.exists(),
+            "unsafe install directories must refuse before making any network request",
+        )
+        self.assertIn(f"{prefix / 'bin'} (mode 0775)", refused.stderr)
+        self.assertIn(f"{prefix / 'share'} (mode 0775)", refused.stderr)
+        self.assertNotIn("unrelated", refused.stderr)
+        self.assertIn("Nothing was downloaded or changed.", refused.stderr)
+        self.assertIn(f"chmod go-w {prefix / 'bin'} {prefix / 'share'}", refused.stderr)
+
+        (prefix / "bin").chmod(0o755)
+        (prefix / "share").chmod(0o755)
+        ok = self._run(archive, version="v3.1.1", signed=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertTrue((prefix / "bin/kettle").is_file())
+
+    def test_installer_failure_keeps_stdout_and_stderr_ordered(self):
+        prefix = self.root / "prefix"
+        (prefix / "bin").mkdir(parents=True, mode=0o755)
+        prefix.chmod(0o755)
+        (prefix / "bin").chmod(0o755)
+        (prefix / "bin/kettle").write_bytes(b"foreign-binary")
+        archive = self._archive(include_manifest=True)
+
+        refused = self._run(archive, version="v3.1.1", signed=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(f"Installing into {prefix}", refused.stdout)
+        self.assertIn("refusing to overwrite an unrecorded path: bin/kettle", refused.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

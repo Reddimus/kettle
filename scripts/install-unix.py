@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import sys
 from typing import Any, Dict, Iterator, List, NoReturn, Optional, Sequence, Tuple
@@ -132,14 +133,168 @@ def _validate_directory(metadata: os.stat_result, path: str, *, final: bool) -> 
     effective_uid = os.geteuid()
     if metadata.st_uid not in ({0} if effective_uid == 0 else {0, effective_uid}):
         _fail(f"install path component has an untrusted owner: {path}")
-    writable_by_others = stat.S_IMODE(metadata.st_mode) & 0o022
+    mode = stat.S_IMODE(metadata.st_mode)
     trusted_sticky_ancestor = (
         not final
         and metadata.st_uid == 0
         and bool(metadata.st_mode & stat.S_ISVTX)
     )
-    if writable_by_others and not trusted_sticky_ancestor:
-        _fail(f"install path component is group/other writable: {path}")
+    if (mode & 0o022) and not trusted_sticky_ancestor:
+        _fail(f"install path component is group/other writable (mode {mode:04o}): {path}")
+
+
+def _preflight_directories(
+    prefix: str,
+    relative_dirs: Sequence[str],
+    *,
+    outcome: str = "Nothing was changed.",
+    retry: str = "and run the installer again",
+) -> None:
+    """Refuse unsafe existing prefix or destination directories in one pass.
+
+    Walks existing components read-only with O_NOFOLLOW so every offending
+    directory is reported together with its mode and exact `chmod go-w` command
+    before anything on disk is created or changed. The open/write paths still
+    enforce the same checks as defense-in-depth.
+    """
+    parts = _absolute_parts(prefix, "directory")
+    effective_uid = os.geteuid()
+    prefix_trusted_uids = {0} if effective_uid == 0 else {0, effective_uid}
+    non_dirs: Dict[str, str] = {}
+    writable: Dict[str, Tuple[int, int]] = {}
+    foreign: Dict[str, int] = {}
+    unreadable: Dict[str, str] = {}
+
+    prefix_fd: Optional[int] = None
+    current_fd = os.open("/", DIRECTORY_FLAGS)
+    current_text = ""
+    try:
+        completed = True
+        for index, component in enumerate(parts):
+            current_text += "/" + component
+            final = index == len(parts) - 1
+            try:
+                next_fd = os.open(component, DIRECTORY_FLAGS, dir_fd=current_fd)
+            except FileNotFoundError:
+                completed = False
+                break
+            except OSError as error:
+                completed = False
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    non_dirs[current_text] = "is a symlink or not a directory"
+                else:
+                    unreadable[current_text] = error.strerror or str(error)
+                break
+            metadata = os.fstat(next_fd)
+            mode = stat.S_IMODE(metadata.st_mode)
+            if not stat.S_ISDIR(metadata.st_mode):
+                non_dirs[current_text] = "is not a directory"
+            elif metadata.st_uid not in prefix_trusted_uids:
+                foreign[current_text] = metadata.st_uid
+            else:
+                trusted_sticky_ancestor = (
+                    not final
+                    and metadata.st_uid == 0
+                    and bool(metadata.st_mode & stat.S_ISVTX)
+                )
+                if (mode & 0o022) and not trusted_sticky_ancestor:
+                    writable[current_text] = (mode, metadata.st_uid)
+            os.close(current_fd)
+            current_fd = next_fd
+        if completed:
+            prefix_fd = current_fd
+            current_fd = -1
+    finally:
+        if current_fd >= 0:
+            os.close(current_fd)
+
+    if prefix_fd is not None:
+        dir_fds: Dict[str, Optional[int]] = {"": prefix_fd}
+        try:
+            ordered = sorted(set(relative_dirs), key=lambda item: (item.count("/"), item))
+            for relative in ordered:
+                rel_parts = _relative_parts(relative)
+                for depth in range(1, len(rel_parts) + 1):
+                    rel = "/".join(rel_parts[:depth])
+                    if rel in dir_fds:
+                        continue
+                    parent_rel = "/".join(rel_parts[: depth - 1])
+                    parent_fd = dir_fds.get(parent_rel)
+                    if parent_fd is None:
+                        dir_fds[rel] = None
+                        continue
+                    full_path = f"{prefix}/{rel}"
+                    try:
+                        next_fd = os.open(rel_parts[depth - 1], DIRECTORY_FLAGS, dir_fd=parent_fd)
+                    except FileNotFoundError:
+                        dir_fds[rel] = None
+                        continue
+                    except OSError as error:
+                        dir_fds[rel] = None
+                        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                            non_dirs[full_path] = "is a symlink or not a directory"
+                        else:
+                            unreadable[full_path] = error.strerror or str(error)
+                        continue
+                    dir_fds[rel] = next_fd
+                    metadata = os.fstat(next_fd)
+                    mode = stat.S_IMODE(metadata.st_mode)
+                    if not stat.S_ISDIR(metadata.st_mode):
+                        non_dirs[full_path] = "is not a directory"
+                    elif metadata.st_uid != effective_uid:
+                        foreign[full_path] = metadata.st_uid
+                    elif mode & 0o022:
+                        writable[full_path] = (mode, metadata.st_uid)
+        finally:
+            for handle in dir_fds.values():
+                if handle is not None:
+                    os.close(handle)
+
+    problems: List[str] = []
+    for path, reason in non_dirs.items():
+        problems.append(f"{path} {reason}")
+    for path, reason in unreadable.items():
+        problems.append(f"{path} cannot be checked ({reason})")
+    if writable:
+        listed = ", ".join(f"{path} (mode {mode:04o})" for path, (mode, _) in writable.items())
+        verb = "is" if len(writable) == 1 else "are"
+        possessive = "its" if len(writable) == 1 else "their"
+        problems.append(f"{listed} {verb} writable by {possessive} group or by other users")
+    if foreign:
+        listed = ", ".join(f"{path} (uid {uid})" for path, uid in foreign.items())
+        verb = "is" if len(foreign) == 1 else "are"
+        problems.append(f"{listed} {verb} owned by another user")
+    if not problems:
+        return
+
+    message = f"{'; '.join(problems)}. {outcome}"
+    chmod_paths = [
+        path
+        for path, (_, uid) in writable.items()
+        if uid == effective_uid or effective_uid == 0
+    ]
+    admin_paths = [
+        path
+        for path, (_, uid) in writable.items()
+        if uid != effective_uid and effective_uid != 0
+    ]
+    if chmod_paths:
+        quoted = " ".join(shlex.quote(path) for path in chmod_paths)
+        if any(
+            (mode & 0o020) and not (mode & 0o002)
+            for path, (mode, _) in writable.items()
+            if path in chmod_paths
+        ):
+            message += " Linux's default umask 002 often leaves directories group-writable."
+        message += f" Remove that access with `chmod go-w {quoted}` {retry}."
+    if admin_paths:
+        quoted = " ".join(shlex.quote(path) for path in admin_paths)
+        message += (
+            f" Directories owned by another account ({quoted}) must have group/other "
+            "write removed by their owner or root, or install into a different prefix "
+            "with --prefix / KETTLE_PREFIX."
+        )
+    _fail(message)
 
 
 def _open_absolute_directory(
@@ -210,8 +365,13 @@ def _open_relative_directory(
             metadata = os.fstat(next_fd)
             if metadata.st_uid != os.geteuid():
                 _fail(f"managed directory has an unexpected owner: {relative}")
-            if not stat.S_ISDIR(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) & 0o022:
-                _fail(f"managed directory has an unsafe type or mode: {relative}")
+            if not stat.S_ISDIR(metadata.st_mode):
+                _fail(f"managed directory is not a directory: {relative}")
+            mode = stat.S_IMODE(metadata.st_mode)
+            if mode & 0o022:
+                _fail(
+                    f"managed directory is group/other writable (mode {mode:04o}): {relative}"
+                )
             os.close(current_fd)
             current_fd = next_fd
         return current_fd
@@ -1198,7 +1358,6 @@ def _install(arguments: argparse.Namespace) -> None:
     _absolute_parts(prefix, "install prefix")
     if arguments.record_dir:
         _absolute_parts(arguments.record_dir, "recording directory")
-        _secure_record_directory(arguments.record_dir)
 
     specs: List[Dict[str, Any]] = []
     seen = set()
@@ -1262,6 +1421,11 @@ def _install(arguments: argparse.Namespace) -> None:
     if len(planned_parents) > MAX_ENTRIES:
         _fail("installer directory plan exceeds its bounded limit")
 
+    _preflight_directories(prefix, sorted(planned_parents))
+    if arguments.record_dir:
+        _preflight_directories(arguments.record_dir, ())
+        _secure_record_directory(arguments.record_dir)
+
     root_fd = _open_absolute_directory(prefix, create=True)
     try:
         with _update_lock(root_fd):
@@ -1318,6 +1482,20 @@ def _install(arguments: argparse.Namespace) -> None:
                 old_files: Dict[str, Dict[str, Any]] = {}
                 owned_directories: Dict[str, int] = {}
             else:
+                existing_dirs = {
+                    directory["path"]
+                    for directory in existing["directories"]
+                    if directory["path"] not in update_gone_directories
+                }
+                for record in existing["files"]:
+                    if record["path"] in update_gone:
+                        continue
+                    parts = _relative_parts(record["path"])
+                    for index in range(1, len(parts)):
+                        existing_dirs.add("/".join(parts[:index]))
+                extra_dirs = sorted(existing_dirs.difference(planned_parents))
+                if extra_dirs:
+                    _preflight_directories(prefix, extra_dirs)
                 for directory in existing["directories"]:
                     if directory["path"] in update_gone_directories:
                         continue
@@ -1505,8 +1683,24 @@ def _remove_recorded_directory(root_fd: int, relative: str) -> None:
         os.close(parent)
 
 
+def _manifest_directories(manifest: Dict[str, Any]) -> List[str]:
+    directories = {record["path"] for record in manifest["directories"]}
+    for record in manifest["files"]:
+        parts = _relative_parts(record["path"])
+        for index in range(1, len(parts)):
+            directories.add("/".join(parts[:index]))
+    return sorted(directories)
+
+
 def _uninstall(arguments: argparse.Namespace) -> None:
     prefix = arguments.prefix
+    _absolute_parts(prefix, "install prefix")
+    _preflight_directories(
+        prefix,
+        ("share", "share/kettle"),
+        outcome="Nothing was removed.",
+        retry="and run the uninstaller again",
+    )
     root_fd = _open_absolute_directory(prefix, create=False)
     try:
         with _update_lock(root_fd) as lock:
@@ -1523,6 +1717,12 @@ def _uninstall(arguments: argparse.Namespace) -> None:
                         "no Kettle install provenance was found; refusing to guess which "
                         "paths belong to this installation"
                     )
+                _preflight_directories(
+                    prefix,
+                    _manifest_directories(manifest),
+                    outcome="Nothing was removed.",
+                    retry="and run the uninstaller again",
+                )
                 pending = _read_pending(root_fd, prefix)
                 for directory in manifest["directories"]:
                     _verify_directory(root_fd, directory)
@@ -1539,6 +1739,13 @@ def _uninstall(arguments: argparse.Namespace) -> None:
                 if len(encoded) > MAX_MANIFEST_BYTES:
                     _fail("uninstall journal exceeds its bounded size")
                 _publish_bytes(root_fd, UNINSTALL_RELATIVE, encoded, 0o600, {})
+            else:
+                _preflight_directories(
+                    prefix,
+                    _manifest_directories(journal),
+                    outcome="Nothing was removed.",
+                    retry="and run the uninstaller again",
+                )
             # Missing journaled objects have already been removed. Every remaining
             # object must still prove its identity before any deletion resumes.
             for directory in journal["directories"]:

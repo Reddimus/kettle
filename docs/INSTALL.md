@@ -40,8 +40,12 @@ curl -fsSL https://raw.githubusercontent.com/Reddimus/kettle/main/scripts/instal
 
 You can combine `KETTLE_PREFIX` and `KETTLE_VERSION`. The installer verifies
 current releases against the signed manifest before extraction. It refuses
-unsafe paths, changed managed files and package-manager collisions. Review and
-move conflicting files aside before retrying; do not overwrite an unknown tree.
+unsafe paths, changed managed files and package-manager collisions. On Linux
+distributions with a default `umask 002` (such as Ubuntu or Fedora), existing
+group-writable destination directories under `~/.local` (for example
+`~/.local/bin` at mode `0775`) are refused before downloading with the exact
+`chmod go-w` command to remove group/other write access. Review and move
+conflicting files aside before retrying; do not overwrite an unknown tree.
 See [Updates](UPDATES.md) for the verification and recovery rules.
 
 ### From a downloaded release tarball

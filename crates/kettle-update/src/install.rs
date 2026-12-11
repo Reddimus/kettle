@@ -1670,7 +1670,14 @@ fn prepare_update_transaction(
     recover_transaction(&install.prefix)?;
     #[cfg(target_os = "linux")]
     {
-        let _ = read_linux_install_provenance(&install.prefix)?;
+        if let Err(error) = read_linux_install_provenance(&install.prefix) {
+            require_trusted_install_directories(
+                &install.prefix,
+                &expected_linux_destinations(),
+                NOTHING_DOWNLOADED_OR_CHANGED,
+            )?;
+            return Err(error);
+        }
         require_trusted_install_directories(
             &install.prefix,
             &expected_linux_destinations(),
@@ -9798,6 +9805,22 @@ mod tests {
             prepare_update_transaction(&install, &running),
             Err(UpdateError::UnsafeInstallDirectory(_))
         ));
+
+        // Even when `share/kettle` itself is group-writable (blocking
+        // provenance anchoring), preflight still reports UnsafeInstallDirectory
+        // with `chmod go-w` rather than misreporting an unmanaged install.
+        let kettle_dir = prefix.join("share/kettle");
+        fs::set_permissions(&kettle_dir, fs::Permissions::from_mode(0o775)).unwrap();
+        let err = prepare_update_transaction(&install, &running).unwrap_err();
+        let UpdateError::UnsafeInstallDirectory(provenance_msg) = &err else {
+            panic!("expected UnsafeInstallDirectory for 0775 share/kettle, got: {err}");
+        };
+        assert!(
+            provenance_msg.contains(&kettle_dir.display().to_string())
+                && provenance_msg.contains("chmod go-w"),
+            "{provenance_msg}"
+        );
+        fs::set_permissions(&kettle_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
         for directory in ["share/doc", "share/doc/kettle"] {
             fs::set_permissions(prefix.join(directory), fs::Permissions::from_mode(0o755)).unwrap();
