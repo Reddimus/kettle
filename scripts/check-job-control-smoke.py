@@ -276,6 +276,28 @@ def wait_until(check, label: str, timeout: float = 10):
     raise RuntimeError(f"timed out waiting for {label}")
 
 
+def codex_editor_ready(screen_text: str) -> bool:
+    if re.search(r"(?:model|directory):\s+loading", screen_text):
+        return False
+    footer = "\n".join(screen_text.rstrip().splitlines()[-4:])
+    return (
+        "for agents" in footer
+        or "context left" in footer
+        or "/model to change" in screen_text
+    )
+
+
+def wait_for_codex_editor_ready(read_screen, timeout: float = 10.0) -> bool:
+    # Fall through after the bound so custom or older footers still run Ctrl+G.
+    deadline = time.monotonic() + timeout
+    while True:
+        if codex_editor_ready(read_screen()):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 @contextlib.contextmanager
 def failure_evidence(live, out: Path):
     try:
@@ -516,6 +538,8 @@ def run(args) -> Path:
 
         ready(0)
         if args.external_editor:
+            # Codex accepts composer typing before startup binds editor shortcuts.
+            wait_for_codex_editor_ready(screen)
             keys("ctrl+g")
             wait_until(
                 lambda: "EDITOR_PROBE" in screen(), "external editor draft handoff"
