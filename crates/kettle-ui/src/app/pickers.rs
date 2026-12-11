@@ -2286,13 +2286,22 @@ impl App {
         ws: &mut WindowState,
         event: PickerPointer,
         event_loop: Option<&ActiveEventLoop>,
+        precomputed: Option<&ContextMenu>,
     ) -> bool {
         if ws.context_menu.is_some() {
             return false;
         }
         let cell = self.menu_layout_cell(ws);
-        let Some(menu) = self.picker_menu(ws) else {
-            return false;
+        let owned;
+        let menu = match precomputed {
+            Some(menu) => menu,
+            None => {
+                let Some(built) = self.picker_menu(ws) else {
+                    return false;
+                };
+                owned = built;
+                &owned
+            }
         };
         if matches!(event, PickerPointer::Press) {
             let scale = ws
@@ -2300,7 +2309,7 @@ impl App {
                 .as_ref()
                 .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
             let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
-            if let Some(sb) = kettle_render::picker_scrollbar_geometry(&menu, cell, scale)
+            if let Some(sb) = kettle_render::picker_scrollbar_geometry(menu, cell, scale)
                 && rect_contains(sb.hit_track, px, py)
             {
                 let on_thumb = py >= sb.thumb.1 && py <= sb.thumb.1 + sb.thumb.3;
@@ -2312,7 +2321,7 @@ impl App {
                 ws.picker_scrollbar_drag = Some(grab_offset);
                 if !on_thumb {
                     let offset = kettle_render::picker_scrollbar_offset_for_y(&sb, py, grab_offset);
-                    apply_picker_scrollbar_offset(ws, &self.cfg, &menu, cell.1, offset);
+                    apply_picker_scrollbar_offset(ws, &self.cfg, menu, cell.1, offset);
                 } else if let Some(window) = &ws.window {
                     window.request_redraw();
                 }
@@ -2324,7 +2333,7 @@ impl App {
         if matches!(event, PickerPointer::Hover) {
             let hovered = ws
                 .native_pointer
-                .and_then(|_| theme_footer_hover(&menu, &self.ui_text, cell, ws.cursor));
+                .and_then(|_| theme_footer_hover(menu, &self.ui_text, cell, ws.cursor));
             if hovered != ws.picker_view.footer_hover {
                 ws.picker_view.footer_hover = hovered;
                 if let Some(window) = &ws.window {
@@ -2333,7 +2342,7 @@ impl App {
             }
         }
         if matches!(event, PickerPointer::Press)
-            && let Some(press) = theme_footer_press(&menu, &self.ui_text, cell, ws.cursor)
+            && let Some(press) = theme_footer_press(menu, &self.ui_text, cell, ws.cursor)
         {
             match press {
                 FooterPress::Contrast => self.step_picker_contrast(ws),
@@ -2343,8 +2352,8 @@ impl App {
             return true;
         }
         let activate = matches!(event, PickerPointer::Press)
-            && picker_result_row(&menu, cell.1, (ws.cursor.x, ws.cursor.y)).is_some();
-        let handled = apply_picker_pointer(ws, &self.cfg, &menu, cell.1, event);
+            && picker_result_row(menu, cell.1, (ws.cursor.x, ws.cursor.y)).is_some();
+        let handled = apply_picker_pointer(ws, &self.cfg, menu, cell.1, event);
         if handled
             && activate
             && let Some(event_loop) = event_loop

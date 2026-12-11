@@ -1493,6 +1493,9 @@ pub(crate) struct WindowState {
     /// cwd).
     pub(crate) links_scan_key: Option<LinksScanKey>,
     pub(crate) link_hover_key: Option<LinksScanKey>,
+    /// Link group currently hovered on the last presented frame, so `CursorMoved`
+    /// only redraws when link hover actually enters, switches, or leaves a link.
+    pub(crate) hovered_link_group: Option<usize>,
     /// The buttons whose press a pane's program received, each with that
     /// pane, until its one release goes there too.
     pub(crate) held_buttons: crate::held_buttons::HeldButtons,
@@ -2288,6 +2291,7 @@ impl WindowState {
             divider_click: None,
             links_scan_key: None,
             link_hover_key: None,
+            hovered_link_group: None,
             held_buttons: crate::held_buttons::HeldButtons::default(),
             last_mouse_cell: None,
             links: Vec::new(),

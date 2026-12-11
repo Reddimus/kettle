@@ -7,6 +7,17 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Fixed
+
+- Sweeping the pointer rapidly across cascading context-menu submenus no longer
+  freezes the highlight or leaves stale submenus behind for 150–400 ms.
+  Vertical motion across parent rows updates the highlight and closes the prior
+  submenu at once while preserving diagonal aim into an open submenu, and
+  crossing a divider no longer resets the switch timer.
+- Pointer motion over context menus, pickers, Settings, confirmation dialogs,
+  and terminals with visible links avoids redundant overlay rebuilds, snapshot
+  recaptures, and unchanged-hover redraws.
+
 ## [6.1.0] — 2026-12-10
 
 ### Added

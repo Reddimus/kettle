@@ -1719,11 +1719,11 @@ fn settings_hover_follows_the_pointer_and_leaves_the_focus_alone() {
     let flat: String = src.split_whitespace().collect();
     for needle in [
         "letsettings_overlay=self.settings_overlay_projection(ws).map(|mutset|{set.hover=self.settings_hover(ws,&set);set});",
-        "self.update_search_hover(ws);self.track_settings_hover(ws);",
+        "self.update_search_hover(ws);letsettings_hover=self.track_settings_hover(ws);",
         "ws.native_pointer=None;ws.card_hover=None;",
         "letpointer=ws.native_pointer.filter(|_|settings_hover_shows(ws))?;",
         "ws.settings_hover=overlay.settings.as_ref().filter(|_|!overlay.motion.settings.closing).and_then(|set|set.hover);",
-        "ifhover!=ws.settings_hover&&letSome(window)=&ws.window{window.request_redraw();}",
+        "ifhover!=ws.settings_hover{ws.reuse_pane_snapshots_once=true;ifletSome(window)=&ws.window{window.request_redraw();}}",
     ] {
         assert!(flat.contains(needle), "missing: {needle}");
     }

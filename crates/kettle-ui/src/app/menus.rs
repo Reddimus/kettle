@@ -926,15 +926,15 @@ impl App {
     /// complete row fits beside the line, the menu closes.
     pub(super) fn place_context_menu_at_line(&self, ws: &mut WindowState, anchor: MenuAnchor) {
         ws.context_menu_session.root_max_h = None;
-        let root = ws
+        let geometry = ws
             .context_menu
             .as_ref()
-            .map(|menu| menu.drill_stack.first().map(ContextMenuLevel::as_state));
-        let geometry = match &root {
-            Some(Some(level)) => self.context_menu_level_geometry(ws, level, true),
-            Some(None) => self.context_menu_geometry(ws),
-            None => None,
-        };
+            .and_then(|menu| match menu.drill_stack.first() {
+                Some(level) => {
+                    self.context_menu_level_geometry(ws, &level.items, None, level.anchor, true)
+                }
+                None => self.context_menu_geometry(ws),
+            });
         let Some((_, panel)) = geometry else {
             return;
         };
@@ -1394,37 +1394,20 @@ impl App {
         }
     }
 
-    /// Return the row index under the cursor when the context menu
-    /// is open, `None` if the cursor is outside the panel OR landed
-    /// on a separator. Thin wrapper around the pure `find_menu_row_y`
-    /// helper so the row-walk is unit-testable without standing up an
-    /// App. Used by `update_menu_highlight_from_cursor` on every
-    /// `CursorMoved` so the highlight tracks the pointer the way every
-    /// desktop menu does (GTK / macOS NSMenu / Windows).
-    pub(super) fn menu_row_at_cursor(&self, ws: &WindowState) -> Option<usize> {
-        let menu = ws.context_menu.as_ref()?;
-        let geometry = self.context_menu_geometry(ws)?;
-        let (_, ch) = self.menu_cell(ws);
-        context_menu_row_at(
-            &menu.items,
-            menu.scroll_offset,
-            geometry,
-            (ws.cursor.x as f32, ws.cursor.y as f32),
-            kettle_render::menu::row_height(ch),
-        )
-    }
-
     /// Move the menu's hover to whatever the cursor is over right now
     /// (`menu_pointer_moved` decides what that lights). Called from
     /// `CursorMoved`. Requests a redraw only when the hover changed
     /// something, so sub-pixel motion does not churn the GPU.
     pub(super) fn update_menu_highlight_from_cursor(&mut self, ws: &mut WindowState) {
         ws.context_menu_session.pointer.moved_in_window();
-        if let Some(delta) = self.context_menu_scroll_edge(ws) {
+        let panels = self.context_menu_panels(ws);
+        if let Some(&active) = panels.last()
+            && let Some(delta) =
+                self.context_menu_scroll_edge_in(ws, ((active.0, active.1), (active.2, active.3)))
+        {
             self.scroll_context_menu(ws, delta);
             return;
         }
-        let panels = self.context_menu_panels(ws);
         let hit = self.context_menu_pointer_hit(ws, &panels);
         let at = (ws.cursor.x as f32, ws.cursor.y as f32);
         let Some(menu) = ws.context_menu.as_mut() else {
@@ -1525,29 +1508,61 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(depth, parent)| {
-                self.context_menu_level_geometry(ws, &parent.as_state(), depth == 0)
+                self.context_menu_level_geometry(ws, &parent.items, None, parent.anchor, depth == 0)
             })
             .chain(self.context_menu_geometry(ws))
             .map(rect)
             .collect()
     }
 
-    /// What the cursor is over in the open menu, given its `panels`.
+    /// What the cursor is over in the open menu, given its precomputed `panels`.
     fn context_menu_pointer_hit(
         &self,
         ws: &WindowState,
         panels: &[kettle_render::Rect4],
     ) -> MenuHit {
+        let Some(menu) = ws.context_menu.as_ref() else {
+            return MenuHit::Outside;
+        };
         let (x, y) = (ws.cursor.x as f32, ws.cursor.y as f32);
-        if let Some(index) = self.menu_row_at_cursor(ws) {
-            MenuHit::Row(index)
-        } else if let Some((depth, index)) = self.parent_menu_row_at_cursor(ws) {
-            MenuHit::ParentRow { depth, index }
-        } else if panels.iter().any(|panel| rect_contains(*panel, x, y)) {
-            MenuHit::Panel
-        } else {
-            MenuHit::Outside
+        let (_, ch) = self.menu_cell(ws);
+        let row_h = kettle_render::menu::row_height(ch);
+        if let Some(&active) = panels.last()
+            && rect_contains(active, x, y)
+        {
+            return context_menu_row_at(
+                &menu.items,
+                menu.scroll_offset,
+                ((active.0, active.1), (active.2, active.3)),
+                (x, y),
+                row_h,
+            )
+            .map_or(MenuHit::Panel, MenuHit::Row);
         }
+        let parent_panels = panels
+            .len()
+            .checked_sub(1)
+            .map_or(&[][..], |n| &panels[..n]);
+        for (depth, (parent, &panel)) in menu
+            .drill_stack
+            .iter()
+            .zip(parent_panels.iter())
+            .enumerate()
+            .rev()
+        {
+            if !rect_contains(panel, x, y) {
+                continue;
+            }
+            return context_menu_row_at(
+                &parent.items,
+                parent.scroll_offset,
+                ((panel.0, panel.1), (panel.2, panel.3)),
+                (x, y),
+                row_h,
+            )
+            .map_or(MenuHit::Panel, |index| MenuHit::ParentRow { depth, index });
+        }
+        MenuHit::Outside
     }
 
     /// Dispatch one resolved context-menu selection. The single sink for
@@ -1710,8 +1725,16 @@ impl App {
     }
 
     pub(super) fn context_menu_scroll_edge(&self, ws: &WindowState) -> Option<isize> {
+        let geometry = self.context_menu_geometry(ws)?;
+        self.context_menu_scroll_edge_in(ws, geometry)
+    }
+
+    fn context_menu_scroll_edge_in(
+        &self,
+        ws: &WindowState,
+        ((x, y), (w, h)): ((f32, f32), (f32, f32)),
+    ) -> Option<isize> {
         let menu = ws.context_menu.as_ref()?;
-        let ((x, y), (w, h)) = self.context_menu_geometry(ws)?;
         let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
         if px < x || px >= x + w || py < y || py >= y + h {
             return None;
@@ -1765,23 +1788,31 @@ impl App {
         ws: &WindowState,
     ) -> Option<((f32, f32), (f32, f32))> {
         let menu = ws.context_menu.as_ref()?;
-        self.context_menu_level_geometry(ws, menu, menu.drill_stack.is_empty())
+        self.context_menu_level_geometry(
+            ws,
+            &menu.items,
+            None,
+            menu.anchor,
+            menu.drill_stack.is_empty(),
+        )
     }
 
     /// One level's geometry; `root` is the menu's own panel, which may be
-    /// held shorter (`ContextMenuSession::root_max_h`).
+    /// held shorter (`ContextMenuSession::root_max_h`). Callers that already
+    /// resolved `hints` pass them to avoid a second keybind pass.
     fn context_menu_level_geometry(
         &self,
         ws: &WindowState,
-        menu: &ContextMenuState,
+        items: &[ContextMenuItem],
+        hints: Option<&[String]>,
+        anchor: (f32, f32),
         root: bool,
     ) -> Option<((f32, f32), (f32, f32))> {
         let (cw, ch) = self.menu_layout_cell(ws);
         let row_h = kettle_render::menu::row_height(ch);
         let sep_h = kettle_render::menu::SEP_H;
         // Natural height: sum every row + separator.
-        let natural_h: f32 = menu
-            .items
+        let natural_h: f32 = items
             .iter()
             .map(|it| match it {
                 ContextMenuItem::Separator => sep_h,
@@ -1812,9 +1843,15 @@ impl App {
         // Dropdown parity: include the right-aligned hint budget —
         // kept in lockstep with `show_context_menu` and the renderer's
         // `menu_row_chars`.
-        let hints = self.menu_item_hints(&menu.items);
-        let max_columns = menu
-            .items
+        let owned;
+        let hints = match hints {
+            Some(hints) => hints,
+            None => {
+                owned = self.menu_item_hints(items);
+                &owned
+            }
+        };
+        let max_columns = items
             .iter()
             .zip(hints.iter())
             .map(|(item, hint)| context_menu_item_columns(item, hint))
@@ -1823,7 +1860,7 @@ impl App {
         let natural_w = kettle_render::menu::panel_width(max_columns, cw);
         let (panel_w, panel_h) =
             clamp_context_menu_panel((natural_w, panel_h), (surface_w, surface_h));
-        Some((menu.anchor, (panel_w, panel_h)))
+        Some((anchor, (panel_w, panel_h)))
     }
 
     /// Keep an already-open menu reachable when a resize or DPI transition
@@ -1844,8 +1881,13 @@ impl App {
                     .iter()
                     .enumerate()
                     .filter_map(|(depth, parent)| {
-                        let (_, panel) =
-                            self.context_menu_level_geometry(ws, &parent.as_state(), depth == 0)?;
+                        let (_, panel) = self.context_menu_level_geometry(
+                            ws,
+                            &parent.items,
+                            None,
+                            parent.anchor,
+                            depth == 0,
+                        )?;
                         let anchor = scale_context_menu_anchor(
                             parent.anchor,
                             parent.anchor_scale,
@@ -1896,7 +1938,14 @@ impl App {
     /// actions so the renderer stays Action-agnostic.
     pub(super) fn context_menu_overlay(&self, ws: &WindowState) -> Option<ContextMenu> {
         let menu = ws.context_menu.as_ref()?;
-        let mut overlay = self.context_menu_level_overlay(ws, menu, menu.drill_stack.is_empty())?;
+        let mut overlay = self.context_menu_level_overlay(
+            ws,
+            &menu.items,
+            menu.anchor,
+            menu.highlight,
+            menu.scroll_offset,
+            menu.drill_stack.is_empty(),
+        )?;
         overlay.highlight = menu_shown_highlight(menu, &ws.context_menu_session.pointer);
         Some(overlay)
     }
@@ -1904,34 +1953,36 @@ impl App {
     fn context_menu_level_overlay(
         &self,
         ws: &WindowState,
-        menu: &ContextMenuState,
+        items: &[ContextMenuItem],
+        anchor: (f32, f32),
+        highlight: usize,
+        scroll_offset: usize,
         root: bool,
     ) -> Option<ContextMenu> {
         // Dropdown parity: per-row shortcut hints from the LIVE keybind
-        // map (computed per frame; the map only changes on reload).
-        let hints = self.menu_item_hints(&menu.items);
-        let mut rows: Vec<ContextMenuRow> = menu
-            .items
+        // map (computed once per level and shared by geometry and rows).
+        let hints = self.menu_item_hints(items);
+        // Terminator menu UX: pass through the scroll state + clamped panel
+        // geometry the renderer needs to draw only the visible slice.
+        let (panel_w_clamped, panel_h_clamped) = self
+            .context_menu_level_geometry(ws, items, Some(&hints), anchor, root)
+            .map(|(_, panel)| panel)
+            .unwrap_or((0.0, 0.0));
+        let mut rows: Vec<ContextMenuRow> = items
             .iter()
             .zip(hints)
             .map(|(it, hint)| context_menu_row(it, hint))
             .collect();
-        // Terminator menu UX: pass through the scroll state + clamped panel
-        // geometry the renderer needs to draw only the visible slice.
-        let (panel_w_clamped, panel_h_clamped) = self
-            .context_menu_level_geometry(ws, menu, root)
-            .map(|(_, panel)| panel)
-            .unwrap_or((0.0, 0.0));
         let cell_w = self.overlay_text_cell_width(ws);
         let max_row_columns = kettle_render::menu::panel_columns(panel_w_clamped, cell_w);
         for row in &mut rows {
             fit_context_menu_row(row, max_row_columns);
         }
         Some(ContextMenu {
-            anchor: menu.anchor,
+            anchor,
             rows,
-            highlight: menu.highlight,
-            scroll_offset: menu.scroll_offset,
+            highlight,
+            scroll_offset,
             panel_w_clamped,
             panel_h_clamped,
             a11y_label: ws
@@ -1953,7 +2004,14 @@ impl App {
                     .iter()
                     .enumerate()
                     .filter_map(|(depth, parent)| {
-                        self.context_menu_level_overlay(ws, &parent.as_state(), depth == 0)
+                        self.context_menu_level_overlay(
+                            ws,
+                            &parent.items,
+                            parent.anchor,
+                            parent.highlight,
+                            parent.scroll_offset,
+                            depth == 0,
+                        )
                     })
                     .collect()
             })
@@ -1995,37 +2053,6 @@ impl App {
         }
         self.reclamp_context_menu(ws, (surface.0 as f32, surface.1 as f32));
         ws.accessibility_pending = true;
-    }
-
-    fn parent_menu_row_at_cursor(&self, ws: &WindowState) -> Option<(usize, usize)> {
-        let menu = ws.context_menu.as_ref()?;
-        let (px, py) = (ws.cursor.x as f32, ws.cursor.y as f32);
-        if let Some(((x, y), (w, h))) = self.context_menu_geometry(ws)
-            && px >= x
-            && px < x + w
-            && py >= y
-            && py < y + h
-        {
-            return None;
-        }
-        let (_, ch) = self.menu_cell(ws);
-        let row_h = kettle_render::menu::row_height(ch);
-        for (depth, parent) in menu.drill_stack.iter().enumerate().rev() {
-            let ((x, y), (w, h)) =
-                self.context_menu_level_geometry(ws, &parent.as_state(), depth == 0)?;
-            if px < x || px >= x + w || py < y || py >= y + h {
-                continue;
-            }
-            return context_menu_row_at(
-                &parent.items,
-                parent.scroll_offset,
-                ((x, y), (w, h)),
-                (px, py),
-                row_h,
-            )
-            .map(|index| (depth, index));
-        }
-        None
     }
 
     /// Esc / `h` semantics: pop a drilled-in submenu back to its parent, or
@@ -3758,22 +3785,6 @@ pub(super) fn grouped_terminal_menu(
         }
     }
     primary
-}
-
-impl ContextMenuLevel {
-    pub(super) fn as_state(&self) -> ContextMenuState {
-        ContextMenuState {
-            origin: crate::app::MenuOrigin::Other,
-            anchor: self.anchor,
-            anchor_scale: self.anchor_scale,
-            items: self.items.clone(),
-            highlight: self.highlight,
-            drill_stack: Vec::new(),
-            scroll_offset: self.scroll_offset,
-            typeahead_buf: String::new(),
-            typeahead_until: None,
-        }
-    }
 }
 
 pub(super) fn submenu_anchor_x(

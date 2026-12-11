@@ -1217,7 +1217,8 @@ pub(super) fn link_click_opens(single_click: bool, mods: winit::keyboard::Modifi
 }
 
 pub(super) fn dismiss_link_hover(ws: &mut WindowState) {
-    if ws.link_hover_key.take().is_some()
+    let had_hover = ws.hovered_link_group.take().is_some();
+    if (ws.link_hover_key.take().is_some() || had_hover)
         && let Some(window) = &ws.window
     {
         window.request_redraw();

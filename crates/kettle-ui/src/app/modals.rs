@@ -1108,16 +1108,22 @@ impl App {
     /// Repaint Settings when the pointer moves onto or off a row, choice,
     /// Reset or category, compared with the hover last painted, which a
     /// redraw for a key or a scroll under a still pointer also sets. Only
-    /// the paint changes.
-    pub(super) fn track_settings_hover(&mut self, ws: &mut WindowState) {
+    /// the paint changes. Returns the computed hover so `CursorMoved` can
+    /// reuse it for cursor-icon sync without projecting Settings twice.
+    pub(super) fn track_settings_hover(
+        &mut self,
+        ws: &mut WindowState,
+    ) -> Option<kettle_render::SettingsHover> {
         let hover = self
             .settings_overlay_projection(ws)
             .and_then(|set| self.settings_hover(ws, &set));
-        if hover != ws.settings_hover
-            && let Some(window) = &ws.window
-        {
-            window.request_redraw();
+        if hover != ws.settings_hover {
+            ws.reuse_pane_snapshots_once = true;
+            if let Some(window) = &ws.window {
+                window.request_redraw();
+            }
         }
+        hover
     }
 
     /// Handle a mouse interaction with the settings overlay. `dir` is

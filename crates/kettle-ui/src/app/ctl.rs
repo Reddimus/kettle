@@ -2361,7 +2361,7 @@ impl App {
         if self.drag_split_divider(ws) {
             return;
         }
-        if self.picker_pointer(ws, PickerPointer::Hover, None) {
+        if self.picker_pointer(ws, PickerPointer::Hover, None, None) {
             return;
         }
         self.promote_tab_drag_if_needed(ws);
@@ -2432,7 +2432,7 @@ impl App {
         if self.linux_resize_at(ws, px, py).is_some() {
             return true;
         }
-        if bcode == 0 && self.picker_pointer(ws, PickerPointer::Press, Some(event_loop)) {
+        if bcode == 0 && self.picker_pointer(ws, PickerPointer::Press, Some(event_loop), None) {
             return true;
         }
         if bcode == 0

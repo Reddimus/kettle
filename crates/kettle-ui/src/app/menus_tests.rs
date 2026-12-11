@@ -51,6 +51,27 @@ fn context_menu_snapshot_reuse_rejects_live_pointer_gestures() {
     assert!(!context_menu_snapshot_reuse_safe(&ws));
 }
 
+#[test]
+fn hover_snapshot_reuse_surface_covers_menus_pickers_and_settings() {
+    let mut ws = WindowState::new(1, Mux::new());
+    assert!(!super::redraw::hover_snapshot_reuse_surface(&ws));
+
+    ws.palette_input = Some((crate::text_editor::TextEditor::default(), 0));
+    assert!(super::redraw::hover_snapshot_reuse_surface(&ws));
+    ws.palette_input = None;
+
+    ws.settings_nav = Some(crate::settings::SettingsNav::default());
+    assert!(super::redraw::hover_snapshot_reuse_surface(&ws));
+    ws.settings_nav = None;
+
+    ws.layout_picker_input = Some((crate::text_editor::TextEditor::default(), 0));
+    assert!(super::redraw::hover_snapshot_reuse_surface(&ws));
+    ws.layout_picker_input = None;
+
+    ws.ssh_input = Some((crate::text_editor::TextEditor::default(), 0));
+    assert!(super::redraw::hover_snapshot_reuse_surface(&ws));
+}
+
 /// Drift guard: a mouse press / wheel is swallowed
 /// whenever a non-context-menu modal is open, so it can't fall through to
 /// the tab bar / pane focus / mouse-tracking behind the dialog. A lone
