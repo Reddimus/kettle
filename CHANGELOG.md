@@ -7,6 +7,26 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Fixed
+
+- Automatic Bash shell integration (`bash --posix` startup) now restores
+  `HISTFILE` from POSIX's `~/.sh_history` back to `~/.bash_history` (and
+  `MAILCHECK` to `60`) unless inherited from the environment, so Bash panes in
+  Kettle share command history with Terminator, GNOME Terminal, and other
+  terminals.
+- Linux installers (`install-online.sh` and `install-unix.py`) now preflight
+  the target prefix and all existing Kettle destination directories in one pass
+  before downloading or changing anything, reporting every group/other-writable
+  directory with its full path, octal mode, and exact `chmod go-w` command
+  (common on Ubuntu/Fedora under default `umask 002`), and keeping stdout before
+  stderr when installation fails. `kettle update` now also reports the same
+  `chmod go-w` guidance when `share` or `share/kettle` is group-writable.
+- Explicit OSC 8 links whose URIs fail `is_safe_url` (such as `javascript:`,
+  `vscode:`, `data:`, or remote/traversal `file://` URIs) and unsafe
+  autodetected URLs are no longer surfaced as clickable links or OSC 8 hints,
+  while keeping their cells covered so caption text is not autodetected in
+  their place (#1145).
+
 ## [6.1.1] — 2026-12-11
 
 ### Fixed

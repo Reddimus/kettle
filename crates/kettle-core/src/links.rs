@@ -16,7 +16,7 @@ use crate::event::EventProxy;
 pub const MAX_URL_BYTES: usize = 4096;
 
 pub(crate) fn osc8_target_is_refused(link: &Hyperlink) -> bool {
-    link.is_refused() || link.uri().len() > MAX_URL_BYTES
+    link.is_refused() || !is_safe_url(link.uri())
 }
 
 /// A clickable link in viewport (visible-row) coordinates.
@@ -442,6 +442,10 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                 continue;
             }
             let uri = normalize_url(matched);
+            if !is_safe_url(&uri) {
+                cover(start, raw.len(), &mut covered);
+                continue;
+            }
             push(start, matched.len(), uri, &mut covered);
         }
         // Text shaped like a URL of another scheme links nothing, and no
@@ -1268,6 +1272,59 @@ mod tests {
         assert!(links(&term).is_empty());
         let spans = crate::hints::detect_rows(term.grid(), &[0, 1], 16);
         assert!(spans.is_empty(), "{spans:?}");
+    }
+
+    /// #1145: OSC 8 links whose URI `is_safe_url` refuses must not surface as
+    /// clickable links or hints, and their cells stay covered so caption text
+    /// is not autodetected in their place. Unsafe autodetected URLs behave the
+    /// same way in `links()`.
+    #[test]
+    fn unsafe_osc8_and_detected_uris_are_not_surfaced_as_links() {
+        for uri in [
+            "javascript:alert(1)",
+            "data:text/html,<script>",
+            "vscode://file/tmp/x",
+            "ms-word:ofe|u|https://x.test/a.docx",
+            "file://example.com/etc/passwd",
+            "file:///tmp/%2e%2e/etc/passwd",
+            "https://example.com/%00",
+            "https://example.com/%E2%80%8B",
+            "https://example.com/a b",
+        ] {
+            let output = format!(
+                "\x1b]8;;{uri}\x1b\\https://visible.test/a /etc/hosts\x1b]8;;\x1b\\ https://plain.test/d"
+            );
+            let term = term_fed(80, 2, output.as_bytes());
+            let found = links_with_cwd(&term, Some("/work"));
+            assert_eq!(found.len(), 1, "{uri}: {found:?}");
+            assert_eq!(found[0].uri, "https://plain.test/d", "{uri}");
+            assert!(!found[0].explicit, "{uri}");
+            let spans = crate::hints::detect_rows(term.grid(), &[0], 80);
+            assert_eq!(spans.len(), 1, "{uri}: {spans:?}");
+            assert_eq!(spans[0].text, "https://plain.test/d", "{uri}");
+        }
+        // Safe OSC 8 URIs stay clickable explicit links.
+        for uri in ["https://example.com", "file:///tmp/a.txt", "mailto:a@b.com"] {
+            let output = format!("\x1b]8;;{uri}\x1b\\label\x1b]8;;\x1b\\");
+            let term = term_fed(40, 1, output.as_bytes());
+            let found = links(&term);
+            assert_eq!(found.len(), 1, "{uri}: {found:?}");
+            assert!(found[0].explicit, "{uri}");
+            assert_eq!(found[0].uri, uri);
+        }
+        // Unsafe autodetected URLs link neither as a URL nor via an inner path.
+        for line in [
+            "see file://example.com/etc/passwd here",
+            "see file:///tmp/%2e%2e/etc/passwd here",
+            "see https://example.com/%00/etc/hosts here",
+        ] {
+            let term = term_with(line.len(), &[line], &[]);
+            assert!(
+                links_with_cwd(&term, Some("/work")).is_empty(),
+                "{line}: {:?}",
+                links_with_cwd(&term, Some("/work"))
+            );
+        }
     }
 
     /// A URL wrapped in from above the first visible row, or running past the
