@@ -7,6 +7,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+## [6.1.1] — 2026-12-11
+
 ### Fixed
 
 - Sweeping the pointer rapidly across cascading context-menu submenus no longer
