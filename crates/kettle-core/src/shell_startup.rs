@@ -477,6 +477,22 @@ pub(crate) fn apply(cmd: &mut CommandBuilder, explicit: Option<&str>, startup: &
                     if inherit_errexit { "1" } else { "" },
                 );
                 cmd.env(
+                    "KETTLE_BASH_HISTFILE_SET",
+                    if cmd.get_env("HISTFILE").is_some() {
+                        "1"
+                    } else {
+                        ""
+                    },
+                );
+                cmd.env(
+                    "KETTLE_BASH_MAILCHECK_SET",
+                    if cmd.get_env("MAILCHECK").is_some() {
+                        "1"
+                    } else {
+                        ""
+                    },
+                );
+                cmd.env(
                     "KETTLE_BASH_NOPROFILE",
                     if invocation.noprofile { "1" } else { "" },
                 );
@@ -1167,6 +1183,38 @@ mod automatic_tests {
                 cmd.get_env("KETTLE_BASH_INHERIT_ERREXIT"),
                 Some(OsStr::new(expected)),
                 "{bashopts:?}"
+            );
+        }
+        for (histfile, mailcheck, expected_hist, expected_mail) in [
+            (None, None, "", ""),
+            (Some(""), None, "1", ""),
+            (Some("/custom/history"), Some("120"), "1", "1"),
+        ] {
+            let mut cmd = CommandBuilder::new("/custom/bash");
+            cmd.env_clear();
+            if let Some(value) = histfile {
+                cmd.env("HISTFILE", value);
+            }
+            if let Some(value) = mailcheck {
+                cmd.env("MAILCHECK", value);
+            }
+            apply(
+                &mut cmd,
+                Some("/custom/bash"),
+                &ShellStartup {
+                    integration: Some(temp.path().to_path_buf()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                cmd.get_env("KETTLE_BASH_HISTFILE_SET"),
+                Some(OsStr::new(expected_hist)),
+                "{histfile:?}"
+            );
+            assert_eq!(
+                cmd.get_env("KETTLE_BASH_MAILCHECK_SET"),
+                Some(OsStr::new(expected_mail)),
+                "{mailcheck:?}"
             );
         }
     }
