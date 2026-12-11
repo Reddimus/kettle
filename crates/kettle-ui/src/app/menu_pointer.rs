@@ -11,9 +11,10 @@ pub(super) enum MenuHit {
     Row(usize),
     /// Row `index` of the parent level `depth`; the menu itself is depth 0.
     ParentRow { depth: usize, index: usize },
-    /// A panel, but no row (a separator, padding, or scroll strip). `active`
-    /// is true on the deepest open panel and false on a parent panel.
-    Panel { active: bool },
+    /// A panel, but no row (a separator, padding, or scroll strip).
+    /// `parent_depth` is `None` on the deepest open panel and `Some(depth)` on
+    /// parent level `depth`.
+    Panel { parent_depth: Option<usize> },
     /// No panel.
     Outside,
 }
@@ -55,7 +56,7 @@ pub(super) const SUBMENU_STRAY_GRACE: std::time::Duration = std::time::Duration:
 pub(crate) struct MenuPointer {
     /// Where the pointer was at the last hover event.
     last: Option<(f32, f32)>,
-    /// Trailing anchor ~6 px behind `last` so 1–2 px integer stair-steps keep
+    /// Trailing anchor ~6 px behind `last` so 1-2 px integer stair-steps keep
     /// their true diagonal trajectory across row seams.
     trail: Option<(f32, f32)>,
     /// A submenu row waiting out its dwell.
@@ -129,6 +130,7 @@ impl MenuPointer {
         self.open = None;
         self.switch = None;
         self.warm_until = None;
+        self.trail = self.last;
     }
 
     /// The pointer left the window: until it next moves in the window, it is
@@ -232,17 +234,17 @@ pub(super) fn menu_pointer_moved(
             } else {
                 prev
             };
-            if step_sq >= 36.0 {
-                pointer.trail = Some(at);
-            } else {
-                match pointer.trail {
-                    None => pointer.trail = Some(prev),
-                    Some(trail) => {
-                        let tdx = at.0 - trail.0;
-                        let tdy = at.1 - trail.1;
-                        if tdx * tdx + tdy * tdy >= 36.0 {
-                            pointer.trail = Some(prev);
-                        }
+            // Pull `trail` smoothly along the path so it stays <= 6 px behind
+            // `at` without resetting to 0 px on larger steps.
+            match pointer.trail {
+                None => pointer.trail = Some(at),
+                Some(trail) => {
+                    let tdx = at.0 - trail.0;
+                    let tdy = at.1 - trail.1;
+                    let dist_sq = tdx * tdx + tdy * tdy;
+                    if dist_sq > 36.0 {
+                        let scale = 6.0 / dist_sq.sqrt();
+                        pointer.trail = Some((at.0 - tdx * scale, at.1 - tdy * scale));
                     }
                 }
             }
@@ -262,26 +264,30 @@ pub(super) fn menu_pointer_moved(
             return hover_row(menu, pointer, index, now);
         }
         MenuHit::ParentRow { depth, index } => (depth, index),
-        MenuHit::Panel { active: true } => {
+        MenuHit::Panel { parent_depth: None } => {
             // Reached the active submenu's panel (on a separator or padding):
             // drop any pending parent switch just like `MenuHit::Row`.
             pointer.open = None;
             pointer.switch = None;
             return MenuHoverEffect::None;
         }
-        MenuHit::Panel { active: false } => {
+        MenuHit::Panel {
+            parent_depth: Some(depth),
+        } => {
             // A parent divider or scroll strip pauses a dwell-open, while
             // preserving an in-flight switch timer during sweeps; once that
-            // timer expires at rest, consume it and close open submenus so
-            // `deadline()` never spins.
+            // timer expires at rest, consume it and close only submenus below
+            // that parent panel so `deadline()` never spins.
             pointer.open = None;
             if let Some(switch) = pointer.switch
                 && now >= switch.due()
             {
                 pointer.switch = None;
                 pointer.warm_until = None;
-                if !menu.drill_stack.is_empty() {
-                    while menu.leave_submenu() {}
+                if menu.drill_stack.len() > depth {
+                    while menu.drill_stack.len() > depth {
+                        menu.leave_submenu();
+                    }
                     return MenuHoverEffect::Redraw;
                 }
             }
@@ -518,16 +524,15 @@ fn aims_at(from: (f32, f32), to: (f32, f32), (x, y, w, h): kettle_render::Rect4)
     }
     let dx = (to.0 - from.0).abs();
     let dy = (to.1 - from.1).abs();
-    // Nearly vertical movement across parent rows tolerates horizontal trackpad
-    // jitter and natural wrist arc beside a submenu so sweeping vertically does
-    // not latch the submenu aim triangle, while preserving overlapping submenus
-    // approached from directly above or below (`x..=x + w`).
+    if dx == 0.0 && dy == 0.0 {
+        return false;
+    }
     let beside = from.0 < x || from.0 > x + w;
-    // Reject near-vertical movement (<~9.5 deg from vertical beside a submenu,
-    // or <= 2 px horizontal jitter) so fast or high-rate vertical sweeps do not
-    // latch the safe triangle, while preserving steep diagonal aim (up to 6:1)
-    // into tall submenus and overlapping submenus approached from above/below.
-    if (dy > 2.0 && dx <= 2.0) || (beside && dy > 0.0 && dx * 6.0 < dy) {
+    // Scale-invariant vertical rejection (<~9.5 deg from vertical beside a
+    // submenu) so fast or high-rate vertical sweeps do not latch the safe
+    // triangle, while preserving 49-80 deg diagonal glides into submenus and
+    // overlapping submenus approached from directly above or below.
+    if beside && dy > 0.0 && dx * 6.0 < dy {
         return false;
     }
     let toward = |p: (f32, f32)| (p.0 - from.0, p.1 - from.1);

@@ -819,10 +819,11 @@ impl App {
                     .max(std::time::Duration::from_millis(1))
             });
         // `about_to_wait` sits on the same input-to-present path as a queued
-        // menu-hover redraw on winit backends that deliver RedrawRequested in
-        // the next turn. Reuse the validated snapshot's DEC blink bit while a
-        // context menu is open; otherwise this scheduler quietly reacquires the
-        // focused Term mutex even though `redraw` itself is lock-free.
+        // overlay-hover redraw on winit backends that deliver RedrawRequested
+        // in the next turn. Reuse the validated snapshot's DEC blink bit while
+        // a menu, picker, or Settings overlay is open; otherwise this scheduler
+        // quietly reacquires the focused Term mutex even though `redraw` itself
+        // is lock-free.
         let cached_menu_snapshots = hover_snapshot_reuse_surface(ws)
             && context_menu_snapshot_reuse_safe(ws)
             && self.torn_drag.is_none()

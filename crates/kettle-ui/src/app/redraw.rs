@@ -204,7 +204,8 @@ pub(super) fn hover_snapshot_reuse_surface(ws: &WindowState) -> bool {
         || ws.settings_nav.is_some()
 }
 
-/// Snapshot reuse is safe only when the context menu owns the pointer.
+/// Snapshot reuse is safe only when the open menu, picker, or Settings panel
+/// owns the pointer.
 ///
 /// These gesture states can mutate terminal selection, scrollback, or layout
 /// from a `CursorMoved` event. Cursor movement is intentionally allowed to

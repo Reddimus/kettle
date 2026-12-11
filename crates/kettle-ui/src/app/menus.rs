@@ -1537,7 +1537,7 @@ impl App {
                 (x, y),
                 row_h,
             )
-            .map_or(MenuHit::Panel { active: true }, MenuHit::Row);
+            .map_or(MenuHit::Panel { parent_depth: None }, MenuHit::Row);
         }
         let parent_panels = panels
             .len()
@@ -1560,9 +1560,12 @@ impl App {
                 (x, y),
                 row_h,
             )
-            .map_or(MenuHit::Panel { active: false }, |index| {
-                MenuHit::ParentRow { depth, index }
-            });
+            .map_or(
+                MenuHit::Panel {
+                    parent_depth: Some(depth),
+                },
+                |index| MenuHit::ParentRow { depth, index },
+            );
         }
         MenuHit::Outside
     }

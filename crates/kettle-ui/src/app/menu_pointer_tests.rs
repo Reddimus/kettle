@@ -83,7 +83,7 @@ fn hovering_a_plain_row_lights_it_and_enter_runs_it() {
         menu_pointer_moved(
             &mut menu,
             &mut pointer,
-            MenuHit::Panel { active: true },
+            MenuHit::Panel { parent_depth: None },
             &panels,
             (90.0, 36.0),
             now + ms(32)
@@ -401,9 +401,15 @@ fn turning_away_after_aiming_and_crossing_a_separator_never_resets_the_wait() {
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
-    // Crossing a parent separator (`Panel { active: false }`) must NOT wipe the pending switch timer.
+    // Crossing a parent separator (`Panel { parent_depth: Some(0) }`) must NOT wipe the pending switch timer.
     assert_eq!(
-        cascade.hover(MenuHit::Panel { active: false }, (120.0, 48.0), 48),
+        cascade.hover(
+            MenuHit::Panel {
+                parent_depth: Some(0)
+            },
+            (120.0, 48.0),
+            48
+        ),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
@@ -427,12 +433,24 @@ fn resting_on_a_panel_divider_after_aiming_expires_switch_without_spinning() {
     assert!(cascade.pointer.deadline().is_some());
     // Move onto a parent divider / margin and stay still until the switch is due.
     assert_eq!(
-        cascade.hover(MenuHit::Panel { active: false }, (120.0, 48.0), 32),
+        cascade.hover(
+            MenuHit::Panel {
+                parent_depth: Some(0)
+            },
+            (120.0, 48.0),
+            32
+        ),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
     assert_eq!(
-        cascade.hover(MenuHit::Panel { active: false }, (120.0, 48.0), 16 + 150),
+        cascade.hover(
+            MenuHit::Panel {
+                parent_depth: Some(0)
+            },
+            (120.0, 48.0),
+            16 + 150
+        ),
         MenuHoverEffect::Redraw
     );
     assert!(cascade.menu.drill_stack.is_empty());
@@ -441,6 +459,81 @@ fn resting_on_a_panel_divider_after_aiming_expires_switch_without_spinning() {
         None,
         "expired switch must be consumed so about_to_wait does not spin"
     );
+}
+
+#[test]
+fn resting_on_nested_parent_divider_closes_only_child_submenu() {
+    let mut menu = state(vec![ContextMenuItem::Submenu {
+        label: "Preferences".into(),
+        items: vec![
+            submenu("Scrollbar", Action::Paste),
+            submenu("Bell", Action::Copy),
+            ContextMenuItem::Separator,
+            leaf("Auto-copy", Action::SelectAll),
+        ],
+    }]);
+    assert!(menu.enter_submenu(0));
+    assert!(menu.enter_submenu(0));
+    let mut pointer = MenuPointer::default();
+    let panels = [
+        (10.0, 10.0, 160.0, 48.0),
+        (170.0, 10.0, 160.0, 96.0),
+        (330.0, 10.0, 160.0, 72.0),
+    ];
+    let t0 = Instant::now();
+    // On Preferences > Scrollbar, aim diagonally across Bell, then stop on
+    // Preferences's separator (depth 1).
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 1, index: 0 },
+            &panels,
+            (250.0, 22.0),
+            t0
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 1, index: 1 },
+            &panels,
+            (280.0, 36.0),
+            t0 + ms(16)
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::Panel {
+                parent_depth: Some(1)
+            },
+            &panels,
+            (280.0, 62.0),
+            t0 + ms(32)
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::Panel {
+                parent_depth: Some(1)
+            },
+            &panels,
+            (280.0, 62.0),
+            t0 + ms(16 + 150)
+        ),
+        MenuHoverEffect::Redraw
+    );
+    // Scrollbar closed, but Preferences (depth 1) stayed open.
+    assert_eq!(menu.drill_stack.len(), 1);
+    assert_eq!(pointer.deadline(), None);
 }
 
 #[test]
@@ -453,10 +546,31 @@ fn reaching_active_submenu_separator_clears_switch_without_closing() {
     );
     assert!(cascade.pointer.deadline().is_some());
     assert_eq!(
-        cascade.hover(MenuHit::Panel { active: true }, (180.0, 36.0), 32),
+        cascade.hover(MenuHit::Panel { parent_depth: None }, (180.0, 36.0), 32),
         MenuHoverEffect::None
     );
     assert_eq!(cascade.pointer.deadline(), None);
+    assert!(cascade.split_still_open());
+}
+
+#[test]
+fn moderate_diagonal_glide_with_small_dx_keeps_submenu_open() {
+    let mut cascade = Cascade::new(false);
+    let split = MenuHit::ParentRow { depth: 0, index: 0 };
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    // ~51 deg diagonal glide at 120 Hz: dx = +2.0, dy = +2.5 across row seam.
+    assert_eq!(
+        cascade.hover(split, (146.0, 30.0), 8),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        cascade.hover(split, (148.0, 32.5), 16),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        cascade.hover(pane, (150.0, 35.0), 24),
+        MenuHoverEffect::None
+    );
     assert!(cascade.split_still_open());
 }
 
@@ -478,18 +592,39 @@ fn integer_stair_step_diagonal_crossing_row_seam_keeps_submenu_open() {
 #[test]
 fn high_rate_small_delta_vertical_motion_beside_submenu_does_not_latch_aim() {
     let mut cascade = Cascade::new(false);
+    let split = MenuHit::ParentRow { depth: 0, index: 0 };
     let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    // Rest near the right edge of Split, then sweep down in 1000 Hz steps
+    // (dy = 1.5, dx = 0.2) onto Pane.
     assert_eq!(
-        cascade.hover(MenuHit::ParentRow { depth: 0, index: 0 }, (150.0, 22.0), 5),
+        cascade.hover(split, (150.0, 16.0), 1),
         MenuHoverEffect::None
     );
-    // 1000 Hz vertical step (dy = 1.5 <= 2.0, dx = 0.2) beside the submenu.
+    cascade.pointer.cancel_pending();
+    for (step, (x, y)) in [(150.2, 17.5), (150.4, 19.0), (150.6, 20.5), (150.8, 22.0)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            cascade.hover(split, (x, y), 2 + step as u64),
+            MenuHoverEffect::None
+        );
+    }
     assert_eq!(
-        cascade.hover(pane, (150.2, 23.5), 6),
+        cascade.hover(pane, (151.0, 23.5), 6),
         MenuHoverEffect::Redraw
     );
     assert!(cascade.menu.drill_stack.is_empty());
     assert_eq!(cascade.menu.highlight, 1);
+}
+
+#[test]
+fn reversing_onto_trail_anchor_does_not_latch_aim() {
+    assert!(!aims_at(
+        (120.0, 36.0),
+        (120.0, 36.0),
+        (170.0, 10.0, 160.0, 96.0)
+    ));
 }
 
 #[test]
