@@ -2317,7 +2317,7 @@ dependencies = [
 
 [[package]]
 name = "kettle"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-config"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "bitflags 2.13.2",
  "kettle-ctl",
@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-core"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-ctl"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "base64 0.23.1",
  "boon",
@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-i18n"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "serde",
  "sys-locale",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-media"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "kettle-test-support",
  "sha2",
@@ -2431,7 +2431,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-media-native"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "block2 0.6.2",
  "kettle-media",
@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-media-render"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "dugong",
  "dugong-graphlib",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-media-worker"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "image",
  "kettle-media",
@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-remote"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "criterion",
  "kettle-test-support",
@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-render"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-state"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "fs4",
  "getrandom 0.4.4",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-test-support"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "hex",
  "log",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-ui"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-update"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "kettle-vt"
-version = "6.1.0"
+version = "6.1.1"
 dependencies = [
  "base64 0.23.1",
  "criterion",
