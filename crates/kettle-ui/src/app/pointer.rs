@@ -2315,6 +2315,7 @@ impl App {
             .unwrap_or(false);
         if picker_scrollbar_hover != ws.picker_scrollbar_hover {
             ws.picker_scrollbar_hover = picker_scrollbar_hover;
+            ws.reuse_pane_snapshots_once = true;
             if let Some(window) = &ws.window {
                 window.request_redraw();
             }

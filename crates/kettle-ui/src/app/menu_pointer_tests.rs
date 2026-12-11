@@ -417,6 +417,50 @@ fn turning_away_after_aiming_and_crossing_a_separator_never_resets_the_wait() {
 }
 
 #[test]
+fn resting_on_a_panel_divider_after_aiming_expires_switch_without_spinning() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    assert_eq!(
+        cascade.hover(pane, (120.0, 36.0), 16),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.pointer.deadline().is_some());
+    // Move onto a divider / panel margin and stay still until the switch is due.
+    assert_eq!(
+        cascade.hover(MenuHit::Panel, (120.0, 48.0), 32),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.split_still_open());
+    assert_eq!(
+        cascade.hover(MenuHit::Panel, (120.0, 48.0), 16 + 150),
+        MenuHoverEffect::Redraw
+    );
+    assert!(cascade.menu.drill_stack.is_empty());
+    assert_eq!(
+        cascade.pointer.deadline(),
+        None,
+        "expired switch must be consumed so about_to_wait does not spin"
+    );
+}
+
+#[test]
+fn high_rate_small_delta_vertical_motion_beside_submenu_does_not_latch_aim() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    assert_eq!(
+        cascade.hover(MenuHit::ParentRow { depth: 0, index: 0 }, (150.0, 22.0), 5),
+        MenuHoverEffect::None
+    );
+    // 1000 Hz vertical step (dy = 1.5 <= 2.0, dx = 0.25) beside the submenu.
+    assert_eq!(
+        cascade.hover(pane, (150.25, 23.5), 6),
+        MenuHoverEffect::Redraw
+    );
+    assert!(cascade.menu.drill_stack.is_empty());
+    assert_eq!(cascade.menu.highlight, 1);
+}
+
+#[test]
 fn resting_on_another_parent_row_switches_to_it() {
     let mut cascade = Cascade::new(false);
     let pane = MenuHit::ParentRow { depth: 0, index: 1 };

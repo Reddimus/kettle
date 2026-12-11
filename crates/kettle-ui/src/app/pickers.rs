@@ -1946,6 +1946,7 @@ fn picker_hover(ws: &mut WindowState, cfg: &Config, menu: &ContextMenu, cell_h: 
     let prelight = row.filter(|&row| row >= limit);
     if ws.picker_view.prelight != prelight {
         ws.picker_view.prelight = prelight;
+        ws.reuse_pane_snapshots_once = true;
         if let Some(window) = &ws.window {
             window.request_redraw();
         }
@@ -2336,6 +2337,7 @@ impl App {
                 .and_then(|_| theme_footer_hover(menu, &self.ui_text, cell, ws.cursor));
             if hovered != ws.picker_view.footer_hover {
                 ws.picker_view.footer_hover = hovered;
+                ws.reuse_pane_snapshots_once = true;
                 if let Some(window) = &ws.window {
                     window.request_redraw();
                 }

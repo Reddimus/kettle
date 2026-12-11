@@ -823,7 +823,7 @@ impl App {
         // the next turn. Reuse the validated snapshot's DEC blink bit while a
         // context menu is open; otherwise this scheduler quietly reacquires the
         // focused Term mutex even though `redraw` itself is lock-free.
-        let cached_menu_snapshots = ws.context_menu.is_some()
+        let cached_menu_snapshots = hover_snapshot_reuse_surface(ws)
             && context_menu_snapshot_reuse_safe(ws)
             && self.torn_drag.is_none()
             && self.pane_snapshots_match_current_layout(ws);

@@ -224,9 +224,21 @@ pub(super) fn menu_pointer_moved(
         }
         MenuHit::ParentRow { depth, index } => (depth, index),
         MenuHit::Panel => {
-            // A separator or scroll strip pauses a dwell-open, but must not
-            // clear an in-flight switch timer when crossing dividers.
+            // A separator or scroll strip pauses a dwell-open, but preserves
+            // an in-flight switch timer while sweeping across dividers; once
+            // that timer expires at rest, consume it and close open submenus
+            // so `deadline()` never spins.
             pointer.open = None;
+            if let Some(switch) = pointer.switch
+                && now >= switch.due()
+            {
+                pointer.switch = None;
+                pointer.warm_until = None;
+                if !menu.drill_stack.is_empty() {
+                    while menu.leave_submenu() {}
+                    return MenuHoverEffect::Redraw;
+                }
+            }
             return MenuHoverEffect::None;
         }
         MenuHit::Outside => {
@@ -442,7 +454,7 @@ fn aims_at(from: (f32, f32), to: (f32, f32), (x, y, w, h): kettle_render::Rect4)
     // not latch the submenu aim triangle, while preserving overlapping submenus
     // approached from directly above or below (`x..=x + w`).
     let beside = from.0 < x || from.0 > x + w;
-    if dy > 2.0 && (dx <= 2.0 || (beside && dx * 3.0 < dy)) {
+    if (dy > 2.0 && dx <= 2.0) || (beside && dy > 0.0 && dx * 3.0 < dy) {
         return false;
     }
     let toward = |p: (f32, f32)| (p.0 - from.0, p.1 - from.1);
