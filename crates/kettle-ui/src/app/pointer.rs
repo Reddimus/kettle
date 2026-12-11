@@ -860,7 +860,12 @@ impl App {
             }
             return true;
         }
-        if self.picker_pointer(ws, PickerPointer::Wheel(-(steps.notches as isize)), None) {
+        if self.picker_pointer(
+            ws,
+            PickerPointer::Wheel(-(steps.notches as isize)),
+            None,
+            None,
+        ) {
             return true;
         }
         // A wheel over a lane is the lane's: it pans a rendered item or
@@ -2198,18 +2203,19 @@ impl App {
         };
         let control = std::mem::replace(&mut ws.cursor, pointer);
         let media_receipt_hovered = self.media_paste_receipt_hovered(ws);
-        self.sync_cursor_icon_with_media_receipt_hover(ws, media_receipt_hovered);
+        self.sync_cursor_icon_with_media_receipt_hover(ws, media_receipt_hovered, None);
         ws.cursor = control;
     }
 
-    /// CursorMoved already computed the receipt hit test to update its hover
-    /// timer. Reuse that answer instead of building a second full overlay for
-    /// the same physical event.
+    /// CursorMoved already computed the receipt and Settings hit tests. Reuse
+    /// those answers and return any picker menu built for scrollbar/footer hit
+    /// testing so `CursorMoved` builds each overlay at most once.
     pub(super) fn sync_cursor_icon_with_media_receipt_hover(
         &mut self,
         ws: &mut WindowState,
         media_receipt_action_hovered: bool,
-    ) {
+        precomputed_settings_hover: Option<Option<kettle_render::SettingsHover>>,
+    ) -> Option<ContextMenu> {
         // Browser / iTerm2 / Ghostty convention: the OS cursor turns into
         // a "pointing hand" while the user holds the same modifier that
         // would open a URL on click (Ctrl on Linux/Windows, Cmd on
@@ -2276,30 +2282,40 @@ impl App {
         let settings_hover_icon = if ws.settings_scrollbar_drag.is_some() {
             Some(CursorIcon::Grabbing)
         } else {
-            self.settings_overlay_projection(ws)
-                .and_then(|set| self.settings_hover(ws, &set))
-                .map(|_| CursorIcon::Pointer)
+            match precomputed_settings_hover {
+                Some(hover) => hover,
+                None => self
+                    .settings_overlay_projection(ws)
+                    .and_then(|set| self.settings_hover(ws, &set)),
+            }
+            .map(|_| CursorIcon::Pointer)
         };
-        let picker_scrollbar_hover = (ws.context_menu.is_none()
+        let picker_menu = (ws.context_menu.is_none()
             && ws.native_pointer.is_some()
             && (ws.palette_input.is_some()
                 || ws.theme_picker_input.is_some()
                 || ws.layout_picker_input.is_some()
                 || ws.ssh_input.is_some()))
-        .then(|| {
-            let menu = self.picker_menu(ws)?;
-            let scale = ws
-                .window
-                .as_ref()
-                .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
-            let sb =
-                kettle_render::picker_scrollbar_geometry(&menu, self.menu_layout_cell(ws), scale)?;
-            Some(rect_contains(sb.hit_track, cursor_x, cursor_y))
-        })
-        .flatten()
-        .unwrap_or(false);
+        .then(|| self.picker_menu(ws))
+        .flatten();
+        let picker_scrollbar_hover = picker_menu
+            .as_ref()
+            .and_then(|menu| {
+                let scale = ws
+                    .window
+                    .as_ref()
+                    .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+                let sb = kettle_render::picker_scrollbar_geometry(
+                    menu,
+                    self.menu_layout_cell(ws),
+                    scale,
+                )?;
+                Some(rect_contains(sb.hit_track, cursor_x, cursor_y))
+            })
+            .unwrap_or(false);
         if picker_scrollbar_hover != ws.picker_scrollbar_hover {
             ws.picker_scrollbar_hover = picker_scrollbar_hover;
+            ws.reuse_pane_snapshots_once = true;
             if let Some(window) = &ws.window {
                 window.request_redraw();
             }
@@ -2329,9 +2345,9 @@ impl App {
             && ws.context_menu.is_none()
             && ws.native_pointer.is_some())
         .then(|| {
-            let menu = self.picker_menu(ws)?;
+            let menu = picker_menu.as_ref()?;
             super::pickers::theme_footer_hover(
-                &menu,
+                menu,
                 &self.ui_text,
                 self.menu_layout_cell(ws),
                 ws.cursor,
@@ -2451,6 +2467,7 @@ impl App {
             w.set_cursor(want);
             ws.last_cursor_icon = Some(want);
         }
+        picker_menu
     }
 
     /// The pane whose titlebar holds the point, as the painter lays it out

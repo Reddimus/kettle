@@ -18,7 +18,7 @@ impl App {
         let preserves_menu_redraw_hint = matches!(
             &event,
             WindowEvent::RedrawRequested | WindowEvent::CursorMoved { .. }
-        ) && ws.context_menu.is_some();
+        ) && hover_snapshot_reuse_surface(ws);
         if !preserves_menu_redraw_hint {
             ws.reuse_pane_snapshots_once = false;
         }
@@ -339,7 +339,9 @@ impl App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                ws.link_hover_key = Some(current_links_scan_key(ws));
+                if !self.pointer_modal_open(ws) {
+                    ws.link_hover_key = Some(current_links_scan_key(ws));
+                }
                 ws.cursor = position;
                 ws.native_pointer = Some(position);
                 self.track_toast_press(ws);
@@ -363,7 +365,7 @@ impl App {
                     return;
                 }
                 self.update_search_hover(ws);
-                self.track_settings_hover(ws);
+                let settings_hover = self.track_settings_hover(ws);
                 self.track_confirm_hover(ws);
                 if !ws.tab_hint_peek.is_hidden()
                     && self.hovered_link_at_cursor(ws).is_some()
@@ -453,14 +455,18 @@ impl App {
                 // are fine to ignore — the next "real" motion will fire.
                 self.show_mouse_cursor(ws);
                 let media_receipt_hovered = self.update_media_paste_receipt_hover(ws);
-                self.sync_cursor_icon_with_media_receipt_hover(ws, media_receipt_hovered);
+                let picker_menu = self.sync_cursor_icon_with_media_receipt_hover(
+                    ws,
+                    media_receipt_hovered,
+                    Some(settings_hover),
+                );
                 // Terminator menu UX, hover-to-highlight: hovering a
                 // context-menu row highlights it immediately, matching
                 // GTK/NSMenu/Win32 menu conventions.
                 if ws.context_menu.is_some() {
                     self.update_menu_highlight_from_cursor(ws);
                 } else {
-                    self.picker_pointer(ws, PickerPointer::Hover, None);
+                    self.picker_pointer(ws, PickerPointer::Hover, None, picker_menu.as_ref());
                 }
                 // Terminator parity, terminatorlib/config.py:73
                 // `focus = sloppy`: focus-follows-mouse. The pane
@@ -565,10 +571,13 @@ impl App {
                     let area = self.area(ws);
                     self.update_selection(ws, area);
                 }
-                if (ws.selecting
-                    || !ws.links.is_empty()
-                    || ws.confirm_dialog.is_some()
-                    || ws.preview_overlay.is_some())
+                let hovered_link_group = self.hovered_link_at_cursor(ws).map(|link| link.group);
+                let link_hover_changed = hovered_link_group != ws.hovered_link_group;
+                let confirm_armed = ws
+                    .confirm_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.armed_press.is_some());
+                if (ws.selecting || link_hover_changed || confirm_armed)
                     && let Some(w) = &ws.window
                 {
                     w.request_redraw();
@@ -724,7 +733,9 @@ impl App {
                 if bcode == 0 && self.modal_text_pointer(ws, true) {
                     return;
                 }
-                if bcode == 0 && self.picker_pointer(ws, PickerPointer::Press, Some(event_loop)) {
+                if bcode == 0
+                    && self.picker_pointer(ws, PickerPointer::Press, Some(event_loop), None)
+                {
                     return;
                 }
                 if bcode == 0

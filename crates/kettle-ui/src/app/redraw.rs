@@ -192,7 +192,20 @@ where
     live(active_pane).unwrap_or(true)
 }
 
-/// Snapshot reuse is safe only when the context menu owns the pointer.
+/// Surfaces whose hover-only redraws change only overlay chrome and may reuse
+/// the cached terminal pane snapshots when [`context_menu_snapshot_reuse_safe`]
+/// and layout/output generation checks also hold.
+pub(super) fn hover_snapshot_reuse_surface(ws: &WindowState) -> bool {
+    ws.context_menu.is_some()
+        || ws.palette_input.is_some()
+        || ws.theme_picker_input.is_some()
+        || ws.layout_picker_input.is_some()
+        || ws.ssh_input.is_some()
+        || ws.settings_nav.is_some()
+}
+
+/// Snapshot reuse is safe only when the open menu, picker, or Settings panel
+/// owns the pointer.
 ///
 /// These gesture states can mutate terminal selection, scrollback, or layout
 /// from a `CursorMoved` event. Cursor movement is intentionally allowed to
@@ -1039,12 +1052,13 @@ impl App {
         // B (Peacock): resolve/refresh this window's accent claim (cheap in
         // the steady state; full pool walk only on first frame/theme switch).
         self.sync_window_accent(ws);
-        // A context-menu hover changes only one highlight quad. When no output,
-        // pane order, or grid dimensions changed, keep the prior render
-        // snapshots and bypass every terminal-locking maintenance pass below.
-        // The one-shot hint is invalidated by any intervening input/user event.
+        // A menu, picker, or Settings hover changes only overlay chrome. When
+        // no output, pane order, or grid dimensions changed, keep the prior
+        // render snapshots and bypass every terminal-locking maintenance pass
+        // below. The one-shot hint is invalidated by any intervening non-hover
+        // event.
         let reuse_pane_snapshots = std::mem::take(&mut ws.reuse_pane_snapshots_once)
-            && ws.context_menu.is_some()
+            && hover_snapshot_reuse_surface(ws)
             && context_menu_snapshot_reuse_safe(ws)
             && self.torn_drag.is_none()
             && self.pane_snapshots_match_current_layout(ws);
@@ -1444,6 +1458,7 @@ impl App {
         // Whether this frame's overlay carries the notification toast, read
         // before the renderer borrow.
         let notification_toast_shown = self.notification_toast_projection(ws).is_some();
+        let painted_link_hover = self.hovered_link_at_cursor(ws).map(|link| link.group);
         // Surfaces that opened or closed since the last frame start their
         // transitions here, after the projection served accessibility: a
         // closing surface drawn again is not on the screen's semantics.
@@ -1560,6 +1575,9 @@ impl App {
                 .as_ref()
                 .filter(|_| !overlay.motion.settings.closing)
                 .and_then(|set| set.hover);
+        }
+        if presented {
+            ws.hovered_link_group = painted_link_hover;
         }
         ws.surface_motion.keep(&mut overlay, motion_allowed);
         // C1 records only a presented scene. Reuse that scene immediately,

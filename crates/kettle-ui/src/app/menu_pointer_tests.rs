@@ -83,7 +83,7 @@ fn hovering_a_plain_row_lights_it_and_enter_runs_it() {
         menu_pointer_moved(
             &mut menu,
             &mut pointer,
-            MenuHit::Panel,
+            MenuHit::Panel { parent_depth: None },
             &panels,
             (90.0, 36.0),
             now + ms(32)
@@ -284,28 +284,382 @@ fn crossing_parent_rows_toward_the_open_submenu_keeps_it() {
 }
 
 #[test]
-fn leaving_the_aim_switches_after_the_delay() {
+fn leaving_the_aim_switches_immediately_and_opens_after_warm_dwell() {
     let mut cascade = Cascade::new(false);
-    // Straight down onto Pane: away from the submenu.
+    // Straight down onto Pane: away from the submenu, so it closes and
+    // highlights Pane at once without stalling behind the cursor.
     let pane = MenuHit::ParentRow { depth: 0, index: 1 };
-    assert_eq!(cascade.hover(pane, (90.0, 44.0), 10), MenuHoverEffect::None);
-    assert!(cascade.split_still_open());
     assert_eq!(
-        cascade.hover(pane, (90.0, 46.0), 100),
-        MenuHoverEffect::None
-    );
-    assert!(
-        cascade.split_still_open(),
-        "motion off the aim does not reset the wait"
-    );
-    // 150 ms after it turned away, Pane takes over and, having waited
-    // longer than a dwell, opens its own submenu at once.
-    assert_eq!(
-        cascade.hover(pane, (90.0, 47.0), 160),
-        MenuHoverEffect::OpenSubmenu(1)
+        cascade.hover(pane, (90.0, 44.0), 10),
+        MenuHoverEffect::Redraw
     );
     assert!(cascade.menu.drill_stack.is_empty());
     assert_eq!(cascade.menu.highlight, 1);
+    // Still before the warm dwell: no submenu yet.
+    assert_eq!(
+        cascade.hover(MenuHit::Row(1), (90.0, 44.0), 10 + 74),
+        MenuHoverEffect::None
+    );
+    // After the warm dwell, Pane opens its submenu promptly.
+    assert_eq!(
+        cascade.hover(MenuHit::Row(1), (90.0, 44.0), 10 + 75),
+        MenuHoverEffect::OpenSubmenu(1)
+    );
+}
+
+#[test]
+fn rapid_vertical_sweep_across_submenus_tracks_every_row_without_lag() {
+    let mut menu = state(vec![
+        submenu("Split", Action::SplitRight),
+        submenu("Pane", Action::ClosePane),
+        submenu("Tab", Action::CloseTab),
+        submenu("Window", Action::NewWindow),
+        submenu("Title", Action::EditPaneTitle),
+        submenu("Group", Action::NewTab),
+    ]);
+    assert!(menu.enter_submenu(0));
+    let mut pointer = MenuPointer::default();
+    let root = (10.0, 10.0, 160.0, 144.0);
+    let child = (170.0, 10.0, 160.0, 96.0);
+    let panels_open = [root, child];
+    let panels_root = [root];
+    let t0 = Instant::now();
+    // Start on the open Split row, then sweep rapidly down every 16 ms.
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 0, index: 0 },
+            &panels_open,
+            (90.0, 22.0),
+            t0
+        ),
+        MenuHoverEffect::None
+    );
+    for (step, row) in (1..6).enumerate() {
+        let hit = if menu.drill_stack.is_empty() {
+            MenuHit::Row(row)
+        } else {
+            MenuHit::ParentRow {
+                depth: 0,
+                index: row,
+            }
+        };
+        let panels = if menu.drill_stack.is_empty() {
+            &panels_root[..]
+        } else {
+            &panels_open[..]
+        };
+        let y = 22.0 + 24.0 * row as f32;
+        assert_eq!(
+            menu_pointer_moved(
+                &mut menu,
+                &mut pointer,
+                hit,
+                panels,
+                (90.0, y),
+                t0 + ms(16 * (step as u64 + 1)),
+            ),
+            MenuHoverEffect::Redraw,
+            "row {row} must highlight immediately with zero lag"
+        );
+        assert!(
+            menu.drill_stack.is_empty(),
+            "fast sweep must not strobe intermediate submenus at row {row}"
+        );
+        assert_eq!(menu.highlight, row);
+    }
+    // Pausing on the final row opens its submenu after the warm dwell.
+    let land = 16 * 5;
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::Row(5),
+            &panels_root,
+            (90.0, 142.0),
+            t0 + ms(land + 75),
+        ),
+        MenuHoverEffect::OpenSubmenu(5)
+    );
+}
+
+#[test]
+fn turning_away_after_aiming_and_crossing_a_separator_never_resets_the_wait() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    let tab = MenuHit::ParentRow { depth: 0, index: 2 };
+    // Start diagonally aiming toward Split's submenu.
+    assert_eq!(
+        cascade.hover(pane, (120.0, 36.0), 16),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.split_still_open());
+    // One jitter frame off-aim stays within the brief stray grace.
+    assert_eq!(
+        cascade.hover(pane, (120.0, 44.0), 32),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.split_still_open());
+    // Crossing a parent separator (`Panel { parent_depth: Some(0) }`) must NOT wipe the pending switch timer.
+    assert_eq!(
+        cascade.hover(
+            MenuHit::Panel {
+                parent_depth: Some(0)
+            },
+            (120.0, 48.0),
+            48
+        ),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.split_still_open());
+    // Past SUBMENU_STRAY_GRACE (45 ms from t=32), Tab takes over immediately.
+    assert_eq!(
+        cascade.hover(tab, (120.0, 60.0), 32 + 45),
+        MenuHoverEffect::Redraw
+    );
+    assert!(cascade.menu.drill_stack.is_empty());
+    assert_eq!(cascade.menu.highlight, 2);
+}
+
+#[test]
+fn resting_on_a_panel_divider_after_aiming_expires_switch_without_spinning() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    assert_eq!(
+        cascade.hover(pane, (120.0, 36.0), 16),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.pointer.deadline().is_some());
+    // Move onto a parent divider / margin and stay still until the switch is due.
+    assert_eq!(
+        cascade.hover(
+            MenuHit::Panel {
+                parent_depth: Some(0)
+            },
+            (120.0, 48.0),
+            32
+        ),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.split_still_open());
+    assert_eq!(
+        cascade.hover(
+            MenuHit::Panel {
+                parent_depth: Some(0)
+            },
+            (120.0, 48.0),
+            16 + 150
+        ),
+        MenuHoverEffect::Redraw
+    );
+    assert!(cascade.menu.drill_stack.is_empty());
+    assert_eq!(
+        cascade.pointer.deadline(),
+        None,
+        "expired switch must be consumed so about_to_wait does not spin"
+    );
+}
+
+#[test]
+fn resting_on_nested_parent_divider_closes_only_child_submenu() {
+    let mut menu = state(vec![ContextMenuItem::Submenu {
+        label: "Preferences".into(),
+        items: vec![
+            submenu("Scrollbar", Action::Paste),
+            submenu("Bell", Action::Copy),
+            ContextMenuItem::Separator,
+            leaf("Auto-copy", Action::SelectAll),
+        ],
+    }]);
+    assert!(menu.enter_submenu(0));
+    assert!(menu.enter_submenu(0));
+    let mut pointer = MenuPointer::default();
+    let panels = [
+        (10.0, 10.0, 160.0, 48.0),
+        (170.0, 10.0, 160.0, 96.0),
+        (330.0, 10.0, 160.0, 72.0),
+    ];
+    let t0 = Instant::now();
+    // On Preferences > Scrollbar, aim diagonally across Bell, then stop on
+    // Preferences's separator (depth 1).
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 1, index: 0 },
+            &panels,
+            (250.0, 22.0),
+            t0
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 1, index: 1 },
+            &panels,
+            (280.0, 36.0),
+            t0 + ms(16)
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::Panel {
+                parent_depth: Some(1)
+            },
+            &panels,
+            (280.0, 62.0),
+            t0 + ms(32)
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::Panel {
+                parent_depth: Some(1)
+            },
+            &panels,
+            (280.0, 62.0),
+            t0 + ms(16 + 150)
+        ),
+        MenuHoverEffect::Redraw
+    );
+    // Scrollbar closed, but Preferences (depth 1) stayed open.
+    assert_eq!(menu.drill_stack.len(), 1);
+    assert_eq!(pointer.deadline(), None);
+}
+
+#[test]
+fn reaching_active_submenu_separator_clears_switch_without_closing() {
+    let mut cascade = Cascade::new(false);
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    assert_eq!(
+        cascade.hover(pane, (120.0, 36.0), 16),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.pointer.deadline().is_some());
+    assert_eq!(
+        cascade.hover(MenuHit::Panel { parent_depth: None }, (180.0, 36.0), 32),
+        MenuHoverEffect::None
+    );
+    assert_eq!(cascade.pointer.deadline(), None);
+    assert!(cascade.split_still_open());
+}
+
+#[test]
+fn moderate_diagonal_glide_with_small_dx_keeps_submenu_open() {
+    let mut cascade = Cascade::new(false);
+    let split = MenuHit::ParentRow { depth: 0, index: 0 };
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    // ~51 deg diagonal glide at 120 Hz: dx = +2.0, dy = +2.5 across row seam.
+    assert_eq!(
+        cascade.hover(split, (146.0, 30.0), 8),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        cascade.hover(split, (148.0, 32.5), 16),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        cascade.hover(pane, (150.0, 35.0), 24),
+        MenuHoverEffect::None
+    );
+    assert!(cascade.split_still_open());
+}
+
+#[test]
+fn integer_stair_step_diagonal_crossing_row_seam_keeps_submenu_open() {
+    let mut cascade = Cascade::new(false);
+    let split = MenuHit::ParentRow { depth: 0, index: 0 };
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    // Start on Split, move diagonally in 1 px integer steps, then cross the
+    // row seam onto Pane with a single-axis (0, +1) packet.
+    assert_eq!(cascade.hover(split, (91.0, 22.0), 1), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(split, (92.0, 23.0), 2), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(split, (93.0, 23.0), 3), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(split, (94.0, 24.0), 4), MenuHoverEffect::None);
+    assert_eq!(cascade.hover(pane, (94.0, 25.0), 5), MenuHoverEffect::None);
+    assert!(cascade.split_still_open());
+}
+
+#[test]
+fn high_rate_small_delta_vertical_motion_beside_submenu_does_not_latch_aim() {
+    let mut cascade = Cascade::new(false);
+    let split = MenuHit::ParentRow { depth: 0, index: 0 };
+    let pane = MenuHit::ParentRow { depth: 0, index: 1 };
+    // Rest near the right edge of Split, then sweep down in 1000 Hz steps
+    // (dy = 1.5, dx = 0.2) onto Pane.
+    assert_eq!(
+        cascade.hover(split, (150.0, 16.0), 1),
+        MenuHoverEffect::None
+    );
+    cascade.pointer.cancel_pending();
+    for (step, (x, y)) in [(150.2, 17.5), (150.4, 19.0), (150.6, 20.5), (150.8, 22.0)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            cascade.hover(split, (x, y), 2 + step as u64),
+            MenuHoverEffect::None
+        );
+    }
+    assert_eq!(
+        cascade.hover(pane, (151.0, 23.5), 6),
+        MenuHoverEffect::Redraw
+    );
+    assert!(cascade.menu.drill_stack.is_empty());
+    assert_eq!(cascade.menu.highlight, 1);
+}
+
+#[test]
+fn reversing_onto_trail_anchor_does_not_latch_aim() {
+    assert!(!aims_at(
+        (120.0, 36.0),
+        (120.0, 36.0),
+        (170.0, 10.0, 160.0, 96.0)
+    ));
+}
+
+#[test]
+fn steep_diagonal_aim_into_tall_submenu_keeps_it_open() {
+    let mut menu = state(vec![
+        submenu("Split", Action::SplitRight),
+        submenu("Pane", Action::ClosePane),
+    ]);
+    assert!(menu.enter_submenu(0));
+    let mut pointer = MenuPointer::default();
+    let panels = [(10.0, 10.0, 160.0, 72.0), (170.0, 10.0, 160.0, 400.0)];
+    let t0 = Instant::now();
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 0, index: 0 },
+            &panels,
+            (140.0, 22.0),
+            t0
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        menu_pointer_moved(
+            &mut menu,
+            &mut pointer,
+            MenuHit::ParentRow { depth: 0, index: 1 },
+            &panels,
+            (146.0, 52.0),
+            t0 + ms(16)
+        ),
+        MenuHoverEffect::None
+    );
+    assert_eq!(menu.drill_stack.len(), 1);
 }
 
 #[test]
@@ -333,14 +687,18 @@ fn resting_on_another_parent_row_switches_to_it() {
 fn vertical_jitter_across_parent_rows_does_not_hold_aim_open() {
     let mut cascade = Cascade::new(false);
     let pane = MenuHit::ParentRow { depth: 0, index: 1 };
-    assert_eq!(cascade.hover(pane, (90.0, 36.0), 10), MenuHoverEffect::None);
-    // Vertical descent with <= 2 px horizontal jitter toward the submenu is still vertical.
-    assert_eq!(cascade.hover(pane, (91.5, 44.0), 90), MenuHoverEffect::None);
-    assert!(cascade.split_still_open());
+    // Near the right side of the parent menu, a steep vertical descent with
+    // small horizontal trackpad drift (4 px right, 24 px down) is still vertical.
     assert_eq!(
-        cascade.hover(pane, (92.0, 52.0), 165),
-        MenuHoverEffect::OpenSubmenu(1)
+        cascade.hover(MenuHit::ParentRow { depth: 0, index: 0 }, (150.0, 22.0), 5),
+        MenuHoverEffect::None
     );
+    assert_eq!(
+        cascade.hover(pane, (154.0, 46.0), 16),
+        MenuHoverEffect::Redraw
+    );
+    assert!(cascade.menu.drill_stack.is_empty());
+    assert_eq!(cascade.menu.highlight, 1);
 }
 
 #[test]
@@ -371,13 +729,17 @@ fn coming_back_to_the_open_row_keeps_its_submenu() {
     let mut cascade = Cascade::new(false);
     let pane = MenuHit::ParentRow { depth: 0, index: 1 };
     let split = MenuHit::ParentRow { depth: 0, index: 0 };
-    assert_eq!(cascade.hover(pane, (90.0, 44.0), 10), MenuHoverEffect::None);
+    // Aim diagonally across Pane, then return to Split before the switch rests.
     assert_eq!(
-        cascade.hover(split, (90.0, 30.0), 100),
+        cascade.hover(pane, (120.0, 36.0), 16),
         MenuHoverEffect::None
     );
     assert_eq!(
-        cascade.hover(split, (90.0, 30.0), 1000),
+        cascade.hover(split, (110.0, 22.0), 100),
+        MenuHoverEffect::None
+    );
+    assert_eq!(
+        cascade.hover(split, (110.0, 22.0), 1000),
         MenuHoverEffect::None
     );
     assert!(cascade.split_still_open());
@@ -828,16 +1190,16 @@ fn moving_along_the_submenus_edge_line_away_from_it_is_not_aiming() {
         MenuHoverEffect::None
     );
     let row_below = MenuHit::ParentRow { depth: 0, index: 7 };
-    for (after, y) in [(16, 212.0), (120, 220.0)] {
-        assert_eq!(
-            hover(&mut menu, row_below, (204.0, y), after),
-            MenuHoverEffect::None
-        );
-    }
     assert_eq!(
-        hover(&mut menu, row_below, (204.0, 228.0), 170),
-        MenuHoverEffect::OpenSubmenu(7),
-        "150 ms after it turned away, the row below takes over"
+        hover(&mut menu, row_below, (204.0, 212.0), 16),
+        MenuHoverEffect::Redraw,
+        "moving away along the edge line switches at once instead of latching aim"
+    );
+    assert!(menu.drill_stack.is_empty());
+    assert_eq!(menu.highlight, 7);
+    assert_eq!(
+        hover(&mut menu, MenuHit::Row(7), (204.0, 212.0), 16 + 75),
+        MenuHoverEffect::OpenSubmenu(7)
     );
 }
 

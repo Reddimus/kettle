@@ -182,7 +182,7 @@ fn a_settled_card_under_the_pointer_shows_it_takes_a_click() {
     // The icon, native buttons and the wheel all follow the physical
     // pointer, even after a control client moved the cursor.
     assert!(source.contains(
-        "fn sync_cursor_icon(&mut self, ws: &mut WindowState) { let Some(pointer) = ws.native_pointer else { return; }; let control = std::mem::replace(&mut ws.cursor, pointer); let media_receipt_hovered = self.media_paste_receipt_hovered(ws); self.sync_cursor_icon_with_media_receipt_hover(ws, media_receipt_hovered); ws.cursor = control; }"
+        "fn sync_cursor_icon(&mut self, ws: &mut WindowState) { let Some(pointer) = ws.native_pointer else { return; }; let control = std::mem::replace(&mut ws.cursor, pointer); let media_receipt_hovered = self.media_paste_receipt_hovered(ws); self.sync_cursor_icon_with_media_receipt_hover(ws, media_receipt_hovered, None); ws.cursor = control; }"
     ));
     for handler in [
         "WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {",
@@ -594,7 +594,7 @@ fn clicks_share_the_fully_visible_hover_row_contract() {
                 .unwrap()
                 .contains("context_menu_row_at(")
             && src
-                .split("fn menu_row_at_cursor(")
+                .split("fn context_menu_pointer_hit(")
                 .nth(1)
                 .unwrap()
                 .split("\n    }")
