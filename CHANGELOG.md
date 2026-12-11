@@ -14,14 +14,11 @@ condensed to user-visible changes; for the full original notes, run
   `MAILCHECK` to `60`) unless inherited from the environment, so Bash panes in
   Kettle share command history with Terminator, GNOME Terminal, and other
   terminals.
-- Linux installers (`install-online.sh` and `install-unix.py`) now preflight
-  the target prefix and all existing Kettle destination directories in one pass
-  before downloading or changing anything, reporting every group/other-writable
-  directory with its full path, octal mode, and exact `chmod go-w` command
-  (common on Ubuntu/Fedora under default `umask 002`), and keeping stdout before
-  stderr when installation fails. `kettle update` now also reports the same
-  `chmod go-w` guidance when the install prefix or `share/kettle` is
-  group-writable.
+- On Linux, the online installer checks the install prefix and standard
+  destinations before downloading. The installer and uninstaller identify
+  group- or world-writable directories by path and mode, and show the
+  `chmod go-w` command for directories you own. `kettle update` also gives
+  this guidance for a group-writable prefix or `share/kettle`.
 - Explicit OSC 8 links and autodetected URLs with unsafe schemes or targets
   (such as `javascript:`, `vscode:`, `data:`, non-local or traversal `file://`,
   or control/zero-width escapes) are no longer surfaced as clickable links or

@@ -1094,32 +1094,35 @@ fi
 
         (prefix / "bin").chmod(0o755)
         (prefix / "share").chmod(0o755)
+        # Only self-updates install the archived changelogs.
+        changelog = prefix / "share"
+        for part in ("doc", "kettle", "docs", "changelog"):
+            changelog = changelog / part
+            changelog.mkdir(mode=0o755)
+        changelog.chmod(0o775)
         ok = self._run(archive, version="v3.1.1", signed=True)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertTrue((prefix / "bin/kettle").is_file())
 
-        # Keep install-online.sh's pre-download directory list in lockstep with
-        # install-unix.py's standard destination directories.
-        installer_text = INSTALLER.read_text(encoding="utf-8")
-        start = installer_text.index("relative_dirs = [")
-        end = installer_text.index("\n]\n", start) + 3
-        namespace: dict[str, object] = {}
-        exec(installer_text[start:end], namespace)
-        online_ancestors: set[str] = set()
-        for rel in namespace["relative_dirs"]:  # type: ignore[union-attr]
-            parts = str(rel).split("/")
-            for depth in range(1, len(parts) + 1):
-                online_ancestors.add("/".join(parts[:depth]))
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "install_unix_lockstep", ROOT / "scripts/install-unix.py"
-        )
-        assert spec and spec.loader
-        unix_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(unix_mod)
-        expected = set(unix_mod._standard_directories())
-        self.assertEqual(online_ancestors, expected)
+        # Check the pre-download list against the actual package destinations.
+        record = json.loads((prefix / "share/kettle/install-files.json").read_bytes())
+        # The archive determines the license subdirectories below merman.
+        merman = Path("share/doc/kettle/docs/licenses/merman")
+        parents = {
+            parent
+            for entry in record["files"]
+            for parent in Path(entry["path"]).parents
+            if parent.parts and merman not in parent.parents
+        }
+        for parent in parents:
+            (prefix / parent).chmod(0o775)
+        self.curl_log.unlink()
+        refused = self._run(archive, version="v3.1.1", signed=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.curl_log.exists())
+        for parent in parents:
+            self.assertIn(f"{prefix / parent} (mode 0775)", refused.stderr)
+        self.assertNotIn(str(changelog), refused.stderr)
 
     def test_installer_failure_keeps_stdout_and_stderr_ordered(self):
         prefix = self.root / "prefix"

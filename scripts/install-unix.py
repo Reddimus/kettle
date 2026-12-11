@@ -143,19 +143,6 @@ def _validate_directory(metadata: os.stat_result, path: str, *, final: bool) -> 
         _fail(f"install path component is group/other writable (mode {mode:04o}): {path}")
 
 
-def _standard_directories() -> List[str]:
-    directories = {
-        UPDATER_CHANGELOG_DIRECTORY,
-        UPDATER_MERMAN_LICENSES_DIRECTORY,
-        UPDATER_SHELL_DIRECTORY,
-    }
-    for path in UPDATER_FILES:
-        parts = _relative_parts(path)
-        for index in range(1, len(parts)):
-            directories.add("/".join(parts[:index]))
-    return sorted(directories)
-
-
 # Walks existing prefix and destination components read-only with O_NOFOLLOW so
 # every offending directory is reported together before any write.
 def _preflight_directories(
@@ -1730,12 +1717,11 @@ def _manifest_directories(
 
 def _uninstall(arguments: argparse.Namespace) -> None:
     prefix = arguments.prefix
-    _absolute_parts(prefix, "install prefix")
-    standard_dirs = _standard_directories()
+    # The record determines which other directories belong to this installation.
     _preflight_directories(
         prefix,
-        standard_dirs,
-        outcome="Nothing was removed.",
+        ("share/kettle",),
+        outcome="This attempt removed nothing.",
         retry="and run the uninstaller again",
         suggest_prefix=False,
     )
@@ -1743,28 +1729,29 @@ def _uninstall(arguments: argparse.Namespace) -> None:
     try:
         with _update_lock(root_fd) as lock:
             journal = _read_manifest(root_fd, prefix, uninstall=True)
-            if journal is None:
-                manifest = _read_manifest(root_fd, prefix)
-                if manifest is None:
-                    if _read_pending(root_fd, prefix):
-                        _fail(
-                            "an interrupted install left files here; run the installer "
-                            "again to finish it, then uninstall"
-                        )
+            manifest = journal if journal is not None else _read_manifest(root_fd, prefix)
+            pending = _read_pending(root_fd, prefix) if journal is None else {}
+            if manifest is None:
+                if pending:
                     _fail(
-                        "no Kettle install provenance was found; refusing to guess which "
-                        "paths belong to this installation"
+                        "an interrupted install left files here; run the installer "
+                        "again to finish it, then uninstall"
                     )
-                extra_dirs = sorted(set(_manifest_directories(manifest)).difference(standard_dirs))
-                if extra_dirs:
-                    _preflight_directories(
-                        prefix,
-                        extra_dirs,
-                        outcome="Nothing was removed.",
-                        retry="and run the uninstaller again",
-                        suggest_prefix=False,
-                    )
-                pending = _read_pending(root_fd, prefix)
+                _fail(
+                    "no Kettle install provenance was found; refusing to guess which "
+                    "paths belong to this installation"
+                )
+            directories = _manifest_directories(manifest)
+            # An interrupted upgrade may have added files outside the old record.
+            directories.extend(path.rsplit("/", 1)[0] for path in pending if "/" in path)
+            _preflight_directories(
+                prefix,
+                directories,
+                outcome="Nothing was removed." if journal is None else "Nothing further was removed.",
+                retry="and run the uninstaller again",
+                suggest_prefix=False,
+            )
+            if journal is None:
                 for directory in manifest["directories"]:
                     _verify_directory(root_fd, directory)
                 records = {record["path"]: record for record in manifest["files"]}
@@ -1780,16 +1767,6 @@ def _uninstall(arguments: argparse.Namespace) -> None:
                 if len(encoded) > MAX_MANIFEST_BYTES:
                     _fail("uninstall journal exceeds its bounded size")
                 _publish_bytes(root_fd, UNINSTALL_RELATIVE, encoded, 0o600, {})
-            else:
-                extra_dirs = sorted(set(_manifest_directories(journal)).difference(standard_dirs))
-                if extra_dirs:
-                    _preflight_directories(
-                        prefix,
-                        extra_dirs,
-                        outcome="Nothing further was removed.",
-                        retry="and run the uninstaller again",
-                        suggest_prefix=False,
-                    )
             # Missing journaled objects have already been removed. Every remaining
             # object must still prove its identity before any deletion resumes.
             for directory in journal["directories"]:

@@ -676,6 +676,11 @@ module._uninstall(arguments)
         self.assertEqual(self.helper(("share/kettle/z", b"payload")).returncode, 0)
         cut = self.uninstall(kill_at=1)
         self.assertEqual(cut.returncode, 9, cut.stderr)
+        (self.prefix / "bin").chmod(0o775)
+        blocked = self.uninstall()
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("Nothing further was removed.", blocked.stderr)
+        (self.prefix / "bin").chmod(0o755)
         resumed = self.uninstall()
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertFalse((self.prefix / "share/kettle").exists())
@@ -1380,6 +1385,41 @@ module._uninstall(arguments)
                 self.assertEqual(managed.read_bytes(), before)
                 self.assertEqual(unrelated.read_bytes(), b"keep")
 
+    def test_uninstall_without_provenance_leaves_unrelated_bin_alone(self):
+        directory = self.prefix / "bin"
+        directory.mkdir(parents=True, mode=0o755)
+        self.prefix.chmod(0o755)
+        directory.chmod(0o775)
+        result = self.uninstall()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no Kettle install provenance", result.stderr)
+        self.assertNotIn("chmod", result.stderr)
+
+    def test_uninstall_checks_directory_added_by_interrupted_upgrade(self):
+        self.assertEqual(self.helper().returncode, 0)
+        path = "share/man/man1/kettle.1"
+        self.assertEqual(self.helper((path, b"manual"), kill_at=1).returncode, 9)
+        man = self.prefix / "share/man"
+        man.chmod(0o775)
+        blocked = self.uninstall()
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn(f"chmod go-w {man}", blocked.stderr)
+        self.assertTrue((self.prefix / "bin/kettle").exists())
+        man.chmod(0o755)
+        self.assertEqual(self.uninstall().returncode, 0)
+        self.assertFalse((self.prefix / path).exists())
+
+    def test_uninstall_ignores_unrecorded_optional_directory(self):
+        (self.package / "packaging/linux/kettle.1").unlink()
+        installed = self.run_installer()
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        man = self.prefix / "share/man"
+        man.mkdir()
+        man.chmod(0o775)
+        result = self.run_installer("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(man.stat().st_mode & 0o777, 0o775)
+
     def test_group_writable_directories_are_reported_together_with_chmod_remedy(self):
         prefix = self.root / "umask002"
         prefix.mkdir(mode=0o755)
@@ -1406,26 +1446,31 @@ module._uninstall(arguments)
         # An unrelated group-writable sibling must not block installation.
         self.assertEqual(self.run_installer().returncode, 0)
 
-        # Uninstall reports both share and bin in one pass before removing anything,
-        # without suggesting installing into another prefix; world-writable dirs
-        # omit the umask-002 note.
-        (prefix / "bin").chmod(0o777)
+        # The provenance directory must be trustworthy before using the record.
         (prefix / "share").chmod(0o777)
+        blocked = self.run_installer("--uninstall")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn(f"chmod go-w {prefix / 'share'}", blocked.stderr)
+        (prefix / "share").chmod(0o755)
+
+        # Report required and optional recorded paths in the same pass.
+        (prefix / "bin").chmod(0o777)
+        (prefix / "share/man").chmod(0o777)
         uninstall_refused = self.run_installer("--uninstall")
         self.assertNotEqual(uninstall_refused.returncode, 0)
         self.assertIn(f"{prefix / 'bin'} (mode 0777)", uninstall_refused.stderr)
-        self.assertIn(f"{prefix / 'share'} (mode 0777)", uninstall_refused.stderr)
+        self.assertIn(f"{prefix / 'share/man'} (mode 0777)", uninstall_refused.stderr)
         self.assertNotIn("umask 002", uninstall_refused.stderr)
         self.assertNotIn("different prefix", uninstall_refused.stderr)
         self.assertIn("Nothing was removed.", uninstall_refused.stderr)
         self.assertIn(
-            f"chmod go-w {prefix / 'bin'} {prefix / 'share'}",
+            f"chmod go-w {prefix / 'bin'} {prefix / 'share/man'}",
             uninstall_refused.stderr,
         )
         self.assertTrue((prefix / "bin/kettle").exists())
 
         (prefix / "bin").chmod(0o755)
-        (prefix / "share").chmod(0o755)
+        (prefix / "share/man").chmod(0o755)
         self.assertEqual(self.run_installer("--uninstall").returncode, 0)
 
         # Sticky world-writable directories (e.g. /tmp at 1777) never advise `chmod go-w`.

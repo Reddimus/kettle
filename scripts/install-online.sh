@@ -332,7 +332,6 @@ prefix_trusted_uids = {0} if effective_uid == 0 else {0, effective_uid}
 relative_dirs = [
     "bin",
     "share/applications",
-    "share/doc/kettle/docs/changelog",
     "share/doc/kettle/docs/licenses/tokyonight.nvim",
     "share/doc/kettle/docs/licenses/merman",
     "share/kettle/shell-integration",
