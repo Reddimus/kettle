@@ -645,6 +645,7 @@ fi
         signed: bool = False,
         signature_verifies: bool = True,
         manifest_size: int | None = None,
+        merge_stderr: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         if sidecar is not None:
             self.sidecar.write_bytes(sidecar)
@@ -728,7 +729,7 @@ fi
             cwd=ROOT,
             env=environment,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
             text=True,
             start_new_session=True,
         )
@@ -1068,6 +1069,76 @@ fi
             result.stderr,
         )
         self.assertFalse((self.root / "prefix").exists())
+
+    def test_group_writable_target_directories_fail_before_downloading(self):
+        prefix = self.root / "prefix"
+        prefix.mkdir(mode=0o755)
+        prefix.chmod(0o700)
+        for rel in ("bin", "share", "share/unrelated"):
+            directory = prefix / rel
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o775)
+        archive = self._archive(include_manifest=True)
+
+        refused = self._run(archive, version="v3.1.1", signed=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(
+            self.curl_log.exists(),
+            "unsafe install directories must refuse before making any network request",
+        )
+        self.assertIn(f"{prefix / 'bin'} (mode 0775)", refused.stderr)
+        self.assertIn(f"{prefix / 'share'} (mode 0775)", refused.stderr)
+        self.assertNotIn("unrelated", refused.stderr)
+        self.assertIn("Nothing was downloaded or changed.", refused.stderr)
+        self.assertIn(f"chmod go-w {prefix / 'bin'} {prefix / 'share'}", refused.stderr)
+
+        (prefix / "bin").chmod(0o755)
+        (prefix / "share").chmod(0o755)
+        # Only self-updates install the archived changelogs.
+        changelog = prefix / "share"
+        for part in ("doc", "kettle", "docs", "changelog"):
+            changelog = changelog / part
+            changelog.mkdir(mode=0o755)
+        changelog.chmod(0o775)
+        ok = self._run(archive, version="v3.1.1", signed=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertTrue((prefix / "bin/kettle").is_file())
+
+        # Check the pre-download list against the actual package destinations.
+        record = json.loads((prefix / "share/kettle/install-files.json").read_bytes())
+        # The archive determines the license subdirectories below merman.
+        merman = Path("share/doc/kettle/docs/licenses/merman")
+        parents = {
+            parent
+            for entry in record["files"]
+            for parent in Path(entry["path"]).parents
+            if parent.parts and merman not in parent.parents
+        }
+        for parent in parents:
+            (prefix / parent).chmod(0o775)
+        self.curl_log.unlink()
+        refused = self._run(archive, version="v3.1.1", signed=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(self.curl_log.exists())
+        for parent in parents:
+            self.assertIn(f"{prefix / parent} (mode 0775)", refused.stderr)
+        self.assertNotIn(str(changelog), refused.stderr)
+
+    def test_installer_failure_keeps_stdout_and_stderr_ordered(self):
+        prefix = self.root / "prefix"
+        (prefix / "bin").mkdir(parents=True, mode=0o755)
+        prefix.chmod(0o755)
+        (prefix / "bin").chmod(0o755)
+        (prefix / "bin/kettle").write_bytes(b"foreign-binary")
+        archive = self._archive(include_manifest=True)
+
+        refused = self._run(archive, version="v3.1.1", signed=True, merge_stderr=True)
+        self.assertNotEqual(refused.returncode, 0)
+        banner = f"Installing into {prefix}"
+        error = "refusing to overwrite an unrecorded path: bin/kettle"
+        self.assertIn(banner, refused.stdout)
+        self.assertIn(error, refused.stdout)
+        self.assertLess(refused.stdout.index(banner), refused.stdout.index(error))
 
 
 if __name__ == "__main__":

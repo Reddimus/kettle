@@ -136,6 +136,10 @@ fn legacy_links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link
                 continue;
             }
             let uri = normalize_url(matched);
+            if !is_safe_url(&uri) {
+                cover(start, raw.len(), &mut covered);
+                continue;
+            }
             push(start, matched.len(), uri, &mut covered);
         }
         for m in url_shaped_re().find_iter(&text) {

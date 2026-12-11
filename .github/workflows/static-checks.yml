@@ -29,9 +29,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install just, zizmor, typos and shellcheck
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
-          tool: just@1.59.0,zizmor@1.33.1,typos@1.53.0,shellcheck@0.11.0
+          tool: just@1.59.0,zizmor@1.33.1,typos@1.53.0,shellcheck@0.12.0
       # Kept as separate steps so each tool reports its own result.
       - name: Workflow analysis (zizmor)
         run: just zizmor
@@ -42,7 +42,7 @@ jobs:
       - name: Python correctness (ruff)
         uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
         with:
-          version: 0.17.6
+          version: 0.17.7
           args: check
           src: scripts
       - name: Local links and fragments (lychee)

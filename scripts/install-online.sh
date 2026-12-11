@@ -294,6 +294,171 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
+# --- Preflight the target prefix before downloading ----------------
+# Match `install-unix.py`'s directory trust rules up front so an existing
+# group/other-writable directory (common under Linux's default umask 002)
+# reports every offending path and its exact `chmod go-w` command before any
+# network transfer happens.
+INSTALL_PREFIX="${KETTLE_PREFIX:-${HOME}/.local}"
+case "$INSTALL_PREFIX" in
+  /*) ;;
+  *) INSTALL_PREFIX="${PWD}/${INSTALL_PREFIX}" ;;
+esac
+while [ "$INSTALL_PREFIX" != "/" ] && [ "${INSTALL_PREFIX%/}" != "$INSTALL_PREFIX" ]; do
+  INSTALL_PREFIX=${INSTALL_PREFIX%/}
+done
+if ! python3 - "$INSTALL_PREFIX" <<'PY'
+import errno
+import os
+import shlex
+import stat
+import sys
+
+prefix = sys.argv[1]
+if not prefix.startswith("/") or prefix == "/":
+    print("kettle install-online.sh: install prefix must be an absolute non-root path", file=sys.stderr)
+    sys.exit(1)
+if any(ord(ch) < 32 or ord(ch) == 127 for ch in prefix):
+    print("kettle install-online.sh: install prefix contains a control character", file=sys.stderr)
+    sys.exit(1)
+parts = prefix.split("/")[1:]
+if not parts or any(part in ("", ".", "..") for part in parts):
+    print("kettle install-online.sh: install prefix is not a canonical absolute path", file=sys.stderr)
+    sys.exit(1)
+
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+effective_uid = os.geteuid()
+prefix_trusted_uids = {0} if effective_uid == 0 else {0, effective_uid}
+relative_dirs = [
+    "bin",
+    "share/applications",
+    "share/doc/kettle/docs/licenses/tokyonight.nvim",
+    "share/doc/kettle/docs/licenses/merman",
+    "share/kettle/shell-integration",
+    "share/man/man1",
+    *(
+        f"share/icons/hicolor/{size}/apps"
+        for size in ("scalable", "16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256")
+    ),
+]
+
+non_dirs = {}
+writable = {}
+foreign = {}
+unreadable = {}
+
+def inspect_component(parent_fd, name, full_path, allow_root, final):
+    try:
+        next_fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            non_dirs[full_path] = "is a symlink or not a directory"
+        else:
+            unreadable[full_path] = error.strerror or str(error)
+        return None
+    meta = os.fstat(next_fd)
+    mode = stat.S_IMODE(meta.st_mode)
+    trusted_uids = prefix_trusted_uids if allow_root else {effective_uid}
+    if meta.st_uid not in trusted_uids:
+        foreign[full_path] = meta.st_uid
+    else:
+        trusted_sticky = allow_root and not final and meta.st_uid == 0 and bool(meta.st_mode & stat.S_ISVTX)
+        if (mode & 0o022) and not trusted_sticky:
+            writable[full_path] = (mode, meta.st_uid)
+    return next_fd
+
+prefix_fd = None
+current_fd = os.open("/", dir_flags)
+current_text = ""
+try:
+    completed = True
+    for index, component in enumerate(parts):
+        current_text += "/" + component
+        next_fd = inspect_component(current_fd, component, current_text, True, index == len(parts) - 1)
+        if next_fd is None:
+            completed = False
+            break
+        os.close(current_fd)
+        current_fd = next_fd
+    if completed:
+        prefix_fd = current_fd
+        current_fd = -1
+finally:
+    if current_fd >= 0:
+        os.close(current_fd)
+
+if prefix_fd is not None:
+    dir_fds = {"": prefix_fd}
+    try:
+        for relative in relative_dirs:
+            rel_parts = relative.split("/")
+            for depth in range(1, len(rel_parts) + 1):
+                rel = "/".join(rel_parts[:depth])
+                if rel in dir_fds:
+                    continue
+                parent_fd = dir_fds.get("/".join(rel_parts[: depth - 1]))
+                if parent_fd is None:
+                    dir_fds[rel] = None
+                    continue
+                dir_fds[rel] = inspect_component(parent_fd, rel_parts[depth - 1], f"{prefix}/{rel}", False, True)
+    finally:
+        for handle in dir_fds.values():
+            if handle is not None:
+                os.close(handle)
+
+problems = []
+for path, reason in non_dirs.items():
+    problems.append(f"{path} {reason}")
+for path, reason in unreadable.items():
+    problems.append(f"{path} cannot be checked ({reason})")
+if writable:
+    listed = ", ".join(f"{path} (mode {mode:04o})" for path, (mode, _) in writable.items())
+    verb = "is" if len(writable) == 1 else "are"
+    poss = "its" if len(writable) == 1 else "their"
+    problems.append(f"{listed} {verb} writable by {poss} group or by other users")
+if foreign:
+    listed = ", ".join(f"{path} (uid {uid})" for path, uid in foreign.items())
+    verb = "is" if len(foreign) == 1 else "are"
+    problems.append(f"{listed} {verb} owned by another user")
+
+if problems:
+    msg = f"{'; '.join(problems)}. Nothing was downloaded or changed."
+    sticky_world_paths = [p for p, (m, _) in writable.items() if (m & stat.S_ISVTX) and (m & 0o002)]
+    chmod_paths = [
+        p for p, (_, uid) in writable.items()
+        if p not in sticky_world_paths and (uid == effective_uid or effective_uid == 0)
+    ]
+    admin_paths = [
+        p for p, (_, uid) in writable.items()
+        if p not in sticky_world_paths and uid != effective_uid and effective_uid != 0
+    ]
+    if sticky_world_paths:
+        quoted = " ".join(shlex.quote(p) for p in sticky_world_paths)
+        msg += (
+            f" Do not run `chmod` on shared sticky directory {quoted}; "
+            "choose a private prefix with KETTLE_PREFIX instead."
+        )
+    if admin_paths:
+        quoted = " ".join(shlex.quote(p) for p in admin_paths)
+        msg += (
+            f" Directories owned by another account ({quoted}) must have group/other "
+            "write removed by their owner or root, or install into a different prefix "
+            "with KETTLE_PREFIX."
+        )
+    if chmod_paths:
+        quoted = " ".join(shlex.quote(p) for p in chmod_paths)
+        if any((m & 0o020) and not (m & 0o002) for p, (m, _) in writable.items() if p in chmod_paths):
+            msg += " Linux's default umask 002 often leaves directories group-writable."
+        msg += f" Remove that access and run the installer again:\n  chmod go-w {quoted}"
+    print(f"kettle install-online.sh: {msg}", file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  exit 1
+fi
+
 # --- Resolve target version + URL ----------------------------------
 if [ "$VERSION" = "latest" ]; then
   # The /releases/latest endpoint redirects to /releases/tag/<tag>.
@@ -913,34 +1078,32 @@ fi
 # for a system-wide install (with appropriate write perms). Default is
 # `~/.local/` — matches the standalone `install.sh` default.
 #
-# Capture stdout so we can suppress old tarball helpers' repo-oriented uninstall
-# hint (`./scripts/install.sh --uninstall`) and print the prefix-aware online
-# uninstall helper below instead. Keep stderr live so real failures are visible.
+# Capture stdout and stderr separately so we can strip old tarball helpers'
+# repo-oriented uninstall hint while preserving stdout-before-stderr ordering
+# on failure.
 INSTALL_LOG="${TMP}/install.log"
+INSTALL_ERR="${TMP}/install.err"
 if [ -n "${KETTLE_PREFIX:-}" ]; then
-  if ! "$PACKAGE_ROOT/install.sh" --skip-build "--prefix=$KETTLE_PREFIX" > "$INSTALL_LOG"; then
+  if ! "$PACKAGE_ROOT/install.sh" --skip-build "--prefix=$KETTLE_PREFIX" > "$INSTALL_LOG" 2> "$INSTALL_ERR"; then
     cat "$INSTALL_LOG"
+    cat "$INSTALL_ERR" >&2
     exit 1
   fi
 else
-  if ! "$PACKAGE_ROOT/install.sh" --skip-build > "$INSTALL_LOG"; then
+  if ! "$PACKAGE_ROOT/install.sh" --skip-build > "$INSTALL_LOG" 2> "$INSTALL_ERR"; then
     cat "$INSTALL_LOG"
+    cat "$INSTALL_ERR" >&2
     exit 1
   fi
 fi
 sed '/^To uninstall: \.\/scripts\/install\.sh --uninstall$/d' "$INSTALL_LOG"
+if [ -s "$INSTALL_ERR" ]; then
+  cat "$INSTALL_ERR" >&2
+fi
 
 # The bundled installer atomically records and publishes its own prefix-aware
 # helper. Rewriting it here would invalidate the provenance manifest and would
 # reintroduce path-based writes after the no-follow transaction completed.
-INSTALL_PREFIX="${KETTLE_PREFIX:-${HOME}/.local}"
-case "$INSTALL_PREFIX" in
-  /*) ;;
-  *) INSTALL_PREFIX="${PWD}/${INSTALL_PREFIX}" ;;
-esac
-while [ "$INSTALL_PREFIX" != "/" ] && [ "${INSTALL_PREFIX%/}" != "$INSTALL_PREFIX" ]; do
-  INSTALL_PREFIX=${INSTALL_PREFIX%/}
-done
 INSTALL_HELPER="${INSTALL_PREFIX}/share/kettle/install.sh"
 INSTALL_PROVENANCE="${INSTALL_PREFIX}/share/kettle/install-files.json"
 if [ ! -x "$INSTALL_HELPER" ] || [ -L "$INSTALL_HELPER" ] || \

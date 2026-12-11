@@ -876,7 +876,8 @@ fn detect_line(
             if *kind == Kind::Url
                 && !fragment
                 && (!crate::links::names_a_target(trimmed)
-                    || crate::links::url_loses_a_dot_run(raw, trimmed, &line[m.end()..]))
+                    || crate::links::url_loses_a_dot_run(raw, trimmed, &line[m.end()..])
+                    || !crate::links::is_safe_url(&crate::links::normalize_url(trimmed)))
             {
                 taken.fill(m_start, m.end());
                 continue;
@@ -956,11 +957,23 @@ pub fn detect_rows(grid: &Grid<Cell>, lines: &[i32], cols: usize) -> Vec<HintSpa
             let line = lines[row];
             let end = through_spacer(grid, line, end, cols);
             grid.with_row(Line(line), |cells| {
+                let mut last_safe = None;
                 (start..=end).any(|col| {
-                    cells[Column(col)]
-                        .hyperlink()
-                        .as_ref()
-                        .is_some_and(crate::links::osc8_target_is_refused)
+                    let Some(link) = cells[Column(col)].hyperlink() else {
+                        return false;
+                    };
+                    if last_safe.as_ref().is_some_and(
+                        |prev: &alacritty_terminal::term::cell::Hyperlink| {
+                            std::ptr::eq(prev.uri(), link.uri())
+                        },
+                    ) {
+                        return false;
+                    }
+                    if crate::links::osc8_target_is_refused(&link) {
+                        return true;
+                    }
+                    last_safe = Some(link);
+                    false
                 })
             })
         }) {
