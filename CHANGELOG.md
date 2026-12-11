@@ -7,6 +7,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+## [6.1.0] — 2026-12-10
+
 ### Added
 
 - Settings > Appearance has a **Font family** row. It steps through the
