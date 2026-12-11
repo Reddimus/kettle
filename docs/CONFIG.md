@@ -704,8 +704,8 @@ keep selected text at **7:1** in focused and unfocused windows, including ANSI,
 indexed, truecolour and dim text. The focused fill keeps the theme's hue and
 saturation; the unfocused fill is neutral grey and at least 1.3:1 quieter.
 A fill aims for 3:1 against the terminal background when focused, and 2:1
-when unfocused. Where keeping text at 7:1 reduces that separation, a crisp
-perimeter supplies it. The outline follows the selected region's exposed
+when unfocused. If the fill falls short, the outline aims for 3:1 in either
+focus state. The outline follows the selected region's exposed
 edges, including rectangular selections and reordered text, without boxes
 around individual cells or lines between adjacent selected rows.
 

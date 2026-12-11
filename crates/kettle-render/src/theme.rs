@@ -463,8 +463,8 @@ pub(crate) fn selection_colors(theme: &kettle_config::Theme, background: Rgb) ->
 /// Explicit user colours retain the legacy fill-only translucency tradeoffs.
 pub(crate) const SELECTION_CONTRAST: f64 = 3.0;
 
-/// The contrast an unfocused window's selection keeps against the background:
-/// quieter than the focused fill's 3:1, yet still plainly a selection.
+/// The unfocused fill can be quieter, but a thin outline needs the full
+/// selection contrast in either focus state.
 pub(crate) const INACTIVE_SELECTION_CONTRAST: f64 = 2.0;
 
 /// Explicit user selections and search retain their existing text floor.
@@ -831,7 +831,7 @@ impl PaneSelectionFills {
         };
         let fill = self.row(focused);
         (color::contrast_ratio(fill, self.target) < minimum)
-            .then(|| color::with_min_contrast_same_hue(fill, self.target, minimum))
+            .then(|| color::with_min_contrast_same_hue(fill, self.target, SELECTION_CONTRAST))
     }
 
     pub(crate) fn outline_backdrop(&self) -> Rgb {
