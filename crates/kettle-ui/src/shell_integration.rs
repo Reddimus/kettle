@@ -31,9 +31,19 @@ fn files(agent: &ShellStartup) -> Option<crate::owned_dir::OwnedFiles> {
         user_file(".zshrc")
     );
     // --posix selects ENV without losing the shell's real login state.
+    // Undo the POSIX startup defaults (`inherit_errexit`, `~/.sh_history`,
+    // `MAILCHECK=600`) that `set +o posix` leaves behind, unless inherited.
     let bashrc = r#"set +o posix
 if [ "${KETTLE_BASH_INHERIT_ERREXIT-}" != 1 ]; then
   shopt -u inherit_errexit 2>/dev/null || :
+fi
+if [ "${KETTLE_BASH_HISTFILE_SET-}" != 1 ]; then
+  case "${HISTFILE-}" in
+    */.sh_history) HISTFILE="${HISTFILE%/.sh_history}/.bash_history" ;;
+  esac
+fi
+if [ "${KETTLE_BASH_MAILCHECK_SET-}" != 1 ] && [ "${MAILCHECK-}" = 600 ]; then
+  MAILCHECK=60
 fi
 declare +x __kettle_noprofile=${KETTLE_BASH_NOPROFILE-}
 declare +x __kettle_norc=${KETTLE_BASH_NORC-}
@@ -51,7 +61,7 @@ if [ "${KETTLE_BASH_ENV_SET-}" = 1 ]; then
 else
   unset ENV
 fi
-unset KETTLE_BASH_ENV KETTLE_BASH_USER_ENV KETTLE_BASH_ENV_SET KETTLE_BASH_INHERIT_ERREXIT KETTLE_BASH_NOPROFILE KETTLE_BASH_NORC KETTLE_BASH_RCFILE
+unset KETTLE_BASH_ENV KETTLE_BASH_USER_ENV KETTLE_BASH_ENV_SET KETTLE_BASH_INHERIT_ERREXIT KETTLE_BASH_HISTFILE_SET KETTLE_BASH_MAILCHECK_SET KETTLE_BASH_NOPROFILE KETTLE_BASH_NORC KETTLE_BASH_RCFILE
 if shopt -q login_shell; then
   if [ "$__kettle_noprofile" != 1 ]; then
     [ ! -r /etc/profile ] || . /etc/profile
@@ -173,6 +183,17 @@ mod tests {
     }
 
     fn run(shell: &str, args: &[&str], home: &Path, env: &[(&str, &str)]) -> String {
+        run_with_stdin(shell, args, home, env, None)
+    }
+
+    fn run_with_stdin(
+        shell: &str,
+        args: &[&str],
+        home: &Path,
+        env: &[(&str, &str)],
+        stdin: Option<&str>,
+    ) -> String {
+        use std::io::Write as _;
         use std::os::unix::process::CommandExt as _;
 
         let mut command = Command::new(shell);
@@ -200,7 +221,23 @@ mod tests {
                 Ok(())
             });
         }
-        let output = command.output().unwrap();
+        let output = match stdin {
+            None => command.output().unwrap(),
+            Some(input) => {
+                command
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                let mut child = command.spawn().unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+                child.wait_with_output().unwrap()
+            }
+        };
         assert!(
             output.status.success(),
             "{shell} ({}): {}",
@@ -795,6 +832,123 @@ mod tests {
             );
             assert_eq!(injected, native, "{option}");
         }
+    }
+
+    #[test]
+    fn regression_bash_restores_shared_bash_history_and_mailcheck() {
+        let Some(bash) = regression_bash() else {
+            return;
+        };
+        let (temp, directory) = fixture();
+        let home = temp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let bash_history = home.join(".bash_history");
+        std::fs::write(&bash_history, "echo from_terminator\necho from_gnome\n").unwrap();
+        std::fs::write(home.join(".bashrc"), "shopt -s histappend\n").unwrap();
+        std::fs::write(
+            home.join(".profile"),
+            "[ -r \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\n",
+        )
+        .unwrap();
+        let rc = directory.join("bashrc");
+        let rc_str = rc.to_str().unwrap();
+
+        // Default launch restores ~/.bash_history and MAILCHECK=60.
+        let expected_hist = bash_history.to_str().unwrap();
+        let output = run(
+            bash,
+            &[
+                "--posix",
+                "--login",
+                "-ic",
+                "printf 'H=[%s] M=[%s]\\n' \"${HISTFILE-UNSET}\" \"${MAILCHECK-UNSET}\"; exit 0",
+            ],
+            &home,
+            &[("ENV", rc_str)],
+        );
+        assert!(
+            output.contains(&format!("H=[{expected_hist}] M=[60]")),
+            "expected shared .bash_history and MAILCHECK=60, got: {output:?}"
+        );
+
+        // Inherited HISTFILE and MAILCHECK (including ~/.sh_history and empty
+        // HISTFILE) stay untouched.
+        for (hist, mail) in [("/custom/.sh_history", "120"), ("", "600")] {
+            let output = run(
+                bash,
+                &[
+                    "--posix",
+                    "-ic",
+                    "printf 'H=[%s] M=[%s]\\n' \"${HISTFILE-UNSET}\" \"${MAILCHECK-UNSET}\"; exit 0",
+                ],
+                &home,
+                &[
+                    ("ENV", rc_str),
+                    ("HISTFILE", hist),
+                    ("KETTLE_BASH_HISTFILE_SET", "1"),
+                    ("MAILCHECK", mail),
+                    ("KETTLE_BASH_MAILCHECK_SET", "1"),
+                ],
+            );
+            assert!(
+                output.contains(&format!("H=[{hist}] M=[{mail}]")),
+                "inherited values must stay intact: {output:?}"
+            );
+        }
+
+        // Real interactive Bash (without -c) loads ~/.bash_history from other
+        // terminals and appends new commands back to ~/.bash_history on exit.
+        let history_out = temp.path().join("history.out");
+        let script = format!(
+            "history > {}; echo from_kettle >/dev/null; exit\n",
+            quote(&history_out).unwrap()
+        );
+        run_with_stdin(
+            bash,
+            &["--posix", "--login", "-i"],
+            &home,
+            &[("ENV", rc_str)],
+            Some(&script),
+        );
+        let loaded = std::fs::read_to_string(&history_out).unwrap();
+        assert!(
+            loaded.contains("echo from_terminator") && loaded.contains("echo from_gnome"),
+            "Kettle bash must load existing ~/.bash_history: {loaded:?}"
+        );
+        let persisted = std::fs::read_to_string(&bash_history).unwrap();
+        assert!(
+            persisted.contains("echo from_kettle"),
+            "Kettle bash must append new commands to ~/.bash_history: {persisted:?}"
+        );
+        assert!(
+            !home.join(".sh_history").exists(),
+            "Kettle bash must not create ~/.sh_history"
+        );
+
+        // User rc files run after the POSIX restore, so explicitly choosing
+        // ~/.sh_history or MAILCHECK=600 in ~/.bashrc still wins.
+        std::fs::write(
+            home.join(".bashrc"),
+            "HISTFILE=\"$HOME/.sh_history\"\nMAILCHECK=600\n",
+        )
+        .unwrap();
+        let output = run(
+            bash,
+            &[
+                "--posix",
+                "-ic",
+                "printf 'H=[%s] M=[%s]\\n' \"${HISTFILE-UNSET}\" \"${MAILCHECK-UNSET}\"; exit 0",
+            ],
+            &home,
+            &[("ENV", rc_str)],
+        );
+        assert!(
+            output.contains(&format!(
+                "H=[{}] M=[600]",
+                home.join(".sh_history").display()
+            )),
+            "bashrc override must win over POSIX restore: {output:?}"
+        );
     }
 
     #[test]

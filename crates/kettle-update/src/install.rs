@@ -1338,24 +1338,7 @@ fn locate_managed_install_at(executable: &Path) -> Result<ManagedInstall, Update
     };
 
     #[cfg(target_os = "linux")]
-    let (prefix, marker_path) = {
-        let bin = executable
-            .parent()
-            .ok_or_else(|| UpdateError::UnmanagedInstall("missing bin directory".into()))?;
-        if executable.file_name().and_then(|n| n.to_str()) != Some("kettle")
-            || bin.file_name().and_then(|n| n.to_str()) != Some("bin")
-        {
-            return Err(UpdateError::UnmanagedInstall(
-                "expected an installer layout ending in bin/kettle".to_string(),
-            ));
-        }
-        let prefix = bin
-            .parent()
-            .ok_or_else(|| UpdateError::UnmanagedInstall("missing install prefix".into()))?
-            .to_path_buf();
-        let marker = prefix.join("share/kettle/install.json");
-        (prefix, marker)
-    };
+    let (prefix, marker_path) = linux_layout_paths(&executable)?;
 
     #[cfg(target_os = "linux")]
     let _trusted_prefix = open_trusted_linux_install_prefix(&prefix)?;
@@ -1366,6 +1349,26 @@ fn locate_managed_install_at(executable: &Path) -> Result<ManagedInstall, Update
         executable,
         marker_path,
     })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_layout_paths(executable: &Path) -> Result<(PathBuf, PathBuf), UpdateError> {
+    let bin = executable
+        .parent()
+        .ok_or_else(|| UpdateError::UnmanagedInstall("missing bin directory".into()))?;
+    if executable.file_name().and_then(|n| n.to_str()) != Some("kettle")
+        || bin.file_name().and_then(|n| n.to_str()) != Some("bin")
+    {
+        return Err(UpdateError::UnmanagedInstall(
+            "expected an installer layout ending in bin/kettle".to_string(),
+        ));
+    }
+    let prefix = bin
+        .parent()
+        .ok_or_else(|| UpdateError::UnmanagedInstall("missing install prefix".into()))?
+        .to_path_buf();
+    let marker = prefix.join("share/kettle/install.json");
+    Ok((prefix, marker))
 }
 
 /// Reads and validates the installer marker at `marker_path`: schema,
@@ -1422,7 +1425,14 @@ pub(crate) fn install_into_captured(
     update: &AvailableUpdate,
     install: &ManagedInstall,
 ) -> Result<InstallOutcome, UpdateError> {
-    let _trusted_prefix = open_trusted_linux_install_prefix(&install.prefix)?;
+    if let Err(error) = open_trusted_linux_install_prefix(&install.prefix) {
+        require_trusted_install_directories(
+            &install.prefix,
+            &expected_linux_destinations(),
+            NOTHING_DOWNLOADED_OR_CHANGED,
+        )?;
+        return Err(error);
+    }
     read_install_marker(&install.marker_path)?;
     install_update_into(client, update, install)
 }
@@ -1511,12 +1521,40 @@ pub fn prepare_managed_install_for_update() -> Result<ManagedInstall, UpdateErro
     #[cfg(target_os = "linux")]
     {
         let executable = std::env::current_exe()?;
-        let install = locate_managed_install_at(&executable)?;
         let running_version = semver::Version::parse(env!("CARGO_PKG_VERSION"))
             .map_err(|error| UpdateError::InvalidCurrentVersion(error.to_string()))?;
-        let _lock = prepare_update_transaction(&install, &running_version)?;
-        Ok(install)
+        prepare_managed_install_for_update_at(&executable, &running_version)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_managed_install_for_update_at(
+    executable: &Path,
+    running_version: &semver::Version,
+) -> Result<ManagedInstall, UpdateError> {
+    let install = match locate_managed_install_at(executable) {
+        Ok(install) => install,
+        Err(error) => {
+            if let Ok(canonical) = executable.canonicalize()
+                && let Ok((prefix, marker)) = linux_layout_paths(&canonical)
+                && open_trusted_linux_install_prefix(&prefix).is_err()
+                && fs::symlink_metadata(prefix.join("share"))
+                    .is_ok_and(|meta| meta.file_type().is_dir())
+                && fs::symlink_metadata(prefix.join("share/kettle"))
+                    .is_ok_and(|meta| meta.file_type().is_dir())
+                && read_install_marker(&marker).is_ok()
+            {
+                require_trusted_install_directories(
+                    &prefix,
+                    &expected_linux_destinations(),
+                    NOTHING_DOWNLOADED_OR_CHANGED,
+                )?;
+            }
+            return Err(error);
+        }
+    };
+    let _lock = prepare_update_transaction(&install, running_version)?;
+    Ok(install)
 }
 
 #[cfg(target_os = "macos")]
@@ -1670,12 +1708,12 @@ fn prepare_update_transaction(
     recover_transaction(&install.prefix)?;
     #[cfg(target_os = "linux")]
     {
-        let _ = read_linux_install_provenance(&install.prefix)?;
         require_trusted_install_directories(
             &install.prefix,
             &expected_linux_destinations(),
             NOTHING_DOWNLOADED_OR_CHANGED,
         )?;
+        let _ = read_linux_install_provenance(&install.prefix)?;
     }
     Ok(lock)
 }
@@ -9767,7 +9805,7 @@ mod tests {
     #[test]
     fn linux_update_refuses_untrusted_write_directories_before_downloading() {
         use std::os::unix::fs::PermissionsExt as _;
-        let (_root, install) = group_writable_doc_install();
+        let (root, install) = group_writable_doc_install();
         let prefix = install.prefix.clone();
         let before = install_tree(&prefix);
         let running = semver::Version::new(2, 52, 0);
@@ -9797,6 +9835,74 @@ mod tests {
         assert!(matches!(
             prepare_update_transaction(&install, &running),
             Err(UpdateError::UnsafeInstallDirectory(_))
+        ));
+
+        // Even when `share/kettle` itself is group-writable (blocking
+        // provenance anchoring), preflight still reports UnsafeInstallDirectory
+        // with `chmod go-w` rather than misreporting an unmanaged install.
+        let kettle_dir = prefix.join("share/kettle");
+        fs::set_permissions(&kettle_dir, fs::Permissions::from_mode(0o775)).unwrap();
+        let err = prepare_update_transaction(&install, &running).unwrap_err();
+        let UpdateError::UnsafeInstallDirectory(provenance_msg) = &err else {
+            panic!("expected UnsafeInstallDirectory for 0775 share/kettle, got: {err}");
+        };
+        assert!(
+            provenance_msg.contains(&kettle_dir.display().to_string())
+                && provenance_msg.contains("chmod go-w"),
+            "{provenance_msg}"
+        );
+        fs::set_permissions(&kettle_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // When the prefix itself is group-writable, managed installs report
+        // UnsafeInstallDirectory with `chmod go-w`, while unmanaged installs
+        // without a marker still report UnmanagedInstall.
+        fs::set_permissions(&prefix, fs::Permissions::from_mode(0o775)).unwrap();
+        let err = prepare_managed_install_for_update_at(&install.executable, &running).unwrap_err();
+        let UpdateError::UnsafeInstallDirectory(prefix_msg) = &err else {
+            panic!("expected UnsafeInstallDirectory for 0775 prefix, got: {err}");
+        };
+        assert!(
+            prefix_msg.contains(&prefix.display().to_string()) && prefix_msg.contains("chmod go-w"),
+            "{prefix_msg}"
+        );
+        fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let unmanaged = root.path().join("unmanaged");
+        fs::create_dir_all(unmanaged.join("bin")).unwrap();
+        let unmanaged_exe = unmanaged.join("bin/kettle");
+        fs::write(&unmanaged_exe, b"bin").unwrap();
+        fs::set_permissions(&unmanaged, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            prepare_managed_install_for_update_at(&unmanaged_exe, &running),
+            Err(UpdateError::UnmanagedInstall(_))
+        ));
+
+        // A local-dev install remains UnmanagedInstall even when its prefix or a
+        // destination directory is group-writable.
+        fs::create_dir_all(unmanaged.join("share/kettle")).unwrap();
+        fs::create_dir_all(unmanaged.join("share/doc/kettle")).unwrap();
+        let local_dev_marker = format!(
+            "{{\"schema\":1,\"product\":\"kettle\",\"managed_by\":\"kettle-installer\",\"channel\":\"local-dev\",\"target\":\"{}\",\"version\":\"2.52.0\"}}\n",
+            current_target().unwrap()
+        );
+        fs::write(
+            unmanaged.join("share/kettle/install.json"),
+            local_dev_marker,
+        )
+        .unwrap();
+        assert!(matches!(
+            prepare_managed_install_for_update_at(&unmanaged_exe, &running),
+            Err(UpdateError::UnmanagedInstall(_))
+        ));
+        fs::set_permissions(&unmanaged, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            unmanaged.join("share/doc/kettle"),
+            fs::Permissions::from_mode(0o775),
+        )
+        .unwrap();
+        assert!(matches!(
+            prepare_managed_install_for_update_at(&unmanaged_exe, &running),
+            Err(UpdateError::UnmanagedInstall(_))
         ));
 
         for directory in ["share/doc", "share/doc/kettle"] {

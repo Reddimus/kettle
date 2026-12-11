@@ -7,6 +7,24 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Fixed
+
+- Automatic Bash shell integration (`bash --posix` startup) now restores
+  `HISTFILE` from POSIX's `~/.sh_history` back to `~/.bash_history` (and
+  `MAILCHECK` to `60`) unless inherited from the environment, so Bash panes in
+  Kettle share command history with Terminator, GNOME Terminal, and other
+  terminals.
+- On Linux, the online installer checks the install prefix and standard
+  destinations before downloading. The installer and uninstaller identify
+  group- or world-writable directories by path and mode, and show the
+  `chmod go-w` command for directories you own. `kettle update` also gives
+  this guidance for a group-writable prefix or `share/kettle`.
+- Explicit OSC 8 links and autodetected URLs with unsafe schemes or targets
+  (such as `javascript:`, `vscode:`, `data:`, non-local or traversal `file://`,
+  or control/zero-width escapes) are no longer surfaced as clickable links or
+  quick-select hints, while keeping their cells covered so caption text is not
+  autodetected in their place (#1145).
+
 ## [6.1.1] — 2026-12-11
 
 ### Fixed
