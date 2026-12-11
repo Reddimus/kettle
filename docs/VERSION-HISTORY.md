@@ -12,13 +12,13 @@ preparation, the release commit sets `Cargo.toml`, `flake.nix`, and the
 changelog before `tag-release.sh` creates the matching tag. Git tags and GitHub
 releases remain authoritative for what has actually shipped.
 
-- Latest version in this tree: `v6.1.0`, with matching source version,
+- Latest version in this tree: `v6.1.1`, with matching source version,
   changelog heading and workspace dependency versions. These source records
   describe the prepared version; Git tags and releases establish what shipped.
-- Current workspace version: `6.1.0`
-- Release headings inspected: 199 across the root `CHANGELOG.md` and
-  `docs/changelog/` archives. That count comprises `[Unreleased]` and 198 dated
-  versions from `v0.1.0` through `v6.1.0`.
+- Current workspace version: `6.1.1`
+- Release headings inspected: 200 across the root `CHANGELOG.md` and
+  `docs/changelog/` archives. That count comprises `[Unreleased]` and 199 dated
+  versions from `v0.1.0` through `v6.1.1`.
   During release preparation, the newest dated heading has no tag yet;
   `scripts/tag-release.sh` creates it after the release commit merges.
 - Version-bearing source files that must stay in lockstep: workspace
