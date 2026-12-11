@@ -183,6 +183,17 @@ mod tests {
     }
 
     fn run(shell: &str, args: &[&str], home: &Path, env: &[(&str, &str)]) -> String {
+        run_with_stdin(shell, args, home, env, None)
+    }
+
+    fn run_with_stdin(
+        shell: &str,
+        args: &[&str],
+        home: &Path,
+        env: &[(&str, &str)],
+        stdin: Option<&str>,
+    ) -> String {
+        use std::io::Write as _;
         use std::os::unix::process::CommandExt as _;
 
         let mut command = Command::new(shell);
@@ -210,7 +221,23 @@ mod tests {
                 Ok(())
             });
         }
-        let output = command.output().unwrap();
+        let output = match stdin {
+            None => command.output().unwrap(),
+            Some(input) => {
+                command
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                let mut child = command.spawn().unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+                child.wait_with_output().unwrap()
+            }
+        };
         assert!(
             output.status.success(),
             "{shell} ({}): {}",
@@ -871,41 +898,17 @@ mod tests {
         // Real interactive Bash (without -c) loads ~/.bash_history from other
         // terminals and appends new commands back to ~/.bash_history on exit.
         let history_out = temp.path().join("history.out");
-        let mut child = Command::new(bash);
-        child
-            .current_dir(&home)
-            .args(["--posix", "--login", "-i"])
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
-            .env("TERM", "xterm-256color")
-            .env("LC_ALL", "C")
-            .env("ENV", rc_str)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        // SAFETY: pre_exec calls only async-signal-safe libc::setsid and last_os_error.
-        unsafe {
-            use std::os::unix::process::CommandExt as _;
-            child.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut spawned = child.spawn().expect("spawn interactive bash");
-        {
-            use std::io::Write as _;
-            let mut stdin = spawned.stdin.take().unwrap();
-            writeln!(
-                stdin,
-                "history > '{}'; echo from_kettle >/dev/null; exit",
-                history_out.display()
-            )
-            .unwrap();
-        }
-        assert!(spawned.wait().unwrap().success());
+        let script = format!(
+            "history > {}; echo from_kettle >/dev/null; exit\n",
+            quote(&history_out).unwrap()
+        );
+        run_with_stdin(
+            bash,
+            &["--posix", "--login", "-i"],
+            &home,
+            &[("ENV", rc_str)],
+            Some(&script),
+        );
         let loaded = std::fs::read_to_string(&history_out).unwrap();
         assert!(
             loaded.contains("echo from_terminator") && loaded.contains("echo from_gnome"),
@@ -921,21 +924,29 @@ mod tests {
             "Kettle bash must not create ~/.sh_history"
         );
 
-        // A user ~/.bashrc setting its own HISTFILE still wins over the default.
-        std::fs::write(home.join(".bashrc"), "HISTFILE=\"$HOME/.custom_hist\"\n").unwrap();
+        // User rc files run after the POSIX restore, so explicitly choosing
+        // ~/.sh_history or MAILCHECK=600 in ~/.bashrc still wins.
+        std::fs::write(
+            home.join(".bashrc"),
+            "HISTFILE=\"$HOME/.sh_history\"\nMAILCHECK=600\n",
+        )
+        .unwrap();
         let output = run(
             bash,
             &[
                 "--posix",
                 "-ic",
-                "printf 'H=[%s]\\n' \"${HISTFILE-UNSET}\"; exit 0",
+                "printf 'H=[%s] M=[%s]\\n' \"${HISTFILE-UNSET}\" \"${MAILCHECK-UNSET}\"; exit 0",
             ],
             &home,
             &[("ENV", rc_str)],
         );
         assert!(
-            output.contains(&format!("H=[{}]", home.join(".custom_hist").display())),
-            "bashrc HISTFILE override must win: {output:?}"
+            output.contains(&format!(
+                "H=[{}] M=[600]",
+                home.join(".sh_history").display()
+            )),
+            "bashrc override must win over POSIX restore: {output:?}"
         );
     }
 

@@ -20,12 +20,13 @@ condensed to user-visible changes; for the full original notes, run
   directory with its full path, octal mode, and exact `chmod go-w` command
   (common on Ubuntu/Fedora under default `umask 002`), and keeping stdout before
   stderr when installation fails. `kettle update` now also reports the same
-  `chmod go-w` guidance when `share` or `share/kettle` is group-writable.
-- Explicit OSC 8 links whose URIs fail `is_safe_url` (such as `javascript:`,
-  `vscode:`, `data:`, or remote/traversal `file://` URIs) and unsafe
-  autodetected URLs are no longer surfaced as clickable links or OSC 8 hints,
-  while keeping their cells covered so caption text is not autodetected in
-  their place (#1145).
+  `chmod go-w` guidance when the install prefix or `share/kettle` is
+  group-writable.
+- Explicit OSC 8 links and autodetected URLs with unsafe schemes or targets
+  (such as `javascript:`, `vscode:`, `data:`, non-local or traversal `file://`,
+  or control/zero-width escapes) are no longer surfaced as clickable links or
+  quick-select hints, while keeping their cells covered so caption text is not
+  autodetected in their place (#1145).
 
 ## [6.1.1] — 2026-12-11
 

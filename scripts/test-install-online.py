@@ -645,6 +645,7 @@ fi
         signed: bool = False,
         signature_verifies: bool = True,
         manifest_size: int | None = None,
+        merge_stderr: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         if sidecar is not None:
             self.sidecar.write_bytes(sidecar)
@@ -728,7 +729,7 @@ fi
             cwd=ROOT,
             env=environment,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
             text=True,
             start_new_session=True,
         )
@@ -1097,6 +1098,29 @@ fi
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertTrue((prefix / "bin/kettle").is_file())
 
+        # Keep install-online.sh's pre-download directory list in lockstep with
+        # install-unix.py's standard destination directories.
+        installer_text = INSTALLER.read_text(encoding="utf-8")
+        start = installer_text.index("relative_dirs = [")
+        end = installer_text.index("\n]\n", start) + 3
+        namespace: dict[str, object] = {}
+        exec(installer_text[start:end], namespace)
+        online_ancestors: set[str] = set()
+        for rel in namespace["relative_dirs"]:  # type: ignore[union-attr]
+            parts = str(rel).split("/")
+            for depth in range(1, len(parts) + 1):
+                online_ancestors.add("/".join(parts[:depth]))
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "install_unix_lockstep", ROOT / "scripts/install-unix.py"
+        )
+        assert spec and spec.loader
+        unix_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(unix_mod)
+        expected = set(unix_mod._standard_directories())
+        self.assertEqual(expected - online_ancestors, set())
+
     def test_installer_failure_keeps_stdout_and_stderr_ordered(self):
         prefix = self.root / "prefix"
         (prefix / "bin").mkdir(parents=True, mode=0o755)
@@ -1105,10 +1129,13 @@ fi
         (prefix / "bin/kettle").write_bytes(b"foreign-binary")
         archive = self._archive(include_manifest=True)
 
-        refused = self._run(archive, version="v3.1.1", signed=True)
+        refused = self._run(archive, version="v3.1.1", signed=True, merge_stderr=True)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn(f"Installing into {prefix}", refused.stdout)
-        self.assertIn("refusing to overwrite an unrecorded path: bin/kettle", refused.stderr)
+        banner = f"Installing into {prefix}"
+        error = "refusing to overwrite an unrecorded path: bin/kettle"
+        self.assertIn(banner, refused.stdout)
+        self.assertIn(error, refused.stdout)
+        self.assertLess(refused.stdout.index(banner), refused.stdout.index(error))
 
 
 if __name__ == "__main__":

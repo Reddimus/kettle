@@ -348,6 +348,28 @@ writable = {}
 foreign = {}
 unreadable = {}
 
+def inspect_component(parent_fd, name, full_path, allow_root, final):
+    try:
+        next_fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            non_dirs[full_path] = "is a symlink or not a directory"
+        else:
+            unreadable[full_path] = error.strerror or str(error)
+        return None
+    meta = os.fstat(next_fd)
+    mode = stat.S_IMODE(meta.st_mode)
+    trusted_uids = prefix_trusted_uids if allow_root else {effective_uid}
+    if meta.st_uid not in trusted_uids:
+        foreign[full_path] = meta.st_uid
+    else:
+        trusted_sticky = allow_root and not final and meta.st_uid == 0 and bool(meta.st_mode & stat.S_ISVTX)
+        if (mode & 0o022) and not trusted_sticky:
+            writable[full_path] = (mode, meta.st_uid)
+    return next_fd
+
 prefix_fd = None
 current_fd = os.open("/", dir_flags)
 current_text = ""
@@ -355,29 +377,10 @@ try:
     completed = True
     for index, component in enumerate(parts):
         current_text += "/" + component
-        final = index == len(parts) - 1
-        try:
-            next_fd = os.open(component, dir_flags, dir_fd=current_fd)
-        except FileNotFoundError:
+        next_fd = inspect_component(current_fd, component, current_text, True, index == len(parts) - 1)
+        if next_fd is None:
             completed = False
             break
-        except OSError as error:
-            completed = False
-            if error.errno in (errno.ELOOP, errno.ENOTDIR):
-                non_dirs[current_text] = "is a symlink or not a directory"
-            else:
-                unreadable[current_text] = error.strerror or str(error)
-            break
-        meta = os.fstat(next_fd)
-        mode = stat.S_IMODE(meta.st_mode)
-        if not stat.S_ISDIR(meta.st_mode):
-            non_dirs[current_text] = "is not a directory"
-        elif meta.st_uid not in prefix_trusted_uids:
-            foreign[current_text] = meta.st_uid
-        else:
-            trusted_sticky = not final and meta.st_uid == 0 and bool(meta.st_mode & stat.S_ISVTX)
-            if (mode & 0o022) and not trusted_sticky:
-                writable[current_text] = (mode, meta.st_uid)
         os.close(current_fd)
         current_fd = next_fd
     if completed:
@@ -400,28 +403,7 @@ if prefix_fd is not None:
                 if parent_fd is None:
                     dir_fds[rel] = None
                     continue
-                full_path = f"{prefix}/{rel}"
-                try:
-                    next_fd = os.open(rel_parts[depth - 1], dir_flags, dir_fd=parent_fd)
-                except FileNotFoundError:
-                    dir_fds[rel] = None
-                    continue
-                except OSError as error:
-                    dir_fds[rel] = None
-                    if error.errno in (errno.ELOOP, errno.ENOTDIR):
-                        non_dirs[full_path] = "is a symlink or not a directory"
-                    else:
-                        unreadable[full_path] = error.strerror or str(error)
-                    continue
-                dir_fds[rel] = next_fd
-                meta = os.fstat(next_fd)
-                mode = stat.S_IMODE(meta.st_mode)
-                if not stat.S_ISDIR(meta.st_mode):
-                    non_dirs[full_path] = "is not a directory"
-                elif meta.st_uid != effective_uid:
-                    foreign[full_path] = meta.st_uid
-                elif mode & 0o022:
-                    writable[full_path] = (mode, meta.st_uid)
+                dir_fds[rel] = inspect_component(parent_fd, rel_parts[depth - 1], f"{prefix}/{rel}", False, True)
     finally:
         for handle in dir_fds.values():
             if handle is not None:
@@ -444,13 +426,21 @@ if foreign:
 
 if problems:
     msg = f"{'; '.join(problems)}. Nothing was downloaded or changed."
-    chmod_paths = [p for p, (_, uid) in writable.items() if uid == effective_uid or effective_uid == 0]
-    admin_paths = [p for p, (_, uid) in writable.items() if uid != effective_uid and effective_uid != 0]
-    if chmod_paths:
-        quoted = " ".join(shlex.quote(p) for p in chmod_paths)
-        if any((m & 0o020) and not (m & 0o002) for p, (m, _) in writable.items() if p in chmod_paths):
-            msg += " Linux's default umask 002 often leaves directories group-writable."
-        msg += f" Remove that access with `chmod go-w {quoted}` and run the installer again."
+    sticky_world_paths = [p for p, (m, _) in writable.items() if (m & stat.S_ISVTX) and (m & 0o002)]
+    chmod_paths = [
+        p for p, (_, uid) in writable.items()
+        if p not in sticky_world_paths and (uid == effective_uid or effective_uid == 0)
+    ]
+    admin_paths = [
+        p for p, (_, uid) in writable.items()
+        if p not in sticky_world_paths and uid != effective_uid and effective_uid != 0
+    ]
+    if sticky_world_paths:
+        quoted = " ".join(shlex.quote(p) for p in sticky_world_paths)
+        msg += (
+            f" Do not run `chmod` on shared sticky directory {quoted}; "
+            "choose a private prefix with KETTLE_PREFIX instead."
+        )
     if admin_paths:
         quoted = " ".join(shlex.quote(p) for p in admin_paths)
         msg += (
@@ -458,6 +448,11 @@ if problems:
             "write removed by their owner or root, or install into a different prefix "
             "with KETTLE_PREFIX."
         )
+    if chmod_paths:
+        quoted = " ".join(shlex.quote(p) for p in chmod_paths)
+        if any((m & 0o020) and not (m & 0o002) for p, (m, _) in writable.items() if p in chmod_paths):
+            msg += " Linux's default umask 002 often leaves directories group-writable."
+        msg += f" Remove that access and run the installer again:\n  chmod go-w {quoted}"
     print(f"kettle install-online.sh: {msg}", file=sys.stderr)
     sys.exit(1)
 PY
@@ -1102,10 +1097,10 @@ else
     exit 1
   fi
 fi
+sed '/^To uninstall: \.\/scripts\/install\.sh --uninstall$/d' "$INSTALL_LOG"
 if [ -s "$INSTALL_ERR" ]; then
   cat "$INSTALL_ERR" >&2
 fi
-sed '/^To uninstall: \.\/scripts\/install\.sh --uninstall$/d' "$INSTALL_LOG"
 
 # The bundled installer atomically records and publishes its own prefix-aware
 # helper. Rewriting it here would invalidate the provenance manifest and would

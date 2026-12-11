@@ -1406,19 +1406,38 @@ module._uninstall(arguments)
         # An unrelated group-writable sibling must not block installation.
         self.assertEqual(self.run_installer().returncode, 0)
 
-        # World-writable directories report their mode without the umask-002 note,
-        # and uninstall reports the same remedy before removing anything.
+        # Uninstall reports both share and bin in one pass before removing anything,
+        # without suggesting installing into another prefix; world-writable dirs
+        # omit the umask-002 note.
         (prefix / "bin").chmod(0o777)
+        (prefix / "share").chmod(0o777)
         uninstall_refused = self.run_installer("--uninstall")
         self.assertNotEqual(uninstall_refused.returncode, 0)
         self.assertIn(f"{prefix / 'bin'} (mode 0777)", uninstall_refused.stderr)
+        self.assertIn(f"{prefix / 'share'} (mode 0777)", uninstall_refused.stderr)
         self.assertNotIn("umask 002", uninstall_refused.stderr)
+        self.assertNotIn("different prefix", uninstall_refused.stderr)
         self.assertIn("Nothing was removed.", uninstall_refused.stderr)
-        self.assertIn(f"chmod go-w {prefix / 'bin'}", uninstall_refused.stderr)
+        self.assertIn(
+            f"chmod go-w {prefix / 'bin'} {prefix / 'share'}",
+            uninstall_refused.stderr,
+        )
         self.assertTrue((prefix / "bin/kettle").exists())
 
         (prefix / "bin").chmod(0o755)
+        (prefix / "share").chmod(0o755)
         self.assertEqual(self.run_installer("--uninstall").returncode, 0)
+
+        # Sticky world-writable directories (e.g. /tmp at 1777) never advise `chmod go-w`.
+        sticky_prefix = self.root / "sticky-tmp"
+        sticky_prefix.mkdir(mode=0o755)
+        sticky_prefix.chmod(0o1777)
+        self.prefix = sticky_prefix
+        sticky_refused = self.run_installer()
+        self.assertNotEqual(sticky_refused.returncode, 0)
+        self.assertIn(f"{sticky_prefix} (mode 1777)", sticky_refused.stderr)
+        self.assertIn("Do not run `chmod` on shared sticky directory", sticky_refused.stderr)
+        self.assertNotIn("chmod go-w", sticky_refused.stderr)
 
         # A symlink at bin fails preflight cleanly before creating anything.
         sym_prefix = self.root / "sym-bin"

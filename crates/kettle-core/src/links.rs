@@ -318,7 +318,7 @@ pub fn links_with_cwd(term: &Term<EventProxy>, cwd: Option<&str>) -> Vec<Link> {
                     }
                 }
                 let end = c.saturating_sub(1);
-                // A refused or oversized target links nothing, but its cells
+                // A refused or unsafe target links nothing, but its cells
                 // stay covered, so their text is not linked in its place.
                 covered[row].insert(start, end + 1);
                 if osc8_target_is_refused(&h) {
@@ -1312,11 +1312,12 @@ mod tests {
             assert!(found[0].explicit, "{uri}");
             assert_eq!(found[0].uri, uri);
         }
-        // Unsafe autodetected URLs link neither as a URL nor via an inner path.
+        // Unsafe autodetected URLs surface neither as hover links nor as hints.
         for line in [
             "see file://example.com/etc/passwd here",
             "see file:///tmp/%2e%2e/etc/passwd here",
             "see https://example.com/%00/etc/hosts here",
+            "see https://example.com/%E2%80%8B here",
         ] {
             let term = term_with(line.len(), &[line], &[]);
             assert!(
@@ -1324,6 +1325,8 @@ mod tests {
                 "{line}: {:?}",
                 links_with_cwd(&term, Some("/work"))
             );
+            let spans = crate::hints::detect_rows(term.grid(), &[0], line.len());
+            assert!(spans.is_empty(), "{line}: {spans:?}");
         }
     }
 

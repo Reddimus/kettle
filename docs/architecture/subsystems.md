@@ -634,9 +634,11 @@ a few older ones, because starting shells may still reference them.
 
 - Automatic Bash uses `--posix` and `ENV` (with `--login` for login shells).
   Its startup file turns POSIX mode and `inherit_errexit` off again, restores
-  the user's `ENV` and sources the user's startup files at top level, so their
-  declarations keep normal scope. macOS's system Bash 3.2 ignores this route,
-  so Kettle leaves `/bin/bash` and `/usr/bin/bash` alone there.
+  default `HISTFILE` (`~/.bash_history`) and `MAILCHECK` (`60`) unless
+  inherited, restores the user's `ENV`, and sources the user's startup files at
+  top level, so their declarations keep normal scope. macOS's system Bash 3.2
+  ignores this route, so Kettle leaves `/bin/bash` and `/usr/bin/bash` alone
+  there.
 - Fish removes only Kettle's entry from `XDG_DATA_DIRS`.
 - Zsh wrappers accept readable text or compiled `.zwc` startup files.
 
