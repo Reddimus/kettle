@@ -925,33 +925,19 @@ elif 'list_tabs' in args:
         job = load('check-job-control-smoke')
         startup = '\u203a Ask Codex to do anything\n\n  ? for shortcuts\n'
         loaded = '\u203a Ask Codex to do anything\n\n  model \u00b7 /w\n  \u2190 for agents \u00b7 ? for shortcuts\n'
-        for screen, expected in (
-            (startup, False),
-            ('model: loading\n/model to change\n\u203a Ask Codex\n  100% context left', False),
-            (loaded, True),
-            ('\u203a Ask Codex\n  100% context left\n\n', True),
-            ('model: x  /model to change\n' + '\n' * 10 + '\u203a Ask Codex\n  ? for shortcuts', True),
-        ):
-            with self.subTest(screen=screen[:30]):
-                self.assertEqual(job.codex_editor_ready(screen), expected)
-        with patch.object(job.time, 'sleep') as sleep:
-            self.assertTrue(job.wait_for_codex_editor_ready(lambda: loaded))
-        sleep.assert_not_called()
-        screens = iter([startup, loaded])
-        with patch.object(job.time, 'sleep') as sleep, \
-             patch.object(job.time, 'monotonic', side_effect=[0.0, 0.1]):
-            self.assertTrue(job.wait_for_codex_editor_ready(lambda: next(screens)))
-        sleep.assert_called_once()
-        with patch.object(job.time, 'sleep') as sleep, \
-             patch.object(job.time, 'monotonic', side_effect=[0.0, 0.1, 10.0]):
-            self.assertFalse(job.wait_for_codex_editor_ready(lambda: startup))
-        sleep.assert_called_once()
-        tree = ast.parse((SCRIPTS / 'check-job-control-smoke.py').read_text())
-        block = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
-                     and ast.unparse(n.test) == 'args.external_editor'
-                     and any(ast.unparse(s) == "keys('ctrl+g')" for s in n.body))
-        self.assertEqual([ast.unparse(s) for s in block.body[:2]],
-                         ['wait_for_codex_editor_ready(screen)', "keys('ctrl+g')"])
+        loading = 'model: loading\n/model to change\n  100% context left'
+        for footer in (loaded, '100% context left', 'model: x  /model to change'):
+            screens = iter([loading, startup, footer])
+            sent = []
+            with patch.object(job.time, 'sleep'):
+                job.open_codex_editor(lambda: next(screens),
+                                      lambda key: sent.append((key, next(screens, None))))
+            self.assertEqual(sent, [('ctrl+g', None)])
+        sent = []
+        with patch.object(job.time, 'sleep'), \
+             patch.object(job.time, 'monotonic', side_effect=[0, 1, 10]):
+            job.open_codex_editor(lambda: startup, sent.append)
+        self.assertEqual(sent, ['ctrl+g'])
 
 
 class ControlRegistryIsolationTests(unittest.TestCase):

@@ -266,14 +266,15 @@ def load_live_helpers():
     return module
 
 
-def wait_until(check, label: str, timeout: float = 10):
+def wait_until(check, label: str | None, timeout: float = 10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
         if value:
             return value
         time.sleep(0.05)
-    raise RuntimeError(f"timed out waiting for {label}")
+    if label is not None:
+        raise RuntimeError(f"timed out waiting for {label}")
 
 
 def codex_editor_ready(screen_text: str) -> bool:
@@ -287,15 +288,11 @@ def codex_editor_ready(screen_text: str) -> bool:
     )
 
 
-def wait_for_codex_editor_ready(read_screen, timeout: float = 10.0) -> bool:
-    # Fall through after the bound so custom or older footers still run Ctrl+G.
-    deadline = time.monotonic() + timeout
-    while True:
-        if codex_editor_ready(read_screen()):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.05)
+def open_codex_editor(screen, keys):
+    # The composer can accept text before Ctrl+G works. Custom footers may
+    # never match, so still try the shortcut after the timeout.
+    wait_until(lambda: codex_editor_ready(screen()), label=None)
+    keys("ctrl+g")
 
 
 @contextlib.contextmanager
@@ -538,9 +535,7 @@ def run(args) -> Path:
 
         ready(0)
         if args.external_editor:
-            # Codex accepts composer typing before startup binds editor shortcuts.
-            wait_for_codex_editor_ready(screen)
-            keys("ctrl+g")
+            open_codex_editor(screen, keys)
             wait_until(
                 lambda: "EDITOR_PROBE" in screen(), "external editor draft handoff"
             )
