@@ -112,7 +112,7 @@ getrandom = "0.4"
 # Safe wrappers for Unix calls such as geteuid; each crate names the features it uses.
 rustix = { version = "1.1.6", default-features = false }
 unicode-width = "0.2"
-unicode-segmentation = "1.13.2"
+unicode-segmentation = "1.14.0"
 # The base direction of a line of text (Unicode bidi rule P2).
 unicode-bidi = "0.3.18"
 # Lua scripting.

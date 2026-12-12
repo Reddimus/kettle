@@ -416,8 +416,8 @@ existing cells.
 The engine uses generated Unicode 18 segmentation and width tables and
 passes every official GraphemeBreakTest vector, with its streaming boundary
 state surviving PTY read splits. Every build graph pins `unicode-width` 0.2.3
-for widths; the Unicode 17 segmentation dependency used elsewhere never
-decides terminal cluster boundaries.
+for widths. The engine determines cluster boundaries independently of the
+UI's `unicode-segmentation` crate.
 
 - A cluster occupies its leading cell and a recorded wide spacer, with a
   bounded number of trailing scalars. Retention reserves slots for the first

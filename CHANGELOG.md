@@ -9,6 +9,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- In search and other text fields, the arrow keys and Backspace now treat
+  Unicode 18 grapheme clusters such as Balinese conjuncts as one character.
 - Resizing a pane while reading scrollback keeps the same logical line at
   the top, even when the view starts partway through a wrapped line.
 - Faint selections in unfocused windows have a clearer grey outline,
