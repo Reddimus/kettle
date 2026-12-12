@@ -147,6 +147,43 @@ as an artifact, and finalizes or publishes nothing. Given an archive with its
 `.sha256` beside it, the smoke checks the sidecar and runs the same live
 test. Record which candidate run and commit it tested.
 
+## Pre-release competitive quality bar
+
+Right before cutting a new release, benchmark the release candidate against the
+strongest real-world terminal emulators and multiplexers (for example Ghostty,
+Kitty, WezTerm, Alacritty, iTerm2, and tmux) on supported platforms. The
+release target is **top 2 in every applicable category**, backed by
+reproducible evidence:
+
+- **Features:** terminal protocol fidelity, multiplexing, session restore,
+  media/recording, accessibility, and localization completeness.
+- **Testing:** deterministic unit, conformance, fuzz, UI-state, and live-smoke
+  coverage that catches real regressions without redundant bloat.
+- **Documentation:** accurate, concise guides, architecture notes, and man/CLI
+  help with one canonical home per topic.
+- **Visual aids:** use images, screenshots, videos, GIFs, SVGs, and Mermaid
+  diagrams wherever they clarify UI, behavior, or architecture as much as
+  reasonably possible.
+- **Time/space complexity and performance:** measured throughput, input-to-paint
+  latency, startup time, memory footprint, and scrollback/parser scaling.
+- **Animations, UI/UX, and visual fidelity:** frame pacing, smooth transitions,
+  native window/icon polish, theme fidelity, and accessibility across macOS and
+  Linux.
+- **User and contributor friendliness:** low-friction onboarding for both
+  non-technical users (installers, quick start, settings, troubleshooting) and
+  developers/contributors (`just` workflows, clear crate boundaries, crisp PR
+  standards).
+- **System design and architecture:** clean crate boundaries, minimal coupling,
+  bounded trust boundaries, and clear invariants.
+- **Repository leanness and density:** high delivered value per line relative to
+  total standing across the other categories--keep documentation, comments, and
+  tests as short as reasonably possible without dropping features, quality,
+  accessibility, or real coverage.
+
+Before every release, actively look for **new categories** relevant to terminal
+emulators and refresh the list of **competitors and reference examples** so
+blind spots do not accumulate across releases.
+
 ## 1. Merge the changelog prep pull request
 
 Create `release/prep-vX.Y.Z` from synchronized `main`. Promote
