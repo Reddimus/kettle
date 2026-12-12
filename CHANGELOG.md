@@ -7,6 +7,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+## [6.1.2] — 2026-12-11
+
 ### Fixed
 
 - In search and other text fields, the arrow keys and Backspace now treat
