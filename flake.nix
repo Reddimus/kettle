@@ -126,7 +126,7 @@
           pname = "kettle";
           # Keep in lockstep with `Cargo.toml`'s workspace `version`.
           # Bump in the same PR that bumps the release tag.
-          version = "6.1.1";
+          version = "6.1.2";
           src = ./.;
 
           cargoLock = {
