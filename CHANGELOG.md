@@ -7,6 +7,11 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Fixed
+
+- The media worker now starts on Intel when built from source with the
+  macOS 27 SDK. It previously tried to load a missing Swift CoreMedia library.
+
 ## [6.1.2] — 2026-12-11
 
 ### Fixed

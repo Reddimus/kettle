@@ -486,10 +486,26 @@ jobs:
           extracted=$(mktemp -d)
           trap 'rm -rf "$extracted"' EXIT
           ditto -x -k "${{ matrix.artifact }}" "$extracted"
+          app="$extracted/kettle.app"
+          minimum=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")
+          for arch in arm64 x86_64; do
+            for binary in kettle kettle-media-worker; do
+              minos=$(xcrun vtool -arch "$arch" -show-build "$app/Contents/MacOS/$binary" | awk '$1 == "minos" {print $2}')
+              if [ "$minos" != "$minimum" ]; then
+                echo "::error::$binary ($arch) must target macOS $minimum, got ${minos:-no LC_BUILD_VERSION}"
+                exit 1
+              fi
+            done
+            libs=$(otool -arch "$arch" -L "$app/Contents/MacOS/kettle-media-worker")
+            if [[ $libs != */System/Library/Frameworks/CoreMedia.framework/* || $libs == *@rpath/libswiftCoreMedia.dylib* ]]; then
+              echo "::error::kettle-media-worker ($arch) must link the system CoreMedia framework"
+              exit 1
+            fi
+          done
           if [ -n "$APPLE_CERT_P12" ]; then
-            codesign --verify --deep --strict --verbose=2 "$extracted/kettle.app"
-            xcrun stapler validate "$extracted/kettle.app"
-            spctl --assess --type execute --verbose=4 "$extracted/kettle.app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app"
           fi
 
       - name: Remove ephemeral Apple signing material
