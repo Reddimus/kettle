@@ -203,8 +203,12 @@ cp target/media-worker/kettle-media-worker target/release/kettle-media-worker
 Install the equivalent development packages on other Linux distributions.
 Runtime rendering uses CPU shared-memory presentation (`wl_shm`/MIT-SHM) by
 default; opting into `renderer = gpu` also needs a Vulkan loader and a hardware
-or software driver (`libvulkan1` and `mesa-vulkan-drivers` on Debian/Ubuntu). macOS needs Rust and
-Apple's command-line developer tools. Official universal app packaging has
+or software driver (`libvulkan1` and `mesa-vulkan-drivers` on Debian/Ubuntu).
+
+macOS also needs Apple's command-line developer tools. Run Cargo from the
+checkout so it picks up the macOS 11 deployment target for both architectures.
+When building from outside the checkout with `--manifest-path`, set
+`MACOSX_DEPLOYMENT_TARGET=11.0`. Official universal app packaging has
 additional [Xcode and signing requirements](../packaging/macos/README.md).
 
 Build the worker separately: its `media-worker` profile retains unwinding and

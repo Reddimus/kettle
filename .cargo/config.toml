@@ -1,0 +1,3 @@
+[env]
+# Match Info.plist. With Intel's 10.12 default, SDK 27 links an unavailable Swift CoreMedia library.
+MACOSX_DEPLOYMENT_TARGET = "11.0"

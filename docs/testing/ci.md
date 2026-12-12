@@ -337,6 +337,9 @@ The workflow rejects glibc requirements above 2.35 in the binaries.
 The aarch64 package is cross-built; packaging is not native runtime acceptance.
 The macOS leg runs on macOS 26, builds both architectures, compiles icons,
 signs nested code and the app, notarizes, and staples the bundle.
+After extracting the ZIP, it checks both architectures of the terminal and
+worker against the app's minimum macOS version and verifies that the worker
+links the system CoreMedia framework.
 
 The finalized set contains twelve files: three archives and their sidecars,
 the signed manifest and signature with their sidecars, and Homebrew/AUR metadata.
