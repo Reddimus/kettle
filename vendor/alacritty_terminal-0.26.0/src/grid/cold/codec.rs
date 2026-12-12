@@ -1400,7 +1400,7 @@ pub fn parse_layout(block: &Block, scratch: &mut Vec<u8>) -> Option<Layout> {
 ///
 /// The caller must guarantee that `block` holds no irregular lines, no stored
 /// states, no cut records, no link uses to prune, no open newest line, and
-/// does not straddle the view's bottom edge. Returns `Err(())` when any live
+/// does not straddle the reflow anchor. Returns `Err(())` when any live
 /// record continues (`cont = true`) or the layout is malformed, leaving
 /// `new_states` cleared so the caller can take the general path.
 #[allow(clippy::too_many_arguments)]

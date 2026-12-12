@@ -800,7 +800,9 @@ mod tests {
 
     #[test]
     fn deletes_one_extended_grapheme_at_a_time() {
-        let mut editor = SearchEditor::from_text("a\u{301}👩‍💻z".into(), 64);
+        let mut editor = SearchEditor::from("a\u{301}👩‍💻z\u{1b05}\u{1b44}\u{1b33}\u{1b03}");
+        assert!(editor.backspace());
+        assert_eq!(editor.text(), "a\u{301}👩‍💻z");
         assert!(editor.backspace());
         assert_eq!(editor.text(), "a\u{301}👩‍💻");
         assert!(editor.backspace());

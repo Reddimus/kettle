@@ -266,14 +266,33 @@ def load_live_helpers():
     return module
 
 
-def wait_until(check, label: str, timeout: float = 10):
+def wait_until(check, label: str | None, timeout: float = 10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
         if value:
             return value
         time.sleep(0.05)
-    raise RuntimeError(f"timed out waiting for {label}")
+    if label is not None:
+        raise RuntimeError(f"timed out waiting for {label}")
+
+
+def codex_editor_ready(screen_text: str) -> bool:
+    if re.search(r"(?:model|directory):\s+loading", screen_text):
+        return False
+    footer = "\n".join(screen_text.rstrip().splitlines()[-4:])
+    return (
+        "for agents" in footer
+        or "context left" in footer
+        or "/model to change" in screen_text
+    )
+
+
+def open_codex_editor(screen, keys):
+    # The composer can accept text before Ctrl+G works. Custom footers may
+    # never match, so still try the shortcut after the timeout.
+    wait_until(lambda: codex_editor_ready(screen()), label=None)
+    keys("ctrl+g")
 
 
 @contextlib.contextmanager
@@ -516,7 +535,7 @@ def run(args) -> Path:
 
         ready(0)
         if args.external_editor:
-            keys("ctrl+g")
+            open_codex_editor(screen, keys)
             wait_until(
                 lambda: "EDITOR_PROBE" in screen(), "external editor draft handoff"
             )

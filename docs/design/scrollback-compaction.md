@@ -249,12 +249,14 @@ as a one-cell row and the first hot row is pulled into it. A cold part that
 ends with a leading spacer records it, so the shape knows the first hot cell
 is wide without reading the hot row.
 
-**Display offset.** The grid moves the view by the rows a reflow adds or
-removes below it, per original row. Lines wholly below the view add their row
-change, lines above add nothing, and only the line under the view's bottom
-edge needs the per-row rule. The store sums that rule while walking the
-line's runs, without a per-row list, because one line can hold millions of
-rows.
+**Display offset.** A scrolled view follows its top row, not its bottom edge.
+Narrowing counts new rows starting with that row, so its first fragment stays
+in view. Widening counts merges strictly below it, so a continuation pulled
+into the preceding row follows that row instead of skipping to the next line.
+Only the line crossing this boundary needs per-row attribution. The store
+sums it over runs, since one line can hold millions of rows. A taller screen
+can pull the anchor into the screen before reflow, so the grid clamps the
+result only after both dimensions change. A live view stays at the bottom.
 
 ### 5.4 Coordinates and eviction
 

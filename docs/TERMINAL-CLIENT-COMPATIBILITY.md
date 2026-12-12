@@ -725,19 +725,14 @@ The shell then receives CSI-u sequences instead of its normal editing keys.
 Visible symptoms include `7;3u` or `7;5u` after Alt+Backspace or Ctrl+Backspace.
 The race can happen on the first suspension and does not require `bg`.
 
-[Kettle issue #328](https://github.com/Reddimus/kettle/issues/328) records the
-reproduction and protocol evidence. The upstream suspend race is discussed in
-[Codex #26564](https://github.com/openai/codex/issues/26564), with the related
-background ownership problem in [Codex #37088](https://github.com/openai/codex/issues/37088).
-Upstream waited for `SIGCONT` before re-applying terminal modes in
-[Codex #51192](https://github.com/openai/codex/pull/51192) (shipped in Codex
-CLI 0.162.0), closed `#37088` on 2026-11-24, and waited for foreground terminal
-ownership in [Codex #63520](https://github.com/openai/codex/pull/63520)
-(shipped in Codex CLI 0.174.0). Codex 0.166.0 passed three foreground
-suspend/resume cycles on macOS and Ubuntu in the 2026-11-03 native checks.
-That sample does not establish background ownership or exhaustive race coverage,
-and Kettle has not re-run live suspend or `bg` checks against Codex CLI 0.174.0
-or newer.
+Use Codex CLI 0.174.0 or newer if you run `bg`. It waits for the client to
+[regain the foreground](https://github.com/openai/codex/pull/63520) before
+restoring terminal modes. The [foreground suspend fix](https://github.com/openai/codex/pull/51192)
+shipped in 0.162.0 and waits for `SIGCONT`.
+[Kettle #328](https://github.com/Reddimus/kettle/issues/328) records the
+reproduction. See [Codex #26564](https://github.com/openai/codex/issues/26564)
+for the suspend race and [Codex #37088](https://github.com/openai/codex/issues/37088)
+for background jobs.
 
 Kettle follows the client's negotiated modes. It does not clear them based on
 a process name or assume every foreground shell uses legacy keyboard input.

@@ -921,6 +921,24 @@ elif 'list_tabs' in args:
             self.assertEqual(len({p.parent for p in captures}), 1)
             self.assertFalse(captures[0].parent.exists(), 'private directory survived exit')
 
+    def test_job_control_external_editor_readiness_and_fallback(self):
+        job = load('check-job-control-smoke')
+        startup = '\u203a Ask Codex to do anything\n\n  ? for shortcuts\n'
+        loaded = '\u203a Ask Codex to do anything\n\n  model \u00b7 /w\n  \u2190 for agents \u00b7 ? for shortcuts\n'
+        loading = 'model: loading\n/model to change\n  100% context left'
+        for footer in (loaded, '100% context left', 'model: x  /model to change'):
+            screens = iter([loading, startup, footer])
+            sent = []
+            with patch.object(job.time, 'sleep'):
+                job.open_codex_editor(lambda: next(screens),
+                                      lambda key: sent.append((key, next(screens, None))))
+            self.assertEqual(sent, [('ctrl+g', None)])
+        sent = []
+        with patch.object(job.time, 'sleep'), \
+             patch.object(job.time, 'monotonic', side_effect=[0, 1, 10]):
+            job.open_codex_editor(lambda: startup, sent.append)
+        self.assertEqual(sent, ['ctrl+g'])
+
 
 class ControlRegistryIsolationTests(unittest.TestCase):
     """Smokes keep the Kettles they start out of the account's own control

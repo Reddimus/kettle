@@ -460,7 +460,7 @@ date. Recheck that before upgrading a crate or dropping a patch.
   newest line's cold rows and returns what the grid's loop carries into
   the first hot row (`step_open`, `Carry`): buffered cells, the row being
   filled, or a lone leading spacer. It sums the display-offset change of
-  the rows below the view from a few walks over runs (`offset_delta`), with
+  the rows below the anchor from a few walks over runs (`offset_delta`), with
   no per-row list. `reference.rs` ports the grid's reflow loop for history
   rows, for the irregular lines that rule cannot take, and returns the
   loop's carry for a run that reaches the open line (`reflow_ref_open`).
@@ -530,9 +530,9 @@ date. Recheck that before upgrading a crate or dropping a patch.
   at least two columns, the open block seals and the cold pass recounts
   regular lines lazily from their layout frames alone (`step`, with a
   direct layout-byte fast path for clean blocks) with zero cell decoding and
-  zero row materialization: lines wholly below the view add `k' - k` to
-  `display_offset`, and a line straddling the view's bottom edge adds
-  `offset_delta`. The open newest line steps through `step_open` and decodes
+  zero row materialization: lines below the [top-row anchor](../docs/design/scrollback-compaction.md)
+  add `k' - k` to `display_offset`, and the line crossing it adds `offset_delta`.
+  The open newest line steps through `step_open` and decodes
   only the blocks its carry overlaps to start the hot pass; irregular runs
   and the line after each run decode through `reflow_ref` / `reflow_ref_open`
   and stay materialized as raw entries until evicted or promoted. Side-table

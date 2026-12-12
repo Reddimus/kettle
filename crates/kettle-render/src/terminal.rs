@@ -1,5 +1,5 @@
 use super::builtin_glyphs::{self, BuiltinCell};
-use super::theme::pane_inactive_amount;
+use super::theme::{INACTIVE_SELECTION_CONTRAST, SELECTION_CONTRAST, pane_inactive_amount};
 use super::{
     Attrs, AttrsList, AttrsOwned, BufferLine, CellHighlight, Config, Family, Flags, FontFeatures,
     GColor, GlyphClip, GlyphInstance, GlyphPositioning, InlineCards, LineEnding, Metrics,
@@ -908,6 +908,11 @@ impl Renderer {
             &mut self.minimum_contrast_cache,
         );
         let selection_bg = selection_fills.row(window_focused);
+        let fill_contrast = if window_focused {
+            SELECTION_CONTRAST
+        } else {
+            INACTIVE_SELECTION_CONTRAST
+        };
         let mut outline_backdrops = selection_fills.outline(theme, window_focused).map(|_| {
             (
                 selection_fills.outline_backdrop(),
@@ -1304,8 +1309,7 @@ impl Renderer {
                 highlight,
                 CellHighlight::Selection | CellHighlight::InactiveSelection
             ) && !super::theme::user_selection_colors(theme)
-                && color::contrast_ratio(cell_background, highlight_bg)
-                    < if window_focused { 3.0 } else { 2.0 }
+                && color::contrast_ratio(cell_background, highlight_bg) < fill_contrast
             {
                 outline_backdrops = Some(outline_backdrops.map_or(
                     (highlight_bg, highlight_bg),
@@ -2138,13 +2142,8 @@ impl Renderer {
         }
         decorations.extend(highlight_decorations);
         if let Some((low, high)) = outline_backdrops {
-            let ink = color::with_min_contrast_on_both(
-                selection_bg,
-                low,
-                high,
-                if window_focused { 3.0 } else { 2.0 },
-                true,
-            );
+            let ink =
+                color::with_min_contrast_on_both(selection_bg, low, high, SELECTION_CONTRAST, true);
             selection_runs.sort_by_key(|run| (run.row, run.columns.start));
             let target = if inactive > 0.0 {
                 &mut *decorations
