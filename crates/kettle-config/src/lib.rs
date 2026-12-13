@@ -14600,6 +14600,41 @@ split_horiz = <Control><Shift>j
         assert_eq!(loaded.config.font_size, 21.0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn implicit_config_checks_file_write_bits_and_advises_chmod() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempdir_for("config-trust-file-mode");
+        let path = root.join("config");
+        std::fs::write(&path, "font-size = 18\n").unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let error = super::Config::read_from_with_trust(&path, super::ConfigTrust::VerifyDirectory)
+            .err()
+            .expect("a world-writable config must be refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("chmod go-w"), "{error}");
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        #[cfg(target_os = "linux")]
+        let expect_ok = {
+            let file = std::fs::File::open(&path).unwrap();
+            kettle_state::group_write_is_owner_only(&file, &file.metadata().unwrap())
+        };
+        #[cfg(not(target_os = "linux"))]
+        let expect_ok = false;
+        let result =
+            super::Config::read_from_with_trust(&path, super::ConfigTrust::VerifyDirectory);
+        if expect_ok {
+            assert_eq!(result.unwrap().config.font_size, 18.0);
+        } else {
+            let error = result.err().expect("non-private 0664 must be refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("chmod go-w"), "{error}");
+        }
+    }
+
     #[test]
     fn config_editors_reject_line_injection() {
         let dir = tempdir_for("toggle-line-injection");

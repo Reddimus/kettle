@@ -4,6 +4,8 @@
 //! and followed by a parent-directory sync on platforms that support it.
 
 mod private;
+#[cfg(any(target_os = "linux", test))]
+mod private_group;
 #[cfg(unix)]
 mod tree;
 
@@ -38,6 +40,8 @@ pub use private::{
     stage_user_selected_file_new, stage_user_selected_file_replace, truncate_private_file,
     validate_private_file_parent, validate_trusted_directory,
 };
+#[cfg(target_os = "linux")]
+pub use private_group::group_write_is_owner_only;
 #[cfg(unix)]
 pub use tree::{
     TreeRemovalLimits, directory_entry_names, directory_is_empty,
