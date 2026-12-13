@@ -8155,54 +8155,6 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"font-size = 98\n");
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn trusted_read_rejects_a_posix_acl_writer_even_in_a_private_group() {
-        use std::os::fd::AsRawFd as _;
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-        let root = crate::test_tempdir();
-        let path = root.path().join("acl-config");
-        std::fs::write(&path, b"font-size = 17\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
-        let file = std::fs::File::open(&path).unwrap();
-        let metadata = file.metadata().unwrap();
-        let other_user = if metadata.uid() == 1 { 2 } else { 1 };
-        let mut acl = 2u32.to_le_bytes().to_vec();
-        for (tag, permissions, id) in [
-            (0x01u16, 6u16, u32::MAX),
-            (0x02, 6, other_user),
-            (0x04, 4, u32::MAX),
-            (0x10, 6, u32::MAX),
-            (0x20, 4, u32::MAX),
-        ] {
-            acl.extend_from_slice(&tag.to_le_bytes());
-            acl.extend_from_slice(&permissions.to_le_bytes());
-            acl.extend_from_slice(&id.to_le_bytes());
-        }
-        // SAFETY: the descriptor and ACL buffer remain live for the call.
-        let result = unsafe {
-            libc::fsetxattr(
-                file.as_raw_fd(),
-                c"system.posix_acl_access".as_ptr(),
-                acl.as_ptr().cast(),
-                acl.len(),
-                0,
-            )
-        };
-        if result != 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EOPNOTSUPP) {
-                eprintln!("access ACLs are unsupported; skipped");
-                return;
-            }
-            panic!("install access ACL: {error}");
-        }
-        let error = open_trusted_file_read(&path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(error.to_string().contains("chmod go-w"), "{error}");
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn private_directory_repair_clears_mutation_acls() {

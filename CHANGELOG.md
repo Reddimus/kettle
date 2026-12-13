@@ -18,9 +18,10 @@ condensed to user-visible changes; for the full original notes, run
   the exact `chmod go-w` fix when you own the file.
 - The media worker now starts on Intel when built from source with the
   macOS 27 SDK. It previously tried to load a missing Swift CoreMedia library.
-- Scrollbar geometry helpers (`command_tick_rect`, `search_tick_rect`,
-  `thumb_with_min`, and `target_offset_for_drag`) now return `None` or `0` on
-  non-finite inputs instead of panicking on NaN terminal height (#1162).
+- Scrollbar tick helpers (`command_tick_rect` and `search_tick_rect`) now
+  return `None` on non-finite inputs instead of panicking on NaN terminal
+  height, and `thumb_with_min` returns `None` instead of degenerate geometry
+  (#1162).
 - `RowBidi::guard_after(usize::MAX)` now saturates instead of overflowing in
   debug builds or wrapping to column 0 in release builds (#1163).
 - Copied Markdown fences whose language tag starts with `mermaid` followed by

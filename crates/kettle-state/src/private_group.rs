@@ -557,4 +557,66 @@ mod tests {
         }
         assert!(matches!(super::passwd_end(libc::EIO), Some(Err(_))));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn access_acl_writers_cannot_use_the_private_group_exception() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = crate::test_tempdir();
+        let path = root.path().join("acl-file");
+        std::fs::write(&path, b"font-size = 17\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let file = File::open(&path).unwrap();
+        let metadata = file.metadata().unwrap();
+        let other_user = if metadata.uid() == 1 { 2 } else { 1 };
+        for (tag, id) in [
+            (0x02u16, other_user),
+            (0x08, metadata.gid().wrapping_add(1)),
+        ] {
+            for mask in [7u16, 5] {
+                let mut entries = vec![
+                    (0x01u16, 7u16, u32::MAX),
+                    (0x04, 5, u32::MAX),
+                    (0x10, mask, u32::MAX),
+                    (0x20, 5, u32::MAX),
+                ];
+                entries.insert(if tag == 0x02 { 1 } else { 2 }, (tag, 7, id));
+                let mut acl = 2u32.to_le_bytes().to_vec();
+                for (tag, permissions, id) in entries {
+                    acl.extend_from_slice(&tag.to_le_bytes());
+                    acl.extend_from_slice(&permissions.to_le_bytes());
+                    acl.extend_from_slice(&id.to_le_bytes());
+                }
+                // SAFETY: the descriptor and ACL buffer remain live for the call.
+                let result = unsafe {
+                    libc::fsetxattr(
+                        file.as_raw_fd(),
+                        c"system.posix_acl_access".as_ptr(),
+                        acl.as_ptr().cast(),
+                        acl.len(),
+                        0,
+                    )
+                };
+                if result != 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                        eprintln!("access ACLs are unsupported; skipped");
+                        return;
+                    }
+                    panic!("install access ACL: {error}");
+                }
+                let metadata = file.metadata().unwrap();
+                assert_eq!(metadata.mode() & 0o020 != 0, mask == 7);
+                if mask == 7 {
+                    assert!(!access_acl_allows_owner_write(&file, &metadata));
+                    let error = crate::open_trusted_file_read(&path).unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                    assert!(error.to_string().contains("chmod go-w"), "{error}");
+                } else {
+                    assert!(crate::open_trusted_file_read(&path).is_ok(), "masked grant");
+                }
+            }
+        }
+    }
 }
