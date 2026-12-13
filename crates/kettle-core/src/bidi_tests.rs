@@ -323,6 +323,9 @@ fn a_ligature_guard_surrounds_right_to_left_cells() {
     assert!(map.guard_after(5));
     assert!(map.guard_after(6));
     assert!(!map.guard_after(8));
+    assert!(!map.guard_after(usize::MAX));
+    let rtl_first = row_bidi(&row("שלום")).expect("a Hebrew row has a map");
+    assert!(!rtl_first.guard_after(usize::MAX));
 }
 
 #[test]

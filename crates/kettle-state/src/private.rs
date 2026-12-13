@@ -480,8 +480,9 @@ pub fn validate_private_file_parent(path: &Path) -> io::Result<()> {
 /// Open a regular file for reading while holding its verified parent chain.
 ///
 /// Unlike the private-file APIs, this does not change the leaf's permissions:
-/// configuration files are commonly `0644` on Unix or inherit trusted
-/// Administrator/SYSTEM entries on Windows. It does reject a leaf that an
+/// configuration files are commonly `0644` on Unix (or `0664` on Linux under a
+/// provable user private group with no other ACL writers) or inherit trusted
+/// Administrator/SYSTEM entries on Windows. It rejects a leaf that an
 /// untrusted principal can modify, a reparse/symlink leaf, or a multiply-linked
 /// leaf, and verifies that the parent path still names the held directories
 /// after the open completes.
@@ -2075,6 +2076,22 @@ pub(crate) mod unix {
         }
     }
 
+    fn file_chmod_remedy(path: &Path) -> String {
+        let text = path.display().to_string();
+        if text.is_empty() || text.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+            return String::new();
+        }
+        let quoted = if text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+,:@%".contains(&byte))
+        {
+            text
+        } else {
+            format!("'{}'", text.replace('\'', r"'\''"))
+        };
+        format!(" — fix it with `chmod go-w {quoted}`")
+    }
+
     fn require_trusted_directory_edge(
         parent: &std::fs::Metadata,
         child: &std::fs::Metadata,
@@ -3515,11 +3532,21 @@ pub(crate) mod unix {
                 ),
             ));
         }
-        if metadata.mode() & 0o022 != 0 {
+        #[cfg(target_os = "linux")]
+        let group_write_untrusted = metadata.mode() & 0o020 != 0
+            && !crate::private_group::group_write_is_owner_only(&file, &metadata);
+        #[cfg(not(target_os = "linux"))]
+        let group_write_untrusted = metadata.mode() & 0o020 != 0;
+        if metadata.mode() & 0o002 != 0 || group_write_untrusted {
+            let remedy = if metadata.uid() == current_user() {
+                file_chmod_remedy(path)
+            } else {
+                String::new()
+            };
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "trusted file is writable by an untrusted principal: {} (mode {:o})",
+                    "trusted file is writable by an untrusted principal: {} (mode {:o}){remedy}",
                     path.display(),
                     metadata.mode() & 0o7777
                 ),
@@ -8077,15 +8104,46 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = crate::test_tempdir();
-        let writable = root.path().join("writable-config");
+        let writable = root.path().join("writable config");
         std::fs::write(&writable, b"font-size = 99\n").unwrap();
-        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o664)).unwrap();
+        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o666)).unwrap();
         let error = open_trusted_file_read(&writable).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            error.to_string().contains("chmod go-w '"),
+            "owned unsafe file should include a quoted chmod go-w remedy: {error}"
+        );
         assert_eq!(
             std::fs::metadata(&writable).unwrap().permissions().mode() & 0o777,
-            0o664,
+            0o666,
             "a read-only trust check chmod'd the config"
+        );
+
+        let group_writable = root.path().join("group-writable-config");
+        std::fs::write(&group_writable, b"font-size = 17\n").unwrap();
+        std::fs::set_permissions(&group_writable, std::fs::Permissions::from_mode(0o664)).unwrap();
+        #[cfg(target_os = "linux")]
+        let expect_0664_ok = {
+            let file = std::fs::File::open(&group_writable).unwrap();
+            crate::group_write_is_owner_only(&file, &file.metadata().unwrap())
+        };
+        #[cfg(not(target_os = "linux"))]
+        let expect_0664_ok = false;
+        match open_trusted_file_read(&group_writable) {
+            Ok(_) => assert!(expect_0664_ok, "0664 accepted without a private group"),
+            Err(error) => {
+                assert!(!expect_0664_ok, "0664 rejected in a private group: {error}");
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert!(error.to_string().contains("chmod go-w"), "{error}");
+            }
+        }
+        assert_eq!(
+            std::fs::metadata(&group_writable)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o664
         );
 
         let target = root.path().join("target-config");

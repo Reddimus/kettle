@@ -903,7 +903,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             let (home, config) = scratch_home("insecure");
             write_private(&config, b"Host planted\n");
-            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o664)).unwrap();
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o666)).unwrap();
             assert_eq!(
                 read_host_aliases(&config),
                 Err(SshImportSkip::InsecurePermissions)
@@ -911,7 +911,7 @@ mod tests {
             let (aliases, lines) = import_logged(&config);
             assert!(aliases.aliases.is_empty());
             assert_eq!(lines.len(), 1, "{lines:?}");
-            assert_private(&lines, home.path(), &["planted", "mode", "664"]);
+            assert_private(&lines, home.path(), &["planted", "mode", "666"]);
             drop(home);
         }
 
