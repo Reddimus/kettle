@@ -7,6 +7,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+## [6.1.3] — 2026-12-13
+
 ### Fixed
 
 - On Linux, trusted user files (including `~/.config/kettle/config`,
