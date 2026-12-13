@@ -401,7 +401,7 @@ impl RowBidi {
     /// Whether a shaping ligature must not join this cell to the next one in
     /// logical order: once reordered they are no longer neighbours.
     pub fn guard_after(&self, col: usize) -> bool {
-        self.is_rtl(col) || self.is_rtl(col + 1)
+        self.is_rtl(col) || self.is_rtl(col.saturating_add(1))
     }
 
     /// The visual column ranges, merged and ascending, that show the logical

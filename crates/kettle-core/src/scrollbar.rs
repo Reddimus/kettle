@@ -20,7 +20,7 @@ pub fn thumb_with_min(
     minimum: f32,
 ) -> Option<(f32, f32)> {
     let total = rows + hist;
-    if total <= rows || track <= 0.0 {
+    if total <= rows || !track.is_finite() || !minimum.is_finite() || track <= 0.0 {
         return None;
     }
     let h = (track * rows as f32 / total as f32)
@@ -41,7 +41,13 @@ pub fn target_offset_for_drag(
     thumb_height: f32,
     hist: usize,
 ) -> usize {
-    if hist == 0 || track <= 0.0 {
+    if hist == 0
+        || !pointer_y.is_finite()
+        || !grab.is_finite()
+        || !track.is_finite()
+        || !thumb_height.is_finite()
+        || track <= 0.0
+    {
         return 0;
     }
     let travel = (track - thumb_height).max(0.0);
@@ -133,13 +139,24 @@ fn tick_rect_at_row(
 ) -> Option<[f32; 4]> {
     let (x, y, w, h) = terminal;
     let rel = row.checked_sub(origin)?;
-    if total == 0 || rel >= total as u64 || w <= 0.0 || h <= 0.0 || scale <= 0.0 {
+    if total == 0
+        || rel >= total as u64
+        || !x.is_finite()
+        || !y.is_finite()
+        || !w.is_finite()
+        || !h.is_finite()
+        || !column.0.is_finite()
+        || !column.1.is_finite()
+        || !scale.is_finite()
+        || !logical_height.is_finite()
+        || w <= 0.0
+        || h <= 0.0
+        || scale <= 0.0
+        || column.1 <= 0.0
+    {
         return None;
     }
     let width = column.1.min(w);
-    if width.is_nan() || width <= 0.0 {
-        return None;
-    }
     let left = column.0.max(x).min(x + w - width);
     let height = (logical_height * scale).min(h);
     let top = ((rel as f32 + 0.5) / total as f32 * h - height / 2.0).clamp(0.0, h - height);
@@ -257,6 +274,34 @@ mod command_tick_tests {
             );
             assert!(search_tick_rect(rect, column, scale, 500, 100, 499, true).is_none());
             assert!(search_tick_rect(rect, column, scale, 500, 100, 600, false).is_none());
+        }
+    }
+
+    #[test]
+    fn non_finite_geometry_returns_none_without_panicking() {
+        let mark = CommandMark {
+            row: 50,
+            exit_code: 0,
+        };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for (terminal, column, scale) in [
+                ((bad, 0.0, 100.0, 100.0), (90.0, 6.0), 1.0),
+                ((0.0, bad, 100.0, 100.0), (90.0, 6.0), 1.0),
+                ((0.0, 0.0, bad, 100.0), (90.0, 6.0), 1.0),
+                ((0.0, 0.0, 100.0, bad), (90.0, 6.0), 1.0),
+                ((0.0, 0.0, 100.0, 100.0), (bad, 6.0), 1.0),
+                ((0.0, 0.0, 100.0, 100.0), (90.0, bad), 1.0),
+                ((0.0, 0.0, 100.0, 100.0), (90.0, 6.0), bad),
+            ] {
+                assert!(search_tick_rect(terminal, column, scale, 0, 100, 50, false).is_none());
+                assert!(command_tick_rect(terminal, column, scale, 0, 100, mark).is_none());
+            }
+            assert!(thumb_with_min(40, 100, 0, bad, MIN_THUMB_LOGICAL).is_none());
+            assert!(thumb_with_min(40, 100, 0, 400.0, bad).is_none());
+            assert_eq!(target_offset_for_drag(bad, 0.0, 400.0, 80.0, 160), 0);
+            assert_eq!(target_offset_for_drag(100.0, bad, 400.0, 80.0, 160), 0);
+            assert_eq!(target_offset_for_drag(100.0, 0.0, bad, 80.0, 160), 0);
+            assert_eq!(target_offset_for_drag(100.0, 0.0, 400.0, bad, 160), 0);
         }
     }
 }

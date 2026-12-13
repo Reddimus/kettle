@@ -9,8 +9,23 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- On Linux, trusted user files (including `~/.config/kettle/config`,
+  `~/.ssh/config`, Lua plugins, pasted video previews, and Linux agent card
+  launches) now accept `0664` / `0775` files owned by a provable single-member
+  user private group (`umask 002`), including stock Ubuntu desktops where
+  `/etc/nsswitch.conf` lists `sss` with `sssd` unconfigured. Files writable by
+  a shared group, another user, or a POSIX ACL are still refused and now print
+  the exact `chmod go-w` fix when you own the file.
 - The media worker now starts on Intel when built from source with the
   macOS 27 SDK. It previously tried to load a missing Swift CoreMedia library.
+- Scrollbar geometry helpers (`command_tick_rect`, `search_tick_rect`,
+  `thumb_with_min`, and `target_offset_for_drag`) now return `None` or `0` on
+  non-finite inputs instead of panicking on NaN terminal height (#1162).
+- `RowBidi::guard_after(usize::MAX)` now saturates instead of overflowing in
+  debug builds or wrapping to column 0 in release builds (#1163).
+- Copied Markdown fences whose language tag starts with `mermaid` followed by
+  punctuation (such as `mermaid-foo`) are no longer treated as Mermaid diagrams,
+  matching the diagram gallery (#1165).
 
 ## [6.1.2] — 2026-12-11
 

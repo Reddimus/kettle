@@ -251,11 +251,12 @@ fn fence_open(line: &str) -> Option<(usize, &str, bool)> {
     if mark == '`' && info.contains('`') {
         return None;
     }
-    // A language tag matches in any case, as GitHub and highlight.js read it.
+    // A language tag is the first whitespace-delimited word, matching in any
+    // case, as GitHub, highlight.js, and kettle-media-render read it.
     let mermaid = info
-        .get(..7)
-        .is_some_and(|tag| tag.eq_ignore_ascii_case("mermaid"))
-        && info[7..].chars().next().is_none_or(|c| !word_char(c));
+        .split_whitespace()
+        .next()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("mermaid"));
     Some((columns, &rest[..length], mermaid))
 }
 
@@ -819,7 +820,12 @@ mod tests {
         ] {
             assert_eq!(diagram_sources(text, None).unwrap(), [source], "{text:?}");
         }
-        for text in ["```Mermaidish\nhello\n```", "```MERMAIDS\nhello\n```"] {
+        for text in [
+            "```Mermaidish\nhello\n```",
+            "```MERMAIDS\nhello\n```",
+            "```mermaid-foo\ngraph LR\n  A --> B\n```",
+            "```mermaid.foo\ngraph LR\n  A --> B\n```",
+        ] {
             assert_eq!(
                 diagram_sources(text, None),
                 Err(DiagramCopyError::NoDiagram),
