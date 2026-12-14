@@ -1772,6 +1772,21 @@ def check_fish(executable: str) -> None:
                 "Fish custom mode did not withdraw Kettle's completion keys: "
                 f"{custom_mode[-1024:]!r}"
             )
+        # Wait for the post-command prompt sync before delivering `x`; `keymap`
+        # fires mid-command when `fish_bind_mode` changes, before prompt setup.
+        if not re.search(
+            rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;0\x07", custom_mode
+        ):
+            custom_mode += drain_until(
+                rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;0\x07", 5.0
+            )
+        if not re.search(
+            rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;0\x07", custom_mode
+        ):
+            raise RuntimeError(
+                "Fish custom mode did not reach the next prompt before key delivery: "
+                f"{custom_mode[-1024:]!r}"
+            )
         os.write(master, b"x")
         insert_mode = drain_until(
             rb"\x1b\]777;kettle-completion;4;keymap;[0-9]+;3\x07", 5.0

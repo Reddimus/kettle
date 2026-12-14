@@ -144,6 +144,54 @@ printf 'PROVIDER_CALLS=%s;BUFFER=<%s>' $KETTLE_CALLS "$KETTLE_BUFFER"
                     with mock.patch.object(MODULE, "INTEGRATION", integration):
                         MODULE.check_fish(shutil.which("fish"))
 
+    def test_fish_custom_mode_waits_for_prompt_sync_before_key_delivery(self):
+        import select
+
+        seen, pending = bytearray(), bytearray()
+        state = {"fd": None, "watching": False, "checked": False}
+        real_read, real_write, real_select = os.read, os.write, select.select
+
+        def chunked_read(fd, size):
+            if fd != state["fd"] or (not state["watching"] and not pending):
+                return real_read(fd, size)
+            if not pending:
+                pending.extend(real_read(fd, size))
+            cut = pending.find(b"\x07") if state["watching"] else -1
+            take = cut + 1 if cut != -1 else len(pending)
+            chunk = bytes(pending[:take])
+            del pending[:take]
+            if state["watching"]:
+                seen.extend(chunk)
+            return chunk
+
+        def checked_write(fd, data):
+            if b"set -g fish_bind_mode custom" in data:
+                seen.clear()
+                state["fd"] = fd
+                state["watching"] = True
+            elif state["watching"] and fd == state["fd"] and data == b"x":
+                state["watching"] = False
+                state["checked"] = True
+                self.assertRegex(
+                    bytes(seen),
+                    rb"\x1b\]777;kettle-completion;4;sync;[0-9]+;0\x07",
+                    "check_fish sent `x` before custom mode reached its next prompt",
+                )
+            return real_write(fd, data)
+
+        def buffered_select(rlist, wlist, xlist, timeout):
+            if pending and state["fd"] in rlist:
+                return ([state["fd"]], [], [])
+            return real_select(rlist, wlist, xlist, timeout)
+
+        with (
+            mock.patch.object(MODULE.os, "read", side_effect=chunked_read),
+            mock.patch.object(MODULE.os, "write", side_effect=checked_write),
+            mock.patch("select.select", side_effect=buffered_select),
+        ):
+            MODULE.check_fish(shutil.which("fish"))
+        self.assertTrue(state["checked"])
+
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("pwsh"), "Unix pwsh required")
 class PowerShellAcceptanceTests(unittest.TestCase):
