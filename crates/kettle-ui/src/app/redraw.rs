@@ -1196,6 +1196,7 @@ impl App {
         }) {
             return;
         }
+        self.sync_settings_cursor_preview(ws);
         if ws.settings_nav.is_some()
             && let Some(renderer) = ws.renderer.as_mut()
         {

@@ -828,6 +828,7 @@ impl App {
             && context_menu_snapshot_reuse_safe(ws)
             && self.torn_drag.is_none()
             && self.pane_snapshots_match_current_layout(ws);
+        self.sync_settings_cursor_preview(ws);
         let pane_blink = self.pane_cursor_blinking(ws, cached_menu_snapshots);
         let blink_timed_out = cursor_blink_timed_out(
             now.saturating_duration_since(ws.last_blink_activity),

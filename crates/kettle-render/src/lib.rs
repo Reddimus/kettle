@@ -204,12 +204,13 @@ use search::{search_bar_text, search_editor_label, search_focused_label};
 use settings::SettingsTextKind;
 use settings::settings_text_items;
 pub use settings::{
-    SettingsControl, SettingsHintLine, SettingsHit, SettingsHover, SettingsLayout, SettingsOverlay,
-    SettingsPanelGeometry, SettingsResetChip, SettingsRow, SettingsRowGeometry,
-    SettingsScrollbarGeometry, settings_control_height, settings_hit_test,
-    settings_hit_test_with_text_width, settings_layout, settings_panel_geometry,
-    settings_scrollbar_geometry, settings_scrollbar_offset_for_y, settings_scrollbar_thumb,
-    settings_switch_size, settings_value_rect,
+    SettingsControl, SettingsCursorPreview, SettingsHintLine, SettingsHit, SettingsHover,
+    SettingsLayout, SettingsOverlay, SettingsPanelGeometry, SettingsResetChip, SettingsRow,
+    SettingsRowGeometry, SettingsScrollbarGeometry, settings_control_height,
+    settings_cursor_preview_rect, settings_hit_test, settings_hit_test_with_text_width,
+    settings_layout, settings_panel_geometry, settings_scrollbar_geometry,
+    settings_scrollbar_offset_for_y, settings_scrollbar_thumb, settings_switch_size,
+    settings_value_rect,
 };
 pub use terminal::{HighlightRect, LinkRect, PaintedCard, PaneBroadcast, PaneView};
 use terminal::{
@@ -2262,6 +2263,12 @@ impl Renderer {
             } else {
                 card_frame.clear();
             }
+            let cursor_focused =
+                if let Some(preview) = overlay.settings.as_ref().and_then(|s| s.cursor_preview) {
+                    overlay.window_focused && pv.focused && !preview.preview_unfocused
+                } else {
+                    overlay.window_focused && pv.focused && !overlay.modal_owns_focus()
+                };
             any_pane_text_changed |= self.build_pane(
                 i,
                 pv,
@@ -2269,7 +2276,7 @@ impl Renderer {
                 pane_inactive_amount(pv, panes.len(), cfg),
                 &family,
                 overlay.window_focused,
-                overlay.window_focused && pv.focused && !overlay.modal_owns_focus(),
+                cursor_focused,
                 pv.focused && overlay.ime_preedit.is_some(),
                 if pane_has_search {
                     &overlay.highlights
@@ -6323,6 +6330,18 @@ impl Renderer {
                     border,
                     0.0,
                     0.0,
+                );
+            }
+            for surface in settings::settings_cursor_preview_surfaces(
+                set, &layout, &palette, theme, focus, self.scale,
+            ) {
+                shape(
+                    surface.rect,
+                    surface.fill,
+                    1.0,
+                    surface.stroke,
+                    surface.width / self.scale,
+                    surface.radius / self.scale,
                 );
             }
             if let Some(thumb) = settings::settings_scrollbar_thumb(&layout, set.rows.len()) {

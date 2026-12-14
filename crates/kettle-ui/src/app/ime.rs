@@ -12,7 +12,7 @@ pub(super) fn current_ime_owner(ws: &WindowState) -> crate::window_state::ImePre
         crate::window_state::ImePreeditOwner::Other
     } else if ws.search.open {
         crate::window_state::ImePreeditOwner::Search
-    } else if modal_holds_cursor_steady(ws) {
+    } else if modal_holds_cursor_steady(ws) || ws.settings_nav.is_some() {
         crate::window_state::ImePreeditOwner::Other
     } else {
         ws.mux

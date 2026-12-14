@@ -845,6 +845,8 @@ impl App {
             }
             Action::ToggleCursorBlink => {
                 self.cfg.cursor_blink = !self.cfg.cursor_blink;
+                ws.mux
+                    .set_cursor_defaults(self.cfg.cursor_style, self.cfg.cursor_blink);
                 // Turning blink on from the menu after the idle timeout
                 // must show it blinking, not rest steady until a keystroke.
                 self.reset_blink_phase(ws);

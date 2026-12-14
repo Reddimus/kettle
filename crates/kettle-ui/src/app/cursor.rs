@@ -18,7 +18,7 @@ pub(super) fn modal_holds_cursor_steady(ws: &WindowState) -> bool {
         // all capture modal focus away from the blinking terminal cursor.
         || ws.editing_title.is_some()
         || ws.confirm_dialog.is_some()
-        || ws.settings_nav.is_some()
+        || (ws.settings_nav.is_some() && !ws.settings_previewing_cursor)
         || ws.context_menu.is_some()
         || ws.preview_overlay.is_some()
 }

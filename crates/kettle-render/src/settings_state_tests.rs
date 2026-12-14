@@ -727,3 +727,70 @@ fn choice_chevrons_and_overflow_scrollbar_thumb_work_cleanly() {
         );
     }
 }
+
+#[test]
+fn settings_cursor_preview_reflects_shape_blink_unfocused_and_header_room() {
+    use super::settings::{
+        SettingsCursorPreview, settings_cursor_preview_rect, settings_cursor_preview_surfaces,
+    };
+    use kettle_config::{CursorStyle, CursorUnfocusedStyle};
+
+    let mut set = hover_panel();
+    let theme = kettle_config::Theme::by_name("Catppuccin Mocha");
+    let mut colors = super::chrome::Colors::default();
+    let palette = super::settings::settings_colors(&theme, theme.accent, false, &mut colors);
+    let focus = theme.accent;
+
+    // Without cursor_preview, nothing is placed or painted.
+    let wide = settings_layout(&set, (8.4, 17.5), (1280.0, 820.0), 8.4, 1.0);
+    assert!(settings_cursor_preview_rect(&set, &wide).is_none());
+    assert!(settings_cursor_preview_surfaces(&set, &wide, &palette, &theme, focus, 1.0).is_empty());
+
+    // With cursor_preview on a wide header, pill fits inside title_rect without
+    // overlapping the title, hides focused cell during blink-off, and omits
+    // unfocused cell when Hidden.
+    set.cursor_preview = Some(SettingsCursorPreview {
+        style: CursorStyle::Bar,
+        unfocused_style: CursorUnfocusedStyle::Hollow,
+        blink: true,
+        blink_on: true,
+        preview_unfocused: false,
+    });
+    let rect = settings_cursor_preview_rect(&set, &wide).expect("preview fits wide header");
+    assert!(
+        rect.0 >= wide.title_rect.0
+            && rect.0 + rect.2 <= wide.title_rect.0 + wide.title_rect.2 + 0.5
+    );
+    let on = settings_cursor_preview_surfaces(&set, &wide, &palette, &theme, focus, 1.0);
+    assert_eq!(
+        on.len(),
+        5,
+        "well + divider + accent + focused bar + hollow unfocused"
+    );
+    assert!(
+        on[3].rect.2 < on[4].rect.2,
+        "bar cursor is narrower than hollow block"
+    );
+
+    set.cursor_preview.as_mut().unwrap().blink_on = false;
+    let off = settings_cursor_preview_surfaces(&set, &wide, &palette, &theme, focus, 1.0);
+    assert_eq!(off.len(), 4, "blink-off hides focused cursor cell");
+
+    set.cursor_preview = Some(SettingsCursorPreview {
+        style: CursorStyle::Underline,
+        unfocused_style: CursorUnfocusedStyle::Hidden,
+        blink: false,
+        blink_on: false,
+        preview_unfocused: true,
+    });
+    let hidden = settings_cursor_preview_surfaces(&set, &wide, &palette, &theme, focus, 1.0);
+    assert_eq!(
+        hidden.len(),
+        4,
+        "steady underline shown even if blink_on=false; hidden unfocused omitted"
+    );
+    assert!(
+        hidden[3].rect.3 < 4.0,
+        "underline cursor is a bottom stroke"
+    );
+}

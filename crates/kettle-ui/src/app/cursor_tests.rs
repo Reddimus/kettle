@@ -836,3 +836,25 @@ fn a_terminal_press_restarts_the_blink_and_hover_and_the_wheel_do_not() {
         );
     }
 }
+
+#[test]
+fn settings_cursor_preview_releases_steady_hold_while_keeping_ime_owned() {
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.settings_nav = Some(crate::settings::SettingsNav::default());
+    assert!(super::cursor_held_steady(&ws));
+    assert_eq!(
+        super::ime::current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other
+    );
+
+    ws.settings_previewing_cursor = true;
+    assert!(
+        !super::cursor_held_steady(&ws),
+        "live cursor preview in Settings lets the cursor blink"
+    );
+    assert_eq!(
+        super::ime::current_ime_owner(&ws),
+        crate::window_state::ImePreeditOwner::Other,
+        "Settings must still keep IME ownership away from the terminal"
+    );
+}

@@ -867,6 +867,68 @@ impl App {
     /// Build the renderer-side settings projection from the live `settings_nav`
     /// and config. Used by the draw path AND the mouse hit-test, so the
     /// painted panel and the clickable regions are computed from one source.
+    /// Live cursor preview state while Settings is showing Appearance or a
+    /// cursor preference row without an active text/keybind capture.
+    fn settings_cursor_preview_for(
+        &self,
+        ws: &WindowState,
+        nav: &crate::settings::SettingsNav,
+        active_name: kettle_i18n::Text,
+        focused_key: Option<&str>,
+    ) -> Option<kettle_render::SettingsCursorPreview> {
+        if ws.theme_picker_input.is_some()
+            || ws.settings_text_edit.is_some()
+            || nav.search_focused
+            || nav.capturing
+        {
+            return None;
+        }
+        let is_cursor_key = |key: &str| {
+            matches!(
+                key,
+                "cursor-style" | "cursor-blink" | "cursor-blink-timeout" | "cursor-unfocused-style"
+            )
+        };
+        let on_cursor = (active_name == kettle_i18n::Text::SettingsCategoryAppearance
+            && nav.filter_query().is_empty())
+            || focused_key.is_some_and(is_cursor_key);
+        if !on_cursor {
+            return None;
+        }
+        Some(kettle_render::SettingsCursorPreview {
+            style: self.cfg.cursor_style,
+            unfocused_style: self.cfg.cursor_unfocused_style,
+            blink: self.cfg.cursor_blink,
+            blink_on: !self.cfg.cursor_blink || !ws.window_focused || ws.blink_on,
+            preview_unfocused: focused_key == Some("cursor-unfocused-style"),
+        })
+    }
+
+    /// Synchronize [`WindowState::settings_previewing_cursor`] before blink
+    /// scheduling or overlay projection so Settings live-previews cursor edits.
+    pub(super) fn sync_settings_cursor_preview(&self, ws: &mut WindowState) {
+        let Some(nav) = ws.settings_nav.as_ref() else {
+            ws.settings_previewing_cursor = false;
+            return;
+        };
+        if ws.theme_picker_input.is_some()
+            || ws.settings_text_edit.is_some()
+            || nav.search_focused
+            || nav.capturing
+        {
+            ws.settings_previewing_cursor = false;
+            return;
+        }
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+        let cat = nav.category.min(cats.len().saturating_sub(1));
+        let active_name = cats[cat].name;
+        let fields = nav.visible_fields_for(&cats, &self.cfg, &self.ui_text);
+        let focused_key = nav.focused_result(&cats, &fields).map(|(_, f)| f.key);
+        ws.settings_previewing_cursor = self
+            .settings_cursor_preview_for(ws, nav, active_name, focused_key)
+            .is_some();
+    }
+
     /// The theme picker hides the panel that opened it, so the preview shows on
     /// the whole window and a click cannot reach a row it covers.
     pub(super) fn settings_overlay_projection(
@@ -886,6 +948,7 @@ impl App {
         let focused = nav.focused_result(&cats, &fields);
         let focused_field = focused.map(|(_, field)| field);
         let focused_key = focused_field.map(|f| f.key);
+        let cursor_preview = self.settings_cursor_preview_for(ws, nav, active.name, focused_key);
         let blur = ws
             .native_material
             .as_ref()
@@ -906,6 +969,7 @@ impl App {
             value_cols,
             active_category: cat,
             background_page: active.name == kettle_i18n::Text::SettingsCategoryBackground,
+            cursor_preview,
             search_query: nav.query.text().to_string(),
             search_paused: nav.filter_query().is_empty() && !nav.query.is_empty(),
             search_focused: nav.search_focused,
@@ -2603,6 +2667,12 @@ impl App {
                     .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
             ),
         }
+        if matches!(
+            field.key,
+            "cursor-style" | "cursor-blink" | "cursor-blink-timeout" | "cursor-unfocused-style"
+        ) {
+            self.reset_blink_phase(ws);
+        }
         if let Some((key, prev_on)) = toggle_key {
             let next_on = crate::settings::read_bool(&self.cfg, key);
             if next_on != prev_on {
@@ -2820,6 +2890,12 @@ impl App {
         // translucent, or blur turned on) needs a new window. The footer works
         // both out from the reloaded config (`settings::pending_apply`).
         self.reload_config(ws);
+        if matches!(
+            key_str,
+            "cursor-style" | "cursor-blink" | "cursor-blink-timeout" | "cursor-unfocused-style"
+        ) {
+            self.reset_blink_phase(ws);
+        }
         // A theme pick needs no `save_session()`. `persist_pref` above durably
         // writes the config `theme =` line, the single source of truth on restart.
     }
