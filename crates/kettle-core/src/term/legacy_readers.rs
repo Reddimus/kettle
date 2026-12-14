@@ -102,17 +102,6 @@ fn legacy_rest_of_row(
     hasher.finish()
 }
 
-/// The wrap check `commit_local_geometry_inner` made before a resize.
-fn legacy_row_above_cursor_wraps(term: &Term<EventProxy>) -> bool {
-    let old_columns = term.columns();
-    let grid = term.grid();
-    let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
-    preceding >= grid.topmost_line()
-        && grid[preceding][alacritty_terminal::index::Column(old_columns - 1)]
-            .flags
-            .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
-}
-
 /// The control API's selection byte count (`kettle-ui` `ctl_read_screen`),
 /// with its cap as a parameter.
 fn legacy_ctl_selection_fits(term: &Term<EventProxy>, range: &SelectionRange, cap: usize) -> bool {
@@ -218,11 +207,6 @@ fn terminal_readers_match_legacy() {
         let top = term.topmost_line().0;
         let bottom = term.bottommost_line().0;
         let columns = term.columns();
-        assert_eq!(
-            row_above_cursor_wraps(term.grid()),
-            legacy_row_above_cursor_wraps(&term),
-            "seed {seed}: row above the cursor wraps"
-        );
 
         let rows = (bottom - top + 1) as usize;
         let lines: Vec<i32> = if rows <= 100 {

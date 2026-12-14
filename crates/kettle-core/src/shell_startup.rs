@@ -120,23 +120,61 @@ pub fn zshenv_keeping_kettle_out(candidates: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
+/// Strip an unquoted trailing `#` comment (started at line start or after
+/// ASCII whitespace) so prose comments cannot falsely disable shell setup.
+fn strip_trailing_comment(line: &[u8]) -> &[u8] {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (i, &byte) in line.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if !in_single && byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if !in_double && byte == b'\'' {
+            in_single = !in_single;
+            continue;
+        }
+        if !in_single && byte == b'"' {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single && !in_double && byte == b'#' && (i == 0 || line[i - 1].is_ascii_whitespace())
+        {
+            return &line[..i];
+        }
+    }
+    line
+}
+
 /// Whether a system `zshenv`'s code names `ZDOTDIR` or the `RCS` option.
-/// A line whose first non-blank byte is `#` is a comment wherever it ends up
-/// running, so it is skipped; any other line counts, trailing comment and all.
 fn keeps_kettle_out(text: &[u8]) -> bool {
     let line_keeps_out = |line: &[u8]| {
-        if line
+        let code = strip_trailing_comment(line);
+        if code
             .windows(b"ZDOTDIR".len())
             .any(|window| window == b"ZDOTDIR")
         {
             return true;
         }
-        let folded: Vec<u8> = line
-            .iter()
-            .filter(|byte| **byte != b'_')
-            .map(u8::to_ascii_lowercase)
-            .collect();
-        folded.windows(b"rcs".len()).any(|window| window == b"rcs") || sets_no_rcs(line)
+        let names_rcs = code
+            .split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_'))
+            .any(|token| {
+                let folded: Vec<u8> = token
+                    .iter()
+                    .filter(|byte| **byte != b'_')
+                    .map(u8::to_ascii_lowercase)
+                    .collect();
+                matches!(
+                    folded.as_slice(),
+                    b"rcs" | b"norcs" | b"globalrcs" | b"noglobalrcs"
+                )
+            });
+        names_rcs || sets_no_rcs(code)
     };
     let keeps_out = text
         .split(|byte| *byte == b'\n')
@@ -257,6 +295,9 @@ mod option_tests {
             "set positional -f",
             "set +f",
             "setopt +f",
+            "export SRCS=/opt/srcs",
+            "source /etc/profile.d/zshrcs.sh",
+            "export PATH=/usr/bin # rcs and ZDOTDIR comment",
         ] {
             assert!(!keeps_kettle_out(code.as_bytes()), "{code}");
         }

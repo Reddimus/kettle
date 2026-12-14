@@ -23,7 +23,7 @@ and how to switch to system window frames.
 | --- | --- |
 | ![Live theme picker cycling across dark and light themes with contrast readout](docs/images/demo-themes.gif)<br>*Type to filter; each theme applies as you move and shows its contrast. `Esc` restores yours.* | ![Command palette opening splits, zooming a pane, and running live search](docs/images/demo-splits-search.gif)<br>*`Ctrl+Shift+K` finds the split commands, `Ctrl+Shift+X` zooms a pane, `Ctrl+Shift+F` searches.* |
 | **Automatic shell integration & exit gutters** | **Typography, truecolor, emoji, ligatures & RTL** |
-| ![Prompt navigation with green and red exit gutters, arrival wash, and jump pill](docs/images/demo-shell-integration.gif)<br>*Green and red marks show how each command ended; `Ctrl+Up`/`Ctrl+Down` jump between prompts.* | ![SGR underlines, truecolor, box drawing, emoji, CJK, ligatures, RTL bidi, and OSC 8 links](docs/images/text-rendering.png) |
+| ![Prompt navigation with green and red exit gutters, arrival wash, and jump pill](docs/images/demo-shell-integration.gif)<br>*Green and red marks show how each command ended; `Ctrl+Up`/`Ctrl+Down` (`Cmd+Up`/`Cmd+Down` on macOS) jump between prompts.* | ![SGR underlines, truecolor, box drawing, emoji, CJK, ligatures, RTL bidi, and OSC 8 links](docs/images/text-rendering.png) |
 
 ## Install
 
@@ -65,7 +65,7 @@ flowchart LR
     accDescr: Bash, Zsh, and Fish send prompt and folder marks that drive exit gutters, prompt jumps, folder inheritance, and completion notices.
     shell["Bash, Zsh, or Fish"] -->|"Automatic hooks"| marks["OSC 133 prompt marks<br/>OSC 7 working folder"]
     marks --> gutter["Green/red exit gutters"]
-    marks --> jump["Ctrl+Up/Down prompt jump<br/>and Select Command Output"]
+    marks --> jump["Ctrl+Up/Down (Cmd+Up/Down on macOS) prompt jump<br/>and Select Command Output"]
     marks --> cwd["New tabs and splits<br/>inherit current folder"]
     marks --> cards["Long-command<br/>completion notices"]
 ```

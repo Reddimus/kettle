@@ -93,6 +93,9 @@ fn complete_structure_in_english_and_spanish() {
                 "Find…",
                 "Quick-Select Hints",
                 "|",
+                "Previous Prompt",
+                "Next Prompt",
+                "|",
                 "Clear Scrollback"
             ],
             vec![
@@ -166,6 +169,9 @@ fn complete_structure_in_english_and_spanish() {
                 "|",
                 "Buscar…",
                 "Selección rápida con etiquetas",
+                "|",
+                "Indicador anterior de la shell",
+                "Indicador siguiente de la shell",
                 "|",
                 "Borrar el historial de la terminal"
             ],
@@ -253,6 +259,8 @@ fn complete_structure_in_english_and_spanish() {
             Action::SelectAll,
             Action::StartSearch,
             Action::HintMode,
+            Action::JumpPrevPrompt,
+            Action::JumpNextPrompt,
             Action::ClearHistory,
             Action::CommandPalette,
             Action::OpenThemePicker,

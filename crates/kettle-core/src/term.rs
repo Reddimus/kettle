@@ -3034,13 +3034,22 @@ fn apply_completion_prompt_start(
     }
 }
 
+#[derive(Default)]
+struct PromptMarks {
+    ring: std::collections::VecDeque<u64>,
+    /// The last prompt row jumped to and the `display_offset` left after that
+    /// jump, so repeated Previous/Next Prompt presses step cleanly through
+    /// on-screen prompts without sticking at `display_offset == 0`.
+    jump: Option<(u64, usize)>,
+}
+
 /// Reader-thread bridge from one parsed prompt mark to both retained prompt
 /// navigation and completion-session state. Keeping the two decisions in one
 /// function prevents a future reader refactor from deduplicating the prompt
 /// ring but unconditionally resetting completion again.
 fn apply_completion_reader_prompt_start(
     completion: &Mutex<CompletionSlot>,
-    prompts: &Mutex<std::collections::VecDeque<u64>>,
+    prompts: &Mutex<PromptMarks>,
     prompt_row: Option<(u64, u64)>,
     read_generation: u64,
 ) {
@@ -3053,8 +3062,12 @@ fn apply_completion_reader_prompt_start(
     };
     let starts_new_session = {
         if let Ok(mut marks) = prompts.lock() {
-            marks.retain(|mark| *mark >= history_origin);
-            push_prompt_mark(&mut marks, row_id)
+            marks.ring.retain(|mark| *mark >= history_origin);
+            let pushed = push_prompt_mark(&mut marks.ring, row_id);
+            if pushed {
+                marks.jump = None;
+            }
+            pushed
         } else {
             true
         }
@@ -3661,12 +3674,6 @@ fn commit_local_geometry(
     );
 }
 
-/// Whether the row above the cursor's soft-wraps into it.
-fn row_above_cursor_wraps(grid: &alacritty_terminal::grid::Grid<Cell>) -> bool {
-    let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
-    preceding >= grid.topmost_line() && grid.row_end(preceding).wraps
-}
-
 /// Returns how many rows the resize pushed off the primary screen into its
 /// history, measured under the `Term` lock so no output is counted, or `None`
 /// when the columns changed and reflow makes the rows incomparable.
@@ -3674,7 +3681,7 @@ fn row_above_cursor_wraps(grid: &alacritty_terminal::grid::Grid<Cell>) -> bool {
 fn commit_local_geometry_inner(
     term: &SharedTerm,
     geometry: &Arc<Mutex<VersionedPtyGeometry>>,
-    prompts: Option<&Mutex<std::collections::VecDeque<u64>>>,
+    prompts: Option<&Mutex<PromptMarks>>,
     correlation: Option<&Mutex<command_correlation::CommandCorrelation>>,
     excluded_output_end: Option<&mut Option<u64>>,
     desired: PtyGeometry,
@@ -3685,15 +3692,6 @@ fn commit_local_geometry_inner(
     // snapshots: Term first, geometry second.
     let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let old_columns = term.columns();
-    let preceding_row_wrapped = row_above_cursor_wraps(term.grid());
-    let old_cursor = {
-        let grid = term.grid();
-        stable_grid_line_id(
-            grid.history_origin(),
-            grid.history_size(),
-            grid.cursor.point.line.0,
-        )
-    };
     let grid_resized = grid_options.is_some();
     let primary_top = |term: &Term<EventProxy>| {
         let grid = term.primary_grid();
@@ -3701,11 +3699,21 @@ fn commit_local_geometry_inner(
     };
     let top_before = primary_top(&term);
     let columns_reflow = grid_options.is_some() && old_columns != desired.columns;
-    // A reflow renumbers the rows; carry the boundary across by lines.
+    // A reflow renumbers the rows; carry the boundary and prompt marks across
+    // by logical lines relative to the primary cursor's line.
     let excluded = excluded_output_end.and_then(|end| {
         let before = (*end).filter(|_| columns_reflow)?;
         Some((end, crate::restore::boundary_before_reflow(&term, before)))
     });
+    let prompt_snapshot = if columns_reflow
+        && let Some(prompts) = prompts
+        && let Ok(marks) = prompts.lock()
+        && !marks.ring.is_empty()
+    {
+        Some(prompt_marks_before_reflow(term.primary_grid(), &marks))
+    } else {
+        None
+    };
     if let Some(options) = grid_options {
         term.set_options_preserving_history(options);
         term.resize_pulling_history(TermSize::new(desired.columns, desired.rows), history_pull);
@@ -3730,25 +3738,11 @@ fn commit_local_geometry_inner(
     {
         state.invalidate_capture();
     }
-    if grid_resized
-        && old_columns != desired.columns
+    if let Some(snapshot) = prompt_snapshot
         && let Some(prompts) = prompts
         && let Ok(mut marks) = prompts.lock()
     {
-        let grid = term.grid();
-        let new_cursor = stable_grid_line_id(
-            grid.history_origin(),
-            grid.history_size(),
-            grid.cursor.point.line.0,
-        );
-        rebase_prompt_marks_after_column_reflow(
-            &mut marks,
-            old_columns,
-            desired.columns,
-            old_cursor,
-            new_cursor,
-            preceding_row_wrapped,
-        );
+        rebase_prompt_marks_after_reflow(term.primary_grid(), &snapshot, &mut marks);
     }
     history_pushed
 }
@@ -3991,7 +3985,7 @@ pub struct Terminal {
     /// A `VecDeque` so the ring-buffer trim is an O(1)
     /// `pop_front`, not a `Vec::drain(0..1)` that shifts all ~2048 elements on
     /// every prompt once full — this is the hot reader-thread path.
-    prompts: Arc<Mutex<std::collections::VecDeque<u64>>>,
+    prompts: Arc<Mutex<PromptMarks>>,
     command_marks: Arc<Mutex<command_marks::CommandMarks>>,
     prompt_seen: Arc<AtomicBool>,
     /// Set by the UI when user input is queued. The restore clear guard reads
@@ -5640,27 +5634,85 @@ fn push_prompt_mark(ring: &mut std::collections::VecDeque<u64>, row_id: u64) -> 
     true
 }
 
-/// Re-anchor the active prompt after a column reflow when its start and cursor
-/// occupied the same physical row beforehand, without a preceding wrapped row
-/// that widening could partially merge into it.
-/// Narrowing is safe only when the stable cursor row did not move, proving the
-/// prompt and everything before it gained no wrapped rows. Every ambiguous
-/// change clears the ring rather than guessing across wraps.
-fn rebase_prompt_marks_after_column_reflow(
-    ring: &mut std::collections::VecDeque<u64>,
-    old_columns: usize,
-    new_columns: usize,
-    old_cursor: u64,
-    new_cursor: u64,
-    preceding_row_wrapped: bool,
-) {
-    let cursor_row_is_safe = new_columns > old_columns || new_cursor == old_cursor;
-    let preserve_active =
-        !preceding_row_wrapped && cursor_row_is_safe && ring.back() == Some(&old_cursor);
-    ring.clear();
-    if preserve_active {
-        push_prompt_mark(ring, new_cursor);
+/// Logical-line offsets of retained prompt marks relative to the primary
+/// grid's cursor line, captured before a column reflow and restored afterwards.
+struct PromptReflowSnapshot {
+    marks: Vec<isize>,
+    jump: Option<isize>,
+}
+
+fn logical_line_starts(grid: &alacritty_terminal::grid::Grid<Cell>) -> (Vec<i32>, usize) {
+    let top = grid.topmost_line().0;
+    let bottom = grid.bottommost_line().0;
+    let cursor_row = grid.cursor.point.line.0;
+    let mut starts = Vec::new();
+    let mut cursor_logical = 0usize;
+    for row in top..=bottom {
+        if row == top || !grid.row_end(alacritty_terminal::index::Line(row - 1)).wraps {
+            starts.push(row);
+        }
+        if row == cursor_row {
+            cursor_logical = starts.len().saturating_sub(1);
+        }
     }
+    (starts, cursor_logical)
+}
+
+fn prompt_marks_before_reflow(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    prompts: &PromptMarks,
+) -> PromptReflowSnapshot {
+    let (starts, cursor_logical) = logical_line_starts(grid);
+    let origin = grid.history_origin();
+    let history = grid.history_size();
+    let top = grid.topmost_line().0;
+    let bottom = grid.bottommost_line().0;
+    let to_rel = |row_id: u64| -> Option<isize> {
+        let delta = row_id.checked_sub(origin)?;
+        let row = i32::try_from(delta as i128 - history as i128).ok()?;
+        if row < top || row > bottom {
+            return None;
+        }
+        // A prompt on a soft-wrapped continuation row could partially merge
+        // into its preceding row after widening; discard rather than guess.
+        if row > top && grid.row_end(alacritty_terminal::index::Line(row - 1)).wraps {
+            return None;
+        }
+        let logical = starts
+            .partition_point(|&start| start <= row)
+            .saturating_sub(1);
+        Some(logical as isize - cursor_logical as isize)
+    };
+    PromptReflowSnapshot {
+        marks: prompts.ring.iter().copied().filter_map(to_rel).collect(),
+        jump: prompts.jump.and_then(|(row_id, _)| to_rel(row_id)),
+    }
+}
+
+fn rebase_prompt_marks_after_reflow(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    snapshot: &PromptReflowSnapshot,
+    prompts: &mut PromptMarks,
+) {
+    let (starts, cursor_logical) = logical_line_starts(grid);
+    let origin = grid.history_origin();
+    let history = grid.history_size();
+    let display_offset = grid.display_offset();
+    let from_rel = |rel: isize| -> Option<u64> {
+        let idx = usize::try_from(cursor_logical as isize + rel).ok()?;
+        let row = *starts.get(idx)?;
+        Some(stable_grid_line_id(origin, history, row))
+    };
+    prompts.ring.clear();
+    for &rel in &snapshot.marks {
+        if let Some(row_id) = from_rel(rel) {
+            push_prompt_mark(&mut prompts.ring, row_id);
+        }
+    }
+    prompts.jump = snapshot
+        .jump
+        .and_then(from_rel)
+        .map(|row_id| (row_id, display_offset));
 }
 
 /// Prune marks that have left the retained grid, then find the display offset
@@ -5676,6 +5728,7 @@ fn prompt_navigation_offset(
 ) -> Option<usize> {
     prompt_navigation_offset_with_row(
         ring,
+        None,
         history_origin,
         history_size,
         screen_lines,
@@ -5687,6 +5740,7 @@ fn prompt_navigation_offset(
 
 fn prompt_navigation_offset_with_row(
     ring: &mut std::collections::VecDeque<u64>,
+    jump: Option<(u64, usize)>,
     history_origin: u64,
     history_size: usize,
     screen_lines: usize,
@@ -5699,6 +5753,7 @@ fn prompt_navigation_offset_with_row(
     ring.retain(|mark| *mark >= history_origin && *mark < retained_end);
     prompt_navigation_target_with_row(
         ring,
+        jump,
         history_origin,
         history_size,
         screen_lines,
@@ -5711,6 +5766,7 @@ fn prompt_navigation_offset_with_row(
 /// when there is no prompt that way. Marks outside the retained grid are
 /// skipped rather than pruned, so a caller that only asks (the keyboard
 /// ownership check) needs neither a mutable ring nor a copy of it.
+#[cfg(test)]
 fn prompt_navigation_target(
     ring: &std::collections::VecDeque<u64>,
     history_origin: u64,
@@ -5721,6 +5777,7 @@ fn prompt_navigation_target(
 ) -> Option<usize> {
     prompt_navigation_target_with_row(
         ring,
+        None,
         history_origin,
         history_size,
         screen_lines,
@@ -5732,6 +5789,7 @@ fn prompt_navigation_target(
 
 fn prompt_navigation_target_with_row(
     ring: &std::collections::VecDeque<u64>,
+    jump: Option<(u64, usize)>,
     history_origin: u64,
     history_size: usize,
     screen_lines: usize,
@@ -5740,16 +5798,35 @@ fn prompt_navigation_target_with_row(
 ) -> Option<(u64, usize)> {
     let screen_top = history_origin.saturating_add(history_size as u64);
     let retained_end = screen_top.saturating_add(screen_lines as u64);
+    let current_top = screen_top.saturating_sub(display_offset.min(history_size) as u64);
+    let current_end = current_top.saturating_add(screen_lines as u64);
+    let active_jump = jump.and_then(|(row, saved_offset)| {
+        (saved_offset == display_offset
+            && row >= history_origin
+            && row < retained_end
+            && row >= current_top
+            && row < current_end)
+            .then_some(row)
+    });
+    let anchor = if let Some(row) = active_jump {
+        row
+    } else if display_offset == 0 {
+        ring.iter()
+            .copied()
+            .filter(|mark| *mark >= screen_top && *mark < retained_end)
+            .max()
+            .unwrap_or(screen_top)
+    } else {
+        current_top
+    };
     let retained = ring
         .iter()
         .copied()
         .filter(|mark| *mark >= history_origin && *mark < retained_end);
-
-    let current_top = screen_top.saturating_sub(display_offset.min(history_size) as u64);
     let target = if previous {
-        retained.filter(|mark| *mark < current_top).max()
+        retained.filter(|mark| *mark < anchor).max()
     } else {
-        retained.filter(|mark| *mark > current_top).min()
+        retained.filter(|mark| *mark > anchor).min()
     }?;
 
     let offset = screen_top.saturating_sub(target).min(history_size as u64);
@@ -6418,8 +6495,7 @@ impl Terminal {
             Arc::new(Mutex::new(BufferGraphicsState::default()));
         let graphics_gate = Arc::new(Mutex::new(()));
         let graphics_reflow_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let prompts: Arc<Mutex<std::collections::VecDeque<u64>>> =
-            Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let prompts: Arc<Mutex<PromptMarks>> = Arc::new(Mutex::new(PromptMarks::default()));
         let command_marks = Arc::new(Mutex::new(command_marks::CommandMarks::default()));
         let prompt_seen = Arc::new(AtomicBool::new(false));
         // Terminator parity (`command_notify.py`):
@@ -7948,18 +8024,17 @@ impl Terminal {
             self.prompts
                 .lock()
                 .map(|marks| {
-                    // A jump counts only if it would move the view: a prompt
-                    // already on screen at the bottom maps back to offset 0.
                     let can_jump = |previous| {
-                        prompt_navigation_target(
-                            &marks,
+                        prompt_navigation_target_with_row(
+                            &marks.ring,
+                            marks.jump,
                             history_origin,
                             history_size,
                             screen_lines,
                             display_offset,
                             previous,
                         )
-                        .is_some_and(|offset| offset != display_offset)
+                        .is_some()
                     };
                     (can_jump(true), can_jump(false))
                 })
@@ -8375,21 +8450,37 @@ impl Terminal {
             )
         });
         let Ok(mut completion) = self.completion.lock() else {
-            let result = admit(echo).0;
+            let (result, queued) = admit(echo);
             drop(term);
+            if queued
+                && !inputs.is_empty()
+                && let Ok(mut marks) = self.prompts.lock()
+            {
+                marks.jump = None;
+            }
             return Ok(result);
         };
-        Ok(with_completion_input_admission_slot_at(
+        let mut admitted = false;
+        let result = with_completion_input_admission_slot_at(
             &mut completion,
             inputs,
             std::time::Instant::now(),
             cursor_col,
             || {
-                let result = admit(echo);
+                let (result, queued) = admit(echo);
                 drop(term);
-                result
+                admitted = queued;
+                (result, queued)
             },
-        ))
+        );
+        drop(completion);
+        if admitted
+            && !inputs.is_empty()
+            && let Ok(mut marks) = self.prompts.lock()
+        {
+            marks.jump = None;
+        }
+        Ok(result)
     }
 
     /// Expire a grace-hidden completion or report how long the event loop must
@@ -8442,8 +8533,10 @@ impl Terminal {
         self.prompts
             .lock()
             .map(|mut marks| {
-                marks.retain(|mark| *mark >= origin && *mark < retained_end);
-                marks.iter().copied().collect()
+                marks
+                    .ring
+                    .retain(|mark| *mark >= origin && *mark < retained_end);
+                marks.ring.iter().copied().collect()
             })
             .unwrap_or_default()
     }
@@ -8523,6 +8616,7 @@ impl Terminal {
         let screen_lines = grid.screen_lines();
         let prompts = self.prompts.lock().ok()?;
         let prompt = prompts
+            .ring
             .iter()
             .rev()
             .copied()
@@ -8558,14 +8652,17 @@ impl Terminal {
         let screen_lines = grid.screen_lines();
         let display_offset = grid.display_offset();
         let mut marks = self.prompts.lock().ok()?;
+        let jump = marks.jump;
         let (target_row, new_offset) = prompt_navigation_offset_with_row(
-            &mut marks,
+            &mut marks.ring,
+            jump,
             history_origin,
             history_size,
             screen_lines,
             display_offset,
             previous,
         )?;
+        marks.jump = Some((target_row, new_offset));
         drop(marks);
 
         let delta = if new_offset >= display_offset {
@@ -8899,6 +8996,11 @@ impl Terminal {
     }
 
     pub fn write(&self, bytes: &[u8]) {
+        if !bytes.is_empty()
+            && let Ok(mut marks) = self.prompts.lock()
+        {
+            marks.jump = None;
+        }
         if let Err(error) = PtyWriter(Arc::clone(&self.writer)).write_all_checked(bytes) {
             log::error!("cannot deliver complete input to child PTY: {error:#}");
         }
