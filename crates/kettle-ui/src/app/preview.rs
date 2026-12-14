@@ -660,23 +660,55 @@ impl App {
                         .preview_lane_geometry(ws, &lane)
                         .is_some_and(|geometry| geometry.scrubber.is_some())
             });
-        let Some(playback) = ws.lane_playbacks.get_mut(&pane).filter(|_| shown) else {
+        if !shown {
+            return;
+        }
+        let step = LANE_SEEK_STEP.as_millis() as u64;
+        let previewing = ws
+            .lane_previews
+            .get(&pane)
+            .is_some_and(crate::media::LanePreview::active);
+        let item_key = (!previewing)
+            .then(|| preview_item(ws, pane).map(|item| (item.id, item.generation)))
+            .flatten();
+        let live_playback = item_key.and_then(|(id, generation)| {
+            ws.lane_playbacks
+                .get_mut(&pane)
+                .filter(|playback| playback.serves(id, generation))
+        });
+        if let Some(playback) = live_playback {
+            let at = playback.position_ms();
+            let target = match (request.action, &request.data) {
+                (
+                    AccessibilityAction::SetValue,
+                    Some(accesskit::ActionData::NumericValue(seconds)),
+                ) if seconds.is_finite() => (seconds.max(0.0) * 1000.0).round() as u64,
+                (AccessibilityAction::Increment, _) => at.saturating_add(step),
+                (AccessibilityAction::Decrement, _) => at.saturating_sub(step),
+                _ => return,
+            };
+            let (at_ms, play) = playback.seek_target(target);
+            self.open_lane_playback(ws, pane, at_ms, play);
+            return;
+        }
+        let Some(duration_ms) = preview_item(ws, pane)
+            .and_then(|item| item.video)
+            .map(|video| video.duration_ms)
+            .filter(|&duration| duration > 0)
+        else {
             return;
         };
-        let at = playback.position_ms();
-        let step = LANE_SEEK_STEP.as_millis() as u64;
         let target = match (request.action, &request.data) {
             (AccessibilityAction::SetValue, Some(accesskit::ActionData::NumericValue(seconds)))
                 if seconds.is_finite() =>
             {
                 (seconds.max(0.0) * 1000.0).round() as u64
             }
-            (AccessibilityAction::Increment, _) => at.saturating_add(step),
-            (AccessibilityAction::Decrement, _) => at.saturating_sub(step),
+            (AccessibilityAction::Increment, _) => step,
+            (AccessibilityAction::Decrement, _) => 0,
             _ => return,
         };
-        let (at_ms, play) = playback.seek_target(target);
-        self.open_lane_playback(ws, pane, at_ms, play);
+        self.open_lane_playback(ws, pane, target.min(duration_ms), true);
     }
 
     /// The release of a drag along `pane`'s bar: open the video where it
@@ -2133,13 +2165,26 @@ impl App {
         if repeat && action.once() {
             return;
         }
-        // A video playing in the lane, paused in place, or stopped where it
-        // stood shows its frame, which never pans: left and right step it.
-        let playing = preview_item(ws, pane).is_some_and(|item| {
-            ws.lane_playbacks
-                .get(&pane)
-                .is_some_and(|playback| playback.serves(item.id, item.generation))
-        });
+        // A video playing in the lane, paused in place, stopped where it stood,
+        // or showing a seekable pre-play bar steps along its timeline on left/right.
+        let previewing = ws
+            .lane_previews
+            .get(&pane)
+            .is_some_and(crate::media::LanePreview::active);
+        let playing = !previewing
+            && preview_item(ws, pane).is_some_and(|item| {
+                ws.lane_playbacks
+                    .get(&pane)
+                    .is_some_and(|playback| playback.serves(item.id, item.generation))
+            });
+        let preplay_video_duration = (!playing)
+            .then(|| {
+                let item = preview_item(ws, pane)?;
+                let panel = ws.preview_panels.get(&pane)?;
+                lane_previews_item(item, panel)?;
+                item.video.map(|v| v.duration_ms).filter(|&d| d > 0)
+            })
+            .flatten();
         match action {
             K::Exit => match preview_exit(LaneKeys::of(ws.preview_overlay)) {
                 PreviewExit::LeaveFullscreen => {
@@ -2154,9 +2199,9 @@ impl App {
                 PreviewExit::CloseViewer => self.close_preview(ws, pane),
                 PreviewExit::ReturnKeyboard => self.exit_preview_focus(ws),
             },
-            K::Move(right, 0) if playing && !source => {
+            K::Move(right, 0) if (playing || preplay_video_duration.is_some()) && !source => {
                 let step = LANE_SEEK_STEP.as_millis() as u64;
-                if let Some(playback) = ws.lane_playbacks.get_mut(&pane) {
+                if playing && let Some(playback) = ws.lane_playbacks.get_mut(&pane) {
                     let at = playback.position_ms();
                     let target = if right < 0 {
                         at.saturating_sub(step)
@@ -2165,6 +2210,9 @@ impl App {
                     };
                     let (at_ms, play) = playback.seek_target(target);
                     self.open_lane_playback(ws, pane, at_ms, play);
+                } else if let Some(duration_ms) = preplay_video_duration {
+                    let target = if right > 0 { step.min(duration_ms) } else { 0 };
+                    self.open_lane_playback(ws, pane, target, true);
                 }
             }
             K::Move(right, down) if source => {
@@ -2953,22 +3001,30 @@ impl App {
                 _ => None,
             },
         };
-        // Show live hovered seek timestamp in the footer while gliding along the scrubber.
-        if panel.notice.is_none()
-            && lane.notice.is_none()
-            && let Some(pointer) = ws.native_pointer
-            && let Some(bar) = &lane.scrubber
-            && bar.duration_ms > 0
+        // Show live hovered seek timestamp on the timeline's own time readout
+        // (and footer hint when idle) even if a playback notice such as Muted is active.
+        if let Some(pointer) = ws.native_pointer
+            && let Some(bar) = lane
+                .scrubber
+                .as_ref()
+                .filter(|b| b.seekable && b.duration_ms > 0)
             && let Some(geometry) = self.preview_lane_geometry(ws, &lane)
             && geometry.hit_test(pointer.x as f32, pointer.y as f32)
                 == Some(kettle_render::MediaLaneHit::Scrub)
             && let Some(fraction) = geometry.scrub_at(pointer.x as f32)
         {
-            let at_ms = ((fraction * bar.duration_ms as f64).round() as u64).min(bar.duration_ms);
-            lane.hint = tr.media_lane_video_time(
+            let duration_ms = bar.duration_ms;
+            let at_ms = ((fraction * duration_ms as f64).round() as u64).min(duration_ms);
+            let hovered_time = tr.media_lane_video_time(
                 &kettle_render::duration_label(at_ms),
-                &kettle_render::duration_label(bar.duration_ms),
+                &kettle_render::duration_label(duration_ms),
             );
+            if let Some(bar) = lane.scrubber.as_mut() {
+                bar.label = hovered_time.clone();
+            }
+            if panel.notice.is_none() && lane.notice.is_none() {
+                lane.hint = hovered_time;
+            }
         }
         lane.notice = lane_notice_with_action(panel.notice, lane.notice, tr);
         Some(lane)
@@ -3132,22 +3188,29 @@ impl App {
             }
             // A video playing in the lane, paused in place, or
             // stopped where it stood: where it is, never a frame.
-            if let Some(bar) = panel.scrubber.as_ref().filter(|bar| bar.seekable) {
-                let state = match (
-                    panel.play,
-                    ws.lane_playbacks
-                        .get(&pane)
-                        .is_some_and(crate::media::LanePlayback::has_session),
-                ) {
+            let live_playback = preview_item(ws, pane).and_then(|item| {
+                let previewing = ws
+                    .lane_previews
+                    .get(&pane)
+                    .is_some_and(crate::media::LanePreview::active);
+                (!previewing)
+                    .then(|| {
+                        ws.lane_playbacks
+                            .get(&pane)
+                            .filter(|playback| playback.serves(item.id, item.generation))
+                    })
+                    .flatten()
+            });
+            if let (Some(bar), Some(playback)) = (
+                panel.scrubber.as_ref().filter(|bar| bar.seekable),
+                live_playback,
+            ) {
+                let state = match (panel.play, playback.has_session()) {
                     (Some(kettle_render::MediaLanePlay::Pause), _) => "playing",
                     (_, true) => "paused",
                     (_, false) => "stopped",
                 };
-                let sound = ws
-                    .lane_playbacks
-                    .get(&pane)
-                    .and_then(crate::media::LanePlayback::sound)
-                    .map(playback_sound_name);
+                let sound = playback.sound().map(playback_sound_name);
                 lane["playback"] = serde_json::json!({
                     "state": state,
                     "position_ms": bar.position_ms,
@@ -3473,7 +3536,19 @@ impl App {
         if hit == Some(kettle_render::MediaLaneHit::Scrub)
             && let Some(fraction) = geometry.as_ref().and_then(|geometry| geometry.scrub_at(x))
         {
-            if let Some(playback) = ws.lane_playbacks.get_mut(&pane) {
+            let previewing = ws
+                .lane_previews
+                .get(&pane)
+                .is_some_and(crate::media::LanePreview::active);
+            let item_key = (!previewing)
+                .then(|| preview_item(ws, pane).map(|item| (item.id, item.generation)))
+                .flatten();
+            let live_playback = item_key.and_then(|(id, generation)| {
+                ws.lane_playbacks
+                    .get_mut(&pane)
+                    .filter(|playback| playback.serves(id, generation))
+            });
+            if let Some(playback) = live_playback {
                 playback.scrub(fraction, std::time::Instant::now());
                 let at = (f64::from(x), f64::from(y));
                 ws.lane_drag = Some(crate::window_state::LaneDrag {

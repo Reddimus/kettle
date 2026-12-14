@@ -9,10 +9,10 @@ use crate::{
 };
 use kettle_config::Rgb;
 
-/// Dark scrim opacity behind inline video play badges (white glyph >= 11.7:1 over pure white).
-pub(crate) const PLAY_SCRIM_ALPHA: f32 = 0.78;
-/// Dark scrim opacity behind inline duration pills and click tips (white text >= 13.7:1 over pure white).
-pub(crate) const CARD_SCRIM_ALPHA: f32 = 0.82;
+/// Dark scrim opacity behind inline video play badges (white glyph 5.0:1 over pure white in linear light).
+pub(crate) const PLAY_SCRIM_ALPHA: f32 = 0.84;
+/// Dark scrim opacity behind inline duration pills and click tips (white text 5.0:1 over pure white in linear light).
+pub(crate) const CARD_SCRIM_ALPHA: f32 = 0.84;
 
 #[derive(Default)]
 pub(crate) struct CardScene {

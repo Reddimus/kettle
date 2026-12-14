@@ -1477,6 +1477,7 @@ impl App {
                     .map_or(ws.startup_scale, |window| window.scale_factor() as f32),
                 menu: surface_menu_key,
                 search_lane: surface_search_lane,
+                media_viewer_fullscreen: ws.preview_overlay.is_some_and(|open| open.fullscreen),
             },
         );
         // Status bar state is built BEFORE the &mut

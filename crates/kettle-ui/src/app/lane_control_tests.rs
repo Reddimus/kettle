@@ -937,9 +937,7 @@ fn video_playback_is_wired() {
     assert!(body("lane_play_open").contains("audio: if apple_reads(info.container) {"));
     // ui_geometry's playback carries it (keys are blanked as strings).
     assert!(flat.contains(": panel.frame.is_some(), : sound, });"));
-    assert!(flat.contains(
-        "let sound = ws .lane_playbacks .get(&pane) .and_then(crate::media::LanePlayback::sound) .map(playback_sound_name);"
-    ));
+    assert!(flat.contains("let sound = playback.sound().map(playback_sound_name);"));
     assert!(body("lane_play_open").contains(
         "ws.lane_playbacks .get(&pane) .filter(|playback| playback.serves(item.id, item.generation)) .map_or( kettle_media::AudioRequest::On, crate::media::LanePlayback::audio_request, )"
     ));

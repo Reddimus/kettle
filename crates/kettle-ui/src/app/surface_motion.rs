@@ -69,6 +69,7 @@ pub(crate) struct SurfaceMotion {
     confirm: Transition,
     search: Transition,
     media_viewer: Transition,
+    media_viewer_fullscreen: bool,
     /// The find bar's lane height, its travel, as it last showed.
     search_lane: f32,
     menu_shown: Option<MenuShown>,
@@ -88,6 +89,8 @@ pub(crate) struct Frame {
     pub(crate) menu: Option<MenuKey>,
     /// The open find bar's lane height.
     pub(crate) search_lane: Option<f32>,
+    /// Whether the active media viewer fills the window in fullscreen mode.
+    pub(crate) media_viewer_fullscreen: bool,
 }
 
 impl SurfaceMotion {
@@ -101,7 +104,9 @@ impl SurfaceMotion {
             scale,
             menu: menu_key,
             search_lane,
+            media_viewer_fullscreen,
         } = *frame;
+        self.media_viewer_fullscreen = media_viewer_fullscreen;
         if let Some(lane) = search_lane {
             self.search_lane = lane;
         }
@@ -119,12 +124,18 @@ impl SurfaceMotion {
         self.confirm
             .sync(overlay.confirm_dialog.is_some(), now, motion);
         self.search.sync(overlay.search.is_some(), now, motion);
-        let viewer_open = overlay.media_viewer_rect.is_some()
+        let viewer_open = !media_viewer_fullscreen
+            && overlay.media_viewer_rect.is_some()
             && overlay
                 .media_lanes
                 .iter()
                 .any(|lane| lane.pin_label.is_some());
-        self.media_viewer.sync(viewer_open, now, motion);
+        if media_viewer_fullscreen {
+            self.media_viewer.snap();
+            self.media_viewer_shown = None;
+        } else {
+            self.media_viewer.sync(viewer_open, now, motion);
+        }
 
         let picker_open = overlay
             .context_menu
@@ -239,13 +250,17 @@ impl SurfaceMotion {
             .map(|settings| (settings, overlay.text_field.take()));
         self.confirm_shown = overlay.confirm_dialog.take();
         self.search_shown = overlay.search.take();
-        self.media_viewer_shown = overlay.media_viewer_rect.take().and_then(|rect| {
-            let index = overlay
-                .media_lanes
-                .iter()
-                .position(|lane| lane.pin_label.is_some())?;
-            Some((overlay.media_lanes.remove(index), rect))
-        });
+        self.media_viewer_shown = (!self.media_viewer_fullscreen)
+            .then(|| {
+                overlay.media_viewer_rect.take().and_then(|rect| {
+                    let index = overlay
+                        .media_lanes
+                        .iter()
+                        .position(|lane| lane.pin_label.is_some())?;
+                    Some((overlay.media_lanes.remove(index), rect))
+                })
+            })
+            .flatten();
     }
 
     /// Advance every transition at `now`, returning `(needs_redraw,
@@ -438,6 +453,7 @@ mod tests {
             scale: 2.0,
             menu,
             search_lane: None,
+            media_viewer_fullscreen: false,
         }
     }
 

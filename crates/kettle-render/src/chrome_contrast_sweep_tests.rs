@@ -827,17 +827,36 @@ fn media_lane_chips_and_inline_cards_clear_contrast_floors_across_all_themes() {
     let mut failures = Vec::new();
     let white = Rgb::new(255, 255, 255);
     let black = Rgb::new(0, 0, 0);
-    // Dark scrim worst-case composites over pure white and pure black posters.
-    let card_scrims = on_screen(
-        black,
-        f64::from(crate::card_scene::CARD_SCRIM_ALPHA),
-        color::NO_BACKDROP_LIFT,
-    );
-    let play_scrims = on_screen(
-        black,
-        f64::from(crate::card_scene::PLAY_SCRIM_ALPHA),
-        color::NO_BACKDROP_LIFT,
-    );
+    // Dark scrim worst-case composites over pure white and pure black posters in
+    // linear light, matching both the GPU sRGB render target and CPU rasterizer.
+    let card_scrims = [
+        color::over(
+            white,
+            black,
+            f64::from(crate::card_scene::CARD_SCRIM_ALPHA),
+            true,
+        ),
+        color::over(
+            black,
+            black,
+            f64::from(crate::card_scene::CARD_SCRIM_ALPHA),
+            true,
+        ),
+    ];
+    let play_scrims = [
+        color::over(
+            white,
+            black,
+            f64::from(crate::card_scene::PLAY_SCRIM_ALPHA),
+            true,
+        ),
+        color::over(
+            black,
+            black,
+            f64::from(crate::card_scene::PLAY_SCRIM_ALPHA),
+            true,
+        ),
+    ];
     if let Some(ratio) = shortfall(white, &card_scrims, TEXT_CONTRAST) {
         failures.push(format!("card scrim text {ratio:.2}:1"));
     }
