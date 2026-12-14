@@ -7,6 +7,15 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → Background** now opens the native OS file picker (`NSOpenPanel`
+  sheet on macOS, XDG Desktop Portal `FileChooser` on Linux, and
+  `IFileOpenDialog` on Windows) for **Image or GIF file** (PNG, JPEG, WebP,
+  BMP, GIF, and APNG), with drag-and-drop onto the Background page, Reset/Clear
+  support, inline decode-error feedback, and automatic fallback to inline path
+  editing (`Shift+Enter` or portal-less sessions).
+
 ### Changed
 
 - Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total

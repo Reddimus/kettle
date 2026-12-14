@@ -90,6 +90,7 @@ updates:
       - dependency-name: "objc2-app-kit"
       # These types must match the pinned AppKit and objc2 APIs.
       - dependency-name: "objc2-foundation"
+      - dependency-name: "objc2-uniform-type-identifiers"
       - dependency-name: "block2"
 
   # Standalone fuzzing workspace at /fuzz (`fuzz/Cargo.lock`). Keeps fuzzed

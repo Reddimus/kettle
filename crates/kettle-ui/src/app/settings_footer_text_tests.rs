@@ -1126,3 +1126,38 @@ fn the_settings_title_says_search_results_while_searching() {
     let source = include_str!("modals.rs");
     assert!(source.contains("title: settings_title(tr, active.name, nav.filter_query()),"));
 }
+
+#[test]
+fn background_image_error_notes_cover_all_variants_and_append_cleanly() {
+    use kettle_i18n::Text;
+    use kettle_render::BgImageError;
+
+    assert_eq!(
+        super::background_image_error_note(BgImageError::NotFound),
+        Text::SettingsNoteBackgroundImageNotFound
+    );
+    assert_eq!(
+        super::background_image_error_note(BgImageError::UnsupportedFormat),
+        Text::SettingsNoteBackgroundImageUnsupported
+    );
+    assert_eq!(
+        super::background_image_error_note(BgImageError::TooLarge),
+        Text::SettingsNoteBackgroundImageTooLarge
+    );
+    assert_eq!(
+        super::background_image_error_note(BgImageError::DecodeFailed),
+        Text::SettingsNoteBackgroundImageFailed
+    );
+    assert_eq!(
+        super::append_footer_note(None, Some("Not found")),
+        Some("Not found".into())
+    );
+    assert_eq!(
+        super::append_footer_note(Some("Restart".into()), Some("Not found")),
+        Some("Restart\nNot found".into())
+    );
+    assert_eq!(
+        super::append_footer_note(Some("Restart".into()), None),
+        Some("Restart".into())
+    );
+}

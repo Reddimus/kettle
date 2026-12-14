@@ -478,14 +478,14 @@ pub fn row_value(
 }
 
 /// Whether Reset covers `field` (`false` for the theme, GPU pin,
-/// quick-terminal hotkey, and free text).
+/// and quick-terminal hotkey).
 pub fn supports_reset(field: &Field) -> bool {
     default_value(field).is_some() || matches!(field.kind, FieldKind::Keybind { .. })
 }
 
 /// Whether Reset covers `field` (`None` where it does not: the theme, the
-/// GPU pin, the quick-terminal hotkey, free text, and a row that does not
-/// apply now), and if so whether it would change anything.
+/// GPU pin, the quick-terminal hotkey, and a row that does not apply now),
+/// and if so whether it would change anything.
 pub fn reset_state(cfg: &Config, field: &Field) -> Option<bool> {
     if field_disabled(cfg, field.key) {
         return None;
@@ -495,7 +495,10 @@ pub fn reset_state(cfg: &Config, field: &Field) -> Option<bool> {
 
 /// The value a row's Reset restores, as the row shows values.
 pub fn default_display(field: &Field, tr: &Translator) -> Option<String> {
-    supports_reset(field).then(|| read(&Config::default(), field, tr))
+    supports_reset(field).then(|| match field.kind {
+        FieldKind::Text { .. } => tr.text(Text::SettingsValueNone).to_string(),
+        _ => read(&Config::default(), field, tr),
+    })
 }
 
 /// What a pointer event on a row's Reset chip does. Only a primary click
@@ -1978,6 +1981,8 @@ pub fn read(cfg: &Config, field: &Field, tr: &Translator) -> String {
             let v = read_string(cfg, field.key);
             if v.trim().is_empty() {
                 tr.text(*placeholder).to_string()
+            } else if field.key == "background-image" {
+                crate::file_dialog::display_background_path(&v)
             } else {
                 v
             }
@@ -2210,10 +2215,8 @@ pub fn default_value(field: &Field) -> Option<String> {
             read_number(&defaults, field.key),
             suffix,
         )),
-        FieldKind::ChoiceOwned { .. }
-        | FieldKind::Hotkey
-        | FieldKind::Keybind { .. }
-        | FieldKind::Text { .. } => None,
+        FieldKind::Text { .. } => Some(String::new()),
+        FieldKind::ChoiceOwned { .. } | FieldKind::Hotkey | FieldKind::Keybind { .. } => None,
     }
 }
 
@@ -2271,6 +2274,7 @@ pub fn holds_default(cfg: &Config, field: &Field) -> bool {
                         .all(|trig| !cfg.keybinds_declared.contains(trig))
             })
         }
+        FieldKind::Text { .. } => read_string(cfg, field.key).trim().is_empty(),
         _ => true,
     }
 }
@@ -5555,5 +5559,42 @@ mod keybind_action_key_tests {
             .find(|&&(_, start)| start <= idx)
             .map(|&(name, _)| name);
         assert_eq!(group, Some(Text::SettingsGroupGeneral));
+    }
+
+    #[test]
+    fn background_image_supports_reset_and_names_gif_formats() {
+        let en = Translator::new(kettle_i18n::Language::En);
+        let es = Translator::new(kettle_i18n::Language::Es);
+        let cats = categories(&[], &[]);
+        let bg_cat = cats
+            .iter()
+            .find(|c| c.name == Text::SettingsCategoryBackground)
+            .expect("background category");
+        let bg_type = bg_cat
+            .fields
+            .iter()
+            .find(|f| f.key == "background-type")
+            .unwrap();
+        let bg_file = bg_cat
+            .fields
+            .iter()
+            .find(|f| f.key == "background-image")
+            .unwrap();
+
+        let mut cfg = Config::parse_text("background-type = image");
+        assert_eq!(read(&cfg, bg_type, &en), "Image / GIF");
+        assert_eq!(read(&cfg, bg_type, &es), "Imagen / GIF");
+        assert_eq!(read(&cfg, bg_file, &en), "Choose image or GIF\u{2026}");
+        assert_eq!(read(&cfg, bg_file, &es), "Elegir imagen o GIF\u{2026}");
+        assert_eq!(default_value(bg_file).as_deref(), Some(""));
+        assert_eq!(default_display(bg_file, &en).as_deref(), Some("None"));
+        assert_eq!(default_display(bg_file, &es).as_deref(), Some("Ninguno"));
+        assert!(holds_default(&cfg, bg_file));
+        assert_eq!(reset_state(&cfg, bg_file), Some(false));
+
+        cfg.background_image = "/tmp/loop.gif".into();
+        assert!(!holds_default(&cfg, bg_file));
+        assert_eq!(reset_state(&cfg, bg_file), Some(true));
+        assert_eq!(read(&cfg, bg_file, &en), "/tmp/loop.gif");
     }
 }

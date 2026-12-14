@@ -1451,6 +1451,13 @@ impl App {
                 // A paste still waiting for the clipboard never lands behind
                 // a drop.
                 self.drop_clipboard_wait(ws);
+                // A file dropped while Settings > Background is open selects
+                // that file as the background image/GIF rather than injecting
+                // its path into the terminal behind the modal.
+                if self.settings_accepts_background_drop(ws) {
+                    self.apply_background_image_drop(ws, path);
+                    return;
+                }
                 // A file dropped while a modal (search /
                 // palette / settings / confirm dialog / inline title-edit / vi
                 // copy-mode / …) is open must NOT inject its path into the PTY

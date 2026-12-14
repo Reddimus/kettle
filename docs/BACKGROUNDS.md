@@ -50,9 +50,10 @@ background-image-mode = stretch_and_fill
 chrome-background = auto
 ```
 
-The image path is editable **inline in Settings → Background** (no config edit
-needed). Prefer a dark, slow, abstract loop — see
-[What makes a good one](#what-makes-a-good-terminal-background).
+Choose a file in **Settings → Background → Image or GIF file** (opens the OS
+file picker, or drop a file onto the Background page; `Shift+Enter` edits the
+path inline, and `Reset` / `Delete` clears it). Prefer a dark, slow, abstract
+loop — see [What makes a good one](#what-makes-a-good-terminal-background).
 
 Want a *file* starfield instead of the procedural one? The bundled generator
 still ships (needs `pip install pillow`):

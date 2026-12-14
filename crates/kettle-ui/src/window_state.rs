@@ -1534,6 +1534,11 @@ pub(crate) struct WindowState {
     /// over the settings panel; keystrokes route to it until Enter (persist) or
     /// Esc (cancel). Only meaningful while `settings_nav` is also `Some`.
     pub(crate) settings_text_edit: Option<crate::settings::SettingsTextEdit>,
+    /// Active native OS file picker opened from Settings > Background.
+    pub(crate) bg_file_picker: Option<crate::file_dialog::ActiveFilePicker>,
+    /// Monotonic generation counter for [`Self::bg_file_picker`] so a stale
+    /// callback from a dismissed/replaced dialog is ignored.
+    pub(crate) bg_file_picker_gen: u64,
     /// The Settings hover the last presented frame shows, so a pointer move
     /// repaints only when what it is over differs. Each frame works it out
     /// afresh.
@@ -2304,6 +2309,8 @@ impl WindowState {
             palette_bound_only: false,
             settings_nav: None,
             settings_text_edit: None,
+            bg_file_picker: None,
+            bg_file_picker_gen: 0,
             settings_hover: None,
             surface_caps: SurfaceCaps::default(),
             last_bg_frame: None,

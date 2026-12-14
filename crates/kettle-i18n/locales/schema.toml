@@ -1788,10 +1788,16 @@ context = "crates/kettle-ui/src/settings.rs read(): Settings value. GPU preferen
 context = "crates/kettle-ui/src/settings.rs read(): Settings value. Search case mode: never match letter case."
 
 [messages.settings_value_image]
-context = "crates/kettle-ui/src/settings.rs read(): Settings value. Background type."
+context = "crates/kettle-ui/src/settings.rs read(): Settings value. Background type for still images and animated GIF/APNG/WebP files."
 
 [messages.settings_value_image_placeholder]
-context = "crates/kettle-ui/src/settings.rs read(): Settings value. Shown in place of an empty background image path."
+context = "crates/kettle-ui/src/settings.rs read(): Settings value. Shown in place of an empty background image or GIF path."
+
+[messages.settings_value_choosing]
+context = "crates/kettle-ui/src/app/modals.rs settings_overlay_projection: Shown in the Background file row while the native OS file picker is open."
+
+[messages.settings_value_none]
+context = "crates/kettle-ui/src/settings.rs default_display: Accessible default value for clearing a file setting (e.g., Reset Image or GIF file to None)."
 
 [messages.settings_value_infinite]
 context = "crates/kettle-ui/src/settings.rs read(): Settings value. Scrollback lines with no limit."
@@ -3704,3 +3710,30 @@ context = "Settings section heading; not a focusable field or search term."
 
 [messages.settings_group_text_size]
 context = "Settings section heading; not a focusable field or search term."
+
+[messages.settings_note_background_image_not_found]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when the configured background image file cannot be found."
+
+[messages.settings_note_background_image_unsupported]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when the configured file is not a supported still or animated image format."
+
+[messages.settings_note_background_image_too_large]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when the configured image exceeds pixel or frame memory limits."
+
+[messages.settings_note_background_image_failed]
+context = "crates/kettle-ui/src/app/settings_text.rs settings_footer_note: Shown in Settings > Background when decoding the configured background image fails."
+
+[messages.file_dialog_background_title]
+context = "crates/kettle-ui/src/file_dialog.rs: Native OS file picker window title when choosing a background image or GIF."
+
+[messages.file_dialog_background_filter_images]
+context = "crates/kettle-ui/src/file_dialog.rs: Native OS file picker filter label for supported still and animated image formats (PNG, JPEG, WebP, BMP, GIF, APNG)."
+
+[messages.file_dialog_background_filter_all]
+context = "crates/kettle-ui/src/file_dialog.rs: Native OS file picker fallback filter label matching any file."
+
+[messages.notify_title_background_image_rejected]
+context = "crates/kettle-ui/src/app/modals.rs: Desktop notification title when a chosen or dropped background file cannot be used."
+
+[messages.notify_body_background_image_invalid]
+context = "crates/kettle-ui/src/app/modals.rs: Desktop notification body explaining which still and animated image formats are accepted for a background."

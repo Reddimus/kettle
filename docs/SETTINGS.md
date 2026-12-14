@@ -139,8 +139,8 @@ wallpapers and animated starfields preview live behind it. See
 
 | Option | Config key | Notes |
 | --- | --- | --- |
-| Background | `background-type` | `Solid color` · `Image` · `Starfield` (animated) · `Transparent`. |
-| Image file | `background-image` | Inline path editor (`Enter` to edit/save; only for `image`). |
+| Background | `background-type` | `Solid color` · `Image / GIF` · `Starfield` (animated) · `Transparent`. |
+| Image or GIF file | `background-image` | Opens the OS file picker (PNG, JPEG, WebP, BMP, GIF, APNG; `Shift+Enter` or portal-less sessions edit the path inline; drag-and-drop and `Reset` also work). |
 | Animation | `background-animation` | `Always` · `When focused` · `Off` (`reduce-motion` pauses motion). |
 | Interface bar color | `chrome-background` | `Theme` · `Automatic` (from wallpaper) · `Black` · `White`. |
 

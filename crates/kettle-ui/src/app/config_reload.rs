@@ -545,6 +545,13 @@ impl App {
         // A config change, including a Settings edit or a menu toggle, is
         // activity: a new blink or timeout value takes effect visibly now.
         self.reset_blink_phase(ws);
+        // Re-check a configured image background on explicit config reload so
+        // a file edited or created in place recovers without background polling.
+        if self.cfg.background_type == kettle_config::BackgroundType::Image
+            && let Some(renderer) = ws.renderer.as_mut()
+        {
+            renderer.invalidate_bg_image_cache();
+        }
         // An open SSH launcher whose hosts changed starts again from row 0,
         // so its selection cannot slide onto the Save or Remove row.
         sync_ssh_hosts(ws, &self.cfg.ssh_hosts);

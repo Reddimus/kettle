@@ -255,6 +255,13 @@ pub enum UserEvent {
     CardsTipClaimed(bool),
     /// The paste encoder finished a clipboard image's PNG.
     PastedImageEncoded,
+    /// Native OS file picker returned a background image/GIF selection,
+    /// cancellation, or unavailability notice for `window_seq`.
+    BackgroundImagePicked {
+        window_seq: u64,
+        generation: u64,
+        result: crate::file_dialog::FilePickerResult,
+    },
     #[cfg(target_os = "linux")]
     Wayland,
     #[cfg(target_os = "linux")]
@@ -386,7 +393,7 @@ pub struct App {
     #[cfg(target_os = "linux")]
     wayland_tab_drag: Option<WaylandTabDrag>,
     #[cfg(target_os = "linux")]
-    wayland_file_drops: std::collections::BTreeMap<u64, (u64, WaylandDropTarget)>,
+    wayland_file_drops: std::collections::BTreeMap<u64, (u64, WaylandDropKind)>,
     cfg: Config,
     /// The file this launch's session was read from, if any.
     ///
@@ -886,6 +893,17 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::PastedImageEncoded => self.drain_queued_pastes(el),
+            UserEvent::BackgroundImagePicked {
+                window_seq,
+                generation,
+                result,
+            } => {
+                let Some(mut ws) = self.windows.remove(&window_seq) else {
+                    return;
+                };
+                self.finish_background_file_picker(&mut ws, generation, result);
+                self.finish_window_dispatch(el, window_seq, ws);
+            }
             // A watcher event starts a short non-blocking settle window. The
             // pending latch stays closed until about_to_wait clears it just
             // before the single process-level read.

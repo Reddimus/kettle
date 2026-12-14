@@ -928,6 +928,9 @@ impl App {
                     let value = if f.key == "gpu" && self.gpu_discovery_pending {
                         tr.text(kettle_i18n::Text::SettingsValueDetecting)
                             .to_string()
+                    } else if f.key == "background-image" && ws.bg_file_picker.is_some() {
+                        tr.text(kettle_i18n::Text::SettingsValueChoosing)
+                            .to_string()
                     } else if editing {
                         String::new()
                     } else if nav.capturing && focused.is_some_and(|(row, _)| row == index) {
@@ -1034,7 +1037,7 @@ impl App {
                                 .to_string()
                         })
                 });
-                settings_footer_note(
+                let base_note = settings_footer_note(
                     tr,
                     active_gpu.as_deref(),
                     focused_key,
@@ -1057,7 +1060,22 @@ impl App {
                         )),
                         _ => Some(self.agent_previews_note()),
                     },
-                )
+                );
+                let bg_error = (active.name == kettle_i18n::Text::SettingsCategoryBackground
+                    || focused_key == Some("background-image"))
+                .then(|| {
+                    (self.cfg.background_type == kettle_config::BackgroundType::Image
+                        && !self.cfg.background_image.trim().is_empty())
+                    .then(|| {
+                        ws.renderer
+                            .as_ref()
+                            .and_then(|r| r.bg_image_error(&self.cfg.background_image))
+                            .map(|err| tr.text(background_image_error_note(err)))
+                    })
+                    .flatten()
+                })
+                .flatten();
+                append_footer_note(base_note, bg_error)
             },
         })
     }
@@ -1176,6 +1194,16 @@ impl App {
             || ws.settings_nav.as_ref().is_some_and(|nav| nav.capturing)
         {
             if is_click {
+                // Keep unsaved inline text intact when secondary-clicking
+                // inside the active text editor box.
+                if ws.settings_text_edit.is_some()
+                    && dir < 0
+                    && self.modal_text_projection(ws).is_some_and(|field| {
+                        rect_contains(field.rect, ws.cursor.x as f32, ws.cursor.y as f32)
+                    })
+                {
+                    return true;
+                }
                 ws.settings_text_edit = None;
                 if let Some(nav) = ws.settings_nav.as_mut() {
                     nav.capturing = false;
@@ -2277,9 +2305,16 @@ impl App {
             Some(RowCommand::Move(to)) => nav.move_focus(&cats, &self.cfg, to),
             Some(RowCommand::Category(next)) => nav.switch_category(&cats, &self.cfg, next),
             Some(RowCommand::Value(value)) if row_visible => {
-                if let Some(dir) =
-                    crate::settings::value_key_dir(&self.cfg, &cats[cat].fields[fld], value)
+                // Shift+Enter on a Text row opens the inline path editor
+                // directly for power users who want to type or paste a path.
+                let field = &cats[cat].fields[fld];
+                if value == crate::settings::ValueKey::Activate
+                    && ws.mods.shift_key()
+                    && crate::settings::is_text(field)
+                    && !crate::settings::field_disabled(&self.cfg, field.key)
                 {
+                    self.open_settings_text_edit(ws, field.key);
+                } else if let Some(dir) = crate::settings::value_key_dir(&self.cfg, field, value) {
                     self.settings_adjust(ws, &cats, cat, fld, dir);
                 }
             }
@@ -2402,15 +2437,20 @@ impl App {
             self.open_theme_picker(ws);
             return;
         }
-        // A Text row (the image path) opens an inline prompt on activate
-        // (dir 0); ←/→ no-op. A gated/disabled Text row can't be edited.
+        // A Text row (`background-image`) opens the native OS file picker on
+        // activate (dir 0), falling back to the inline prompt if no OS chooser
+        // is available; ←/→ no-op. A gated/disabled Text row cannot be edited.
         if crate::settings::is_text(field) {
             if dir == 0 && !crate::settings::field_disabled(&self.cfg, field.key) {
                 if let Some(n) = ws.settings_nav.as_mut() {
                     n.category = cat;
                     n.field = fld;
                 }
-                self.open_settings_text_edit(ws, field.key);
+                if field.key == "background-image" {
+                    self.open_background_file_picker(ws);
+                } else {
+                    self.open_settings_text_edit(ws, field.key);
+                }
             }
             return;
         }
@@ -2794,6 +2834,182 @@ impl App {
         if let Some(w) = &ws.window {
             w.request_redraw();
         }
+    }
+
+    /// Launch the native OS file explorer for Settings > Background > Image or
+    /// GIF file. Falls back to [`Self::open_settings_text_edit`] when no OS
+    /// chooser can be opened (for example headless or portal-less sessions).
+    pub(super) fn open_background_file_picker(&mut self, ws: &mut WindowState) {
+        if ws.bg_file_picker.is_some() {
+            return;
+        }
+        ws.bg_file_picker_gen = ws.bg_file_picker_gen.wrapping_add(1);
+        let generation = ws.bg_file_picker_gen;
+        let request = crate::file_dialog::FilePickerRequest {
+            title: self
+                .ui_text
+                .text(kettle_i18n::Text::FileDialogBackgroundTitle)
+                .to_string(),
+            filter_images_label: self
+                .ui_text
+                .text(kettle_i18n::Text::FileDialogBackgroundFilterImages)
+                .to_string(),
+            filter_all_label: self
+                .ui_text
+                .text(kettle_i18n::Text::FileDialogBackgroundFilterAll)
+                .to_string(),
+            initial_dir: crate::file_dialog::initial_directory(&self.cfg.background_image),
+        };
+        let active = crate::file_dialog::open_background_picker(
+            ws.seq,
+            generation,
+            ws.window.as_ref(),
+            #[cfg(target_os = "linux")]
+            self.wayland.as_mut(),
+            request,
+            self.proxy.clone(),
+        );
+        if let Some(active) = active {
+            ws.bg_file_picker = Some(active);
+            ws.accessibility_pending = true;
+            if let Some(w) = &ws.window {
+                w.request_redraw();
+            }
+        } else {
+            self.open_settings_text_edit(ws, "background-image");
+        }
+    }
+
+    /// Cancel an active native file picker for `ws` and release any Wayland
+    /// exported parent handle.
+    pub(super) fn cancel_background_file_picker(&mut self, ws: &mut WindowState) {
+        if let Some(mut active) = ws.bg_file_picker.take() {
+            active.cancel();
+            #[cfg(target_os = "linux")]
+            if let Some(id) = active.wayland_export_id.take()
+                && let Some(bridge) = self.wayland.as_mut()
+            {
+                bridge.unexport_parent(id);
+            }
+            ws.bg_file_picker_gen = ws.bg_file_picker_gen.wrapping_add(1);
+        }
+    }
+
+    /// Consume the asynchronous result from the OS background file picker.
+    pub(super) fn finish_background_file_picker(
+        &mut self,
+        ws: &mut WindowState,
+        generation: u64,
+        result: crate::file_dialog::FilePickerResult,
+    ) {
+        if ws
+            .bg_file_picker
+            .as_ref()
+            .is_none_or(|active| active.generation != generation)
+        {
+            return;
+        }
+        if let Some(mut active) = ws.bg_file_picker.take() {
+            #[cfg(target_os = "linux")]
+            if let Some(id) = active.wayland_export_id.take()
+                && let Some(bridge) = self.wayland.as_mut()
+            {
+                bridge.unexport_parent(id);
+            }
+            let _ = &mut active;
+        }
+        match result {
+            crate::file_dialog::FilePickerResult::Selected(path) => {
+                self.apply_picked_background_image(ws, &path, false);
+            }
+            crate::file_dialog::FilePickerResult::Cancelled => {}
+            crate::file_dialog::FilePickerResult::Unavailable => {
+                if ws.settings_nav.is_some()
+                    && !crate::settings::field_disabled(&self.cfg, "background-image")
+                {
+                    self.open_settings_text_edit(ws, "background-image");
+                }
+            }
+        }
+        ws.accessibility_pending = true;
+        if let Some(w) = &ws.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Whether `ws` currently has Settings open on the Background category (or
+    /// the inline background-image editor), where dropping an image file sets
+    /// the wallpaper instead of dropping into a terminal.
+    pub(super) fn settings_accepts_background_drop(&self, ws: &WindowState) -> bool {
+        if ws.confirm_dialog.is_some()
+            || ws.theme_picker_input.is_some()
+            || ws.context_menu.is_some()
+        {
+            return false;
+        }
+        if ws
+            .settings_text_edit
+            .as_ref()
+            .is_some_and(|e| e.key == "background-image")
+        {
+            return true;
+        }
+        let Some(nav) = ws.settings_nav.as_ref() else {
+            return false;
+        };
+        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+        cats.get(nav.category)
+            .is_some_and(|cat| cat.name == kettle_i18n::Text::SettingsCategoryBackground)
+    }
+
+    /// Apply a file dropped onto Settings > Background (switching
+    /// `background-type` to `image` if needed).
+    pub(super) fn apply_background_image_drop(
+        &mut self,
+        ws: &mut WindowState,
+        path: std::path::PathBuf,
+    ) {
+        self.apply_picked_background_image(ws, &path, true);
+    }
+
+    fn apply_picked_background_image(
+        &mut self,
+        ws: &mut WindowState,
+        path: &std::path::Path,
+        enable_image_mode: bool,
+    ) {
+        let Ok(stored) = crate::file_dialog::validate_picked_path(path) else {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleBackgroundImageRejected),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodyBackgroundImageInvalid),
+            );
+            return;
+        };
+        if enable_image_mode
+            && self.cfg.background_type != kettle_config::BackgroundType::Image
+            && !self.persist_pref("background-type", "image")
+        {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            );
+            return;
+        }
+        if !self.persist_pref("background-image", &stored) {
+            fire_notify(
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
+                self.ui_text
+                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
+            );
+            return;
+        }
+        ws.settings_text_edit = None;
+        self.reload_config(ws);
     }
 
     /// Keyboard routing while the settings inline text prompt is open.
@@ -5081,8 +5297,10 @@ impl App {
         ws.palette_input = None;
         ws.settings_nav = None;
         // Also drop any open inline settings text prompt (the image-path
-        // editor) so it can't linger after the panel closes / reopens.
+        // editor) and cancel an active OS file picker so neither lingers after
+        // the panel closes / reopens.
         ws.settings_text_edit = None;
+        self.cancel_background_file_picker(ws);
         ws.layout_picker_input = None;
         ws.theme_picker_input = None;
         ws.hint_state = None;

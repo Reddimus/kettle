@@ -3801,6 +3801,7 @@ pub(super) fn modal_accessibility_projection(
         // the selection and the row's value on every update, and works
         // whether or not the narrow panel has room to draw its chip.
         if !settings.search_focused
+            && !editing
             && !settings.reset_name.is_empty()
             && let Some(row) = settings.rows.get(settings.focused_row)
             && let Some(enabled) = row.reset

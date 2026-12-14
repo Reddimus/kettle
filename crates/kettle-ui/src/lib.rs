@@ -46,6 +46,9 @@ mod cursor_exit_log;
 // Control-plane transport threads send requests to the main thread via
 // `UserEvent::Ctl` (runtime-gated by `agent-server`, off by default).
 mod ctl_server;
+// Native OS file chooser for Settings > Background (macOS NSOpenPanel,
+// Linux XDG Desktop Portal FileChooser, Windows IFileOpenDialog).
+mod file_dialog;
 // The system fonts, loaded on a thread while the event loop starts.
 mod font_preload;
 mod gpu_diagnostics;
