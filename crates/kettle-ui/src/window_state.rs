@@ -1290,6 +1290,16 @@ pub(crate) fn prompt_jump_alpha_at(
     }
 }
 
+/// One match row produced by Find Across Splits & Tabs (`Action::StartGlobalSearch`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GlobalSearchHit {
+    pub(crate) tab_idx: usize,
+    pub(crate) pane_id: u64,
+    pub(crate) abs_row: u64,
+    pub(crate) location: String,
+    pub(crate) snippet: String,
+}
+
 pub(crate) struct WindowState {
     /// Stable per-window sequence number (1-based, process-lifetime unique).
     /// Exposed to agents via the ctl API and used as the map key. Never
@@ -1565,6 +1575,12 @@ pub(crate) struct WindowState {
     /// Saved-layout names captured when the picker opens. The directory is
     /// refreshed for each opening, never on every painted frame.
     pub(crate) layout_picker_entries: Vec<String>,
+    /// `Action::StartGlobalSearch` modal state: (typed query, selected row).
+    pub(crate) global_search_input: Option<(crate::text_editor::TextEditor, usize)>,
+    /// Cached hits for [`Self::global_search_query`].
+    pub(crate) global_search_hits: Vec<GlobalSearchHit>,
+    /// Query string that produced [`Self::global_search_hits`].
+    pub(crate) global_search_query: String,
     /// `Action::OpenThemePicker` modal state. The selected theme previews
     /// live through `theme_preview`.
     pub(crate) theme_picker_input: Option<ThemePickerState>,
@@ -2325,6 +2341,9 @@ impl WindowState {
             last_bg_frame: None,
             layout_picker_input: None,
             layout_picker_entries: Vec::new(),
+            global_search_input: None,
+            global_search_hits: Vec::new(),
+            global_search_query: String::new(),
             theme_picker_input: None,
             hint_state: None,
             hint_preview: false,

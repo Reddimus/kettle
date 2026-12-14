@@ -124,6 +124,7 @@ pub(crate) fn text_overlay_requires_continuous_prepare(overlay: &Overlay) -> boo
         || overlay.ssh_query.is_some()
         || overlay.palette_query.is_some()
         || overlay.layout_picker_query.is_some()
+        || overlay.global_search_query.is_some()
         || overlay.theme_picker_query.is_some()
         || overlay.edit_title.is_some()
         || overlay.settings.is_some()

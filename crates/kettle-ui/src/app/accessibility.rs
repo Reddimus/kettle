@@ -934,6 +934,7 @@ impl App {
             status.hash(&mut hasher);
         }
         overlay.layout_picker_query.hash(&mut hasher);
+        overlay.global_search_query.hash(&mut hasher);
         overlay.theme_picker_query.hash(&mut hasher);
         overlay.ssh_query.hash(&mut hasher);
         // Modal text inputs expose their caret and selection.
@@ -1236,6 +1237,9 @@ impl App {
         }
         if modal_editor(ws).is_some_and(|editor| editor.text() != before) {
             reset_modal_results(ws);
+            if ws.global_search_input.is_some() {
+                self.refresh_global_search_hits(ws);
+            }
             if let Some(nav) = ws.settings_nav.as_mut().filter(|nav| nav.search_focused) {
                 nav.reconcile(
                     &crate::settings::categories(&self.gpu_choices, &self.font_choices),
@@ -1279,6 +1283,8 @@ impl App {
             self.theme_picker_key(ws, &key, None);
         } else if ws.layout_picker_input.is_some() {
             self.layout_picker_key(ws, &key, None);
+        } else if ws.global_search_input.is_some() {
+            self.global_search_key(ws, &key, None);
         } else if ws.ssh_input.is_some() {
             self.ssh_key(ws, &key, None);
         }
@@ -2745,6 +2751,7 @@ pub(super) fn accessibility_context_menu_item_index(id: NodeId, ws: &WindowState
         || ws.palette_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.ssh_input.is_some()
     {
         return None;
@@ -2808,6 +2815,7 @@ pub(super) struct ModalAccessibilityProjection {
 /// Modal kinds that have a text input, as `accessibility_modal_id` takes them.
 pub(super) const MODAL_KIND_PALETTE: u64 = 4;
 pub(super) const MODAL_KIND_LAYOUTS: u64 = 6;
+pub(super) const MODAL_KIND_GLOBAL_SEARCH: u64 = 18;
 pub(super) const MODAL_KIND_SSH: u64 = 7;
 pub(super) const MODAL_KIND_TITLE: u64 = 8;
 pub(super) const MODAL_KIND_THEMES: u64 = 10;
@@ -2826,6 +2834,7 @@ const _: () = {
     let kinds = [
         MODAL_KIND_PALETTE,
         MODAL_KIND_LAYOUTS,
+        MODAL_KIND_GLOBAL_SEARCH,
         MODAL_KIND_SSH,
         MODAL_KIND_TITLE,
         MODAL_KIND_THEMES,
@@ -2888,6 +2897,8 @@ pub(super) fn accessibility_modal_input_kind(ws: &WindowState) -> Option<u64> {
         Some(MODAL_KIND_SETTINGS_SEARCH)
     } else if ws.layout_picker_input.is_some() {
         Some(MODAL_KIND_LAYOUTS)
+    } else if ws.global_search_input.is_some() {
+        Some(MODAL_KIND_GLOBAL_SEARCH)
     } else if ws.ssh_input.is_some() {
         Some(MODAL_KIND_SSH)
     } else {
@@ -2995,6 +3006,8 @@ pub(super) fn select_accessible_picker_option(ws: &mut WindowState, selected: us
         &mut state.selected
     } else if let Some((_, selection)) = ws.layout_picker_input.as_mut() {
         selection
+    } else if let Some((_, selection)) = ws.global_search_input.as_mut() {
+        selection
     } else if let Some((_, selection)) = ws.ssh_input.as_mut() {
         selection
     } else {
@@ -3016,6 +3029,8 @@ pub(super) fn accessibility_picker_kind(ws: &WindowState) -> Option<u64> {
         Some(MODAL_KIND_THEMES)
     } else if ws.layout_picker_input.is_some() {
         Some(MODAL_KIND_LAYOUTS)
+    } else if ws.global_search_input.is_some() {
+        Some(MODAL_KIND_GLOBAL_SEARCH)
     } else {
         ws.ssh_input.is_some().then_some(MODAL_KIND_SSH)
     }
@@ -3515,6 +3530,7 @@ pub(super) fn modal_accessibility_projection(
     let picker_open = overlay.palette_query.is_some()
         || overlay.theme_picker_query.is_some()
         || overlay.layout_picker_query.is_some()
+        || overlay.global_search_query.is_some()
         || overlay.ssh_query.is_some();
     if !picker_open && let Some(menu) = overlay.context_menu.as_ref() {
         let container_id = accessibility_modal_id(2, 0);
@@ -3996,6 +4012,17 @@ pub(super) fn modal_accessibility_projection(
             overlay,
             MODAL_KIND_LAYOUTS,
             tr.text(kettle_i18n::Text::PickerA11yLayouts),
+            query,
+            full_bounds,
+            tr,
+        );
+    }
+    if let Some(query) = overlay.global_search_query.as_deref() {
+        push_picker_accessibility(
+            &mut projection,
+            overlay,
+            MODAL_KIND_GLOBAL_SEARCH,
+            tr.text(kettle_i18n::Text::PickerA11yFindAll),
             query,
             full_bounds,
             tr,

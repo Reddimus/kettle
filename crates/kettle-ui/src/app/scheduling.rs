@@ -239,6 +239,7 @@ pub(super) fn terminal_surface_available(ws: &WindowState) -> bool {
         && ws.palette_input.is_none()
         && ws.settings_nav.is_none()
         && ws.layout_picker_input.is_none()
+        && ws.global_search_input.is_none()
         && ws.theme_picker_input.is_none()
         && ws.ssh_input.is_none()
         && ws.confirm_dialog.is_none()

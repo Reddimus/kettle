@@ -1808,6 +1808,7 @@ impl App {
                     || ws.palette_input.is_some()
                     || ws.settings_nav.is_some()
                     || ws.layout_picker_input.is_some()
+                    || ws.global_search_input.is_some()
                     || ws.theme_picker_input.is_some()
                     || ws.ssh_input.is_some()
                     || ws.confirm_dialog.is_some()
@@ -2237,6 +2238,15 @@ impl App {
 
                 if ws.layout_picker_input.is_some() {
                     self.layout_picker_key(ws, &event.logical_key, text);
+                    remember_closing_key(ws, key_modal, event.physical_key);
+                    if let Some(w) = &ws.window {
+                        w.request_redraw();
+                    }
+                    return;
+                }
+
+                if ws.global_search_input.is_some() {
+                    self.global_search_key(ws, &event.logical_key, text);
                     remember_closing_key(ws, key_modal, event.physical_key);
                     if let Some(w) = &ws.window {
                         w.request_redraw();

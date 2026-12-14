@@ -200,6 +200,7 @@ pub(super) fn hover_snapshot_reuse_surface(ws: &WindowState) -> bool {
         || ws.palette_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.ssh_input.is_some()
         || ws.settings_nav.is_some()
 }
@@ -447,6 +448,10 @@ impl App {
             ),
             None => (None, String::new()),
         };
+        let global_search_query = ws
+            .global_search_input
+            .as_ref()
+            .map(|(query, _)| with_preedit(query));
         let (theme_picker_query, theme_picker_hint) = match &ws.theme_picker_input {
             Some(state) => (
                 Some(with_preedit(&state.query)),
@@ -717,6 +722,7 @@ impl App {
                 palette_hint,
                 layout_picker_query,
                 layout_picker_hint,
+                global_search_query,
                 theme_picker_query,
                 theme_picker_hint,
                 edit_title,
@@ -889,6 +895,7 @@ impl App {
             palette_hint,
             layout_picker_query,
             layout_picker_hint,
+            global_search_query,
             theme_picker_query,
             theme_picker_hint,
             edit_title,

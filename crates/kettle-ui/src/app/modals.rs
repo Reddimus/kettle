@@ -168,6 +168,8 @@ impl App {
             ModalKind::Settings
         } else if ws.layout_picker_input.is_some() {
             ModalKind::Layout
+        } else if ws.global_search_input.is_some() {
+            ModalKind::GlobalSearch
         } else if ws.ssh_input.is_some() {
             ModalKind::Ssh
         } else if ws.editing_title.is_some() {
@@ -288,6 +290,8 @@ impl App {
             String::new()
         } else if ws.layout_picker_input.is_some() {
             kettle_render::layout_picker_prefix(&self.ui_text)
+        } else if ws.global_search_input.is_some() {
+            kettle_render::global_search_picker_prefix(&self.ui_text)
         } else if ws.ssh_input.is_some() {
             "  ssh \u{276f} ".to_string()
         } else {
@@ -302,6 +306,7 @@ impl App {
         let picker = ws.palette_input.is_some()
             || ws.theme_picker_input.is_some()
             || ws.layout_picker_input.is_some()
+            || ws.global_search_input.is_some()
             || ws.ssh_input.is_some();
         // The header of the card the frame paints, from the same layout.
         let picker_menu = if picker {
@@ -330,6 +335,12 @@ impl App {
             } else if ws.layout_picker_input.is_some() {
                 Some(&[
                     ("Enter", T::PickerHintSpawn),
+                    ("Tab/↑↓", T::PickerHintSelect),
+                    ("Esc", T::PickerHintCancel),
+                ])
+            } else if ws.global_search_input.is_some() {
+                Some(&[
+                    ("Enter", T::PickerHintJump),
                     ("Tab/↑↓", T::PickerHintSelect),
                     ("Esc", T::PickerHintCancel),
                 ])
@@ -373,7 +384,7 @@ impl App {
             horizontal_scroll: 0,
             accent_palette: if ws.ssh_input.is_some() {
                 4
-            } else if ws.layout_picker_input.is_some() {
+            } else if ws.layout_picker_input.is_some() || ws.global_search_input.is_some() {
                 6
             } else if ws.editing_title.is_some() {
                 3
@@ -526,6 +537,9 @@ impl App {
         let changed = modal_editor(ws).is_some_and(|editor| editor.text() != before);
         if changed {
             reset_modal_results(ws);
+            if ws.global_search_input.is_some() {
+                self.refresh_global_search_hits(ws);
+            }
             if let Some(nav) = ws.settings_nav.as_mut().filter(|nav| nav.search_focused) {
                 nav.reconcile(
                     &crate::settings::categories(&self.gpu_choices, &self.font_choices),
@@ -3152,6 +3166,159 @@ impl App {
         }
     }
 
+    /// Open Find Across Splits & Tabs, carrying over any active Find bar query.
+    pub(super) fn open_global_search(&mut self, ws: &mut WindowState) {
+        let initial = if ws.search.open {
+            ws.search.query().to_string()
+        } else {
+            String::new()
+        };
+        self.close_all_modals(ws);
+        let mut editor = crate::text_editor::TextEditor::default();
+        if !initial.is_empty() {
+            let _ = editor.replace_all(&initial, crate::modal_input::MAX_MODAL_INPUT_BYTES);
+            editor.select_all();
+        }
+        ws.global_search_input = Some((editor, 0));
+        ws.global_search_query.clear();
+        ws.global_search_hits.clear();
+        self.refresh_global_search_hits(ws);
+        reset_picker_view(ws);
+        if let Some(w) = &ws.window {
+            w.request_redraw();
+        }
+    }
+
+    pub(super) fn refresh_global_search_hits(&self, ws: &mut WindowState) {
+        let Some((editor, sel)) = ws.global_search_input.as_mut() else {
+            ws.global_search_hits.clear();
+            ws.global_search_query.clear();
+            return;
+        };
+        let query = editor.text().to_string();
+        if query == ws.global_search_query {
+            return;
+        }
+        ws.global_search_query = query.clone();
+        ws.global_search_hits = collect_window_search_hits(
+            &ws.mux,
+            &query,
+            self.cfg.search_case_sensitive,
+            &self.ui_text,
+        );
+        *sel = 0;
+    }
+
+    fn activate_global_search_hit(
+        &mut self,
+        ws: &mut WindowState,
+        hit: crate::window_state::GlobalSearchHit,
+        query: String,
+    ) {
+        ws.global_search_input = None;
+        ws.global_search_hits.clear();
+        ws.global_search_query.clear();
+        if !ws.mux.focus_pane(hit.pane_id) {
+            return;
+        }
+        if let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active)
+            && tab.zoomed
+        {
+            tab.zoomed = false;
+            ws.pending_resize = true;
+        }
+        if let Some(pane) = ws.mux.panes.get(&hit.pane_id)
+            && let Ok(mut term) = pane.term.term.lock()
+        {
+            use kettle_core::Dimensions as _;
+            let grid = term.grid();
+            let origin = grid.history_origin();
+            let history = grid.history_size();
+            let screen_lines = term.screen_lines();
+            let cur_off = grid.display_offset();
+            let match_line = (hit.abs_row as i128 - origin as i128 - history as i128)
+                .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
+                as i32;
+            let want =
+                kettle_core::search::reveal_offset(match_line, cur_off, history, screen_lines);
+            let delta = want as i32 - cur_off as i32;
+            if delta != 0 {
+                term.scroll_display(kettle_core::Scroll::Delta(delta));
+            }
+        }
+        ws.search_queries.insert(hit.pane_id, query);
+        self.open_search(ws);
+        ws.search.regex = false;
+        ws.search.note_edit(std::time::Instant::now());
+        self.update_search(ws);
+        self.sync_window_title(ws);
+        if let Some(w) = &ws.window {
+            w.request_redraw();
+        }
+    }
+
+    pub(super) fn global_search_key(
+        &mut self,
+        ws: &mut WindowState,
+        key: &Key,
+        text: Option<&str>,
+    ) {
+        note_picker_keys(ws);
+        if self.modal_editor_key(ws, key) {
+            self.refresh_global_search_hits(ws);
+            return;
+        }
+        let list = crate::list_keys::text_list_move(key, ws.mods, self.cfg.vim_menu_nav);
+        if let Some(
+            page @ (crate::list_keys::ListMove::PageDown | crate::list_keys::ListMove::PageUp),
+        ) = list
+        {
+            self.page_picker(ws, page == crate::list_keys::ListMove::PageDown);
+            return;
+        }
+        let Some((_, sel)) = ws.global_search_input.as_mut() else {
+            return;
+        };
+        let n = ws.global_search_hits.len();
+        match key {
+            Key::Named(NamedKey::Escape) => {
+                ws.global_search_input = None;
+                ws.global_search_hits.clear();
+                ws.global_search_query.clear();
+                self.reset_blink_phase(ws);
+            }
+            Key::Named(NamedKey::Tab) => {
+                *sel = crate::list_keys::wrap_step(*sel, n, !ws.mods.shift_key());
+            }
+            _ if list.is_some() => {
+                *sel = crate::list_keys::wrap_step(
+                    *sel,
+                    n,
+                    list == Some(crate::list_keys::ListMove::Next),
+                );
+            }
+            Key::Named(NamedKey::Enter) => {
+                let picked = ws.global_search_hits.get(*sel).cloned();
+                let query = ws
+                    .global_search_input
+                    .as_ref()
+                    .map(|(q, _)| q.text().to_string())
+                    .unwrap_or_default();
+                if let Some(hit) = picked {
+                    self.activate_global_search_hit(ws, hit, query);
+                }
+            }
+            _ => {
+                if let Some(s) = crate::modal_input::accept_text(text, ws.mods)
+                    && let Some((q, _)) = ws.global_search_input.as_mut()
+                    && crate::modal_input::push_text(q, s)
+                {
+                    self.refresh_global_search_hits(ws);
+                }
+            }
+        }
+    }
+
     /// Terminator parity, `layoutlauncher.py`:
     /// keyboard routing while the layout picker overlay is open.
     /// Same shape as `palette_key` but ranks against
@@ -4760,6 +4927,7 @@ pub(super) enum ModalKind {
     Palette,
     Theme,
     Layout,
+    GlobalSearch,
     Ssh,
     Title,
     Hint,
@@ -4802,6 +4970,11 @@ pub(super) fn dispatch_modal_press(
         ModalKind::Palette => ws.palette_input = None,
         ModalKind::Theme => ws.theme_picker_input = None,
         ModalKind::Layout => ws.layout_picker_input = None,
+        ModalKind::GlobalSearch => {
+            ws.global_search_input = None;
+            ws.global_search_hits.clear();
+            ws.global_search_query.clear();
+        }
         ModalKind::Ssh => ws.ssh_input = None,
         ModalKind::Title => {
             ws.editing_title = None;
@@ -4861,6 +5034,9 @@ pub(super) fn picker_placeholder(ws: &WindowState, tr: &kettle_i18n::Translator)
             kettle_i18n::Text::PickerPlaceholderCommand
         })
         .to_string()
+    } else if ws.global_search_input.is_some() {
+        tr.text(kettle_i18n::Text::PickerPlaceholderFindAll)
+            .to_string()
     } else {
         String::new()
     }
@@ -4925,6 +5101,8 @@ pub(super) fn modal_editor(ws: &WindowState) -> Option<&crate::text_editor::Text
         Some(&nav.query)
     } else if let Some((editor, _)) = &ws.layout_picker_input {
         Some(editor)
+    } else if let Some((editor, _)) = &ws.global_search_input {
+        Some(editor)
     } else if let Some((editor, _)) = &ws.ssh_input {
         Some(editor)
     } else {
@@ -4948,6 +5126,8 @@ pub(super) fn modal_editor_mut(
         Some(&mut nav.query)
     } else if let Some((editor, _)) = &mut ws.layout_picker_input {
         Some(editor)
+    } else if let Some((editor, _)) = &mut ws.global_search_input {
+        Some(editor)
     } else if let Some((editor, _)) = &mut ws.ssh_input {
         Some(editor)
     } else {
@@ -4963,6 +5143,9 @@ pub(super) fn reset_modal_results(ws: &mut WindowState) {
         state.selected = 0;
     }
     if let Some((_, selected)) = ws.layout_picker_input.as_mut() {
+        *selected = 0;
+    }
+    if let Some((_, selected)) = ws.global_search_input.as_mut() {
         *selected = 0;
     }
     if let Some((_, selected)) = ws.ssh_input.as_mut() {
@@ -5268,6 +5451,7 @@ pub(super) enum TextModal {
     SettingsText,
     Settings,
     LayoutPicker,
+    GlobalSearch,
     Ssh,
     TitleEdit,
     Search,
@@ -5286,6 +5470,7 @@ impl TextModal {
             Self::SettingsText => "settings_text",
             Self::Settings => "settings",
             Self::LayoutPicker => "layout_picker",
+            Self::GlobalSearch => "global_search",
             Self::Ssh => "ssh",
             Self::TitleEdit => "title_edit",
             Self::Search => "search",
@@ -5308,6 +5493,7 @@ pub(super) fn open_text_modal(ws: &WindowState) -> Option<TextModal> {
             TextModal::Settings
         }
         KeyModal::LayoutPicker => TextModal::LayoutPicker,
+        KeyModal::GlobalSearch => TextModal::GlobalSearch,
         KeyModal::Ssh => TextModal::Ssh,
         KeyModal::TitleEdit => TextModal::TitleEdit,
         KeyModal::Search => TextModal::Search,
@@ -5395,6 +5581,9 @@ impl App {
         ws.settings_text_edit = None;
         self.cancel_background_file_picker(ws);
         ws.layout_picker_input = None;
+        ws.global_search_input = None;
+        ws.global_search_hits.clear();
+        ws.global_search_query.clear();
         ws.theme_picker_input = None;
         ws.hint_state = None;
         ws.ssh_input = None;
@@ -5451,6 +5640,7 @@ pub(super) fn non_search_modal(ws: &WindowState) -> bool {
     ws.palette_input.is_some()
         || ws.settings_nav.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.hint_state.is_some()
         || ws.ssh_input.is_some()

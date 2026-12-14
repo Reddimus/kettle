@@ -242,6 +242,14 @@ macos_menu_palette = "draft"
 macos_menu_theme = "draft"
 macos_menu_select_all = "draft"
 macos_menu_find = "draft"
+macos_menu_find_all = "draft"
+palette_find_across_panes = "draft"
+picker_a11y_find_all = "accepted"
+picker_find_prompt = "draft"
+picker_find_type_prompt = "draft"
+picker_hint_jump = "draft"
+picker_no_matching_lines = "draft"
+picker_placeholder_find_all = "draft"
 macos_menu_clear = "draft"
 macos_menu_font_increase = "draft"
 macos_menu_font_decrease = "draft"
@@ -1423,6 +1431,7 @@ keys = [
     "menu_a11y_submenu",
     "menu_a11y_tab",
     "menu_a11y_terminal",
+    "picker_a11y_find_all",
     "picker_a11y_layouts",
     "picker_a11y_palette",
     "picker_a11y_results",

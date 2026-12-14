@@ -124,9 +124,9 @@ fn every_modal_branch_records_its_closing_key() {
     assert_eq!(
         src.matches("remember_closing_key(ws, key_modal, event.physical_key);")
             .count(),
-        13,
+        14,
         "confirm, context menu, vi, hint, palette, theme picker, settings \
-             text, settings, layout picker, ssh, title edit, search and a \
+             text, settings, layout picker, global search, ssh, title edit, search and a \
              preview lane holding the keyboard"
     );
     for gate in [

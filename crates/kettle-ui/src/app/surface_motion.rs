@@ -32,6 +32,7 @@ pub(crate) enum MenuKey {
     Palette,
     Theme,
     Layout,
+    GlobalSearch,
     Ssh,
 }
 
@@ -45,6 +46,8 @@ impl MenuKey {
             Some(Self::Theme)
         } else if ws.layout_picker_input.is_some() {
             Some(Self::Layout)
+        } else if ws.global_search_input.is_some() {
+            Some(Self::GlobalSearch)
         } else if ws.ssh_input.is_some() {
             Some(Self::Ssh)
         } else {

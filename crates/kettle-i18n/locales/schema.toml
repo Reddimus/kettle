@@ -2634,6 +2634,30 @@ context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar select all title o
 [messages.macos_menu_find]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar find title or command. Kettle is the product name; Shell names the shell menu."
 
+[messages.macos_menu_find_all]
+context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar item opening window-wide search across splits and tabs."
+
+[messages.palette_find_across_panes]
+context = "crates/kettle-config/src/palette.rs: command palette entry opening window-wide search across all splits and tabs."
+
+[messages.picker_a11y_find_all]
+context = "crates/kettle-ui/src/app/accessibility.rs: accessible name for the window-wide split/tab search picker."
+
+[messages.picker_find_prompt]
+context = "crates/kettle-render/src/overlays.rs: short prompt prefix shown in the window-wide split/tab search picker."
+
+[messages.picker_find_type_prompt]
+context = "crates/kettle-ui/src/app/pickers.rs: empty-query helper row shown in the window-wide split/tab search picker."
+
+[messages.picker_hint_jump]
+context = "crates/kettle-ui/src/app/modals.rs: short action hint for Enter in the window-wide split/tab search picker."
+
+[messages.picker_no_matching_lines]
+context = "crates/kettle-ui/src/app/pickers.rs: empty-results row shown when window-wide split/tab search finds no match."
+
+[messages.picker_placeholder_find_all]
+context = "crates/kettle-ui/src/app/pickers.rs: placeholder text inside the window-wide split/tab search input."
+
 [messages.macos_menu_clear]
 context = "crates/kettle-ui/src/macos_menu.rs: macOS menu bar clear title or command. Kettle is the product name; Shell names the shell menu."
 

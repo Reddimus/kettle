@@ -174,6 +174,8 @@ impl App {
             return;
         } else if ws.layout_picker_input.is_some() {
             self.layout_picker_key(ws, &key, Some(text));
+        } else if ws.global_search_input.is_some() {
+            self.global_search_key(ws, &key, Some(text));
         } else if ws.ssh_input.is_some() {
             self.ssh_key(ws, &key, Some(text));
         } else if ws.editing_title.is_some() {

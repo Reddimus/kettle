@@ -680,6 +680,227 @@ pub(super) fn command_picker_list(
     }
 }
 
+/// Maximum lines scanned per pane (newest first) in Find Across Splits & Tabs.
+const GLOBAL_SEARCH_LINES_PER_PANE: usize = 2_000;
+/// Maximum total matches returned across the window.
+const MAX_GLOBAL_SEARCH_HITS: usize = 64;
+/// Maximum matches collected from any single pane so one noisy split cannot
+/// crowd out matches from other panes and tabs.
+const MAX_GLOBAL_SEARCH_HITS_PER_PANE: usize = 16;
+/// Maximum display columns shown per snippet row.
+const GLOBAL_SEARCH_SNIPPET_COLS: usize = 72;
+
+fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> String {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lead_trimmed = line.len().saturating_sub(line.trim_start().len());
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= max_cols {
+        return trimmed.to_string();
+    }
+    let rel_col = match_col.saturating_sub(lead_trimmed);
+    let half = max_cols / 2;
+    let start = rel_col
+        .saturating_sub(half)
+        .min(chars.len().saturating_sub(max_cols));
+    let end = (start + max_cols).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    for &ch in &chars[start..end] {
+        out.push(ch);
+    }
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Scan every split and tab in the active window (active tab and focused pane
+/// first), returning bounded match snippets newest-first per pane.
+pub(super) fn collect_window_search_hits(
+    mux: &Mux,
+    query: &str,
+    case_mode: kettle_config::SearchCaseSensitivity,
+    tr: &kettle_i18n::Translator,
+) -> Vec<crate::window_state::GlobalSearchHit> {
+    if query.is_empty() || mux.tabs.is_empty() {
+        return Vec::new();
+    }
+    let Ok(Some(mut compiled)) = kettle_core::CompiledSearch::compile_mode(
+        query,
+        super::search::map_case_sensitivity(case_mode),
+        false,
+    ) else {
+        return Vec::new();
+    };
+    let tab_labels = mux.tab_labels(tr);
+    let active_tab = mux.active.min(mux.tabs.len().saturating_sub(1));
+    let mut tab_order = Vec::with_capacity(mux.tabs.len());
+    tab_order.push(active_tab);
+    for idx in 0..mux.tabs.len() {
+        if idx != active_tab {
+            tab_order.push(idx);
+        }
+    }
+    let multi_tab = mux.tabs.len() > 1;
+    let mut hits = Vec::new();
+    let mut line_buf = String::new();
+    for tab_idx in tab_order {
+        if hits.len() >= MAX_GLOBAL_SEARCH_HITS {
+            break;
+        }
+        let tab = &mux.tabs[tab_idx];
+        let mut pane_ids = tab.root.leaf_ids();
+        if tab_idx == active_tab
+            && let Some(pos) = pane_ids.iter().position(|&id| id == tab.focus)
+        {
+            pane_ids.swap(0, pos);
+        }
+        let multi_pane = pane_ids.len() > 1;
+        let tab_label = tab_labels
+            .get(tab_idx)
+            .map(|label| label.text.as_str())
+            .unwrap_or("tab");
+        for (pane_pos, pane_id) in pane_ids.into_iter().enumerate() {
+            if hits.len() >= MAX_GLOBAL_SEARCH_HITS {
+                break;
+            }
+            let Some(pane) = mux.panes.get(&pane_id) else {
+                continue;
+            };
+            let Ok(term) = pane.term.term.lock() else {
+                continue;
+            };
+            use kettle_core::Dimensions as _;
+            let top_line = term.topmost_line().0;
+            let bottom_line = term.bottommost_line().0;
+            let scan_start = bottom_line
+                .saturating_sub(GLOBAL_SEARCH_LINES_PER_PANE as i32)
+                .max(top_line);
+            let bounds = kettle_core::SearchBounds::new(
+                kettle_core::SearchPoint::new(scan_start, 0),
+                kettle_core::SearchPoint::new(bottom_line, term.last_column().0),
+            );
+            let remaining =
+                (MAX_GLOBAL_SEARCH_HITS - hits.len()).min(MAX_GLOBAL_SEARCH_HITS_PER_PANE);
+            let batch = compiled.find_in_range(
+                &term,
+                bounds,
+                kettle_core::SearchDirection::Reverse,
+                remaining.saturating_mul(4),
+            );
+            let grid = term.grid();
+            let origin = grid.history_origin();
+            let history = grid.history_size();
+            let cols = term.columns();
+            let pane_title = pane.title.trim();
+            let pane_tag = if pane_title.is_empty() {
+                format!("#{}", pane_pos + 1)
+            } else if multi_pane {
+                format!("#{} {pane_title}", pane_pos + 1)
+            } else {
+                pane_title.to_string()
+            };
+            let location = if multi_tab && multi_pane {
+                format!("{tab_label} · {pane_tag}")
+            } else if multi_tab {
+                tab_label.to_string()
+            } else {
+                pane_tag
+            };
+            let mut last_line = None;
+            let mut pane_hits = 0usize;
+            for span in batch.matches {
+                if hits.len() >= MAX_GLOBAL_SEARCH_HITS || pane_hits >= remaining {
+                    break;
+                }
+                if last_line == Some(span.start.line) {
+                    continue;
+                }
+                last_line = Some(span.start.line);
+                line_buf.clear();
+                kettle_core::grid_text::append_row_text(grid, span.start.line, cols, &mut line_buf);
+                let snippet = trim_snippet_around_col(
+                    &line_buf,
+                    span.start.column,
+                    GLOBAL_SEARCH_SNIPPET_COLS,
+                );
+                if snippet.is_empty() {
+                    continue;
+                }
+                let abs_row =
+                    (origin as i128 + history as i128 + i128::from(span.start.line)).max(0) as u64;
+                hits.push(crate::window_state::GlobalSearchHit {
+                    tab_idx,
+                    pane_id,
+                    abs_row,
+                    location: location.clone(),
+                    snippet,
+                });
+                pane_hits += 1;
+            }
+        }
+    }
+    hits
+}
+
+pub(super) fn global_search_picker_list(
+    query: &str,
+    selected: usize,
+    hits: &[crate::window_state::GlobalSearchHit],
+    tr: &kettle_i18n::Translator,
+) -> PickerList {
+    if query.is_empty() {
+        return PickerList {
+            status: None,
+            card_scale: 1.0,
+            rows: vec![ContextMenuRow {
+                label: tr.text(kettle_i18n::Text::PickerFindTypePrompt).to_string(),
+                enabled: false,
+                ..Default::default()
+            }],
+            selected: 0,
+            footer: None,
+        };
+    }
+    if hits.is_empty() {
+        return PickerList {
+            status: None,
+            card_scale: 1.0,
+            rows: vec![ContextMenuRow {
+                label: tr
+                    .text(kettle_i18n::Text::PickerNoMatchingLines)
+                    .to_string(),
+                enabled: false,
+                ..Default::default()
+            }],
+            selected: 0,
+            footer: None,
+        };
+    }
+    let rows = hits
+        .iter()
+        .map(|hit| ContextMenuRow {
+            label: hit.snippet.clone(),
+            hint: hit.location.clone(),
+            a11y_key: Some(format!("{}:{}", hit.pane_id, hit.abs_row)),
+            enabled: true,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    PickerList {
+        status: None,
+        card_scale: 1.0,
+        selected: selected.min(rows.len() - 1),
+        rows,
+        footer: None,
+    }
+}
+
 pub(super) fn layout_picker_list(
     query: &str,
     selected: usize,
@@ -1786,6 +2007,11 @@ pub(super) fn open_picker_list(
             card_scale: scale,
             ..layout_picker_list(query, *selected, &ws.layout_picker_entries, tr)
         })
+    } else if let Some((query, selected)) = &ws.global_search_input {
+        Some(PickerList {
+            card_scale: scale,
+            ..global_search_picker_list(query, *selected, &ws.global_search_hits, tr)
+        })
     } else {
         ssh_picker_list_for(ws, cfg, tr)
     }
@@ -1867,7 +2093,8 @@ fn picker_pointer_select_limit(ws: &WindowState, cfg: &Config) -> usize {
         Some((query, _))
             if ws.palette_input.is_none()
                 && ws.theme_picker_input.is_none()
-                && ws.layout_picker_input.is_none() =>
+                && ws.layout_picker_input.is_none()
+                && ws.global_search_input.is_none() =>
         {
             ssh_wheel_limit(&ssh_rows(query, &cfg.ssh_hosts, &ws.ssh_imported))
         }
@@ -1938,6 +2165,8 @@ fn set_picker_selection(ws: &mut WindowState, menu: &ContextMenu, row: usize) ->
     } else if let Some(state) = ws.theme_picker_input.as_mut() {
         &mut state.selected
     } else if let Some((_, selected)) = ws.layout_picker_input.as_mut() {
+        selected
+    } else if let Some((_, selected)) = ws.global_search_input.as_mut() {
         selected
     } else if let Some((_, selected)) = ws.ssh_input.as_mut() {
         selected
@@ -2163,6 +2392,7 @@ pub(super) fn apply_picker_pointer(
     if ws.palette_input.is_none()
         && ws.theme_picker_input.is_none()
         && ws.layout_picker_input.is_none()
+        && ws.global_search_input.is_none()
         && ws.ssh_input.is_none()
     {
         return false;
@@ -2397,6 +2627,8 @@ impl App {
                 self.theme_picker_key(ws, &key, None);
             } else if ws.layout_picker_input.is_some() {
                 self.layout_picker_key(ws, &key, None);
+            } else if ws.global_search_input.is_some() {
+                self.global_search_key(ws, &key, None);
             } else if ws.ssh_input.is_some() {
                 self.ssh_key(ws, &key, None);
             }

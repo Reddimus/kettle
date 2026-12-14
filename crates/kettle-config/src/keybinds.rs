@@ -590,6 +590,7 @@ pub enum Action {
     DecreaseFontSize,
     ResetFontSize,
     StartSearch,
+    StartGlobalSearch,
     ToggleSearchRegex,
     ToggleBroadcastAll,
     ToggleBroadcastOff,
@@ -988,6 +989,8 @@ pub fn action_names() -> Vec<&'static str> {
         "toggle_search_regex",
         "start_search",
         "search",
+        "start_global_search",
+        "global_search",
         "broadcast_all",
         "group_all",
         "broadcast_tab",
@@ -1338,6 +1341,7 @@ impl Action {
             "decrease_font_size" | "zoom_out" => DecreaseFontSize,
             "reset_font_size" | "zoom_normal" => ResetFontSize,
             "start_search" | "search" => StartSearch,
+            "start_global_search" | "global_search" => StartGlobalSearch,
             "toggle_search_regex" => ToggleSearchRegex,
             // Terminator's `broadcast_all` is `set_groupsend('all')`
             // (terminal.py:2193-2195), which reaches EVERY terminal, not just
@@ -1794,6 +1798,7 @@ pub fn defaults_audit() -> (Bindings, Vec<Trigger>) {
     bind(cs, Char('c'), Copy);
     bind(cs, Char('v'), Paste);
     bind(cs, Char('f'), StartSearch);
+    bind(cs | a, Char('f'), StartGlobalSearch);
     // Ctrl+Alt with printable text is Windows AltGr composition.
     #[cfg(not(target_os = "macos"))]
     bind(a, Char('r'), ToggleSearchRegex);
@@ -1881,6 +1886,7 @@ pub fn defaults_audit() -> (Bindings, Vec<Trigger>) {
         bind(su, Char('d'), SplitRight);
         bind(sus, Char('d'), SplitDown);
         bind(su, Char('f'), StartSearch);
+        bind(sus, Char('f'), StartGlobalSearch);
         // Cmd+K clears the scrollback in Apple Terminal and iTerm2; the command
         // palette keeps its portable Ctrl+Shift+K and gains Shift+Cmd+P, the
         // chord every VS Code user already has in their fingers.

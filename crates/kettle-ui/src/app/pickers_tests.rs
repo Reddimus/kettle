@@ -2635,3 +2635,38 @@ fn palette_enter_runs_the_highlighted_row_past_the_end() {
     );
     assert_eq!(super::palette_enter_action("qqzzxx", 3, &entries, &tr), None);
 }
+
+#[test]
+fn global_search_picker_list_and_snippet_trim_cover_empty_missing_and_hits() {
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    let empty = super::global_search_picker_list("", 0, &[], &tr);
+    assert_eq!(empty.rows.len(), 1);
+    assert!(!empty.rows[0].enabled);
+
+    let missing = super::global_search_picker_list("needle", 0, &[], &tr);
+    assert_eq!(missing.rows.len(), 1);
+    assert!(!missing.rows[0].enabled);
+    assert_eq!(missing.rows[0].label, "No matches in this window");
+
+    let hits = vec![
+        crate::window_state::GlobalSearchHit {
+            tab_idx: 0,
+            pane_id: 1,
+            abs_row: 12,
+            location: "Tab 1 · #1 logs".into(),
+            snippet: "error: connection timeout".into(),
+        },
+        crate::window_state::GlobalSearchHit {
+            tab_idx: 1,
+            pane_id: 2,
+            abs_row: 4,
+            location: "Tab 2 · api".into(),
+            snippet: "retry timeout reached".into(),
+        },
+    ];
+    let list = super::global_search_picker_list("timeout", 9, &hits, &tr);
+    assert_eq!(list.rows.len(), 2);
+    assert_eq!(list.selected, 1, "selection clamps to last hit");
+    assert_eq!(list.rows[0].hint, "Tab 1 · #1 logs");
+    assert!(list.rows[0].enabled && list.rows[1].enabled);
+}

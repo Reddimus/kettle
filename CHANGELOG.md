@@ -15,6 +15,17 @@ condensed to user-visible changes; for the full original notes, run
   BMP, GIF, and APNG), with drag-and-drop onto the Background page, Reset/Clear
   support, inline decode-error feedback, and automatic fallback to inline path
   editing (`Shift+Enter` or portal-less sessions).
+- **Find Across Splits & Tabs** (`Cmd+Shift+F` on macOS, `Ctrl+Alt+Shift+F`
+  everywhere, Command Palette, and macOS Edit menu) searches across every split
+  and tab in the active window (current tab first), carries over any active Find
+  query, and jumps directly to the matching pane and row.
+- **Inline tab and pane title editing:** renaming a tab or pane now edits inline
+  inside its tab or pane titlebar when visible and wide enough, falling back to
+  the full-width top bar when narrow or hidden.
+- **Live cursor preview in Settings:** **Settings → Appearance** now shows a
+  live two-cell focused/unfocused cursor preview pill and lets the terminal
+  cursor behind Settings update shape, blink, and unfocused style live as you
+  adjust cursor preferences.
 
 ### Changed
 
@@ -53,6 +64,20 @@ condensed to user-visible changes; for the full original notes, run
   `sched_setaffinity` to the calling process; OSC 9;9 rejects `..` traversal
   and invalid WSL share names; and OSC 7 host matching handles short vs.
   qualified local hostnames symmetrically while refusing distinct domains.
+- **Prompt navigation, selection, SSH launcher, and window sizing:**
+  - `Previous Prompt` / `Next Prompt` now preserve prompt marks across column
+    reflows (splits and resizes), step through on-screen prompts without
+    sticking at the bottom, avoid false Zsh startup opt-outs on words containing
+    `rcs` or trailing `#` comments in `/etc/zshenv`, and appear in the macOS
+    Edit menu (`Cmd+Up` / `Cmd+Down`).
+  - `Shift+Home`, `Shift+End`, and `Select All` now honor `copy-on-select`.
+  - SSH Launcher now follows bounded `~/.ssh/config` `Include` directives
+    (tilde, relative, and glob patterns with cycle/depth guards) and surfaces a
+    clear status message when `~/.ssh/config` is skipped for permissions or
+    read errors instead of showing a silent empty list.
+  - Non-quick windows now enforce a minimum inner size (`320×200`, widening for
+    vertical tab bars) with defensive chrome clamping so tiny windows cannot
+    overlap titlebar controls or collapse Settings.
 - **Media & configuration:** Animated-image probing now guards decoder header
   reads, refuses still WebP and over-duration animations early, keeps video
   playing when audio fails mid-playback, avoids misclassifying UTF-8 SVG,

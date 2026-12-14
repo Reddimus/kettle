@@ -1140,6 +1140,9 @@ impl App {
                 ws.layout_picker_input = Some((Default::default(), 0));
                 reset_picker_view(ws);
             }
+            Action::StartGlobalSearch => {
+                self.open_global_search(ws);
+            }
             Action::OpenThemePicker => self.open_theme_picker(ws),
             Action::OpenMediaShelf => self.open_media_shelf(ws),
             Action::PreviewClipboardPath => self.preview_copied_file(ws),

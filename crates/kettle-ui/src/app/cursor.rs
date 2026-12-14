@@ -11,6 +11,7 @@ pub(super) fn modal_holds_cursor_steady(ws: &WindowState) -> bool {
     ws.ssh_input.is_some()
         || ws.palette_input.is_some()
         || ws.layout_picker_input.is_some()
+        || ws.global_search_input.is_some()
         || ws.theme_picker_input.is_some()
         || ws.hint_state.is_some()
         || ws.search.open
