@@ -631,6 +631,7 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::path::PathBuf;
         use std::sync::Mutex;
         use zbus::object_server::SignalEmitter;
 
@@ -692,17 +693,9 @@ mod linux {
         }
 
         fn run_mock(mode: MockMode) -> FilePickerResult {
-            let Some(bus) = crate::test_bus::SessionBus::start() else {
-                // Skip gracefully on systems without dbus-daemon.
-                return match mode {
-                    MockMode::Select(uri) => parse_portal_file_uri(&uri)
-                        .map_or(FilePickerResult::Cancelled, FilePickerResult::Selected),
-                    MockMode::Cancel => FilePickerResult::Cancelled,
-                    MockMode::Unsupported => FilePickerResult::Unavailable,
-                };
-            };
+            let bus = crate::test_bus::Bus::start();
             future::block_on(async {
-                let server = zbus::connection::Builder::address(bus.address())
+                let server = zbus::connection::Builder::address(bus.address.as_str())
                     .unwrap()
                     .name(DEST)
                     .unwrap()
@@ -717,7 +710,7 @@ mod linux {
                     .await
                     .unwrap();
                 let client = crate::dbus_bound::connect(
-                    Some(bus.address()),
+                    Some(bus.address.as_str()),
                     crate::dbus_bound::Options {
                         max_queued: Some(16),
                         method_timeout: Some(Duration::from_secs(2)),
@@ -825,7 +818,12 @@ mod windows_impl {
         };
         let title_w = wide_nul(OsStr::new(&request.title));
         let img_label_w = wide_nul(OsStr::new(&request.filter_images_label));
-        let img_spec_w = wide_nul(OsStr::new("*.png;*.apng;*.jpg;*.jpeg;*.webp;*.gif;*.bmp"));
+        let img_spec = super::IMAGE_EXTENSIONS
+            .iter()
+            .map(|ext| format!("*.{ext}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let img_spec_w = wide_nul(OsStr::new(&img_spec));
         let all_label_w = wide_nul(OsStr::new(&request.filter_all_label));
         let all_spec_w = wide_nul(OsStr::new("*.*"));
         let filters = [
