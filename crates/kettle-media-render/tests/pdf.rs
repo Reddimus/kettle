@@ -1,6 +1,6 @@
 //! PDF pages through the renderer, with documents written here, so their
 //! provenance is this file, and upstream hayro's regression file for the
-//! vendored parser fix (see `fixtures/pdf/README.md`).
+//! nested object stream rejection (see `fixtures/pdf/README.md`).
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::time::{Duration, Instant};

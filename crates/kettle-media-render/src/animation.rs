@@ -92,6 +92,9 @@ pub(crate) fn frames(
     } else {
         elapsed_ms.round() as u64
     };
+    if duration_ms > kettle_media::MAX_VIDEO_DURATION_MS {
+        return Err(FailureCode::RenderResource);
+    }
     let times = sample_times(duration_ms, stills);
     // The frame showing at each time: the last whose start is not after it.
     let shown: Vec<usize> = times
@@ -174,31 +177,36 @@ fn limits() -> Limits {
     limits
 }
 
-/// The animation's canvas and codec, before any frame is decoded. A PNG
-/// that does not animate is no animation.
+/// The animation's canvas and codec, before any frame is decoded. A PNG or
+/// WebP that does not animate is no animation.
 fn describe(format: ImageFormat, bytes: &[u8]) -> Result<(u32, u32, VideoCodec), FailureCode> {
-    let (dimensions, codec) = match format {
-        ImageFormat::Gif => {
-            let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(decode_failure)?;
-            decoder.set_limits(limits()).map_err(decode_failure)?;
-            (decoder.dimensions(), VideoCodec::Gif)
-        }
-        ImageFormat::Png => {
-            let decoder =
-                PngDecoder::with_limits(Cursor::new(bytes), limits()).map_err(decode_failure)?;
-            if !decoder.is_apng().map_err(decode_failure)? {
-                return Err(FailureCode::UnsupportedMedia);
+    crate::guarded(FailureCode::RenderParse, || {
+        let (dimensions, codec) = match format {
+            ImageFormat::Gif => {
+                let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(decode_failure)?;
+                decoder.set_limits(limits()).map_err(decode_failure)?;
+                (decoder.dimensions(), VideoCodec::Gif)
             }
-            (decoder.dimensions(), VideoCodec::Apng)
-        }
-        ImageFormat::WebP => {
-            let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(decode_failure)?;
-            decoder.set_limits(limits()).map_err(decode_failure)?;
-            (decoder.dimensions(), VideoCodec::WebP)
-        }
-        _ => return Err(FailureCode::UnsupportedMedia),
-    };
-    Ok((dimensions.0, dimensions.1, codec))
+            ImageFormat::Png => {
+                let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits())
+                    .map_err(decode_failure)?;
+                if !decoder.is_apng().map_err(decode_failure)? {
+                    return Err(FailureCode::UnsupportedMedia);
+                }
+                (decoder.dimensions(), VideoCodec::Apng)
+            }
+            ImageFormat::WebP => {
+                let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(decode_failure)?;
+                decoder.set_limits(limits()).map_err(decode_failure)?;
+                if !decoder.has_animation() {
+                    return Err(FailureCode::UnsupportedMedia);
+                }
+                (decoder.dimensions(), VideoCodec::WebP)
+            }
+            _ => return Err(FailureCode::UnsupportedMedia),
+        };
+        Ok((dimensions.0, dimensions.1, codec))
+    })
 }
 
 /// The animation's frames, composited onto its canvas, one at a time.
@@ -523,6 +531,30 @@ mod tests {
         assert_eq!(
             frames(&still, &sheet(1), later()).unwrap_err(),
             FailureCode::UnsupportedMedia
+        );
+        let mut still_webp = Vec::new();
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba(RED)))
+            .write_to(&mut Cursor::new(&mut still_webp), ImageFormat::WebP)
+            .unwrap();
+        assert_eq!(
+            frames(&still_webp, &sheet(1), later()).unwrap_err(),
+            FailureCode::UnsupportedMedia
+        );
+        // Duration past MAX_VIDEO_DURATION_MS is refused right after Pass 1.
+        let mut overlong = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut overlong, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_animated(484, 0).unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            for _ in 0..484 {
+                writer.set_frame_delay(u16::MAX, 1).unwrap();
+                writer.write_image_data(&RED).unwrap();
+            }
+        }
+        assert_eq!(
+            frames(&overlong, &sheet(2), later()).unwrap_err(),
+            FailureCode::RenderResource
         );
         let bytes = gif(&[(RED, 100), (GREEN, 100)]);
         assert_eq!(

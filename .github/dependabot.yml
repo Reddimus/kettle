@@ -53,6 +53,7 @@ updates:
           - "xmlwriter"
           - "skrifa"
           - "unicode-script"
+          - "unicode-linebreak"
           - "simplecss"
       # Bundle non-breaking bumps so a slow review week doesn't pile up
       # 15 PRs. Major bumps stay on their own so we can weigh each one.
@@ -73,6 +74,7 @@ updates:
           - "xmlwriter"
           - "skrifa"
           - "unicode-script"
+          - "unicode-linebreak"
           - "simplecss"
         update-types:
           - patch

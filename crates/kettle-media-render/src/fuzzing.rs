@@ -11,16 +11,31 @@
 use std::cell::Cell;
 
 use kettle_media::wire::{self, Direction, Frame};
-use kettle_media::{Canvas, Job, JobKind, MediaKind, Source, Target, Theme};
+use kettle_media::{
+    Canvas, Job, JobKind, MediaKind, Source, StillsLayout, Target, Theme, ThumbnailOf, VideoStills,
+};
 
 /// What a case's first byte picks.
-const KINDS: [JobKind; 6] = [
+const KINDS: [JobKind; 8] = [
     JobKind::Auto,
     JobKind::Raster,
     JobKind::Svg,
     JobKind::Mermaid,
     JobKind::MarkdownDiagrams { index: 0 },
     JobKind::PdfPage { index: 0 },
+    JobKind::VideoStills(VideoStills {
+        count: 1,
+        max_edge: EDGE,
+        start_s: 0.0,
+        end_s: None,
+        at_s: Some(0.0),
+        layout: StillsLayout::Poster,
+    }),
+    JobKind::CachedThumbnail(ThumbnailOf {
+        uri_sha256: [0x11; 32],
+        mtime_seconds: 1_700_000_000,
+        mtime_nanos: 0,
+    }),
 ];
 /// The PDF pages a `pdf` case's first byte picks among.
 const PDF_PAGES: u32 = 4;
@@ -108,11 +123,12 @@ fn check(kind: JobKind, bytes: &[u8]) {
         return;
     };
     let asked = match kind {
-        JobKind::Raster => Some(MediaKind::Raster),
+        JobKind::Raster | JobKind::CachedThumbnail(_) => Some(MediaKind::Raster),
         JobKind::Svg => Some(MediaKind::Svg),
         JobKind::Mermaid => Some(MediaKind::Mermaid),
         JobKind::MarkdownDiagrams { .. } => Some(MediaKind::Markdown),
         JobKind::PdfPage { .. } => Some(MediaKind::Pdf),
+        JobKind::VideoStills(_) => Some(MediaKind::Video),
         _ => None,
     };
     if let Some(asked) = asked {
@@ -179,6 +195,8 @@ mod tests {
         const MERMAID: usize = 3;
         const MARKDOWN: usize = 4;
         const PDF: usize = 5;
+        const VIDEO_STILLS: usize = 6;
+        const THUMBNAIL: usize = 7;
         let mut seeds = Vec::new();
         for format in [
             ImageFormat::Png,
@@ -188,8 +206,18 @@ mod tests {
             ImageFormat::Bmp,
             ImageFormat::Tiff,
         ] {
-            seeds_for(&[AUTO, RASTER], &picture(format, 12, 8), &mut seeds);
+            let kinds: &[usize] = match format {
+                ImageFormat::Png => &[AUTO, RASTER, THUMBNAIL],
+                ImageFormat::Gif => &[AUTO, RASTER, VIDEO_STILLS],
+                _ => &[AUTO, RASTER],
+            };
+            seeds_for(kinds, &picture(format, 12, 8), &mut seeds);
         }
+        seeds_for(
+            &[VIDEO_STILLS],
+            include_bytes!("../tests/fixtures/stills/anim.webp"),
+            &mut seeds,
+        );
         // Wider and taller than the box, so each is scaled to fit.
         for (width, height) in [(96, 80), (50, 100)] {
             let large = picture(ImageFormat::Png, width, height);
@@ -304,7 +332,7 @@ mod tests {
 
     /// PDFs for the sweeps: paths, text in a standard font, a gradient-free
     /// clip and transform, several pages, and upstream's nested object
-    /// streams, which the vendored parser refuses.
+    /// streams, which hayro-syntax refuses.
     fn pdf_seeds() -> Vec<Vec<u8>> {
         vec![
             document(&["1 0 0 rg 0 0 100 100 re f"]),

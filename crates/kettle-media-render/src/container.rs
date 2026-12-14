@@ -195,7 +195,7 @@ fn webp(bytes: &[u8]) -> Result<(), FailureCode> {
             _ => {}
         }
     }
-    // `image-webp` 0.2.4 advances `read_frame()` by unrounded `anmf_size + 8`
+    // `image-webp` 0.2.x advances `read_frame()` by unrounded `anmf_size + 8`
     // rather than the RIFF even-padded size. When any `ANMF` has an odd size,
     // check the unrounded chain too so a frame hidden at the unpadded offset
     // cannot bypass `frame()`.

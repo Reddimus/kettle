@@ -35,15 +35,13 @@ pub(crate) fn render(
 ) -> Result<(MediaKind, Rendered), FailureCode> {
     let held = source::hold(&job.source, MAX_VIDEO_PREFIX_BYTES)?;
     let image = raster::recognized(held.prefix()).is_some();
-    // A PDF is read whole under its own cap, and only in a confined worker;
-    // its first page is shown.
-    if !image && pdf::is_pdf(held.prefix()) {
-        on_kind(MediaKind::Pdf);
-        if !means.confined {
-            return Err(FailureCode::SandboxUnavailable);
-        }
-        let snapshot = held.snapshot(MAX_PDF_BYTES)?;
-        return pdf::render_loaded(job, snapshot, 0).map(|rendered| (MediaKind::Pdf, rendered));
+    let is_pdf = !image && pdf::is_pdf(held.prefix());
+    // A PDF whose header begins at byte 0 (or whose size exceeds the non-PDF
+    // Auto cap) is read whole under its own cap in a confined worker; a `%PDF-`
+    // substring past byte 0 may appear inside UTF-8 SVG, Markdown, or Mermaid.
+    if is_pdf && (held.prefix().starts_with(b"%PDF-") || held.size() > job.kind.input_cap() as u64)
+    {
+        return render_auto_pdf(job, &held, on_kind, means);
     }
     // A HEIF or AVIF still is drawn by this platform's own decoder, only in
     // a confined worker. Its kind is in the reply alone: reported as a raster
@@ -68,7 +66,29 @@ pub(crate) fn render(
             .map(|rendered| (MediaKind::Video, rendered));
     }
     let snapshot = held.snapshot(job.kind.input_cap())?;
-    render_loaded(job, &snapshot, on_kind)
+    let mut reported_kind = false;
+    let result = render_loaded(job, &snapshot, &mut |kind| {
+        reported_kind = true;
+        on_kind(kind);
+    });
+    if result.is_err() && is_pdf && !reported_kind {
+        return render_auto_pdf(job, &held, on_kind, means);
+    }
+    result
+}
+
+fn render_auto_pdf(
+    job: &Job,
+    held: &source::Held<'_>,
+    on_kind: &mut impl FnMut(MediaKind),
+    means: Means<'_>,
+) -> Result<(MediaKind, Rendered), FailureCode> {
+    on_kind(MediaKind::Pdf);
+    if !means.confined {
+        return Err(FailureCode::SandboxUnavailable);
+    }
+    let snapshot = held.snapshot(MAX_PDF_BYTES)?;
+    pdf::render_loaded(job, snapshot, 0).map(|rendered| (MediaKind::Pdf, rendered))
 }
 
 fn render_loaded(
@@ -1037,5 +1057,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kind, MediaKind::Video);
+    }
+
+    #[test]
+    fn text_formats_mentioning_pdf_header_past_byte_zero_are_not_misclassified_as_pdf() {
+        let auto_job = |bytes: &[u8]| Job {
+            kind: JobKind::Auto,
+            source: Source::Bytes(bytes.to_vec()),
+            theme: Theme {
+                background: [16, 16, 16, 255],
+                foreground: [235, 235, 235, 255],
+                palette: [[128, 128, 128, 255]; 16],
+                accent: [64, 128, 255, 255],
+                is_dark: true,
+            },
+            canvas: Canvas::Theme,
+            target: Target {
+                width: 64,
+                height: 64,
+                scale: 1.0,
+                crop: None,
+            },
+            fallback_fonts: Vec::new(),
+        };
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#c33"/><title>%PDF-1.7</title></svg>"##;
+        let (kind, _) = render(&auto_job(svg), &mut |_| {}, crate::Means::default()).unwrap();
+        assert_eq!(kind, MediaKind::Svg);
+
+        let markdown = b"# Header notes\n\nStarts with `%PDF-1.7`.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n";
+        let (kind, _) = render(&auto_job(markdown), &mut |_| {}, crate::Means::default()).unwrap();
+        assert_eq!(kind, MediaKind::Markdown);
+
+        // Non-text preamble before `%PDF-1.7` still falls back to PDF (requesting confinement).
+        let prefixed_pdf = b"preamble\n%PDF-1.7\n";
+        let mut saw = None;
+        let err = render(
+            &auto_job(prefixed_pdf),
+            &mut |k| saw = Some(k),
+            crate::Means::default(),
+        )
+        .unwrap_err();
+        assert_eq!(saw, Some(MediaKind::Pdf));
+        assert_eq!(err, FailureCode::SandboxUnavailable);
     }
 }
