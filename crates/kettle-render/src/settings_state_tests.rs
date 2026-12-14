@@ -61,6 +61,32 @@ fn a_search_marks_no_category_as_open() {
     assert!(!source.contains("layout.category_rects.get(set.active_category)"));
 }
 
+#[test]
+fn hovered_value_and_text_chips_compute_contrast_against_pressable_well() {
+    let theme = kettle_config::Theme::by_name("Kettle Day");
+    let mut colors = chrome::Colors::default();
+    let palette = settings_colors(&theme, theme.accent, true, &mut colors);
+    let expected = colors.text(
+        theme.foreground,
+        super::settings::settings_pressable(palette.well),
+    );
+    for control in [SettingsControl::Value, SettingsControl::Text] {
+        let mut set = panel("");
+        set.rows[0].control = control;
+        set.hover = Some(SettingsHover::Value(0));
+        assert_eq!(
+            settings_text_color(
+                &set,
+                SettingsTextKind::Value(0),
+                &palette,
+                &theme,
+                &mut colors
+            ),
+            expected
+        );
+    }
+}
+
 /// The focused row's fill, and the open category's, stand out from the
 /// panel by 1.3:1 in every bundled theme, light and dark, in both blend
 /// modes and with the theme's, a palette and a GNOME desktop's accent, so

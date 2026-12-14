@@ -1701,16 +1701,16 @@ pub(crate) fn settings_text_color(
     // chips are filled with the panel, or a well, moved for the pointer over
     // a choice or Reset.
     let surface = match kind {
-        SettingsTextKind::Value(_)
-            if matches!(row.control, SettingsControl::Value | SettingsControl::Text) =>
-        {
-            palette.well
-        }
         SettingsTextKind::Value(_) if set.hover == Some(SettingsHover::Choice(index)) => {
             settings_pressable(bg)
         }
         SettingsTextKind::Value(_) if !switch && set.hover == Some(SettingsHover::Value(index)) => {
             settings_pressable(palette.well)
+        }
+        SettingsTextKind::Value(_)
+            if matches!(row.control, SettingsControl::Value | SettingsControl::Text) =>
+        {
+            palette.well
         }
         SettingsTextKind::Reset(_) if set.hover == Some(SettingsHover::Reset(index)) => {
             settings_pressable(bg)
