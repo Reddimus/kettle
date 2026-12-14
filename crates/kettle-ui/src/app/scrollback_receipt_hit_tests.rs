@@ -208,6 +208,7 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
         completion: None,
         cell: (8.0, 16.0),
         text_cell: (8.0, 16.0),
+        scale: 1.0,
     }
 }
 

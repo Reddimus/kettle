@@ -606,8 +606,12 @@ impl App {
             children.push(ACCESSIBILITY_COMPLETION_CONTAINER_ID);
             nodes.push((ACCESSIBILITY_COMPLETION_CONTAINER_ID, list));
         }
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(1.0, |window| window.scale_factor() as f32);
         if let Some(receipt) = overlay.media_paste_receipt.as_ref()
-            && let Some(geometry) = kettle_render::notification_geometry_with_notices(
+            && let Some(geometry) = kettle_render::notification_geometry_with_notices_scaled(
                 overlay.update_toast.as_ref().map(|toast| toast.geometry),
                 &overlay.notices,
                 Some(receipt),
@@ -615,6 +619,7 @@ impl App {
                 self.menu_cell(ws),
                 self.overlay_text_cell_width(ws),
                 self.overlay_text_line_height(ws),
+                scale,
             )
             .receipt
         {
@@ -1082,7 +1087,11 @@ impl App {
             }
             receipt.remote.hash(&mut hasher);
             receipt.expanded.hash(&mut hasher);
-            if let Some(geometry) = kettle_render::notification_geometry_with_notices(
+            let scale = ws
+                .window
+                .as_ref()
+                .map_or(1.0, |window| window.scale_factor() as f32);
+            if let Some(geometry) = kettle_render::notification_geometry_with_notices_scaled(
                 overlay.update_toast.as_ref().map(|toast| toast.geometry),
                 &overlay.notices,
                 Some(receipt),
@@ -1090,6 +1099,7 @@ impl App {
                 self.menu_cell(ws),
                 self.overlay_text_cell_width(ws),
                 self.overlay_text_line_height(ws),
+                scale,
             )
             .receipt
             {

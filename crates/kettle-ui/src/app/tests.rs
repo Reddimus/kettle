@@ -248,6 +248,7 @@ fn wait_for_pane_screen(mux: &Mux, pane: u64, done: impl Fn(&str, usize) -> bool
 
 pub(super) fn test_lane_panel() -> kettle_render::MediaLanePanel {
     kettle_render::MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -264,6 +265,7 @@ pub(super) fn test_lane_panel() -> kettle_render::MediaLanePanel {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (2, 3),

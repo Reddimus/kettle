@@ -13,6 +13,7 @@
 //! (they receive `ws: &mut WindowState`) without aliasing the map.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use winit::dpi::PhysicalPosition;
 use winit::event::ElementState;
@@ -1429,6 +1430,8 @@ pub(crate) struct WindowState {
     pub(crate) lane_wheel: crate::input::WheelAccum,
     /// A press on a lane's rendered item, until its release.
     pub(crate) lane_drag: Option<LaneDrag>,
+    /// Last click inside a rendered lane/viewer canvas for double-click Fit <-> 200% zoom.
+    pub(crate) lane_last_click: Option<(Instant, u64, f32, f32)>,
     /// A press on a lane's edge, until its release.
     pub(crate) lane_resize: Option<LaneResize>,
     /// The preview lane holding the keyboard (`focus_preview`), if one is.
@@ -2273,6 +2276,7 @@ impl WindowState {
             wheel: crate::input::WheelAccum::default(),
             lane_wheel: crate::input::WheelAccum::default(),
             lane_drag: None,
+            lane_last_click: None,
             lane_resize: None,
             preview_focus: None,
             preview_overlay: None,

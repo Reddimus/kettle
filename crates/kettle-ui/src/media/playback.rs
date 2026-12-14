@@ -159,7 +159,7 @@ pub(crate) struct LanePlayback {
     /// least recently gives its session way first.
     pub touched: Instant,
     /// Deadline until the transient center play-feedback flash clears.
-    play_feedback_until: Option<Instant>,
+    play_feedback: Option<(Button, Instant)>,
 }
 
 impl std::fmt::Debug for LanePlayback {
@@ -207,7 +207,7 @@ impl LanePlayback {
             ended: false,
             failure: None,
             touched: now,
-            play_feedback_until: None,
+            play_feedback: None,
         };
         playback.reopen(session, start_ms, play, now);
         playback
@@ -238,27 +238,30 @@ impl LanePlayback {
         self.ended = false;
         self.failure = None;
         self.touched = now;
-        self.play_feedback_until = play.then(|| now + PLAY_FEEDBACK_DURATION);
+        self.play_feedback = play.then(|| (Button::Play, now + PLAY_FEEDBACK_DURATION));
     }
 
+    pub(crate) fn play_feedback_kind(&self, now: Instant) -> Option<Button> {
+        self.play_feedback
+            .filter(|&(_, until)| now < until)
+            .map(|(kind, _)| kind)
+    }
+
+    #[cfg(test)]
     pub(crate) fn play_feedback_active(&self, now: Instant) -> bool {
-        self.wants_play && self.play_feedback_until.is_some_and(|until| now < until)
+        self.play_feedback_kind(now).is_some()
     }
 
-    /// Poll the 600ms center play-feedback flash. Returns `(expired_now, next_wait)`.
+    /// Poll the 600ms center play/pause feedback flash. Returns `(expired_now, next_wait)`.
     pub(crate) fn poll_play_feedback(
         &mut self,
         now: Instant,
     ) -> (bool, Option<std::time::Duration>) {
-        let Some(until) = self.play_feedback_until else {
+        let Some((_, until)) = self.play_feedback else {
             return (false, None);
         };
-        if !self.wants_play {
-            self.play_feedback_until = None;
-            return (false, None);
-        }
         if now >= until {
-            self.play_feedback_until = None;
+            self.play_feedback = None;
             (true, None)
         } else {
             (
@@ -376,14 +379,14 @@ impl LanePlayback {
             Some(session) if self.wants_play => {
                 session.pause();
                 self.wants_play = false;
-                self.play_feedback_until = None;
+                self.play_feedback = Some((Button::Pause, now + PLAY_FEEDBACK_DURATION));
                 Toggled::Done
             }
             Some(session) => {
                 if !self.hidden {
                     session.play();
                     self.wants_play = true;
-                    self.play_feedback_until = Some(now + PLAY_FEEDBACK_DURATION);
+                    self.play_feedback = Some((Button::Play, now + PLAY_FEEDBACK_DURATION));
                 }
                 Toggled::Done
             }
@@ -452,7 +455,7 @@ impl LanePlayback {
     pub(crate) fn park(&mut self) {
         self.session = None;
         self.wants_play = false;
-        self.play_feedback_until = None;
+        self.play_feedback = None;
     }
 
     /// Pause the session once the lane cannot be seen. It stays paused when
@@ -465,7 +468,7 @@ impl LanePlayback {
         self.hidden = hidden;
         if hidden && self.wants_play {
             self.wants_play = false;
-            self.play_feedback_until = None;
+            self.play_feedback = None;
             if let Some(session) = self.session.as_deref() {
                 session.pause();
             }
@@ -1040,6 +1043,7 @@ mod tests {
         let now = Instant::now();
         let (session, _) = stand();
         let mut playback = LanePlayback::new(1, 2, 9000, session, 0, true, now);
+        assert_eq!(playback.play_feedback_kind(now), Some(Button::Play));
         assert!(playback.play_feedback_active(now));
         assert_eq!(
             playback.poll_play_feedback(now + std::time::Duration::from_millis(200)),
@@ -1054,6 +1058,18 @@ mod tests {
         assert_eq!(
             playback.poll_play_feedback(now + PLAY_FEEDBACK_DURATION),
             (false, None)
+        );
+        // Pausing flashes a 600ms Pause glyph as well.
+        let paused_at = now + PLAY_FEEDBACK_DURATION + std::time::Duration::from_millis(10);
+        assert_eq!(playback.toggle(paused_at), Toggled::Done);
+        assert_eq!(playback.play_feedback_kind(paused_at), Some(Button::Pause));
+        assert_eq!(
+            playback.poll_play_feedback(paused_at + PLAY_FEEDBACK_DURATION),
+            (true, None)
+        );
+        assert_eq!(
+            playback.play_feedback_kind(paused_at + PLAY_FEEDBACK_DURATION),
+            None
         );
     }
 }

@@ -17,34 +17,6 @@ use glyphon::{
 
 use crate::Rect4;
 
-/// Cover the window outside its viewer, after terminal and lane images.
-pub(crate) fn viewer_backdrop(viewer: Rect4, surface: (f32, f32)) -> Option<[Rect4; 4]> {
-    let (x, y, width, height) = viewer;
-    let (sw, sh) = surface;
-    let right = x + width;
-    let bottom = y + height;
-    if ![x, y, width, height, sw, sh, right, bottom]
-        .into_iter()
-        .all(f32::is_finite)
-        || x < 0.0
-        || y < 0.0
-        || width <= 0.0
-        || height <= 0.0
-        || sw <= 0.0
-        || sh <= 0.0
-        || right > sw
-        || bottom > sh
-    {
-        return None;
-    }
-    Some([
-        (0.0, 0.0, sw, y),
-        (0.0, y, x, height),
-        (right, y, sw - right, height),
-        (0.0, bottom, sw, sh - bottom),
-    ])
-}
-
 /// What shows behind the image's transparent pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaCanvas {
@@ -159,6 +131,8 @@ impl std::fmt::Debug for MediaLaneTile {
 pub struct MediaLanePanel {
     /// A centered viewer's header action, localized; lanes use collapse.
     pub pin_label: Option<String>,
+    /// Whether this pinned lane currently holds keyboard focus.
+    pub focused: bool,
     pub focused_control: Option<Rect4>,
     /// The pane the lane belongs to, which keys its retained text.
     pub pane: u64,
@@ -233,6 +207,8 @@ pub struct MediaLaneSender {
     pub program: Option<std::ops::Range<usize>>,
     /// The byte range of who signed the program, when it names them.
     pub signer: Option<std::ops::Range<usize>>,
+    /// True when provenance is unverified and should render with warning contrast.
+    pub unverified: bool,
 }
 
 impl MediaLaneSender {
@@ -305,6 +281,8 @@ pub struct MediaLaneGeometry {
     /// buttons' taller pointer targets. The detail line's is empty without
     /// page buttons.
     pub chip_lines: [(f32, f32); 2],
+    /// Display scale recorded for visual chip inset computation.
+    pub(crate) scale: f32,
     pub pinning: bool,
     /// The lane.
     pub rect: Rect4,
@@ -548,10 +526,16 @@ impl MediaLaneGeometry {
 }
 
 impl MediaLaneGeometry {
-    /// The chip drawn behind `button`'s glyph: the line its row's text is
-    /// drawn on (the one through the button's middle), across the button,
-    /// which as a pointer target may reach above and below it.
+    /// The visual chip drawn behind `button`'s glyph: the line its row's text
+    /// is drawn on, inset horizontally so adjacent chips stay visually distinct
+    /// while their hit targets remain contiguous.
     pub(crate) fn chip(&self, button: Rect4) -> Rect4 {
+        let inset = if button.2 >= 10.0 * self.scale {
+            (2.0 * self.scale).round().max(1.0)
+        } else {
+            0.0
+        };
+        let (x, w) = (button.0 + inset, (button.2 - 2.0 * inset).max(0.0));
         self.chip_lines
             .into_iter()
             .find(|&(top, height)| {
@@ -561,14 +545,9 @@ impl MediaLaneGeometry {
             .map_or_else(
                 || {
                     let height = self.chip_lines[0].1.min(button.3).max(0.0);
-                    (
-                        button.0,
-                        button.1 + (button.3 - height) / 2.0,
-                        button.2,
-                        height,
-                    )
+                    (x, button.1 + (button.3 - height) / 2.0, w, height)
                 },
-                |(top, height)| (button.0, top, button.2, height),
+                |(top, height)| (x, top, w, height),
             )
     }
 }
@@ -658,7 +637,7 @@ pub fn media_lane_geometry_scaled(
         return None;
     }
     let rect = lane.rect;
-    let pad = lane_pad(tw);
+    let base_pad = lane_pad(tw);
     let min_target = MIN_CONTROL_TARGET * scale;
     // A lane needs the room it always has: buttons three columns wide and
     // rows a line of text high. Where it has more, its buttons become full
@@ -668,17 +647,29 @@ pub fn media_lane_geometry_scaled(
         (crate::display_width(label).min(16) as f32 + 2.0).max(3.0) * tw
     });
     let header_width =
-        |button: f32, toggle: f32| button + toggle + MIN_TITLE_COLUMNS * tw + 2.0 * pad;
-    if rect.2 < header_width(3.0 * tw, narrow_toggle) || rect.3 < lh {
+        |button: f32, toggle: f32, p: f32| button + toggle + MIN_TITLE_COLUMNS * tw + 2.0 * p;
+    if rect.2 < header_width(3.0 * tw, narrow_toggle, base_pad) || rect.3 < lh {
         return None;
     }
     let (button, toggle_width) = {
         let wide = ((3.0 * tw).max(min_target), narrow_toggle.max(min_target));
-        if rect.2 >= header_width(wide.0, wide.1) {
+        if rect.2 >= header_width(wide.0, wide.1, base_pad) {
             wide
         } else {
             (3.0 * tw, narrow_toggle)
         }
+    };
+    // Floating viewers get slightly more breathing room when ample space exists,
+    // gracefully falling back to compact `base_pad` in tight panes.
+    let viewer_pad = (tw * 1.25).round().max(10.0 * scale);
+    let pad = if lane.pin_label.is_some()
+        && !lane.collapsed
+        && rect.3 >= 5.0 * lh + 4.0 * viewer_pad
+        && rect.2 >= header_width(button, toggle_width, viewer_pad)
+    {
+        viewer_pad
+    } else {
+        base_pad
     };
     // Header, detail, sender, a line of image and the hint, with padding
     // above, between the header block and the image, and below.
@@ -822,15 +813,20 @@ pub fn media_lane_geometry_scaled(
     } else {
         None
     };
-    let counter_width = (media_lane_counter(lane.position).chars().count() as f32 + 1.0) * tw;
-    let counter = take(counter_width, false).map_or((edge, text_y, 0.0, lh), |(x, _, width, _)| {
-        (x, text_y, width, lh)
-    });
+    let counter = if lane.position.1 > 1 {
+        let counter_width = (media_lane_counter(lane.position).chars().count() as f32 + 1.0) * tw;
+        take(counter_width, false).map_or((edge, text_y, 0.0, lh), |(x, _, width, _)| {
+            (x, text_y, width, lh)
+        })
+    } else {
+        (edge, text_y, 0.0, lh)
+    };
     let title = (left, text_y, (edge - pad - left).max(0.0), lh);
     let empty = (left, header_y, 0.0, 0.0);
     if !full {
         return Some(MediaLaneGeometry {
             chip_lines: [(text_y, lh), (0.0, 0.0)],
+            scale,
             pinning: lane.pin_label.is_some(),
             rect,
             title,
@@ -976,6 +972,7 @@ pub fn media_lane_geometry_scaled(
                 (0.0, 0.0)
             },
         ],
+        scale,
         pinning: lane.pin_label.is_some(),
         rect,
         title,
@@ -1235,9 +1232,9 @@ impl LaneText {
                 control(font_system, "▾"),
                 control(font_system, "▴"),
                 control(font_system, "×"),
-                control(font_system, "≡"),
-                control(font_system, "▣"),
-                control(font_system, "●"),
+                control(font_system, "{}"),
+                control(font_system, "◧"),
+                control(font_system, "◐"),
                 control(font_system, "⧉"),
                 control(font_system, "↻"),
                 control(font_system, "−"),
@@ -1287,7 +1284,11 @@ impl LaneText {
         geometry: &MediaLaneGeometry,
         glyph_width: f32,
     ) {
-        let counter = media_lane_counter(lane.position);
+        let counter = if lane.position.1 > 1 {
+            media_lane_counter(lane.position)
+        } else {
+            String::new()
+        };
         let page_counter = match (lane.page, geometry.page_counter) {
             (Some(page), Some(_)) => media_lane_counter(page),
             _ => String::new(),
@@ -1393,10 +1394,8 @@ impl LaneText {
         }
     }
 
-    /// The text areas to paint, in `label`, `description` and `emphasis`
-    /// colors. Control glyphs are centered in their cells by `glyph_width`;
-    /// disabled shelf and page controls at the first or last item, and the
-    /// sound button while muted, are in the description color.
+    /// The text areas to paint, using WCAG-checked colors for panel text,
+    /// sender provenance, and toolbar button chips.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn areas<'a>(
         &'a self,
@@ -1407,11 +1406,21 @@ impl LaneText {
         page: Option<(usize, usize)>,
         play: Option<MediaLanePlay>,
         sound: Option<MediaLaneSound>,
-        colors: (GColor, GColor, GColor),
+        is_fit: bool,
+        hovered: Option<MediaLaneHit>,
+        colors: LaneTextColors,
         glyph_width: f32,
         line_height: f32,
     ) -> Vec<TextArea<'a>> {
-        let (label, description, emphasis) = colors;
+        let LaneTextColors {
+            label,
+            description,
+            sender,
+            chip_emphasis,
+            chip_muted,
+            chip_hover_emphasis,
+            chip_hover_muted,
+        } = colors;
         let area = |buffer: &'a TextBuffer, rect: Rect4, color: GColor| TextArea {
             buffer,
             left: rect.0,
@@ -1428,7 +1437,7 @@ impl LaneText {
         if geometry.full {
             areas.extend([
                 area(&self.detail, geometry.detail, description),
-                area(&self.sender, geometry.sender, description),
+                area(&self.sender, geometry.sender, sender),
                 area(&self.hint, geometry.hint, description),
             ]);
         }
@@ -1500,17 +1509,53 @@ impl LaneText {
             geometry.theater,
             geometry.fullscreen,
         ];
+        let hits = [
+            MediaLaneHit::Previous,
+            MediaLaneHit::Next,
+            MediaLaneHit::OpenOutside,
+            if geometry.pinning {
+                MediaLaneHit::Pin
+            } else {
+                MediaLaneHit::Toggle
+            },
+            MediaLaneHit::Toggle,
+            MediaLaneHit::Close,
+            MediaLaneHit::Mode,
+            MediaLaneHit::Mode,
+            MediaLaneHit::Canvas,
+            MediaLaneHit::Copy,
+            MediaLaneHit::Reload,
+            MediaLaneHit::ZoomOut,
+            MediaLaneHit::ZoomIn,
+            MediaLaneHit::Fit,
+            MediaLaneHit::PreviousPage,
+            MediaLaneHit::NextPage,
+            MediaLaneHit::Play,
+            MediaLaneHit::Play,
+            MediaLaneHit::Play,
+            MediaLaneHit::Sound,
+            MediaLaneHit::Theater,
+            MediaLaneHit::Fullscreen,
+        ];
         let (shelf_first, shelf_last) = (position.0 <= 1, position.0 >= position.1);
         let (first, last) =
             page.map_or((true, true), |(shown, count)| (shown <= 1, shown >= count));
-        for (at, (buffer, rect)) in self.controls.iter().zip(buttons).enumerate() {
+        for (at, ((buffer, rect), hit)) in self.controls.iter().zip(buttons).zip(hits).enumerate() {
             if let Some(rect) = rect {
                 let idle = (at == 0 && shelf_first)
                     || (at == 1 && shelf_last)
+                    || (at == 13 && is_fit)
                     || (at == 14 && first)
                     || (at == 15 && last)
                     || (at == 19 && sound == Some(MediaLaneSound::Muted));
-                let mut glyph = area(buffer, rect, if idle { description } else { emphasis });
+                let is_hovered = hovered == Some(hit);
+                let ink = match (idle, is_hovered) {
+                    (true, true) => chip_hover_muted,
+                    (true, false) => chip_muted,
+                    (false, true) => chip_hover_emphasis,
+                    (false, false) => chip_emphasis,
+                };
+                let mut glyph = area(buffer, rect, ink);
                 if geometry.transport.is_some()
                     && (16..=21).contains(&at)
                     && rect.1 >= geometry.transport.unwrap().1
@@ -1521,6 +1566,8 @@ impl LaneText {
                 }
                 let control_width = if at == 3 && geometry.pinning {
                     self.pin_label.as_deref().map_or(1, crate::display_width) as f32 * glyph_width
+                } else if at == 6 {
+                    2.0 * glyph_width
                 } else {
                     glyph_width
                 };
@@ -1531,6 +1578,18 @@ impl LaneText {
         }
         areas
     }
+}
+
+/// Colors supplied to [`LaneText::areas`], separated into panel text and chip ink.
+#[derive(Clone, Copy)]
+pub(crate) struct LaneTextColors {
+    pub label: GColor,
+    pub description: GColor,
+    pub sender: GColor,
+    pub chip_emphasis: GColor,
+    pub chip_muted: GColor,
+    pub chip_hover_emphasis: GColor,
+    pub chip_hover_muted: GColor,
 }
 
 /// Most squares a checkerboard is drawn with; larger images get larger
@@ -1926,6 +1985,7 @@ mod tests {
 
     fn viewer(position: (usize, usize), image: Option<(u32, u32)>) -> MediaLanePanel {
         MediaLanePanel {
+            focused: false,
             focused_control: None,
             pin_label: None,
             play: None,
@@ -1942,6 +2002,7 @@ mod tests {
                 text: "from this pane".into(),
                 program: None,
                 signer: None,
+                unverified: false,
             },
             hint: "Esc closes".into(),
             position,
@@ -1966,23 +2027,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn viewer_backdrop_covers_the_window_without_dimming_the_viewer() {
-        let shade = viewer_backdrop((10.0, 20.0, 60.0, 40.0), (100.0, 80.0)).unwrap();
-        assert_eq!(
-            shade,
-            [
-                (0.0, 0.0, 100.0, 20.0),
-                (0.0, 20.0, 10.0, 40.0),
-                (70.0, 20.0, 30.0, 40.0),
-                (0.0, 60.0, 100.0, 20.0)
-            ]
-        );
-        assert_eq!(
-            shade.iter().map(|r| r.2 * r.3).sum::<f32>(),
-            100.0 * 80.0 - 60.0 * 40.0
-        );
-        assert!(viewer_backdrop((f32::NAN, 0.0, 1.0, 1.0), (100.0, 80.0)).is_none());
+    fn lane_colors(label: GColor, description: GColor, emphasis: GColor) -> LaneTextColors {
+        LaneTextColors {
+            label,
+            description,
+            sender: description,
+            chip_emphasis: emphasis,
+            chip_muted: description,
+            chip_hover_emphasis: emphasis,
+            chip_hover_muted: description,
+        }
     }
 
     #[test]
@@ -2005,7 +2059,9 @@ mod tests {
             None,
             None,
             None,
-            (color, color, color),
+            true,
+            None,
+            lane_colors(color, color, color),
             8.0,
             18.0,
         );
@@ -2281,6 +2337,7 @@ mod tests {
             program: at(path),
             signer: at(signer),
             text: text.clone(),
+            unverified: true,
         };
         assert_eq!(sender.fitted(200), text, "a line that fits is whole");
         let fitted = sender.fitted(85);
@@ -2306,6 +2363,7 @@ mod tests {
             program: Some(19..21),
             signer: Some(short.len() - 5..short.len()),
             text: short.into(),
+            unverified: true,
         };
         for columns in [5, 20, 40, 45] {
             let fitted = short_sender.fitted(columns);
@@ -2316,12 +2374,14 @@ mod tests {
             text: "abcdef XYZ".into(),
             program: Some(0..6),
             signer: Some(0..10),
+            unverified: true,
         };
         assert!(crate::display_width(&overlapping.fitted(4)) <= 4);
         let inside = MediaLaneSender {
             text: "abcdef XYZ".into(),
             program: Some(0..6),
             signer: Some(1..4),
+            unverified: true,
         };
         assert_eq!(
             inside.fitted(3),
@@ -2333,6 +2393,7 @@ mod tests {
             text: "x".repeat(50),
             program: None,
             signer: None,
+            unverified: false,
         };
         assert_eq!(crate::display_width(&plain.fitted(10)), 10);
     }
@@ -2466,7 +2527,9 @@ mod tests {
             None,
             None,
             None,
-            (color, color, color),
+            true,
+            None,
+            lane_colors(color, color, color),
             8.0,
             18.0,
         );
@@ -2555,7 +2618,9 @@ mod tests {
                 None,
                 Some(play),
                 None,
-                colors,
+                true,
+                None,
+                lane_colors(colors.0, colors.1, colors.2),
                 8.0,
                 18.0,
             );
@@ -2592,7 +2657,9 @@ mod tests {
                 None,
                 lane.play,
                 Some(sound),
-                colors,
+                true,
+                None,
+                lane_colors(colors.0, colors.1, colors.2),
                 8.0,
                 18.0,
             );
@@ -3196,7 +3263,7 @@ mod tests {
         }
         let src: String = crate::production_source().split_whitespace().collect();
         assert!(src.contains(
-            "lethovered=overlay.media_pointer.and_then(|(px,py)|geometry.hit_test(px,py)).filter(|hit|media_lane::media_lane_control_enabled(lane,*hit));"
+            "letraw_hovered=overlay.media_pointer.and_then(|(px,py)|geometry.hit_test(px,py));lethovered=raw_hovered.filter(|hit|media_lane::media_lane_control_enabled(lane,*hit));"
         ));
         assert!(src.contains(
             "letfill=ifhovered==Some(hit){media_transport::hover_fill(palette.divider,palette.label)}else{palette.divider};"
@@ -3410,7 +3477,9 @@ mod tests {
             None,
             None,
             None,
-            (active, muted, emphasis),
+            true,
+            None,
+            lane_colors(active, muted, emphasis),
             8.0,
             18.0,
         );
@@ -3443,7 +3512,9 @@ mod tests {
             None,
             None,
             None,
-            (active, muted, emphasis),
+            true,
+            None,
+            lane_colors(active, muted, emphasis),
             8.0,
             18.0,
         );

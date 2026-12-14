@@ -1225,14 +1225,6 @@ impl Renderer {
             Shaping::Advanced,
             None,
         );
-        let mut media_receipt_badge_buffer = TextBuffer::new(&mut font_system, metrics);
-        media_receipt_badge_buffer.set_wrap(Wrap::None);
-        media_receipt_badge_buffer.set_text(
-            "▶",
-            &Attrs::new().weight(Weight::BOLD),
-            Shaping::Advanced,
-            None,
-        );
         let mut ime_buffer = TextBuffer::new(&mut font_system, metrics);
         ime_buffer.set_wrap(Wrap::None);
 
@@ -1357,7 +1349,6 @@ impl Renderer {
             media_receipt_detail_buffer,
             media_receipt_detail_text: String::new(),
             media_receipt_dismiss_buffer,
-            media_receipt_badge_buffer,
             tabbar_buffer,
             new_tab_arrow_buffer,
             tab_tooltip_buffer,

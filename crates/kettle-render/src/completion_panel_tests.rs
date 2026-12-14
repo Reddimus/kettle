@@ -1225,7 +1225,7 @@ fn notification_geometry_preserves_unobstructed_placement_and_hides_when_full() 
             .is_none()
     );
     let src = production_source();
-    assert!(src.contains("let notifications = notification_geometry_with_notices("));
+    assert!(src.contains("let notifications = notification_geometry_with_notices_scaled("));
     assert_eq!(
         src.matches("&& let Some(geometry) = notifications.receipt")
             .count(),
@@ -1237,8 +1237,29 @@ fn notification_geometry_preserves_unobstructed_placement_and_hides_when_full() 
         include_str!("../../kettle-ui/src/app/accessibility.rs"),
     ] {
         assert!(!ui.contains("kettle_render::media_paste_receipt_geometry("));
-        assert!(ui.contains("kettle_render::notification_geometry_with_notices("));
+        assert!(ui.contains("kettle_render::notification_geometry_with_notices_scaled("));
     }
+    // At 2x HiDPI, compact receipt dismiss target stays >= 24 logical px (48 physical px).
+    let mut hidpi = self::receipt(false);
+    hidpi.pane_rect = (0.0, 0.0, 1600.0, 1200.0);
+    hidpi.grid_rect = (0.0, 0.0, 1600.0, 1200.0);
+    let scaled = super::notification_geometry_with_notices_scaled(
+        None,
+        &[],
+        Some(&hidpi),
+        None,
+        (16.0, 32.0),
+        16.0,
+        32.0,
+        2.0,
+    )
+    .receipt
+    .expect("2x compact receipt");
+    assert!(
+        scaled.dismiss_rect.2 >= 48.0 && scaled.dismiss_rect.3 >= 48.0,
+        "2x dismiss target: {:?}",
+        scaled.dismiss_rect
+    );
 }
 
 #[test]

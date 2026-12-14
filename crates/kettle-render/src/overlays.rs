@@ -759,7 +759,7 @@ impl Overlay {
             || self.theme_picker_query.is_some()
             || self.edit_title.is_some()
             || !self.hint_labels.is_empty()
-            || self.media_viewer_rect.is_some()
+            || open(self.media_viewer_rect.is_some(), motion.media_viewer)
             || open(self.context_menu.is_some(), motion.menu)
     }
 
@@ -1192,6 +1192,26 @@ pub fn notification_geometry(
     text_cell_width: f32,
     text_line_height: f32,
 ) -> NotificationGeometry {
+    notification_geometry_scaled(
+        toast,
+        receipt,
+        completion,
+        cell,
+        text_cell_width,
+        text_line_height,
+        1.0,
+    )
+}
+
+pub fn notification_geometry_scaled(
+    toast: Option<UpdateToastGeometry>,
+    receipt: Option<&MediaPasteReceiptOverlay>,
+    completion: Option<&CompletionOverlay>,
+    cell: (f32, f32),
+    text_cell_width: f32,
+    text_line_height: f32,
+    scale: f32,
+) -> NotificationGeometry {
     NotificationGeometry {
         toast,
         receipt: receipt.and_then(|receipt| {
@@ -1202,6 +1222,7 @@ pub fn notification_geometry(
                 cell,
                 text_cell_width,
                 text_line_height,
+                scale,
             )
         }),
     }
@@ -1222,6 +1243,7 @@ pub fn media_paste_receipt_geometry(
         cell,
         text_cell_width,
         text_line_height,
+        1.0,
     )
 }
 
@@ -1232,7 +1254,13 @@ fn media_paste_receipt_geometry_avoiding(
     cell: (f32, f32),
     text_cell_width: f32,
     text_line_height: f32,
+    scale: f32,
 ) -> Option<MediaPasteReceiptGeometry> {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let (cw, ch) = cell;
     if !cw.is_finite()
         || !ch.is_finite()
@@ -1282,8 +1310,9 @@ fn media_paste_receipt_geometry_avoiding(
     let expanded_h = (ch * if receipt.remote { 8.0 } else { 7.0 }).max(text_height);
     let image_box_w = (expanded_w * 0.40).max(text_cell_width * 8.0);
     let detail_w = expanded_w - pad * 3.0 - image_box_w;
-    let dismiss_size = 24.0_f32.max(text_line_height * 1.5);
-    let top_details_clear_dismiss = pad + text_line_height * 1.8 >= 5.0 + dismiss_size;
+    let dismiss_size = (24.0 * scale).max(text_line_height * 1.5);
+    let dismiss_inset = (5.0 * scale).round();
+    let top_details_clear_dismiss = pad + text_line_height * 1.8 >= dismiss_inset + dismiss_size;
     // The remote warning is safety information, not decorative copy. Admit
     // the full card only when its actual detail box can hold the longest line;
     // the six-pixel padding floor and terminal `cell-width` scaling mean a
@@ -1311,7 +1340,7 @@ fn media_paste_receipt_geometry_avoiding(
             let final_detail_w = if *top_lane && top_details_clear_dismiss {
                 detail_w
             } else {
-                detail_w + pad - 5.0 - dismiss_size - text_cell_width * 0.5
+                detail_w + pad - dismiss_inset - dismiss_size - text_cell_width * 0.5
             };
             (!expanded || !receipt.remote || final_detail_w >= text_cell_width * min_detail_columns)
                 && completion_rect.is_none_or(|other| !rects_overlap(*candidate, other))
@@ -1347,7 +1376,6 @@ fn media_paste_receipt_geometry_avoiding(
             preview_h,
         );
         let text_x = rect.0 + pad + image_box_w + pad;
-        let dismiss_inset = 5.0;
         let dismiss_rect = (
             rect.0 + rect.2 - dismiss_inset - dismiss_size,
             if top_lane {
@@ -1385,8 +1413,8 @@ fn media_paste_receipt_geometry_avoiding(
         });
     }
 
-    let dismiss_size = 24.0;
-    let dismiss_inset = 5.0;
+    let dismiss_size = (24.0 * scale).max(text_line_height);
+    let dismiss_inset = (5.0 * scale).round();
     // 28 cells, or wider when the title needs it: in the remote case the
     // title is a safety warning, so a longer language widens the card rather
     // than cutting it. The sum mirrors `title_rect` below, plus a pixel so the
@@ -1401,7 +1429,10 @@ fn media_paste_receipt_geometry_avoiding(
         .max(title_card_w)
         .min(max_card_w)
         .min(width - inset_x * 2.0);
-    let card_h = (ch * 2.1).max(text_line_height + inset_y).max(34.0);
+    let card_h = (ch * 2.1)
+        .max(text_line_height + inset_y)
+        .max(dismiss_size + dismiss_inset * 2.0)
+        .max(34.0 * scale);
     // Compact and expanded states share a lane whenever the full card can be
     // placed. Otherwise moving onto the chip can make the card jump to the
     // opposite corner, immediately lose hover, and oscillate forever.
@@ -2822,6 +2853,30 @@ pub fn notification_geometry_with_notices(
     text_cell_width: f32,
     text_line_height: f32,
 ) -> NotificationGeometry {
+    notification_geometry_with_notices_scaled(
+        toast,
+        notices,
+        receipt,
+        completion,
+        cell,
+        text_cell_width,
+        text_line_height,
+        1.0,
+    )
+}
+
+/// Physical-pixel notification placement with logical pointer targets scaled once.
+#[allow(clippy::too_many_arguments)]
+pub fn notification_geometry_with_notices_scaled(
+    toast: Option<UpdateToastGeometry>,
+    notices: &[UpdateToastOverlay],
+    receipt: Option<&MediaPasteReceiptOverlay>,
+    completion: Option<&CompletionOverlay>,
+    cell: (f32, f32),
+    text_cell_width: f32,
+    text_line_height: f32,
+    scale: f32,
+) -> NotificationGeometry {
     let obstruction = notices
         .iter()
         .rev()
@@ -2830,13 +2885,14 @@ pub fn notification_geometry_with_notices(
         })
         .map(|notice| notice.geometry)
         .or(toast);
-    let mut result = notification_geometry(
+    let mut result = notification_geometry_scaled(
         obstruction,
         receipt,
         completion,
         cell,
         text_cell_width,
         text_line_height,
+        scale,
     );
     result.toast = toast;
     result

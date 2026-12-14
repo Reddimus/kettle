@@ -1802,6 +1802,7 @@ impl App {
             drag.panning = true;
         }
         if drag.panning {
+            ws.lane_last_click = None;
             let by = (at.0 - drag.last.0, at.1 - drag.last.1);
             drag.last = at;
             self.change_preview_view(ws, drag.pane, |view, fit, content| {
@@ -1907,11 +1908,19 @@ impl App {
                 .and_then(|geometry| geometry.hit_test(x, y))
             {
                 Some(kettle_render::MediaLaneHit::Resize) => edge_icon(pane),
-                Some(kettle_render::MediaLaneHit::Inside) => match geometry {
-                    Some(geometry)
+                Some(kettle_render::MediaLaneHit::Inside) => match (lane.as_ref(), geometry) {
+                    (Some(lane), Some(geometry))
                         if geometry.fit.is_some() && rect_contains(geometry.content, x, y) =>
                     {
-                        CursorIcon::Grab
+                        if lane.view.is_fit() {
+                            if geometry.video {
+                                CursorIcon::Default
+                            } else {
+                                CursorIcon::ZoomIn
+                            }
+                        } else {
+                            CursorIcon::Grab
+                        }
                     }
                     _ => CursorIcon::Default,
                 },
@@ -2688,7 +2697,16 @@ impl App {
             ws.lane_playbacks.get(&pane),
         );
         let copy_image = frame.is_some() || item.image().is_some();
+        let mut detail = media_item_detail(*tr, kind, item);
+        if !panel.view.is_fit()
+            && mode == kettle_render::MediaLaneMode::Rendered
+            && item.video.is_none()
+        {
+            let pct = (panel.view.zoom() * 100.0).round() as u32;
+            detail.push_str(&format!(" · {pct}%"));
+        }
         let mut lane = kettle_render::MediaLanePanel {
+            focused: ws.preview_focus.is_some_and(|focus| focus.pane == pane),
             focused_control: None,
             pin_label: ws
                 .preview_overlay
@@ -2703,7 +2721,7 @@ impl App {
             rect,
             collapsed,
             title: item.title.clone(),
-            detail: media_item_detail(*tr, kind, item),
+            detail,
             sender,
             // Where keys go: the terminal, or this lane while it holds the
             // keyboard.
@@ -2824,7 +2842,7 @@ impl App {
             .filter(|info| lane.play.is_some() && info.duration_ms > 0)
         {
             lane.scrubber = Some(kettle_render::MediaLaneScrubber {
-                seekable: false,
+                seekable: lane_previews_item(item, panel).is_some(),
                 position_ms: 0,
                 duration_ms: info.duration_ms,
                 label: tr.media_lane_video_time(
@@ -2920,17 +2938,38 @@ impl App {
                 .find(|(part, _, _)| *part == control)
                 .map(|(_, rect, _)| rect);
         }
-        lane.play_feedback = match lane.play {
-            Some(kettle_render::MediaLanePlay::Play) => Some(kettle_render::MediaLanePlay::Play),
-            Some(kettle_render::MediaLanePlay::Pause)
-                if ws.lane_playbacks.get(&pane).is_some_and(|playback| {
-                    playback.play_feedback_active(std::time::Instant::now())
-                }) =>
-            {
-                Some(kettle_render::MediaLanePlay::Play)
-            }
-            _ => None,
+        let now = std::time::Instant::now();
+        lane.play_feedback = match ws
+            .lane_playbacks
+            .get(&pane)
+            .and_then(|playback| playback.play_feedback_kind(now))
+        {
+            Some(crate::media::PlaybackButton::Play) => Some(kettle_render::MediaLanePlay::Play),
+            Some(crate::media::PlaybackButton::Pause) => Some(kettle_render::MediaLanePlay::Pause),
+            None => match lane.play {
+                Some(kettle_render::MediaLanePlay::Play) => {
+                    Some(kettle_render::MediaLanePlay::Play)
+                }
+                _ => None,
+            },
         };
+        // Show live hovered seek timestamp in the footer while gliding along the scrubber.
+        if panel.notice.is_none()
+            && lane.notice.is_none()
+            && let Some(pointer) = ws.native_pointer
+            && let Some(bar) = &lane.scrubber
+            && bar.duration_ms > 0
+            && let Some(geometry) = self.preview_lane_geometry(ws, &lane)
+            && geometry.hit_test(pointer.x as f32, pointer.y as f32)
+                == Some(kettle_render::MediaLaneHit::Scrub)
+            && let Some(fraction) = geometry.scrub_at(pointer.x as f32)
+        {
+            let at_ms = ((fraction * bar.duration_ms as f64).round() as u64).min(bar.duration_ms);
+            lane.hint = tr.media_lane_video_time(
+                &kettle_render::duration_label(at_ms),
+                &kettle_render::duration_label(bar.duration_ms),
+            );
+        }
         lane.notice = lane_notice_with_action(panel.notice, lane.notice, tr);
         Some(lane)
     }
@@ -2960,11 +2999,13 @@ impl App {
                 text: tr.text(kettle_i18n::Text::MediaViewerFromPane).to_string(),
                 program: None,
                 signer: None,
+                unverified: false,
             },
             crate::media::Provenance::User => kettle_render::MediaLaneSender {
                 text: tr.text(kettle_i18n::Text::MediaViewerFromUser).to_string(),
                 program: None,
                 signer: None,
+                unverified: false,
             },
             crate::media::Provenance::Unverified(sender) => {
                 let pid = u64::from(sender.pid);
@@ -3300,7 +3341,7 @@ impl App {
             .into_iter()
             .find(|(_, _, control)| *control == hit)
             .and_then(|(_, rect, _)| rect);
-        (!matches!(hit, Hit::Inside | Hit::Resize) && lane_control_enabled(&lane, hit))
+        (!matches!(hit, Hit::Inside) && lane_control_enabled(&lane, hit))
             .then_some((lane, button, hit))
     }
 
@@ -3349,6 +3390,10 @@ impl App {
             if let Some(window) = &ws.window {
                 window.request_redraw();
             }
+        } else if matches!(hovered, Some((_, kettle_render::MediaLaneHit::Scrub)))
+            && let Some(window) = &ws.window
+        {
+            window.request_redraw();
         }
     }
 
@@ -3423,23 +3468,33 @@ impl App {
         let hit = geometry
             .as_ref()
             .and_then(|geometry| geometry.hit_test(x, y));
-        // A press on a playing video's bar moves it there, and a drag
-        // along the bar after it, until the release opens the video there.
+        // A press on a video's bar moves it there (starting playback at that
+        // timestamp if not playing yet), and a drag scrubs until release.
         if hit == Some(kettle_render::MediaLaneHit::Scrub)
             && let Some(fraction) = geometry.as_ref().and_then(|geometry| geometry.scrub_at(x))
-            && let Some(playback) = ws.lane_playbacks.get_mut(&pane)
         {
-            playback.scrub(fraction, std::time::Instant::now());
-            let at = (f64::from(x), f64::from(y));
-            ws.lane_drag = Some(crate::window_state::LaneDrag {
-                pane,
-                from: at,
-                last: at,
-                panning: false,
-                scrub: true,
-            });
-            self.lanes_changed(ws, false);
-            return true;
+            if let Some(playback) = ws.lane_playbacks.get_mut(&pane) {
+                playback.scrub(fraction, std::time::Instant::now());
+                let at = (f64::from(x), f64::from(y));
+                ws.lane_drag = Some(crate::window_state::LaneDrag {
+                    pane,
+                    from: at,
+                    last: at,
+                    panning: false,
+                    scrub: true,
+                });
+                self.lanes_changed(ws, false);
+                return true;
+            }
+            if let Some(duration_ms) = preview_item(ws, pane)
+                .and_then(|item| item.video)
+                .map(|video| video.duration_ms)
+                .filter(|&duration| duration > 0)
+            {
+                let start_ms = ((fraction * duration_ms as f64).round() as u64).min(duration_ms);
+                self.open_lane_playback(ws, pane, start_ms, true);
+                return true;
+            }
         }
         // A press on the lane's edge drags it.
         if hit == Some(kettle_render::MediaLaneHit::Resize) {
@@ -3450,13 +3505,40 @@ impl App {
             });
             return true;
         }
-        // A press on the content of a lane showing a rendered item may
-        // become a drag that pans it.
+        // Double-clicking a rendered non-video item toggles Fit <-> 200% zoom
+        // anchored at the clicked point; a single press arms drag-to-pan.
         if hit == Some(kettle_render::MediaLaneHit::Inside)
             && let Some(geometry) = geometry
             && geometry.fit.is_some()
             && rect_contains(geometry.content, x, y)
         {
+            let now = std::time::Instant::now();
+            let scale = ws
+                .window
+                .as_ref()
+                .map_or(1.0_f32, |window| window.scale_factor() as f32);
+            let is_double = !geometry.video
+                && ws.lane_last_click.is_some_and(|(at, last_pane, lx, ly)| {
+                    last_pane == pane
+                        && now.duration_since(at) <= std::time::Duration::from_millis(400)
+                        && (x - lx).hypot(y - ly) <= 6.0 * scale
+                });
+            if is_double {
+                ws.lane_last_click = None;
+                let fitted = ws
+                    .preview_panels
+                    .get(&pane)
+                    .is_none_or(|panel| panel.view.is_fit());
+                if fitted {
+                    self.change_preview_view(ws, pane, |view, fit, content| {
+                        view.zoomed_at(2.0, (x, y), fit, content)
+                    });
+                } else {
+                    self.fit_preview(ws, pane);
+                }
+                return true;
+            }
+            ws.lane_last_click = (!geometry.video).then_some((now, pane, x, y));
             let at = (f64::from(x), f64::from(y));
             ws.lane_drag = Some(crate::window_state::LaneDrag {
                 pane,
@@ -3465,6 +3547,8 @@ impl App {
                 panning: false,
                 scrub: false,
             });
+        } else {
+            ws.lane_last_click = None;
         }
         if let Some(hit) = hit {
             self.act_on_preview(ws, pane, hit);

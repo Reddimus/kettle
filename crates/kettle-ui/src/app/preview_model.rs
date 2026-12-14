@@ -27,6 +27,7 @@ pub(super) fn media_viewer_sender_line(
         text,
         program: program_range,
         signer: signer_range,
+        unverified: true,
     }
 }
 

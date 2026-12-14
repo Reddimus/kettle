@@ -42,6 +42,10 @@ pub(crate) struct CompletionPalette {
     pub(crate) label: Rgb,
     pub(crate) description: Rgb,
     pub(crate) emphasis: Rgb,
+    pub(crate) chip_emphasis: Rgb,
+    pub(crate) chip_muted: Rgb,
+    pub(crate) chip_hover_emphasis: Rgb,
+    pub(crate) chip_hover_muted: Rgb,
     pub(crate) selected_label: Rgb,
     pub(crate) selected_description: Rgb,
     pub(crate) selected_emphasis: Rgb,
@@ -60,6 +64,9 @@ pub(crate) fn completion_palette_with_colors(
     colors: &mut chrome::Colors,
 ) -> CompletionPalette {
     let panel_bg = solid_blend(theme.foreground, theme.background, 9);
+    let divider = solid_blend(theme.foreground, panel_bg, 16);
+    let label = colors.text(theme.foreground, panel_bg);
+    let chip_hover = crate::media_transport::hover_fill(divider, label);
     let selection_bg = completion_selection_surface(theme.selection_background, panel_bg, accent);
     // A blended surface is no longer the pair the theme designed its selection
     // foreground for, so fall back to the ordinary text color there.
@@ -71,13 +78,17 @@ pub(crate) fn completion_palette_with_colors(
     CompletionPalette {
         panel_bg,
         border: solid_blend(theme.foreground, theme.background, 30),
-        divider: solid_blend(theme.foreground, panel_bg, 16),
+        divider,
         selection_bg,
         rail: colors.icon(accent, selection_bg),
         header: colors.muted(theme.foreground, panel_bg),
-        label: colors.text(theme.foreground, panel_bg),
+        label,
         description: colors.muted(theme.foreground, panel_bg),
         emphasis: colors.text(accent, panel_bg),
+        chip_emphasis: colors.text(accent, divider),
+        chip_muted: colors.muted(theme.foreground, divider),
+        chip_hover_emphasis: colors.text(accent, chip_hover),
+        chip_hover_muted: colors.muted(theme.foreground, chip_hover),
         selected_label: colors.text(selected_fg, selection_bg),
         selected_description: colors.muted(selected_fg, selection_bg),
         selected_emphasis: colors.text(accent, selection_bg),

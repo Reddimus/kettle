@@ -24,6 +24,7 @@ pub(crate) struct ImageItem {
     clip_rect: Option<[f32; 4]>,
     uv_override: Option<([f32; 2], [f32; 2])>,
     pub(crate) repeat: bool,
+    pub(crate) opacity: f32,
 }
 
 #[cfg(test)]
@@ -558,12 +559,23 @@ impl ImageItem {
         self.rect
     }
 
+    pub(crate) fn translate_and_fade(&mut self, dx: f32, dy: f32, opacity: f32) {
+        self.rect[0] += dx;
+        self.rect[1] += dy;
+        if let Some(clip) = &mut self.clip_rect {
+            clip[0] += dx;
+            clip[1] += dy;
+        }
+        self.opacity *= opacity.clamp(0.0, 1.0);
+    }
+
     pub(crate) fn instance(&self) -> Option<Inst> {
         let (origin, size) = self
             .uv_override
             .or_else(|| source_uv(&self.image, self.source_rect, self.source_crop))?;
         let mut instance = clipped_instance(self.rect, origin, size, self.clip_rect)?;
         instance.uv_clamp = self.uv_clamp();
+        instance.opacity = self.opacity;
         Some(instance)
     }
 
@@ -599,6 +611,7 @@ impl ImageItem {
             clip_rect: None,
             uv_override: None,
             repeat: false,
+            opacity: 1.0,
         }
     }
 
@@ -612,6 +625,7 @@ impl ImageItem {
             clip_rect: None,
             uv_override: Some(([0.0, 0.0], uv_size)),
             repeat: true,
+            opacity: 1.0,
         }
     }
 
@@ -630,6 +644,7 @@ impl ImageItem {
             clip_rect: Some(clip_rect),
             uv_override: None,
             repeat: false,
+            opacity: 1.0,
         }
     }
 }
@@ -643,6 +658,7 @@ pub(crate) struct Inst {
     pub(crate) uv_size: [f32; 2],
     // Crop pixel centers; a negative minimum leaves repeat sampling unclamped.
     pub(crate) uv_clamp: [f32; 4],
+    pub(crate) opacity: f32,
 }
 
 /// One image quad as the image shader consumes it.
@@ -665,6 +681,7 @@ struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) uv_clamp: vec4<f32>,
+    @location(2) @interpolate(flat) opacity: f32,
 };
 
 @vertex
@@ -673,7 +690,8 @@ fn vs(@builtin(vertex_index) vi: u32,
       @location(1) size: vec2<f32>,
       @location(2) uv_origin: vec2<f32>,
       @location(3) uv_size: vec2<f32>,
-      @location(4) uv_clamp: vec4<f32>) -> VsOut {
+      @location(4) uv_clamp: vec4<f32>,
+      @location(5) opacity: f32) -> VsOut {
     var c = array<vec2<f32>, 4>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0),
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0));
@@ -685,6 +703,7 @@ fn vs(@builtin(vertex_index) vi: u32,
     o.clip = vec4<f32>(ndc, 0.0, 1.0);
     o.uv = uv_origin + corner * uv_size;
     o.uv_clamp = uv_clamp;
+    o.opacity = opacity;
     return o;
 }
 
@@ -710,7 +729,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             color += vec4<f32>(c.rgb * c.a, c.a) * wx * wy;
         }
     }
-    return color;
+    return color * clamp(in.opacity, 0.0, 1.0);
 }
 "#;
 
@@ -894,6 +913,7 @@ fn clipped_instance(
             uv_origin,
             uv_size,
             uv_clamp: [-1.0; 4],
+            opacity: 1.0,
         });
     };
     if !clip.into_iter().all(f32::is_finite) || clip[2] <= 0.0 || clip[3] <= 0.0 {
@@ -926,6 +946,7 @@ fn clipped_instance(
         ],
         uv_size: [uv_size[0] * (u1 - u0), uv_size[1] * (v1 - v0)],
         uv_clamp: [-1.0; 4],
+        opacity: 1.0,
     };
     instance
         .pos
@@ -1077,7 +1098,8 @@ impl ImageShared {
                         1 => Float32x2,
                         2 => Float32x2,
                         3 => Float32x2,
-                        4 => Float32x4
+                        4 => Float32x4,
+                        5 => Float32
                     ],
                 })],
             },
@@ -1506,6 +1528,7 @@ impl ImagePipeline {
                 continue;
             };
             instance.uv_clamp = item.uv_clamp();
+            instance.opacity = item.opacity;
             insts.push(instance);
             if let Some(key) = self.ensure_texture(device, queue, &item.image, &mut reusable) {
                 record_draw(&mut self.draws, key, item.repeat, i as u32);
@@ -1747,6 +1770,7 @@ impl CpuImageLayer {
                 continue;
             };
             instance.uv_clamp = item.uv_clamp();
+            instance.opacity = item.opacity;
             self.instances.push(instance);
             if let Some(key) = self.ensure_texture(&item.image) {
                 record_draw(&mut self.draws, key, item.repeat, i as u32);

@@ -2637,6 +2637,7 @@ fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open
     });
     let panel = kettle_render::MediaLanePanel {
         pin_label: Some("Pin".into()),
+        focused: false,
         focused_control: None,
         pane: 7,
         rect: (100.0, 80.0, 500.0, 400.0),

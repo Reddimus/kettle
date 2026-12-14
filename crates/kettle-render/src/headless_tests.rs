@@ -2788,6 +2788,7 @@ fn lane_play_control_changes_invalidate_retained_text() {
     };
     let snap = snapshot_of(80, 30, b"");
     let lane = MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: Some(MediaLanePlay::Pause),
@@ -2847,6 +2848,7 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
     };
     let snap = snapshot_of(80, 30, b"");
     let viewer = |open_outside| MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -2863,6 +2865,7 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -2935,6 +2938,7 @@ fn a_lane_draws_a_gallerys_page_controls() {
     };
     let snap = snapshot_of(80, 30, b"");
     let viewer = |page| MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -2951,6 +2955,7 @@ fn a_lane_draws_a_gallerys_page_controls() {
             text: "You opened this from the pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -3092,6 +3097,7 @@ fn a_lane_in_source_mode_shows_rows_instead_of_the_image() {
     };
     let red = [255, 0, 0, 255];
     let lane = |mode| MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -3108,6 +3114,7 @@ fn a_lane_in_source_mode_shows_rows_instead_of_the_image() {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -3188,6 +3195,7 @@ fn a_zoomed_lane_covers_its_content_and_stays_inside_it() {
     };
     let red = [255, 0, 0, 255];
     let lane = |view| MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -3204,6 +3212,7 @@ fn a_zoomed_lane_covers_its_content_and_stays_inside_it() {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -3275,6 +3284,7 @@ fn a_tile_that_covers_the_view_is_drawn_instead_of_the_image() {
     };
     let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
     let lane = |view, tile| MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -3291,6 +3301,7 @@ fn a_tile_that_covers_the_view_is_drawn_instead_of_the_image() {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -3366,6 +3377,7 @@ fn a_preview_lane_paints_its_panel_and_leaves_the_terminal() {
         ..pane(&snap, 480, 320)
     };
     let lane = MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
@@ -3382,6 +3394,7 @@ fn a_preview_lane_paints_its_panel_and_leaves_the_terminal() {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -3452,6 +3465,7 @@ fn a_playing_lane_draws_its_frame_and_bar() {
         ..pane(&snap, 480, 320)
     };
     let lane = MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: Some(crate::MediaLanePlay::Pause),
@@ -3477,6 +3491,7 @@ fn a_playing_lane_draws_its_frame_and_bar() {
             text: "From this pane".into(),
             program: None,
             signer: None,
+            unverified: false,
         },
         hint: "Keys still go to the terminal".into(),
         position: (1, 1),
@@ -4115,6 +4130,7 @@ fn regression_inactive_images_cards_and_preview_lanes_dim() {
         z: 0,
     }];
     let lane = MediaLanePanel {
+        focused: false,
         focused_control: None,
         pin_label: None,
         play: None,
