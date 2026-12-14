@@ -193,6 +193,8 @@ Print every named config profile
 .RI ( "<config-dir>/profiles/*.config" ).
 Launch one with
 .BR "\-\-profile NAME" .
+.
+.SS Window geometry & state
 .TP
 .B \-m ", " \-\-maximise ", " \-\-maximize
 Maximise the window at launch. Overrides the
@@ -224,6 +226,8 @@ Force the window title to
 .I TEXT
 for this launch, overriding
 .BR window-title-format .
+.
+.SS Shell integration & completions
 .TP
 .BI \-\-shell-integration \ "SHELL"
 Print the OSC 133 shell-integration snippet for
@@ -275,6 +279,8 @@ Override the rendered grid size (in cells) for
 .BR \-\-screenshot " / " \-\-screenshot-menu .
 Default 96x28. The completion message shows the actual and requested sizes
 when the bounds or GPU texture limit affect the result.
+.
+.SS Remote control, sessions, agents & updates
 .TP
 .BI \-\-tab\-handoff \ PATH
 .B Deprecated
@@ -1119,8 +1125,8 @@ leaving mouse-reporting programs at one wheel report per notch.
 A right click anywhere in a pane opens a context menu with:
 Copy / Paste / Split Auto, Right, Left, Down and Up / Zoom / Close Pane /
 New Tab / Close Tab / New Window / Close Window / Set Window, Tab and Pane
-Title / Reset Terminal / Read only, then the group rows, the Theme and
-Profile submenus, Settings and Preferences.
+Title / Reset Terminal / Read only, then the group rows, Theme\.\.\. (theme picker),
+the Profile submenu, Settings and Preferences.
 The Menu key opens the same menu at the text cursor. Up and Down (or Tab
 and Shift+Tab) move through it, Home, End, Page Up and Page Down jump, Enter
 picks a row and Escape closes it; while it is open no key reaches the program
@@ -1356,22 +1362,6 @@ kettle --screenshot /tmp/kettle.png
 .EE
 .RE
 .
-.SH SEE ALSO
-.BR ssh (1),
-.BR tmux (1)
-.PP
-Project home:
-.UR https://github.com/Reddimus/kettle
-.UE
-.
-.SH AUTHORS
-kettle contributors. See
-.UR https://github.com/Reddimus/kettle/graphs/contributors
-.UE
-for the full list. Bug reports + feature requests at
-.UR https://github.com/Reddimus/kettle/issues
-.UE .
-
 .SH AGENT LAUNCHER
 .B kettle agent\-setup \-\-launch\-codex \-\-
 and
@@ -1412,3 +1402,19 @@ fallback for a private, non-recursive visual artifact inbox. The model has the
 whole turn to call kettle_show before fallback. Each hook admits at most one
 changed file, the inbox holds at most 32 entries of 32 MiB each, and no more than 128
 fallback attempts run per launch. Trust changed hooks in Codex's own review.
+.
+.SH SEE ALSO
+.BR ssh (1),
+.BR tmux (1)
+.PP
+Project home:
+.UR https://github.com/Reddimus/kettle
+.UE
+.
+.SH AUTHORS
+kettle contributors. See
+.UR https://github.com/Reddimus/kettle/graphs/contributors
+.UE
+for the full list. Bug reports + feature requests at
+.UR https://github.com/Reddimus/kettle/issues
+.UE .

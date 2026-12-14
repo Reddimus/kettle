@@ -131,16 +131,6 @@ context = "crates/kettle-ui/src/app/pickers.rs ssh_remove_dialog: destructive co
 [messages.confirm_button_replace]
 context = "crates/kettle-ui/src/app/pickers.rs ssh_replace_dialog: confirmation button that saves a new target under an existing SSH host name. Cancel is the default."
 
-[messages.confirm_close_tab]
-context = "crates/kettle-ui/src/app.rs: confirmation before closing a tab. count is the number of panes in that tab."
-args = [{ name = "count", type = "u64" }]
-plural = "count"
-
-[messages.confirm_close_window]
-context = "crates/kettle-ui/src/app.rs: confirmation before closing a window. count is the number of panes in that window."
-args = [{ name = "count", type = "u64" }]
-plural = "count"
-
 [messages.confirm_rebind]
 context = "crates/kettle-ui/src/app.rs: confirmation before moving a key combination to another action. chord is a key combination such as Ctrl+Shift+T; taken and action are config action names such as split_right, all verbatim."
 args = [{ name = "chord", type = "str" }, { name = "taken", type = "str" }, { name = "action", type = "str" }]

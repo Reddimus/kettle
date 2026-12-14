@@ -22,6 +22,32 @@ condensed to user-visible changes; for the full original notes, run
   connection deadlines across proxy `CONNECT` and TCP fallback attempts and to
   enable hybrid post-quantum TLS key exchange (`X25519MLKEM768`) by default.
 
+### Fixed
+
+- **Theme switching & Settings:** `NextTheme`, `PrevTheme`, and
+  `ToggleLightDark` now persist cleanly under `theme-mode = auto` instead of
+  reverting on config reload; Settings **Font family** and **Quick terminal
+  hotkey** now support Reset/Clear (with Delete/Backspace), `font-family` no
+  longer falls back to the GPU "not detected" label, Settings category tabs are
+  exposed as a `TabList`/`Tab` group to screen readers, `agent-display-agy`
+  shows the parent-toggle footer hint when agent previews are off, and hovered
+  Settings value/text chips compute contrast against the pressable well.
+- **Security & trust boundaries:** macOS `KERN_PROCARGS2` inspection in
+  `kettle-ctl` now probes the full argument-area size and respects pointer
+  alignment (preventing tail truncation and empty-`argv[0]` shifts); the Linux
+  media sandbox now blocks POSIX message queue syscalls (`mq_*`) and restricts
+  `sched_setaffinity` to the calling process; OSC 9;9 rejects `..` traversal
+  and invalid WSL share names; and OSC 7 host matching handles short vs.
+  qualified local hostnames symmetrically while refusing distinct domains.
+- **Media & configuration:** Animated-image probing now guards decoder header
+  reads, refuses still WebP and over-duration animations early, keeps video
+  playing when audio fails mid-playback, avoids misclassifying UTF-8 SVG,
+  Markdown, and Mermaid files containing `%PDF-` past byte 0 as PDFs, and
+  reports descriptor exhaustion as `RenderResource`. `quick-terminal-position`
+  and `quick-terminal-hotkey = none` now parse case-insensitively, malformed
+  hotkey lines preserve the prior valid binding, and PowerShell shell
+  integration leaves `Ctrl+x` chords untouched in Vi edit mode.
+
 ## [6.1.3] — 2026-12-13
 
 ### Fixed

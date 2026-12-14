@@ -85,35 +85,29 @@ fn integer_plural_boundaries() {
     for count in [0, 1, 2, 1000, 1_000_000, u64::MAX] {
         let one = count == 1;
         assert_eq!(
-            en.confirm_close_tab(count),
-            format!(
-                "Close tab with {count} {}?",
-                if one { "pane" } else { "panes" }
-            )
+            en.confirm_close_scope(count),
+            if one {
+                "The pane will close.".to_string()
+            } else {
+                format!("All {count} panes will close.")
+            }
         );
         assert_eq!(
-            es.confirm_close_tab(count),
-            format!(
-                "¿Cerrar la pestaña con {count} {}?",
-                if one { "panel" } else { "paneles" }
-            )
+            es.confirm_close_scope(count),
+            if one {
+                "Se cerrará el panel.".to_string()
+            } else {
+                format!("Se cerrarán los {count} paneles.")
+            }
         );
-    }
-    for count in [0, 1, 2, 1000, 1_000_000, u64::MAX] {
-        let one = count == 1;
+        let label = count.to_string();
         assert_eq!(
-            en.confirm_close_window(count),
-            format!(
-                "Close window with {count} {}?",
-                if one { "pane" } else { "panes" }
-            )
+            en.scrollback_return(&label, count),
+            format!("↓ {count} {}", if one { "line" } else { "lines" })
         );
         assert_eq!(
-            es.confirm_close_window(count),
-            format!(
-                "¿Cerrar la ventana con {count} {}?",
-                if one { "panel" } else { "paneles" }
-            )
+            es.scrollback_return(&label, count),
+            format!("↓ {count} {}", if one { "línea" } else { "líneas" })
         );
     }
 }

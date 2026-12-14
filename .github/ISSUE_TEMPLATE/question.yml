@@ -23,7 +23,7 @@ body:
     attributes:
       label: Version and OS
       description: Output of `kettle --version` and your OS/desktop environment (if relevant).
-      placeholder: "kettle 6.0.0, Ubuntu 24.04 (Wayland) / macOS 15"
+      placeholder: "kettle 6.2.0, Ubuntu 24.04 (Wayland) / macOS 26"
     validations:
       required: false
 

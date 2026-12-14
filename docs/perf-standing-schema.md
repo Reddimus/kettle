@@ -111,7 +111,7 @@ retains `ratio`, `low`, `high`, `diff`, `diff_low`, `diff_high`, `wins`, `n`.
 Censored keys count at their configured bound. Distribution cells pool counted
 keys or valid halves. Existing defaults and published estimates stay intact.
 
-The PR #409 estimators are the only authoritative policy. Reports contain
+The standing estimators above are the only authoritative policy. Reports contain
 `statistics.current` and `statistics.authoritative = current`, with no
 supplemental estimator family or bootstrap report.
 

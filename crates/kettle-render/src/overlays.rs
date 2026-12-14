@@ -1555,7 +1555,7 @@ pub fn format_media_size(bytes: u64) -> String {
 
 /// Activity state of a tab — `Normal` draws no indicator, `Output`
 /// draws a filled cyan disc, `Bell` a drawn yellow bell on a top or bottom
-/// tab bar; vertical tabs keep a square dot in each colour until 6.1.
+/// tab bar; vertical tabs draw a square dot in each colour.
 /// Terminator-parity affordance ("you've got new output in an inactive tab").
 /// Renderer-side enum so the UI doesn't need to leak its
 /// `kettle_ui::mux::TabActivity` type across crate boundaries.
@@ -1572,7 +1572,7 @@ pub enum TabActivity {
     /// the signal the user wants. Drawn on a top or bottom tab bar as a
     /// dim chrome-gray ring, distinct from `Output` (a cyan disc) and
     /// `Bell` (a yellow bell) by shape as well as colour; vertical
-    /// tabs keep a gray dot until 6.1.
+    /// tabs draw a gray dot.
     Silent,
 }
 

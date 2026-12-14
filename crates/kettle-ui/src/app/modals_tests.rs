@@ -1319,8 +1319,6 @@ fn close_dialog_text_never_names_the_product() {
         lines.push(tr.confirm_close_running("sleep"));
         for count in [1, 2, 3] {
             lines.push(tr.confirm_close_scope(count));
-            lines.push(tr.confirm_close_tab(count));
-            lines.push(tr.confirm_close_window(count));
         }
         for line in lines {
             assert!(!line.is_empty());

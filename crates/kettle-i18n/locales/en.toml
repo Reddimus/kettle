@@ -1272,14 +1272,6 @@ settings_group_text_size = "Text size"
 one = "{count} match"
 other = "{count} matches"
 
-[confirm_close_tab]
-one = "Close tab with {count} pane?"
-other = "Close tab with {count} panes?"
-
-[confirm_close_window]
-one = "Close window with {count} pane?"
-other = "Close window with {count} panes?"
-
 [notify_body_lua_callback_stopped]
 one = "{count} `{event}` callback ran too long and will not be called again. Check your init.lua for a loop that never finishes."
 other = "{count} `{event}` callbacks ran too long and will not be called again. Check your init.lua for a loop that never finishes."
