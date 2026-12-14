@@ -734,7 +734,7 @@ pub enum QuickTerminalPosition {
 
 impl QuickTerminalPosition {
     pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
+        Some(match value.trim().to_ascii_lowercase().as_str() {
             "top" => Self::Top,
             "bottom" => Self::Bottom,
             "left" => Self::Left,
@@ -4665,7 +4665,9 @@ impl Config {
                 // makes the change visible.
                 "quick-terminal-position" => QuickTerminalPosition::parse(v).is_some(),
                 "quick-terminal-size" => v.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n)),
-                "quick-terminal-hotkey" => v == "none" || parse_quick_terminal_hotkey(v).is_some(),
+                "quick-terminal-hotkey" => {
+                    v.eq_ignore_ascii_case("none") || parse_quick_terminal_hotkey(v).is_some()
+                }
                 "font-size" => v.parse::<f32>().is_ok_and(|n| (5.0..=72.0).contains(&n)),
                 "font" => parse_font_description(v)
                     .is_some_and(|(_, size)| size.is_none_or(|n| (5.0..=72.0).contains(&n))),
@@ -5954,7 +5956,11 @@ impl Config {
                     }
                 }
                 "quick-terminal-hotkey" => {
-                    cfg.quick_terminal_hotkey = parse_quick_terminal_hotkey(&e.value);
+                    if e.value.eq_ignore_ascii_case("none") {
+                        cfg.quick_terminal_hotkey = None;
+                    } else if let Some(trigger) = parse_quick_terminal_hotkey(&e.value) {
+                        cfg.quick_terminal_hotkey = Some(trigger);
+                    }
                 }
                 "quick-terminal-animation" => {
                     if let Some(value) = parse_bool(&e.value) {
@@ -16068,6 +16074,25 @@ mod quick_terminal_tests {
             Config::parse_text("quick-terminal-hotkey = none")
                 .quick_terminal_hotkey
                 .is_none()
+        );
+        // Case-insensitive position and `none`, and malformed hotkey lines keep the prior value.
+        let mixed = Config::parse_text(
+            "quick-terminal-position = Bottom\nquick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = ctrl+typo\n",
+        );
+        assert_eq!(mixed.quick_terminal_position, QuickTerminalPosition::Bottom);
+        assert!(mixed.quick_terminal_hotkey.is_some());
+        assert!(
+            Config::detect_malformed_values(
+                "quick-terminal-position = Bottom\nquick-terminal-hotkey = NONE\n"
+            )
+            .is_empty()
+        );
+        assert!(
+            Config::parse_text(
+                "quick-terminal-hotkey = cmd+escape\nquick-terminal-hotkey = NONE\n"
+            )
+            .quick_terminal_hotkey
+            .is_none()
         );
         assert_eq!(
             Config::parse_text("quick-terminal-size = 0").quick_terminal_size,
