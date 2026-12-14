@@ -71,7 +71,33 @@ impl App {
     /// of user-initiated changes (theme picks, Settings) notify the user on
     /// `false`.
     pub(super) fn persist_pref(&self, key: &str, value: &str) -> bool {
-        self.persist_prefs(&[(key, value)])
+        let Some(path) = self
+            .config_path
+            .clone()
+            .or_else(kettle_config::Config::default_path)
+        else {
+            log::warn!(
+                "persist_pref: no config path resolved (set $XDG_CONFIG_HOME or pass --config)"
+            );
+            return false;
+        };
+        match kettle_config::persist_config_toggle(&path, key, value) {
+            Ok(bak) => {
+                log::info!(
+                    "persist_pref: wrote {key} = {value} to {} (backup at {})",
+                    path.display(),
+                    bak.display()
+                );
+                true
+            }
+            Err(e) => {
+                log::warn!(
+                    "persist_pref: failed to write {key} = {value} to {}: {e}",
+                    path.display()
+                );
+                false
+            }
+        }
     }
 
     /// Write one or more `key = value` lines to the active config file in one
@@ -83,14 +109,14 @@ impl App {
             .or_else(kettle_config::Config::default_path)
         else {
             log::warn!(
-                "persist_pref: no config path resolved (set $XDG_CONFIG_HOME or pass --config)"
+                "persist_prefs: no config path resolved (set $XDG_CONFIG_HOME or pass --config)"
             );
             return false;
         };
         match kettle_config::persist_config_toggles(&path, entries) {
             Ok(bak) => {
                 log::info!(
-                    "persist_pref: wrote {} key(s) to {} (backup at {})",
+                    "persist_prefs: wrote {} key(s) to {} (backup at {})",
                     entries.len(),
                     path.display(),
                     bak.display()
@@ -99,7 +125,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!(
-                    "persist_pref: failed to write {} key(s) to {}: {e}",
+                    "persist_prefs: failed to write {} key(s) to {}: {e}",
                     entries.len(),
                     path.display()
                 );
