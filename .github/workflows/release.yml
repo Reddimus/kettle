@@ -291,7 +291,7 @@ jobs:
           # so `./kettle/kettle --shell-integration bash >> ~/.bashrc`
           # works without these files; they're a discoverability +
           # source-of-truth aid, not a runtime requirement.
-          cp -r shell-integration dist/kettle/
+          cp -R shell-integration dist/kettle/
           VERSION=$(awk -F\" '/^version = / { print $2; exit }' Cargo.toml)
           TARGET="${{ matrix.rust_target }}"
           if [ -z "$TARGET" ]; then
@@ -348,7 +348,7 @@ jobs:
           # macOS user can read them alongside the LICENSE / NOTICE
           # without needing the source tree. Same content as the
           # binary's embedded copies.
-          cp -r shell-integration "$APP/Contents/Resources/"
+          cp -R shell-integration "$APP/Contents/Resources/"
 
       # Sign and notarize after the final bundle layout exists. App resources
       # are part of the outer seal, and stapling rewrites that signed bundle;
@@ -425,7 +425,8 @@ jobs:
             if [[ "$candidate" == "$APP/Contents/MacOS/kettle" ]]; then
               continue
             fi
-            if file -b "$candidate" | grep -q 'Mach-O'; then
+            candidate_type=$(file -b "$candidate")
+            if grep -q 'Mach-O' <<< "$candidate_type"; then
               sign_args=(--force --timestamp --options runtime
                 --entitlements packaging/macos/kettle-helper.entitlements
                 --sign "$SIGNING_IDENTITY" --keychain "$KEYCHAIN")

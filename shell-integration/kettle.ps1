@@ -591,11 +591,13 @@ if (-not $global:__kettle_prompt_installed) {
                     if ($true -notin $errors.IncompleteInput) { __kettle_command_begin }
                     [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
                 }
-                # Preserve every owner binding before claiming the private chord family.
+                # Preserve every owner binding (and avoid Vi-mode Ctrl+x collisions)
+                # before claiming the private chord family.
+                $editMode = (Get-PSReadLineOption).EditMode
                 $occupied = Get-PSReadLineKeyHandler -Bound | Where-Object {
                     $_.Key -match '^Ctrl\+x(?:,[0-9a-it])?$'
                 }
-                if ($null -eq $occupied) {
+                if ($editMode -ne 'Vi' -and $null -eq $occupied) {
                     Set-PSReadLineKeyHandler -Chord 'Ctrl+x,g' -BriefDescription KettleCorrelationBegin -ScriptBlock { __kettle_correlation_begin }
                     Set-PSReadLineKeyHandler -Chord 'Ctrl+x,h' -BriefDescription KettleCorrelationArm -ScriptBlock { __kettle_correlation_arm }
                     foreach ($digit in '0123456789abcdef'.ToCharArray()) {
