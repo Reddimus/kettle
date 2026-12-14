@@ -1041,7 +1041,7 @@ pub fn settings_layout(
         (
             inner.0 + search_rect.2 + 4.0,
             inner.1,
-            inner.2 - search_rect.2 - 4.0,
+            (inner.2 - search_rect.2 - 4.0).max(0.0),
             control_h,
         )
     } else {

@@ -198,6 +198,22 @@ pub(super) fn startup_inner_size(cfg: &Config, monitor: Option<StartupMonitor>) 
     }
 }
 
+/// Minimum logical inner window size (`width`, `height`) enforced on normal OS
+/// windows so titlebar controls, tab strips, Settings, and the terminal grid
+/// stay usable instead of collapsing or overlapping macOS traffic lights.
+pub(super) fn minimum_inner_size(cfg: &Config) -> (f64, f64) {
+    const BASE_MIN_W: f64 = 320.0;
+    const BASE_MIN_H: f64 = 200.0;
+    let vertical_min_w = if cfg.tab_bar_pos.is_vertical()
+        && !matches!(cfg.tab_bar, kettle_config::TabBarMode::Off)
+    {
+        f64::from(cfg.tab_bar_width) + 180.0
+    } else {
+        0.0
+    };
+    (BASE_MIN_W.max(vertical_min_w), BASE_MIN_H)
+}
+
 /// What the startup sizing needs to know about the monitor a fresh window
 /// will most likely land on.
 #[derive(Debug, Clone, Copy, PartialEq)]

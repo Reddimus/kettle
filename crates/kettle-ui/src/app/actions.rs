@@ -996,10 +996,15 @@ impl App {
                 }
             }
             Action::SelectAll => {
+                let mut selected = false;
                 if let Some(p) = ws.mux.focused()
                     && let Ok(mut t) = p.term.term.lock()
                 {
                     kettle_core::select_whole_buffer(&mut t);
+                    selected = t.selection.is_some();
+                }
+                if selected && self.cfg.copy_on_select {
+                    self.copy_selection(ws);
                 }
             }
             Action::SelectToTop | Action::SelectToBottom => {
@@ -1007,6 +1012,7 @@ impl App {
                 // buffer (the AskUbuntu "select all in terminator" gesture,
                 // Shift+Home / Shift+End), then scroll to reveal the new extent.
                 let to_top = matches!(action, Action::SelectToTop);
+                let mut selected = false;
                 if let Some(p) = ws.mux.focused()
                     && let Ok(mut t) = p.term.term.lock()
                 {
@@ -1037,7 +1043,11 @@ impl App {
                             t.selection = Some(sel);
                         }
                     }
+                    selected = t.selection.is_some();
                     t.scroll_display(if to_top { Scroll::Top } else { Scroll::Bottom });
+                }
+                if selected && self.cfg.copy_on_select {
+                    self.copy_selection(ws);
                 }
             }
             Action::JumpPrevPrompt | Action::JumpNextPrompt => {

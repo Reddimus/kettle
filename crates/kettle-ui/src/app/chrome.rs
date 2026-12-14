@@ -1427,9 +1427,15 @@ pub(super) fn horizontal_new_tab_controls(
     let edge = 8.0 * scale;
     let reserve = side + edge + gap + if dropdown { side + gap } else { 0.0 };
     let y = band.1 + (band.3 - side).max(0.0) * 0.5;
-    let plus = (band.0 + band.2 - edge - side, y, side, side);
-    let menu = if dropdown {
-        (plus.0 - gap - side, y, side, side)
+    let plus_x = band.0 + band.2 - edge - side;
+    let plus = if plus_x >= band.0 {
+        (plus_x, y, side, side)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let menu_x = plus_x - gap - side;
+    let menu = if dropdown && plus.2 > 0.0 && menu_x >= band.0 {
+        (menu_x, y, side, side)
     } else {
         (0.0, 0.0, 0.0, 0.0)
     };
@@ -2782,13 +2788,19 @@ pub(super) fn tab_goto_hint(
 pub(super) fn titlebar_new_tab_controls(band: Rect, scale: f32) -> (Rect, Rect, f32) {
     let (_, _, reserve) = horizontal_new_tab_controls(band, scale, true);
     let side = band.3.max(28.0 * scale);
-    let menu = (
-        band.0 + band.2 - 8.0 * scale - 28.0 * scale,
-        band.1,
-        28.0 * scale,
-        side,
-    );
-    let plus = (menu.0 - side, menu.1, side, side);
+    let menu_w = 28.0 * scale;
+    let menu_x = band.0 + band.2 - 8.0 * scale - menu_w;
+    let menu = if menu_x >= band.0 {
+        (menu_x, band.1, menu_w, side)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    let plus_x = menu_x - side;
+    let plus = if menu.2 > 0.0 && plus_x >= band.0 {
+        (plus_x, band.1, side, side)
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
     (menu, plus, reserve)
 }
 

@@ -916,6 +916,18 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
             "{name} release must match the owning button and commit copy-on-select before clearing it"
         );
     }
+    for action in ["Action::SelectAll =>", "Action::SelectToTop | Action::SelectToBottom =>"] {
+        let arm = src
+            .split(action)
+            .nth(1)
+            .and_then(|s| s.split("Action::").next())
+            .expect(action);
+        assert!(
+            arm.contains("if selected && self.cfg.copy_on_select")
+                && arm.contains("self.copy_selection(ws);"),
+            "{action} must commit copy-on-select after updating the terminal selection"
+        );
+    }
 }
 
 #[test]

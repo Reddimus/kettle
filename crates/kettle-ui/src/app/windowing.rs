@@ -288,6 +288,10 @@ impl App {
         // same columns a 1x display gets for the same config.
         let (w, h) = startup_inner_size(&self.cfg, monitor);
         attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
+        if !is_quick {
+            let (min_w, min_h) = minimum_inner_size(&self.cfg);
+            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));
+        }
         if self.cfg.window_position_x.is_some() || self.cfg.window_position_y.is_some() {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(
                 self.cfg.window_position_x.unwrap_or(0),

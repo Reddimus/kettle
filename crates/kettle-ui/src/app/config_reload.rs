@@ -658,6 +658,12 @@ impl App {
         if font_size_changed {
             ws.scaled_zoom_prev_font_size = None;
         }
+        if !ws.is_quick_terminal
+            && let Some(w) = &ws.window
+        {
+            let (min_w, min_h) = super::startup::minimum_inner_size(&self.cfg);
+            w.set_min_inner_size(Some(winit::dpi::LogicalSize::new(min_w, min_h)));
+        }
         self.sync_macos_titlebar(ws);
         self.resize_all(ws);
         let direction_changed = sync_reloaded_search_preferences(
