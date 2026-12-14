@@ -62,9 +62,9 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 # zlib-rs and SIMD rasterizing that do not. Defaults off: no SIMD image
 # scaler. The fonts and CMaps the PDF standard requires are embedded, so
 # nothing is read from the system.
-hayro = { version = "=0.9.0", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
-hayro-interpret = { version = "=0.9.0", default-features = false }
-hayro-syntax = { version = "=0.9.0", default-features = false }
+hayro = { version = "=0.10.0", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
+hayro-interpret = { version = "=0.10.0", default-features = false }
+hayro-syntax = { version = "=0.10.0", default-features = false }
 
 [package.metadata.cargo-shear]
 # These dependencies constrain the renderer family rather than expose APIs.
