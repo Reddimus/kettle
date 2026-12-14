@@ -7,6 +7,12 @@ condensed to user-visible changes; for the full original notes, run
 
 ## [Unreleased]
 
+### Changed
+
+- Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total
+  connection deadlines across proxy `CONNECT` and TCP fallback attempts and to
+  enable hybrid post-quantum TLS key exchange (`X25519MLKEM768`) by default.
+
 ## [6.1.3] — 2026-12-13
 
 ### Fixed
