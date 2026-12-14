@@ -107,6 +107,7 @@ impl App {
         use kettle_core::CursorShape;
         use kettle_core::TermMode;
         ws.vi_mode.is_none()
+            && ws.settings_nav.is_none()
             && ws
                 .mux
                 .active_focus()

@@ -132,12 +132,84 @@ impl App {
                 }
                 let idx = ws.mux.tab_index_of_any_pane(panes)?;
                 let height = self.tab_strip_height_for(ws, false);
-                let bar = self.tab_bar_at_height_inner(ws, height, false);
-                let seg = bar.segments.get(idx)?;
-                inline_title_edit_fits(seg.rect, surface, cw, scale).then_some(seg.rect)
+                let rect = self.inline_tab_segment_rect(ws, idx, height)?;
+                inline_title_edit_fits(rect, surface, cw, scale).then_some(rect)
             }
             _ => None,
         }
+    }
+
+    fn inline_tab_segment_rect(
+        &self,
+        ws: &WindowState,
+        idx: usize,
+        height: f32,
+    ) -> Option<kettle_render::Rect4> {
+        let band = self.tab_band(ws, height);
+        let n = ws.mux.tabs.len();
+        if idx >= n {
+            return None;
+        }
+        if self.cfg.tab_bar_pos.is_vertical() {
+            let (strip_x, strip_y, strip_w, sh) = band;
+            let rows = (sh / height).floor().max(0.0) as usize;
+            let layout = side_tab_rows(n, ws.mux.active, rows);
+            let shown = layout.first..layout.first + layout.shown;
+            if !shown.contains(&idx) {
+                return None;
+            }
+            let seg_y = strip_y + (layout.top + idx - layout.first) as f32 * height;
+            return Some((strip_x, seg_y, strip_w, height));
+        }
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let button_layout = self.linux_button_layout(ws);
+        let header_h = LINUX_HEADER_HEIGHT * scale;
+        let two_row = ws.linux_titlebar && height > header_h + 0.5;
+        let (tab_row_y, tab_row_h) = if two_row {
+            (band.1 + header_h, (height - header_h).max(0.0))
+        } else {
+            (band.1, height)
+        };
+        let (left_controls, right_controls) = if ws.linux_titlebar {
+            button_layout.reservations(band.2, header_h.min(height))
+        } else {
+            (0.0, 0.0)
+        };
+        let tab_lane = horizontal_tab_lane(band, (left_controls, right_controls));
+        let mut strip_state = ws.titlebar_strip.get();
+        let hold = rect_contains(band, ws.cursor.x as f32, ws.cursor.y as f32);
+        let geom = if two_row {
+            linux_two_row_tab_geometry_in(
+                band,
+                tab_row_y,
+                tab_row_h,
+                scale,
+                (n, ws.mux.active),
+                &button_layout,
+                &self.cfg,
+                (&mut strip_state, hold),
+            )
+        } else {
+            horizontal_tab_geometry_in(
+                tab_lane,
+                scale,
+                (ws.linux_titlebar, ws.macos_titlebar_tabs),
+                (n, ws.mux.active),
+                &self.cfg,
+                (&mut strip_state, hold),
+            )
+        };
+        let x0 = (if two_row { band.0 } else { tab_lane.0 }) + geom.lead;
+        let x = x0 + geom.layout.xs.get(idx).copied().flatten()?;
+        let seg_w = if idx + 1 == n {
+            geom.layout.last_width
+        } else {
+            geom.layout.width
+        };
+        Some((x, tab_row_y, seg_w, tab_row_h))
     }
 
     pub(super) fn tab_bar_h(&self, ws: &WindowState) -> f32 {
@@ -292,15 +364,6 @@ impl App {
     }
 
     pub(super) fn tab_bar_at_height(&self, ws: &WindowState, height: f32) -> TabBar {
-        self.tab_bar_at_height_inner(ws, height, true)
-    }
-
-    fn tab_bar_at_height_inner(
-        &self,
-        ws: &WindowState,
-        height: f32,
-        allow_title_takeover: bool,
-    ) -> TabBar {
         let band = self.tab_band(ws, height);
         let button_layout = self.linux_button_layout(ws);
         let scale = ws
@@ -320,14 +383,9 @@ impl App {
         // Left/Right strips route through a separate vertical-stacked path;
         // Top/Bottom use the `tab_strip_layout` flow below.
         if is_vertical {
-            let lead = if allow_title_takeover {
-                self.vertical_title_edit_h(ws)
-            } else {
-                0.0
-            };
-            return self.tab_bar_vertical_with_lead(ws, band, height, lead);
+            return self.tab_bar_vertical(ws, band, height);
         }
-        if allow_title_takeover && self.title_edit_uses_top_bar(ws) {
+        if self.title_edit_uses_top_bar(ws) {
             let two_row = ws.linux_titlebar && height > header_h + 0.5;
             let control_band = if two_row {
                 (band.0, band.1, band.2, header_h)
@@ -410,7 +468,7 @@ impl App {
         let lone_title = lone_header_title(
             ws.linux_titlebar,
             labels.len(),
-            (ws.editing_title.is_some(), ws.dock_preview.is_some()),
+            (self.title_edit_uses_top_bar(ws), ws.dock_preview.is_some()),
             self.cfg.tab_bar,
             self.cfg.tab_bar_pos,
         );
@@ -778,18 +836,15 @@ impl App {
     /// Tab-bar layout for `TabBarPos::Left` / `Right`. Stacks segments
     /// vertically, each `cfg.tab_bar_width` × `tab_bar_h`, with the new-tab
     /// `+` below them. Rows that do not fit scroll; see [`side_tab_rows`].
-    pub(super) fn tab_bar_vertical_with_lead(
-        &self,
-        ws: &WindowState,
-        band: Rect,
-        height: f32,
-        lead: f32,
-    ) -> TabBar {
+    pub(super) fn tab_bar_vertical(&self, ws: &WindowState, band: Rect, height: f32) -> TabBar {
         let (strip_x, strip_y, strip_w, sh) = band;
         let labels = ws.mux.tab_labels(&self.ui_text);
         let active = ws.mux.active;
         let now = std::time::Instant::now();
         let silence = std::time::Duration::from_millis(self.cfg.tab_silence_threshold_ms);
+        // While a top-bar title editor is active, it takes the window's top row
+        // across both the strip and the panes; the strip starts below it.
+        let lead = self.vertical_title_edit_h(ws);
         let strip_rows = ((sh - lead) / height).floor().max(0.0) as usize;
         let rows = strip_rows;
         let layout = side_tab_rows(labels.len(), active, rows);

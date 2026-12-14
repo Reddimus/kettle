@@ -970,6 +970,10 @@ impl MediaPasteReceiptState {
 pub(crate) struct SshStatus {
     pub(crate) text: String,
     pub(crate) query: String,
+    /// When true, show as a wrapped pinned status banner below the picker
+    /// header (for longer config diagnostics that would drop in the header
+    /// hint lane on default-sized windows).
+    pub(crate) banner: bool,
 }
 
 /// The theme picker's query and selected row, and the theme it opened on. That
@@ -1290,12 +1294,14 @@ pub(crate) fn prompt_jump_alpha_at(
     }
 }
 
-/// One match row produced by Find Across Splits & Tabs (`Action::StartGlobalSearch`).
+/// One match row produced by Find Across Panes & Tabs (`Action::StartGlobalSearch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GlobalSearchHit {
     pub(crate) tab_idx: usize,
     pub(crate) pane_id: u64,
     pub(crate) abs_row: u64,
+    pub(crate) start_col: usize,
+    pub(crate) columns: usize,
     pub(crate) location: String,
     pub(crate) snippet: String,
 }

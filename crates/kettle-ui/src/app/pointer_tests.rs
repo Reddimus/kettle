@@ -920,7 +920,7 @@ fn native_and_control_selection_motion_share_the_drag_threshold() {
         let arm = src
             .split(action)
             .nth(1)
-            .and_then(|s| s.split("Action::").next())
+            .and_then(|s| s.split("\n            Action::").next())
             .expect(action);
         assert!(
             arm.contains("if selected && self.cfg.copy_on_select")

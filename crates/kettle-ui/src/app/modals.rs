@@ -352,7 +352,7 @@ impl App {
                 Some(&[("Enter", T::EditHintApply), ("Esc", T::PickerHintCancel)])
             };
             hint = hints.map_or_else(
-                || ssh_picker_hint(ssh_status_line(ws), &self.ui_text),
+                || ssh_picker_hint(ssh_header_status_line(ws), &self.ui_text),
                 |hints| {
                     if hints.is_empty() {
                         String::new()
@@ -363,15 +363,7 @@ impl App {
             );
         }
         let (text, cursor_byte, selection) = project_modal_editor(editor, ws.ime_preedit.as_ref());
-        let placeholder = if let Some(state) = ws.editing_title.as_ref()
-            && self.inline_title_edit_rect(ws).is_some()
-        {
-            title_edit_label(state.scope, &self.ui_text)
-                .trim_end_matches(':')
-                .to_string()
-        } else {
-            picker_placeholder(ws, &self.ui_text)
-        };
+        let placeholder = picker_placeholder(ws, &self.ui_text);
         let mut field = kettle_render::TextFieldOverlay {
             picker_header: picker,
             placeholder,
@@ -3218,15 +3210,23 @@ impl App {
         ws.global_search_input = None;
         ws.global_search_hits.clear();
         ws.global_search_query.clear();
+        let unzoom_target = ws
+            .mux
+            .tabs
+            .iter()
+            .find(|tab| tab.root.leaf_ids().contains(&hit.pane_id))
+            .is_some_and(|tab| tab.zoomed && tab.focus != hit.pane_id);
         if !ws.mux.focus_pane(hit.pane_id) {
             return;
         }
-        if let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active)
-            && tab.zoomed
-        {
+        if unzoom_target && let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active) {
             tab.zoomed = false;
             ws.pending_resize = true;
         }
+        ws.search_queries.insert(hit.pane_id, query);
+        self.open_search(ws);
+        ws.search.regex = false;
+        ws.search.note_edit(std::time::Instant::now());
         if let Some(pane) = ws.mux.panes.get(&hit.pane_id)
             && let Ok(mut term) = pane.term.term.lock()
         {
@@ -3235,21 +3235,27 @@ impl App {
             let origin = grid.history_origin();
             let history = grid.history_size();
             let screen_lines = term.screen_lines();
+            let top_line = term.topmost_line().0;
+            let bottom_line = term.bottommost_line().0;
+            let last_col = term.last_column().0;
             let cur_off = grid.display_offset();
             let match_line = (hit.abs_row as i128 - origin as i128 - history as i128)
                 .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
                 as i32;
+            let target_line = match_line.clamp(top_line, bottom_line);
             let want =
-                kettle_core::search::reveal_offset(match_line, cur_off, history, screen_lines);
+                kettle_core::search::reveal_offset(target_line, cur_off, history, screen_lines);
             let delta = want as i32 - cur_off as i32;
             if delta != 0 {
                 term.scroll_display(kettle_core::Scroll::Delta(delta));
             }
+            if term.columns() == hit.columns && (top_line..=bottom_line).contains(&match_line) {
+                ws.search.anchor = Some(kettle_core::SearchPoint::new(
+                    match_line,
+                    hit.start_col.min(last_col),
+                ));
+            }
         }
-        ws.search_queries.insert(hit.pane_id, query);
-        self.open_search(ws);
-        ws.search.regex = false;
-        ws.search.note_edit(std::time::Instant::now());
         self.update_search(ws);
         self.sync_window_title(ws);
         if let Some(w) = &ws.window {

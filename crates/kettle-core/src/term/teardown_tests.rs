@@ -389,6 +389,36 @@ fn column_reflow_preserves_multiline_and_historical_prompt_marks() {
     assert_eq!(widened[1] - widened[0], 2);
     assert_eq!(widened[2] - widened[1], 3);
     assert_eq!(term.columns(), 80);
+
+    // Narrowing a tiny 3-row pane where cursor clamps at row 0 must never move
+    // a prompt mark onto unrelated output below the cursor.
+    let (tx2, _rx2) = crossbeam_channel::unbounded();
+    let mut tiny = Term::new(
+        TermConfig::default(),
+        &TermSize::new(40, 3),
+        EventProxy::new(tx2, Arc::new(|| {})),
+    );
+    let mut tiny_prompts = PromptMarks::default();
+    parser.advance(&mut tiny, b"PROMPT-ZERO\r\n");
+    parser.advance(&mut tiny, b"unrelated-long-output-0123456789");
+    parser.advance(&mut tiny, b"\x1b[1;1H");
+    record_prompt(&tiny, &mut tiny_prompts);
+    let snapshot = prompt_marks_before_reflow(tiny.primary_grid(), &tiny_prompts);
+    tiny.resize_pulling_history(TermSize::new(8, 3), usize::MAX);
+    rebase_prompt_marks_after_reflow(tiny.primary_grid(), &snapshot, &mut tiny_prompts);
+    let tiny_grid = tiny.primary_grid();
+    let tiny_origin = tiny_grid.history_origin();
+    let tiny_hist = tiny_grid.history_size();
+    assert_eq!(tiny_prompts.ring.len(), 1);
+    for &row_id in &tiny_prompts.ring {
+        let row = (row_id - tiny_origin) as i32 - tiny_hist as i32;
+        let mut line = String::new();
+        crate::grid_text::append_row_text(tiny_grid, row, tiny_grid.columns(), &mut line);
+        assert!(
+            line.starts_with("PROMPT-Z"),
+            "prompt mark drifted onto unrelated row {row}: {line:?}"
+        );
+    }
 }
 
 #[test]

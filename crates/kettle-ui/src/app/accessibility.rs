@@ -3394,10 +3394,18 @@ fn push_ssh_status_accessibility(
     let mut node = Node::new(Role::Status);
     node.set_label(status);
     node.set_live(accesskit::Live::Polite);
-    if let Some(field) = overlay.text_field.as_ref() {
-        let cw = kettle_render::text_field_cell_width(field, metrics.0, metrics.1);
-        let lane = kettle_render::text_field_rects(field, cw)[2];
-        let (x, y, w, h) = if lane.2 > 0.0 { lane } else { field.rect };
+    if let Some((x, y, w, h)) = overlay
+        .context_menu
+        .as_ref()
+        .and_then(kettle_render::ContextMenu::status_rect)
+        .or_else(|| {
+            overlay.text_field.as_ref().map(|field| {
+                let cw = kettle_render::text_field_cell_width(field, metrics.0, metrics.1);
+                let lane = kettle_render::text_field_rects(field, cw)[2];
+                if lane.2 > 0.0 { lane } else { field.rect }
+            })
+        })
+    {
         node.set_bounds(accesskit::Rect::new(
             x as f64,
             y as f64,

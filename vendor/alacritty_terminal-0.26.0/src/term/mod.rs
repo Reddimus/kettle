@@ -1035,13 +1035,22 @@ impl<T> Term<T> {
         self.mark_fully_damaged();
     }
 
-    /// Apply an edited host default without disturbing application styles on no-op reloads.
+    /// Apply an edited host default without disturbing application styles on no-op reloads
+    /// or clobbering an application-selected cursor shape when only blink changes.
     pub fn set_default_cursor_style(&mut self, style: CursorStyle) {
-        if self.config.default_cursor_style != style {
-            self.config.default_cursor_style = style;
-            self.cursor_style = Some(style);
-            self.mark_fully_damaged();
+        let prev = self.config.default_cursor_style;
+        if prev == style {
+            return;
         }
+        self.config.default_cursor_style = style;
+        if prev.shape == style.shape {
+            if let Some(active) = &mut self.cursor_style {
+                active.blinking = style.blinking;
+            }
+        } else {
+            self.cursor_style = Some(style);
+        }
+        self.mark_fully_damaged();
     }
 
     /// Convert the active selection to a String.

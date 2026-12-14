@@ -1,10 +1,10 @@
 //! Host aliases from the user's OpenSSH client config, for the SSH launcher.
 //!
-//! Only `Host` lines are read, and only literal aliases that pass an ASCII
-//! allowlist are kept. Every other keyword (`HostName`, `User`,
-//! `IdentityFile`, ...) is skipped unparsed, `Include` is counted but not
-//! followed, and `Match` blocks contribute nothing. The launcher reads the file
-//! when it opens; nothing here is persisted or logged beyond a fixed reason.
+//! Only `Host` and bounded `Include` lines are read, and only literal aliases
+//! that pass an ASCII allowlist are kept. Every other keyword (`HostName`,
+//! `User`, `IdentityFile`, ...) is skipped unparsed, and `Match` blocks
+//! contribute nothing. The launcher reads the file when it opens; nothing here
+//! is persisted or logged beyond a fixed reason.
 //!
 //! The same module holds the validators that the `ssh-host` config key, the
 //! launcher and the spawn path share, so a target is judged by one rule, and
@@ -26,6 +26,8 @@ pub const SSH_CONFIG_MAX_BYTES: u64 = 256 * 1024;
 pub const SSH_INCLUDE_MAX_DEPTH: usize = 4;
 /// Maximum number of included files opened from `~/.ssh/config`.
 pub const SSH_INCLUDE_MAX_FILES: usize = 32;
+/// Maximum directory entries inspected across all `Include` glob expansions.
+pub const SSH_INCLUDE_MAX_DIR_ENTRIES: usize = 2048;
 /// Longest launcher target, in bytes.
 pub const SSH_TARGET_MAX_BYTES: usize = 512;
 /// Longest `ssh-host` name, in bytes.
@@ -280,6 +282,8 @@ fn expand_include_pattern(
     ssh_dir: &Path,
     home_dir: Option<&Path>,
     cap: usize,
+    dir_entry_budget: &mut usize,
+    budget_exhausted: &mut bool,
 ) -> Option<Vec<PathBuf>> {
     if pattern.is_empty()
         || pattern.len() > SSH_TARGET_MAX_BYTES
@@ -323,24 +327,43 @@ fn expand_include_pattern(
                 next.push(dir.join(&seg));
                 continue;
             }
+            if *dir_entry_budget == 0 {
+                *budget_exhausted = true;
+                break;
+            }
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
-            let mut matched: Vec<String> = entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|name| {
-                    // OpenSSH globs skip dotfiles unless the pattern starts with `.`.
-                    (!name.starts_with('.') || seg.starts_with('.'))
-                        && glob_segment_matches(&seg, name)
-                })
-                .collect();
-            matched.sort();
-            for name in matched {
-                next.push(dir.join(name));
-                if next.len() >= cap {
+            let need = cap.saturating_sub(next.len());
+            let mut matched: Vec<String> = Vec::new();
+            for entry in entries {
+                if *dir_entry_budget == 0 {
+                    *budget_exhausted = true;
                     break;
                 }
+                *dir_entry_budget -= 1;
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                // OpenSSH globs skip dotfiles unless the pattern starts with `.`.
+                if (!name.starts_with('.') || seg.starts_with('.'))
+                    && glob_segment_matches(&seg, &name)
+                    && need > 0
+                {
+                    let pos = matched.partition_point(|existing| existing.as_str() < name.as_str());
+                    if pos < need {
+                        matched.insert(pos, name);
+                        if matched.len() > need {
+                            matched.pop();
+                        }
+                    }
+                }
+            }
+            for name in matched {
+                next.push(dir.join(name));
             }
             if next.len() >= cap {
                 break;
@@ -399,6 +422,7 @@ pub fn read_host_aliases(path: &Path) -> Result<SshAliases, SshImportSkip> {
     let mut visited = std::collections::HashSet::new();
     let mut budget_bytes = SSH_CONFIG_MAX_BYTES;
     let mut files_opened = 0usize;
+    let mut dir_entry_budget = SSH_INCLUDE_MAX_DIR_ENTRIES;
     let ssh_dir = path.parent().unwrap_or_else(|| Path::new(""));
     let home_dir = ssh_dir
         .file_name()
@@ -412,6 +436,7 @@ pub fn read_host_aliases(path: &Path) -> Result<SshAliases, SshImportSkip> {
         &mut visited,
         &mut budget_bytes,
         &mut files_opened,
+        &mut dir_entry_budget,
         &mut out,
     )?;
     Ok(out)
@@ -426,16 +451,13 @@ fn read_host_aliases_recursive(
     visited: &mut std::collections::HashSet<PathBuf>,
     budget_bytes: &mut u64,
     files_opened: &mut usize,
+    dir_entry_budget: &mut usize,
     out: &mut SshAliases,
 ) -> Result<(), SshImportSkip> {
     use std::io::ErrorKind;
 
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if !visited.insert(canonical) {
-        return Ok(());
-    }
-    let file = match kettle_state::open_trusted_file_read_following_leaf(path) {
-        Ok((file, _)) => file,
+    let (file, resolved) = match kettle_state::open_trusted_file_read_following_leaf(path) {
+        Ok(opened) => opened,
         Err(error) => {
             return match error.kind() {
                 ErrorKind::NotFound => Ok(()),
@@ -445,6 +467,9 @@ fn read_host_aliases_recursive(
             };
         }
     };
+    if !visited.insert(resolved) {
+        return Ok(());
+    }
     if *budget_bytes == 0 {
         out.truncated = true;
         return Ok(());
@@ -473,15 +498,21 @@ fn read_host_aliases_recursive(
                     out.includes_skipped += 1;
                     continue;
                 }
+                let mut budget_exhausted = false;
                 let Some(targets) = expand_include_pattern(
                     &pattern,
                     ssh_dir,
                     home_dir,
                     SSH_INCLUDE_MAX_FILES.saturating_sub(*files_opened) + 1,
+                    dir_entry_budget,
+                    &mut budget_exhausted,
                 ) else {
                     out.includes_skipped += 1;
                     continue;
                 };
+                if budget_exhausted {
+                    out.includes_skipped += 1;
+                }
                 for target in targets {
                     if *files_opened >= SSH_INCLUDE_MAX_FILES {
                         out.includes_skipped += 1;
@@ -499,6 +530,7 @@ fn read_host_aliases_recursive(
                         visited,
                         budget_bytes,
                         files_opened,
+                        dir_entry_budget,
                         out,
                     )
                     .is_err()
@@ -1074,6 +1106,40 @@ mod tests {
                 ["work-db", "home-nas", "orb-linux", "main-box"]
             );
             assert_eq!(parsed.includes_skipped, 1, "parent traversal skipped");
+            // Exhausting the directory-entry budget caps glob traversal cleanly.
+            let mut tiny_budget = 1usize;
+            let mut exhausted = false;
+            let _ = expand_include_pattern(
+                "config.d/*.conf",
+                &dot_ssh,
+                Some(home.path()),
+                8,
+                &mut tiny_budget,
+                &mut exhausted,
+            );
+            assert!(exhausted, "1-entry budget must exhaust on 2-file config.d");
+            #[cfg(unix)]
+            {
+                // An untrusted symlink targeting a valid config must not poison `visited`.
+                use std::os::unix::fs::PermissionsExt as _;
+                let world_dir = home.path().join("world");
+                std::fs::create_dir_all(&world_dir).unwrap();
+                std::fs::set_permissions(&world_dir, std::fs::Permissions::from_mode(0o777))
+                    .unwrap();
+                let bad_link = world_dir.join("bad.conf");
+                std::os::unix::fs::symlink(conf_d.join("02-home.conf"), &bad_link).unwrap();
+                write_private(
+                    &config,
+                    format!(
+                        "Include {} config.d/02-home.conf\n",
+                        bad_link.to_string_lossy()
+                    )
+                    .as_bytes(),
+                );
+                let parsed = read_host_aliases(&config).unwrap();
+                assert_eq!(parsed.aliases, ["home-nas"]);
+                assert_eq!(parsed.includes_skipped, 1);
+            }
             drop(home);
         }
 

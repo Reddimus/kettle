@@ -675,7 +675,7 @@ fn lone_header_title_only_for_one_tab_in_the_linux_header() {
     }
     let source: String = include_str!("chrome.rs").split_whitespace().collect();
     for wiring in [
-        "letlone_title=lone_header_title(ws.linux_titlebar,labels.len(),(ws.editing_title.is_some(),ws.dock_preview.is_some()),self.cfg.tab_bar,self.cfg.tab_bar_pos,);",
+        "letlone_title=lone_header_title(ws.linux_titlebar,labels.len(),(self.title_edit_uses_top_bar(ws),ws.dock_preview.is_some()),self.cfg.tab_bar,self.cfg.tab_bar_pos,);",
         "linux_header:ws.linux_titlebar,lone_title,",
         "hovered_tab_idx:segments_hovered.filter(|_|!lone_title),",
     ] {

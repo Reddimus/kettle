@@ -2637,8 +2637,10 @@ fn palette_enter_runs_the_highlighted_row_past_the_end() {
 }
 
 #[test]
-fn global_search_picker_list_and_snippet_trim_cover_empty_missing_and_hits() {
-    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+fn global_search_picker_list_and_collector_cover_real_panes_tabs_and_bidi() {
+    use kettle_i18n::{Language, Translator};
+
+    let tr = Translator::new(Language::En);
     let empty = super::global_search_picker_list("", 0, &[], &tr);
     assert_eq!(empty.rows.len(), 1);
     assert!(!empty.rows[0].enabled);
@@ -2648,25 +2650,77 @@ fn global_search_picker_list_and_snippet_trim_cover_empty_missing_and_hits() {
     assert!(!missing.rows[0].enabled);
     assert_eq!(missing.rows[0].label, "No matches in this window");
 
-    let hits = vec![
-        crate::window_state::GlobalSearchHit {
-            tab_idx: 0,
-            pane_id: 1,
-            abs_row: 12,
-            location: "Tab 1 · #1 logs".into(),
-            snippet: "error: connection timeout".into(),
-        },
-        crate::window_state::GlobalSearchHit {
-            tab_idx: 1,
-            pane_id: 2,
-            abs_row: 4,
-            location: "Tab 2 · api".into(),
-            snippet: "retry timeout reached".into(),
-        },
-    ];
-    let list = super::global_search_picker_list("timeout", 9, &hits, &tr);
-    assert_eq!(list.rows.len(), 2);
-    assert_eq!(list.selected, 1, "selection clamps to last hit");
-    assert_eq!(list.rows[0].hint, "Tab 1 · #1 logs");
-    assert!(list.rows[0].enabled && list.rows[1].enabled);
+    let (mut mux, p1, p2) = title_test_split_mux();
+    let p3 = spawn_test_pane(&mut mux, None);
+    assert!(mux.focus_pane(p1));
+    let feed_pane = |mux: &Mux, id: u64, bytes: &[u8]| {
+        let mut term = mux.panes[&id].term.term.lock().unwrap();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut *term, bytes);
+    };
+    feed_pane(&mux, p1, b"first needle alpha\r\nsecond needle beta\r\n");
+    feed_pane(
+        &mux,
+        p2,
+        "split \u{202E}needle\u{202C} gamma\r\n".as_bytes(),
+    );
+    feed_pane(&mux, p3, b"other-tab needle delta\r\n");
+
+    let hits = super::collect_window_search_hits(
+        &mux,
+        "needle",
+        kettle_config::SearchCaseSensitivity::Smart,
+        &tr,
+    );
+    assert_eq!(hits.len(), 4, "all matches across splits and tabs: {hits:?}");
+    assert_eq!(hits[0].pane_id, p1);
+    assert!(hits[0].snippet.contains("second needle beta"));
+    assert_eq!(hits[0].start_col, 7);
+    assert_eq!(hits[1].pane_id, p1);
+    assert!(hits[1].snippet.contains("first needle alpha"));
+    assert_eq!(hits[1].start_col, 6);
+    assert_eq!(hits[2].pane_id, p2);
+    assert!(
+        !hits[2]
+            .snippet
+            .chars()
+            .any(|c| c.is_control() || super::is_bidi_format_char(c)),
+        "control and bidi chars must be stripped: {:?}",
+        hits[2].snippet
+    );
+    assert_eq!(hits[3].pane_id, p3);
+    assert_eq!(hits[3].tab_idx, 1);
+
+    let list = super::global_search_picker_list("needle", 99, &hits, &tr);
+    assert_eq!(list.rows.len(), 4);
+    assert_eq!(list.selected, 3, "selection clamps to last hit");
+    assert!(list.rows.iter().all(|row| row.enabled));
+}
+
+#[test]
+fn ssh_config_permissions_status_renders_in_wrapped_banner_for_en_and_es() {
+    use kettle_i18n::{Language, Translator};
+
+    for lang in [Language::En, Language::Es] {
+        let tr = Translator::new(lang);
+        let cfg = kettle_config::Config::default();
+        let mut ws = WindowState::new(1, Mux::new());
+        ws.ssh_input = Some((Default::default(), 0));
+        let msg = tr.ssh_status_config_permissions("~/.ssh/config");
+        ws.ssh_status = Some(crate::window_state::SshStatus {
+            text: msg.clone(),
+            query: String::new(),
+            banner: true,
+        });
+        let list = super::ssh_picker_list_for(&ws, &cfg, &tr).unwrap();
+        let menu = super::picker_context_menu(list, (800.0, 600.0), (8.4, 16.0), (8.4, 16.0), 0.0)
+            .expect("default 800x600 SSH picker fits wrapped status banner");
+        let banner = menu
+            .status
+            .as_ref()
+            .expect("permissions diagnostic must show as a status banner");
+        assert_eq!(banner.lines.join(" "), msg);
+        assert!(super::ssh_header_status_line(&ws).is_none());
+        assert_eq!(super::ssh_status_line(&ws), Some(msg.as_str()));
+    }
 }

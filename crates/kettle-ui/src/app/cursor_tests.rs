@@ -235,6 +235,7 @@ fn the_scheduler_hands_off_only_at_an_edge_that_hides_the_cursor() {
         .0;
     for needle in [
         "ws.vi_mode.is_none()",
+        "ws.settings_nav.is_none()",
         "TermMode::VI",
         "CursorShape::Hidden",
         "content.display_offset",

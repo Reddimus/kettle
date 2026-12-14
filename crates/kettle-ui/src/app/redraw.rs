@@ -410,7 +410,7 @@ impl App {
         let (ssh_query, ssh_hint) = match &ws.ssh_input {
             Some((query, _)) => (
                 Some(with_preedit(query)),
-                ssh_picker_hint(ssh_status.as_deref(), tr),
+                ssh_picker_hint(ssh_header_status_line(ws), tr),
             ),
             None => (None, String::new()),
         };

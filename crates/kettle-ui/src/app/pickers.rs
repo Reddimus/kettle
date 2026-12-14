@@ -334,6 +334,7 @@ pub(super) fn open_ssh_launcher(
                     import_status = Some(crate::window_state::SshStatus {
                         text,
                         query: String::new(),
+                        banner: true,
                     });
                     Vec::new()
                 }
@@ -355,6 +356,24 @@ pub(super) fn ssh_status_line(ws: &WindowState) -> Option<&str> {
     ws.ssh_status
         .as_ref()
         .filter(|status| status.query == query.text())
+        .map(|status| status.text.as_str())
+}
+
+/// Short SSH save/remove status painted in the header hint lane.
+pub(super) fn ssh_header_status_line(ws: &WindowState) -> Option<&str> {
+    let (query, _) = ws.ssh_input.as_ref()?;
+    ws.ssh_status
+        .as_ref()
+        .filter(|status| !status.banner && status.query == query.text())
+        .map(|status| status.text.as_str())
+}
+
+/// Longer SSH config diagnostic rendered in the wrapped picker status banner.
+fn ssh_banner_status_line(ws: &WindowState) -> Option<&str> {
+    let (query, _) = ws.ssh_input.as_ref()?;
+    ws.ssh_status
+        .as_ref()
+        .filter(|status| status.banner && status.query == query.text())
         .map(|status| status.text.as_str())
 }
 
@@ -385,8 +404,8 @@ pub(super) fn palette_card_scale(ws: &WindowState) -> f32 {
 }
 
 pub(super) struct PickerStatus {
-    message: &'static str,
-    compact: &'static str,
+    message: std::borrow::Cow<'static, str>,
+    compact: std::borrow::Cow<'static, str>,
     guidance: String,
 }
 
@@ -635,8 +654,8 @@ pub(super) fn command_picker_list(
         })
         .collect::<Vec<_>>();
     let status = profiles::palette_profile_status(profiles, tr).map(|message| PickerStatus {
-        message,
-        compact: tr.text(kettle_i18n::Text::PickerProfilesPending),
+        message: message.into(),
+        compact: tr.text(kettle_i18n::Text::PickerProfilesPending).into(),
         guidance: picker_hint(
             tr,
             &[
@@ -691,11 +710,24 @@ const MAX_GLOBAL_SEARCH_HITS_PER_PANE: usize = 16;
 const GLOBAL_SEARCH_SNIPPET_COLS: usize = 72;
 
 fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> String {
-    let trimmed = line.trim();
+    let sanitized: String = line
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || is_bidi_format_char(ch) {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let lead_trimmed = line.len().saturating_sub(line.trim_start().len());
+    let lead_trimmed = sanitized
+        .chars()
+        .take_while(|ch| ch.is_whitespace())
+        .count();
     let chars: Vec<char> = trimmed.chars().collect();
     if chars.len() <= max_cols {
         return trimmed.to_string();
@@ -782,11 +814,12 @@ pub(super) fn collect_window_search_hits(
                 .saturating_sub(GLOBAL_SEARCH_LINES_PER_PANE as i32)
                 .max(top_line);
             let bounds = kettle_core::SearchBounds::new(
-                kettle_core::SearchPoint::new(scan_start, 0),
                 kettle_core::SearchPoint::new(bottom_line, term.last_column().0),
+                kettle_core::SearchPoint::new(scan_start, 0),
             );
             let remaining =
                 (MAX_GLOBAL_SEARCH_HITS - hits.len()).min(MAX_GLOBAL_SEARCH_HITS_PER_PANE);
+            compiled.clear_progress();
             let batch = compiled.find_in_range(
                 &term,
                 bounds,
@@ -838,6 +871,8 @@ pub(super) fn collect_window_search_hits(
                     tab_idx,
                     pane_id,
                     abs_row,
+                    start_col: span.start.column,
+                    columns: cols,
                     location: location.clone(),
                     snippet,
                 });
@@ -1473,7 +1508,13 @@ pub(super) fn ssh_picker_list_for(
     tr: &kettle_i18n::Translator,
 ) -> Option<PickerList> {
     let (query, selected) = ws.ssh_input.as_ref()?;
+    let status = ssh_banner_status_line(ws).map(|message| PickerStatus {
+        message: message.to_string().into(),
+        compact: message.to_string().into(),
+        guidance: String::new(),
+    });
     Some(PickerList {
+        status,
         card_scale: palette_card_scale(ws),
         ..ssh_picker_list(query, *selected, &cfg.ssh_hosts, &ws.ssh_imported, tr)
     })
@@ -1801,24 +1842,28 @@ pub(super) fn picker_context_menu_at(
     // guidance, then the explanation, then a truthful compact message; never
     // hide the whole picker just because a restored window cannot fit a band.
     let status = list.status.as_ref().and_then(|status| {
-        [
-            format!("{}\n{}", status.message, status.guidance),
-            status.message.to_string(),
-            status.compact.to_string(),
-        ]
-        .into_iter()
-        .map(|text| kettle_render::MenuStatus::new(&text, base.header.2, text_cell))
-        .find(|status| {
-            picker_card_geometry_with_status(
-                surface,
-                cell,
-                top_chrome,
-                rows,
-                list.card_scale,
-                status.height(),
-            )
-            .is_some()
-        })
+        let mut variants = Vec::with_capacity(3);
+        if !status.guidance.is_empty() {
+            variants.push(format!("{}\n{}", status.message, status.guidance));
+        }
+        variants.push(status.message.to_string());
+        if status.compact != status.message {
+            variants.push(status.compact.to_string());
+        }
+        variants
+            .into_iter()
+            .map(|text| kettle_render::MenuStatus::new(&text, base.header.2, text_cell))
+            .find(|status| {
+                picker_card_geometry_with_status(
+                    surface,
+                    cell,
+                    top_chrome,
+                    rows,
+                    list.card_scale,
+                    status.height(),
+                )
+                .is_some()
+            })
     });
     let status_height = status
         .as_ref()
@@ -2869,6 +2914,7 @@ pub(super) fn reopen_ssh_launcher(
     ws.ssh_status = Some(crate::window_state::SshStatus {
         text: status,
         query: editor.text().to_string(),
+        banner: false,
     });
     ws.accessibility_pending = true;
 }

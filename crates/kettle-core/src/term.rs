@@ -5634,11 +5634,22 @@ fn push_prompt_mark(ring: &mut std::collections::VecDeque<u64>, row_id: u64) -> 
     true
 }
 
-/// Logical-line offsets of retained prompt marks relative to the primary
-/// grid's cursor line, captured before a column reflow and restored afterwards.
+const PROMPT_FP_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const PROMPT_FP_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[derive(Clone, Copy)]
+struct PromptReflowMark {
+    rel: isize,
+    fingerprint: u64,
+}
+
+/// Logical-line offsets and content fingerprints of retained prompt marks
+/// relative to the primary grid's cursor line, captured before a column reflow
+/// and verified afterwards so cursor clamping cannot move marks onto unrelated
+/// output.
 struct PromptReflowSnapshot {
-    marks: Vec<isize>,
-    jump: Option<isize>,
+    marks: Vec<PromptReflowMark>,
+    jump: Option<PromptReflowMark>,
 }
 
 fn logical_line_starts(grid: &alacritty_terminal::grid::Grid<Cell>) -> (Vec<i32>, usize) {
@@ -5658,6 +5669,30 @@ fn logical_line_starts(grid: &alacritty_terminal::grid::Grid<Cell>) -> (Vec<i32>
     (starts, cursor_logical)
 }
 
+fn logical_line_fingerprint(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    starts: &[i32],
+    logical_idx: usize,
+) -> u64 {
+    let start_row = starts[logical_idx];
+    let end_row = starts
+        .get(logical_idx + 1)
+        .copied()
+        .unwrap_or_else(|| grid.bottommost_line().0.saturating_add(1));
+    let cols = grid.columns();
+    let mut text = String::new();
+    for row in start_row..end_row {
+        crate::grid_text::append_row_text(grid, row, cols, &mut text);
+    }
+    let trimmed = text.trim_end_matches(' ');
+    let mut hash = PROMPT_FP_OFFSET;
+    for byte in trimmed.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PROMPT_FP_PRIME);
+    }
+    hash
+}
+
 fn prompt_marks_before_reflow(
     grid: &alacritty_terminal::grid::Grid<Cell>,
     prompts: &PromptMarks,
@@ -5667,7 +5702,7 @@ fn prompt_marks_before_reflow(
     let history = grid.history_size();
     let top = grid.topmost_line().0;
     let bottom = grid.bottommost_line().0;
-    let to_rel = |row_id: u64| -> Option<isize> {
+    let to_mark = |row_id: u64| -> Option<PromptReflowMark> {
         let delta = row_id.checked_sub(origin)?;
         let row = i32::try_from(delta as i128 - history as i128).ok()?;
         if row < top || row > bottom {
@@ -5681,11 +5716,14 @@ fn prompt_marks_before_reflow(
         let logical = starts
             .partition_point(|&start| start <= row)
             .saturating_sub(1);
-        Some(logical as isize - cursor_logical as isize)
+        Some(PromptReflowMark {
+            rel: logical as isize - cursor_logical as isize,
+            fingerprint: logical_line_fingerprint(grid, &starts, logical),
+        })
     };
     PromptReflowSnapshot {
-        marks: prompts.ring.iter().copied().filter_map(to_rel).collect(),
-        jump: prompts.jump.and_then(|(row_id, _)| to_rel(row_id)),
+        marks: prompts.ring.iter().copied().filter_map(to_mark).collect(),
+        jump: prompts.jump.and_then(|(row_id, _)| to_mark(row_id)),
     }
 }
 
@@ -5698,21 +5736,48 @@ fn rebase_prompt_marks_after_reflow(
     let origin = grid.history_origin();
     let history = grid.history_size();
     let display_offset = grid.display_offset();
-    let from_rel = |rel: isize| -> Option<u64> {
-        let idx = usize::try_from(cursor_logical as isize + rel).ok()?;
-        let row = *starts.get(idx)?;
-        Some(stable_grid_line_id(origin, history, row))
+    let cursor_clamped_top = grid.cursor.point.line.0 == 0;
+    let resolve_mark = |mark: PromptReflowMark, min_idx: usize| -> Option<(usize, u64)> {
+        let idx = usize::try_from(cursor_logical as isize + mark.rel).ok()?;
+        if idx >= min_idx
+            && idx < starts.len()
+            && logical_line_fingerprint(grid, &starts, idx) == mark.fingerprint
+        {
+            return Some((idx, stable_grid_line_id(origin, history, starts[idx])));
+        }
+        // When narrowing pushes lines below a top-row cursor into scrollback,
+        // alacritty clamps cursor.line at 0, shifting `cursor_logical` forward
+        // relative to earlier content. Recover only a unique non-empty earlier
+        // logical match; otherwise discard rather than anchoring onto output.
+        if cursor_clamped_top && mark.fingerprint != PROMPT_FP_OFFSET {
+            let search_end = idx.min(starts.len());
+            let mut found = None;
+            for cand in min_idx..search_end {
+                if logical_line_fingerprint(grid, &starts, cand) == mark.fingerprint {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(cand);
+                }
+            }
+            if let Some(cand) = found {
+                return Some((cand, stable_grid_line_id(origin, history, starts[cand])));
+            }
+        }
+        None
     };
     prompts.ring.clear();
-    for &rel in &snapshot.marks {
-        if let Some(row_id) = from_rel(rel) {
+    let mut min_idx = 0usize;
+    for &mark in &snapshot.marks {
+        if let Some((idx, row_id)) = resolve_mark(mark, min_idx) {
             push_prompt_mark(&mut prompts.ring, row_id);
+            min_idx = idx.saturating_add(1);
         }
     }
     prompts.jump = snapshot
         .jump
-        .and_then(from_rel)
-        .map(|row_id| (row_id, display_offset));
+        .and_then(|mark| resolve_mark(mark, 0))
+        .map(|(_, row_id)| (row_id, display_offset));
 }
 
 /// Prune marks that have left the retained grid, then find the display offset

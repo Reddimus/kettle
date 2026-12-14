@@ -121,31 +121,39 @@ pub fn zshenv_keeping_kettle_out(candidates: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Strip an unquoted trailing `#` comment (started at line start or after
-/// ASCII whitespace) so prose comments cannot falsely disable shell setup.
+/// unescaped ASCII whitespace) so prose comments cannot falsely disable shell
+/// setup while escaped spaces like `: \ #; unsetopt rcs` stay intact.
 fn strip_trailing_comment(line: &[u8]) -> &[u8] {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    let mut at_word_start = true;
     for (i, &byte) in line.iter().enumerate() {
         if escaped {
             escaped = false;
+            at_word_start = false;
             continue;
         }
         if !in_single && byte == b'\\' {
             escaped = true;
+            at_word_start = false;
             continue;
         }
         if !in_double && byte == b'\'' {
             in_single = !in_single;
+            at_word_start = false;
             continue;
         }
         if !in_single && byte == b'"' {
             in_double = !in_double;
+            at_word_start = false;
             continue;
         }
-        if !in_single && !in_double && byte == b'#' && (i == 0 || line[i - 1].is_ascii_whitespace())
-        {
-            return &line[..i];
+        if !in_single && !in_double {
+            if byte == b'#' && at_word_start {
+                return &line[..i];
+            }
+            at_word_start = byte.is_ascii_whitespace();
         }
     }
     line
@@ -284,6 +292,7 @@ mod option_tests {
             "unsetopt +f",
             "set \\\n-f",
             "# comment \\\nset -f",
+            ": \\ #; unsetopt rcs",
         ] {
             assert!(keeps_kettle_out(code.as_bytes()), "{code}");
         }
