@@ -1015,9 +1015,8 @@ impl<'a> TriggerCommandSlot<'a> {
     pub(super) fn acquire(active: &'a std::sync::atomic::AtomicUsize) -> Option<Self> {
         use std::sync::atomic::Ordering::Relaxed;
 
-        #[allow(deprecated)]
         let acquired =
-            active.fetch_update(Relaxed, Relaxed, |count| (count < 32).then_some(count + 1));
+            active.try_update(Relaxed, Relaxed, |count| (count < 32).then_some(count + 1));
         acquired.ok().map(|_| Self(active))
     }
 }

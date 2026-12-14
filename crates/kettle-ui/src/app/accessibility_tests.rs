@@ -1175,18 +1175,6 @@ fn review_allocated_terminal_rows_do_not_alias_preview_lanes() {
 }
 
 #[test]
-fn review_terminal_row_allocator_allows_only_the_deprecated_atomic() {
-    let body = finding_body(
-        include_str!("accessibility.rs"),
-        "next_terminal_accessibility_row_id",
-    );
-    assert!(
-        body.contains("#[allow(deprecated)]\n    let id = NEXT"),
-        "the MSRV-compatible fetch_update call needs a statement-scoped allowance"
-    );
-}
-
-#[test]
 fn accessible_editor_characters_follow_graphemes() {
     let text = "a\u{301}\u{1f469}\u{200d}\u{1f4bb}b";
     let mut editor = crate::text_editor::TextEditor::from_text(text.into(), 1024);

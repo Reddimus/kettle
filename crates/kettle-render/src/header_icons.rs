@@ -179,7 +179,7 @@ fn icon_ink_styled(icon: HeaderIcon, x: f32, y: f32, yaru: bool) -> bool {
 }
 
 /// Coverage of `icon` rasterized `side` pixels square, row by row, 0..=255.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn header_icon_mask(icon: HeaderIcon, side: u32) -> Vec<u8> {
     header_icon_mask_styled(icon, side, false)
 }
@@ -214,7 +214,6 @@ pub(crate) struct IconMasks {
 }
 
 impl IconMasks {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn get(&mut self, icon: HeaderIcon, side: u32) -> &[u8] {
         self.get_styled(icon, side, false)
     }
@@ -319,7 +318,6 @@ fn push_mask_slice(
 
 /// `icon` in `ink`, centred in `button` at `scale` with two pixels to spare
 /// on each side. Nothing for a button too small to hold it at half size.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn push_header_icon(
     quads: &mut Vec<QuadInstance>,
     icon: HeaderIcon,

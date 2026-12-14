@@ -716,19 +716,17 @@ impl PtyReadProgressState {
     }
 
     fn set_status(&self, status: PtyReadStatus) {
-        #[allow(deprecated)]
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 Some((state & !Self::STATUS_MASK) | status as u64)
             });
     }
 
     fn mark_chunk_read(&self) -> u64 {
-        #[allow(deprecated)]
         let previous = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 let pending = (state & Self::PENDING_MASK) >> Self::PENDING_SHIFT;
                 assert!(
                     pending < (1 << Self::PENDING_BITS) - 1,
@@ -741,10 +739,9 @@ impl PtyReadProgressState {
     }
 
     fn mark_chunk_handled(&self) {
-        #[allow(deprecated)]
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 let pending = (state & Self::PENDING_MASK) >> Self::PENDING_SHIFT;
                 debug_assert!(
                     pending != 0,

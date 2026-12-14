@@ -2165,9 +2165,8 @@ pub(super) fn accessibility_pane_id(pane_id: u64) -> NodeId {
 
 pub(super) fn next_terminal_accessibility_row_id() -> NodeId {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    #[allow(deprecated)]
     let id = NEXT
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |next| {

@@ -249,8 +249,7 @@ pub(super) fn take_opener_slot(
     limit: usize,
 ) -> Option<OpenerSlot> {
     use std::sync::atomic::Ordering;
-    #[allow(deprecated)]
-    let taken = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+    let taken = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
         (taken < limit).then_some(taken + 1)
     });
     taken.ok().map(|_| OpenerSlot(counter))

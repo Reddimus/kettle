@@ -844,10 +844,9 @@ impl PtyInputQueue {
             bytes.len().saturating_sub(MAX_USER_INPUT_MESSAGE_BYTES)
         });
         let charged = bytes.len() - excess;
-        #[allow(deprecated)]
         let reserve = |counter: &AtomicUsize, amount: usize, max: usize| {
             counter
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     current.checked_add(amount).filter(|next| *next <= max)
                 })
                 .is_ok()

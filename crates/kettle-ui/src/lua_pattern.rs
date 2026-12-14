@@ -55,12 +55,11 @@ impl Budget {
         self.remaining.store(MAX_PATTERN_STEPS, Ordering::Relaxed);
     }
 
-    #[allow(deprecated)]
     fn charge(&self, steps: usize) -> Result<()> {
         if self.tripped.load(Ordering::Relaxed)
             || self
                 .remaining
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                     left.checked_sub(steps)
                 })
                 .is_err()

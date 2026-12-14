@@ -28,9 +28,9 @@ pub(super) fn should_zoom_font(ctrl: bool, notches: i32, disabled: bool) -> Opti
     }
 }
 
-/// Fallback vertical-strip width used by layout helpers; production uses
-/// cfg.tab_bar_width.
-#[allow(dead_code)] // doc-only reference + layout-helper test fixture; production uses cfg.tab_bar_width
+/// Fallback vertical-strip width used by layout-helper tests; production uses
+/// `cfg.tab_bar_width`.
+#[cfg(test)]
 pub const VERTICAL_TAB_STRIP_W: f32 = 180.0;
 
 /// Whether a font-size change shows the size chip: always, unless the user
@@ -169,8 +169,7 @@ pub(super) fn tab_band_rect(
 /// Pure (no `&self`, renderer, or winit) so the layout math can be unit-tested
 /// without constructing a full App. `App::area` calls
 /// [`content_rect_for_with_strip`] directly with the configured strip width.
-#[allow(dead_code)]
-// production callers use content_rect_for_with_strip; this wrapper drives the layout-math drift guards (app.rs:9411+)
+#[cfg(test)]
 pub(super) fn content_rect_for(
     surface: (u32, u32),
     tab_bar_h: f32,
