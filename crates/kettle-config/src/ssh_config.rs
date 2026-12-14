@@ -15,13 +15,17 @@ use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-/// Most aliases imported from one file; later ones set `truncated`.
+/// Most aliases imported across the config and its includes; later ones set `truncated`.
 pub const SSH_ALIAS_CAP: usize = 256;
 /// Longest alias kept, in bytes.
 pub const SSH_ALIAS_MAX_BYTES: usize = 255;
-/// Bytes read from the file. A longer file is parsed up to its last complete
-/// line within this prefix and reported as `truncated`.
+/// Bytes read across the config and its includes. A longer file is parsed up
+/// to its last complete line within this prefix and reported as `truncated`.
 pub const SSH_CONFIG_MAX_BYTES: u64 = 256 * 1024;
+/// Maximum `Include` nesting depth followed from `~/.ssh/config`.
+pub const SSH_INCLUDE_MAX_DEPTH: usize = 4;
+/// Maximum number of included files opened from `~/.ssh/config`.
+pub const SSH_INCLUDE_MAX_FILES: usize = 32;
 /// Longest launcher target, in bytes.
 pub const SSH_TARGET_MAX_BYTES: usize = 512;
 /// Longest `ssh-host` name, in bytes.
@@ -169,9 +173,15 @@ fn split_arguments(arguments: &str) -> Option<Vec<String>> {
 /// Pure. Keywords are case-insensitive and separated from their arguments by
 /// whitespace or one `=`. A token that is not a literal alias is skipped on
 /// its own, so `Host prod !old` keeps `prod`.
-pub fn host_aliases(text: &str) -> SshAliases {
+enum ParsedDirective {
+    Host(String),
+    Include(String),
+}
+
+/// Parse one config file's `Host` aliases and `Include` patterns in file order.
+fn parse_directives(text: &str) -> Vec<ParsedDirective> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut out = SshAliases::default();
+    let mut items = Vec::new();
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let line = line.trim_start_matches([' ', '\t']);
@@ -183,7 +193,14 @@ pub fn host_aliases(text: &str) -> SshAliases {
         let rest = rest.trim_start_matches([' ', '\t']);
         let rest = rest.strip_prefix('=').unwrap_or(rest);
         if keyword.eq_ignore_ascii_case("include") {
-            out.includes_skipped += 1;
+            match split_arguments(rest) {
+                Some(tokens) if !tokens.is_empty() => {
+                    for token in tokens {
+                        items.push(ParsedDirective::Include(token));
+                    }
+                }
+                _ => items.push(ParsedDirective::Include(String::new())),
+            }
             continue;
         }
         if !keyword.eq_ignore_ascii_case("host") {
@@ -193,22 +210,148 @@ pub fn host_aliases(text: &str) -> SshAliases {
             continue;
         };
         for token in tokens {
-            if !is_literal_alias(&token)
-                || out
-                    .aliases
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(&token))
-            {
-                continue;
+            if is_literal_alias(&token) {
+                items.push(ParsedDirective::Host(token));
             }
-            if out.aliases.len() == SSH_ALIAS_CAP {
-                out.truncated = true;
-                continue;
-            }
-            out.aliases.push(token);
+        }
+    }
+    items
+}
+
+fn push_alias(out: &mut SshAliases, token: String) {
+    if out
+        .aliases
+        .iter()
+        .any(|seen| seen.eq_ignore_ascii_case(&token))
+    {
+        return;
+    }
+    if out.aliases.len() == SSH_ALIAS_CAP {
+        out.truncated = true;
+        return;
+    }
+    out.aliases.push(token);
+}
+
+pub fn host_aliases(text: &str) -> SshAliases {
+    let mut out = SshAliases::default();
+    for item in parse_directives(text) {
+        match item {
+            ParsedDirective::Host(token) => push_alias(&mut out, token),
+            ParsedDirective::Include(_) => out.includes_skipped += 1,
         }
     }
     out
+}
+
+/// Match one path segment against a simple OpenSSH `*`/`?` glob pattern.
+fn glob_segment_matches(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Expand one `Include` pattern per `ssh_config(5)`: `~/` expands against
+/// `home_dir`, relative paths resolve against `ssh_dir` (`~/.ssh`), `*`/`?`
+/// globs expand lexicographically, and traversal (`..`) or control characters
+/// are refused.
+fn expand_include_pattern(
+    pattern: &str,
+    ssh_dir: &Path,
+    home_dir: Option<&Path>,
+    cap: usize,
+) -> Option<Vec<PathBuf>> {
+    if pattern.is_empty()
+        || pattern.len() > SSH_TARGET_MAX_BYTES
+        || pattern.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let raw_path = if let Some(rest) = pattern
+        .strip_prefix("~/")
+        .or_else(|| pattern.strip_prefix(r"~\"))
+    {
+        home_dir?.join(rest)
+    } else {
+        let p = Path::new(pattern);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            ssh_dir.join(p)
+        }
+    };
+    let mut base = PathBuf::new();
+    let mut segments: Vec<String> = Vec::new();
+    for comp in raw_path.components() {
+        match comp {
+            std::path::Component::Prefix(p) => base.push(p.as_os_str()),
+            std::path::Component::RootDir => base.push(comp.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => return None,
+            std::path::Component::Normal(s) => segments.push(s.to_str()?.to_string()),
+        }
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    let mut candidates = vec![base];
+    for seg in segments {
+        let has_glob = seg.contains(['*', '?']);
+        let mut next = Vec::new();
+        for dir in candidates {
+            if !has_glob {
+                next.push(dir.join(&seg));
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut matched: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|name| {
+                    // OpenSSH globs skip dotfiles unless the pattern starts with `.`.
+                    (!name.starts_with('.') || seg.starts_with('.'))
+                        && glob_segment_matches(&seg, name)
+                })
+                .collect();
+            matched.sort();
+            for name in matched {
+                next.push(dir.join(name));
+                if next.len() >= cap {
+                    break;
+                }
+            }
+            if next.len() >= cap {
+                break;
+            }
+        }
+        candidates = next;
+        if candidates.is_empty() {
+            break;
+        }
+    }
+    Some(candidates)
 }
 
 /// `~/.ssh/config` from the environment: `HOME` on Unix and `USERPROFILE` on
@@ -252,33 +395,121 @@ pub fn user_ssh_config_path() -> Option<PathBuf> {
 /// having the file is the normal case. At most [`SSH_CONFIG_MAX_BYTES`] are
 /// read; a longer file is parsed up to its last complete line in that prefix.
 pub fn read_host_aliases(path: &Path) -> Result<SshAliases, SshImportSkip> {
+    let mut out = SshAliases::default();
+    let mut visited = std::collections::HashSet::new();
+    let mut budget_bytes = SSH_CONFIG_MAX_BYTES;
+    let mut files_opened = 0usize;
+    let ssh_dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let home_dir = ssh_dir
+        .file_name()
+        .filter(|name| name.eq_ignore_ascii_case(".ssh"))
+        .and_then(|_| ssh_dir.parent());
+    read_host_aliases_recursive(
+        path,
+        ssh_dir,
+        home_dir,
+        0,
+        &mut visited,
+        &mut budget_bytes,
+        &mut files_opened,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_host_aliases_recursive(
+    path: &Path,
+    ssh_dir: &Path,
+    home_dir: Option<&Path>,
+    depth: usize,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    budget_bytes: &mut u64,
+    files_opened: &mut usize,
+    out: &mut SshAliases,
+) -> Result<(), SshImportSkip> {
     use std::io::ErrorKind;
 
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
     let file = match kettle_state::open_trusted_file_read_following_leaf(path) {
         Ok((file, _)) => file,
         Err(error) => {
             return match error.kind() {
-                ErrorKind::NotFound => Ok(SshAliases::default()),
+                ErrorKind::NotFound => Ok(()),
                 ErrorKind::InvalidInput => Err(SshImportSkip::NotRegular),
                 ErrorKind::PermissionDenied => Err(SshImportSkip::InsecurePermissions),
                 kind => Err(SshImportSkip::Io(kind)),
             };
         }
     };
+    if *budget_bytes == 0 {
+        out.truncated = true;
+        return Ok(());
+    }
+    let limit = *budget_bytes;
     let mut bytes = Vec::new();
-    file.take(SSH_CONFIG_MAX_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| SshImportSkip::Io(error.kind()))?;
-    let cut = bytes.len() as u64 > SSH_CONFIG_MAX_BYTES;
+    let cut = bytes.len() as u64 > limit;
     if cut {
-        bytes.truncate(SSH_CONFIG_MAX_BYTES as usize);
+        bytes.truncate(limit as usize);
         // The last line may have been cut mid-token; drop it.
         let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         bytes.truncate(complete);
+        *budget_bytes = 0;
+        out.truncated = true;
+    } else {
+        *budget_bytes = budget_bytes.saturating_sub(bytes.len() as u64);
     }
-    let mut aliases = host_aliases(&String::from_utf8_lossy(&bytes));
-    aliases.truncated |= cut;
-    Ok(aliases)
+    for item in parse_directives(&String::from_utf8_lossy(&bytes)) {
+        match item {
+            ParsedDirective::Host(token) => push_alias(out, token),
+            ParsedDirective::Include(pattern) => {
+                if depth >= SSH_INCLUDE_MAX_DEPTH || *files_opened >= SSH_INCLUDE_MAX_FILES {
+                    out.includes_skipped += 1;
+                    continue;
+                }
+                let Some(targets) = expand_include_pattern(
+                    &pattern,
+                    ssh_dir,
+                    home_dir,
+                    SSH_INCLUDE_MAX_FILES.saturating_sub(*files_opened) + 1,
+                ) else {
+                    out.includes_skipped += 1;
+                    continue;
+                };
+                for target in targets {
+                    if *files_opened >= SSH_INCLUDE_MAX_FILES {
+                        out.includes_skipped += 1;
+                        break;
+                    }
+                    if target.is_dir() {
+                        continue;
+                    }
+                    *files_opened += 1;
+                    if read_host_aliases_recursive(
+                        &target,
+                        ssh_dir,
+                        home_dir,
+                        depth + 1,
+                        visited,
+                        budget_bytes,
+                        files_opened,
+                        out,
+                    )
+                    .is_err()
+                    {
+                        out.includes_skipped += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The aliases for the launcher, from the file at `path`. A skipped file
@@ -809,6 +1040,40 @@ mod tests {
                 read_host_aliases(&config).unwrap().aliases,
                 ["prod", "staging"]
             );
+            drop(home);
+        }
+
+        #[test]
+        fn include_directives_follow_relative_globs_tilde_and_stop_cycles() {
+            let (home, config) = scratch_home("includes");
+            let dot_ssh = home.path().join(".ssh");
+            let conf_d = dot_ssh.join("config.d");
+            let orb = home.path().join(".orbstack").join("ssh");
+            std::fs::create_dir_all(&conf_d).unwrap();
+            std::fs::create_dir_all(&orb).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                for dir in [&conf_d, home.path().join(".orbstack").as_path(), &orb] {
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                }
+            }
+            write_private(
+                &conf_d.join("01-work.conf"),
+                b"Host work-db\nInclude config\n",
+            );
+            write_private(&conf_d.join("02-home.conf"), b"Host home-nas\n");
+            write_private(&orb.join("config"), b"Host orb-linux\n");
+            write_private(
+                &config,
+                b"Include config.d/*.conf ~/.orbstack/ssh/config\nInclude ../escape\nHost main-box\n",
+            );
+            let parsed = read_host_aliases(&config).unwrap();
+            assert_eq!(
+                parsed.aliases,
+                ["work-db", "home-nas", "orb-linux", "main-box"]
+            );
+            assert_eq!(parsed.includes_skipped, 1, "parent traversal skipped");
             drop(home);
         }
 

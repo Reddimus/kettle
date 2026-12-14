@@ -1180,19 +1180,33 @@ fn ssh_launcher_reads_the_fixture_only_when_the_key_is_on() {
         ssh_config_hosts: false,
         ..Default::default()
     };
-    super::open_ssh_launcher(&mut ws, &off, || -> Option<std::path::PathBuf> {
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
+    super::open_ssh_launcher(&mut ws, &off, &tr, || -> Option<std::path::PathBuf> {
         panic!("with the key off, no path is looked up")
     });
     assert!(ws.ssh_imported.is_empty(), "the key is off: nothing imported");
     assert!(ws.ssh_input.is_some());
     let on = kettle_config::Config::default();
     assert!(on.ssh_config_hosts);
-    super::open_ssh_launcher(&mut ws, &on, || Some(config.clone()));
+    super::open_ssh_launcher(&mut ws, &on, &tr, || Some(config.clone()));
     assert_eq!(ws.ssh_imported, ["fixture-alias"]);
     // Each open replaces the list, so a removed alias does not linger.
     std::fs::write(&config, "Host replaced\n").unwrap();
-    super::open_ssh_launcher(&mut ws, &on, || Some(config.clone()));
+    super::open_ssh_launcher(&mut ws, &on, &tr, || Some(config.clone()));
     assert_eq!(ws.ssh_imported, ["replaced"]);
+    assert_eq!(super::ssh_status_line(&ws), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o666)).unwrap();
+        super::open_ssh_launcher(&mut ws, &on, &tr, || Some(config.clone()));
+        assert!(ws.ssh_imported.is_empty());
+        assert!(
+            super::ssh_status_line(&ws)
+                .is_some_and(|s| s.contains("permissions")),
+            "insecure ~/.ssh/config surfaces a status note instead of silent empty state"
+        );
+    }
     // The action reads the real path through the same function.
     let src = production_source();
     let open = src
@@ -1457,6 +1471,7 @@ fn ssh_save_and_remove_update_hosts_and_reopen_with_a_status_line() {
     super::reopen_ssh_launcher(
         &mut ws,
         &cfg,
+        &tr,
         || None,
         "db",
         Some(("db", "me@db")),
@@ -1566,11 +1581,19 @@ fn ssh_save_and_remove_update_hosts_and_reopen_with_a_status_line() {
         );
     });
     assert_eq!(lines, ["ssh host not removed: NotFound"]);
-    super::reopen_ssh_launcher(&mut ws, &cfg, || None, "", None, tr.ssh_status_removed("db"));
+    super::reopen_ssh_launcher(
+        &mut ws,
+        &cfg,
+        &tr,
+        || None,
+        "",
+        None,
+        tr.ssh_status_removed("db"),
+    );
     assert_eq!(ws.ssh_input.as_ref().unwrap().0.text(), "");
     assert_eq!(super::ssh_status_line(&ws), Some("Removed \"db\""));
     // Opening the launcher afresh clears it.
-    super::open_ssh_launcher(&mut ws, &cfg, || None);
+    super::open_ssh_launcher(&mut ws, &cfg, &tr, || None);
     assert_eq!(super::ssh_status_line(&ws), None);
 }
 
@@ -1581,9 +1604,10 @@ fn ssh_save_and_remove_update_hosts_and_reopen_with_a_status_line() {
 #[test]
 fn ssh_a_host_list_change_moves_the_launcher_back_to_row_zero() {
     use super::SshEnter::{Connect, Remove, Save};
+    let tr = kettle_i18n::Translator::new(kettle_i18n::Language::En);
     let open = |query: &str, cfg: &kettle_config::Config| {
         let mut ws = WindowState::new(0, Mux::new());
-        super::open_ssh_launcher(&mut ws, cfg, || None);
+        super::open_ssh_launcher(&mut ws, cfg, &tr, || None);
         let (editor, _) = ws.ssh_input.as_mut().unwrap();
         let _ = editor.replace_all(query, crate::modal_input::MAX_MODAL_INPUT_BYTES);
         ws

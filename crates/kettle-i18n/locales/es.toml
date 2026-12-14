@@ -1109,6 +1109,10 @@ ssh_status_not_saved = "No se guardó \"{name}\": el host cambió en el archivo 
 
 ssh_status_not_removed = "No se quitó \"{name}\": el host cambió en el archivo de configuración o no se pudo escribir el archivo"
 
+ssh_status_config_permissions = "{path} omitido: revisa los permisos del archivo y la carpeta"
+
+ssh_status_config_unreadable = "No se pudo leer {path}"
+
 confirm_paste_without_controls = "Pegar sin caracteres de control"
 
 link_open_click = "Hacer clic para abrir"

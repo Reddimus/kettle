@@ -1082,6 +1082,7 @@ impl App {
                 open_ssh_launcher(
                     ws,
                     &self.cfg,
+                    &self.ui_text,
                     kettle_config::ssh_config::user_ssh_config_path,
                 );
             }

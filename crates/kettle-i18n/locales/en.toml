@@ -1108,6 +1108,10 @@ ssh_status_not_saved = "\"{name}\" was not saved: the host changed in the config
 
 ssh_status_not_removed = "\"{name}\" was not removed: the host changed in the config file, or the file could not be written"
 
+ssh_status_config_permissions = "{path} skipped: check file and folder permissions"
+
+ssh_status_config_unreadable = "{path} could not be read"
+
 confirm_paste_without_controls = "Paste without controls"
 
 link_open_click = "Click to open"

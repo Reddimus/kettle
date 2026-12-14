@@ -2969,6 +2969,14 @@ args = [{ name = "name", type = "str" }]
 context = "crates/kettle-ui/src/app/pickers.rs: SSH launcher status line after a confirmed Remove was refused or failed, painted in place of the key hint and announced politely to screen readers. The launcher reopens on the host's name. name is the host's name, verbatim. Keep the straight quotes."
 args = [{ name = "name", type = "str" }]
 
+[messages.ssh_status_config_permissions]
+context = "crates/kettle-ui/src/app/pickers.rs: SSH launcher status line when the user's OpenSSH config was skipped because it or a parent directory is writable by other users. path is the fixed display path (~/.ssh/config)."
+args = [{ name = "path", type = "str" }]
+
+[messages.ssh_status_config_unreadable]
+context = "crates/kettle-ui/src/app/pickers.rs: SSH launcher status line when the user's OpenSSH config could not be read. path is the fixed display path (~/.ssh/config)."
+args = [{ name = "path", type = "str" }]
+
 [messages.settings_field_cursor_unfocused_style]
 context = "crates/kettle-ui/src/settings.rs: Settings row: cursor appearance in inactive windows and split panes."
 

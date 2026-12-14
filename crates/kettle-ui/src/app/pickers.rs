@@ -306,19 +306,47 @@ pub(super) fn ssh_completion(
 pub(super) fn open_ssh_launcher(
     ws: &mut WindowState,
     cfg: &Config,
+    tr: &kettle_i18n::Translator,
     ssh_config: impl FnOnce() -> Option<std::path::PathBuf>,
 ) {
+    let mut import_status = None;
     ws.ssh_imported = if cfg.ssh_config_hosts {
-        ssh_config()
-            .map(|path| kettle_config::ssh_config::user_ssh_host_aliases(&path).aliases)
-            .unwrap_or_default()
+        match ssh_config() {
+            Some(path) => match kettle_config::ssh_config::read_host_aliases(&path) {
+                Ok(aliases) => {
+                    if aliases.truncated {
+                        log::info!("ssh config import kept a bounded prefix of the Host aliases");
+                    }
+                    aliases.aliases
+                }
+                Err(reason) => {
+                    log::warn!("ssh config import skipped: {reason}");
+                    let display = kettle_config::ssh_config::SSH_CONFIG_DISPLAY_PATH;
+                    let text = match reason {
+                        kettle_config::ssh_config::SshImportSkip::InsecurePermissions => {
+                            tr.ssh_status_config_permissions(display)
+                        }
+                        kettle_config::ssh_config::SshImportSkip::NotRegular
+                        | kettle_config::ssh_config::SshImportSkip::Io(_) => {
+                            tr.ssh_status_config_unreadable(display)
+                        }
+                    };
+                    import_status = Some(crate::window_state::SshStatus {
+                        text,
+                        query: String::new(),
+                    });
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        }
     } else {
         Vec::new()
     };
     ws.ssh_input = Some((Default::default(), 0));
     reset_picker_view(ws);
     ws.ssh_hosts_shown = cfg.ssh_hosts.clone();
-    ws.ssh_status = None;
+    ws.ssh_status = import_status;
 }
 
 /// The launcher's status line, while the query it was set for is unchanged.
@@ -2587,12 +2615,13 @@ pub(super) fn sync_ssh_hosts(ws: &mut WindowState, hosts: &[(String, String)]) {
 pub(super) fn reopen_ssh_launcher(
     ws: &mut WindowState,
     cfg: &Config,
+    tr: &kettle_i18n::Translator,
     ssh_config: impl FnOnce() -> Option<std::path::PathBuf>,
     query: &str,
     select: Option<(&str, &str)>,
     status: String,
 ) {
-    open_ssh_launcher(ws, cfg, ssh_config);
+    open_ssh_launcher(ws, cfg, tr, ssh_config);
     let Some((editor, selected)) = ws.ssh_input.as_mut() else {
         return;
     };
@@ -2657,7 +2686,15 @@ pub(super) fn submit_ssh_host_name(
                 return SshHostEffect::NotSaved;
             }
             let status = tr.ssh_status_saved(&name);
-            reopen_ssh_launcher(ws, cfg, ssh_config, &name, Some((&name, &target)), status);
+            reopen_ssh_launcher(
+                ws,
+                cfg,
+                tr,
+                ssh_config,
+                &name,
+                Some((&name, &target)),
+                status,
+            );
             SshHostEffect::Changed
         }
     }
@@ -2686,13 +2723,14 @@ pub(super) fn confirm_ssh_host_change(
             let expect = HostExpect::Target(old_target);
             if save_ssh_host_to(path, &mut cfg.ssh_hosts, &name, &new_target, &expect).is_err() {
                 let status = tr.ssh_status_not_saved(&name);
-                reopen_ssh_launcher(ws, cfg, ssh_config, &new_target, None, status);
+                reopen_ssh_launcher(ws, cfg, tr, ssh_config, &new_target, None, status);
                 return SshHostEffect::NotSaved;
             }
             let status = tr.ssh_status_saved(&name);
             reopen_ssh_launcher(
                 ws,
                 cfg,
+                tr,
                 ssh_config,
                 &name,
                 Some((&name, &new_target)),
@@ -2703,11 +2741,11 @@ pub(super) fn confirm_ssh_host_change(
         ConfirmAction::RemoveSshHost { name, target } => {
             if remove_ssh_host_from(path, &mut cfg.ssh_hosts, &name, &target).is_err() {
                 let status = tr.ssh_status_not_removed(&name);
-                reopen_ssh_launcher(ws, cfg, ssh_config, &name, None, status);
+                reopen_ssh_launcher(ws, cfg, tr, ssh_config, &name, None, status);
                 return SshHostEffect::NotRemoved;
             }
             let status = tr.ssh_status_removed(&name);
-            reopen_ssh_launcher(ws, cfg, ssh_config, "", None, status);
+            reopen_ssh_launcher(ws, cfg, tr, ssh_config, "", None, status);
             SshHostEffect::Changed
         }
         _ => SshHostEffect::None,
