@@ -390,7 +390,7 @@ impl App {
         self.area_with_bands(ws, self.content_bands(ws))
     }
 
-    fn area_with_bands(&self, ws: &WindowState, bands: ContentBands) -> Rect {
+    pub(super) fn area_with_bands(&self, ws: &WindowState, bands: ContentBands) -> Rect {
         let surface = Self::surface_size(ws).unwrap_or((800, 600));
         // Delegate to the pure helper, threading
         // `cfg.tab_bar_width` so a user-configured strip width

@@ -293,7 +293,11 @@ impl App {
         } else {
             let state = ws.editing_title.as_ref()?;
             rect = self.title_edit_rect(ws);
-            kettle_render::title_edit_prefix(title_edit_label(state.scope, &self.ui_text))
+            if self.inline_title_edit_rect(ws).is_some() {
+                String::new()
+            } else {
+                kettle_render::title_edit_prefix(title_edit_label(state.scope, &self.ui_text))
+            }
         };
         let picker = ws.palette_input.is_some()
             || ws.theme_picker_input.is_some()
@@ -331,18 +335,35 @@ impl App {
                 ])
             } else if ws.ssh_input.is_some() {
                 None
+            } else if self.inline_title_edit_rect(ws).is_some() {
+                Some(&[][..])
             } else {
                 Some(&[("Enter", T::EditHintApply), ("Esc", T::PickerHintCancel)])
             };
             hint = hints.map_or_else(
                 || ssh_picker_hint(ssh_status_line(ws), &self.ui_text),
-                |hints| picker_hint(&self.ui_text, hints),
+                |hints| {
+                    if hints.is_empty() {
+                        String::new()
+                    } else {
+                        picker_hint(&self.ui_text, hints)
+                    }
+                },
             );
         }
         let (text, cursor_byte, selection) = project_modal_editor(editor, ws.ime_preedit.as_ref());
+        let placeholder = if let Some(state) = ws.editing_title.as_ref()
+            && self.inline_title_edit_rect(ws).is_some()
+        {
+            title_edit_label(state.scope, &self.ui_text)
+                .trim_end_matches(':')
+                .to_string()
+        } else {
+            picker_placeholder(ws, &self.ui_text)
+        };
         let mut field = kettle_render::TextFieldOverlay {
             picker_header: picker,
-            placeholder: picker_placeholder(ws, &self.ui_text),
+            placeholder,
             text,
             cursor_byte,
             selection,

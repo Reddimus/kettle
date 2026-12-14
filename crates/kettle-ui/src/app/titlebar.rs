@@ -322,6 +322,10 @@ impl App {
     }
 
     pub(super) fn tab_strip_height(&self, ws: &WindowState) -> f32 {
+        self.tab_strip_height_for(ws, self.title_edit_uses_top_bar(ws))
+    }
+
+    pub(super) fn tab_strip_height_for(&self, ws: &WindowState, top_bar_title_edit: bool) -> f32 {
         if ws.linux_titlebar {
             let scale = ws
                 .window
@@ -331,7 +335,7 @@ impl App {
             return if linux_two_row_tabs(
                 true,
                 ws.mux.tabs.len(),
-                ws.editing_title.is_some(),
+                top_bar_title_edit,
                 self.cfg.tab_bar,
                 self.cfg.tab_bar_pos,
             ) {

@@ -1503,7 +1503,9 @@ impl App {
                     GroupBulkScope::Single,
                     &ws.last_title,
                 );
-                ws.pending_resize = true;
+                if self.title_edit_uses_top_bar(ws) {
+                    ws.pending_resize = true;
+                }
                 if let Some(w) = &ws.window {
                     w.request_redraw();
                 }
@@ -1516,7 +1518,9 @@ impl App {
                     GroupBulkScope::Single,
                     &ws.last_title,
                 );
-                ws.pending_resize = true;
+                if self.title_edit_uses_top_bar(ws) {
+                    ws.pending_resize = true;
+                }
                 if let Some(w) = &ws.window {
                     w.request_redraw();
                 }

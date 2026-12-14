@@ -72,12 +72,80 @@ impl App {
         rect_contains(self.tab_band(ws, h), ws.cursor.x as f32, ws.cursor.y as f32)
     }
 
+    /// Whether the active title edit takes over the full-width top bar rather
+    /// than editing inline inside the target tab or pane titlebar.
+    pub(super) fn title_edit_uses_top_bar(&self, ws: &WindowState) -> bool {
+        ws.editing_title.is_some() && self.inline_title_edit_rect(ws).is_none()
+    }
+
+    /// Target rect for inline tab/pane title editing (Terminator-style) when
+    /// the tab or pane titlebar is visible and wide enough; `None` falls back
+    /// to the full-width top bar.
+    pub(super) fn inline_title_edit_rect(&self, ws: &WindowState) -> Option<kettle_render::Rect4> {
+        let state = ws.editing_title.as_ref()?;
+        let scale = ws
+            .window
+            .as_ref()
+            .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
+        let cw = self.overlay_text_cell_width(ws);
+        let surface = Self::surface_size(ws).unwrap_or((800, 600));
+        match (&state.scope, &state.target) {
+            (TitleEditScope::Pane, TitleEditTarget::Pane(pane_id)) => {
+                let base_tab_h = if tab_strip_visible(
+                    self.cfg.tab_bar,
+                    ws.mux.tabs.len(),
+                    ws.dock_preview.is_some(),
+                    false,
+                    ws.macos_titlebar_tabs,
+                ) {
+                    self.tab_strip_height_for(ws, false)
+                } else {
+                    0.0
+                };
+                let bands = ContentBands {
+                    tab_bar_h: base_tab_h,
+                    status_bar_h: self.status_bar_h(ws),
+                    vertical_title_edit_h: 0.0,
+                };
+                let base_area = self.area_with_bands(ws, bands);
+                let tb = self.pane_partition(ws, base_area, *pane_id)?.titlebar?;
+                inline_title_edit_fits(tb, surface, cw, scale).then_some(tb)
+            }
+            (TitleEditScope::Tab, TitleEditTarget::Tab(panes)) => {
+                if !tab_strip_visible(
+                    self.cfg.tab_bar,
+                    ws.mux.tabs.len(),
+                    ws.dock_preview.is_some(),
+                    false,
+                    ws.macos_titlebar_tabs,
+                ) {
+                    return None;
+                }
+                if lone_header_title(
+                    ws.linux_titlebar,
+                    ws.mux.tabs.len(),
+                    (false, ws.dock_preview.is_some()),
+                    self.cfg.tab_bar,
+                    self.cfg.tab_bar_pos,
+                ) {
+                    return None;
+                }
+                let idx = ws.mux.tab_index_of_any_pane(panes)?;
+                let height = self.tab_strip_height_for(ws, false);
+                let bar = self.tab_bar_at_height_inner(ws, height, false);
+                let seg = bar.segments.get(idx)?;
+                inline_title_edit_fits(seg.rect, surface, cw, scale).then_some(seg.rect)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn tab_bar_h(&self, ws: &WindowState) -> f32 {
         let show = tab_strip_visible(
             self.cfg.tab_bar,
             ws.mux.tabs.len(),
             ws.dock_preview.is_some(),
-            ws.editing_title.is_some(),
+            self.title_edit_uses_top_bar(ws),
             ws.macos_titlebar_tabs,
         );
         if show { self.tab_strip_height(ws) } else { 0.0 }
@@ -95,7 +163,7 @@ impl App {
     }
 
     pub(super) fn vertical_title_edit_h(&self, ws: &WindowState) -> f32 {
-        if self.cfg.tab_bar_pos.is_vertical() && ws.editing_title.is_some() {
+        if self.cfg.tab_bar_pos.is_vertical() && self.title_edit_uses_top_bar(ws) {
             self.tab_bar_h(ws)
         } else {
             0.0
@@ -224,6 +292,15 @@ impl App {
     }
 
     pub(super) fn tab_bar_at_height(&self, ws: &WindowState, height: f32) -> TabBar {
+        self.tab_bar_at_height_inner(ws, height, true)
+    }
+
+    fn tab_bar_at_height_inner(
+        &self,
+        ws: &WindowState,
+        height: f32,
+        allow_title_takeover: bool,
+    ) -> TabBar {
         let band = self.tab_band(ws, height);
         let button_layout = self.linux_button_layout(ws);
         let scale = ws
@@ -243,9 +320,14 @@ impl App {
         // Left/Right strips route through a separate vertical-stacked path;
         // Top/Bottom use the `tab_strip_layout` flow below.
         if is_vertical {
-            return self.tab_bar_vertical(ws, band, height);
+            let lead = if allow_title_takeover {
+                self.vertical_title_edit_h(ws)
+            } else {
+                0.0
+            };
+            return self.tab_bar_vertical_with_lead(ws, band, height, lead);
         }
-        if ws.editing_title.is_some() {
+        if allow_title_takeover && self.title_edit_uses_top_bar(ws) {
             let two_row = ws.linux_titlebar && height > header_h + 0.5;
             let control_band = if two_row {
                 (band.0, band.1, band.2, header_h)
@@ -648,6 +730,9 @@ impl App {
     }
 
     pub(super) fn title_edit_rect(&self, ws: &WindowState) -> kettle_render::Rect4 {
+        if let Some(inline) = self.inline_title_edit_rect(ws) {
+            return inline;
+        }
         let (w, h) = ws
             .renderer
             .as_ref()
@@ -693,15 +778,18 @@ impl App {
     /// Tab-bar layout for `TabBarPos::Left` / `Right`. Stacks segments
     /// vertically, each `cfg.tab_bar_width` × `tab_bar_h`, with the new-tab
     /// `+` below them. Rows that do not fit scroll; see [`side_tab_rows`].
-    pub(super) fn tab_bar_vertical(&self, ws: &WindowState, band: Rect, height: f32) -> TabBar {
+    pub(super) fn tab_bar_vertical_with_lead(
+        &self,
+        ws: &WindowState,
+        band: Rect,
+        height: f32,
+        lead: f32,
+    ) -> TabBar {
         let (strip_x, strip_y, strip_w, sh) = band;
         let labels = ws.mux.tab_labels(&self.ui_text);
         let active = ws.mux.active;
         let now = std::time::Instant::now();
         let silence = std::time::Duration::from_millis(self.cfg.tab_silence_threshold_ms);
-        // While a title is edited, its editor takes the window's top row
-        // across both the strip and the panes; the strip starts below it.
-        let lead = self.vertical_title_edit_h(ws);
         let strip_rows = ((sh - lead) / height).floor().max(0.0) as usize;
         let rows = strip_rows;
         let layout = side_tab_rows(labels.len(), active, rows);
