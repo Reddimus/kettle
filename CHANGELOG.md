@@ -18,6 +18,20 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Changed
 
+- **Agent cards & media viewer:** Inline `kettle show` cards now use elevated
+  card surfaces with quiet idle borders and crisp `2px` accent hover outlines,
+  HiDPI-scaled geometry (`16`-column minimum floor for tall portrait media),
+  white SVG canvases and checkerboards for alpha-transparent rasters inside
+  exact poster bounds, WCAG AA muted provenance text, and antialiased SDF video
+  play badges and rounded dark-scrim pills. Centered floating viewers gain a
+  dim backdrop, multi-layer elevation shadow, rounded corners, smooth
+  open/close reveal motion (snapping under Reduce Motion or on Pin), double-click
+  Fit ↔ 200% cursor-anchored zoom, `ZoomIn`/`Grab`/`Grabbing` cursors, zoom
+  percentage metadata, pre-play click-to-seek and live hover markers/timestamps
+  on video timelines, Pause feedback flashes, crisp left-edge focus seam
+  borders on right-pinned lanes, rounded inset toolbar chips passing WCAG 2.2
+  AA across all bundled themes (rest and hover), and HiDPI-scaled rounded paste
+  receipts.
 - Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total
   connection deadlines across proxy `CONNECT` and TCP fallback attempts and to
   enable hybrid post-quantum TLS key exchange (`X25519MLKEM768`) by default.
