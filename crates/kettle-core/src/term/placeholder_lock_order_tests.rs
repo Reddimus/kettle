@@ -23,9 +23,18 @@ fn placeholder_scan_is_allocation_bounded_before_resolution() {
 #[test]
 fn kitty_delete_skips_origin_snapshots_without_relative_placements() {
     let src = super::production_source();
+    let delete_fn = src
+        .split("fn apply_kitty_delete(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .expect("apply_kitty_delete body");
     assert!(
-        src.matches("if relative_snapshot.is_empty() {").count() >= 2,
-        "both kitty-delete paths must skip the grid/image origin snapshots when no relative placement can consume them"
+        delete_fn.contains("if relative_snapshot.is_empty() {"),
+        "apply_kitty_delete must skip the grid/image origin snapshots when no relative placement can consume them"
+    );
+    assert!(
+        src.contains("Chunk::DeleteImages(delete) => {\n                                            apply_kitty_delete("),
+        "the PTY reader must route Chunk::DeleteImages through the shared apply_kitty_delete helper"
     );
 }
 

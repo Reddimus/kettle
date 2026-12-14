@@ -152,6 +152,92 @@ impl SyncGraphicsHarness {
                     proxy,
                 );
             }
+            Chunk::ImageQuota(request) => {
+                apply_image_quota(
+                    request,
+                    GraphicsActionContext {
+                        inactive,
+                        images,
+                        virtuals,
+                        anims,
+                        relatives,
+                        geometry,
+                        proxy,
+                    },
+                    extractor,
+                );
+            }
+            Chunk::Image(mut placed) => {
+                let key = placed.id.map(|id| (id, placed.placement_id));
+                let completion = placed.completion.take();
+                let result = place_image(
+                    term, images, relatives, geometry, processor, placed, extractor,
+                );
+                let admission = result.as_ref().map(|_| ()).map_err(|error| *error);
+                if admission.is_ok() {
+                    reconcile_named_placement(
+                        images,
+                        virtuals,
+                        relatives,
+                        key,
+                        PlacementForm::Physical,
+                    );
+                }
+                if let Ok(Some(batch)) = result {
+                    marks.apply_command_mark_events(&batch);
+                    apply_graphics_batch(
+                        batch,
+                        active_alternate,
+                        GraphicsRegistries {
+                            inactive,
+                            images,
+                            virtuals,
+                            anims,
+                            relatives,
+                        },
+                        extractor,
+                    );
+                }
+                finish_graphics_placement(extractor, proxy, completion, admission);
+            }
+            Chunk::DeleteImages(delete) => {
+                apply_kitty_delete(
+                    term,
+                    delete,
+                    GraphicsActionContext {
+                        inactive,
+                        images,
+                        virtuals,
+                        anims,
+                        relatives,
+                        geometry,
+                        proxy,
+                    },
+                    extractor,
+                );
+            }
+            Chunk::Animation {
+                id,
+                imgs,
+                gaps,
+                state,
+            } => {
+                apply_animation_snapshot(
+                    id,
+                    imgs,
+                    gaps,
+                    state,
+                    GraphicsActionContext {
+                        inactive,
+                        images,
+                        virtuals,
+                        anims,
+                        relatives,
+                        geometry,
+                        proxy,
+                    },
+                );
+            }
             chunk => {
                 let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let graphics = apply_graphics_chunk_at(

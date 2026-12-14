@@ -26,9 +26,7 @@ use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{
     Config as TermConfig, GraphicsEvent, GraphicsEventBatch, GraphicsScrollDirection, MIN_COLUMNS,
 };
-use alacritty_terminal::vte::ansi::{
-    Color as AnsiColor, CursorShape, Handler, NamedColor, Processor,
-};
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor};
 use anyhow::{Context, Result};
 use kettle_vt::kitty::{Delete as KittyDelete, DeleteTarget as KittyDeleteTarget, PlacementKey};
 use kettle_vt::placeholder::{self, CellDiacritics, RawCell};
@@ -4303,6 +4301,7 @@ mod foreground_job_tests {
 #[cfg(all(test, unix))]
 mod local_output_tests {
     use super::*;
+    use alacritty_terminal::vte::ansi::Handler;
 
     /// `/bin/cat` in cooked mode: the line discipline echoes every byte the
     /// child receives, so input that reaches the child shows up on screen.
@@ -6586,7 +6585,9 @@ impl Terminal {
                         // Keep draining native output for ConPTY close, but give the
                         // parser only the test's exact bytes and explicit EOF.
                         drain_output.store(true, Ordering::Release);
-                        test_input.send(raw_tx.clone()).expect("test input receiver");
+                        test_input
+                            .send(raw_tx.clone())
+                            .expect("test input receiver");
                     }
                     {
                         let pump_stop = stop.clone();
@@ -6686,8 +6687,7 @@ impl Terminal {
                                                 // waiting on an out-of-scope
                                                 // slave holder.
                                                 release_slave(&retained_slave);
-                                                pump_progress
-                                                    .set_status(PtyReadStatus::EofTimeout);
+                                                pump_progress.set_status(PtyReadStatus::EofTimeout);
                                                 if !pump_drain_output.load(Ordering::Acquire) {
                                                     let _ = raw_tx.send(None);
                                                 }
@@ -6793,7 +6793,8 @@ impl Terminal {
                                                     while total < buffer.len()
                                                         && reads < PTY_COALESCE_MAX_READS
                                                         && !pump_stop.load(Ordering::Relaxed)
-                                                        && !pump_drain_output.load(Ordering::Acquire)
+                                                        && !pump_drain_output
+                                                            .load(Ordering::Acquire)
                                                     {
                                                         let exiting = match lifecycle_watcher
                                                             .wait_coalesce(reader_poll_fd)
@@ -6913,7 +6914,8 @@ impl Terminal {
                                 if processor.sync_timeout().sync_timeout().is_some() {
                                     force_sync_update_flush(&mut processor, &mut sync_flush);
                                 }
-                                let reset = term.lock()
+                                let reset = term
+                                    .lock()
                                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                                     .input_reset_generation();
                                 if reset != observed_input_reset {
@@ -7062,7 +7064,9 @@ impl Terminal {
                                         ChunkRef::Other(chunk) => *chunk,
                                     };
                                     match chunk {
-                                        Chunk::GraphicsReply(reply) => send_graphics_reply(&proxy, reply),
+                                        Chunk::GraphicsReply(reply) => {
+                                            send_graphics_reply(&proxy, reply)
+                                        }
                                         Chunk::Pass(_) | Chunk::Terminal(_) => {
                                             unreachable!("handled by slice arm above");
                                         }
@@ -7087,10 +7091,25 @@ impl Terminal {
                                             pruner_key = None;
                                             let key = placed.id.map(|id| (id, placed.placement_id));
                                             let completion = placed.completion.take();
-                                            let result = place_image(&term, &images, &relatives, &shared_geometry, &mut processor, placed, extractor);
-                                            let admission = result.as_ref().map(|_| ()).map_err(|error| *error);
+                                            let result = place_image(
+                                                &term,
+                                                &images,
+                                                &relatives,
+                                                &shared_geometry,
+                                                &mut processor,
+                                                placed,
+                                                extractor,
+                                            );
+                                            let admission =
+                                                result.as_ref().map(|_| ()).map_err(|error| *error);
                                             if admission.is_ok() {
-                                                reconcile_named_placement(&images, &virtuals, &relatives, key, PlacementForm::Physical);
+                                                reconcile_named_placement(
+                                                    &images,
+                                                    &virtuals,
+                                                    &relatives,
+                                                    key,
+                                                    PlacementForm::Physical,
+                                                );
                                             }
                                             if let Ok(Some(batch)) = result {
                                                 command_mark_feed.apply_command_mark_events(&batch);
@@ -7107,266 +7126,33 @@ impl Terminal {
                                                     extractor,
                                                 );
                                             }
-                                            finish_graphics_placement(extractor, &proxy, completion, admission);
+                                            finish_graphics_placement(
+                                                extractor, &proxy, completion, admission,
+                                            );
                                         }
-                                        // This arm's depth makes rustfmt reflow unrelated PTY
-                                        // reader code whenever its body changes.
-                                        #[rustfmt::skip]
                                         Chunk::DeleteImages(delete) => {
-                                            let relative_snapshot = relatives
-                                                .lock()
-                                                .map(|placements| placements.clone())
-                                                .unwrap_or_default();
-                                            let (
-                                                delete_geometry,
-                                                placeholder_cells,
-                                                render_geometry,
-                                            ) = {
-                                                let (
-                                                    screen_top,
-                                                    screen_lines,
-                                                    cursor_abs_line,
-                                                    cursor_col,
-                                                    cells,
-                                                ) = term.lock().map_or(
-                                                        (0, 1, 0, 0, Vec::new()),
-                                                        |t| {
-                                                            let grid = t.grid();
-                                                            let screen_top = stable_grid_line_id(
-                                                                grid.history_origin(),
-                                                                grid.history_size(),
-                                                                0,
-                                                            );
-                                                            let cursor = grid.cursor.point;
-                                                            (
-                                                                screen_top,
-                                                                grid.screen_lines(),
-                                                                stable_grid_line_id(
-                                                                    grid.history_origin(),
-                                                                    grid.history_size(),
-                                                                    cursor.line.0,
-                                                                ),
-                                                                cursor.column.0,
-                                                                if relative_snapshot.is_empty() {
-                                                                    Vec::new()
-                                                                } else {
-                                                                    Terminal::placeholder_cells_from_term(
-                                                                        &t,
-                                                                    )
-                                                                },
-                                                            )
-                                                        },
-                                                    );
-                                                let render_geometry = shared_geometry
-                                                    .lock()
-                                                    .map(|geometry| geometry.geometry)
-                                                    .unwrap_or_else(|_| {
-                                                        PtyGeometry::new(1, 1, 1, 1)
-                                                    });
-                                                (
-                                                    KittyDeleteGeometry {
-                                                        screen_top,
-                                                        screen_lines,
-                                                        cursor_abs_line,
-                                                        cursor_col,
-                                                    },
-                                                    cells,
-                                                    render_geometry,
-                                                )
-                                            };
-
-                                            // Resolve relative-placement origins before mutating
-                                            // any registry. Physical selectors use the same
-                                            // render-time parent chain as Terminal::relative_tiles.
-                                            let resolver = relative_resolver(
-                                                &images,
-                                                &virtuals,
-                                                &placeholder_cells,
-                                                relative_snapshot.iter().map(|(&key, entry)| (key, entry)),
-                                            );
-                                            let relative_positions = relative_snapshot
-                                                .iter()
-                                                .filter_map(|(&(id, placement_id), entry)| {
-                                                    let (parent_abs, parent_col) = resolver.resolve(
-                                                        PlacementKey {
-                                                            image_id: entry.parent_img,
-                                                            placement_id: entry.parent_placement,
-                                                        },
-                                                        crate::images::MAX_RELATIVE_DEPTH - 1,
-                                                    )?;
-                                                    let (abs_line, col) = relative_origin(
-                                                        parent_abs,
-                                                        parent_col,
-                                                        entry.h,
-                                                        entry.v,
-                                                    );
-                                                    let resolved = resolve_kitty_placement(
-                                                        &entry.img,
-                                                        entry.params,
-                                                        render_geometry,
-                                                    )?;
-                                                    Some((
-                                                        (id, placement_id),
-                                                        Placement {
-                                                            abs_line,
-                                                            col,
-                                                            cell_cols: resolved.cell_cols,
-                                                            cell_rows: resolved.cell_rows,
-                                                            x_offset_cells: resolved.x_offset_cells,
-                                                            y_offset_cells: resolved.y_offset_cells,
-                                                            display_cols: resolved.display_cols,
-                                                            display_rows: resolved.display_rows,
-                                                            img: entry.img.clone(),
-                                                            source_rect: resolved.source_rect,
-                                                            source_crop: None,
-                                                            id: Some(id),
-                                                            placement_id,
-                                                            kitty_params: Some(entry.params),
-                                                            z: entry.z,
-                                                        },
-                                                    ))
-                                                })
-                                                .collect::<std::collections::HashMap<_, _>>();
-
-                                            let mut removed_keys =
-                                                std::collections::HashSet::<PlacementKey>::new();
-                                            let mut removed_ids =
-                                                std::collections::HashSet::<u32>::new();
-                                            if let Ok(mut placements) = images.lock() {
-                                                placements.retain(|placement| {
-                                                    if kitty_delete_matches_placement(
-                                                        &delete,
-                                                        placement,
-                                                        delete_geometry,
-                                                    ) {
-                                                        if let Some(image_id) = placement.id {
-                                                            removed_ids.insert(image_id);
-                                                            removed_keys.insert(PlacementKey {
-                                                                image_id,
-                                                                placement_id: placement
-                                                                    .placement_id,
-                                                            });
-                                                        }
-                                                        false
-                                                    } else {
-                                                        true
-                                                    }
-                                                });
-                                            }
-                                            if let Ok(mut virtual_placements) = virtuals.lock() {
-                                                virtual_placements.retain(
-                                                    |&(image_id, placement_id), _| {
-                                                        if kitty_delete_matches_virtual(
-                                                            &delete,
-                                                            image_id,
-                                                            placement_id,
-                                                        ) {
-                                                            removed_ids.insert(image_id);
-                                                            removed_keys.insert(PlacementKey {
-                                                                image_id,
-                                                                placement_id,
-                                                            });
-                                                            false
-                                                        } else {
-                                                            true
-                                                        }
-                                                    },
-                                                );
-                                            }
-                                            if let Ok(mut relative_placements) = relatives.lock() {
-                                                relative_placements.retain(
-                                                    |&(image_id, placement_id), entry| {
-                                                        let matched = matches!(delete.target, KittyDeleteTarget::ZIndex { z } if entry.z == z)
-                                                            || relative_positions
-                                                            .get(&(image_id, placement_id))
-                                                            .is_some_and(|placement| {
-                                                                kitty_delete_matches_placement(
-                                                                    &delete,
-                                                                    placement,
-                                                                    delete_geometry,
-                                                                )
-                                                            })
-                                                            || kitty_delete_matches_virtual(
-                                                                &delete,
-                                                                image_id,
-                                                                placement_id,
-                                                            );
-                                                        if matched {
-                                                            removed_ids.insert(image_id);
-                                                            removed_keys.insert(PlacementKey {
-                                                                image_id,
-                                                                placement_id,
-                                                            });
-                                                            false
-                                                        } else {
-                                                            true
-                                                        }
-                                                    },
-                                                );
-
-                                                cascade_removed_relatives(
-                                                    &mut relative_placements,
-                                                    &mut removed_keys,
-                                                    &mut removed_ids,
-                                                );
-                                            }
-
-                                            let mut freed_ids = Vec::new();
-                                            if delete.free_data {
-                                                removed_ids.extend(
-                                                    delete.free_candidates.iter().copied(),
-                                                );
-                                                let referenced = {
-                                                    let mut ids =
-                                                        std::collections::HashSet::<u32>::new();
-                                                    if let Ok(placements) = images.lock() {
-                                                        ids.extend(
-                                                            placements
-                                                                .iter()
-                                                                .filter_map(|placement| {
-                                                                    placement.id
-                                                                }),
-                                                        );
-                                                    }
-                                                    if let Ok(virtual_placements) = virtuals.lock() {
-                                                        ids.extend(
-                                                            virtual_placements
-                                                                .keys()
-                                                                .map(|&(id, _)| id),
-                                                        );
-                                                    }
-                                                    if let Ok(relative_placements) = relatives.lock()
-                                                    {
-                                                        ids.extend(
-                                                            relative_placements
-                                                                .keys()
-                                                                .map(|&(id, _)| id),
-                                                        );
-                                                    }
-                                                    ids
-                                                };
-                                                freed_ids = kitty_delete_freed_ids(
-                                                    &delete,
-                                                    &removed_ids,
-                                                    &referenced,
-                                                );
-                                                if let Ok(mut animations) = anims.lock() {
-                                                    for id in &freed_ids {
-                                                        animations.remove(id);
-                                                    }
-                                                }
-                                            }
-                                            let removed_keys =
-                                                removed_keys.into_iter().collect::<Vec<_>>();
-                                            extractor.apply_kitty_delete_result(
-                                                &removed_keys,
-                                                &freed_ids,
+                                            apply_kitty_delete(
+                                                &term,
+                                                delete,
+                                                GraphicsActionContext {
+                                                    inactive: &inactive_graphics,
+                                                    images: &images,
+                                                    virtuals: &virtuals,
+                                                    anims: &anims,
+                                                    relatives: &relatives,
+                                                    geometry: &shared_geometry,
+                                                    proxy: &proxy,
+                                                },
+                                                extractor,
                                             );
                                         }
-                                        chunk @ (Chunk::RelativePlacement { .. } | Chunk::VirtualImage { .. }) => {
+                                        chunk @ (Chunk::RelativePlacement { .. }
+                                        | Chunk::VirtualImage { .. }) => {
                                             images_may_exist = true;
                                             pruner_key = None;
-                                            let mut current = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                                            let mut current = term
+                                                .lock()
+                                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                                             apply_graphics_chunk_at(
                                                 &mut current,
                                                 chunk,
@@ -7404,27 +7190,32 @@ impl Terminal {
                                                 },
                                             );
                                         }
-                                        Chunk::Prompt(kind @ (PromptKind::PromptStart | PromptKind::IntegratedPromptStart(_) | PromptKind::CorrelationDisabledPromptStart)) => {
+                                        Chunk::Prompt(
+                                            kind @ (PromptKind::PromptStart
+                                            | PromptKind::IntegratedPromptStart(_)
+                                            | PromptKind::CorrelationDisabledPromptStart),
+                                        ) => {
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::PromptStart, &term,
+                                                command_marks::Boundary::PromptStart,
+                                                &term,
                                             );
                                             command_shell.announce(kind);
                                             let prompt_row = if let Ok(t) = term.lock()
                                                 && !t.mode().contains(
                                                     alacritty_terminal::term::TermMode::ALT_SCREEN,
                                                 ) {
-                                                    // Use the application's writing cursor, not
-                                                    // RenderableContent's cursor (which becomes the
-                                                    // user-controlled vi cursor while vi mode is
-                                                    // active). `history_origin` keeps this identity
-                                                    // stable after a bounded history ring wraps.
-                                                    let grid = t.grid();
-                                                    let row_id = stable_grid_line_id(
-                                                        grid.history_origin(),
-                                                        grid.history_size(),
-                                                        grid.cursor.point.line.0,
-                                                    );
-                                                    Some((row_id, grid.history_origin()))
+                                                // Use the application's writing cursor, not
+                                                // RenderableContent's cursor (which becomes the
+                                                // user-controlled vi cursor while vi mode is
+                                                // active). `history_origin` keeps this identity
+                                                // stable after a bounded history ring wraps.
+                                                let grid = t.grid();
+                                                let row_id = stable_grid_line_id(
+                                                    grid.history_origin(),
+                                                    grid.history_size(),
+                                                    grid.cursor.point.line.0,
+                                                );
+                                                Some((row_id, grid.history_origin()))
                                             } else {
                                                 None
                                             };
@@ -7452,12 +7243,19 @@ impl Terminal {
                                         // shell handed control to a user command. Record
                                         // the timestamp so the matching CommandEnd (D)
                                         // can compute the elapsed duration.
-                                        Chunk::Prompt(kind @ (PromptKind::OutputStart | PromptKind::CorrelatedOutputStart(_))) => {
+                                        Chunk::Prompt(
+                                            kind @ (PromptKind::OutputStart
+                                            | PromptKind::CorrelatedOutputStart(_)),
+                                        ) => {
                                             if let PromptKind::CorrelatedOutputStart(token) = kind {
                                                 command_correlation::CommandMarker::record(
                                                     &command_correlation,
-                                                    command_correlation::CommandBoundary::Begin(token),
-                                                    std::time::Instant::now(), &term, &proxy,
+                                                    command_correlation::CommandBoundary::Begin(
+                                                        token,
+                                                    ),
+                                                    std::time::Instant::now(),
+                                                    &term,
+                                                    &proxy,
                                                 );
                                             }
                                             if let Ok(mut completion) = completion_cell.lock() {
@@ -7472,13 +7270,16 @@ impl Terminal {
                                             if let Ok(mut t) = output_started_at.lock()
                                                 && t.is_none()
                                             {
-                                                command_generation
-                                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                                command_generation.fetch_add(
+                                                    1,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                );
                                                 *t = Some(std::time::Instant::now());
                                                 command_shell.command_started();
                                             }
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::Begin, &term,
+                                                command_marks::Boundary::Begin,
+                                                &term,
                                             );
                                             // `shell_idle` needs a REAL OutputStart source.
                                             // Prompt marks alone never authorize a
@@ -7494,32 +7295,50 @@ impl Terminal {
                                         // 32 entries — a runaway / hostile shell that
                                         // spams CommandEnd would otherwise grow the
                                         // Vec without bound.
-                                        Chunk::Prompt(kind @ (PromptKind::CommandEnd(_) | PromptKind::CorrelatedCommandEnd(_, _))) => {
+                                        Chunk::Prompt(
+                                            kind @ (PromptKind::CommandEnd(_)
+                                            | PromptKind::CorrelatedCommandEnd(_, _)),
+                                        ) => {
                                             let (code, token) = match kind {
-                                                PromptKind::CorrelatedCommandEnd(code, token) => (code, Some(token)),
+                                                PromptKind::CorrelatedCommandEnd(code, token) => {
+                                                    (code, Some(token))
+                                                }
                                                 PromptKind::CommandEnd(code) => (code, None),
                                                 _ => unreachable!(),
                                             };
                                             if let Some(token) = token {
                                                 command_correlation::CommandMarker::record(
                                                     &command_correlation,
-                                                    command_correlation::CommandBoundary::End(token,
-                                                        command_generation.load(std::sync::atomic::Ordering::Relaxed), code),
-                                                    std::time::Instant::now(), &term, &proxy,
+                                                    command_correlation::CommandBoundary::End(
+                                                        token,
+                                                        command_generation.load(
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                        ),
+                                                        code,
+                                                    ),
+                                                    std::time::Instant::now(),
+                                                    &term,
+                                                    &proxy,
                                                 );
                                             }
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::End(code), &term,
+                                                command_marks::Boundary::End(code),
+                                                &term,
                                             );
-                                            let started = output_started_at.lock().ok().and_then(|mut t| t.take());
+                                            let started = output_started_at
+                                                .lock()
+                                                .ok()
+                                                .and_then(|mut t| t.take());
                                             if let Some(started) = started
-                                                && let Ok(mut q) = command_finished.lock() {
+                                                && let Ok(mut q) = command_finished.lock()
+                                            {
                                                 if q.len() >= 32 {
                                                     let count = q.len() - 31;
                                                     q.drain(0..count);
                                                 }
                                                 q.push(CommandFinished {
-                                                    generation: command_generation.load(std::sync::atomic::Ordering::Relaxed),
+                                                    generation: command_generation
+                                                        .load(std::sync::atomic::Ordering::Relaxed),
                                                     duration: started.elapsed(),
                                                     exit_code: code,
                                                 });
@@ -7537,7 +7356,8 @@ impl Terminal {
                                         // command end, so no CommandFinished is pushed.
                                         Chunk::Prompt(PromptKind::CommandStart) => {
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::Cancel, &term,
+                                                command_marks::Boundary::Cancel,
+                                                &term,
                                             );
                                             if let Ok(mut completion) = completion_cell.lock() {
                                                 hide_completion_view_slot(&mut completion);
@@ -7564,17 +7384,18 @@ impl Terminal {
                                             }
                                         }
                                         Chunk::Notification { title, body } => {
-                                            let wake = if let Ok(mut q) = protocol_notifications.lock() {
-                                                let wake = q.is_empty();
-                                                if q.len() >= 32 {
-                                                    let d = q.len() - 31;
-                                                    q.drain(0..d);
-                                                }
-                                                q.push(ProtocolNotification { title, body });
-                                                wake
-                                            } else {
-                                                false
-                                            };
+                                            let wake =
+                                                if let Ok(mut q) = protocol_notifications.lock() {
+                                                    let wake = q.is_empty();
+                                                    if q.len() >= 32 {
+                                                        let d = q.len() - 31;
+                                                        q.drain(0..d);
+                                                    }
+                                                    q.push(ProtocolNotification { title, body });
+                                                    wake
+                                                } else {
+                                                    false
+                                                };
                                             if wake {
                                                 proxy.wake_owner();
                                             }
@@ -7629,7 +7450,9 @@ impl Terminal {
                                                     context.registries.relatives,
                                                     context.registries.inactive,
                                                 );
-                                                context.extractor.clear_reflowed_regular_placements();
+                                                context
+                                                    .extractor
+                                                    .clear_reflowed_regular_placements();
                                                 observed_reflow_generation = generation;
                                             }
                                         },
@@ -7656,7 +7479,8 @@ impl Terminal {
                                     break;
                                 }
                                 if other_processor.is_some() {
-                                    let reset = term.lock()
+                                    let reset = term
+                                        .lock()
                                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                                         .input_reset_generation();
                                     if reset != observed_input_reset {
@@ -10736,8 +10560,8 @@ fn relative_resolver_excluding<'a>(
     )
 }
 
-fn apply_kitty_delete_at(
-    term: &Term<EventProxy>,
+fn apply_kitty_delete(
+    term: &SharedTerm,
     delete: KittyDelete,
     context: GraphicsActionContext<'_>,
     extractor: &mut Extractor,
@@ -10747,29 +10571,44 @@ fn apply_kitty_delete_at(
         .lock()
         .map(|placements| placements.clone())
         .unwrap_or_default();
-    let grid = term.grid();
-    let delete_geometry = KittyDeleteGeometry {
-        screen_top: stable_grid_line_id(grid.history_origin(), grid.history_size(), 0),
-        screen_lines: grid.screen_lines(),
-        cursor_abs_line: stable_grid_line_id(
-            grid.history_origin(),
-            grid.history_size(),
-            grid.cursor.point.line.0,
-        ),
-        cursor_col: grid.cursor.point.column.0,
+    let (delete_geometry, placeholder_cells, render_geometry) = {
+        let (screen_top, screen_lines, cursor_abs_line, cursor_col, cells) =
+            term.lock().map_or((0, 1, 0, 0, Vec::new()), |t| {
+                let grid = t.grid();
+                let screen_top = stable_grid_line_id(grid.history_origin(), grid.history_size(), 0);
+                let cursor = grid.cursor.point;
+                (
+                    screen_top,
+                    grid.screen_lines(),
+                    stable_grid_line_id(grid.history_origin(), grid.history_size(), cursor.line.0),
+                    cursor.column.0,
+                    if relative_snapshot.is_empty() {
+                        Vec::new()
+                    } else {
+                        Terminal::placeholder_cells_from_term(&t)
+                    },
+                )
+            });
+        let render_geometry = context
+            .geometry
+            .lock()
+            .map(|geometry| geometry.geometry)
+            .unwrap_or_else(|_| PtyGeometry::new(1, 1, 1, 1));
+        (
+            KittyDeleteGeometry {
+                screen_top,
+                screen_lines,
+                cursor_abs_line,
+                cursor_col,
+            },
+            cells,
+            render_geometry,
+        )
     };
-    let placeholder_cells = if relative_snapshot.is_empty() {
-        Vec::new()
-    } else {
-        Terminal::placeholder_cells_from_term(term)
-    };
-    let render_geometry = context
-        .geometry
-        .lock()
-        .map(|geometry| geometry.geometry)
-        .unwrap_or_else(|_| PtyGeometry::new(1, 1, 1, 1));
 
     // Resolve relative-placement origins before mutating any registry.
+    // Physical selectors use the same render-time parent chain as
+    // Terminal::relative_tiles.
     let resolver = relative_resolver(
         context.images,
         context.virtuals,
@@ -10784,7 +10623,7 @@ fn apply_kitty_delete_at(
                     image_id: entry.parent_img,
                     placement_id: entry.parent_placement,
                 },
-                8,
+                crate::images::MAX_RELATIVE_DEPTH - 1,
             )?;
             let (abs_line, col) = relative_origin(parent_abs, parent_col, entry.h, entry.v);
             let resolved = resolve_kitty_placement(&entry.img, entry.params, render_geometry)?;
@@ -11301,36 +11140,6 @@ fn apply_graphics_chunk_at(
     extractor: &mut Extractor,
 ) -> bool {
     match chunk {
-        Chunk::GraphicsReply(reply) => send_graphics_reply(context.proxy, reply),
-        Chunk::Image(mut placed) => {
-            let key = placed.id.map(|id| (id, placed.placement_id));
-            let completion = placed.completion.take();
-            let geometry = context
-                .geometry
-                .lock()
-                .map(|geometry| geometry.geometry)
-                .unwrap_or_else(|_| PtyGeometry::new(1, 1, 1, 1));
-            let result = place_image_during_sync(
-                term,
-                context.images,
-                context.relatives,
-                geometry,
-                placed,
-                extractor,
-            );
-            if result.is_ok() {
-                reconcile_named_placement(
-                    context.images,
-                    context.virtuals,
-                    context.relatives,
-                    key,
-                    PlacementForm::Physical,
-                );
-            }
-            finish_graphics_placement(extractor, context.proxy, completion, result);
-        }
-        Chunk::DeleteImages(delete) => apply_kitty_delete_at(term, delete, context, extractor),
-        Chunk::ImageQuota(request) => apply_image_quota(request, context, extractor),
         Chunk::RelativePlacement {
             id,
             placement,
@@ -11461,14 +11270,6 @@ fn apply_graphics_chunk_at(
             }
             finish_graphics_placement(extractor, context.proxy, completion, result);
         }
-        Chunk::Animation {
-            id,
-            imgs,
-            gaps,
-            state,
-        } => {
-            apply_animation_snapshot(id, imgs, gaps, state, context);
-        }
         _ => return false,
     }
     true
@@ -11582,31 +11383,6 @@ fn insert_image_at_cursor(
         extractor.apply_kitty_delete_result(&removed.into_iter().collect::<Vec<_>>(), &[]);
     }
     Ok((params, cell_cols, cell_rows))
-}
-
-fn place_image_during_sync(
-    term: &mut Term<EventProxy>,
-    images: &Images,
-    relatives: &Relatives,
-    geometry: PtyGeometry,
-    placed: kettle_vt::Placed,
-    extractor: &mut Extractor,
-) -> Result<(), GraphicsAdmissionError> {
-    let (params, cell_cols, cell_rows) =
-        insert_image_at_cursor(term, images, relatives, geometry, placed, extractor)?;
-    if let Some(params) = params {
-        if !params.suppress_cursor_movement {
-            let (right, down) = kitty_cursor_counts(cell_cols, cell_rows);
-            term.move_forward(right);
-            term.move_down(down);
-        }
-    } else {
-        for _ in 0..cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE) {
-            term.carriage_return();
-            term.linefeed();
-        }
-    }
-    Ok(())
 }
 
 fn place_image(
