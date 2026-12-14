@@ -18,7 +18,6 @@ use winit::window::Window;
 use crate::app::UserEvent;
 
 /// Supported background image and animation filename extensions.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["png", "apng", "jpg", "jpeg", "webp", "gif", "bmp"];
 
 /// Request parameters for opening the native OS file picker.
@@ -413,18 +412,18 @@ mod linux {
     }
 
     fn build_filters(request: &FilePickerRequest) -> (Vec<Filter>, Filter) {
-        let images: Filter = (
-            request.filter_images_label.clone(),
-            vec![
-                (1, "image/png".to_string()),
-                (1, "image/jpeg".to_string()),
-                (1, "image/webp".to_string()),
-                (1, "image/gif".to_string()),
-                (1, "image/bmp".to_string()),
-                (0, "*.apng".to_string()),
-                (0, "*.APNG".to_string()),
-            ],
-        );
+        let mut patterns: Vec<FilterItem> = vec![
+            (1, "image/png".to_string()),
+            (1, "image/jpeg".to_string()),
+            (1, "image/webp".to_string()),
+            (1, "image/gif".to_string()),
+            (1, "image/bmp".to_string()),
+        ];
+        for ext in super::IMAGE_EXTENSIONS {
+            patterns.push((0, format!("*.{ext}")));
+            patterns.push((0, format!("*.{}", ext.to_ascii_uppercase())));
+        }
+        let images: Filter = (request.filter_images_label.clone(), patterns);
         let all: Filter = (request.filter_all_label.clone(), vec![(0, "*".to_string())]);
         (vec![images.clone(), all], images)
     }
