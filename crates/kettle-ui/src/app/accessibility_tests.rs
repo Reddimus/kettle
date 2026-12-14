@@ -4502,3 +4502,77 @@ fn command_mark_nodes_keep_their_ids_across_output() {
     let other = command_mark_accessibility_ids(8, &marks);
     assert!(other.iter().all(|id| !first.contains(id)), "{other:?}");
 }
+
+#[test]
+fn settings_categories_expose_tablist_and_dispatch_click_focus() {
+    use super::accessibility::{
+        MODAL_KIND_SETTINGS_CATEGORIES, accessibility_modal_id,
+        handle_settings_category_accessibility_action,
+    };
+    let cats = crate::settings::categories(&[], &[]);
+    let cfg = kettle_config::Config::default();
+    let overlay = kettle_render::Overlay {
+        settings: Some(kettle_render::SettingsOverlay {
+            categories: cats
+                .iter()
+                .map(|c| EN_TEXT.text(c.name).to_string())
+                .collect(),
+            active_category: 0,
+            title: EN_TEXT.text(cats[0].name).to_string(),
+            rows: vec![kettle_render::SettingsRow {
+                label: "Font size".into(),
+                value: "14 px".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let projection = super::modal_accessibility_projection(
+        &overlay,
+        (1280.0, 820.0),
+        (8.4, 17.5),
+        1.0,
+        &EN_TEXT,
+    );
+    let tablist_id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, 0);
+    let tablist = projection
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tablist_id)
+        .map(|(_, node)| node)
+        .expect("Settings category TabList");
+    assert_eq!(tablist.role(), accesskit::Role::TabList);
+    assert_eq!(tablist.children().len(), cats.len());
+    let tab2_id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, 3);
+    let tab2 = projection
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tab2_id)
+        .map(|(_, node)| node)
+        .expect("third category tab");
+    assert_eq!(tab2.role(), accesskit::Role::Tab);
+    assert!(tab2.bounds().is_some());
+    assert!(tab2.supports_action(accesskit::Action::Click));
+    assert!(tab2.supports_action(accesskit::Action::Focus));
+
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.settings_nav = Some(crate::settings::SettingsNav {
+        category: 0,
+        search_focused: true,
+        ..Default::default()
+    });
+    let visible = vec![true; cats.len()];
+    let req = accesskit::ActionRequest {
+        action: accesskit::Action::Click,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: tab2_id,
+        data: None,
+    };
+    assert!(handle_settings_category_accessibility_action(
+        &mut ws, &req, &cats, &cfg, &EN_TEXT, &visible,
+    ));
+    let nav = ws.settings_nav.as_ref().unwrap();
+    assert_eq!(nav.category, 2);
+    assert!(!nav.search_focused);
+}

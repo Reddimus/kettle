@@ -477,15 +477,14 @@ pub fn row_value(
     }
 }
 
-/// Whether Reset covers `field` (`false` for the theme, GPU pin,
-/// and quick-terminal hotkey).
+/// Whether Reset covers `field` (`false` for the theme and GPU pin).
 pub fn supports_reset(field: &Field) -> bool {
     default_value(field).is_some() || matches!(field.kind, FieldKind::Keybind { .. })
 }
 
 /// Whether Reset covers `field` (`None` where it does not: the theme, the
-/// GPU pin, the quick-terminal hotkey, and a row that does not apply now),
-/// and if so whether it would change anything.
+/// GPU pin, and a row that does not apply now), and if so whether it would
+/// change anything.
 pub fn reset_state(cfg: &Config, field: &Field) -> Option<bool> {
     if field_disabled(cfg, field.key) {
         return None;
@@ -1937,10 +1936,15 @@ pub fn read(cfg: &Config, field: &Field, tr: &Translator) -> String {
             .and_then(|index| labels.get(index))
             .map(|label| label.show(tr).to_string())
             .unwrap_or_else(|| {
-                if read_choice(cfg, field.key) == "auto" {
-                    tr.text(T::SettingsValueAutomatic).to_string()
+                let cur = read_choice(cfg, field.key);
+                if field.key == "gpu" {
+                    if cur == "auto" {
+                        tr.text(T::SettingsValueAutomatic).to_string()
+                    } else {
+                        tr.settings_value_not_detected(&gpu_pin_identity(cfg))
+                    }
                 } else {
-                    tr.settings_value_not_detected(&gpu_pin_identity(cfg))
+                    cur
                 }
             }),
         FieldKind::Number { suffix, .. } => {
@@ -2202,21 +2206,25 @@ pub fn next_value(cfg: &Config, field: &Field, dir: i32) -> String {
 
 /// The value `field` has in a config that does not set it, in the token
 /// [`next_value`] writes; `None` for rows a reset does not cover: the theme
-/// (its picker and light/dark following own it), the GPU pin, shortcuts and
-/// free text.
+/// (its picker and light/dark following own it), the GPU pin, and action
+/// keybinds (handled by their own conflict-checked reset path).
 pub fn default_value(field: &Field) -> Option<String> {
     let defaults = Config::default();
     match &field.kind {
         FieldKind::Toggle => Some(read_bool(&defaults, field.key).to_string()),
         FieldKind::Choice { .. } if field.key == "theme" => None,
         FieldKind::Choice { .. } => Some(read_choice(&defaults, field.key)),
+        FieldKind::ChoiceOwned { .. } if field.key != "gpu" => {
+            Some(read_choice(&defaults, field.key))
+        }
         FieldKind::Number { suffix, .. } => Some(write_number(
             field.key,
             read_number(&defaults, field.key),
             suffix,
         )),
+        FieldKind::Hotkey => Some("none".to_string()),
         FieldKind::Text { .. } => Some(String::new()),
-        FieldKind::ChoiceOwned { .. } | FieldKind::Hotkey | FieldKind::Keybind { .. } => None,
+        FieldKind::ChoiceOwned { .. } | FieldKind::Keybind { .. } => None,
     }
 }
 
@@ -2249,6 +2257,10 @@ pub fn holds_default(cfg: &Config, field: &Field) -> bool {
         FieldKind::Choice { .. } => {
             read_choice(cfg, field.key) == read_choice(&Config::default(), field.key)
         }
+        FieldKind::ChoiceOwned { .. } if field.key != "gpu" => {
+            read_choice(cfg, field.key) == read_choice(&Config::default(), field.key)
+        }
+        FieldKind::Hotkey => cfg.quick_terminal_hotkey.is_none(),
         // Unrounded: a 13.4 px font from a `font` line shows as 13 px but is
         // not the 13 px default.
         FieldKind::Number { .. } => {
@@ -3535,6 +3547,34 @@ mod tests {
         assert_eq!(read(&cfg, &field, &EN), "Not Installed Mono");
         let away = Config::parse_text(&format!("font-family = {}", next_value(&cfg, &field, 1)));
         assert_eq!(next_value(&away, &field, -1), "Not Installed Mono");
+        // Even if the field list was built without the configured family,
+        // `read` shows the family name rather than the GPU not-detected fallback,
+        // and Reset restores the bundled default.
+        let unseeded = font_family_field(&[]);
+        assert_eq!(read(&cfg, &unseeded, &EN), "Not Installed Mono");
+        assert_eq!(reset_state(&cfg, &unseeded), Some(true));
+        assert_eq!(
+            default_value(&unseeded).as_deref(),
+            Some(kettle_config::font::FAMILY)
+        );
+        assert_eq!(reset_state(&Config::default(), &unseeded), Some(false));
+    }
+
+    #[test]
+    fn quick_terminal_hotkey_supports_reset_to_none() {
+        let cats = categories(&[], &[]);
+        let hotkey = cats
+            .iter()
+            .flat_map(|c| &c.fields)
+            .find(|f| f.key == "quick-terminal-hotkey")
+            .unwrap();
+        let default_cfg = Config::default();
+        assert_eq!(default_value(hotkey).as_deref(), Some("none"));
+        assert_eq!(reset_state(&default_cfg, hotkey), Some(false));
+        let bound = Config::parse_text("quick-terminal-hotkey = ctrl+shift+space");
+        assert_eq!(reset_state(&bound, hotkey), Some(true));
+        let cleared = Config::parse_text("quick-terminal-hotkey = none");
+        assert_eq!(reset_state(&cleared, hotkey), Some(false));
     }
 
     #[test]

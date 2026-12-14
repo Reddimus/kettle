@@ -526,6 +526,61 @@ fn pick_light_dark_target_round_trips() {
 }
 
 #[test]
+fn toggle_light_dark_and_next_theme_prefs_survive_config_reload() {
+    use kettle_config::{Config, ThemeMode};
+
+    // Under default `theme-mode = auto`, toggling from dark to light persists
+    // `theme-mode = light` so reload resolves the light theme rather than reverting.
+    let auto_cfg = Config::parse_text(
+        "theme-mode = auto\nlight-theme = TokyoNight Day\ndark-theme = TokyoNight Night",
+    );
+    let next = super::pick_light_dark_target(
+        "TokyoNight Night",
+        &auto_cfg.light_theme,
+        &auto_cfg.dark_theme,
+    )
+    .unwrap();
+    let (key, val) = super::toggle_light_dark_pref(&auto_cfg, &next);
+    assert_eq!((key, val), ("theme-mode", "light"));
+    let reloaded = Config::parse_text(&format!(
+        "theme-mode = auto\nlight-theme = TokyoNight Day\ndark-theme = TokyoNight Night\n{key} = {val}"
+    ));
+    assert_eq!(reloaded.theme_mode, ThemeMode::Light);
+    assert_eq!(
+        kettle_config::resolve_theme_for_mode(
+            reloaded.theme_mode,
+            "TokyoNight Night",
+            &reloaded.light_theme,
+            &reloaded.dark_theme,
+            Some(true),
+        )
+        .as_deref(),
+        Some("TokyoNight Day")
+    );
+
+    // Under `theme-mode = explicit`, toggling writes `theme = <next>`.
+    let explicit_cfg = Config::parse_text(
+        "theme-mode = explicit\ntheme = TokyoNight Night\nlight-theme = TokyoNight Day\ndark-theme = TokyoNight Night",
+    );
+    assert_eq!(
+        super::toggle_light_dark_pref(&explicit_cfg, "TokyoNight Day"),
+        ("theme", "TokyoNight Day")
+    );
+
+    // NextTheme / PrevTheme persist to `theme_pick_key`, not hardcoded `"theme"`.
+    let src = super::production_source();
+    let cycle_arm = src
+        .split_once("Action::NextTheme | Action::PrevTheme => {")
+        .expect("NextTheme arm")
+        .1
+        .split_once("Action::ToggleLightDark => {")
+        .expect("ToggleLightDark arm")
+        .0;
+    assert!(cycle_arm.contains("let key = self.theme_pick_key();"));
+    assert!(cycle_arm.contains("self.persist_pref(key, name)"));
+}
+
+#[test]
 fn only_one_window_can_own_the_theme_preview() {
     use kettle_config::Config;
     let mut windows = std::collections::BTreeMap::new();

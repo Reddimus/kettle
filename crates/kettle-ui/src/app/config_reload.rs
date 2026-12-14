@@ -784,6 +784,21 @@ pub(super) fn pick_light_dark_target(current: &str, light: &str, dark: &str) -> 
     }
 }
 
+/// Config `(key, value)` written by `Action::ToggleLightDark` so a subsequent
+/// config reload preserves the chosen side under `auto`, `light`, `dark`, or
+/// `explicit` theme modes.
+pub(super) fn toggle_light_dark_pref<'a>(cfg: &Config, next: &'a str) -> (&'static str, &'a str) {
+    if cfg.theme_mode == kettle_config::ThemeMode::Explicit {
+        ("theme", next)
+    } else if !cfg.light_theme.trim().is_empty()
+        && next.eq_ignore_ascii_case(cfg.light_theme.trim())
+    {
+        ("theme-mode", "light")
+    } else {
+        ("theme-mode", "dark")
+    }
+}
+
 /// Decide the native window-theme hint (winit
 /// `WindowAttributes::preferred_theme` / `Window::set_theme`) so the OS
 /// titlebar — the Windows DWM caption, the Wayland Adwaita CSD frame —

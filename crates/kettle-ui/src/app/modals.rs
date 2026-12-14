@@ -1058,6 +1058,7 @@ impl App {
                             self.agent_previews_live(),
                             crate::codex_shell::refusal(),
                         )),
+                        Some("agent-display-agy") => agy_note(self.agent_previews_live()),
                         _ => Some(self.agent_previews_note()),
                     },
                 );

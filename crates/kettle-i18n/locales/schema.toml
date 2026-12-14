@@ -1357,6 +1357,9 @@ context = "crates/kettle-render/src/lib.rs search_bar_segments: search bar contr
 context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the Settings dialog. category is a translated category name."
 args = [{ name = "category", type = "str" }]
 
+[messages.settings_a11y_categories]
+context = "crates/kettle-ui/src/app/accessibility.rs modal_accessibility_projection: screen-reader name of the Settings categories tab list."
+
 [messages.settings_a11y_fields]
 context = "crates/kettle-ui/src/app.rs modal_accessibility_projection: screen-reader name of the list of Settings rows."
 

@@ -1341,6 +1341,28 @@ impl App {
                 .find(|(id, _)| accessibility_bound_class(*id, BoundTarget::SettingsChange))
                 .zip(fields.get(focused_row))
                 .map(|((id, _), field)| (*id, *field));
+            let visible_categories: Vec<bool> = (0..cats.len())
+                .map(|index| {
+                    projection
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| {
+                            *id == accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index + 1)
+                        })
+                        .is_some_and(|(_, node)| !node.is_hidden())
+                })
+                .collect();
+            if handle_settings_category_accessibility_action(
+                ws,
+                &request,
+                &cats,
+                &self.cfg,
+                &self.ui_text,
+                &visible_categories,
+            ) {
+                self.update_ime_cursor_area(ws);
+                return;
+            }
             if handle_accessibility_action(ws, &request, &rows, change, |ws, cat, fld, dir| {
                 self.settings_adjust(ws, &cats, cat, fld, dir);
             }) {
@@ -2564,6 +2586,53 @@ pub(super) fn handle_accessibility_action(
     true
 }
 
+/// Focus or click on a Settings category tab switches to that category,
+/// clearing any active search query, matching a pointer click on the sidebar.
+pub(super) fn handle_settings_category_accessibility_action(
+    ws: &mut WindowState,
+    request: &ActionRequest,
+    cats: &[crate::settings::Category],
+    cfg: &Config,
+    tr: &kettle_i18n::Translator,
+    visible_categories: &[bool],
+) -> bool {
+    if request.target_tree != TreeId::ROOT
+        || !matches!(
+            request.action,
+            AccessibilityAction::Focus | AccessibilityAction::Click
+        )
+        || ws.confirm_dialog.is_some()
+        || ws.context_menu.is_some()
+        || ws.palette_input.is_some()
+        || ws.theme_picker_input.is_some()
+        || ws.settings_text_edit.is_some()
+        || ws.settings_nav.as_ref().is_none_or(|nav| nav.capturing)
+    {
+        return false;
+    }
+    let Some(category) = accessibility_settings_category_index(request.target_node, cats.len())
+    else {
+        return false;
+    };
+    if !visible_categories.get(category).copied().unwrap_or(false) {
+        return false;
+    }
+    end_modal_composition(ws);
+    if let Some(nav) = ws.settings_nav.as_mut() {
+        nav.apply_hit(
+            cats,
+            cfg,
+            tr,
+            kettle_render::SettingsHit::Category(category),
+        );
+    }
+    ws.accessibility_pending = true;
+    if let Some(window) = &ws.window {
+        window.request_redraw();
+    }
+    true
+}
+
 pub(super) fn accessibility_modal_id(kind: u64, index: usize) -> NodeId {
     NodeId(ACCESSIBILITY_MODAL_ID_MASK | (kind << 16) | index as u64)
 }
@@ -2738,6 +2807,8 @@ pub(super) const MODAL_KIND_SETTINGS_SEARCH: u64 = 12;
 const MODAL_KIND_SETTINGS_GROUP: u64 = 13;
 const MODAL_KIND_PALETTE_STATUS: u64 = 14;
 const MODAL_KIND_SETTINGS_SECTION: u64 = 16;
+/// The Settings dialog's category sidebar tab list and category tabs.
+pub(super) const MODAL_KIND_SETTINGS_CATEGORIES: u64 = 17;
 /// The Settings dialog's Reset button, for the selected row.
 pub(super) const MODAL_KIND_SETTINGS_RESET: u64 = 15;
 
@@ -2755,6 +2826,7 @@ const _: () = {
         MODAL_KIND_PALETTE_STATUS,
         MODAL_KIND_SETTINGS_RESET,
         MODAL_KIND_SETTINGS_SECTION,
+        MODAL_KIND_SETTINGS_CATEGORIES,
     ];
     let mut i = 0;
     while i < kinds.len() {
@@ -2770,6 +2842,15 @@ const _: () = {
 /// The Settings Reset button's node.
 pub(super) fn accessibility_settings_reset_id() -> NodeId {
     accessibility_modal_id(MODAL_KIND_SETTINGS_RESET, 0)
+}
+
+/// The Settings category index named by `id`, if `id` is one of the
+/// sidebar category tabs.
+pub(super) fn accessibility_settings_category_index(id: NodeId, count: usize) -> Option<usize> {
+    let raw =
+        id.0.checked_sub(accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, 1).0)?;
+    let index = usize::try_from(raw).ok()?;
+    (index < count).then_some(index)
 }
 /// Text runs take kinds of their own, above every modal kind, so no row index
 /// can reach them.
@@ -3763,7 +3844,47 @@ pub(super) fn modal_accessibility_projection(
             list.set_children(groups);
         }
         projection.nodes.push((list_id, list));
-        let mut dialog_children = vec![search_id, list_id];
+        let mut dialog_children = vec![search_id];
+        if !settings.categories.is_empty() {
+            let tablist_id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, 0);
+            let mut tab_ids = Vec::with_capacity(settings.categories.len());
+            let mut list_bounds: Option<accesskit::Rect> = None;
+            for (index, name) in settings.categories.iter().enumerate() {
+                let id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index + 1);
+                let mut tab = Node::new(Role::Tab);
+                tab.set_label(name.clone());
+                tab.set_selected(settings.highlighted_category() == Some(index));
+                tab.set_position_in_set(index);
+                tab.set_size_of_set(settings.categories.len());
+                match layout.category_rects.get(index).copied().flatten() {
+                    Some(rect) => {
+                        let rect = bounds(rect);
+                        tab.set_bounds(rect);
+                        tab.add_action(AccessibilityAction::Focus);
+                        tab.add_action(AccessibilityAction::Click);
+                        list_bounds = Some(match list_bounds {
+                            Some(acc) => acc.union(rect),
+                            None => rect,
+                        });
+                    }
+                    None => tab.set_hidden(),
+                }
+                projection.nodes.push((id, tab));
+                tab_ids.push(id);
+            }
+            let mut tablist = Node::new(Role::TabList);
+            tablist.set_label(tr.text(kettle_i18n::Text::SettingsA11yCategories));
+            tablist.set_size_of_set(settings.categories.len());
+            tablist.set_children(tab_ids);
+            if let Some(rect) = list_bounds {
+                tablist.set_bounds(rect);
+            } else {
+                tablist.set_hidden();
+            }
+            projection.nodes.push((tablist_id, tablist));
+            dialog_children.push(tablist_id);
+        }
+        dialog_children.push(list_id);
         // One Change button, for the selected row: the node that changes it,
         // as a left-click on the row does. A row has a selected state, and the adapters turn
         // selecting it into the Click a press sends, so a row's own Click

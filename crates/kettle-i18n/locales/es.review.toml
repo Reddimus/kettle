@@ -901,6 +901,7 @@ search_status_typing = "accepted"
 search_status_wrapped = "accepted"
 search_wrap_off = "accepted"
 search_wrap_on = "accepted"
+settings_a11y_categories = "draft"
 settings_a11y_dialog = "accepted"
 settings_a11y_fields = "accepted"
 settings_a11y_title = "accepted"
@@ -1444,6 +1445,7 @@ keys = [
     "search_a11y_previous",
     "search_a11y_region",
     "search_a11y_wrap",
+    "settings_a11y_categories",
     "settings_a11y_dialog",
     "settings_a11y_fields",
     "settings_a11y_title",
