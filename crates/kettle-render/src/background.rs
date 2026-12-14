@@ -60,6 +60,7 @@ pub(crate) struct BgImageAnim {
 pub(crate) struct BgImageJob {
     pub(crate) path: String,
     pub(crate) blur_radius: u32,
+    pub(crate) generation: u64,
 }
 
 /// The decoded frames for a finished `BgImageJob`. Carries the request's key
@@ -69,6 +70,7 @@ pub(crate) struct BgImageJob {
 pub(crate) struct BgImageResult {
     pub(crate) path: String,
     pub(crate) blur_radius: u32,
+    pub(crate) generation: u64,
     /// Empty when the decode failed (bad path, unsupported format, decode
     /// error), so `apply_bg_image_worker_result` caches the failed key and
     /// surfaces `error` to Settings without looping forever.
@@ -118,6 +120,7 @@ impl BgImageWorker {
                     let delivered = result_tx.send(BgImageResult {
                         path: job.path,
                         blur_radius: job.blur_radius,
+                        generation: job.generation,
                         frames,
                         error,
                     });
@@ -401,6 +404,19 @@ impl Renderer {
         self.bg_image_cache = None;
         self.bg_image_retry_at = None;
         self.bg_image_pending = None;
+        self.bg_image_generation = self.bg_image_generation.wrapping_add(1);
+    }
+
+    /// Apply any completed background-image decode matching `cfg` so callers
+    /// such as Settings projection see permanent decode errors immediately on
+    /// the worker-triggered redraw.
+    pub fn poll_bg_image_result(&mut self, cfg: &Config) {
+        if matches!(cfg.background_type, kettle_config::BackgroundType::Image)
+            && !cfg.background_image.is_empty()
+        {
+            let blur_radius = if cfg.background_blur { 8 } else { 0 };
+            self.apply_bg_image_worker_result(&cfg.background_image, blur_radius);
+        }
     }
 
     /// Install the owning window's redraw callback before its first frame.
@@ -420,7 +436,7 @@ impl Renderer {
         if self
             .bg_image_pending
             .as_ref()
-            .is_some_and(|(p, b)| p == path && *b == blur_radius)
+            .is_some_and(|(p, b, _)| p == path && *b == blur_radius)
         {
             return;
         }
@@ -438,11 +454,16 @@ impl Renderer {
         let Some(worker) = self.bg_image_worker.as_ref() else {
             return;
         };
+        let generation = self.bg_image_generation.wrapping_add(1);
         match worker.try_submit(BgImageJob {
             path: path.to_string(),
             blur_radius,
+            generation,
         }) {
-            Ok(()) => self.bg_image_pending = Some((path.to_string(), blur_radius)),
+            Ok(()) => {
+                self.bg_image_generation = generation;
+                self.bg_image_pending = Some((path.to_string(), blur_radius, generation));
+            }
             Err(BgImageSubmitError::Busy) => {
                 // A different job is still decoding (shouldn't normally
                 // happen given the key check above, but config could churn
@@ -468,10 +489,9 @@ impl Renderer {
             return;
         };
         while let Some(result) = worker.try_recv() {
-            let is_pending = self
-                .bg_image_pending
-                .as_ref()
-                .is_some_and(|(p, b)| *p == result.path && *b == result.blur_radius);
+            let is_pending = self.bg_image_pending.as_ref().is_some_and(|(p, b, g)| {
+                *p == result.path && *b == result.blur_radius && *g == result.generation
+            });
             if !is_pending {
                 continue;
             }
@@ -529,6 +549,7 @@ mod tests {
         BgImageResult {
             path: "wallpaper".into(),
             blur_radius: 0,
+            generation: 1,
             frames: [40, 80]
                 .into_iter()
                 .map(|gap_ms| bg_image::BgFrame {
@@ -557,6 +578,7 @@ mod tests {
         let job = || BgImageJob {
             path: path.to_string_lossy().into_owned(),
             blur_radius: 0,
+            generation: 1,
         };
         assert!(worker.try_submit(job()).is_ok());
         redraw_rx.recv_timeout(Duration::from_secs(5)).unwrap();

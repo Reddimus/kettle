@@ -149,11 +149,12 @@ pub(crate) fn validate_picked_path(path: &Path) -> Result<String, PickValidation
     let Some(raw) = path.to_str() else {
         return Err(PickValidationError::InvalidPath);
     };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+    // Config lines trim surrounding whitespace when read back, so reject paths
+    // with leading or trailing whitespace rather than saving a different name.
+    if raw.is_empty() || raw != raw.trim() || raw.chars().any(char::is_control) {
         return Err(PickValidationError::InvalidPath);
     }
-    if trimmed.len() > crate::modal_input::MAX_MODAL_INPUT_BYTES {
+    if raw.len() > crate::modal_input::MAX_MODAL_INPUT_BYTES {
         return Err(PickValidationError::TooLong);
     }
     let meta = std::fs::metadata(path).map_err(|_| PickValidationError::NotRegularFile)?;
@@ -161,7 +162,7 @@ pub(crate) fn validate_picked_path(path: &Path) -> Result<String, PickValidation
         return Err(PickValidationError::NotRegularFile);
     }
     let home = home_dir().and_then(|h| h.to_str().map(str::to_string));
-    let stored = abbreviate_home_path(trimmed, home.as_deref());
+    let stored = abbreviate_home_path(raw, home.as_deref());
     if stored.len() > crate::modal_input::MAX_MODAL_INPUT_BYTES {
         return Err(PickValidationError::TooLong);
     }
@@ -501,6 +502,9 @@ mod linux {
             Ok(reply) if bounded_message(&reply).is_ok() => reply,
             Ok(_) | Err(_) => return FilePickerResult::Unavailable,
         };
+        let Some(expected_sender) = reply.header().sender().map(|s| s.to_owned()) else {
+            return FilePickerResult::Unavailable;
+        };
         let Ok(handle): zbus::Result<OwnedObjectPath> = reply.body().deserialize() else {
             return FilePickerResult::Unavailable;
         };
@@ -520,6 +524,9 @@ mod linux {
                     return WaitOutcome::Disconnected;
                 };
                 if msg.header().path().map(|p| p.as_str()) != Some(handle.as_str()) {
+                    continue;
+                }
+                if msg.header().sender().map(|s| s.as_str()) != Some(expected_sender.as_str()) {
                     continue;
                 }
                 if bounded_message(&msg).is_err() {
@@ -833,6 +840,12 @@ mod tests {
         );
         assert_eq!(
             validate_picked_path(Path::new("/tmp/bad\npath.png")),
+            Err(PickValidationError::InvalidPath)
+        );
+        let trailing = dir.path().join("wallpaper.gif ");
+        std::fs::write(&trailing, b"GIF89a").unwrap();
+        assert_eq!(
+            validate_picked_path(&trailing),
             Err(PickValidationError::InvalidPath)
         );
         let huge = format!(

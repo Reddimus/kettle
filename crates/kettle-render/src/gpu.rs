@@ -1431,6 +1431,7 @@ impl Renderer {
             bg_image_worker: None,
             bg_image_redraw: None,
             bg_image_pending: None,
+            bg_image_generation: 0,
             font_family: cfg.font_family.as_str().into(),
             font_size,
             metrics,

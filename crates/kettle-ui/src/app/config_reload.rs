@@ -71,6 +71,12 @@ impl App {
     /// of user-initiated changes (theme picks, Settings) notify the user on
     /// `false`.
     pub(super) fn persist_pref(&self, key: &str, value: &str) -> bool {
+        self.persist_prefs(&[(key, value)])
+    }
+
+    /// Write one or more `key = value` lines to the active config file in one
+    /// locked atomic edit (`kettle_config::persist_config_toggles`).
+    pub(super) fn persist_prefs(&self, entries: &[(&str, &str)]) -> bool {
         let Some(path) = self
             .config_path
             .clone()
@@ -81,10 +87,11 @@ impl App {
             );
             return false;
         };
-        match kettle_config::persist_config_toggle(&path, key, value) {
+        match kettle_config::persist_config_toggles(&path, entries) {
             Ok(bak) => {
                 log::info!(
-                    "persist_pref: wrote {key} = {value} to {} (backup at {})",
+                    "persist_pref: wrote {} key(s) to {} (backup at {})",
+                    entries.len(),
                     path.display(),
                     bak.display()
                 );
@@ -92,7 +99,8 @@ impl App {
             }
             Err(e) => {
                 log::warn!(
-                    "persist_pref: failed to write {key} = {value} to {}: {e}",
+                    "persist_pref: failed to write {} key(s) to {}: {e}",
+                    entries.len(),
                     path.display()
                 );
                 false

@@ -903,13 +903,12 @@ pub struct Renderer {
     /// winit event loop and every window's render pass depend on.
     bg_image_worker: Option<BgImageWorker>,
     bg_image_redraw: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// The `(path, blur_radius)` key of the job currently in flight on
-    /// `bg_image_worker`, if any. Lets `apply_bg_image_worker_result` discard
-    /// a stale result (config changed again before the first decode
-    /// finished) instead of overwriting a newer request's outcome, and lets
-    /// `request_bg_image_reload` avoid resubmitting the same job every frame
-    /// while it's still decoding.
-    bg_image_pending: Option<(String, u32)>,
+    /// The `(path, blur_radius, generation)` key of the job currently in flight
+    /// on `bg_image_worker`, if any. Matching on generation prevents an
+    /// already-queued obsolete decode from satisfying a reload submitted after
+    /// `invalidate_bg_image_cache`.
+    bg_image_pending: Option<(String, u32, u64)>,
+    bg_image_generation: u64,
 
     /// `Arc<str>` so `render_frame_with_status`'s per-frame
     /// `self.font_family.clone()` (needed to satisfy the borrow checker while

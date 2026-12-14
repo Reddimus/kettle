@@ -235,12 +235,13 @@ fn returning_to_cached_wallpaper_rejects_an_obsolete_decode() {
         receiver,
         busy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
     });
-    renderer.bg_image_pending = Some(("B".into(), 0));
+    renderer.bg_image_pending = Some(("B".into(), 0, 1));
     assert!(
         results
             .send(BgImageResult {
                 path: "B".into(),
                 blur_radius: 0,
+                generation: 1,
                 frames: vec![BgFrame {
                     image: BgImage {
                         width: 1,
@@ -3710,7 +3711,7 @@ fn disabled_wallpaper_discards_late_worker_frames() {
             error: None,
             retries: 0,
         });
-        renderer.bg_image_pending = Some(("old".into(), 0));
+        renderer.bg_image_pending = Some(("old".into(), 0, 1));
         let (sender, _jobs) = std::sync::mpsc::sync_channel(1);
         let (results, receiver) = std::sync::mpsc::channel();
         renderer.bg_image_worker = Some(BgImageWorker {
@@ -3725,6 +3726,7 @@ fn disabled_wallpaper_discards_late_worker_frames() {
                 .send(BgImageResult {
                     path: "old".into(),
                     blur_radius: 0,
+                    generation: 1,
                     frames: vec![BgFrame {
                         image: BgImage {
                             width: 1,

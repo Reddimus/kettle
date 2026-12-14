@@ -1196,6 +1196,11 @@ impl App {
         }) {
             return;
         }
+        if ws.settings_nav.is_some()
+            && let Some(renderer) = ws.renderer.as_mut()
+        {
+            renderer.poll_bg_image_result(&self.cfg);
+        }
         let mut overlay = self.overlay(ws, reuse_pane_snapshots);
         remember_picker_scroll(ws, overlay.context_menu.as_ref());
         // Search and completion state are semantic accessibility state. Reuse

@@ -2987,19 +2987,14 @@ impl App {
             );
             return;
         };
-        if enable_image_mode
+        let saved = if enable_image_mode
             && self.cfg.background_type != kettle_config::BackgroundType::Image
-            && !self.persist_pref("background-type", "image")
         {
-            fire_notify(
-                self.ui_text
-                    .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),
-                self.ui_text
-                    .text(kettle_i18n::Text::NotifyBodySettingNotApplied),
-            );
-            return;
-        }
-        if !self.persist_pref("background-image", &stored) {
+            self.persist_prefs(&[("background-type", "image"), ("background-image", &stored)])
+        } else {
+            self.persist_pref("background-image", &stored)
+        };
+        if !saved {
             fire_notify(
                 self.ui_text
                     .text(kettle_i18n::Text::NotifyTitleSettingNotSaved),

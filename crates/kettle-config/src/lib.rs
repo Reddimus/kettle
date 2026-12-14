@@ -2583,17 +2583,45 @@ pub fn parse_trigger_with_command(value: &str) -> Option<(String, Vec<String>)> 
 /// atomically replaces the target and syncs its parent. The first write keeps
 /// an encoding-preserving `.bak`; the returned path identifies that backup.
 pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io::Result<PathBuf> {
-    validate_single_line("config key", key)?;
-    validate_single_line("config value", new_value)?;
-    let candidate_line = format!("{key} = {new_value}\n");
-    if !Config::detect_malformed_values(&candidate_line).is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("refusing to persist `{key} = {new_value}`: it is not a valid config value"),
-        ));
+    persist_config_toggles(path, &[(key, new_value)])
+}
+
+/// Apply multiple `key = value` updates to `path` in one locked atomic edit.
+pub fn persist_config_toggles(path: &Path, entries: &[(&str, &str)]) -> std::io::Result<PathBuf> {
+    for &(key, new_value) in entries {
+        validate_single_line("config key", key)?;
+        validate_single_line("config value", new_value)?;
+        let candidate_line = format!("{key} = {new_value}\n");
+        if !Config::detect_malformed_values(&candidate_line).is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "refusing to persist `{key} = {new_value}`: it is not a valid config value"
+                ),
+            ));
+        }
     }
     let edit = ConfigEdit::begin(path)?;
     let existing = &edit.document.text;
+    let mut out = existing.clone();
+    for &(key, new_value) in entries {
+        out = apply_config_toggle_line(&out, key, new_value);
+    }
+    // Validate before the atomic replacement. A malformed candidate never
+    // becomes visible, so there is no rollback window after the commit.
+    let before_bad = Config::detect_malformed_values(existing).len();
+    let after_bad = Config::detect_malformed_values(&out).len();
+    if after_bad > before_bad {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "refusing to persist config update: it would introduce a malformed config value",
+        ));
+    }
+    edit.commit(&out)
+}
+
+fn apply_config_toggle_line(existing: &str, key: &str, new_value: &str) -> String {
+    let candidate_line = format!("{key} = {new_value}\n");
     // Build the new text by walking lines. A line matches if its
     // first non-whitespace token, normalized to underscore form,
     // equals `key` (also normalized). Comments (`#` or `//` lines)
@@ -2680,20 +2708,7 @@ pub fn persist_config_toggle(path: &Path, key: &str, new_value: &str) -> std::io
     if !out.ends_with('\n') {
         out.push_str(line_ending);
     }
-    // Validate before the atomic replacement. A malformed candidate never
-    // becomes visible, so there is no rollback window after the commit.
-    let before_bad = Config::detect_malformed_values(existing).len();
-    let after_bad = Config::detect_malformed_values(&out).len();
-    if after_bad > before_bad {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "refusing to persist `{key} = {new_value}`: it would introduce a \
-                 malformed config value"
-            ),
-        ));
-    }
-    edit.commit(&out)
+    out
 }
 
 /// Reset a setting to its default in one atomic edit: what a Settings row's
