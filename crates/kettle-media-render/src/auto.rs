@@ -72,7 +72,7 @@ pub(crate) fn render(
         on_kind(kind);
     });
     if result.is_err() && is_pdf && !reported_kind {
-        return render_auto_pdf(job, &held, on_kind, means);
+        return render_pdf_snapshot(job, snapshot, on_kind, means);
     }
     result
 }
@@ -88,6 +88,20 @@ fn render_auto_pdf(
         return Err(FailureCode::SandboxUnavailable);
     }
     let snapshot = held.snapshot(MAX_PDF_BYTES)?;
+    pdf::render_loaded(job, snapshot, 0).map(|rendered| (MediaKind::Pdf, rendered))
+}
+
+fn render_pdf_snapshot(
+    job: &Job,
+    snapshot: source::Snapshot<'_>,
+    on_kind: &mut impl FnMut(MediaKind),
+    means: Means<'_>,
+) -> Result<(MediaKind, Rendered), FailureCode> {
+    on_kind(MediaKind::Pdf);
+    if !means.confined {
+        return Err(FailureCode::SandboxUnavailable);
+    }
+    snapshot.within(MAX_PDF_BYTES)?;
     pdf::render_loaded(job, snapshot, 0).map(|rendered| (MediaKind::Pdf, rendered))
 }
 

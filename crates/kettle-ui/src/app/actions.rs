@@ -1262,6 +1262,11 @@ impl App {
                 // look at a time; switching light and dark is its own action.
                 let name = kettle_config::Theme::cycle_by_look(&self.cfg.theme_name, fwd);
                 let key = self.theme_pick_key();
+                match key {
+                    "light-theme" => self.cfg.light_theme = name.to_string(),
+                    "dark-theme" => self.cfg.dark_theme = name.to_string(),
+                    _ => {}
+                }
                 self.set_runtime_theme_name(ws, name);
                 if !self.persist_pref(key, name) {
                     // Config-governed; notify on failure.
