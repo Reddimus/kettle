@@ -860,14 +860,28 @@ mod tests {
 
     #[test]
     fn parse_portal_file_uri_decodes_local_files_and_refuses_unsafe_uris() {
-        assert_eq!(
-            parse_portal_file_uri("file:///home/user/my%20wallpaper.webp"),
-            Some(PathBuf::from("/home/user/my wallpaper.webp"))
-        );
-        assert_eq!(
-            parse_portal_file_uri("file://localhost/tmp/bg.png"),
-            Some(PathBuf::from("/tmp/bg.png"))
-        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                parse_portal_file_uri("file:///home/user/my%20wallpaper.webp"),
+                Some(PathBuf::from("/home/user/my wallpaper.webp"))
+            );
+            assert_eq!(
+                parse_portal_file_uri("file://localhost/tmp/bg.png"),
+                Some(PathBuf::from("/tmp/bg.png"))
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                parse_portal_file_uri("file:///C:/Users/user/my%20wallpaper.webp"),
+                Some(PathBuf::from(r"C:\Users\user\my wallpaper.webp"))
+            );
+            assert_eq!(
+                parse_portal_file_uri("file://localhost/C:/tmp/bg.png"),
+                Some(PathBuf::from(r"C:\tmp\bg.png"))
+            );
+        }
         assert_eq!(parse_portal_file_uri("https://example.com/bg.png"), None);
         assert_eq!(parse_portal_file_uri("file://evil.host/tmp/bg.png"), None);
         assert_eq!(parse_portal_file_uri("file:///tmp/bg.png?foo=1"), None);
