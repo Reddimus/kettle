@@ -43,7 +43,7 @@ swash = { version = "0.2.10", default-features = false }
 unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
-wgpu = "30.0.0"
+wgpu = "31.0.1"
 
 [dev-dependencies]
 kettle-i18n = { workspace = true, features = ["dev-pseudo"] }
