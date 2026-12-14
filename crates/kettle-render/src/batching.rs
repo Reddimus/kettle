@@ -323,6 +323,8 @@ impl Renderer {
             posters.draw(&mut pass);
         }
         self.card_decoration.draw(&mut pass);
+        self.rounded_surfaces
+            .draw_range(&mut pass, 0..self.card_surface_count);
         self.card_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
         self.pane_dimming.draw(&mut pass);
@@ -406,12 +408,18 @@ impl Renderer {
         }
         // Preview lanes sit above the terminal and below its dimming,
         // scrollbar and every overlay: menus and dialogs cover them whole.
+        let lane_bg_start = self.card_surface_count;
+        let lane_bg_end = lane_bg_start + self.lane_bg_surface_count;
+        let transport_end = lane_bg_end + self.transport_surface_count;
+        let settings_end = transport_end + self.settings_surface_count;
+        self.rounded_surfaces
+            .draw_range(&mut pass, lane_bg_start..lane_bg_end);
         self.lane_quads.draw(&mut pass);
         if let Some(lanes) = &self.lane_img {
             lanes.draw(&mut pass);
         }
         self.rounded_surfaces
-            .draw_range(&mut pass, 0..self.transport_surface_count);
+            .draw_range(&mut pass, lane_bg_end..transport_end);
         self.lane_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
         // Lane dimming and scrollbars sit above the complete lane.
@@ -425,11 +433,8 @@ impl Renderer {
         // then its labels, before the next level, so a submenu covers its
         // parent's selection and text. The quads queued after the last level
         // (a picker's caret and selection) draw above them.
-        self.rounded_surfaces.draw_range(
-            &mut pass,
-            self.transport_surface_count
-                ..self.transport_surface_count + self.settings_surface_count,
-        );
+        self.rounded_surfaces
+            .draw_range(&mut pass, transport_end..settings_end);
         let levels = &self.menu_level_draws;
         let first = levels.first().map_or(u32::MAX, |level| level.quads.start);
         let last = levels.last().map_or(u32::MAX, |level| level.quads.end);
@@ -449,10 +454,8 @@ impl Renderer {
         self.menu_quads.draw_range(&mut pass, last..u32::MAX);
         self.menu_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
-        self.rounded_surfaces.draw_range(
-            &mut pass,
-            self.transport_surface_count + self.settings_surface_count..u32::MAX,
-        );
+        self.rounded_surfaces
+            .draw_range(&mut pass, settings_end..u32::MAX);
         self.confirmation_text_renderer
             .render(&self.atlas, &self.viewport, &mut pass)?;
         Ok(())

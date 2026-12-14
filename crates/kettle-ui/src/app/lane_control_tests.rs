@@ -2085,7 +2085,7 @@ fn a_rerendered_items_cards_show_its_new_pixels() {
         .and_then(|rest| rest.split(" fn ").next())
         .expect("finish_lane_render");
     let moved = finish
-        .find("for nonce in cards { pane.inline_cards.set_poster(nonce, Some(&image)); }")
+        .find("pane.inline_cards.set_poster(nonce, Some(&image));")
         .expect("posters move");
     let replaced = finish
         .find("item.pixels = crate::media::ItemPixels::Ready(image);")

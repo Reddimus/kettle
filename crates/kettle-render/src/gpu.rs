@@ -1394,6 +1394,8 @@ impl Renderer {
             menu_swatch_surfaces,
             menu_level_draws: Vec::new(),
             menu_level_text: Vec::new(),
+            card_surface_count: 0,
+            lane_bg_surface_count: 0,
             transport_surface_count: 0,
             settings_surface_count: 0,
             confirmation_text_renderer,

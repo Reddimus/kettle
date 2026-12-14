@@ -555,7 +555,7 @@ fn a_card_is_registered_with_the_message_its_harness_prints() {
     assert!(delivery.fits());
     assert_eq!(pane_cards.len(), 1);
     let lines: Vec<&str> = delivery.message.split('\n').collect();
-    assert_eq!(lines.last(), Some(&"plot.png - raster 64x48"));
+    assert_eq!(lines.last(), Some(&"plot.png - image 64x48"));
     let first: Vec<char> = lines[1].chars().skip(1).take(8).collect();
     let marker = InlineMarker::decode(&first).expect("the first cell's marks");
     assert_eq!((marker.row, marker.column), (0, 0));

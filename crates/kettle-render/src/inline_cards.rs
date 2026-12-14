@@ -156,6 +156,8 @@ pub struct CardSpec {
     /// A video's length: the card shows a play glyph and the duration on
     /// its poster. `None` for anything else.
     pub duration_ms: Option<u64>,
+    /// Backdrop painted behind transparent pixels inside the poster frame.
+    pub canvas: crate::MediaCanvas,
 }
 
 /// Why a card was not registered.
@@ -177,6 +179,7 @@ struct RegisteredCard {
     poster: Option<CardPoster>,
     pending: bool,
     duration_ms: Option<u64>,
+    canvas: crate::MediaCanvas,
 }
 
 /// Owned by Pane: the cards the UI registered for it, as the renderer paints
@@ -231,6 +234,7 @@ impl InlineCards {
                 poster: spec.poster,
                 pending,
                 duration_ms: spec.duration_ms,
+                canvas: spec.canvas,
             },
         );
         Ok(())
@@ -239,6 +243,24 @@ impl InlineCards {
     /// The video length of the card under `nonce`, if it shows a video.
     pub(crate) fn duration(&self, nonce: InlineNonce) -> Option<u64> {
         self.entries.get(&nonce)?.duration_ms
+    }
+
+    /// The backdrop behind transparent pixels on the card under `nonce`.
+    pub(crate) fn canvas(&self, nonce: InlineNonce) -> crate::MediaCanvas {
+        self.entries
+            .get(&nonce)
+            .map_or(crate::MediaCanvas::Theme, |entry| entry.canvas)
+    }
+
+    /// Update the backdrop painted behind transparent poster pixels for `nonce`.
+    pub fn set_canvas(&mut self, nonce: InlineNonce, canvas: crate::MediaCanvas) -> bool {
+        match self.entries.get_mut(&nonce) {
+            Some(card) => {
+                card.canvas = canvas;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Show `image` on the card under `nonce`, as its item's pixels rendered
@@ -291,6 +313,7 @@ impl InlineCards {
                 poster: None,
                 pending: true,
                 duration_ms: None,
+                canvas: crate::MediaCanvas::Theme,
             },
         );
     }
@@ -780,6 +803,7 @@ pub(crate) mod tests {
             caption: "plot.png - raster 64x48".into(),
             poster,
             duration_ms: None,
+            canvas: crate::MediaCanvas::Theme,
         }
     }
 

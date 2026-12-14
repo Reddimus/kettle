@@ -7,6 +7,9 @@ use kettle_core::{InlineMarker, InlineNonce};
 
 /// Fewest and most rows a card spans.
 const CARD_ROWS: (usize, usize) = (3, 8);
+/// Fewest columns a card spans when the pane has room, so narrow portrait
+/// posters keep room for the click tip and video duration pill without clipping.
+const MIN_CARD_COLUMNS: usize = 16;
 /// Longest caption kept, before it is fitted to the pane's width.
 pub(crate) const MAX_CAPTION_BYTES: usize = 512;
 
@@ -41,7 +44,7 @@ pub(crate) fn card_size(
         return None;
     }
     let shaped = rows as f32 * cell_height / cell_width * width as f32 / height as f32;
-    let card_columns = (shaped.round() as usize).clamp(1, room);
+    let card_columns = (shaped.round() as usize).clamp(MIN_CARD_COLUMNS.min(room), room);
     Some((u8::try_from(rows).ok()?, u8::try_from(card_columns).ok()?))
 }
 
@@ -64,6 +67,36 @@ pub(crate) fn card_message(nonce: InlineNonce, size: (u8, u8), caption: &str) ->
     Some(message)
 }
 
+fn caption_kind(kind: super::ItemKind) -> &'static str {
+    match kind {
+        super::ItemKind::Media(kettle_media::MediaKind::Raster) => "image",
+        other => other.as_str(),
+    }
+}
+
+/// Backdrop behind transparent pixels on an inline card: white for SVGs,
+/// checkerboard for rasters containing transparent pixels, theme otherwise.
+pub(crate) fn inline_card_canvas(
+    kind: super::ItemKind,
+    image: &kettle_core::ImageData,
+) -> kettle_render::MediaCanvas {
+    match kind {
+        super::ItemKind::Media(kettle_media::MediaKind::Svg) => kettle_render::MediaCanvas::White,
+        super::ItemKind::Media(kettle_media::MediaKind::Raster)
+            if image
+                .rgba
+                .as_slice()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[3] < 255) =>
+        {
+            kettle_render::MediaCanvas::Checker
+        }
+        _ => kettle_render::MediaCanvas::Theme,
+    }
+}
+
 /// What a card says under it: the file's name, when it came from a file, and
 /// what Kettle made of it (a video's own size and length, a document's page
 /// of how many, a file's size when Kettle drew nothing of it), on one line
@@ -84,15 +117,15 @@ pub(crate) fn card_caption(
         _ if kind == super::ItemKind::FailedFile => "file unavailable".to_owned(),
         (Some(facts), _) => format!(
             "{} {}",
-            kind.as_str(),
+            caption_kind(kind),
             kettle_ctl::show::size_label(facts.bytes)
         ),
         (None, Some(ms)) => format!(
             "{} {width}x{height} {}",
-            kind.as_str(),
+            caption_kind(kind),
             kettle_render::duration_label(ms)
         ),
-        (None, None) => format!("{} {width}x{height}", kind.as_str()),
+        (None, None) => format!("{} {width}x{height}", caption_kind(kind)),
     };
     if let Some(page) = page.filter(|page| page.count > 1) {
         detail.push_str(&format!(" {}/{}", u64::from(page.index) + 1, page.count));
@@ -180,6 +213,15 @@ mod tests {
         .unwrap();
         assert_eq!(rows, 8, "a quarter of 40 lines, at most eight");
         assert_eq!(columns, 21, "8 rows × 2 × 4/3");
+        // A tall 9:16 portrait still keeps at least MIN_CARD_COLUMNS when the pane has room.
+        let (_, portrait) = card_size(
+            kettle_render::CardHarness::ClaudeHook,
+            (80, 40),
+            (8.0, 16.0),
+            (900, 1600),
+        )
+        .unwrap();
+        assert_eq!(usize::from(portrait), MIN_CARD_COLUMNS);
         assert_eq!(
             card_size(
                 kettle_render::CardHarness::ClaudeHook,
@@ -334,7 +376,7 @@ mod tests {
                 None,
                 80
             ),
-            "plot.png - raster 640x480"
+            "plot.png - image 640x480"
         );
         assert_eq!(
             card_caption(None, MediaKind::Svg, (64, 48), None, None, 80),
@@ -462,6 +504,7 @@ mod tests {
                     caption,
                     poster: None,
                     duration_ms: None,
+                    canvas: kettle_render::MediaCanvas::Theme,
                 },
             )
             .unwrap();
@@ -470,7 +513,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             snapshot.capture_with_card_marks(&terminal.term.lock().unwrap(), true);
-            if snapshot.cells.iter().any(|cell| cell.c == 'r') {
+            if snapshot.cells.iter().any(|cell| cell.c == 'i') {
                 break;
             }
             assert!(

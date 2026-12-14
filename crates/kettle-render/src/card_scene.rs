@@ -1,12 +1,18 @@
 //! Card draw lists derived from owned geometry; no terminal locks or decoders.
 
 use crate::quad::QuadInstance;
+use crate::rounded_surface::RoundedSurface;
 use crate::{
-    PaneSnapshot,
+    MediaCanvas, PaneSnapshot,
     imgpipe::ImageItem,
     inline_cards::{CardFrame, CardVisual, InlineCards},
 };
 use kettle_config::Rgb;
+
+/// Dark scrim opacity behind inline video play badges (white glyph >= 11.7:1 over pure white).
+pub(crate) const PLAY_SCRIM_ALPHA: f32 = 0.78;
+/// Dark scrim opacity behind inline duration pills and click tips (white text >= 13.7:1 over pure white).
+pub(crate) const CARD_SCRIM_ALPHA: f32 = 0.82;
 
 #[derive(Default)]
 pub(crate) struct CardScene {
@@ -14,6 +20,7 @@ pub(crate) struct CardScene {
     pub posters: Vec<ImageItem>,
     poster_failures: Vec<Option<CardLabel>>,
     pub decoration: Vec<QuadInstance>,
+    pub surfaces: Vec<RoundedSurface>,
     pub cursors: Vec<QuadInstance>,
     pub labels: Vec<CardLabel>,
     /// Each drawn card's nonce and the part of it on screen, in surface
@@ -26,10 +33,21 @@ pub(crate) struct CardScene {
     pub shown: Vec<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CardLabelColor {
+    /// Primary text on the elevated card surface (`Pending`, `Unavailable`).
+    Primary,
+    /// Secondary muted text on the terminal gutter (`Kettle`, harness name).
+    Muted,
+    /// Pure white text over a dark scrim (`Duration`, `Tip`).
+    OnDarkScrim,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CardLabel {
     pub rect: [f32; 4],
     pub kind: CardLabelKind,
+    pub color: CardLabelColor,
     pub tr: kettle_i18n::Translator,
     pub scale: f32,
 }
@@ -73,30 +91,23 @@ pub fn duration_label(ms: u64) -> String {
     }
 }
 
-/// A play glyph centred on `target`: a square plate, then a right-pointing
-/// triangle drawn a pixel row at a time. `None` when the poster is too small
-/// to hold it.
-fn play_glyph([x, y, width, height]: [f32; 4]) -> Option<([f32; 4], Vec<[f32; 4]>)> {
-    let side = (width.min(height) * 0.3).clamp(14.0, 56.0);
+/// Circular scrim and centered SDF play triangle bounds for `target`, scaled
+/// to `scale`. `None` when the poster is too small to hold the badge.
+fn play_badge([x, y, width, height]: [f32; 4], scale: f32) -> Option<([f32; 4], [f32; 4])> {
+    let side = (width.min(height) * 0.34).clamp(18.0 * scale, 52.0 * scale);
     if width < side || height < side {
         return None;
     }
     let (cx, cy) = (x + width * 0.5, y + height * 0.5);
-    let plate = [cx - side * 0.5, cy - side * 0.5, side, side];
-    let (tri_w, tri_h) = (side * 0.42, side * 0.5);
-    // A triangle's centre of mass is a third of its width from its base.
-    let left = cx - tri_w / 3.0;
-    let top = cy - tri_h * 0.5;
-    let rows = tri_h.ceil().clamp(1.0, 64.0) as usize;
-    let row_h = tri_h / rows as f32;
-    let bars = (0..rows)
-        .map(|row| {
-            let middle = (row as f32 + 0.5) / rows as f32;
-            let reach = 1.0 - (2.0 * middle - 1.0).abs();
-            [left, top + row as f32 * row_h, tri_w * reach, row_h]
-        })
-        .collect();
-    Some((plate, bars))
+    let circle = [cx - side * 0.5, cy - side * 0.5, side, side];
+    let icon_side = side * 0.56;
+    let icon = [
+        cx - icon_side * 0.5,
+        cy - icon_side * 0.5,
+        icon_side,
+        icon_side,
+    ];
+    Some((circle, icon))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,12 +121,15 @@ pub(crate) struct CardGeometry {
     pub grid_origin: [f32; 2],
     pub cell: [f32; 2],
     pub clip: [f32; 4],
+    pub scale: f32,
     pub tr: kettle_i18n::Translator,
 }
 
 pub(crate) struct CardColors {
-    pub background: Rgb,
-    pub frame: Rgb,
+    pub gutter_background: Rgb,
+    pub surface: Rgb,
+    pub border: Rgb,
+    pub skeleton: Rgb,
     pub selection: Rgb,
 }
 
@@ -173,6 +187,7 @@ impl CardScene {
         self.posters.clear();
         self.poster_failures.clear();
         self.decoration.clear();
+        self.surfaces.clear();
         self.cursors.clear();
         self.labels.clear();
         self.drawn.clear();
@@ -210,6 +225,12 @@ impl CardScene {
         if !cw.is_finite() || !ch.is_finite() || cw <= 0.0 || ch <= 0.0 {
             return;
         }
+        let scale = if geometry.scale.is_finite() && geometry.scale > 0.0 {
+            geometry.scale
+        } else {
+            1.0
+        };
+        let border_w = (1.0 * scale).round().max(1.0);
         let Ok(offset) = i32::try_from(snap.display_offset) else {
             return;
         };
@@ -230,10 +251,11 @@ impl CardScene {
                 continue;
             };
             self.drawn.push((block.nonce, clipped));
-            self.base.push(quad(clipped, colors.background, 1.0));
+            self.base.push(quad(clipped, colors.surface, 1.0));
             let state = match visual {
                 CardVisual::Ready(image) => {
-                    if let Some(target) = letterbox(rect, image.width, image.height) {
+                    if let Some(target) = letterbox(rect, image.width, image.height, border_w) {
+                        self.append_canvas(target, cards.canvas(block.nonce), scale, geometry.clip);
                         self.posters.push(ImageItem::placement(
                             target,
                             image,
@@ -242,18 +264,19 @@ impl CardScene {
                             geometry.clip,
                         ));
                         self.poster_cards.push(self.drawn.len() - 1);
-                        let failure = status_label_rect(clipped, ch, false)
+                        let failure = status_label_rect(clipped, ch, border_w, false)
                             .filter(|_| intersect(target, geometry.clip).is_some())
                             .map(|rect| CardLabel {
                                 rect,
                                 kind: CardLabelKind::Unavailable,
+                                color: CardLabelColor::Primary,
                                 tr: geometry.tr,
                                 scale: 1.0,
                             });
                         self.poster_failures.push(failure);
                         if let Some(ms) = cards.duration(block.nonce) {
                             let duration = (cards.tip() != Some(block.nonce)).then_some(ms);
-                            self.append_video(target, duration, ch, cw, geometry, colors);
+                            self.append_video(target, duration, ch, cw, scale, geometry);
                         }
                     }
                     CardBadgeState::Ready
@@ -262,9 +285,9 @@ impl CardScene {
                 CardVisual::Failed => CardBadgeState::Failed,
             };
             if state == CardBadgeState::Pending {
-                for skeleton in skeleton_bars(rect, ch).into_iter().flatten() {
+                for skeleton in skeleton_bars(rect, ch, scale).into_iter().flatten() {
                     if let Some(skeleton) = intersect(skeleton, geometry.clip) {
-                        self.base.push(quad(skeleton, colors.frame, 0.18));
+                        self.base.push(quad(skeleton, colors.skeleton, 0.75));
                     }
                 }
             }
@@ -278,7 +301,8 @@ impl CardScene {
             // longest name, "Kettle" or "Claude", is six letters.
             let label_scale = (block.column as f32 / 6.0).clamp(0.6, 0.8);
             if let Some(badge) = intersect(badge, geometry.clip) {
-                self.decoration.push(quad(badge, colors.background, 1.0));
+                self.decoration
+                    .push(quad(badge, colors.gutter_background, 1.0));
                 for (row, kind) in [CardLabelKind::Brand, CardLabelKind::Harness(block.harness)]
                     .into_iter()
                     .enumerate()
@@ -298,22 +322,25 @@ impl CardScene {
                         self.labels.push(CardLabel {
                             rect: label,
                             kind,
+                            color: CardLabelColor::Muted,
                             tr: geometry.tr,
                             scale: label_scale,
                         });
                     }
                 }
             }
-            // The tip sits on a strip along the card's foot, over its image,
-            // so it reads on any poster and covers no terminal text.
+            // The tip sits on a dark scrim strip along the card's foot, over
+            // its image, so white text reads cleanly on any light or dark poster.
             if state == CardBadgeState::Ready
                 && cards.tip() == Some(block.nonce)
-                && let Some(strip) = status_label_rect(clipped, ch, true)
+                && let Some(strip) = status_label_rect(clipped, ch, border_w, true)
             {
-                self.decoration.push(quad(strip, colors.background, 0.85));
+                self.decoration
+                    .push(quad(strip, Rgb::new(0, 0, 0), CARD_SCRIM_ALPHA));
                 self.labels.push(CardLabel {
                     rect: strip,
                     kind: CardLabelKind::Tip,
+                    color: CardLabelColor::OnDarkScrim,
                     tr: geometry.tr,
                     scale: 1.0,
                 });
@@ -325,11 +352,12 @@ impl CardScene {
                     CardLabelKind::Unavailable
                 };
                 if let Some(label) =
-                    status_label_rect(clipped, ch, state == CardBadgeState::Pending)
+                    status_label_rect(clipped, ch, border_w, state == CardBadgeState::Pending)
                 {
                     self.labels.push(CardLabel {
                         rect: label,
                         kind,
+                        color: CardLabelColor::Primary,
                         tr: geometry.tr,
                         scale: 1.0,
                     });
@@ -362,9 +390,9 @@ impl CardScene {
                     }
                 }
             }
-            for edge in borders(rect) {
+            for edge in borders(rect, border_w) {
                 if let Some(edge) = intersect(edge, geometry.clip) {
-                    self.decoration.push(quad(edge, colors.frame, 1.0));
+                    self.decoration.push(quad(edge, colors.border, 1.0));
                 }
             }
         }
@@ -372,46 +400,107 @@ impl CardScene {
 }
 
 impl CardScene {
-    /// A video poster's play glyph over its middle, and its duration on its
-    /// foot's right, each over a backdrop so it reads on any picture.
+    /// Paint a contrasting matte strictly inside the snapped poster pixels when
+    /// the card carries transparent artwork (SVGs or transparent rasters).
+    fn append_canvas(&mut self, target: [f32; 4], canvas: MediaCanvas, scale: f32, clip: [f32; 4]) {
+        if canvas == MediaCanvas::Theme {
+            return;
+        }
+        let left = target[0].ceil();
+        let top = target[1].ceil();
+        let width = (target[0] + target[2]).floor() - left;
+        let height = (target[1] + target[3]).floor() - top;
+        let Some(clipped) = intersect([left, top, width, height], clip) else {
+            return;
+        };
+        match canvas {
+            MediaCanvas::Theme => {}
+            MediaCanvas::White => {
+                self.base.push(quad(clipped, Rgb::new(255, 255, 255), 1.0));
+            }
+            MediaCanvas::Checker => {
+                self.base
+                    .push(quad(clipped, Rgb::new(0xee, 0xee, 0xee), 1.0));
+                let square = (6.0 * scale).round().max(4.0);
+                for (sx, sy, sw, sh) in crate::media_lane::checker_squares(
+                    (clipped[0], clipped[1], clipped[2], clipped[3]),
+                    square,
+                ) {
+                    self.base
+                        .push(quad([sx, sy, sw, sh], Rgb::new(0xcc, 0xcc, 0xcc), 1.0));
+                }
+            }
+        }
+    }
+
+    /// A video poster's antialiased play glyph over its middle, and its
+    /// duration pill on its foot's right, each on a dark scrim so white ink
+    /// reads cleanly over both bright and dark video frames.
     fn append_video(
         &mut self,
         target: [f32; 4],
         ms: Option<u64>,
         ch: f32,
         cw: f32,
+        scale: f32,
         geometry: &CardGeometry,
-        colors: &CardColors,
     ) {
-        if let Some((plate, bars)) = play_glyph(target) {
-            if let Some(plate) = intersect(plate, geometry.clip) {
-                self.decoration.push(quad(plate, colors.background, 0.6));
-            }
-            for bar in bars {
-                if let Some(bar) = intersect(bar, geometry.clip) {
-                    self.decoration.push(quad(bar, colors.frame, 0.95));
-                }
-            }
+        if let Some((circle, icon)) = play_badge(target, scale)
+            && contains_rect(geometry.clip, circle)
+        {
+            self.surfaces.push(RoundedSurface {
+                pos: [circle[0], circle[1]],
+                size: [circle[2], circle[3]],
+                fill: [0.0, 0.0, 0.0, 1.0],
+                stroke: [0.0, 0.0, 0.0, 1.0],
+                params: [circle[3] * 0.5, 0.0, 4.0, PLAY_SCRIM_ALPHA],
+            });
+            self.surfaces.push(RoundedSurface {
+                pos: [icon[0], icon[1]],
+                size: [icon[2], icon[3]],
+                fill: [1.0, 1.0, 1.0, 1.0],
+                stroke: [1.0, 1.0, 1.0, 1.0],
+                params: [0.0, 0.0, 1.0, 0.0],
+            });
         }
-        let scale = 0.8;
+        let text_scale = 0.8;
         let Some(ms) = ms else {
             return;
         };
         let text = duration_label(ms);
-        let width = (text.len() as f32 + 1.0) * cw * scale;
-        let height = ch * scale;
+        let width = (text.len() as f32 + 1.0) * cw * text_scale;
+        let height = ch * text_scale;
+        let margin = (3.0 * scale).round().max(2.0);
         let [x, y, w, h] = target;
-        if w < width + 4.0 || h < height + 4.0 {
+        if w < width + margin * 2.0 || h < height + margin * 2.0 {
             return;
         }
-        let rect = [x + w - width - 2.0, y + h - height - 2.0, width, height];
+        let rect = [
+            x + w - width - margin,
+            y + h - height - margin,
+            width,
+            height,
+        ];
         if let Some(clipped) = intersect(rect, geometry.clip) {
-            self.decoration.push(quad(clipped, colors.background, 0.75));
+            if contains_rect(geometry.clip, rect) {
+                let radius = (3.0 * scale).min(height * 0.45);
+                self.surfaces.push(RoundedSurface {
+                    pos: [rect[0], rect[1]],
+                    size: [rect[2], rect[3]],
+                    fill: [0.0, 0.0, 0.0, 1.0],
+                    stroke: [0.0, 0.0, 0.0, 1.0],
+                    params: [radius, 0.0, 4.0, CARD_SCRIM_ALPHA],
+                });
+            } else {
+                self.decoration
+                    .push(quad(clipped, Rgb::new(0, 0, 0), CARD_SCRIM_ALPHA));
+            }
             self.labels.push(CardLabel {
                 rect: clipped,
                 kind: CardLabelKind::Duration(ms),
+                color: CardLabelColor::OnDarkScrim,
                 tr: geometry.tr,
-                scale,
+                scale: text_scale,
             });
         }
     }
@@ -421,33 +510,40 @@ impl CardScene {
 fn status_label_rect(
     [x, y, width, height]: [f32; 4],
     line_height: f32,
+    inset: f32,
     pending: bool,
 ) -> Option<[f32; 4]> {
-    if width <= 2.0 {
+    if width <= inset * 2.0 {
         return None;
     }
     let spare = (height - line_height).max(0.0);
     Some([
-        x + 1.0,
+        x + inset,
         y + if pending { spare } else { spare * 0.5 },
-        width - 2.0,
+        width - inset * 2.0,
         line_height.min(height),
     ])
 }
 
-fn skeleton_bars([x, y, width, height]: [f32; 4], line_height: f32) -> [Option<[f32; 4]>; 3] {
-    let available = height - line_height - 4.0;
-    if available < line_height || width < 12.0 {
+fn skeleton_bars(
+    [x, y, width, height]: [f32; 4],
+    line_height: f32,
+    scale: f32,
+) -> [Option<[f32; 4]>; 3] {
+    let pad = (4.0 * scale).round().max(4.0);
+    let top_pad = (2.0 * scale).round().max(2.0);
+    let available = height - line_height - pad;
+    if available < line_height || width < pad * 3.0 {
         return [None; 3];
     }
     let step = available / 4.0;
-    let thickness = (step * 0.4).min(3.0);
+    let thickness = (step * 0.4).min(3.0 * scale).max(2.0);
     std::array::from_fn(|index| {
         let fraction = [0.8, 0.6, 0.45][index];
         Some([
-            x + 4.0,
-            y + 2.0 + step * (index + 1) as f32 - thickness * 0.5,
-            (width - 8.0) * fraction,
+            x + pad,
+            y + top_pad + step * (index + 1) as f32 - thickness * 0.5,
+            (width - pad * 2.0) * fraction,
             thickness,
         ])
     })
@@ -466,6 +562,16 @@ fn quad([x, y, width, height]: [f32; 4], color: Rgb, alpha: f32) -> QuadInstance
     }
 }
 
+fn contains_rect(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    outer.into_iter().chain(inner).all(f32::is_finite)
+        && inner[2] > 0.0
+        && inner[3] > 0.0
+        && inner[0] >= outer[0]
+        && inner[1] >= outer[1]
+        && inner[0] + inner[2] <= outer[0] + outer[2]
+        && inner[1] + inner[3] <= outer[1] + outer[3]
+}
+
 fn intersect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     if a.into_iter().chain(b).any(|v| !v.is_finite())
         || a[2] <= 0.0
@@ -482,9 +588,9 @@ fn intersect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     (width > 0.0 && height > 0.0).then_some([x, y, width, height])
 }
 
-fn borders([x, y, w, h]: [f32; 4]) -> [[f32; 4]; 4] {
-    let width = 1.0_f32.min(w);
-    let height = 1.0_f32.min(h);
+fn borders([x, y, w, h]: [f32; 4], thickness: f32) -> [[f32; 4]; 4] {
+    let width = thickness.min(w);
+    let height = thickness.min(h);
     [
         [x, y, w, height],
         [x, y + h - height, w, height],
@@ -493,11 +599,17 @@ fn borders([x, y, w, h]: [f32; 4]) -> [[f32; 4]; 4] {
     ]
 }
 
-fn letterbox([x, y, w, h]: [f32; 4], source_width: u32, source_height: u32) -> Option<[f32; 4]> {
-    if source_width == 0 || source_height == 0 || w <= 2.0 || h <= 2.0 {
+fn letterbox(
+    [x, y, w, h]: [f32; 4],
+    source_width: u32,
+    source_height: u32,
+    inset: f32,
+) -> Option<[f32; 4]> {
+    if source_width == 0 || source_height == 0 || w <= inset * 2.0 || h <= inset * 2.0 {
         return None;
     }
-    let scale = ((w - 2.0) / source_width as f32).min((h - 2.0) / source_height as f32);
+    let scale =
+        ((w - inset * 2.0) / source_width as f32).min((h - inset * 2.0) / source_height as f32);
     let width = source_width as f32 * scale;
     let height = source_height as f32 * scale;
     Some([x + (w - width) * 0.5, y + (h - height) * 0.5, width, height])
@@ -563,28 +675,48 @@ mod tests {
         assert!(base.iter().all(|quad| quad.size == [8.0, 16.0]));
     }
 
+    fn test_geometry(clip: [f32; 4]) -> CardGeometry {
+        CardGeometry {
+            grid_origin: [0.0, 0.0],
+            cell: [8.0, 16.0],
+            clip,
+            scale: 1.0,
+            tr: kettle_i18n::Translator::default(),
+        }
+    }
+
+    fn test_colors() -> CardColors {
+        CardColors {
+            gutter_background: Rgb::new(10, 10, 10),
+            surface: Rgb::new(22, 22, 22),
+            border: Rgb::new(255, 0, 0),
+            skeleton: Rgb::new(60, 60, 60),
+            selection: Rgb::new(0, 0, 255),
+        }
+    }
+
     #[test]
     fn pending_skeleton_is_static_and_never_enters_status_label_or_short_card() {
-        let bars = skeleton_bars([40.0, 16.0, 96.0, 48.0], 16.0);
+        let bars = skeleton_bars([40.0, 16.0, 96.0, 48.0], 16.0, 1.0);
         assert!(bars.iter().all(Option::is_some));
         for bar in bars.into_iter().flatten() {
             assert!(bar[0] >= 40.0 && bar[0] + bar[2] <= 136.0);
             assert!(bar[1] >= 16.0 && bar[1] + bar[3] < 48.0);
         }
-        assert_eq!(skeleton_bars([0.0, 0.0, 96.0, 16.0], 16.0), [None; 3]);
+        assert_eq!(skeleton_bars([0.0, 0.0, 96.0, 16.0], 16.0, 1.0), [None; 3]);
     }
 
     #[test]
     fn portrait_and_landscape_posters_letterbox_inside_the_permanent_frame() {
         assert_eq!(
-            letterbox([10.0, 20.0, 102.0, 52.0], 200, 100),
+            letterbox([10.0, 20.0, 102.0, 52.0], 200, 100, 1.0),
             Some([11.0, 21.0, 100.0, 50.0])
         );
         assert_eq!(
-            letterbox([10.0, 20.0, 102.0, 52.0], 100, 200),
+            letterbox([10.0, 20.0, 102.0, 52.0], 100, 200, 1.0),
             Some([48.5, 21.0, 25.0, 50.0])
         );
-        assert!(letterbox([0.0, 0.0, 2.0, 20.0], 1, 1).is_none());
+        assert!(letterbox([0.0, 0.0, 2.0, 20.0], 1, 1, 1.0).is_none());
     }
     #[test]
     fn card_clip_never_expands_into_adjacent_panes() {
@@ -604,22 +736,7 @@ mod tests {
         cards.recognize_into(&snap, &mut frame);
         let drawn = |clip: [f32; 4]| {
             let mut scene = CardScene::default();
-            scene.append(
-                &cards,
-                &frame,
-                &snap,
-                &CardGeometry {
-                    grid_origin: [0.0, 0.0],
-                    cell: [8.0, 16.0],
-                    clip,
-                    tr: kettle_i18n::Translator::default(),
-                },
-                &CardColors {
-                    background: Rgb::new(10, 10, 10),
-                    frame: Rgb::new(255, 0, 0),
-                    selection: Rgb::new(0, 0, 255),
-                },
-            );
+            scene.append(&cards, &frame, &snap, &test_geometry(clip), &test_colors());
             scene.drawn
         };
         assert_eq!(
@@ -654,17 +771,8 @@ mod tests {
             &cards,
             &frame,
             &snap,
-            &CardGeometry {
-                grid_origin: [0.0, 0.0],
-                cell: [cw, 16.0],
-                clip: [0.0, 0.0, 640.0, 256.0],
-                tr: kettle_i18n::Translator::default(),
-            },
-            &CardColors {
-                background: Rgb::new(10, 10, 10),
-                frame: Rgb::new(255, 0, 0),
-                selection: Rgb::new(0, 0, 255),
-            },
+            &test_geometry([0.0, 0.0, 640.0, 256.0]),
+            &test_colors(),
         );
         let gutter: Vec<_> = scene
             .labels
@@ -698,17 +806,8 @@ mod tests {
             &cards,
             &frame,
             &snap,
-            &CardGeometry {
-                grid_origin: [0.0, 0.0],
-                cell: [8.0, 16.0],
-                clip: [0.0, 0.0, 640.0, 128.0],
-                tr: kettle_i18n::Translator::default(),
-            },
-            &CardColors {
-                background: Rgb::new(10, 10, 10),
-                frame: Rgb::new(255, 0, 0),
-                selection: Rgb::new(0, 0, 255),
-            },
+            &test_geometry([0.0, 0.0, 640.0, 128.0]),
+            &test_colors(),
         );
         assert_eq!(scene.labels.len(), 3);
         assert_eq!(scene.labels[0].kind, CardLabelKind::Brand);
@@ -770,6 +869,7 @@ mod tests {
                     caption: "diagram.png - raster 640x480".into(),
                     poster: Some(crate::CardPoster::new(&poster)),
                     duration_ms: Some(12_400),
+                    canvas: MediaCanvas::Theme,
                 },
             )
             .unwrap();
@@ -781,17 +881,8 @@ mod tests {
             &cards,
             &frame,
             &snap,
-            &CardGeometry {
-                grid_origin: [0.0, 0.0],
-                cell: [8.0, 16.0],
-                clip: [0.0, 0.0, 2000.0, 2000.0],
-                tr: kettle_i18n::Translator::default(),
-            },
-            &CardColors {
-                background: Rgb::new(10, 10, 10),
-                frame: Rgb::new(255, 0, 0),
-                selection: Rgb::new(0, 0, 255),
-            },
+            &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+            &test_colors(),
         );
         let tip = scene
             .labels
@@ -829,17 +920,8 @@ mod tests {
                 cards,
                 &frame,
                 &snap,
-                &CardGeometry {
-                    grid_origin: [0.0, 0.0],
-                    cell: [8.0, 16.0],
-                    clip: [0.0, 0.0, 2000.0, 2000.0],
-                    tr: kettle_i18n::Translator::default(),
-                },
-                &CardColors {
-                    background: Rgb::new(10, 10, 10),
-                    frame: Rgb::new(255, 0, 0),
-                    selection: Rgb::new(0, 0, 255),
-                },
+                &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+                &test_colors(),
             );
             scene
         };
@@ -863,6 +945,7 @@ mod tests {
                     caption: "diagram.png - raster 640x480".into(),
                     poster: poster.as_ref().map(crate::CardPoster::new),
                     duration_ms: Some(12_400),
+                    canvas: MediaCanvas::Theme,
                 },
             )
             .unwrap();
@@ -873,17 +956,8 @@ mod tests {
             &cards,
             &frame,
             &snap,
-            &CardGeometry {
-                grid_origin: [0.0, 0.0],
-                cell: [8.0, 16.0],
-                clip: [0.0, 0.0, 2000.0, 2000.0],
-                tr: kettle_i18n::Translator::default(),
-            },
-            &CardColors {
-                background: Rgb::new(10, 10, 10),
-                frame: Rgb::new(255, 0, 0),
-                selection: Rgb::new(0, 0, 255),
-            },
+            &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+            &test_colors(),
         );
         let duration: Vec<_> = scene
             .labels
@@ -900,21 +974,85 @@ mod tests {
                 && y + h <= target[1] + target[3] + 0.01
         };
         assert!(inside(duration[0].rect), "on the poster");
-        let red: Vec<_> = scene
-            .decoration
-            .iter()
-            .filter(|quad| quad.color == [1.0, 0.0, 0.0, 0.95])
-            .collect();
-        assert!(red.len() >= 7, "a triangle a row at a time: {}", red.len());
-        assert!(red.iter().all(|quad| inside([
-            quad.pos[0],
-            quad.pos[1],
-            quad.size[0],
-            quad.size[1]
-        ])));
-        assert!(scene.decoration.len() > plain.decoration.len());
+        assert_eq!(duration[0].color, CardLabelColor::OnDarkScrim);
+        // Antialiased SDF play circle + white triangle + rounded duration pill.
+        assert_eq!(
+            scene.surfaces.len(),
+            3,
+            "circle scrim, SDF play, duration pill"
+        );
+        assert_eq!(scene.surfaces[0].params[2], 4.0);
+        assert_eq!(scene.surfaces[1].params[2], 1.0);
+        assert_eq!(scene.surfaces[1].fill, [1.0, 1.0, 1.0, 1.0]);
+        assert!(
+            scene
+                .surfaces
+                .iter()
+                .all(|s| inside([s.pos[0], s.pos[1], s.size[0], s.size[1]]))
+        );
+        assert!(plain.surfaces.is_empty());
         assert_eq!(duration_label(3_725_000), "1:02:05");
         assert_eq!(duration_label(400), "0:00");
+    }
+
+    #[test]
+    fn transparent_card_canvases_paint_strictly_inside_poster_bounds() {
+        let (mut cards, snap, nonce) = crate::inline_cards::tests::fixture();
+        let poster = kettle_core::ImageData::new(160, 90, vec![0; 160 * 90 * 4]).unwrap();
+        cards.set_poster(nonce, Some(&poster));
+        let mut frame = CardFrame::default();
+        cards.recognize_into(&snap, &mut frame);
+
+        cards.set_canvas(nonce, MediaCanvas::Theme);
+        let mut theme_scene = CardScene::default();
+        theme_scene.append(
+            &cards,
+            &frame,
+            &snap,
+            &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+            &test_colors(),
+        );
+        assert_eq!(
+            theme_scene.base.len(),
+            1,
+            "opaque theme cards emit no canvas quads"
+        );
+
+        cards.set_canvas(nonce, MediaCanvas::White);
+        let mut white_scene = CardScene::default();
+        white_scene.append(
+            &cards,
+            &frame,
+            &snap,
+            &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+            &test_colors(),
+        );
+        assert_eq!(
+            white_scene.base.len(),
+            2,
+            "SVG card paints one white matte quad"
+        );
+        assert_eq!(white_scene.base[1].color, [1.0, 1.0, 1.0, 1.0]);
+
+        cards.set_canvas(nonce, MediaCanvas::Checker);
+        let mut checker_scene = CardScene::default();
+        checker_scene.append(
+            &cards,
+            &frame,
+            &snap,
+            &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+            &test_colors(),
+        );
+        assert!(
+            checker_scene.base.len() > 2,
+            "transparent raster paints checker matte"
+        );
+        let target = checker_scene.posters[0].test_rect();
+        for quad in &checker_scene.base[1..] {
+            assert!(quad.pos[0] >= target[0] && quad.pos[1] >= target[1]);
+            assert!(quad.pos[0] + quad.size[0] <= target[0] + target[2]);
+            assert!(quad.pos[1] + quad.size[1] <= target[1] + target[3]);
+        }
     }
 
     /// The tip that a click opens a card shows on its foot, over a
@@ -932,17 +1070,8 @@ mod tests {
                 cards,
                 &frame,
                 &snap,
-                &CardGeometry {
-                    grid_origin: [0.0, 0.0],
-                    cell: [8.0, 16.0],
-                    clip: [0.0, 0.0, 2000.0, 2000.0],
-                    tr: kettle_i18n::Translator::default(),
-                },
-                &CardColors {
-                    background: Rgb::new(10, 10, 10),
-                    frame: Rgb::new(255, 0, 0),
-                    selection: Rgb::new(0, 0, 255),
-                },
+                &test_geometry([0.0, 0.0, 2000.0, 2000.0]),
+                &test_colors(),
             );
             scene
         };
@@ -992,6 +1121,7 @@ mod tests {
                     caption: "other.png - raster 2x1".into(),
                     poster: None,
                     duration_ms: None,
+                    canvas: MediaCanvas::Theme,
                 },
             )
             .unwrap();
@@ -1008,6 +1138,7 @@ mod tests {
             poster_failures: vec![Some(CardLabel {
                 rect: [1.0, 2.0, 80.0, 16.0],
                 kind: CardLabelKind::Unavailable,
+                color: CardLabelColor::Primary,
                 tr: kettle_i18n::Translator::default(),
                 scale: 1.0,
             })],
@@ -1038,22 +1169,7 @@ mod tests {
             ([75.0, 32.0, 20.0, 16.0], true),
         ] {
             let mut scene = CardScene::default();
-            scene.append(
-                &cards,
-                &frame,
-                &snap,
-                &CardGeometry {
-                    grid_origin: [0.0, 0.0],
-                    cell: [8.0, 16.0],
-                    clip,
-                    tr: kettle_i18n::Translator::default(),
-                },
-                &CardColors {
-                    background: Rgb::new(10, 10, 10),
-                    frame: Rgb::new(255, 0, 0),
-                    selection: Rgb::new(0, 0, 255),
-                },
-            );
+            scene.append(&cards, &frame, &snap, &test_geometry(clip), &test_colors());
             assert_eq!(scene.posters.len(), 1);
             scene.apply_upload_results(std::iter::empty());
             assert_eq!(
@@ -1087,17 +1203,8 @@ mod tests {
             &cards,
             &frame,
             &snap,
-            &CardGeometry {
-                grid_origin: [0.0, 0.0],
-                cell: [8.0, 16.0],
-                clip: [0.0, 0.0, 640.0, 128.0],
-                tr: kettle_i18n::Translator::default(),
-            },
-            &CardColors {
-                background: Rgb::new(10, 10, 10),
-                frame: Rgb::new(255, 0, 0),
-                selection: Rgb::new(0, 0, 255),
-            },
+            &test_geometry([0.0, 0.0, 640.0, 128.0]),
+            &test_colors(),
         );
         assert_eq!(scene.posters.len(), 1);
         assert_eq!(scene.labels.len(), 2);
@@ -1147,17 +1254,8 @@ mod tests {
                 &cards,
                 &frame,
                 &snap,
-                &CardGeometry {
-                    grid_origin: [0.0, 0.0],
-                    cell: [8.0, 16.0],
-                    clip: [0.0, 0.0, 640.0, 128.0],
-                    tr: kettle_i18n::Translator::default(),
-                },
-                &CardColors {
-                    background: Rgb::new(10, 10, 10),
-                    frame: Rgb::new(255, 0, 0),
-                    selection: Rgb::new(0, 0, 255),
-                },
+                &test_geometry([0.0, 0.0, 640.0, 128.0]),
+                &test_colors(),
             );
             if state == CardBadgeState::Ready {
                 assert_eq!(scene.posters.len(), 1);

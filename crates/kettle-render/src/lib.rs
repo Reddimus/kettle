@@ -815,6 +815,8 @@ pub struct Renderer {
     /// Each open menu level's labels, drawn after that level's chrome and
     /// before the next level, so a submenu covers its parent's text.
     menu_level_text: Vec<TextRenderer>,
+    card_surface_count: u32,
+    lane_bg_surface_count: u32,
     transport_surface_count: u32,
     settings_surface_count: u32,
     confirmation_text_renderer: TextRenderer,
@@ -2229,6 +2231,8 @@ impl Renderer {
                         (cw, ch),
                     )
                 {
+                    let accent = self.ui_accent(cfg, theme);
+                    let palette = self.chrome_colors.completion(theme, accent);
                     card_scene.append(
                         cards,
                         card_frame,
@@ -2237,11 +2241,14 @@ impl Renderer {
                             grid_origin: [grid_origin.0, grid_origin.1],
                             cell: [cw, ch],
                             clip,
+                            scale: self.scale,
                             tr: pv.tr,
                         },
                         &card_scene::CardColors {
-                            background: theme.background,
-                            frame: self.ui_accent(cfg, theme),
+                            gutter_background: theme.background,
+                            surface: palette.panel_bg,
+                            border: palette.border,
+                            skeleton: palette.divider,
                             selection: theme.selection_background,
                         },
                     );
@@ -6570,15 +6577,10 @@ impl Renderer {
             }
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
-        let card_foreground = resolved_cell_foreground_cached(
-            theme.foreground,
-            theme.background,
-            CellHighlight::None,
-            (false, false),
-            cfg,
-            theme,
-            &mut self.minimum_contrast_cache,
-        );
+        let card_palette = self
+            .chrome_colors
+            .completion(theme, self.ui_accent(cfg, theme));
+        let card_muted = self.chrome_colors.muted(theme.foreground, theme.background);
         let card_areas: Vec<TextArea> = self
             .card_scene
             .labels
@@ -6588,6 +6590,11 @@ impl Renderer {
                 let [x, y, width, height] = label.rect;
                 let ink_width =
                     display_width(&self.card_label_texts[index]) as f32 * cw * label.scale;
+                let ink = match label.color {
+                    card_scene::CardLabelColor::Primary => card_palette.label,
+                    card_scene::CardLabelColor::Muted => card_muted,
+                    card_scene::CardLabelColor::OnDarkScrim => Rgb::new(255, 255, 255),
+                };
                 TextArea {
                     buffer: &self.card_label_buffers[index],
                     left: x + ((width - ink_width) * 0.5).max(0.0),
@@ -6599,11 +6606,7 @@ impl Renderer {
                         right: (x + width).floor() as i32,
                         bottom: (y + height).floor() as i32,
                     },
-                    default_color: GColor::rgb(
-                        card_foreground.r,
-                        card_foreground.g,
-                        card_foreground.b,
-                    ),
+                    default_color: GColor::rgb(ink.r, ink.g, ink.b),
                     custom_glyphs: &[],
                 }
             })
@@ -7166,12 +7169,22 @@ impl Renderer {
         }
         self.overlay_quads
             .upload(self.device.handle(), [sw, sh], &over);
+        let mut all_rounded = Vec::with_capacity(
+            self.card_scene.surfaces.len()
+                + transport_surfaces.len()
+                + settings_surfaces.len()
+                + confirmation_surfaces.len(),
+        );
+        self.card_surface_count = self.card_scene.surfaces.len() as u32;
+        all_rounded.extend_from_slice(&self.card_scene.surfaces);
+        self.lane_bg_surface_count = 0;
         self.transport_surface_count = transport_surfaces.len() as u32;
-        transport_surfaces.extend_from_slice(&settings_surfaces);
+        all_rounded.extend_from_slice(&transport_surfaces);
         self.settings_surface_count = settings_surfaces.len() as u32;
-        transport_surfaces.extend_from_slice(&confirmation_surfaces);
+        all_rounded.extend_from_slice(&settings_surfaces);
+        all_rounded.extend_from_slice(&confirmation_surfaces);
         self.rounded_surfaces
-            .upload(self.device.handle(), [sw, sh], &transport_surfaces);
+            .upload(self.device.handle(), [sw, sh], &all_rounded);
         self.toast_surfaces
             .upload(self.device.handle(), [sw, sh], &toast_surfaces);
         self.menu_surfaces

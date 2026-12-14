@@ -62,7 +62,7 @@ pub(crate) use focus::{
     PageStep, PreviewFocus, PreviewKey, ViewerKey, preview_key, viewer_key, vim_preview_key,
     vim_source_preview_key,
 };
-pub(crate) use inline::{card_caption, card_message, card_size};
+pub(crate) use inline::{card_caption, card_message, card_size, inline_card_canvas};
 pub(crate) use playback::{
     Button as PlaybackButton, LanePlayback, MAX_PLAYING, Notice as PlaybackNotice,
     Session as PlaybackSession, Sound as PlaybackSound, Toggled as PlaybackToggled,

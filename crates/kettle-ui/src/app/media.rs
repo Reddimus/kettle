@@ -1168,8 +1168,16 @@ impl App {
         let Some(pane) = window.mux.panes.get_mut(&render.pane) else {
             return;
         };
+        let card_canvas = pane
+            .media_shelf
+            .get(render.item)
+            .filter(|item| item.generation == render.generation)
+            .map(|item| crate::media::inline_card_canvas(item.kind, &image));
         for nonce in cards {
             pane.inline_cards.set_poster(nonce, Some(&image));
+            if let Some(canvas) = card_canvas {
+                pane.inline_cards.set_canvas(nonce, canvas);
+            }
         }
         let Some(item) = pane
             .media_shelf
@@ -2234,6 +2242,7 @@ pub(super) fn register_card(
                 caption,
                 poster: Some(kettle_render::CardPoster::new(image)),
                 duration_ms: video.map(|video| video.duration_ms),
+                canvas: crate::media::inline_card_canvas(kind, image),
             },
         )
         .map_err(|refusal| match refusal {
