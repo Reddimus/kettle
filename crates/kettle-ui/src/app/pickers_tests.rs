@@ -2665,6 +2665,18 @@ fn global_search_picker_list_and_collector_cover_real_panes_tabs_and_bidi() {
         "split \u{202E}needle\u{202C} gamma\r\n".as_bytes(),
     );
     feed_pane(&mux, p3, b"other-tab needle delta\r\n");
+    // Deep match beyond one 256-line engine batch and a CJK-prefixed line.
+    let mut deep = String::from("ancient needle_deep\r\n");
+    for _ in 0..320 {
+        deep.push_str("filler line\r\n");
+    }
+    feed_pane(&mux, p3, deep.as_bytes());
+    let wide_line = format!("{} wide_hit tail", "漢".repeat(45));
+    let wide_snippet = super::trim_snippet_around_col(&wide_line, 91, 24);
+    assert!(
+        wide_snippet.contains("wide_hit"),
+        "CJK column crop must retain the match: {wide_snippet:?}"
+    );
 
     let hits = super::collect_window_search_hits(
         &mux,
@@ -2672,7 +2684,11 @@ fn global_search_picker_list_and_collector_cover_real_panes_tabs_and_bidi() {
         kettle_config::SearchCaseSensitivity::Smart,
         &tr,
     );
-    assert_eq!(hits.len(), 4, "all matches across splits and tabs: {hits:?}");
+    assert_eq!(hits.len(), 5, "all matches across splits, tabs, and deep history: {hits:?}");
+    assert!(
+        hits.iter().any(|h| h.pane_id == p3 && h.snippet.contains("needle_deep")),
+        "continuation batches must scan past 256 hard lines"
+    );
     assert_eq!(hits[0].pane_id, p1);
     assert!(hits[0].snippet.contains("second needle beta"));
     assert_eq!(hits[0].start_col, 7);
@@ -2692,8 +2708,8 @@ fn global_search_picker_list_and_collector_cover_real_panes_tabs_and_bidi() {
     assert_eq!(hits[3].tab_idx, 1);
 
     let list = super::global_search_picker_list("needle", 99, &hits, &tr);
-    assert_eq!(list.rows.len(), 4);
-    assert_eq!(list.selected, 3, "selection clamps to last hit");
+    assert_eq!(list.rows.len(), 5);
+    assert_eq!(list.selected, 4, "selection clamps to last hit");
     assert!(list.rows.iter().all(|row| row.enabled));
 }
 

@@ -3242,14 +3242,13 @@ impl App {
             let match_line = (hit.abs_row as i128 - origin as i128 - history as i128)
                 .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
                 as i32;
-            let target_line = match_line.clamp(top_line, bottom_line);
-            let want =
-                kettle_core::search::reveal_offset(target_line, cur_off, history, screen_lines);
-            let delta = want as i32 - cur_off as i32;
-            if delta != 0 {
-                term.scroll_display(kettle_core::Scroll::Delta(delta));
-            }
             if term.columns() == hit.columns && (top_line..=bottom_line).contains(&match_line) {
+                let want =
+                    kettle_core::search::reveal_offset(match_line, cur_off, history, screen_lines);
+                let delta = want as i32 - cur_off as i32;
+                if delta != 0 {
+                    term.scroll_display(kettle_core::Scroll::Delta(delta));
+                }
                 ws.search.anchor = Some(kettle_core::SearchPoint::new(
                     match_line,
                     hit.start_col.min(last_col),

@@ -419,6 +419,27 @@ fn column_reflow_preserves_multiline_and_historical_prompt_marks() {
             "prompt mark drifted onto unrelated row {row}: {line:?}"
         );
     }
+
+    // Identical output below a clamped top-row prompt must discard the
+    // ambiguous mark rather than anchoring onto the unmarked duplicate line.
+    let (tx3, _rx3) = crossbeam_channel::unbounded();
+    let mut dup = Term::new(
+        TermConfig::default(),
+        &TermSize::new(40, 3),
+        EventProxy::new(tx3, Arc::new(|| {})),
+    );
+    let mut dup_prompts = PromptMarks::default();
+    parser.advance(&mut dup, b"SAME-LINE-0123456789\r\n");
+    parser.advance(&mut dup, b"SAME-LINE-0123456789");
+    parser.advance(&mut dup, b"\x1b[1;1H");
+    record_prompt(&dup, &mut dup_prompts);
+    let snapshot = prompt_marks_before_reflow(dup.primary_grid(), &dup_prompts);
+    dup.resize_pulling_history(TermSize::new(6, 3), usize::MAX);
+    rebase_prompt_marks_after_reflow(dup.primary_grid(), &snapshot, &mut dup_prompts);
+    assert!(
+        dup_prompts.ring.is_empty(),
+        "ambiguous identical duplicate under cursor clamp must be discarded"
+    );
 }
 
 #[test]

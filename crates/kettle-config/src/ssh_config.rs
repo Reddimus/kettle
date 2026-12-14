@@ -417,9 +417,33 @@ pub fn user_ssh_config_path() -> Option<PathBuf> {
 /// A missing file, or a dangling link to one, is `Ok` with no aliases: not
 /// having the file is the normal case. At most [`SSH_CONFIG_MAX_BYTES`] are
 /// read; a longer file is parsed up to its last complete line in that prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SshVisitedKey {
+    #[cfg(unix)]
+    FileId(u64, u64),
+    Path(String),
+}
+
+fn ssh_visited_key(file: &std::fs::File, resolved: &Path) -> SshVisitedKey {
+    #[cfg(unix)]
+    if let Ok(meta) = file.metadata() {
+        use std::os::unix::fs::MetadataExt as _;
+        return SshVisitedKey::FileId(meta.dev(), meta.ino());
+    }
+    let _ = file;
+    #[cfg(windows)]
+    {
+        SshVisitedKey::Path(resolved.to_string_lossy().to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        SshVisitedKey::Path(resolved.to_string_lossy().into_owned())
+    }
+}
+
 pub fn read_host_aliases(path: &Path) -> Result<SshAliases, SshImportSkip> {
     let mut out = SshAliases::default();
-    let mut visited = std::collections::HashSet::new();
+    let mut visited: std::collections::HashSet<SshVisitedKey> = std::collections::HashSet::new();
     let mut budget_bytes = SSH_CONFIG_MAX_BYTES;
     let mut files_opened = 0usize;
     let mut dir_entry_budget = SSH_INCLUDE_MAX_DIR_ENTRIES;
@@ -448,7 +472,7 @@ fn read_host_aliases_recursive(
     ssh_dir: &Path,
     home_dir: Option<&Path>,
     depth: usize,
-    visited: &mut std::collections::HashSet<PathBuf>,
+    visited: &mut std::collections::HashSet<SshVisitedKey>,
     budget_bytes: &mut u64,
     files_opened: &mut usize,
     dir_entry_budget: &mut usize,
@@ -467,7 +491,7 @@ fn read_host_aliases_recursive(
             };
         }
     };
-    if !visited.insert(resolved) {
+    if !visited.insert(ssh_visited_key(&file, &resolved)) {
         return Ok(());
     }
     if *budget_bytes == 0 {
@@ -1139,6 +1163,13 @@ mod tests {
                 let parsed = read_host_aliases(&config).unwrap();
                 assert_eq!(parsed.aliases, ["home-nas"]);
                 assert_eq!(parsed.includes_skipped, 1);
+                // Re-including the same file via a valid symlink deduplicates by file identity.
+                let good_link = dot_ssh.join("alias-home.conf");
+                std::os::unix::fs::symlink(conf_d.join("02-home.conf"), &good_link).unwrap();
+                write_private(&config, b"Include config.d/02-home.conf alias-home.conf\n");
+                let parsed = read_host_aliases(&config).unwrap();
+                assert_eq!(parsed.aliases, ["home-nas"]);
+                assert_eq!(parsed.includes_skipped, 0);
             }
             drop(home);
         }

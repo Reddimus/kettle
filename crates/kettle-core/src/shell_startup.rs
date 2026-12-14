@@ -153,7 +153,7 @@ fn strip_trailing_comment(line: &[u8]) -> &[u8] {
             if byte == b'#' && at_word_start {
                 return &line[..i];
             }
-            at_word_start = byte.is_ascii_whitespace();
+            at_word_start = byte.is_ascii_whitespace() || matches!(byte, b';' | b'&' | b'|');
         }
     }
     line
@@ -293,6 +293,7 @@ mod option_tests {
             "set \\\n-f",
             "# comment \\\nset -f",
             ": \\ #; unsetopt rcs",
+            "echo ${#var}; unsetopt rcs",
         ] {
             assert!(keeps_kettle_out(code.as_bytes()), "{code}");
         }
@@ -307,6 +308,7 @@ mod option_tests {
             "export SRCS=/opt/srcs",
             "source /etc/profile.d/zshrcs.sh",
             "export PATH=/usr/bin # rcs and ZDOTDIR comment",
+            "true;# ZDOTDIR",
         ] {
             assert!(!keeps_kettle_out(code.as_bytes()), "{code}");
         }

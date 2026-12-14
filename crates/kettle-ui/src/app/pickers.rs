@@ -709,7 +709,14 @@ const MAX_GLOBAL_SEARCH_HITS_PER_PANE: usize = 16;
 /// Maximum display columns shown per snippet row.
 const GLOBAL_SEARCH_SNIPPET_COLS: usize = 72;
 
-fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> String {
+/// Maximum search-engine batches per pane in Find Across Panes & Tabs so
+/// scanning up to [`GLOBAL_SEARCH_LINES_PER_PANE`] follows bounded engine
+/// continuations without unbounded event-loop work.
+const MAX_GLOBAL_SEARCH_BATCHES_PER_PANE: usize = 16;
+
+pub(super) fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> String {
+    use unicode_width::UnicodeWidthChar as _;
+
     let sanitized: String = line
         .chars()
         .map(|ch| {
@@ -724,20 +731,56 @@ fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> Str
     if trimmed.is_empty() {
         return String::new();
     }
-    let lead_trimmed = sanitized
+    let lead_cols: usize = sanitized
         .chars()
         .take_while(|ch| ch.is_whitespace())
-        .count();
+        .map(|ch| ch.width().unwrap_or(1))
+        .sum();
     let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= max_cols {
+    let total_cols: usize = chars.iter().map(|&ch| ch.width().unwrap_or(1)).sum();
+    if total_cols <= max_cols {
         return trimmed.to_string();
     }
-    let rel_col = match_col.saturating_sub(lead_trimmed);
-    let half = max_cols / 2;
-    let start = rel_col
-        .saturating_sub(half)
-        .min(chars.len().saturating_sub(max_cols));
-    let end = (start + max_cols).min(chars.len());
+    let rel_cols = match_col.saturating_sub(lead_cols);
+    let mut col_acc = 0usize;
+    let mut match_idx = chars.len().saturating_sub(1);
+    for (idx, &ch) in chars.iter().enumerate() {
+        let w = ch.width().unwrap_or(1);
+        if col_acc + w > rel_cols {
+            match_idx = idx;
+            break;
+        }
+        col_acc += w;
+    }
+    let half_cols = max_cols / 2;
+    let mut start = match_idx;
+    let mut back_cols = 0usize;
+    while start > 0 {
+        let w = chars[start - 1].width().unwrap_or(1);
+        if back_cols + w > half_cols {
+            break;
+        }
+        start -= 1;
+        back_cols += w;
+    }
+    let mut end = start;
+    let mut span_cols = 0usize;
+    while end < chars.len() {
+        let w = chars[end].width().unwrap_or(1);
+        if span_cols + w > max_cols {
+            break;
+        }
+        end += 1;
+        span_cols += w;
+    }
+    while start > 0 {
+        let w = chars[start - 1].width().unwrap_or(1);
+        if span_cols + w > max_cols {
+            break;
+        }
+        start -= 1;
+        span_cols += w;
+    }
     let mut out = String::new();
     if start > 0 {
         out.push('…');
@@ -813,19 +856,35 @@ pub(super) fn collect_window_search_hits(
             let scan_start = bottom_line
                 .saturating_sub(GLOBAL_SEARCH_LINES_PER_PANE as i32)
                 .max(top_line);
-            let bounds = kettle_core::SearchBounds::new(
-                kettle_core::SearchPoint::new(bottom_line, term.last_column().0),
-                kettle_core::SearchPoint::new(scan_start, 0),
-            );
             let remaining =
                 (MAX_GLOBAL_SEARCH_HITS - hits.len()).min(MAX_GLOBAL_SEARCH_HITS_PER_PANE);
+            let scan_end = kettle_core::SearchPoint::new(scan_start, 0);
+            let mut cursor = kettle_core::SearchPoint::new(bottom_line, term.last_column().0);
+            let mut spans = Vec::new();
+            let span_limit = remaining.saturating_mul(4);
             compiled.clear_progress();
-            let batch = compiled.find_in_range(
-                &term,
-                bounds,
-                kettle_core::SearchDirection::Reverse,
-                remaining.saturating_mul(4),
-            );
+            for _ in 0..MAX_GLOBAL_SEARCH_BATCHES_PER_PANE {
+                if spans.len() >= span_limit || cursor < scan_end {
+                    break;
+                }
+                let batch = compiled.find_in_range(
+                    &term,
+                    kettle_core::SearchBounds::new(cursor, scan_end),
+                    kettle_core::SearchDirection::Reverse,
+                    span_limit.saturating_sub(spans.len()),
+                );
+                spans.extend(batch.matches);
+                if batch.exhausted || batch.accuracy_limited || spans.len() >= span_limit {
+                    break;
+                }
+                let Some(next) = batch.continuation else {
+                    break;
+                };
+                if next >= cursor {
+                    break;
+                }
+                cursor = next;
+            }
             let grid = term.grid();
             let origin = grid.history_origin();
             let history = grid.history_size();
@@ -847,7 +906,7 @@ pub(super) fn collect_window_search_hits(
             };
             let mut last_line = None;
             let mut pane_hits = 0usize;
-            for span in batch.matches {
+            for span in spans {
                 if hits.len() >= MAX_GLOBAL_SEARCH_HITS || pane_hits >= remaining {
                     break;
                 }

@@ -143,23 +143,23 @@ impl App {
         &self,
         ws: &WindowState,
         idx: usize,
-        height: f32,
+        strip_h: f32,
     ) -> Option<kettle_render::Rect4> {
-        let band = self.tab_band(ws, height);
+        let band = self.tab_band(ws, strip_h);
         let n = ws.mux.tabs.len();
         if idx >= n {
             return None;
         }
         if self.cfg.tab_bar_pos.is_vertical() {
             let (strip_x, strip_y, strip_w, sh) = band;
-            let rows = (sh / height).floor().max(0.0) as usize;
+            let rows = (sh / strip_h).floor().max(0.0) as usize;
             let layout = side_tab_rows(n, ws.mux.active, rows);
             let shown = layout.first..layout.first + layout.shown;
             if !shown.contains(&idx) {
                 return None;
             }
-            let seg_y = strip_y + (layout.top + idx - layout.first) as f32 * height;
-            return Some((strip_x, seg_y, strip_w, height));
+            let seg_y = strip_y + (layout.top + idx - layout.first) as f32 * strip_h;
+            return Some((strip_x, seg_y, strip_w, strip_h));
         }
         let scale = ws
             .window
@@ -167,14 +167,14 @@ impl App {
             .map_or(ws.startup_scale, |w| w.scale_factor() as f32);
         let button_layout = self.linux_button_layout(ws);
         let header_h = LINUX_HEADER_HEIGHT * scale;
-        let two_row = ws.linux_titlebar && height > header_h + 0.5;
+        let two_row = ws.linux_titlebar && strip_h > header_h + 0.5;
         let (tab_row_y, tab_row_h) = if two_row {
-            (band.1 + header_h, (height - header_h).max(0.0))
+            (band.1 + header_h, (strip_h - header_h).max(0.0))
         } else {
-            (band.1, height)
+            (band.1, strip_h)
         };
         let (left_controls, right_controls) = if ws.linux_titlebar {
-            button_layout.reservations(band.2, header_h.min(height))
+            button_layout.reservations(band.2, header_h.min(strip_h))
         } else {
             (0.0, 0.0)
         };
@@ -203,13 +203,37 @@ impl App {
             )
         };
         let x0 = (if two_row { band.0 } else { tab_lane.0 }) + geom.lead;
-        let x = x0 + geom.layout.xs.get(idx).copied().flatten()?;
-        let seg_w = if idx + 1 == n {
-            geom.layout.last_width
-        } else {
-            geom.layout.width
-        };
-        Some((x, tab_row_y, seg_w, tab_row_h))
+        let now = std::time::Instant::now();
+        let mut previous_tab = None;
+        let mut target = None;
+        for i in 0..=idx {
+            let laid_x = geom
+                .layout
+                .xs
+                .get(i)
+                .copied()
+                .flatten()
+                .map_or(PARKED_TAB, |ox| x0 + ox);
+            let laid_w = if i + 1 == n {
+                geom.layout.last_width
+            } else {
+                geom.layout.width
+            };
+            let (x, seg_w) = match ws.mux.tabs.get(i) {
+                Some(tab) => ws.surface_motion.tabs.place(
+                    tab.focus,
+                    (laid_x, laid_w),
+                    PARKED_TAB,
+                    now,
+                    &mut previous_tab,
+                ),
+                None => (laid_x, laid_w),
+            };
+            if i == idx && laid_x != PARKED_TAB {
+                target = Some((x, tab_row_y, seg_w, tab_row_h));
+            }
+        }
+        target
     }
 
     pub(super) fn tab_bar_h(&self, ws: &WindowState) -> f32 {

@@ -5737,34 +5737,42 @@ fn rebase_prompt_marks_after_reflow(
     let history = grid.history_size();
     let display_offset = grid.display_offset();
     let cursor_clamped_top = grid.cursor.point.line.0 == 0;
-    let resolve_mark = |mark: PromptReflowMark, min_idx: usize| -> Option<(usize, u64)> {
+    let mut fp_cache: Vec<Option<u64>> = vec![None; starts.len()];
+    let mut fp_at = |idx: usize| -> u64 {
+        if let Some(fp) = fp_cache[idx] {
+            return fp;
+        }
+        let fp = logical_line_fingerprint(grid, &starts, idx);
+        fp_cache[idx] = Some(fp);
+        fp
+    };
+    let mut resolve_mark = |mark: PromptReflowMark, min_idx: usize| -> Option<(usize, u64)> {
         let idx = usize::try_from(cursor_logical as isize + mark.rel).ok()?;
-        if idx >= min_idx
-            && idx < starts.len()
-            && logical_line_fingerprint(grid, &starts, idx) == mark.fingerprint
-        {
-            return Some((idx, stable_grid_line_id(origin, history, starts[idx])));
+        if !cursor_clamped_top {
+            if idx >= min_idx && idx < starts.len() && fp_at(idx) == mark.fingerprint {
+                return Some((idx, stable_grid_line_id(origin, history, starts[idx])));
+            }
+            return None;
         }
         // When narrowing pushes lines below a top-row cursor into scrollback,
         // alacritty clamps cursor.line at 0, shifting `cursor_logical` forward
-        // relative to earlier content. Recover only a unique non-empty earlier
-        // logical match; otherwise discard rather than anchoring onto output.
-        if cursor_clamped_top && mark.fingerprint != PROMPT_FP_OFFSET {
-            let search_end = idx.min(starts.len());
-            let mut found = None;
-            for cand in min_idx..search_end {
-                if logical_line_fingerprint(grid, &starts, cand) == mark.fingerprint {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(cand);
+        // by 0 or more logical lines relative to earlier content. Require a
+        // unique non-empty match across `min_idx..=idx` so identical output
+        // below the prompt cannot steal the mark; discard if ambiguous.
+        if mark.fingerprint == PROMPT_FP_OFFSET {
+            return None;
+        }
+        let search_end = idx.saturating_add(1).min(starts.len());
+        let mut found = None;
+        for cand in min_idx..search_end {
+            if fp_at(cand) == mark.fingerprint {
+                if found.is_some() {
+                    return None;
                 }
-            }
-            if let Some(cand) = found {
-                return Some((cand, stable_grid_line_id(origin, history, starts[cand])));
+                found = Some(cand);
             }
         }
-        None
+        found.map(|cand| (cand, stable_grid_line_id(origin, history, starts[cand])))
     };
     prompts.ring.clear();
     let mut min_idx = 0usize;

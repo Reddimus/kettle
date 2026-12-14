@@ -843,7 +843,11 @@ impl App {
         let blink_active = !render_hidden
             && !layer_blink
             && !blink_timed_out
-            && cursor_blink_active(self.cfg.cursor_blink, pane_blink, ws.window_focused);
+            && cursor_blink_active(
+                self.cfg.cursor_blink,
+                pane_blink || ws.settings_previewing_cursor,
+                ws.window_focused,
+            );
         let blink_interval = std::time::Duration::from_millis(self.cfg.cursor_blink_interval);
         let blink_elapsed = now.saturating_duration_since(ws.last_blink);
         let next_blink =
