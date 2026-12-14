@@ -80,6 +80,7 @@ use batching::{
     pane_outline, prepared_text_areas_damage_key, push_ime_preedit_quads, rect,
     text_bounds_for_rect, text_layout_damage_key, text_overlay_requires_continuous_prepare,
 };
+pub use bg_image::BgImageError;
 pub use capture::{
     DebugScene, capture_png, capture_png_with, capture_png_with_annotation, offscreen_selftest,
     offscreen_selftest_with_config, render_tab_bar_preview_to_png,
@@ -1398,7 +1399,7 @@ impl Renderer {
                         || (c.frames.is_empty()
                             && self
                                 .bg_image_retry_at
-                                .is_none_or(|t| std::time::Instant::now() >= t))
+                                .is_some_and(|t| std::time::Instant::now() >= t))
                 }
             };
             if need_reload {

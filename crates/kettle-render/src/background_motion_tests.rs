@@ -96,6 +96,8 @@ fn reduced_motion_holds_an_animated_image_on_its_frame() {
         opaque_frames: vec![true; 3],
         gaps: vec![100; 3],
         started,
+        error: None,
+        retries: 0,
     });
     assert!(renderer.background_is_animating(&cfg, true));
     // 1050 ms into a 300 ms loop is the green frame; the time now (20 s
@@ -141,6 +143,8 @@ fn a_wallpaper_decoded_during_the_hold_starts_on_its_first_frame() {
         opaque_frames: vec![true; 2],
         gaps: vec![100; 2],
         started: decoded,
+        error: None,
+        retries: 0,
     });
     let resumed = held + Duration::from_secs(10);
     renderer.set_background_motion(true, resumed);

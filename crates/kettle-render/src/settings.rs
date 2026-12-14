@@ -1951,7 +1951,7 @@ pub(crate) fn settings_row_surfaces(
     let joined = row.reset.filter(|_| {
         matches!(
             data.control,
-            SettingsControl::Value | SettingsControl::Choice
+            SettingsControl::Value | SettingsControl::Choice | SettingsControl::Text
         )
     });
     if let Some(reset) = joined {

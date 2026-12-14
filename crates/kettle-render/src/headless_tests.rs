@@ -225,6 +225,8 @@ fn returning_to_cached_wallpaper_rejects_an_obsolete_decode() {
         opaque_frames: vec![true],
         gaps: vec![0],
         started: std::time::Instant::now(),
+        error: None,
+        retries: 0,
     });
     let (sender, _jobs) = std::sync::mpsc::sync_channel(1);
     let (results, receiver) = std::sync::mpsc::channel();
@@ -247,6 +249,7 @@ fn returning_to_cached_wallpaper_rejects_an_obsolete_decode() {
                     },
                     gap_ms: 0,
                 }],
+                error: None,
             })
             .is_ok()
     );
@@ -3704,6 +3707,8 @@ fn disabled_wallpaper_discards_late_worker_frames() {
             opaque_frames: Vec::new(),
             gaps: Vec::new(),
             started: std::time::Instant::now(),
+            error: None,
+            retries: 0,
         });
         renderer.bg_image_pending = Some(("old".into(), 0));
         let (sender, _jobs) = std::sync::mpsc::sync_channel(1);
@@ -3728,6 +3733,7 @@ fn disabled_wallpaper_discards_late_worker_frames() {
                         },
                         gap_ms: 0,
                     }],
+                    error: None,
                 })
                 .is_ok()
         );
