@@ -98,7 +98,6 @@ api! {
     pa_stream_get_buffer_attr: unsafe extern "C" fn(Object) -> *const BufferAttr,
     pa_stream_write: unsafe extern "C" fn(Object, *const c_void, usize, Option<unsafe extern "C" fn(Object)>, i64, i32) -> i32,
     pa_stream_cork: unsafe extern "C" fn(Object, i32, Success, Object) -> Object,
-    pa_stream_flush: unsafe extern "C" fn(Object, Success, Object) -> Object,
     pa_stream_get_time: unsafe extern "C" fn(Object, *mut u64) -> i32,
     pa_stream_update_timing_info: unsafe extern "C" fn(Object, Success, Object) -> Object,
     pa_stream_set_latency_update_callback: unsafe extern "C" fn(Object, Notify, Object),
@@ -426,18 +425,6 @@ impl Output {
         })
     }
 
-    /// A seek retires the broker generation. Flush before retiring so no
-    /// samples from that generation remain queued while its successor opens.
-    pub fn flush(&mut self) -> Result<(), Unavailable> {
-        self.pause()?;
-        // SAFETY: live stream, callback and userdata remain valid in perform.
-        self.perform(|cb, user| unsafe { (self.api.pa_stream_flush)(self.stream, cb, user) })?;
-        self.retired = true;
-        self.reserved = false;
-        self.timing.set(None);
-        Ok(())
-    }
-
     fn position(&self) -> Option<f64> {
         self.pump().ok()?;
         if self.requested.get().elapsed() >= TIMING_EVERY {
@@ -670,12 +657,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         output.set_muted(false).unwrap();
-        output.flush().unwrap();
-        assert!(output.take_free().is_none());
-        assert_eq!(
-            output.start(),
-            Err(Unavailable),
-            "retired generation restarted"
-        );
     }
 }

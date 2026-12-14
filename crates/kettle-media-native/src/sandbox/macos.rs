@@ -115,12 +115,11 @@ fn profile(policy: &Policy<'_>) -> Result<(String, Parameters), SandboxError> {
     }
     for (index, file) in policy.files.iter().enumerate() {
         let path = descriptor_path(file.as_raw_fd())?;
-        let (name, fd) = (format!("FILE{index}"), format!("FD{index}"));
+        let name = format!("FILE{index}");
         profile.push_str(&format!(
-            "(allow file-read* (literal (param \"{name}\")) (literal (param \"{fd}\")))\n"
+            "(allow file-read* (literal (param \"{name}\")))\n"
         ));
         parameters.push((name, path));
-        parameters.push((fd, format!("/dev/fd/{}", file.as_raw_fd()).into_bytes()));
     }
     for (index, program) in policy.programs.iter().enumerate() {
         let name = format!("PROGRAM{index}");
@@ -229,7 +228,7 @@ mod tests {
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .collect::<Vec<_>>(),
-            ["SELF_DIR", "SELF", "FILE0", "FD0", "PROGRAM0", "TREE0"]
+            ["SELF_DIR", "SELF", "FILE0", "PROGRAM0", "TREE0"]
         );
     }
 }

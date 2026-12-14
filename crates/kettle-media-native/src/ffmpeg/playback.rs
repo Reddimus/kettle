@@ -180,8 +180,12 @@ pub(super) fn split(
                     if let Some(started) = started.take() {
                         let _ = started.send(());
                     }
-                } else if stream == Stream::Audio && drained.audio_cancelled.load(Ordering::Acquire)
+                } else if stream == Stream::Audio
+                    && (started.is_none() || drained.audio_cancelled.load(Ordering::Acquire))
                 {
+                    // Mid-playback or post-cancel audio failure stops only the
+                    // audio decoder so video playback continues muted.
+                    drained.audio_cancelled.store(true, Ordering::Release);
                     let mut running = drained.running[index]
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
