@@ -374,11 +374,11 @@ mod linux {
     use super::{ActiveFilePicker, FilePickerRequest, FilePickerResult, parse_portal_file_uri};
     use crate::app::UserEvent;
 
-    const DEST: &str = "org.freedesktop.portal.Desktop";
-    const ROOT: &str = "/org/freedesktop/portal/desktop";
+    pub(super) const DEST: &str = "org.freedesktop.portal.Desktop";
+    pub(super) const ROOT: &str = "/org/freedesktop/portal/desktop";
     const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
-    const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
-    const REQUEST_PREFIX: &str = "/org/freedesktop/portal/desktop/request/";
+    pub(super) const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
+    pub(super) const REQUEST_PREFIX: &str = "/org/freedesktop/portal/desktop/request/";
     const CALL_TIMEOUT: Duration = Duration::from_secs(5);
     const EXPORT_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -626,127 +626,6 @@ mod linux {
             wayland_export_id,
         })
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::path::PathBuf;
-        use std::sync::Mutex;
-        use zbus::object_server::SignalEmitter;
-
-        struct MockFileChooser {
-            mode: Arc<Mutex<MockMode>>,
-        }
-
-        #[derive(Clone)]
-        enum MockMode {
-            Select(String),
-            Cancel,
-            Unsupported,
-        }
-
-        #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
-        impl MockFileChooser {
-            async fn open_file(
-                &self,
-                #[zbus(connection)] conn: &Connection,
-                _parent_window: String,
-                _title: String,
-                options: HashMap<String, OwnedValue>,
-            ) -> zbus::fdo::Result<OwnedObjectPath> {
-                let mode = self.mode.lock().unwrap().clone();
-                if matches!(mode, MockMode::Unsupported) {
-                    return Err(zbus::fdo::Error::NotSupported("no portal".into()));
-                }
-                let token: String = options
-                    .get("handle_token")
-                    .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
-                    .unwrap_or_else(|| "tok".into());
-                let path =
-                    OwnedObjectPath::try_from(format!("{REQUEST_PREFIX}1_1/{token}")).unwrap();
-                let conn_clone = conn.clone();
-                let path_clone = path.clone();
-                std::thread::spawn(move || {
-                    future::block_on(async move {
-                        async_io::Timer::after(Duration::from_millis(15)).await;
-                        let Ok(emitter) = SignalEmitter::new(&conn_clone, path_clone.as_str())
-                        else {
-                            return;
-                        };
-                        let (code, body): (u32, HashMap<String, OwnedValue>) = match mode {
-                            MockMode::Select(uri) => {
-                                let mut map = HashMap::new();
-                                map.insert(
-                                    "uris".into(),
-                                    OwnedValue::try_from(Value::from(vec![uri])).unwrap(),
-                                );
-                                (0, map)
-                            }
-                            MockMode::Cancel | MockMode::Unsupported => (1, HashMap::new()),
-                        };
-                        let _ = emitter.emit(REQUEST_IFACE, "Response", &(code, body)).await;
-                    });
-                });
-                Ok(path)
-            }
-        }
-
-        fn run_mock(mode: MockMode) -> FilePickerResult {
-            let bus = crate::test_bus::Bus::start();
-            future::block_on(async {
-                let server = zbus::connection::Builder::address(bus.address.as_str())
-                    .unwrap()
-                    .name(DEST)
-                    .unwrap()
-                    .serve_at(
-                        ROOT,
-                        MockFileChooser {
-                            mode: Arc::new(Mutex::new(mode)),
-                        },
-                    )
-                    .unwrap()
-                    .build()
-                    .await
-                    .unwrap();
-                let client = crate::dbus_bound::connect(
-                    Some(bus.address.as_str()),
-                    crate::dbus_bound::Options {
-                        max_queued: Some(16),
-                        method_timeout: Some(Duration::from_secs(2)),
-                    },
-                )
-                .await
-                .unwrap();
-                let (_tx, rx) = async_channel::bounded(1);
-                let req = FilePickerRequest {
-                    title: "Choose background image or GIF".into(),
-                    filter_images_label: "Images and GIFs".into(),
-                    filter_all_label: "All files".into(),
-                    initial_dir: None,
-                };
-                let res = open_on_connection(&client, "x11:1234", &req, &rx).await;
-                drop(server);
-                res
-            })
-        }
-
-        #[test]
-        fn portal_select_cancel_malformed_and_unavailable() {
-            assert_eq!(
-                run_mock(MockMode::Select("file:///tmp/my%20bg.gif".into())),
-                FilePickerResult::Selected(PathBuf::from("/tmp/my bg.gif"))
-            );
-            assert_eq!(run_mock(MockMode::Cancel), FilePickerResult::Cancelled);
-            assert_eq!(
-                run_mock(MockMode::Select("https://example.com/bg.png".into())),
-                FilePickerResult::Cancelled
-            );
-            assert_eq!(
-                run_mock(MockMode::Unsupported),
-                FilePickerResult::Unavailable
-            );
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -980,5 +859,131 @@ mod tests {
         assert_eq!(parse_portal_file_uri("file://evil.host/tmp/bg.png"), None);
         assert_eq!(parse_portal_file_uri("file:///tmp/bg.png?foo=1"), None);
         assert_eq!(parse_portal_file_uri("file:///tmp/bg%00.png"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_select_cancel_malformed_and_unavailable() {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use futures_lite::future;
+        use zbus::Connection;
+        use zbus::object_server::SignalEmitter;
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+        struct MockFileChooser {
+            mode: Arc<Mutex<MockMode>>,
+        }
+
+        #[derive(Clone)]
+        enum MockMode {
+            Select(String),
+            Cancel,
+            Unsupported,
+        }
+
+        #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
+        impl MockFileChooser {
+            async fn open_file(
+                &self,
+                #[zbus(connection)] conn: &Connection,
+                _parent_window: String,
+                _title: String,
+                options: HashMap<String, OwnedValue>,
+            ) -> zbus::fdo::Result<OwnedObjectPath> {
+                let mode = self.mode.lock().unwrap().clone();
+                if matches!(mode, MockMode::Unsupported) {
+                    return Err(zbus::fdo::Error::NotSupported("no portal".into()));
+                }
+                let token: String = options
+                    .get("handle_token")
+                    .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
+                    .unwrap_or_else(|| "tok".into());
+                let path =
+                    OwnedObjectPath::try_from(format!("{}1_1/{token}", linux::REQUEST_PREFIX))
+                        .unwrap();
+                let conn_clone = conn.clone();
+                let path_clone = path.clone();
+                std::thread::spawn(move || {
+                    future::block_on(async move {
+                        async_io::Timer::after(Duration::from_millis(15)).await;
+                        let Ok(emitter) = SignalEmitter::new(&conn_clone, path_clone.as_str())
+                        else {
+                            return;
+                        };
+                        let (code, body): (u32, HashMap<String, OwnedValue>) = match mode {
+                            MockMode::Select(uri) => {
+                                let mut map = HashMap::new();
+                                map.insert(
+                                    "uris".into(),
+                                    OwnedValue::try_from(Value::from(vec![uri])).unwrap(),
+                                );
+                                (0, map)
+                            }
+                            MockMode::Cancel | MockMode::Unsupported => (1, HashMap::new()),
+                        };
+                        let _ = emitter
+                            .emit(linux::REQUEST_IFACE, "Response", &(code, body))
+                            .await;
+                    });
+                });
+                Ok(path)
+            }
+        }
+
+        fn run_mock(mode: MockMode) -> FilePickerResult {
+            let bus = crate::test_bus::Bus::start();
+            future::block_on(async {
+                let server = zbus::connection::Builder::address(bus.address.as_str())
+                    .unwrap()
+                    .name(linux::DEST)
+                    .unwrap()
+                    .serve_at(
+                        linux::ROOT,
+                        MockFileChooser {
+                            mode: Arc::new(Mutex::new(mode)),
+                        },
+                    )
+                    .unwrap()
+                    .build()
+                    .await
+                    .unwrap();
+                let client = crate::dbus_bound::connect(
+                    Some(bus.address.as_str()),
+                    crate::dbus_bound::Options {
+                        max_queued: Some(16),
+                        method_timeout: Some(Duration::from_secs(2)),
+                    },
+                )
+                .await
+                .unwrap();
+                let (_tx, rx) = async_channel::bounded(1);
+                let req = FilePickerRequest {
+                    title: "Choose background image or GIF".into(),
+                    filter_images_label: "Images and GIFs".into(),
+                    filter_all_label: "All files".into(),
+                    initial_dir: None,
+                };
+                let res = linux::open_on_connection(&client, "x11:1234", &req, &rx).await;
+                drop(server);
+                res
+            })
+        }
+
+        assert_eq!(
+            run_mock(MockMode::Select("file:///tmp/my%20bg.gif".into())),
+            FilePickerResult::Selected(PathBuf::from("/tmp/my bg.gif"))
+        );
+        assert_eq!(run_mock(MockMode::Cancel), FilePickerResult::Cancelled);
+        assert_eq!(
+            run_mock(MockMode::Select("https://example.com/bg.png".into())),
+            FilePickerResult::Cancelled
+        );
+        assert_eq!(
+            run_mock(MockMode::Unsupported),
+            FilePickerResult::Unavailable
+        );
     }
 }

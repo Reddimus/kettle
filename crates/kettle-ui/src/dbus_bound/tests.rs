@@ -437,6 +437,7 @@ fn no_kettle_connection_is_built_around_the_bound() {
             "media/external/reveal.rs",
             include_str!("../media/external/reveal.rs"),
         ),
+        ("file_dialog.rs", include_str!("../file_dialog.rs")),
     ] {
         assert!(source.contains("crate::dbus_bound::connect("), "{file}");
     }
