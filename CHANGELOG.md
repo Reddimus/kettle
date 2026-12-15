@@ -35,7 +35,8 @@ condensed to user-visible changes; for the full original notes, run
   Mermaid diagrams on up to 32 pages. List numbers stay with headings
   and diagrams across page breaks. Diagram collections and documents
   that exceed layout limits can open as galleries. In the `show` method,
-  `markdown_index` selects a diagram even on a page with text. New lanes
+  `markdown_index` selects diagrams in document order, including those
+  nested in lists or on a page with text. New lanes
   give Markdown and PDF pages more room for reading. Light themes use
   stronger contrast for Markdown text, media details and sender warnings.
   Markdown links stay legible against both the page and tinted backgrounds.

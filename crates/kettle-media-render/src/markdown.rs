@@ -194,62 +194,37 @@ impl Text {
     }
 }
 
-// Ignore only leading YAML. Treating every pair of horizontal rules as metadata
-// would hide ordinary Markdown sections and fenced diagrams between them.
+// A pair of horizontal rules can surround ordinary Markdown. Only strip
+// a leading YAML mapping with simple top-level keys.
 fn without_front_matter(source: &str) -> &str {
-    let Some((first, mut rest)) = source.trim_start_matches('\u{feff}').split_once('\n') else {
+    let Some((first, body)) = source.trim_start_matches('\u{feff}').split_once('\n') else {
         return source;
     };
     if first.trim_end() != "---" {
         return source;
     }
     let mut mapping = false;
-    let mut scalar_parent = None;
-    let mut context = String::new();
+    let mut rest = body;
     while let Some((line, after)) = rest.split_once('\n') {
-        rest = after;
         let line = line.trim_end();
         if line == "---" {
-            // A fence indented under a list can look like plain code in isolation.
-            let fenced = (context.contains("```") || context.contains("~~~"))
-                && Parser::new(&context).any(|event| {
-                    matches!(
-                        event,
-                        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
-                    )
-                });
-            return if mapping && !fenced { rest } else { source };
+            if mapping && is_metadata(&body[..body.len() - rest.len()]) {
+                return after;
+            }
+            break;
         }
-        let text = line.trim_start_matches(' ');
-        let indent = line.len() - text.len();
-        if scalar_parent.is_some_and(|parent| indent > parent) {
+        rest = after;
+        if line.is_empty() || line.starts_with([' ', '#']) {
             continue;
         }
-        context.push_str(line);
-        context.push('\n');
-        if text.is_empty() {
-            continue;
-        }
-        scalar_parent = None;
-        if text.starts_with('#') {
-            continue;
-        }
-        let entry = text
-            .split_once(':')
-            .filter(|(_, value)| value.is_empty() || value.starts_with([' ', '\t']));
-        if entry.is_some_and(|(_, value)| yaml_block_scalar(value)) {
-            scalar_parent = Some(indent);
-        }
-        if indent > 0 {
-            continue;
-        }
-        let Some((key, _)) = entry else {
+        let Some((key, value)) = line.split_once(':') else {
             break;
         };
         if key.is_empty()
             || !key
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            || !(value.is_empty() || value.starts_with([' ', '\t']))
         {
             break;
         }
@@ -258,31 +233,42 @@ fn without_front_matter(source: &str) -> &str {
     source
 }
 
-fn yaml_block_scalar(value: &str) -> bool {
-    // A tag and an anchor may precede the indicator, in either order.
-    let mut value = value.trim_start();
-    let (mut tag, mut anchor) = (false, false);
-    while let Some((property, rest)) = value.split_once(char::is_whitespace) {
-        let plain = !property.contains(['[', ']', '{', '}', ',']);
-        match property.as_bytes() {
-            [b'!', b'<', _, .., b'>'] if !tag => tag = true,
-            [b'!', ..] if !tag && plain => tag = true,
-            [b'&', _, ..] if !anchor && plain => anchor = true,
-            _ => break,
+fn is_metadata(yaml: &str) -> bool {
+    use granit_parser::{Event as Yaml, ScalarStyle};
+
+    // Tildes can be plain YAML text. Check fences in their Markdown list
+    // or quote context, omitting only the bodies of actual block scalars.
+    let mut context = String::new();
+    let mut start = 0;
+    for result in granit_parser::Parser::new_from_str(yaml) {
+        let Ok((event, span)) = result else {
+            return false;
+        };
+        if matches!(
+            event,
+            Yaml::Scalar(_, ScalarStyle::Literal | ScalarStyle::Folded, ..)
+        ) && let Some(range) = span.byte_range()
+        {
+            context.push_str(&yaml[start..range.start]);
+            // The span may include indentation from the next list item.
+            let scalar = &yaml[range.clone()];
+            context.push_str(&scalar[scalar.trim_end().len()..]);
+            start = range.end;
         }
-        value = rest.trim_start();
     }
-    let Some(suffix) = value.strip_prefix(['|', '>']) else {
-        return false;
+    let text = if start == 0 {
+        yaml
+    } else {
+        context.push_str(&yaml[start..]);
+        &context
     };
-    let (indicators, comment) = suffix.split_once([' ', '\t']).unwrap_or((suffix, ""));
-    if !comment.is_empty() && !comment.trim_start().starts_with('#') {
-        return false;
-    }
-    matches!(
-        indicators.as_bytes(),
-        [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
-    )
+    !(text.contains("```") || text.contains("~~~"))
+        || !Parser::new(text).any(|event| {
+            matches!(
+                event,
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+            )
+        })
 }
 
 pub(crate) fn parse(
@@ -593,8 +579,22 @@ mod tests {
                 "{title}"
             );
         }
+        for (intro, indent) in [
+            ("Info: [Guide](guide.md)\n\n  1. Separator: |", "     "),
+            ("Info:\n  - Example: |\n      sample\n  - Diagram", "      "),
+        ] {
+            let nested = format!(
+                "---\n{intro}\n\n{indent}~~~mermaid\n{indent}graph TD\n{indent}A --> B\n{indent}~~~\n---\n~~~mermaid\ngraph TD\nC --> D\n~~~\n"
+            );
+            assert_eq!(
+                pages_of(&nested).unwrap(),
+                ["graph TD\nA --> B\n", "graph TD\nC --> D\n"]
+            );
+        }
         let scalar = "---\nInfo:\n  - Example: | # literal\n      ~~~mermaid\n      sample\n      ~~~\n---\n# Notes\n";
         assert!(pages_of(scalar).unwrap().is_empty());
+        let plain = "---\nInfo: Guide\n\n  ~~~mermaid\n  graph TD\n  A --> B\n  ~~~\n---\n";
+        assert_eq!(pages_of(plain).unwrap(), ["graph TD\nA --> B\n"]);
         for label in [
             "Info: [Guide](https://example.com)",
             "Info: > [Guide](https://example.com)",
