@@ -52,7 +52,7 @@ struct Table {
 }
 
 enum Block {
-    Text(TextKind, Option<Marker>, Vec<Span>),
+    Text(TextKind, Vec<Span>),
     Code { language: String, code: String },
     Table(Table),
     Rule,
@@ -61,7 +61,7 @@ enum Block {
 
 #[derive(Default)]
 pub(crate) struct Document {
-    blocks: Vec<Block>,
+    blocks: Vec<(Option<Marker>, Block)>,
     diagrams: Vec<String>,
     structured: bool,
     overflow: bool,
@@ -72,11 +72,11 @@ impl Document {
         !self.diagrams.is_empty() || (self.structured && !dot)
     }
 
-    fn push(&mut self, block: Block) {
+    fn push(&mut self, marker: Option<Marker>, block: Block) {
         if self.blocks.len() >= MAX_BLOCKS {
             self.overflow = true;
         } else if !self.overflow {
-            self.blocks.push(block);
+            self.blocks.push((marker, block));
         }
     }
 
@@ -90,9 +90,9 @@ impl Document {
         // Keep a gallery's full-size diagrams and individual sources. A document
         // too long to paginate can still offer all its diagrams as a gallery.
         let gallery = !self.diagrams.is_empty()
-            && self.blocks.iter().all(|block| match block {
-                Block::Mermaid(_) | Block::Text(TextKind::Heading(_), ..) => true,
-                Block::Text(_, Some(_), spans) => spans.is_empty(),
+            && self.blocks.iter().all(|(marker, block)| match block {
+                Block::Mermaid(_) | Block::Text(TextKind::Heading(_), _) => true,
+                Block::Text(_, spans) => marker.is_some() && spans.is_empty(),
                 _ => false,
             });
         if !gallery && !self.overflow {
@@ -171,14 +171,14 @@ impl Text {
         } else {
             TextKind::Paragraph
         };
-        document.push(Block::Text(kind, self.marker.take(), spans));
+        document.push(self.marker.take(), Block::Text(kind, spans));
     }
 
-    // A full-width block has no text line to carry the item's marker.
-    fn before_block(&mut self, document: &mut Document) {
+    // Empty items and items starting with a nested list need a line of their own.
+    fn finish_item(&mut self, document: &mut Document) {
         self.flush(document);
         if let Some(marker) = self.marker.take() {
-            document.push(Block::Text(TextKind::Paragraph, Some(marker), Vec::new()));
+            document.push(Some(marker), Block::Text(TextKind::Paragraph, Vec::new()));
         }
     }
 }
@@ -223,21 +223,22 @@ fn without_front_matter(source: &str) -> &str {
         if text.starts_with('#') {
             continue;
         }
-        let entry = text.split_once(':');
+        let entry = text
+            .split_once(':')
+            .filter(|(_, value)| value.is_empty() || value.starts_with([' ', '\t']));
         if entry.is_some_and(|(_, value)| yaml_block_scalar(value)) {
             scalar_parent = Some(indent);
         }
         if indent > 0 {
             continue;
         }
-        let Some((key, value)) = entry else {
+        let Some((key, _)) = entry else {
             break;
         };
         if key.is_empty()
             || !key
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            || !(value.is_empty() || value.starts_with(char::is_whitespace))
         {
             break;
         }
@@ -263,13 +264,12 @@ fn yaml_block_scalar(value: &str) -> bool {
     let Some(suffix) = value.strip_prefix(['|', '>']) else {
         return false;
     };
+    let (indicators, comment) = suffix.split_once([' ', '\t']).unwrap_or((suffix, ""));
+    if !comment.is_empty() && !comment.trim_start().starts_with('#') {
+        return false;
+    }
     matches!(
-        suffix
-            .split('#')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .as_bytes(),
+        indicators.as_bytes(),
         [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
     )
 }
@@ -318,7 +318,7 @@ pub(crate) fn parse(
         }
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
-                text.before_block(&mut doc);
+                text.flush(&mut doc);
                 let language = match kind {
                     CodeBlockKind::Fenced(info) => {
                         doc.structured = true;
@@ -342,12 +342,12 @@ pub(crate) fn parse(
                         if code.len() > MAX_FENCE_BYTES || doc.diagrams.len() == MAX_FENCES {
                             return Err(too_large(snapshot));
                         }
-                        doc.push(Block::Mermaid(doc.diagrams.len()));
+                        doc.push(text.marker.take(), Block::Mermaid(doc.diagrams.len()));
                         doc.diagrams.push(code);
                     }
                 } else {
                     let language = language.chars().take(20).collect();
-                    doc.push(Block::Code { language, code });
+                    doc.push(text.marker.take(), Block::Code { language, code });
                 }
             }
             _ if doc.overflow => {}
@@ -370,7 +370,7 @@ pub(crate) fn parse(
                 text.quote_depth -= 1;
             }
             Event::Start(Tag::List(start)) => {
-                text.before_block(&mut doc);
+                text.finish_item(&mut doc);
                 lists.push(start);
                 other = true;
             }
@@ -389,7 +389,7 @@ pub(crate) fn parse(
                 text.marker = Some((lists.len().saturating_sub(1).min(3), marker));
             }
             Event::End(TagEnd::Item) => {
-                text.before_block(&mut doc);
+                text.finish_item(&mut doc);
             }
             Event::TaskListMarker(checked) => {
                 doc.structured = true;
@@ -399,7 +399,7 @@ pub(crate) fn parse(
             }
             Event::Start(Tag::Table(alignments)) => {
                 doc.structured = true;
-                text.before_block(&mut doc);
+                text.flush(&mut doc);
                 doc.overflow |= alignments.len() > MAX_TABLE_COLS;
                 table.alignments = alignments;
             }
@@ -408,10 +408,12 @@ pub(crate) fn parse(
                 doc.overflow |= table.rows.len() > MAX_TABLE_ROWS;
                 table.rows.push(take(&mut row));
             }
-            Event::End(TagEnd::Table) => doc.push(Block::Table(take(&mut table))),
+            Event::End(TagEnd::Table) => {
+                doc.push(text.marker.take(), Block::Table(take(&mut table)))
+            }
             Event::Rule => {
-                text.before_block(&mut doc);
-                doc.push(Block::Rule);
+                text.flush(&mut doc);
+                doc.push(text.marker.take(), Block::Rule);
             }
             Event::Start(Tag::Image { .. }) => text.push("[", text.style),
             Event::Start(tag) => {
@@ -565,7 +567,16 @@ mod tests {
             "---\nInfo: [Guide](https://example.com)\n\n  - Diagram\n\n",
             "    ~~~mermaid\n    flowchart LR\n    A --> B\n    ~~~\n---\n# Notes\n"
         );
-        assert_eq!(pages_of(nested).unwrap(), ["flowchart LR\nA --> B\n"]);
+        for title in ["Diagram", "Separator:|", "Separator: |#text"] {
+            let section = nested.replace("Diagram", title);
+            assert_eq!(
+                pages_of(&section).unwrap(),
+                ["flowchart LR\nA --> B\n"],
+                "{title}"
+            );
+        }
+        let scalar = "---\nInfo:\n  - Example: | # literal\n      ~~~mermaid\n      sample\n      ~~~\n---\n# Notes\n";
+        assert!(pages_of(scalar).unwrap().is_empty());
         for label in [
             "Info: [Guide](https://example.com)",
             "Info: > [Guide](https://example.com)",
@@ -894,6 +905,23 @@ mod tests {
     }
 
     #[test]
+    fn list_numbers_follow_full_width_blocks_across_page_breaks() {
+        for block in [
+            "~~~mermaid\n   graph TD\n   A --> B\n   ~~~",
+            "~~~sh\n   echo hello\n   ~~~",
+            "| A |\n   |---|\n   | B |",
+            "---",
+        ] {
+            let render = |n, index| {
+                let doc = format!("{}{n}. {block}\n", "Text\n\n".repeat(25));
+                crate::render(&job(&doc, index)).unwrap().rgba
+            };
+            assert!(render(3, 0) == render(7, 0), "{block}");
+            assert!(render(3, 1) != render(7, 1), "{block}");
+        }
+    }
+
+    #[test]
     fn nested_emphasis_keeps_the_outer_style_until_its_end() {
         for (nested, flat) in [
             ("**outer __inner__ tail**", "**outer inner tail**"),
@@ -1010,6 +1038,14 @@ mod tests {
     fn long_blocks_keep_their_last_line_on_a_bounded_page() {
         for (prefix, end) in [
             (format!("```sh\n{}", "echo next\n".repeat(170)), "\n```"),
+            (
+                format!("3. ~~~sh\n{}", "   echo next\n".repeat(90)),
+                "\n   ~~~",
+            ),
+            (
+                format!("3. | N |\n   |---|\n   | `{}", "A".repeat(4000)),
+                "` |",
+            ),
             (format!("| N |\n|---|\n{}| ", "| next |\n".repeat(90)), " |"),
             (format!("| N |\n|---|\n| `{}", "A".repeat(4000)), "` |"),
             ("- next\n".repeat(90) + "- ", ""),

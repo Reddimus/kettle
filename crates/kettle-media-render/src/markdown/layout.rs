@@ -20,6 +20,7 @@ const MIN_PAGE_HEIGHT: f64 = 200.0;
 
 const BODY_SIZE: f64 = 14.0;
 const BODY_LEADING: f64 = 21.5;
+const ITEM_GAP: f64 = 5.0;
 const CODE_SIZE: f64 = 12.2;
 const CODE_LEADING: f64 = 18.0;
 const MAX_LINES: usize = MAX_FENCES * 48;
@@ -556,9 +557,16 @@ fn code_line_color<'a>(line: &str, pal: &'a Palette) -> &'a str {
     }
 }
 
+fn marker_indent((depth, marker): &Marker) -> f64 {
+    let width = match marker {
+        ListMarker::Number(n) => (n.to_string().len() as f64 * 9.0 + 12.0).max(24.0),
+        _ => 24.0,
+    };
+    *depth as f64 * 22.0 + width
+}
+
 fn draw_marker(
-    marker: &ListMarker,
-    depth: usize,
+    (depth, marker): &Marker,
     text_indent: f64,
     y: f64,
     ctx: &TextCtx<'_>,
@@ -571,7 +579,7 @@ fn draw_marker(
         ListMarker::Bullet => {
             let cx = PAD_X + indent + 10.0;
             let cy = y + BODY_SIZE * 0.55;
-            let dot = if depth == 0 { &pal.accent } else { &pal.muted };
+            let dot = if *depth == 0 { &pal.accent } else { &pal.muted };
             let _ = write!(
                 out,
                 "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"2.6\" fill=\"{dot}\"/>"
@@ -621,6 +629,14 @@ fn draw_marker(
 // page was requested, its scale, or the theme chosen for a later redraw.
 const USABLE_H: f64 = MAX_PAGE_HEIGHT - 2.0 * PAD_Y - 24.0;
 
+fn marker_height(marker: Option<&Marker>) -> f64 {
+    if marker.is_some() {
+        BODY_LEADING + ITEM_GAP
+    } else {
+        0.0
+    }
+}
+
 #[derive(Default)]
 struct Pages {
     requested: u8,
@@ -630,6 +646,24 @@ struct Pages {
 }
 
 impl Pages {
+    // A full-width block needs its number on the line above its first fragment.
+    fn place_block(
+        &mut self,
+        height: f64,
+        marker: Option<&Marker>,
+        ctx: &TextCtx<'_>,
+        out: &mut String,
+    ) -> Result<Option<f64>, FailureCode> {
+        let gap = marker_height(marker);
+        let Some(y) = self.place(height + gap)? else {
+            return Ok(None);
+        };
+        if let Some(marker) = marker {
+            draw_marker(marker, marker_indent(marker), y, ctx, out);
+        }
+        Ok(Some(y + gap))
+    }
+
     fn place(&mut self, height: f64) -> Result<Option<f64>, FailureCode> {
         if height > USABLE_H {
             return Err(FailureCode::TooLarge);
@@ -663,20 +697,14 @@ fn draw_text(
     let (size, leading, gap) = match kind {
         TextKind::Heading(level) => heading_metrics(*level),
         TextKind::Quote => (BODY_SIZE, BODY_LEADING, 32.0),
-        TextKind::Paragraph if marker.is_some() => (BODY_SIZE, BODY_LEADING, 5.0),
+        TextKind::Paragraph if marker.is_some() => (BODY_SIZE, BODY_LEADING, ITEM_GAP),
         TextKind::Paragraph => (BODY_SIZE, BODY_LEADING, 12.0),
     };
     let bold = matches!(kind, TextKind::Heading(_));
     let rule = matches!(kind, TextKind::Heading(1 | 2));
     let extra = gap + if rule { 10.0 } else { 0.0 };
     let indent = match marker {
-        Some((depth, marker)) => {
-            let label_width = match marker {
-                ListMarker::Number(n) => (n.to_string().len() as f64 * 9.0 + 12.0).max(24.0),
-                _ => 24.0,
-            };
-            *depth as f64 * 22.0 + label_width
-        }
+        Some(marker) => marker_indent(marker),
         None if matches!(kind, TextKind::Quote) => 16.0,
         _ => 0.0,
     };
@@ -691,17 +719,10 @@ fn draw_text(
         let Some(mut y) = pages.place(height + extra)? else {
             continue;
         };
-        if let Some((depth, marker)) = marker
+        if let Some(marker) = marker
             && i == 0
         {
-            draw_marker(
-                marker,
-                *depth,
-                indent,
-                y + (size - BODY_SIZE) * 0.82,
-                ctx,
-                out,
-            );
+            draw_marker(marker, indent, y + (size - BODY_SIZE) * 0.82, ctx, out);
         }
         if quoted {
             let box_h = height + 18.0;
@@ -819,6 +840,7 @@ impl TableRow {
 
 fn draw_table(
     table: &Table,
+    mut marker: Option<&Marker>,
     pages: &mut Pages,
     ctx: &TextCtx<'_>,
     out: &mut String,
@@ -839,7 +861,8 @@ fn draw_table(
     let header = TableRow::new(ctx, head, &widths, 0)?;
     let header_h = TableRow::height(header.lines);
     // A header that cannot share a page with one body line appears just once.
-    let repeatable = !rows.is_empty() && header_h + TableRow::height(1) + 16.0 <= USABLE_H;
+    let repeatable = !rows.is_empty()
+        && header_h + TableRow::height(1) + 16.0 + marker_height(marker) <= USABLE_H;
     for i in usize::from(repeatable)..table.rows.len() {
         let body;
         let row = if i == 0 {
@@ -850,19 +873,28 @@ fn draw_table(
         };
         let gap = if i == rows.len() { 16.0 } else { 0.0 };
         let available = USABLE_H - gap - if repeatable { header_h } else { 0.0 };
-        let capacity = ((available - 16.0) / 19.0) as usize;
-        for start in (0..row.lines).step_by(capacity) {
+        let mut start = 0;
+        while start < row.lines {
+            let capacity = ((available - 16.0 - marker_height(marker)) / 19.0) as usize;
             let end = (start + capacity).min(row.lines);
             let height = TableRow::height(end - start) + if end == row.lines { gap } else { 0.0 };
             let repeat = repeatable && ((i == 1 && start == 0) || pages.used + height > USABLE_H);
-            let Some(mut y) = pages.place(height + if repeat { header_h } else { 0.0 })? else {
+            let range = start..end;
+            start = end;
+            let Some(mut y) = pages.place_block(
+                height + if repeat { header_h } else { 0.0 },
+                marker.take(),
+                ctx,
+                out,
+            )?
+            else {
                 continue;
             };
             if repeat {
                 header.draw(0..header.lines, y, table, &widths, ctx, out);
                 y += header_h;
             }
-            row.draw(start..end, y, table, &widths, ctx, out);
+            row.draw(range, y, table, &widths, ctx, out);
         }
     }
     Ok(())
@@ -894,17 +926,18 @@ pub(super) fn render(
     };
     let mut body = String::new();
     let mut diagrams = Vec::new();
-    for block in &doc.blocks {
+    for (marker, block) in &doc.blocks {
         control
             .checkpoint()
             .map_err(|_| FailureCode::RenderTimeout)?;
+        let mut marker = marker.as_ref();
         match block {
-            Block::Text(kind, marker, spans) => {
-                draw_text(kind, marker.as_ref(), spans, &mut pages, &ctx, &mut body)?
+            Block::Text(kind, spans) => {
+                draw_text(kind, marker, spans, &mut pages, &ctx, &mut body)?
             }
-            Block::Table(table) => draw_table(table, &mut pages, &ctx, &mut body)?,
+            Block::Table(table) => draw_table(table, marker, &mut pages, &ctx, &mut body)?,
             Block::Rule => {
-                if let Some(y) = pages.place(22.0)? {
+                if let Some(y) = pages.place_block(22.0, marker, &ctx, &mut body)? {
                     draw_rule(y + 10.0, &pal, &mut body);
                 }
             }
@@ -914,14 +947,22 @@ pub(super) fn render(
                     return Err(FailureCode::TooLarge);
                 }
                 let extra = 38.0 + if language.is_empty() { 0.0 } else { 18.0 };
-                for lines in lines.chunks(((USABLE_H - extra) / CODE_LEADING) as usize) {
-                    if let Some(y) = pages.place(lines.len() as f64 * CODE_LEADING + extra)? {
-                        emit_code_block(language, lines, y, &ctx, &mut body);
+                let mut rest = lines.as_slice();
+                while !rest.is_empty() {
+                    let capacity =
+                        ((USABLE_H - extra - marker_height(marker)) / CODE_LEADING) as usize;
+                    let (chunk, tail) = rest.split_at(capacity.min(rest.len()));
+                    let height = chunk.len() as f64 * CODE_LEADING + extra;
+                    if let Some(y) = pages.place_block(height, marker.take(), &ctx, &mut body)? {
+                        emit_code_block(language, chunk, y, &ctx, &mut body);
                     }
+                    rest = tail;
                 }
             }
             Block::Mermaid(n) => {
-                if let Some(y) = pages.place(DIAGRAM_HEIGHT + 16.0)? {
+                if let Some(y) =
+                    pages.place_block(DIAGRAM_HEIGHT + 16.0, marker, &ctx, &mut body)?
+                {
                     diagrams.push((*n, y));
                 }
             }
