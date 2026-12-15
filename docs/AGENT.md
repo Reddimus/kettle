@@ -612,7 +612,8 @@ PDFs in a PDF reader. Kettle never asks for the password.
 names no path, source or identifier: `not_in_kettle_pane`, `busy`,
 `bad_params`, `too_large`, `file_refused` (`not_found`, `permission`,
 `not_regular`, `too_large`), `changed`, `unsupported_media`, `pdf_password_required`,
-`unsupported_platform`, `render_failed` (`timeout`, `resource`, `parse`),
+`index_out_of_range`, `unsupported_platform`,
+`render_failed` (`timeout`, `resource`, `parse`),
 `over_budget`, `restart_required` and `worker_unavailable`. `kettle show`
 prints its own wording for each code and reason, never the reply's words, and
 adds `not_in_kettle` when no Kettle it runs in has agent previews on.

@@ -880,10 +880,10 @@ The same fallback applies if layout exceeds 32 pages, 1,200 blocks,
 65,536 text, code or image events, or a table exceeds 12 columns or
 200 data rows. A gallery returns the individual diagram sources and
 the displayed fence's index instead of `page`. If no diagrams remain
-available after a layout limit, the preview is refused. Inputs over
-1 MiB, more than 32 nonempty Mermaid fences or a Mermaid fence over 64 KiB
-are always refused (`FileTooLarge` from a file, `TooLarge` inline). A page
-or diagram past the end is `IndexOutOfRange`.
+available after a layout limit, the preview is refused. Markdown accepts
+up to 1 MiB and 32 nonempty Mermaid fences of up to 64 KiB each. Blank
+fences do not count. Exceeding a limit gives `FileTooLarge` from a file
+or `TooLarge` inline. A page or diagram past the end is `IndexOutOfRange`.
 
 **The source.** Inline bytes over the job kind's inline cap (32 MiB for a
 raster, a PDF page or an Auto job, 2 MiB for an SVG) are `TooLarge`. A path is opened once, read-only, non-blocking and

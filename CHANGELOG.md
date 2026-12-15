@@ -32,9 +32,9 @@ condensed to user-visible changes; for the full original notes, run
 ### Changed
 
 - `kettle show` previews Markdown text, lists, tables, code and embedded
-  Mermaid diagrams on up to 32 pages. List numbers stay with their first
-  block, including nested diagrams. Diagram collections and longer
-  documents with diagrams open as galleries. In the `show` method,
+  Mermaid diagrams on up to 32 pages. List numbers stay with headings
+  and diagrams across page breaks. Diagram collections and documents
+  that exceed layout limits can open as galleries. In the `show` method,
   `markdown_index` selects a diagram even on a page with text. New lanes
   give Markdown and PDF pages more room for reading. Light themes use
   stronger contrast for Markdown text, media details and sender warnings.
