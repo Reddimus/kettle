@@ -115,9 +115,9 @@ condensed to user-visible changes; for the full original notes, run
   playing when audio fails mid-playback, avoids misclassifying UTF-8 SVG,
   Markdown, and Mermaid files containing `%PDF-` past byte 0 as PDFs, and
   reports descriptor exhaustion as `RenderResource`. `quick-terminal-position`
-  and `quick-terminal-hotkey = none` now parse case-insensitively, malformed
-  hotkey lines preserve the prior valid binding, and PowerShell shell
-  integration leaves `Ctrl+x` chords untouched in Vi edit mode.
+  and `quick-terminal-hotkey = none` now parse case-insensitively. An empty
+  hotkey clears the binding. A malformed chord keeps the previous one.
+  PowerShell shell integration leaves `Ctrl+x` chords untouched in Vi edit mode.
 
 ## [6.1.3] — 2026-12-13
 

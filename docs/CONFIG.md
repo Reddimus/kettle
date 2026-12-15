@@ -503,7 +503,7 @@ and the keybind map, for example `keybind = ctrl+grave=toggle_quick_terminal`.
 |---|---|---|---|
 | `quick-terminal-position` | `top` \| `bottom` \| `left` \| `right` \| `center` | `top` | Screen edge, or centered; Wayland delegates placement to the desktop |
 | `quick-terminal-size` | integer percent, 1-100 | `40` | Top/bottom use this fraction of screen height and full width; left/right use this fraction of width and full height; center and Wayland use this fraction of both dimensions |
-| `quick-terminal-hotkey` | modified key chord, or `none` | unset | Examples: `ctrl+grave`, `cmd+escape`. Settings has a key-capture field; bare Delete/Backspace clears it and bare Esc cancels capture |
+| `quick-terminal-hotkey` | modified key chord, `none` or empty | unset | Use a chord such as `ctrl+grave` or `cmd+escape`. Set `none` or leave the value empty to clear it. In Settings, press Delete or Backspace to clear it or Esc to cancel capture |
 | `quick-terminal-animation` | bool | `true` | Slide into view on show and back out on hide, 150 ms each way, unless `reduce-motion` holds motion back (`on`, or the system's Reduce Motion under `auto`; `off` slides either way). A toggle mid-slide turns it around. `false` makes it instant. Kettle does not slide on Wayland |
 | `quick-terminal-autohide` | bool | `true` | Hide when another application gains focus. Switching to another Kettle window keeps it visible |
 
