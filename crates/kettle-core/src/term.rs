@@ -1828,29 +1828,15 @@ fn ceil_f64_to_usize(value: f64) -> usize {
     }
 }
 
-/// How far a Kitty placement moves the cursor: right past the image and down
-/// to its last row. A placement can ask for up to `u32::MAX` cells, but VT
-/// parameters saturate at `u16::MAX`, and the terminal's line arithmetic
-/// assumes they do, so both placement paths bound the counts here.
-fn kitty_cursor_counts(cell_cols: usize, cell_rows: usize) -> (usize, usize) {
-    let max = usize::from(u16::MAX);
-    (cell_cols.min(max), cell_rows.saturating_sub(1).min(max))
-}
-
 fn kitty_cursor_movement(
     params: PlacementParams,
     cell_cols: usize,
     cell_rows: usize,
-) -> Option<String> {
-    if params.suppress_cursor_movement {
-        return None;
-    }
-    let (cell_cols, down) = kitty_cursor_counts(cell_cols, cell_rows);
-    if down == 0 {
-        Some(format!("\x1b[{cell_cols}C"))
-    } else {
-        Some(format!("\x1b[{cell_cols}C\x1b[{down}B"))
-    }
+) -> Option<(usize, usize)> {
+    // Kitty accepts u32 dimensions, but VT cursor parameters saturate at u16.
+    let max = usize::from(u16::MAX);
+    (!params.suppress_cursor_movement)
+        .then_some((cell_cols.min(max), cell_rows.saturating_sub(1).min(max)))
 }
 
 fn recompute_kitty_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
@@ -2156,10 +2142,16 @@ fn within_scroll_columns(
     col: usize,
     offset: f32,
     width: f32,
+    params: Option<&PlacementParams>,
 ) -> bool {
     columns.is_none_or(|columns| {
         let left = col as f64 + f64::from(offset);
-        let right = left + f64::from(width);
+        // An explicit span includes the pixel offset. Auto widths can extend
+        // a fraction beyond a cell boundary, even if the f32 sum rounds down.
+        let right = match params {
+            Some(p) if p.columns != 0 => col as f64 + f64::from(p.columns),
+            _ => left + f64::from(width),
+        };
         left.is_finite()
             && right.is_finite()
             && left >= columns.start as f64
@@ -2218,6 +2210,7 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
             placement.col,
             placement.x_offset_cells,
             placement.display_cols,
+            placement.kitty_params.as_ref(),
         ) {
             return set_placement_viewport_start(placement, new_screen_top, start);
         }
@@ -11534,24 +11527,22 @@ fn place_image(
     };
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
-    if let Some(movement) = params.and_then(|p| kitty_cursor_movement(p, cell_cols, cell_rows)) {
+    if let Some((right, down)) = params.and_then(|p| kitty_cursor_movement(p, cell_cols, cell_rows))
+    {
         if context.registries.images.is_poisoned() {
             return Err(GraphicsAdmissionError::Unavailable);
         }
-        advance_grid(processor, &mut term, context.hold, movement.as_bytes());
-        // CUD stops at the margin. Reserve the remaining rows before anchoring
-        // the new image so only earlier placements obey the margin crop rules.
-        let moved = (term.grid().cursor.point.line - cursor.line).0 as usize;
-        let down = cell_rows.min(term.screen_lines()).saturating_sub(1);
-        let overflow = down.saturating_sub(moved).min(MAX_IMAGE_LINE_ADVANCE);
-        if overflow > 0 {
-            advance_grid(
-                processor,
-                &mut term,
-                context.hold,
-                &b"\x1bD".repeat(overflow),
-            );
+        // IND scrolls only inside the horizontal margins. Reserve the rows
+        // at the image's original column before moving past its right edge.
+        if down > 0 {
+            let movement = format!("\x1b[{down}B");
+            advance_grid(processor, &mut term, context.hold, movement.as_bytes());
         }
+        let moved = (term.grid().cursor.point.line - cursor.line).0 as usize;
+        let down = down.min(term.screen_lines().saturating_sub(1));
+        let overflow = down.saturating_sub(moved).min(MAX_IMAGE_LINE_ADVANCE);
+        let movement = format!("{}\x1b[{right}C", "\x1bD".repeat(overflow));
+        advance_grid(processor, &mut term, context.hold, movement.as_bytes());
         let batch = term.take_graphics_events();
         for &event in &batch.events {
             let (top, lines, columns) = match event {
@@ -11576,6 +11567,7 @@ fn place_image(
                     cursor.column.0,
                     resolved.x_offset_cells,
                     resolved.display_cols,
+                    params.as_ref(),
                 )
             {
                 cursor.line.0 = (cursor.line.0 - lines as i32).max(top as i32);

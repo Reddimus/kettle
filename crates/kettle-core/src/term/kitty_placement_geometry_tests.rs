@@ -258,12 +258,12 @@ fn offsets_are_bounded_and_cursor_policy_uses_effective_cells() {
     assert_eq!(resolved.cell_cols, 11);
 
     assert_eq!(
-        kitty_cursor_movement(PlacementParams::default(), 5, 3).as_deref(),
-        Some("\x1b[5C\x1b[2B")
+        kitty_cursor_movement(PlacementParams::default(), 5, 3),
+        Some((5, 2))
     );
     assert_eq!(
-        kitty_cursor_movement(PlacementParams::default(), 5, 1).as_deref(),
-        Some("\x1b[5C")
+        kitty_cursor_movement(PlacementParams::default(), 5, 1),
+        Some((5, 0))
     );
     assert_eq!(
         kitty_cursor_movement(

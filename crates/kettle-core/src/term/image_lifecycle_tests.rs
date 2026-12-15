@@ -655,12 +655,39 @@ fn rejected_kitty_image_does_not_reserve_rows() {
 
 #[test]
 fn kitty_reservation_respects_horizontal_margins() {
-    for (margins, column, width) in [("\x1b[3;6s", 2, 1), ("", 8, 2)] {
+    for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();
-        harness.feed(format!("\x1b[?69h{margins}\x1b[4;{column}H").as_bytes());
-        harness.feed(&kitty_image(1, 1, width, 3));
-        let top = harness.term.lock().unwrap().grid().history_size() as u64;
-        assert_eq!(harness.images.lock().unwrap()[0].abs_line, top + 3);
+        if synchronized {
+            harness.feed(b"\x1b[?2026h");
+        }
+        harness.feed(b"\x1b[?69h\x1b[3;6s\x1b[1;3HX\x1b[3;3H");
+        harness.feed(&kitty_image(1, 1, 1, 1));
+        harness.feed(b"\x1b[4;2H");
+        harness.feed(&kitty_image(2, 1, 1, 3));
+        if synchronized {
+            harness.feed(b"\x1b[?2026l");
+        }
+        let term = harness.term.lock().unwrap();
+        assert_eq!(term.grid()[Point::new(Line(0), Column(2))].c, 'X');
+        assert_eq!(term.grid().cursor.point, Point::new(Line(3), Column(2)));
+        let images = harness.images.lock().unwrap();
+        assert_eq!((images[0].abs_line, images[1].abs_line), (2, 3));
+    }
+}
+
+#[test]
+fn kitty_pixel_offsets_preserve_the_right_cell_boundary() {
+    for (margins, column) in [("\x1b[3;6s", 6), ("", 8)] {
+        for (width, row) in [(1, 1), (2, 3)] {
+            let mut harness = SyncGraphicsHarness::new();
+            harness.feed(format!("\x1b[?69h{margins}\x1b[4;{column}H").as_bytes());
+            harness.feed(
+                format!("\x1b_Ga=T,i=1,p=1,f=32,s=1,v=1,c={width},r=3,X=2;AQIDBA==\x1b\\")
+                    .as_bytes(),
+            );
+            let top = harness.term.lock().unwrap().grid().history_size() as u64;
+            assert_eq!(harness.images.lock().unwrap()[0].abs_line, top + row);
+        }
     }
 }
 
@@ -2127,7 +2154,11 @@ fn horizontal_margins_scroll_only_images_wholly_inside_the_rectangle() {
     let mut outside = placement_at(3, 103, 1);
     outside.col = 7;
     outside.display_cols = 1.0;
-    let images: Images = Arc::new(Mutex::new(vec![inside, crossing, outside]));
+    let mut overhang = placement_at(4, 103, 1);
+    overhang.col = 2;
+    overhang.x_offset_cells = 0.5;
+    overhang.display_cols = 3.5_f32.next_up();
+    let images: Images = Arc::new(Mutex::new(vec![inside, crossing, outside, overhang]));
     assert!(scroll_regular_placements(
         &images,
         GraphicsScroll {
@@ -2150,6 +2181,10 @@ fn horizontal_margins_scroll_only_images_wholly_inside_the_rectangle() {
     assert_eq!(
         images[2].abs_line, 103,
         "image outside horizontal margin stays stationary"
+    );
+    assert_eq!(
+        images[3].abs_line, 103,
+        "fractional overhang crosses the right margin"
     );
 }
 

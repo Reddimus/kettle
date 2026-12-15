@@ -153,8 +153,9 @@ cells once: crop, size, in-cell offsets and `C=1` are re-resolved after a DPI
 change. Placements anchor to `history_origin` plus their grid row, and the
 parser prunes one only when its whole row span is older than retained history.
 Unless `C=1` keeps the cursor still, a Kitty placement advances it to the
-image's last row. At the bottom margin, the terminal scrolls the remaining
-rows before anchoring the image, bounded by one screen and 256 lines.
+image's last row. At the bottom margin, the terminal reserves rows at the
+starting column before moving right. Only a column inside the horizontal
+margins can scroll the region, bounded by one screen and 256 lines.
 Full-screen scrolling carries even partly visible images into history.
 Deletion feeds the removed keys back to the decoder before later APCs in the
 same PTY read are parsed.
