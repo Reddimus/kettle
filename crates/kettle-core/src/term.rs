@@ -2151,6 +2151,22 @@ struct GraphicsScroll {
     columns: Option<std::ops::Range<usize>>,
 }
 
+fn within_scroll_columns(
+    columns: Option<&std::ops::Range<usize>>,
+    col: usize,
+    offset: f32,
+    width: f32,
+) -> bool {
+    columns.is_none_or(|columns| {
+        let left = col as f64 + f64::from(offset);
+        let right = left + f64::from(width);
+        left.is_finite()
+            && right.is_finite()
+            && left >= columns.start as f64
+            && right <= columns.end as f64
+    })
+}
+
 fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
     let GraphicsScroll {
         direction,
@@ -2197,15 +2213,12 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
         // With margins, Kitty scrolls only images contained by the region.
         // Everything else remains at the same visual row; re-anchoring is
         // still required when a top-anchored region advances stable row ids.
-        let outside_columns = columns.as_ref().is_some_and(|columns| {
-            let left = placement.col as f64 + f64::from(placement.x_offset_cells);
-            let right = left + f64::from(placement.display_cols);
-            !left.is_finite()
-                || !right.is_finite()
-                || left < columns.start as f64
-                || right > columns.end as f64
-        });
-        if outside_columns {
+        if !within_scroll_columns(
+            columns.as_ref(),
+            placement.col,
+            placement.x_offset_cells,
+            placement.display_cols,
+        ) {
             return set_placement_viewport_start(placement, new_screen_top, start);
         }
         // Full-height scrolling carries Kitty anchors with the text even
@@ -3158,6 +3171,8 @@ pub(crate) fn seed_restored_content(
 ) {
     let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
     parser.advance(term, content.as_bytes());
+    // The restored rows predate every image the child can place.
+    term.take_graphics_events();
     if cfg!(not(windows)) {
         term.arm_restore_clear_guard(user_input.clone());
     }
@@ -7270,37 +7285,20 @@ impl Terminal {
                                         Chunk::Image(mut placed) => {
                                             images_may_exist = true;
                                             pruner_key = None;
-                                            let key = placed.id.map(|id| (id, placed.placement_id));
                                             let completion = placed.completion.take();
-                                            let result = place_image(
+                                            let admission = place_image(
                                                 &term,
-                                                registries,
                                                 &shared_geometry,
                                                 &mut processor,
-                                                &sync_hold_reader,
                                                 placed,
-                                                extractor,
-                                            );
-                                            let admission =
-                                                result.as_ref().map(|_| ()).map_err(|error| *error);
-                                            if admission.is_ok() {
-                                                reconcile_named_placement(
-                                                    &images,
-                                                    &virtuals,
-                                                    &relatives,
-                                                    key,
-                                                    PlacementForm::Physical,
-                                                );
-                                            }
-                                            if let Ok(Some(batch)) = result {
-                                                command_mark_feed.apply_command_mark_events(&batch);
-                                                apply_graphics_batch(
-                                                    batch,
-                                                    &mut active_alternate,
+                                                &mut ParseContext {
+                                                    hold: &sync_hold_reader,
+                                                    active_alternate: &mut active_alternate,
+                                                    marks: &command_mark_feed,
                                                     registries,
                                                     extractor,
-                                                );
-                                            }
+                                                },
+                                            );
                                             finish_graphics_placement(
                                                 extractor, &proxy, completion, admission,
                                             );
@@ -11482,17 +11480,19 @@ fn apply_graphics_chunk_at(
     true
 }
 
-/// Anchor a decoded image at the application cursor. Kitty advances right by
-/// the effective columns and down by rows minus one unless `C=1`; the legacy
-/// iTerm2/Sixel path retains Kettle's line-reservation policy.
-fn insert_image_at_cursor(
-    term: &mut Term<EventProxy>,
-    images: &Images,
-    relatives: &Relatives,
-    geometry: PtyGeometry,
+fn place_image(
+    term: &SharedTerm,
+    geometry: &Arc<Mutex<VersionedPtyGeometry>>,
+    processor: &mut Processor,
     placed: kettle_vt::Placed,
-    extractor: &mut Extractor,
-) -> Result<(Option<PlacementParams>, usize, usize), GraphicsAdmissionError> {
+    context: &mut ParseContext<'_>,
+) -> Result<(), GraphicsAdmissionError> {
+    // Match resize's lock order through the cursor snapshot and row reservation.
+    let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let geometry = geometry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let geometry = geometry.geometry;
     let kettle_vt::Placed {
         img: data,
         id,
@@ -11501,7 +11501,7 @@ fn insert_image_at_cursor(
         geometry: request,
         completion: _,
     } = placed;
-    let cursor = term.grid().cursor.point;
+    let mut cursor = term.grid().cursor.point;
     let (resolved, params) = match request {
         PlacementGeometry::Kitty(params) => (
             resolve_kitty_placement(&data, params, geometry)
@@ -11534,11 +11534,66 @@ fn insert_image_at_cursor(
     };
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
+    if let Some(movement) = params.and_then(|p| kitty_cursor_movement(p, cell_cols, cell_rows)) {
+        if context.registries.images.is_poisoned() {
+            return Err(GraphicsAdmissionError::Unavailable);
+        }
+        advance_grid(processor, &mut term, context.hold, movement.as_bytes());
+        // CUD stops at the margin. Reserve the remaining rows before anchoring
+        // the new image so only earlier placements obey the margin crop rules.
+        let moved = (term.grid().cursor.point.line - cursor.line).0 as usize;
+        let down = cell_rows.min(term.screen_lines()).saturating_sub(1);
+        let overflow = down.saturating_sub(moved).min(MAX_IMAGE_LINE_ADVANCE);
+        if overflow > 0 {
+            advance_grid(
+                processor,
+                &mut term,
+                context.hold,
+                &b"\x1bD".repeat(overflow),
+            );
+        }
+        let batch = term.take_graphics_events();
+        for &event in &batch.events {
+            let (top, lines, columns) = match event {
+                GraphicsEvent::Scroll {
+                    top,
+                    lines,
+                    columns,
+                    ..
+                } => (top, lines, columns.map(|(left, right)| left..right)),
+                GraphicsEvent::PartialScroll {
+                    top,
+                    lines,
+                    left,
+                    right,
+                    ..
+                } => (top, lines, Some(left..right)),
+                _ => continue,
+            };
+            if cursor.line.0 >= top as i32
+                && within_scroll_columns(
+                    columns.as_ref(),
+                    cursor.column.0,
+                    resolved.x_offset_cells,
+                    resolved.display_cols,
+                )
+            {
+                cursor.line.0 = (cursor.line.0 - lines as i32).max(top as i32);
+            }
+        }
+        apply_parsed_graphics(batch, context);
+    }
     let abs_line = stable_grid_line_id(
         term.grid().history_origin(),
         term.grid().history_size(),
         cursor.line.0,
     );
+    let GraphicsRegistries {
+        images,
+        relatives,
+        virtuals,
+        ..
+    } = context.registries;
     let mut removed = std::collections::HashSet::new();
     {
         let mut placements = images
@@ -11587,58 +11642,24 @@ fn insert_image_at_cursor(
             &mut removed,
             &mut std::collections::HashSet::new(),
         );
-        extractor.apply_kitty_delete_result(&removed.into_iter().collect::<Vec<_>>(), &[]);
+        context
+            .extractor
+            .apply_kitty_delete_result(&removed.into_iter().collect::<Vec<_>>(), &[]);
     }
-    Ok((params, cell_cols, cell_rows))
-}
-
-fn place_image(
-    term: &SharedTerm,
-    registries: GraphicsRegistries<'_>,
-    geometry: &Arc<Mutex<VersionedPtyGeometry>>,
-    processor: &mut Processor,
-    hold: &SyncHold,
-    placed: kettle_vt::Placed,
-    extractor: &mut Extractor,
-) -> Result<Option<GraphicsEventBatch>, GraphicsAdmissionError> {
-    // Match resize's Term -> geometry lock order. Holding both through the
-    // cursor snapshot and row reservation makes the grid/pixel generation one
-    // atomic observation for image placement.
-    let mut t = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let geometry = geometry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let geometry = geometry.geometry;
-    let (params, cell_cols, cell_rows) = insert_image_at_cursor(
-        &mut t,
-        registries.images,
-        registries.relatives,
-        geometry,
-        placed,
-        extractor,
-    )?;
-    let mut advanced = false;
-    if let Some(params) = params {
-        if let Some(movement) = kitty_cursor_movement(params, cell_cols, cell_rows) {
-            let start = t.grid().cursor.point.line;
-            advance_grid(processor, &mut t, hold, movement.as_bytes());
-            // CUD stops at the bottom margin. Index the remaining rows without
-            // a carriage return, reserving at most one screen for a tall image.
-            let moved = (t.grid().cursor.point.line - start).0 as usize;
-            let down = cell_rows.min(t.screen_lines()).saturating_sub(1);
-            let overflow = down.saturating_sub(moved).min(MAX_IMAGE_LINE_ADVANCE);
-            if overflow > 0 {
-                advance_grid(processor, &mut t, hold, &b"\x1bD".repeat(overflow));
-            }
-            advanced = true;
-        }
-    } else {
-        // Legacy iTerm2/Sixel policy: reserve rows by emitting line breaks.
+    reconcile_named_placement(
+        images,
+        virtuals,
+        relatives,
+        id.map(|id| (id, placement_id)),
+        PlacementForm::Physical,
+    );
+    if params.is_none() {
+        // iTerm2 and Sixel reserve rows after placement.
         let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
-        advance_grid(processor, &mut t, hold, nl.as_bytes());
-        advanced = true;
+        advance_grid(processor, &mut term, context.hold, nl.as_bytes());
+        apply_parsed_graphics(term.take_graphics_events(), context);
     }
-    Ok(advanced.then(|| t.take_graphics_events()))
+    Ok(())
 }
 
 #[cfg(test)]

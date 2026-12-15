@@ -169,25 +169,20 @@ impl SyncGraphicsHarness {
                 );
             }
             Chunk::Image(mut placed) => {
-                let key = placed.id.map(|id| (id, placed.placement_id));
                 let completion = placed.completion.take();
-                let result = place_image(
-                    term, registries, geometry, processor, hold, placed, extractor,
+                let admission = place_image(
+                    term,
+                    geometry,
+                    processor,
+                    placed,
+                    &mut ParseContext {
+                        hold,
+                        active_alternate,
+                        marks,
+                        registries,
+                        extractor,
+                    },
                 );
-                let admission = result.as_ref().map(|_| ()).map_err(|error| *error);
-                if admission.is_ok() {
-                    reconcile_named_placement(
-                        images,
-                        virtuals,
-                        relatives,
-                        key,
-                        PlacementForm::Physical,
-                    );
-                }
-                if let Ok(Some(batch)) = result {
-                    marks.apply_command_mark_events(&batch);
-                    apply_graphics_batch(batch, active_alternate, registries, extractor);
-                }
                 finish_graphics_placement(extractor, proxy, completion, admission);
             }
             Chunk::DeleteImages(delete) => {

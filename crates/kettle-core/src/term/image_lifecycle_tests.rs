@@ -51,7 +51,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
 use kettle_vt::{Chunk, Extractor, PlacementParams};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn image(channel: u8) -> ImageData {
@@ -624,6 +624,64 @@ fn a_second_synchronized_frame_in_one_read_is_not_painted_onto_the_grid() {
 fn kitty_image(id: u32, placement: u32, columns: u32, rows: u32) -> Vec<u8> {
     format!("\x1b_Ga=T,i={id},p={placement},f=32,s=1,v=1,c={columns},r={rows};AQIDBA==\x1b\\")
         .into_bytes()
+}
+
+#[test]
+fn first_kitty_image_starts_after_restored_scrollback() {
+    let mut harness = SyncGraphicsHarness::new();
+    super::seed_restored_content(
+        &mut harness.term.lock().unwrap(),
+        "A\r\nB\r\nC\r\nD\r\n",
+        &Arc::new(AtomicBool::new(false)),
+    );
+    harness.feed(&kitty_image(1, 1, 1, 1));
+    assert_eq!(harness.images.lock().unwrap()[0].abs_line, 4);
+}
+
+#[test]
+fn rejected_kitty_image_does_not_reserve_rows() {
+    let mut harness = SyncGraphicsHarness::new();
+    let images = harness.images.clone();
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = images.lock().unwrap();
+        panic!("poison the image registry");
+    });
+    harness.feed(b"\x1b[4;1H");
+    harness.feed(&kitty_image(1, 1, 1, 3));
+    let term = harness.term.lock().unwrap();
+    assert_eq!(term.grid().history_size(), 0);
+    assert_eq!(term.grid().cursor.point.column, Column(0));
+}
+
+#[test]
+fn kitty_reservation_respects_horizontal_margins() {
+    for (margins, column, width) in [("\x1b[3;6s", 2, 1), ("", 8, 2)] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(format!("\x1b[?69h{margins}\x1b[4;{column}H").as_bytes());
+        harness.feed(&kitty_image(1, 1, width, 3));
+        let top = harness.term.lock().unwrap().grid().history_size() as u64;
+        assert_eq!(harness.images.lock().unwrap()[0].abs_line, top + 3);
+    }
+}
+
+#[test]
+fn kitty_reserves_rows_inside_scrolling_margins() {
+    for margins in ["\x1b[2;4r", "\x1b[2;4r\x1b[?69h\x1b[1;6s"] {
+        for synchronized in [false, true] {
+            let mut harness = SyncGraphicsHarness::new();
+            if synchronized {
+                harness.feed(b"\x1b[?2026h");
+            }
+            harness.feed(format!("{margins}\x1b[4;1HX").as_bytes());
+            harness.feed(&kitty_image(1, 1, 1, 3));
+            if synchronized {
+                harness.feed(b"\x1b[?2026l");
+            }
+            let term = harness.term.lock().unwrap();
+            assert_eq!(term.grid()[Point::new(Line(1), Column(0))].c, 'X');
+            assert_eq!(harness.images.lock().unwrap()[0].abs_line, 1);
+        }
+    }
 }
 
 #[test]

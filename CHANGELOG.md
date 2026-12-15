@@ -48,8 +48,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
-- Successive Kitty images scroll into view instead of overlapping at the
-  bottom of the terminal.
+- Successive Kitty images scroll into view at the bottom of the terminal
+  or a scrolling region.
 - Natural-size Kitty graphics keep sharp edges on fractional cell grids,
   even after scrolling part of an image out of view.
 - Multipage cards keep the initial page number visible in narrow captions
