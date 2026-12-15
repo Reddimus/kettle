@@ -6766,62 +6766,65 @@ impl Renderer {
             }
             buffer.shape_until_scroll(&mut self.font_system, false);
         }
-        let card_palette = self
-            .chrome_colors
-            .completion(theme, self.ui_accent(cfg, theme));
-        let card_primary = resolved_cell_foreground_cached(
-            card_palette.label,
-            card_palette.panel_bg,
-            CellHighlight::None,
-            (false, false),
-            cfg,
-            theme,
-            &mut self.minimum_contrast_cache,
-        );
-        let card_muted_base = if theme.foreground == theme.background {
-            theme.foreground
+        let card_areas: Vec<TextArea> = if self.card_scene.labels.is_empty() {
+            Vec::new()
         } else {
-            self.chrome_colors.muted(theme.foreground, theme.background)
+            let card_palette = self
+                .chrome_colors
+                .completion(theme, self.ui_accent(cfg, theme));
+            let card_primary = resolved_cell_foreground_cached(
+                card_palette.label,
+                card_palette.panel_bg,
+                CellHighlight::None,
+                (false, false),
+                cfg,
+                theme,
+                &mut self.minimum_contrast_cache,
+            );
+            let card_muted_base = if theme.foreground == theme.background {
+                theme.foreground
+            } else {
+                self.chrome_colors.muted(theme.foreground, theme.background)
+            };
+            let card_muted = resolved_cell_foreground_cached(
+                card_muted_base,
+                theme.background,
+                CellHighlight::None,
+                (false, false),
+                cfg,
+                theme,
+                &mut self.minimum_contrast_cache,
+            );
+            self.card_scene
+                .labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let [x, y, width, height] = label.rect;
+                    let ink_width =
+                        display_width(&self.card_label_texts[index]) as f32 * cw * label.scale;
+                    let ink = match label.color {
+                        card_scene::CardLabelColor::Primary => card_primary,
+                        card_scene::CardLabelColor::Muted => card_muted,
+                        card_scene::CardLabelColor::OnDarkScrim => Rgb::new(255, 255, 255),
+                    };
+                    TextArea {
+                        buffer: &self.card_label_buffers[index],
+                        left: x + ((width - ink_width) * 0.5).max(0.0),
+                        top: y + (height - metrics.line_height * label.scale).max(0.0) * 0.5,
+                        scale: label.scale,
+                        bounds: TextBounds {
+                            left: x.ceil() as i32,
+                            top: y.ceil() as i32,
+                            right: (x + width).floor() as i32,
+                            bottom: (y + height).floor() as i32,
+                        },
+                        default_color: GColor::rgb(ink.r, ink.g, ink.b),
+                        custom_glyphs: &[],
+                    }
+                })
+                .collect()
         };
-        let card_muted = resolved_cell_foreground_cached(
-            card_muted_base,
-            theme.background,
-            CellHighlight::None,
-            (false, false),
-            cfg,
-            theme,
-            &mut self.minimum_contrast_cache,
-        );
-        let card_areas: Vec<TextArea> = self
-            .card_scene
-            .labels
-            .iter()
-            .enumerate()
-            .map(|(index, label)| {
-                let [x, y, width, height] = label.rect;
-                let ink_width =
-                    display_width(&self.card_label_texts[index]) as f32 * cw * label.scale;
-                let ink = match label.color {
-                    card_scene::CardLabelColor::Primary => card_primary,
-                    card_scene::CardLabelColor::Muted => card_muted,
-                    card_scene::CardLabelColor::OnDarkScrim => Rgb::new(255, 255, 255),
-                };
-                TextArea {
-                    buffer: &self.card_label_buffers[index],
-                    left: x + ((width - ink_width) * 0.5).max(0.0),
-                    top: y + (height - metrics.line_height * label.scale).max(0.0) * 0.5,
-                    scale: label.scale,
-                    bounds: TextBounds {
-                        left: x.ceil() as i32,
-                        top: y.ceil() as i32,
-                        right: (x + width).floor() as i32,
-                        bottom: (y + height).floor() as i32,
-                    },
-                    default_color: GColor::rgb(ink.r, ink.g, ink.b),
-                    custom_glyphs: &[],
-                }
-            })
-            .collect();
 
         // Skip the whole-viewport glyphon `prepare` when nothing that feeds the
         // text renderers changed this frame. `prepare` re-encodes EVERY visible
