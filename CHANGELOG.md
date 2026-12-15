@@ -47,7 +47,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
-- Natural-size Kitty graphics keep sharp edges on fractional cell grids.
+- Natural-size Kitty graphics keep sharp edges on fractional cell grids,
+  even after scrolling part of an image out of view.
 - Multipage cards label the initial page in scrollback as the thumbnail
   follows page changes. When a page needs a file read, the viewer explains
   how to turn it locally.

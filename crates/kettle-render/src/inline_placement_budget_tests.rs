@@ -1,9 +1,11 @@
 use super::geometry::placement_is_visible;
 use super::{
-    PaneSnapshot, fair_placement_quotas, inline_image_clip, inline_placement_rect,
+    PaneSnapshot, fair_placement_quotas, inline_image_clip, inline_placement_geometry,
     pane_backdrop_rect, pane_grid_origin, placement_viewport_row,
 };
 use kettle_core::{ImageData, Placement};
+
+const CLIP: [f32; 4] = [0.0, 0.0, 1024.0, 768.0];
 
 fn placement_at(abs_line: u64) -> Placement {
     Placement {
@@ -66,8 +68,14 @@ fn kitty_auto_size_keeps_source_pixels_on_a_fractional_grid() {
     placement.kitty_params = Some(Default::default());
     placement.display_cols = 240.0 * 111.0 / 932.0;
     placement.display_rows = 144.0 * 35.0 / 613.0;
-    let rect = |p: &Placement| inline_placement_rect(12.0, 12.0, 0, 8.4, 17.5, p);
+    let rect = |p: &Placement| inline_placement_geometry((12.0, 12.0), 0, (8.4, 17.5), p, CLIP).0;
     assert_eq!(rect(&placement), (12.0, 12.0, 240.0, 144.0));
+    placement.col = 1;
+    assert_eq!(
+        inline_placement_geometry((12.0, 12.0), 1, (8.4, 17.5), &placement, CLIP).0,
+        (20.0, 30.0, 240.0, 144.0)
+    );
+    placement.col = 0;
 
     placement.source_rect = Some(kettle_core::ImageSourceRect {
         x: 10.0,
@@ -85,6 +93,47 @@ fn kitty_auto_size_keeps_source_pixels_on_a_fractional_grid() {
     placement.display_cols = 29.0;
     placement.display_rows = 8.0;
     assert_eq!(rect(&placement), (12.0, 12.0, 29.0 * 8.4, 140.0));
+}
+
+#[test]
+fn kitty_auto_size_keeps_texels_aligned_after_margin_scrolling() {
+    let mut placement = placement_at(0);
+    placement.img = ImageData::new(120, 72, vec![0; 120 * 72 * 4]).unwrap();
+    placement.kitty_params = Some(Default::default());
+    placement.source_crop = Some(kettle_core::ImageSourceCrop {
+        top: 0.09375,
+        bottom: 0.875,
+    });
+    placement.display_cols = 120.0 * 111.0 / 932.0;
+    placement.display_rows = 56.25 * 35.0 / 613.0;
+    let (rect, clip) = inline_placement_geometry((12.0, 12.0), 0, (8.4, 17.5), &placement, CLIP);
+    assert_eq!(rect, (12.0, 11.75, 120.0, 56.25));
+    assert_eq!(clip[1], 12.0);
+}
+
+#[test]
+fn kitty_auto_size_clips_the_last_texel_at_the_scroll_margin() {
+    let mut placement = placement_at(3);
+    placement.img = ImageData::new(120, 64, vec![0; 120 * 64 * 4]).unwrap();
+    placement.kitty_params = Some(Default::default());
+    placement.display_rows = 3.0;
+    placement.source_crop = Some(kettle_core::ImageSourceCrop {
+        top: 0.0,
+        bottom: 3.0 * 613.0 / 35.0 / 64.0,
+    });
+    let ((x, y, width, height), clip) =
+        inline_placement_geometry((12.0, 12.0), 3, (8.4, 17.5), &placement, CLIP);
+    let instance = super::imgpipe::ImageItem::placement(
+        [x, y, width, height],
+        placement.img,
+        placement.source_rect,
+        placement.source_crop,
+        clip,
+    )
+    .instance()
+    .unwrap();
+    assert_eq!(instance.pos[1] + instance.size[1], 117.0);
+    assert_eq!(instance.uv_size[1] * 64.0, instance.size[1]);
 }
 
 #[test]
@@ -107,7 +156,7 @@ fn kitty_offsets_and_fractional_extent_reach_the_gpu_destination() {
         z: 0,
     };
     assert_eq!(
-        inline_placement_rect(100.0, 200.0, 2, 10.0, 20.0, &placement),
+        inline_placement_geometry((100.0, 200.0), 2, (10.0, 20.0), &placement, CLIP).0,
         (132.5, 250.0, 27.5, 30.0)
     );
 }
@@ -200,7 +249,7 @@ fn relative_image_offset_keeps_a_fragment_visible_above_the_viewport() {
         "visible lower half of relative image was culled"
     );
     assert_eq!(
-        inline_placement_rect(0.0, 0.0, -1, 10.0, 20.0, &child),
+        inline_placement_geometry((0.0, 0.0), -1, (10.0, 20.0), &child, CLIP).0,
         (0.0, -10.0, 10.0, 20.0)
     );
     child.y_offset_cells = 0.0;

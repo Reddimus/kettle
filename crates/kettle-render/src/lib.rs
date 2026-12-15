@@ -109,7 +109,7 @@ use fonts::{font_features, load_bundled_font, measure_cell};
 use geometry::{
     MACOS_WINDOW_CORNER_RADIUS_POINTS, OUTLINE_BOTTOM_LEFT, OUTLINE_BOTTOM_RIGHT,
     background_image_rect, cell_locked_pen_x, centered_text_origin, fair_placement_quotas,
-    ime_preedit_rect, inline_image_clip, inline_placement_rect, live_surface_dimensions,
+    ime_preedit_rect, inline_image_clip, inline_placement_geometry, live_surface_dimensions,
     pane_backdrop_rect, pane_bottom_window_corner_mask, pane_titlebar_rect,
     placement_intersects_clip, placement_viewport_row, rect_covers_surface, rects_overlap,
     row_thumb_floor, selection_row_span, visible_selection_rows,
@@ -2308,16 +2308,16 @@ impl Renderer {
                     let Some(row) = placement_viewport_row(pv.snap, p) else {
                         return;
                     };
-                    let (image_x, image_y, image_width, image_height) =
-                        inline_placement_rect(grid_origin.0, grid_origin.1, row, cw, ch, p);
+                    let ((x, y, width, height), clip) =
+                        inline_placement_geometry(grid_origin, row, (cw, ch), p, image_clip);
                     // Placements shift below the titlebar so a Kitty/Sixel
                     // image at row zero cannot overlap the pane chrome.
                     img_items.push(imgpipe::ImageItem::placement(
-                        [image_x, image_y, image_width, image_height],
+                        [x, y, width, height],
                         p.img.clone(),
                         p.source_rect,
                         p.source_crop,
-                        image_clip,
+                        clip,
                     ));
                 };
                 if quota > 1 {
