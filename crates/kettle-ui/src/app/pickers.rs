@@ -931,12 +931,18 @@ pub(super) fn collect_window_search_hits(
                 if snippet.trim().is_empty() {
                     continue;
                 }
+                let row = kettle_core::Line(span.start.line);
+                let complete_line = span.start.line == span.end.line
+                    && (span.start.line == top_line || !grid.row_end(row - 1).wraps)
+                    && !grid.row_end(row).wraps
+                    && line_buf.trim_end() == snippet;
                 hits.push(GlobalSearchHit {
                     tab_idx,
                     pane_id,
                     span,
                     history,
                     columns: cols,
+                    complete_line,
                     location: location.clone(),
                     snippet,
                     match_bytes,
@@ -977,13 +983,17 @@ pub(super) fn global_search_anchor(
     .ok()??;
     let mut term = pane.term.term.lock().ok()?;
     if term.columns() != hit.columns {
-        // Reflow renumbers rows. Only carry an occurrence that is unique
-        // in both lists, even if the pane moved when it gained focus.
+        // A wrapped suffix can move to another logical line on reflow.
+        // Only carry a complete line unique in both lists.
         drop(term);
+        if !hit.complete_line {
+            return None;
+        }
         let same = |other: &GlobalSearchHit| {
             other.pane_id == hit.pane_id
                 && other.snippet == hit.snippet
                 && other.match_bytes == hit.match_bytes
+                && other.span.start.column == hit.span.start.column
         };
         if previous.iter().filter(|other| same(other)).count() != 1 {
             return None;
@@ -992,7 +1002,7 @@ pub(super) fn global_search_anchor(
             collect_window_search_hits(&ws.mux, ws.search.query(), ws.search.case_mode, tr);
         let mut candidates = refreshed.into_iter().filter(same);
         let selected = candidates.next()?;
-        if candidates.next().is_some() {
+        if !selected.complete_line || candidates.next().is_some() {
             return None;
         }
         hit = selected;
@@ -1001,8 +1011,13 @@ pub(super) fn global_search_anchor(
     if term.columns() != hit.columns {
         return None;
     }
-    let (span, _) =
-        kettle_core::search::anchor_span_after_output(&mut compiled, &term, hit.span, hit.history)?;
+    let (span, _) = kettle_core::search::anchor_span_with_budget(
+        &mut compiled,
+        &term,
+        hit.span,
+        hit.history,
+        MAX_GLOBAL_SEARCH_BATCHES_PER_PANE,
+    )?;
     let current = term.grid().display_offset();
     let wanted = kettle_core::search::reveal_offset(
         span.start.line,

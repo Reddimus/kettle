@@ -1307,6 +1307,7 @@ pub(crate) struct GlobalSearchHit {
     pub(crate) span: kettle_core::SearchSpan,
     pub(crate) history: (bool, u64, u64),
     pub(crate) columns: usize,
+    pub(crate) complete_line: bool,
     pub(crate) location: String,
     pub(crate) snippet: String,
     pub(crate) match_bytes: std::ops::Range<usize>,

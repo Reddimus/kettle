@@ -295,10 +295,11 @@ in **Settings → Search**. Changes made from either surface persist to the conf
 To search other panes, press `Ctrl+Alt+Shift+F` or `Cmd+Shift+F` on macOS
 (**Find Across Panes & Tabs**). It carries over the open search bar's text
 and looks for it literally in the current window, starting with this pane
-and tab. Choose a row and press `Enter` to jump there. The picker checks
-recent output (about 2,000 rows per pane, less for long lines) and lists
-up to 16 results per pane and 64 overall. Use the search bar in one pane
-for older history or a regex.
+and tab. Choose a row and press `Enter` to jump there. If output changes
+or a resize makes the match ambiguous, choose again from the refreshed
+results. The picker checks recent output (about 2,000 rows per pane, less
+for long lines) and lists up to 16 results per pane and 64 overall.
+Use the search bar in one pane for older history or a regex.
 
 Patterns use Rust regex syntax through `regex-automata`'s meta engine and are
 limited to **4096 UTF-8 bytes**. A pattern that **fails to parse** is retried as

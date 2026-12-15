@@ -21,6 +21,18 @@ fn reverse_scan_resumes_inside_one_dense_wrapped_line() {
     feed(&mux, pane, &"a".repeat(9000));
     let hits = find(&mux, "a");
     assert_eq!(hits.first().map(|hit| hit.span.start.column), Some(99));
+    let mut ws = WindowState::new(1, mux);
+    ws.search.open = true;
+    ws.search.target_pane = Some(pane);
+    ws.search.regex = false;
+    ws.search.editor.insert("a", 1024);
+    ws.search.note_edit(std::time::Instant::now());
+    ws.search.anchor = global_search_anchor(&ws, &hits, hits[0].clone(), &EN);
+    assert_eq!(ws.search.anchor, Some(hits[0].span.start));
+    for _ in 0..4 {
+        App::update_search_for_pane(&mut ws, pane, 0);
+    }
+    assert_eq!(ws.search.focused, Some(hits[0].span));
 }
 
 #[test]
@@ -133,6 +145,28 @@ fn prioritizing_the_focused_split_preserves_its_pane_number() {
     let hits = find(&mux, "needle");
     assert_eq!((hits[0].pane_id, hits[0].location.as_str()), (second, "#2"));
     assert_eq!((hits[1].pane_id, hits[1].location.as_str()), (first, "#1"));
+}
+
+#[test]
+fn reflow_does_not_transfer_a_wrapped_suffix_to_another_line() {
+    let mut mux = Mux::new();
+    let pane = spawn_test_pane(&mut mux, None);
+    feed(
+        &mux,
+        pane,
+        &format!("{}needle\r\n{}needle", "x".repeat(100), "x".repeat(60)),
+    );
+    let hits = find(&mux, "needle");
+    let hit = hits.iter().find(|hit| hit.snippet == "needle").unwrap();
+    let mut ws = WindowState::new(1, mux);
+    ws.search.editor.insert("needle", 1024);
+    ws.mux.panes[&pane]
+        .term
+        .term
+        .lock()
+        .unwrap()
+        .resize(kettle_core::term::TermSize::new(60, 24));
+    assert!(global_search_anchor(&ws, &hits, hit.clone(), &EN).is_none());
 }
 
 #[test]
