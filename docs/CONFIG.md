@@ -254,17 +254,18 @@ path.
 **What is read.** Only when `ssh-config-hosts` is on (the default), and only
 when the launcher opens: `$HOME/.ssh/config`, or `%USERPROFILE%\.ssh\config`
 on Windows (a Git Bash `HOME` is ignored there). Kettle never writes that file.
-Only `Host` lines are parsed, and only literal aliases made of ASCII letters,
-digits and `. _ ~ + : -` that do not start with `-` are kept. Patterns (`*`,
+Kettle keeps literal `Host` aliases made of ASCII letters,
+digits and `. _ ~ + : -` that do not start with `-`. Patterns (`*`,
 `?`, `!`, `,`), quoted names with spaces, aliases containing `@`, and
-non-ASCII aliases are skipped. `Match` blocks contribute nothing, and `Include`
-is not followed, so hosts kept in `~/.ssh/config.d/*` do not appear (you can
-still type them). An alias equal to an `ssh-host` name or target, ignoring
+non-ASCII aliases are skipped. Kettle follows `Include` at file scope, under
+`Host *` or under `Match all`. It skips conditional includes. Relative paths
+start at the SSH config directory, and `~/` starts at your home directory. An alias equal to an `ssh-host` name or target, ignoring
 case, is shown once, as the `ssh-host` row; aliases that differ only in case
 are one alias.
 
-**Bounds and permissions.** At most 256 KiB of the file is read; a longer file
-is parsed up to its last complete line within that prefix. At most 256 aliases
+**Bounds and permissions.** The launcher follows up to 32 included files,
+four levels deep, and scans up to 2,048 directory entries for globs. Across
+all files it reads up to 256 KiB, stopping at a complete line. At most 256 aliases
 of at most 255 bytes each are kept. The file is opened the way Kettle opens its
 own config: a symlinked dotfile is followed only through trusted folders, and
 the file is skipped if anyone other than you, root or an administrator can
