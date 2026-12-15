@@ -2294,6 +2294,9 @@ context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane
 [messages.media_lane_notice_render_failed]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer when rendering the item again (for another background) failed; the old picture stays."
 
+[messages.media_lane_notice_page_input]
+context = "crates/kettle-ui/src/app/preview.rs page_preview shows this hint when changing pages requires the user to act directly in the viewer or preview lane."
+
 [messages.media_lane_notice_changed]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer when the file the item came from changed since it was shown, so it was not rendered again from the new contents."
 

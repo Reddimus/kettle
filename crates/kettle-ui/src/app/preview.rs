@@ -1471,7 +1471,7 @@ impl App {
             panel.notice = Some(if changed {
                 crate::window_state::LaneNotice::Changed
             } else {
-                crate::window_state::LaneNotice::RenderFailed
+                crate::window_state::LaneNotice::PageInput
             });
             return self.lanes_changed(ws, false);
         }

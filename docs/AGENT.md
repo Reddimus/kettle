@@ -639,8 +639,9 @@ a lane holds the keyboard (`focus_preview`), `send_keys` and `send_text` to any
 pane in that window answer `busy` and write nothing; use `dispatch_ui_key` for
 viewer and lane keys (`escape` closes the viewer). `perform_action` takes
 `preview_zoom_in`, `preview_zoom_out` and `preview_fit` for the focused pane's
-lane. No file is read again while Kettle handles a control request, so a
-control client cannot start a video or silent preview (`video_play`,
+lane. Kettle never rereads a file for a control request. When turning a page
+requires a file read, use the page buttons or keyboard directly in Kettle.
+A control client cannot start a video or silent preview (`video_play`,
 `preview_play`) or seek one, and may mute a video (`video_mute`) but never
 unmute it. With `video-preview-hover` on and motion allowed (`reduce-motion`),
 only the real pointer resting on a lane loops its silent preview.
@@ -774,11 +775,12 @@ descriptions, so Codex shows media when asked ("show it in Kettle", or naming
 
 ### Inline cards
 
-A card is a block of placeholder cells printed in the pane, over which Kettle
-paints the item; clicking it opens the item. Kettle builds the card: a quarter
-of the pane's lines (three to eight), as wide as the item's shape allows, and a
-caption of the file's sanitized name, kind and size (kind and size alone for
-bytes; a title never reaches a card). Windows has no cards.
+Kettle paints a clickable thumbnail over placeholder cells in the pane. It
+uses a quarter of the pane's lines (three to eight) and preserves the item's
+shape. The caption gives the kind, size and sanitized filename when available.
+It omits the sender's title. As you turn pages, the thumbnail follows along
+and the printed caption keeps the initial page number and size. Windows has
+no cards.
 
 A card takes a primary press and its release before anything else in the
 window except open dialogs and lanes, and opens its item when the release lands

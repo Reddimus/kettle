@@ -127,11 +127,7 @@ pub(crate) fn inline_card_canvas(
     }
 }
 
-/// What a card says under it: the file's name, when it came from a file, and
-/// what Kettle made of it (a video's own size and length, a document's page
-/// of how many, a file's size when Kettle drew nothing of it), on one line
-/// no wider than `columns`. Nothing else the sender sent, such as a title,
-/// reaches a caption.
+// The thumbnail follows page changes, but the caption stays in scrollback.
 pub(crate) fn card_caption(
     name: Option<&str>,
     kind: impl Into<super::ItemKind>,
@@ -164,7 +160,11 @@ pub(crate) fn card_caption(
         (None, None) => format!("{} {width}x{height}", caption_kind(kind)),
     };
     if let Some(page) = page.filter(|page| page.count > 1) {
-        detail.push_str(&format!(" {}/{}", u64::from(page.index) + 1, page.count));
+        detail.push_str(&format!(
+            " (initial page {}/{})",
+            u64::from(page.index) + 1,
+            page.count
+        ));
     }
     let caption = match name.map(caption_name).filter(|name| !name.is_empty()) {
         Some(name) => {
@@ -472,8 +472,6 @@ mod tests {
             card_caption(None, MediaKind::Markdown, (640, 480), None, None, 80),
             "markdown diagrams only 640x480"
         );
-        // A document of several pages says which page of how many; one
-        // page says nothing more.
         let page = |index, count| Some(kettle_media::PageOf { index, count });
         assert_eq!(
             card_caption(
@@ -484,7 +482,7 @@ mod tests {
                 page(2, 12),
                 80
             ),
-            "report.pdf - pdf 816x1056 3/12"
+            "report.pdf - pdf 816x1056 (initial page 3/12)"
         );
         assert_eq!(
             card_caption(None, MediaKind::Pdf, (816, 1056), None, page(0, 1), 80),

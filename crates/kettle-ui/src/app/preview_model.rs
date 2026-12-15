@@ -598,6 +598,7 @@ pub(super) fn lane_notice_text(
         N::RenderingPage => T::MediaLaneNoticeRenderingPage,
         N::RenderingDocumentPage => T::MediaLaneNoticeRenderingDocumentPage,
         N::RenderFailed => T::MediaLaneNoticeRenderFailed,
+        N::PageInput => T::MediaLaneNoticePageInput,
         N::Changed => T::MediaLaneNoticeChanged,
         N::AnimationFailed => T::MediaLaneNoticeAnimationFailed,
         N::AnimationBusy => T::MediaLaneNoticeAnimationBusy,
