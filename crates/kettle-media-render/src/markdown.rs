@@ -239,12 +239,14 @@ fn without_front_matter(source: &str) -> &str {
 fn yaml_block_scalar(value: &str) -> bool {
     // A tag and an anchor may precede the indicator, in either order.
     let mut value = value.trim_start();
-    for _ in 0..2 {
-        let Some((property, rest)) = value.split_once(char::is_whitespace) else {
-            break;
-        };
-        if !(property.starts_with('!') || property.starts_with('&') && property.len() > 1) {
-            break;
+    let (mut tag, mut anchor) = (false, false);
+    while let Some((property, rest)) = value.split_once(char::is_whitespace) {
+        let plain = !property.contains(['[', ']', '{', '}', ',']);
+        match property.as_bytes() {
+            [b'!', b'<', _, .., b'>'] if !tag => tag = true,
+            [b'!', ..] if !tag && plain => tag = true,
+            [b'&', _, ..] if !anchor && plain => anchor = true,
+            _ => break,
         }
         value = rest.trim_start();
     }
@@ -547,10 +549,17 @@ mod tests {
         assert_eq!(pages_of("").unwrap(), Vec::<String>::new());
         let section = "---\n# Links\n[Guide](https://example.com)\n\n  ~~~mermaid\n  flowchart LR\n  A --> B\n  ~~~\n---\n\n# Notes\n\nBody.";
         assert_eq!(pages_of(section).unwrap(), ["flowchart LR\nA --> B\n"]);
-        for label in ["Info: [Guide]", "Info: > [Guide]"] {
+        for label in [
+            "Info: [Guide](https://example.com)",
+            "Info: > [Guide](https://example.com)",
+            "Info: ![Guide](guide.png) |",
+            "Info: !one,two |",
+            "Info: &one &two |",
+            "Info: !one !two |",
+        ] {
             for prefix in ["  ", "  > ", "  > > "] {
                 let labeled = section
-                    .replace("[Guide]", label)
+                    .replace("[Guide](https://example.com)", label)
                     .replace("\n  ", &format!("\n{prefix}"));
                 assert_eq!(pages_of(&labeled).unwrap(), ["flowchart LR\nA --> B\n"]);
             }
@@ -561,6 +570,8 @@ mod tests {
             "|2-",
             ">+2",
             "&example |",
+            "!!str |",
+            "!<tag:yaml.org,2002:str> |",
             "!!str &example >-",
             "&example !!str |2",
         ] {
