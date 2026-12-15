@@ -116,6 +116,13 @@ impl SyncGraphicsHarness {
             hold,
             graphics_only,
         } = self;
+        let registries = GraphicsRegistries {
+            inactive,
+            images,
+            virtuals,
+            anims,
+            relatives,
+        };
         extractor.feed_with(bytes, |extractor, chunk| match chunk {
             Chunk::GraphicsReply(reply) => send_graphics_reply(proxy, reply),
             Chunk::Pass(bytes) => {
@@ -123,13 +130,7 @@ impl SyncGraphicsHarness {
                     hold,
                     active_alternate,
                     marks,
-                    registries: GraphicsRegistries {
-                        inactive,
-                        images,
-                        virtuals,
-                        anims,
-                        relatives,
-                    },
+                    registries,
                     extractor,
                 };
                 advance_terminal_bytes(processor, term, &bytes, &mut context);
@@ -171,7 +172,7 @@ impl SyncGraphicsHarness {
                 let key = placed.id.map(|id| (id, placed.placement_id));
                 let completion = placed.completion.take();
                 let result = place_image(
-                    term, images, relatives, geometry, processor, placed, extractor,
+                    term, registries, geometry, processor, hold, placed, extractor,
                 );
                 let admission = result.as_ref().map(|_| ()).map_err(|error| *error);
                 if admission.is_ok() {
@@ -185,18 +186,7 @@ impl SyncGraphicsHarness {
                 }
                 if let Ok(Some(batch)) = result {
                     marks.apply_command_mark_events(&batch);
-                    apply_graphics_batch(
-                        batch,
-                        active_alternate,
-                        GraphicsRegistries {
-                            inactive,
-                            images,
-                            virtuals,
-                            anims,
-                            relatives,
-                        },
-                        extractor,
-                    );
+                    apply_graphics_batch(batch, active_alternate, registries, extractor);
                 }
                 finish_graphics_placement(extractor, proxy, completion, admission);
             }

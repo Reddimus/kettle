@@ -3172,6 +3172,20 @@ struct AdvanceOutcome {
     graphics_touched: bool,
 }
 
+// Image placement can scroll a region even when the read contains no text.
+fn advance_grid(
+    processor: &mut Processor,
+    term: &mut Term<EventProxy>,
+    hold: &SyncHold,
+    bytes: &[u8],
+) {
+    if hold.take_end_request() {
+        processor.stop_sync(term);
+    }
+    processor.advance(term, bytes);
+    hold.commit(processor.sync_timeout().sync_timeout().is_some());
+}
+
 /// Advance terminal bytes, then mirror what they committed in the graphics
 /// registries. A synchronized update is parsed like any other output; only
 /// the pane's frame waits for it to end.
@@ -3205,15 +3219,7 @@ fn advance_terminal_bytes_with_commit_hook(
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
         }
-        // A resize ends the open update before anything after it is parsed.
-        if context.hold.take_end_request() {
-            processor.stop_sync(&mut *term);
-        }
-        processor.advance(&mut *term, bytes);
-        // Under the lock, so a frame captured after it sees the matching grid.
-        context
-            .hold
-            .commit(processor.sync_timeout().sync_timeout().is_some());
+        advance_grid(processor, &mut term, context.hold, bytes);
         let key = (
             term.mode()
                 .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
@@ -7202,6 +7208,13 @@ impl Terminal {
                                             observed_reflow_generation = generation;
                                         }
                                     }
+                                    let registries = GraphicsRegistries {
+                                        inactive: &inactive_graphics,
+                                        images: &images,
+                                        virtuals: &virtuals,
+                                        anims: &anims,
+                                        relatives: &relatives,
+                                    };
                                     let chunk = match chunk {
                                         ChunkRef::Raw(_) => return,
                                         ChunkRef::Pass(bytes) | ChunkRef::Terminal(bytes) => {
@@ -7209,13 +7222,7 @@ impl Terminal {
                                                 hold: &sync_hold_reader,
                                                 active_alternate: &mut active_alternate,
                                                 marks: &command_mark_feed,
-                                                registries: GraphicsRegistries {
-                                                    inactive: &inactive_graphics,
-                                                    images: &images,
-                                                    virtuals: &virtuals,
-                                                    anims: &anims,
-                                                    relatives: &relatives,
-                                                },
+                                                registries,
                                                 extractor,
                                             };
                                             let outcome = advance_terminal_bytes(
@@ -7262,10 +7269,10 @@ impl Terminal {
                                             let completion = placed.completion.take();
                                             let result = place_image(
                                                 &term,
-                                                &images,
-                                                &relatives,
+                                                registries,
                                                 &shared_geometry,
                                                 &mut processor,
+                                                &sync_hold_reader,
                                                 placed,
                                                 extractor,
                                             );
@@ -7285,13 +7292,7 @@ impl Terminal {
                                                 apply_graphics_batch(
                                                     batch,
                                                     &mut active_alternate,
-                                                    GraphicsRegistries {
-                                                        inactive: &inactive_graphics,
-                                                        images: &images,
-                                                        virtuals: &virtuals,
-                                                        anims: &anims,
-                                                        relatives: &relatives,
-                                                    },
+                                                    registries,
                                                     extractor,
                                                 );
                                             }
@@ -11588,10 +11589,10 @@ fn insert_image_at_cursor(
 
 fn place_image(
     term: &SharedTerm,
-    images: &Images,
-    relatives: &Relatives,
+    registries: GraphicsRegistries<'_>,
     geometry: &Arc<Mutex<VersionedPtyGeometry>>,
     processor: &mut Processor,
+    hold: &SyncHold,
     placed: kettle_vt::Placed,
     extractor: &mut Extractor,
 ) -> Result<Option<GraphicsEventBatch>, GraphicsAdmissionError> {
@@ -11603,18 +11604,24 @@ fn place_image(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let geometry = geometry.geometry;
-    let (params, cell_cols, cell_rows) =
-        insert_image_at_cursor(&mut t, images, relatives, geometry, placed, extractor)?;
+    let (params, cell_cols, cell_rows) = insert_image_at_cursor(
+        &mut t,
+        registries.images,
+        registries.relatives,
+        geometry,
+        placed,
+        extractor,
+    )?;
     let mut advanced = false;
     if let Some(params) = params {
         if let Some(movement) = kitty_cursor_movement(params, cell_cols, cell_rows) {
-            processor.advance(&mut *t, movement.as_bytes());
+            advance_grid(processor, &mut t, hold, movement.as_bytes());
             advanced = true;
         }
     } else {
         // Legacy iTerm2/Sixel policy: reserve rows by emitting line breaks.
         let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
-        processor.advance(&mut *t, nl.as_bytes());
+        advance_grid(processor, &mut t, hold, nl.as_bytes());
         advanced = true;
     }
     Ok(advanced.then(|| t.take_graphics_events()))

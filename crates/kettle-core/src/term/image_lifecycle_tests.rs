@@ -114,7 +114,10 @@ fn ordinary_reply_bytes(harness: &SyncGraphicsHarness) -> Vec<String> {
 fn sixel_reserves_whole_cells_but_draws_only_the_raster() {
     let mut pane = SyncGraphicsHarness::sized(20, 12, TermConfig::default(), true);
     pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 12, 192, 216);
-    pane.feed(b"\x1bPq#0;2;100;0;0#0!12~\x1b\\X");
+    let before = pane.hold.generation();
+    pane.feed(b"\x1bPq#0;2;100;0;0#0!12~\x1b\\");
+    assert_ne!(pane.hold.generation(), before);
+    pane.feed(b"X");
     let images = pane.images.lock().unwrap();
     let placed = &images[0];
     assert_eq!((placed.cell_cols, placed.cell_rows), (2, 1));
@@ -161,31 +164,13 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
             let osc = format!("\x1b]1337;File=inline=1;{args}:{png}\x07");
             if synchronized {
                 pane.feed(b"\x1b[?2026h");
-                pane.feed(osc.as_bytes());
+            }
+            let before = pane.hold.generation();
+            pane.feed(osc.as_bytes());
+            assert_ne!(pane.hold.generation(), before);
+            assert_eq!(pane.hold.is_held(), synchronized);
+            if synchronized {
                 pane.feed(b"\x1b[?2026l");
-            } else {
-                let placed = pane
-                    .extractor
-                    .feed(osc.as_bytes())
-                    .into_iter()
-                    .find_map(|chunk| {
-                        if let Chunk::Image(placed) = chunk {
-                            Some(placed)
-                        } else {
-                            None
-                        }
-                    })
-                    .expect("OSC image");
-                super::place_image(
-                    &pane.term,
-                    &pane.images,
-                    &pane.relatives,
-                    &pane.geometry,
-                    &mut pane.processor,
-                    placed,
-                    &mut pane.extractor,
-                )
-                .unwrap();
             }
             let images = pane.images.lock().unwrap();
             let [placed] = images.as_slice() else {
