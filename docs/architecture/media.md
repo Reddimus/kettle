@@ -214,9 +214,9 @@ poster pixels together. Opening an ordinary window starts no media worker.
   search and copy; four-mark Kitty placeholders keep their meaning.
 - `kettle-render` collects complete marks apart from the terminal cell copy,
   recognises a registered footprint and paints the card. Accepted cells hide
-  raw placeholder ink, decoration and the cursor. An unregistered cluster gets
-  a fallback glyph, and a registered one with incomplete context (a card
-  partly scrolled out of a full-screen program) draws blank.
+  raw placeholder ink, decoration and the cursor. Adjacent unregistered
+  placeholders share one fallback glyph on a faint backdrop. A registered
+  card with incomplete context, such as a partly scrolled card, draws blank.
 - A card shows once per pane. When its text is printed again (a replayed
   transcript, a reprint after resize), only the lowest complete copy in the
   captured band is accepted.
@@ -256,6 +256,13 @@ grant no other user or group write access, and only when the passwd database
 can be enumerated exhaustively: every `passwd:` NSS source must be `files`,
 `systemd`, `altfiles` or `extrausers`, and anything else refuses the
 exception. This is owner-enabled local provenance, not vendor authentication.
+
+Process ancestry identifies a pane's descendants. Its PTY identifies the
+terminal they share. Neither establishes which executable the user launched,
+and a pane-wide token would be shared by unrelated programs in the pane.
+A detached daemon may have no pane at all. Keep those sessions on the shelf.
+[Wrappers](../AGENT.md#wrapping-your-own-claude-or-codex-function) can
+invoke the checked launcher without changing command lookup order.
 
 Rendering keeps a launch witness and rechecks it before registering a card.
 Hook pickup consumes its permit before checking the current parent and pane

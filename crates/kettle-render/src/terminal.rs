@@ -1163,7 +1163,9 @@ impl Renderer {
             } else {
                 color::resolve(raw_fg, theme, term_colors)
             };
-            let bg = if owned_cell {
+            let bg = if matches!(card_cell, inline_cards::CardCell::Inactive { .. }) {
+                crate::theme::solid_blend(theme.foreground, theme.background, 6)
+            } else if owned_cell {
                 theme.background
             } else {
                 color::resolve(raw_bg, theme, term_colors)
@@ -1332,10 +1334,12 @@ impl Renderer {
             }
             if matches!(
                 card_cell,
-                inline_cards::CardCell::Neutral | inline_cards::CardCell::Unknown
+                inline_cards::CardCell::Neutral
+                    | inline_cards::CardCell::Unknown
+                    | inline_cards::CardCell::Inactive { .. }
             ) {
                 let backdrop = match highlight {
-                    CellHighlight::None => theme.background,
+                    CellHighlight::None => bg,
                     _ => cell_background,
                 };
                 if let Some(clip) = fallback_clip {
@@ -2198,7 +2202,9 @@ impl Renderer {
             };
             let on_card_fallback = matches!(
                 card_frame.cell_at(snap, cp.line.0, cp.column.0),
-                inline_cards::CardCell::Neutral | inline_cards::CardCell::Unknown
+                inline_cards::CardCell::Neutral
+                    | inline_cards::CardCell::Unknown
+                    | inline_cards::CardCell::Inactive { .. }
             );
             let cursor_quads = if on_card_fallback {
                 card_cursors

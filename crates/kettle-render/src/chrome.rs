@@ -372,7 +372,7 @@ impl Colors {
         resolved
     }
 
-    fn resolve(&mut self, fg: Rgb, bg: Rgb, minimum: f64) -> Rgb {
+    pub(crate) fn resolve(&mut self, fg: Rgb, bg: Rgb, minimum: f64) -> Rgb {
         self.cache.resolve(fg, bg, minimum)
     }
 

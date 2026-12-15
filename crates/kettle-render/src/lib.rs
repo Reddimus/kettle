@@ -6768,7 +6768,9 @@ impl Renderer {
         for (index, label) in self.card_scene.labels.iter().enumerate() {
             let [_, _, width, height] = label.rect;
             let scale = label.scale;
-            let columns = (width / (cw * scale).max(1.0)).floor().max(1.0) as usize;
+            // Guard against IEEE-754 rounding (e.g., 5.9999995 -> 6) so exact
+            // 6-column gutter labels like "Kettle" never truncate to "Kett…".
+            let columns = (width / (cw * scale).max(1.0) + 1e-3).floor().max(1.0) as usize;
             let text = fit_single_line_label(&label.text(), columns);
             let buffer = &mut self.card_label_buffers[index];
             buffer.set_metrics(metrics);

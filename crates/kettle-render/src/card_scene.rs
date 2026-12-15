@@ -297,9 +297,8 @@ impl CardScene {
                 block.column as f32 * cw,
                 rect[3],
             ];
-            // Codex leaves a four-column gutter and Claude Code five; the
-            // longest name, "Kettle" or "Claude", is six letters.
-            let label_scale = (block.column as f32 / 6.0).clamp(0.6, 0.8);
+            // Fit each name independently in the four or five terminal columns.
+            let gutter_pad = scale.round().min(badge[2] * 0.05);
             if let Some(badge) = intersect(badge, geometry.clip) {
                 self.decoration
                     .push(quad(badge, colors.gutter_background, 1.0));
@@ -312,13 +311,19 @@ impl CardScene {
                     }
                     if let Some(label) = intersect(
                         [
-                            badge[0],
+                            badge[0] + gutter_pad,
                             badge[1] + row as f32 * ch,
-                            badge[2],
+                            (badge[2] - 2.0 * gutter_pad).max(0.0),
                             ch.min(badge[3]),
                         ],
                         geometry.clip,
                     ) {
+                        let columns = if row == 0 {
+                            "Kettle".len()
+                        } else {
+                            block.harness.name().len()
+                        };
+                        let label_scale = (label[2] / (columns as f32 * cw)).clamp(0.45, 0.9);
                         self.labels.push(CardLabel {
                             rect: label,
                             kind,
@@ -781,6 +786,10 @@ mod tests {
             .collect();
         assert_eq!(gutter.len(), 2);
         for label in gutter {
+            assert!(label.scale >= 0.625);
+            if matches!(label.kind, CardLabelKind::Harness(_)) {
+                assert!(label.scale >= 0.75);
+            }
             let needed = label.text().chars().count() as f32 * cw * label.scale;
             assert!(
                 needed <= label.rect[2] + 0.01,
@@ -811,12 +820,12 @@ mod tests {
         );
         assert_eq!(scene.labels.len(), 3);
         assert_eq!(scene.labels[0].kind, CardLabelKind::Brand);
-        assert_eq!(scene.labels[0].rect, [0.0, 16.0, 40.0, 16.0]);
+        assert_eq!(scene.labels[0].rect, [1.0, 16.0, 38.0, 16.0]);
         assert_eq!(
             scene.labels[1].kind,
             CardLabelKind::Harness(crate::CardHarness::ClaudeHook)
         );
-        assert_eq!(scene.labels[1].rect, [0.0, 32.0, 40.0, 16.0]);
+        assert_eq!(scene.labels[1].rect, [1.0, 32.0, 38.0, 16.0]);
         assert_eq!(scene.labels[2].kind, CardLabelKind::Pending);
         assert_eq!(scene.labels[2].rect, [41.0, 48.0, 94.0, 16.0]);
         assert_eq!(scene.base.len(), 4);
@@ -1269,7 +1278,7 @@ mod tests {
                 .unwrap_or_else(|| {
                     panic!("visible card lost Kettle badge at line {line} for {state:?}")
                 });
-            assert_eq!(brand.rect, [0.0, y, 40.0, 16.0]);
+            assert_eq!(brand.rect, [1.0, y, 38.0, 16.0]);
             let kind = if state == CardBadgeState::Pending {
                 CardLabelKind::Pending
             } else {
