@@ -74,6 +74,8 @@ condensed to user-visible changes; for the full original notes, run
     `rcs` or trailing `#` comments in `/etc/zshenv`, and appear in the macOS
     Edit menu (`Cmd+Up` / `Cmd+Down`).
   - `Shift+Home`, `Shift+End`, and `Select All` now honor `copy-on-select`.
+  - On macOS, `kettle ctl send_mouse` honors Option-drag for rectangular
+    selections and Shift-click to extend them.
   - SSH Launcher now follows bounded, unconditional `~/.ssh/config` `Include` directives
     (tilde, relative, and glob patterns with cycle/depth guards) and surfaces a
     clear status message when `~/.ssh/config` is skipped for permissions or

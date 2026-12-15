@@ -2267,8 +2267,9 @@ impl App {
                 }
             }
         }
-        let event_mods = if req.params.get("mods").is_some() {
-            match parse_ctl_mods(req.params.get("mods")) {
+        let mods = req.params.get("mods");
+        let event_mods = if mods.is_some() {
+            match parse_ctl_mods(mods) {
                 Ok(mods) => mods,
                 Err(error) => return Response::err(req.id, ec::BAD_PARAMS, error),
             }
@@ -2293,6 +2294,9 @@ impl App {
         // Synthetic modifiers apply only to this control event; real winit
         // modifier state resumes immediately afterward.
         let previous_mods = std::mem::replace(&mut ws.mods, event_mods);
+        // Selection reads physical Option even when typing masks it.
+        #[cfg(target_os = "macos")]
+        let previous_raw_mods = mods.map(|_| std::mem::replace(&mut ws.macos_raw_mods, event_mods));
         let mut handled = true;
         match event.as_str() {
             "move" => {
@@ -2320,6 +2324,10 @@ impl App {
             _ => unreachable!("event validated above"),
         }
         ws.mods = previous_mods;
+        #[cfg(target_os = "macos")]
+        if let Some(raw) = previous_raw_mods {
+            ws.macos_raw_mods = raw;
+        }
         if let Some(w) = &ws.window {
             w.request_redraw();
         }
