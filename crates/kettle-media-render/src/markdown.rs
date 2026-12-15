@@ -187,16 +187,46 @@ fn without_front_matter(source: &str) -> &str {
         return source;
     }
     let mut mapping = false;
+    let mut scalar_parent = None;
     while let Some((line, after)) = rest.split_once('\n') {
         rest = after;
         let line = line.trim_end();
         if line == "---" {
             return if mapping { rest } else { source };
         }
-        if line.is_empty() || line.starts_with('#') || line.starts_with(' ') {
+        let text = line.trim_start_matches(' ');
+        let indent = line.len() - text.len();
+        if text.is_empty() || scalar_parent.is_some_and(|parent| indent > parent) {
             continue;
         }
-        let Some((key, value)) = line.split_once(':') else {
+        scalar_parent = None;
+        if text.starts_with('#') {
+            continue;
+        }
+        if indent <= 3 && (text.starts_with("```") || text.starts_with("~~~")) {
+            return source;
+        }
+        let entry = text.split_once(':');
+        if let Some((_, value)) = entry
+            && let Some(suffix) = value.trim_start().strip_prefix(['|', '>'])
+            && matches!(
+                suffix
+                    .split('#')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .as_bytes(),
+                [] | [b'+' | b'-' | b'1'..=b'9']
+                    | [b'+' | b'-', b'1'..=b'9']
+                    | [b'1'..=b'9', b'+' | b'-']
+            )
+        {
+            scalar_parent = Some(indent);
+        }
+        if indent > 0 {
+            continue;
+        }
+        let Some((key, value)) = entry else {
             break;
         };
         if key.is_empty()
@@ -497,6 +527,15 @@ mod tests {
         assert_eq!(pages_of("").unwrap(), Vec::<String>::new());
         let section = "---\n# Links\n[Guide](https://example.com)\n\n  ~~~mermaid\n  flowchart LR\n  A --> B\n  ~~~\n---\n\n# Notes\n\nBody.";
         assert_eq!(pages_of(section).unwrap(), ["flowchart LR\nA --> B\n"]);
+        for label in ["Info: [Guide]", "Info: > [Guide]"] {
+            let labeled = section.replace("[Guide]", label);
+            assert_eq!(pages_of(&labeled).unwrap(), ["flowchart LR\nA --> B\n"]);
+        }
+        for indicator in ["|", ">- # description", "|2-", ">+2"] {
+            let scalar =
+                format!("---\ntitle: {indicator}\n  ~~~mermaid\n  example\n  ~~~\n---\n# Notes\n");
+            assert!(pages_of(&scalar).unwrap().is_empty());
+        }
     }
 
     /// Thirty-two pages are a gallery and a thirty-third refuses the
@@ -785,11 +824,14 @@ mod tests {
     }
 
     #[test]
-    fn a_later_invalid_diagram_does_not_hide_the_first_in_a_large_gallery() {
+    fn a_later_invalid_diagram_does_not_hide_the_document_or_gallery() {
         let doc = "Intro\n\n".to_owned()
             + &fence("flowchart LR\n  A --> B")
-            + &fence(&"ordinary prose\n".repeat(16))
-            + &"word\n\n".repeat(1000);
+            + &fence(&"ordinary prose\n".repeat(16));
+        let page = crate::render(&job(&doc, 0)).unwrap();
+        assert_eq!(page.page, Some(kettle_media::PageOf { index: 0, count: 1 }));
+        assert_eq!(page.exact_source.as_deref(), Some(doc.as_str()));
+        let doc = doc + &"word\n\n".repeat(1000);
         let gallery = crate::render(&job(&doc, 0)).unwrap();
         assert_eq!((gallery.fence_count, gallery.fence_index), (2, Some(0)));
     }

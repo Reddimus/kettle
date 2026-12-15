@@ -1141,7 +1141,9 @@ Clips that exceed 120 frames, 67,108,864 decoded pixels or two seconds of
 preparation stay still. Longer clips may play at lower resolution.
 
 Markdown previews show text, tables, code and embedded Mermaid diagrams on
-up to 32 pages. Files containing just headings and diagrams open as a gallery.
+up to 32 pages. A diagram with invalid syntax shows its source in place,
+ending in `…` if it doesn't fit. Switch to source to copy the full document.
+Files containing just headings and diagrams open as a gallery.
 If the [layout limits](MEDIA-PROTOCOL.md#rendering-a-job) are exceeded and the
 file has Mermaid diagrams, the viewer labels the gallery **diagrams only**.
 Use `‹` and `›` on the detail line to turn a page or step through a gallery,

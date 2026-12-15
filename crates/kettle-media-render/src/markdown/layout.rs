@@ -222,7 +222,7 @@ fn wrap_spans(
     Ok(lines)
 }
 
-fn wrap_code_lines(code: &str, ctx: &TextCtx<'_>) -> Result<Vec<String>, FailureCode> {
+fn wrap_code_lines(code: &str, ctx: &TextCtx<'_>, limit: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for raw in code.strip_suffix('\n').unwrap_or(code).split('\n') {
         let mut line = String::new();
@@ -231,8 +231,8 @@ fn wrap_code_lines(code: &str, ctx: &TextCtx<'_>) -> Result<Vec<String>, Failure
             let advance = CODE_SIZE * ctx.advances.width(ch, true, false, false);
             if width + advance > CONTENT_W - 28.0 {
                 lines.push(std::mem::take(&mut line));
-                if lines.len() >= MAX_LINES {
-                    return Err(FailureCode::TooLarge);
+                if lines.len() == limit {
+                    return lines;
                 }
                 width = 0.0;
             }
@@ -240,11 +240,11 @@ fn wrap_code_lines(code: &str, ctx: &TextCtx<'_>) -> Result<Vec<String>, Failure
             width += advance;
         }
         lines.push(line);
-        if lines.len() > MAX_LINES {
-            return Err(FailureCode::TooLarge);
+        if lines.len() == limit {
+            break;
         }
     }
-    Ok(lines)
+    lines
 }
 
 struct EmbeddedDiagram {
@@ -883,7 +883,10 @@ pub(super) fn render(
                 }
             }
             Block::Code { language, code } => {
-                let lines = wrap_code_lines(code, &ctx)?;
+                let lines = wrap_code_lines(code, &ctx, MAX_LINES + 1);
+                if lines.len() > MAX_LINES {
+                    return Err(FailureCode::TooLarge);
+                }
                 let extra = 38.0 + if language.is_empty() { 0.0 } else { 18.0 };
                 for lines in lines.chunks(((USABLE_H - extra) / CODE_LEADING) as usize) {
                     if let Some(y) = pages.place(lines.len() as f64 * CODE_LEADING + extra)? {
@@ -911,9 +914,11 @@ pub(super) fn render(
         let diag = match render_embedded_mermaid(job, source, n, &fonts, control) {
             Ok(diag) => diag,
             Err(FailureCode::RenderParse | FailureCode::UnsupportedMedia) => {
-                let lines = wrap_code_lines(source, &ctx)?;
-                if lines.len() as f64 * CODE_LEADING + 42.0 > DIAGRAM_HEIGHT {
-                    return Err(FailureCode::RenderParse);
+                let capacity = ((DIAGRAM_HEIGHT - 42.0) / CODE_LEADING) as usize;
+                let mut lines = wrap_code_lines(source, &ctx, capacity + 1);
+                if lines.len() > capacity {
+                    lines.truncate(capacity - 1);
+                    lines.push("…".into());
                 }
                 emit_code_block("mermaid", &lines, y, &ctx, &mut body);
                 continue;
