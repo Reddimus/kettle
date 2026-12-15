@@ -10239,8 +10239,8 @@ fn fcntl_retry(
     argument: libc::c_int,
 ) -> std::io::Result<libc::c_int> {
     loop {
-        // SAFETY: All callers use F_GETFL, F_SETFL or F_DUPFD_CLOEXEC on borrowed descriptors;
-        // these commands accept the integer argument supplied here, never a pointer.
+        // SAFETY: All callers use borrowed descriptors and commands that take
+        // an integer argument or none, never a pointer.
         let result = unsafe { libc::fcntl(fd, command, argument) };
         if result >= 0 {
             return Ok(result);

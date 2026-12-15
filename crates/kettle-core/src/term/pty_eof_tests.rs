@@ -412,6 +412,9 @@ fn native_stdin_pair() -> (super::PtyStdin, std::fs::File) {
     let master = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(master) });
     // SAFETY: Successful openpty returned a distinct new slave descriptor with no other Rust owner.
     let slave = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(slave) });
+    for fd in [&master, &slave] {
+        super::fcntl_retry(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC).unwrap();
+    }
     edit_terminal(&slave, |attrs| {
         attrs.c_lflag |= libc::ICANON;
         attrs.c_lflag &= !libc::ECHO;
@@ -507,11 +510,16 @@ fn wait_writable_returns_when_the_program_reads() {
 #[cfg(unix)]
 #[test]
 fn wait_writable_reports_slave_hangup() {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let (stdin, slave) = native_stdin_pair();
+    stdin.wait_writable(Duration::ZERO).unwrap();
     drop(slave);
-    assert!(stdin.wait_writable(Duration::from_secs(1)).is_err());
+    // Another test can fork with the slave still open until exec. With
+    // no output queued, wait for the master to observe the last close.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    assert!(super::wait_for_master_until(stdin.lease.fd(), deadline).unwrap());
+    assert!(stdin.wait_writable(Duration::ZERO).is_err());
 }
 
 #[cfg(unix)]

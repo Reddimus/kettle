@@ -169,6 +169,43 @@ pub(crate) fn for_new_pane(mut startup: ShellStartup, enabled: bool) -> ShellSta
 }
 
 #[cfg(test)]
+pub(crate) fn test_shell_output(
+    mut command: std::process::Command,
+    stdin: Option<&str>,
+) -> std::process::Output {
+    use std::io::Write as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Stdio;
+
+    // Interactive shells can read /dev/tty instead of the piped test input.
+    // SAFETY: The child calls only async-signal-safe setsid and reads errno.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let Some(input) = stdin else {
+        return command.output().unwrap();
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
@@ -193,9 +230,6 @@ mod tests {
         env: &[(&str, &str)],
         stdin: Option<&str>,
     ) -> String {
-        use std::io::Write as _;
-        use std::os::unix::process::CommandExt as _;
-
         let mut command = Command::new(shell);
         command
             .current_dir(home)
@@ -208,36 +242,7 @@ mod tests {
         for (key, value) in env {
             command.env(key, value);
         }
-        // Detach interactive test shells from any inherited controlling
-        // terminal so job-control setup cannot stop on SIGTTIN/SIGTTOU.
-        // SAFETY: The pre_exec closure calls only libc::setsid and
-        // std::io::Error::last_os_error, which are async-signal-safe and
-        // allocate nothing after fork.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let output = match stdin {
-            None => command.output().unwrap(),
-            Some(input) => {
-                command
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped());
-                let mut child = command.spawn().unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(input.as_bytes())
-                    .unwrap();
-                child.wait_with_output().unwrap()
-            }
-        };
+        let output = test_shell_output(command, stdin);
         assert!(
             output.status.success(),
             "{shell} ({}): {}",
