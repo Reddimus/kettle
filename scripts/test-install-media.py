@@ -338,7 +338,7 @@ class MediaInstallTests(unittest.TestCase):
         ):
             self.assertFalse((self.prefix / relative).exists(), relative)
 
-    def test_uninstall_smoke_distinguishes_legacy_and_current_locks(self):
+    def test_uninstall_smoke_rejects_surviving_update_lock(self):
         source = (ROOT / "scripts/check-linux-installers.sh").read_text()
         function = (
             "assert_uninstalled_prefix() {"
@@ -346,32 +346,29 @@ class MediaInstallTests(unittest.TestCase):
             + "\n}\n"
         )
         program = 'set -euo pipefail\nfail() { echo "$*" >&2; exit 1; }\n' + function
-        program += 'assert_uninstalled_prefix "$1" "$2"\n'
+        program += 'assert_uninstalled_prefix "$1"\n'
         self.prefix.mkdir()
         lock = self.prefix / ".kettle-update.lock"
 
-        def check(policy):
+        def check():
             return subprocess.run(
-                ["bash", "-c", program, "lock-smoke", str(self.prefix), policy],
+                ["bash", "-c", program, "lock-smoke", str(self.prefix)],
                 capture_output=True,
                 check=False,
                 text=True,
                 timeout=10,
             )
 
-        self.assertEqual(check("removed").returncode, 0)
+        self.assertEqual(check().returncode, 0)
         lock.touch(mode=0o600)
-        self.assertEqual(check("legacy-5.0.0").returncode, 0)
-        self.assertNotEqual(check("removed").returncode, 0)
-        lock.write_bytes(b"unexpected")
-        self.assertNotEqual(check("legacy-5.0.0").returncode, 0)
+        self.assertNotEqual(check().returncode, 0)
         lock.unlink()
         target = self.root / "other"
         target.touch()
         lock.symlink_to(target)
-        self.assertNotEqual(check("legacy-5.0.0").returncode, 0)
+        self.assertNotEqual(check().returncode, 0)
         target.unlink()
-        self.assertNotEqual(check("removed").returncode, 0)
+        self.assertNotEqual(check().returncode, 0)
 
     @unittest.skipUnless(
         sys.platform == "linux" and shutil.which("just"), "requires just on Linux"
