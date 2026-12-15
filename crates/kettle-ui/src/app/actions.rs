@@ -145,7 +145,7 @@ impl App {
     /// Either action, on zoom-*out*, restores the font from
     /// `scaled_zoom_prev_font_size` and clears it if a scaled-zoom baseline is
     /// pending, so the pairing never desyncs whichever action toggled the flag.
-    fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
+    pub(super) fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
         ws.mux.toggle_zoom();
         let now_zoomed = ws.mux.is_zoomed();
         if let Some(r) = ws.renderer.as_mut() {
@@ -998,6 +998,7 @@ impl App {
                 }
             }
             Action::SelectAll => {
+                self.finish_selection_gesture(ws);
                 let mut selected = false;
                 if let Some(p) = ws.mux.focused()
                     && let Ok(mut t) = p.term.term.lock()
@@ -1010,6 +1011,7 @@ impl App {
                 }
             }
             Action::SelectToTop | Action::SelectToBottom => {
+                self.finish_selection_gesture(ws);
                 // Extend the selection to the first line / last cell of the
                 // buffer (the AskUbuntu "select all in terminator" gesture,
                 // Shift+Home / Shift+End), then scroll to reveal the new extent.

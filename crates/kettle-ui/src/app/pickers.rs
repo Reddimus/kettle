@@ -1,4 +1,9 @@
 use super::*;
+use crate::window_state::GlobalSearchHit;
+
+#[cfg(test)]
+#[path = "global_search_tests.rs"]
+mod global_search_tests;
 
 /// Terminator parity (`layoutlauncher.py`): rank saved
 /// layouts against the user-typed query. Empty query returns
@@ -715,83 +720,63 @@ const GLOBAL_SEARCH_SNIPPET_COLS: usize = 72;
 const MAX_GLOBAL_SEARCH_BATCHES_PER_PANE: usize = 16;
 
 pub(super) fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> String {
-    use unicode_width::UnicodeWidthChar as _;
+    use unicode_segmentation::UnicodeSegmentation as _;
 
-    let sanitized: String = line
-        .chars()
-        .map(|ch| {
-            if ch.is_control() || is_bidi_format_char(ch) {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect();
-    let trimmed = sanitized.trim();
-    if trimmed.is_empty() {
-        return String::new();
+    let width = line.width();
+    let skip = match_col
+        .saturating_sub(max_cols / 2)
+        .min(width.saturating_sub(max_cols));
+    if skip == 0 || max_cols < 2 {
+        return ellipsize_menu_label(line, max_cols);
     }
-    let lead_cols: usize = sanitized
-        .chars()
-        .take_while(|ch| ch.is_whitespace())
-        .map(|ch| ch.width().unwrap_or(1))
-        .sum();
-    let chars: Vec<char> = trimmed.chars().collect();
-    let total_cols: usize = chars.iter().map(|&ch| ch.width().unwrap_or(1)).sum();
-    if total_cols <= max_cols {
-        return trimmed.to_string();
-    }
-    let rel_cols = match_col.saturating_sub(lead_cols);
-    let mut col_acc = 0usize;
-    let mut match_idx = chars.len().saturating_sub(1);
-    for (idx, &ch) in chars.iter().enumerate() {
-        let w = ch.width().unwrap_or(1);
-        if col_acc + w > rel_cols {
-            match_idx = idx;
+    let mut skipped = 0;
+    let mut rest = line;
+    for grapheme in line.graphemes(true) {
+        skipped += grapheme.width();
+        rest = &rest[grapheme.len()..];
+        if skipped > skip {
             break;
         }
-        col_acc += w;
     }
-    let half_cols = max_cols / 2;
-    let mut start = match_idx;
-    let mut back_cols = 0usize;
-    while start > 0 {
-        let w = chars[start - 1].width().unwrap_or(1);
-        if back_cols + w > half_cols {
-            break;
+    format!("…{}", ellipsize_menu_label(rest, max_cols - 1))
+}
+
+fn search_snippet(
+    line: &str,
+    columns: &[usize],
+    cols: usize,
+    start: usize,
+    end: usize,
+) -> (String, std::ops::Range<usize>) {
+    let context = GLOBAL_SEARCH_SNIPPET_COLS.saturating_sub(end - start);
+    let used = line.trim_end().width().max(end);
+    let left = start
+        .saturating_sub(context / 2)
+        .min(used.saturating_sub(GLOBAL_SEARCH_SNIPPET_COLS));
+    let right = left + GLOBAL_SEARCH_SNIPPET_COLS;
+    let byte = |column| {
+        if column >= cols {
+            line.len()
+        } else {
+            columns.partition_point(|&c| c < column)
         }
-        start -= 1;
-        back_cols += w;
+    };
+    let clean = |s: &str| s.replace(|c: char| c.is_control() || is_bidi_format_char(c), " ");
+    let prefix = clean(&line[byte(left)..byte(start)]);
+    let suffix = clean(&line[byte(end.min(right))..byte(right)]);
+    let mut snippet = String::new();
+    if left > 0 && !line[..byte(left)].trim().is_empty() {
+        snippet.push('…');
     }
-    let mut end = start;
-    let mut span_cols = 0usize;
-    while end < chars.len() {
-        let w = chars[end].width().unwrap_or(1);
-        if span_cols + w > max_cols {
-            break;
-        }
-        end += 1;
-        span_cols += w;
+    snippet.push_str(prefix.trim_start());
+    let from = snippet.len();
+    snippet.push_str(&clean(&line[byte(start)..byte(end.min(right))]));
+    let matched = from..snippet.len();
+    snippet.push_str(suffix.trim_end());
+    if used > right {
+        snippet.push('…');
     }
-    while start > 0 {
-        let w = chars[start - 1].width().unwrap_or(1);
-        if span_cols + w > max_cols {
-            break;
-        }
-        start -= 1;
-        span_cols += w;
-    }
-    let mut out = String::new();
-    if start > 0 {
-        out.push('…');
-    }
-    for &ch in &chars[start..end] {
-        out.push(ch);
-    }
-    if end < chars.len() {
-        out.push('…');
-    }
-    out
+    (snippet, matched)
 }
 
 /// Scan every split and tab in the active window (active tab and focused pane
@@ -801,7 +786,7 @@ pub(super) fn collect_window_search_hits(
     query: &str,
     case_mode: kettle_config::SearchCaseSensitivity,
     tr: &kettle_i18n::Translator,
-) -> Vec<crate::window_state::GlobalSearchHit> {
+) -> Vec<GlobalSearchHit> {
     if query.is_empty() || mux.tabs.is_empty() {
         return Vec::new();
     }
@@ -824,6 +809,7 @@ pub(super) fn collect_window_search_hits(
     let multi_tab = mux.tabs.len() > 1;
     let mut hits = Vec::new();
     let mut line_buf = String::new();
+    let mut columns = Vec::new();
     for tab_idx in tab_order {
         if hits.len() >= MAX_GLOBAL_SEARCH_HITS {
             break;
@@ -880,7 +866,9 @@ pub(super) fn collect_window_search_hits(
                 let Some(next) = batch.continuation else {
                     break;
                 };
-                if next >= cursor {
+                // A dense logical line can yield with saved regex progress
+                // at the same grid position. The batch limit still applies.
+                if next > cursor {
                     break;
                 }
                 cursor = next;
@@ -914,19 +902,39 @@ pub(super) fn collect_window_search_hits(
                     continue;
                 }
                 last_line = Some(span.start.line);
-                line_buf.clear();
-                kettle_core::grid_text::append_row_text(grid, span.start.line, cols, &mut line_buf);
-                let snippet = trim_snippet_around_col(
-                    &line_buf,
-                    span.start.column,
-                    GLOBAL_SEARCH_SNIPPET_COLS,
+                kettle_core::grid_text::row_text_into(
+                    grid,
+                    span.start.line,
+                    cols,
+                    &mut line_buf,
+                    &mut columns,
                 );
-                if snippet.is_empty() {
+                let start = span.start.column;
+                let end = (span.end.line - span.start.line) as usize * cols + span.end.column + 1;
+                // A soft-wrapped match needs only its continuation, up to
+                // the snippet limit. All surrounding context is on row one.
+                let mut remaining = end
+                    .min(start + GLOBAL_SEARCH_SNIPPET_COLS)
+                    .saturating_sub(cols);
+                for line in span.start.line + 1..=span.end.line {
+                    if remaining == 0 {
+                        break;
+                    }
+                    kettle_core::grid_text::append_row_text(
+                        grid,
+                        line,
+                        cols.min(remaining),
+                        &mut line_buf,
+                    );
+                    remaining = remaining.saturating_sub(cols);
+                }
+                let (snippet, match_bytes) = search_snippet(&line_buf, &columns, cols, start, end);
+                if snippet.trim().is_empty() {
                     continue;
                 }
                 let abs_row =
                     (origin as i128 + history as i128 + i128::from(span.start.line)).max(0) as u64;
-                hits.push(crate::window_state::GlobalSearchHit {
+                hits.push(GlobalSearchHit {
                     tab_idx,
                     pane_id,
                     abs_row,
@@ -934,6 +942,7 @@ pub(super) fn collect_window_search_hits(
                     columns: cols,
                     location: location.clone(),
                     snippet,
+                    match_bytes,
                 });
                 pane_hits += 1;
             }
@@ -942,10 +951,73 @@ pub(super) fn collect_window_search_hits(
     hits
 }
 
+/// Whether revealing the newly focused pane requires leaving zoom.
+pub(super) fn focus_global_search_hit(mux: &mut Mux, pane: u64) -> Option<bool> {
+    let hidden = mux
+        .tabs
+        .iter()
+        .any(|tab| tab.zoomed && tab.focus != pane && tab.root.contains(pane));
+    if !mux.focus_pane(pane) {
+        return None;
+    }
+    mux.touch_active_tab_seen();
+    mux.clear_focused_pane_bell();
+    Some(hidden)
+}
+
+pub(super) fn global_search_anchor(
+    ws: &WindowState,
+    previous: &[GlobalSearchHit],
+    mut hit: GlobalSearchHit,
+    tr: &kettle_i18n::Translator,
+) -> Option<kettle_core::SearchPoint> {
+    let pane = ws.mux.panes.get(&hit.pane_id)?;
+    let mut term = pane.term.term.lock().ok()?;
+    if term.columns() != hit.columns {
+        // Reflow renumbers rows. Only carry an occurrence that is unique
+        // in both lists, even if the pane moved when it gained focus.
+        drop(term);
+        let same = |other: &GlobalSearchHit| {
+            other.pane_id == hit.pane_id
+                && other.snippet == hit.snippet
+                && other.match_bytes == hit.match_bytes
+        };
+        if previous.iter().filter(|other| same(other)).count() != 1 {
+            return None;
+        }
+        let refreshed =
+            collect_window_search_hits(&ws.mux, ws.search.query(), ws.search.case_mode, tr);
+        let mut candidates = refreshed.into_iter().filter(same);
+        let selected = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        hit = selected;
+        term = pane.term.term.lock().ok()?;
+    }
+    let grid = term.grid();
+    let history = grid.history_size();
+    let line = i32::try_from(
+        i128::from(hit.abs_row) - i128::from(grid.history_origin()) - history as i128,
+    )
+    .ok()?;
+    if term.columns() != hit.columns
+        || !(term.topmost_line().0..=term.bottommost_line().0).contains(&line)
+    {
+        return None;
+    }
+    let current = grid.display_offset();
+    let wanted = kettle_core::search::reveal_offset(line, current, history, term.screen_lines());
+    if current != wanted {
+        term.scroll_display(kettle_core::Scroll::Delta(wanted as i32 - current as i32));
+    }
+    Some(kettle_core::SearchPoint::new(line, hit.start_col))
+}
+
 pub(super) fn global_search_picker_list(
     query: &str,
     selected: usize,
-    hits: &[crate::window_state::GlobalSearchHit],
+    hits: &[GlobalSearchHit],
     tr: &kettle_i18n::Translator,
 ) -> PickerList {
     if query.is_empty() {
@@ -1882,16 +1954,26 @@ pub(super) fn picker_context_menu(
     picker_context_menu_at(list, surface, cell, text_cell, top_chrome, None)
 }
 
-/// The picker's card and rows for `list`, which showed row `shown` first
-/// when it was last painted (`PickerView::scroll`; `None` before the first
-/// frame). See [`picker_scroll_offset_from`].
+#[cfg(test)]
 pub(super) fn picker_context_menu_at(
+    list: PickerList,
+    surface: (f32, f32),
+    cell: (f32, f32),
+    text_cell: (f32, f32),
+    top_chrome: f32,
+    shown: Option<usize>,
+) -> Option<ContextMenu> {
+    layout_picker_menu(list, surface, cell, text_cell, top_chrome, shown, &[])
+}
+
+fn layout_picker_menu(
     mut list: PickerList,
     surface: (f32, f32),
     cell: (f32, f32),
     text_cell: (f32, f32),
     top_chrome: f32,
     shown: Option<usize>,
+    hits: &[GlobalSearchHit],
 ) -> Option<ContextMenu> {
     // At least one row: the query header comes from this layout, and an
     // open picker keeps its field even with nothing listed.
@@ -1972,9 +2054,26 @@ pub(super) fn picker_context_menu_at(
             row.hint = hint;
         }
     }
-    for row in &mut list.rows {
+    for (index, row) in list.rows.iter_mut().enumerate() {
         let built = row.a11y_name.is_none().then(|| row.label.clone());
-        fit_context_menu_row(row, max_columns);
+        if let Some(hit) = hits.get(index) {
+            let matched = &hit.snippet[hit.match_bytes.clone()];
+            let width = matched.width();
+            let available = menu_label_columns(&mut row.hint, max_columns, width.max(1));
+            if row.hint.is_empty() {
+                row.a11y_description = Some(hit.location.clone());
+            }
+            if row.label.width() > available {
+                row.label = if available < width + 2 {
+                    ellipsize_menu_label(matched, available)
+                } else {
+                    let center = hit.snippet[..hit.match_bytes.start].width() + width / 2;
+                    trim_snippet_around_col(&hit.snippet, center, available)
+                };
+            }
+        } else {
+            fit_context_menu_row(row, max_columns);
+        }
         // A screen reader still hears the whole name.
         row.a11y_name = row
             .a11y_name
@@ -2032,13 +2131,19 @@ pub(super) fn open_picker_menu(
     text_cell: (f32, f32),
     top_chrome: f32,
 ) -> Option<ContextMenu> {
-    let mut menu = picker_context_menu_at(
+    let hits = if ws.global_search_input.is_some() {
+        ws.global_search_hits.as_slice()
+    } else {
+        &[]
+    };
+    let mut menu = layout_picker_menu(
         open_picker_list(ws, cfg, theme_key, tr, notice)?,
         surface,
         cell,
         text_cell,
         top_chrome,
         ws.picker_view.scroll,
+        hits,
     )?;
     // Lit only while the physical pointer is in the window: a pointer that
     // left it, or a control client's move, lights nothing.

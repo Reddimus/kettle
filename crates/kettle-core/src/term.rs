@@ -5648,6 +5648,8 @@ struct PromptReflowMark {
 /// and verified afterwards so cursor clamping cannot move marks onto unrelated
 /// output.
 struct PromptReflowSnapshot {
+    origin: u64,
+    cursor_logical: usize,
     marks: Vec<PromptReflowMark>,
     jump: Option<PromptReflowMark>,
 }
@@ -5722,8 +5724,17 @@ fn prompt_marks_before_reflow(
         })
     };
     PromptReflowSnapshot {
+        origin,
+        cursor_logical,
         marks: prompts.ring.iter().copied().filter_map(to_mark).collect(),
-        jump: prompts.jump.and_then(|(row_id, _)| to_mark(row_id)),
+        jump: active_prompt_jump(
+            prompts.jump,
+            origin,
+            history,
+            grid.screen_lines(),
+            grid.display_offset(),
+        )
+        .and_then(to_mark),
     }
 }
 
@@ -5736,7 +5747,9 @@ fn rebase_prompt_marks_after_reflow(
     let origin = grid.history_origin();
     let history = grid.history_size();
     let display_offset = grid.display_offset();
-    let cursor_clamped_top = grid.cursor.point.line.0 == 0;
+    // A cursor on the first row may still be on its original logical line.
+    let cursor_clamped_top = grid.cursor.point.line.0 == 0
+        && (origin != snapshot.origin || cursor_logical != snapshot.cursor_logical);
     let mut fp_cache: Vec<Option<u64>> = vec![None; starts.len()];
     let mut fp_at = |idx: usize| -> u64 {
         if let Some(fp) = fp_cache[idx] {
@@ -5749,7 +5762,8 @@ fn rebase_prompt_marks_after_reflow(
     let mut resolve_mark = |mark: PromptReflowMark, min_idx: usize| -> Option<(usize, u64)> {
         let idx = usize::try_from(cursor_logical as isize + mark.rel).ok()?;
         if !cursor_clamped_top {
-            if idx >= min_idx && idx < starts.len() && fp_at(idx) == mark.fingerprint {
+            // Cursor movement can put a newer prompt above an older one.
+            if idx < starts.len() && fp_at(idx) == mark.fingerprint {
                 return Some((idx, stable_grid_line_id(origin, history, starts[idx])));
             }
             return None;
@@ -5860,6 +5874,24 @@ fn prompt_navigation_target(
     .map(|(_, offset)| offset)
 }
 
+fn active_prompt_jump(
+    jump: Option<(u64, usize)>,
+    history_origin: u64,
+    history_size: usize,
+    screen_lines: usize,
+    display_offset: usize,
+) -> Option<u64> {
+    let (row, saved_offset) = jump?;
+    let screen_top = history_origin.saturating_add(history_size as u64);
+    let retained_end = screen_top.saturating_add(screen_lines as u64);
+    let current_top = screen_top.saturating_sub(display_offset.min(history_size) as u64);
+    let current_end = current_top.saturating_add(screen_lines as u64);
+    (saved_offset == display_offset
+        && (history_origin..retained_end).contains(&row)
+        && (current_top..current_end).contains(&row))
+    .then_some(row)
+}
+
 fn prompt_navigation_target_with_row(
     ring: &std::collections::VecDeque<u64>,
     jump: Option<(u64, usize)>,
@@ -5871,17 +5903,13 @@ fn prompt_navigation_target_with_row(
 ) -> Option<(u64, usize)> {
     let screen_top = history_origin.saturating_add(history_size as u64);
     let retained_end = screen_top.saturating_add(screen_lines as u64);
-    let current_top = screen_top.saturating_sub(display_offset.min(history_size) as u64);
-    let current_end = current_top.saturating_add(screen_lines as u64);
-    let active_jump = jump.and_then(|(row, saved_offset)| {
-        (saved_offset == display_offset
-            && row >= history_origin
-            && row < retained_end
-            && row >= current_top
-            && row < current_end)
-            .then_some(row)
-    });
-    let anchor = if let Some(row) = active_jump {
+    let anchor = if let Some(row) = active_prompt_jump(
+        jump,
+        history_origin,
+        history_size,
+        screen_lines,
+        display_offset,
+    ) {
         row
     } else if display_offset == 0 {
         ring.iter()
@@ -5890,7 +5918,7 @@ fn prompt_navigation_target_with_row(
             .max()
             .unwrap_or(screen_top)
     } else {
-        current_top
+        screen_top.saturating_sub(display_offset.min(history_size) as u64)
     };
     let retained = ring
         .iter()

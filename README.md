@@ -86,6 +86,7 @@ to validate your edits. Saved changes reload live.
 | Focus pane in a direction (macOS) | `Cmd+Opt+Arrow` or `Ctrl+Cmd+Arrow` |
 | Zoom or unzoom the focused pane | `Ctrl+Shift+X` |
 | Find in screen and scrollback | `Ctrl+Shift+F` |
+| Find across panes and tabs | `Ctrl+Alt+Shift+F` or `Cmd+Shift+F` (macOS) |
 | Toggle regex search | `Alt+R` (Linux/Windows), `Cmd+Alt+R` (macOS) |
 | Command palette | `Ctrl+Shift+K` |
 | Copy or paste | `Ctrl+Shift+C` or `Ctrl+Shift+V` |

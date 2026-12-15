@@ -3482,18 +3482,8 @@ pub(super) fn fit_context_menu_row(row: &mut ContextMenuRow, max_columns: usize)
     if row.swatches.is_some() && kettle_render::menu_row_chars(row) > max_columns {
         row.swatches = None;
     }
-    let hint_columns = if row.hint.is_empty() {
-        0
-    } else {
-        row.hint.width().saturating_add(2)
-    };
-    let hint_columns = if hint_columns >= max_columns {
-        row.hint.clear();
-        0
-    } else {
-        hint_columns
-    };
-    let fitted = ellipsize_menu_label(&row.label, max_columns.saturating_sub(hint_columns));
+    let columns = menu_label_columns(&mut row.hint, max_columns, 1);
+    let fitted = ellipsize_menu_label(&row.label, columns);
     if fitted != row.label {
         let kept = fitted.chars().count().saturating_sub(1);
         if let Some(ranges) = &mut row.matched_chars {
@@ -3504,6 +3494,18 @@ pub(super) fn fit_context_menu_row(row: &mut ContextMenuRow, max_columns: usize)
         }
     }
     row.label = fitted;
+}
+
+pub(super) fn menu_label_columns(hint: &mut String, columns: usize, minimum: usize) -> usize {
+    if hint.is_empty() {
+        return columns;
+    }
+    let available = columns.saturating_sub(hint.width() + 2);
+    if available < minimum {
+        hint.clear();
+        return columns;
+    }
+    available
 }
 
 pub(super) fn scale_context_menu_anchor(

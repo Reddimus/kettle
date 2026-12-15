@@ -3207,56 +3207,31 @@ impl App {
         hit: crate::window_state::GlobalSearchHit,
         query: String,
     ) {
-        ws.global_search_input = None;
-        ws.global_search_hits.clear();
-        ws.global_search_query.clear();
-        let unzoom_target = ws
-            .mux
-            .tabs
-            .iter()
-            .find(|tab| tab.root.leaf_ids().contains(&hit.pane_id))
-            .is_some_and(|tab| tab.zoomed && tab.focus != hit.pane_id);
-        if !ws.mux.focus_pane(hit.pane_id) {
+        let pre = self.focus_key(ws);
+        let Some(hidden) = focus_global_search_hit(&mut ws.mux, hit.pane_id) else {
+            ws.global_search_query.clear();
+            self.refresh_global_search_hits(ws);
+            if let Some(w) = &ws.window {
+                w.request_redraw();
+            }
             return;
+        };
+        self.note_focus_change(ws, pre);
+        self.sync_window_title(ws);
+        if hidden {
+            self.toggle_zoom_with_scale(ws, None);
         }
-        if unzoom_target && let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active) {
-            tab.zoomed = false;
-            ws.pending_resize = true;
-        }
+        let previous = std::mem::take(&mut ws.global_search_hits);
         ws.search_queries.insert(hit.pane_id, query);
         self.open_search(ws);
         ws.search.regex = false;
         ws.search.note_edit(std::time::Instant::now());
-        if let Some(pane) = ws.mux.panes.get(&hit.pane_id)
-            && let Ok(mut term) = pane.term.term.lock()
-        {
-            use kettle_core::Dimensions as _;
-            let grid = term.grid();
-            let origin = grid.history_origin();
-            let history = grid.history_size();
-            let screen_lines = term.screen_lines();
-            let top_line = term.topmost_line().0;
-            let bottom_line = term.bottommost_line().0;
-            let last_col = term.last_column().0;
-            let cur_off = grid.display_offset();
-            let match_line = (hit.abs_row as i128 - origin as i128 - history as i128)
-                .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
-                as i32;
-            if term.columns() == hit.columns && (top_line..=bottom_line).contains(&match_line) {
-                let want =
-                    kettle_core::search::reveal_offset(match_line, cur_off, history, screen_lines);
-                let delta = want as i32 - cur_off as i32;
-                if delta != 0 {
-                    term.scroll_display(kettle_core::Scroll::Delta(delta));
-                }
-                ws.search.anchor = Some(kettle_core::SearchPoint::new(
-                    match_line,
-                    hit.start_col.min(last_col),
-                ));
-            }
+        ws.search.anchor = global_search_anchor(ws, &previous, hit, &self.ui_text);
+        if ws.search.anchor.is_none() {
+            self.open_global_search(ws);
+            return;
         }
         self.update_search(ws);
-        self.sync_window_title(ws);
         if let Some(w) = &ws.window {
             w.request_redraw();
         }

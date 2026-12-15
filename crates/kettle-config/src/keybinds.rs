@@ -2419,6 +2419,7 @@ mod tests {
                 "Resize focused split" => &[ResizeUp, ResizeDown, ResizeLeft, ResizeRight],
                 "Next / previous tab" => &[NextTab, PrevTab],
                 "Search screen + scrollback" => &[StartSearch],
+                "Find Across Panes & Tabs" => &[StartGlobalSearch],
                 "Settings" => &[OpenSettings],
                 "Command palette" => &[CommandPalette],
                 _ => panic!("no action mapping for shortcut row: {row}"),

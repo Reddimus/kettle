@@ -1304,6 +1304,7 @@ pub(crate) struct GlobalSearchHit {
     pub(crate) columns: usize,
     pub(crate) location: String,
     pub(crate) snippet: String,
+    pub(crate) match_bytes: std::ops::Range<usize>,
 }
 
 pub(crate) struct WindowState {

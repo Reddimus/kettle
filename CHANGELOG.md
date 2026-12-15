@@ -15,7 +15,7 @@ condensed to user-visible changes; for the full original notes, run
   BMP, GIF, and APNG), with drag-and-drop onto the Background page, Reset/Clear
   support, inline decode-error feedback, and automatic fallback to inline path
   editing (`Shift+Enter` or portal-less sessions).
-- **Find Across Splits & Tabs** (`Cmd+Shift+F` on macOS, `Ctrl+Alt+Shift+F`
+- **Find Across Panes & Tabs** (`Cmd+Shift+F` on macOS, `Ctrl+Alt+Shift+F`
   everywhere, Command Palette, and macOS Edit menu) searches across every split
   and tab in the active window (current tab first), carries over any active Find
   query, and jumps directly to the matching pane and row.
