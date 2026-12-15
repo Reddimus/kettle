@@ -61,6 +61,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Narrow media previews shorten long filenames in the middle and hide
+  dimensions that don't fit beside the page buttons.
 - Clicking a pasted image receipt dismisses it when the media viewer is
   unavailable. The PNG and pasted path stay in place.
 - On GNOME Wayland, double-clicking the title or empty header maximizes

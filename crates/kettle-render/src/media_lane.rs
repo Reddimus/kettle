@@ -1361,8 +1361,7 @@ impl LaneText {
     }
 
     /// Shape what `lane` shows into its rectangles; `glyph_width` is the
-    /// overlay text's column width, which fits the sender line. A lane
-    /// showing only its header leaves the other lines empty.
+    /// overlay text's column width. A header alone leaves the other lines empty.
     pub(crate) fn shape(
         &mut self,
         font_system: &mut FontSystem,
@@ -1381,22 +1380,27 @@ impl LaneText {
             (Some(page), Some(_)) => media_lane_counter(page),
             _ => String::new(),
         };
-        let full = |text: &'_ str| {
-            if geometry.full {
-                text.to_owned()
-            } else {
-                String::new()
-            }
-        };
-        let status = if lane.shows_status() {
-            full(&lane.status)
+        let columns = |rect: Rect4| (rect.2 / glyph_width.max(1.0)).floor() as usize;
+        let title = crate::middle_ellipsis(&lane.title, columns(geometry.title));
+        let sender = lane.sender.fitted(columns(geometry.sender));
+        let status = if geometry.full && lane.shows_status() {
+            lane.status.as_str()
         } else {
-            String::new()
+            ""
         };
-        let columns = (geometry.sender.2 / glyph_width.max(1.0)).floor() as usize;
-        let sender = full(&lane.sender.fitted(columns));
-        let detail = full(&lane.detail);
-        let hint = full(lane.notice.as_deref().unwrap_or(&lane.hint));
+        // Never leave half a dimension or duration beside the page buttons.
+        let room = columns(geometry.detail);
+        let mut detail = lane.detail.as_str();
+        while let Some((shorter, _)) = detail.rsplit_once(" · ")
+            && crate::display_width(detail) > room
+        {
+            detail = shorter;
+        }
+        let detail = crate::fit_single_line_label(detail, room);
+        let hint = crate::fit_single_line_label(
+            lane.notice.as_deref().unwrap_or(&lane.hint),
+            columns(geometry.hint),
+        );
         // The source rows in view, in source mode; none otherwise.
         let rows: &[String] = match (&lane.source, lane.mode, geometry.full) {
             (Some(source), MediaLaneMode::Source, true) => {
@@ -1438,11 +1442,11 @@ impl LaneText {
         };
         let scrub_rect = geometry.scrub_label.unwrap_or_default();
         let lines: [(&mut TextBuffer, &str, Rect4, bool); 8] = [
-            (&mut self.title, &lane.title, geometry.title, true),
+            (&mut self.title, &title, geometry.title, true),
             (&mut self.detail, &detail, geometry.detail, false),
             (&mut self.counter, &counter, geometry.counter, false),
             (&mut self.hint, &hint, geometry.hint, false),
-            (&mut self.status, &status, geometry.image_area, false),
+            (&mut self.status, status, geometry.image_area, false),
             (&mut self.sender, &sender, geometry.sender, false),
             (&mut self.page_counter, &page_counter, page_rect, false),
             (&mut self.scrub_label, &scrub_label, scrub_rect, false),
@@ -2269,6 +2273,23 @@ mod tests {
             chip_hover_emphasis: emphasis,
             chip_hover_muted: description,
         }
+    }
+
+    #[test]
+    fn narrow_document_header_keeps_the_extension_and_whole_fields() {
+        let mut lane = viewer((1, 1), Some((733, 820)));
+        lane.page = Some((1, 2));
+        lane.title = "map-of-operations.md".into();
+        lane.detail = "Markdown document · 733×820".into();
+        let mut fonts = FontSystem::new();
+        let metrics = Metrics::new(14.0, 18.0);
+        let mut text = LaneText::new(&mut fonts, metrics);
+        let mut geometry = media_lane_geometry(&lane, CELL, CELL).unwrap();
+        geometry.title.2 = 7.0 * CELL.0;
+        geometry.detail.2 = 23.0 * CELL.0;
+        text.shape(&mut fonts, metrics, "monospace", &lane, &geometry, CELL.0);
+        assert_eq!(text.shaped().0[0].as_deref(), Some("map….md"));
+        assert_eq!(text.shaped().0[1].as_deref(), Some("Markdown document"));
     }
 
     #[test]
