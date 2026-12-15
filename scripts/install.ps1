@@ -1448,6 +1448,75 @@ namespace KettleInstaller
             }
         }
 
+        private static FileStream OpenUpdateFile(string path)
+        {
+            using (LockRealDirectory(Path.GetDirectoryName(path)))
+            {
+                SafeFileHandle handle = OpenNoFollow(
+                    path, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_SEQUENTIAL_SCAN);
+                try
+                {
+                    ByHandleFileInformation info = Information(handle, path);
+                    if ((info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+                        FILE_ATTRIBUTE_REPARSE_POINT)) != 0 || info.NumberOfLinks != 1)
+                    {
+                        throw new IOException("Expected a single-link update file: " + path);
+                    }
+                    return new FileStream(handle, FileAccess.Read);
+                }
+                catch
+                {
+                    handle.Dispose();
+                    throw;
+                }
+            }
+        }
+
+        public static bool MatchesUpdateFile(
+            string path, long size, string sha256, string partialPath)
+        {
+            using (FileStream original = OpenUpdateFile(path))
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            {
+                if (original.Length != size ||
+                    !String.Equals(BitConverter.ToString(hash.ComputeHash(original)).Replace("-", ""),
+                        sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                if (String.IsNullOrEmpty(partialPath))
+                {
+                    return true;
+                }
+                original.Position = 0;
+                using (FileStream copy = OpenUpdateFile(partialPath))
+                {
+                    if (copy.Length > size)
+                    {
+                        return false;
+                    }
+                    byte[] expected = new byte[65536];
+                    byte[] actual = new byte[65536];
+                    int count;
+                    while ((count = copy.Read(actual, 0, actual.Length)) != 0)
+                    {
+                        if (original.Read(expected, 0, count) != count)
+                        {
+                            return false;
+                        }
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (actual[i] != expected[i])
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    return copy.Position == copy.Length;
+                }
+            }
+        }
+
         public static byte[] ReadBoundedRegularFile(string path, int maximumBytes)
         {
             SafeFileHandle handle = OpenNoFollow(
@@ -2010,13 +2079,14 @@ namespace KettleInstaller
                 {
                     descriptorPin.Free();
                 }
-                if (temporaryHandle != null)
+                using (temporaryHandle)
                 {
-                    temporaryHandle.Dispose();
-                }
-                if (temporary != null)
-                {
-                    DeleteFileW(temporary);
+                    if (temporaryHandle != null && temporary != null)
+                    {
+                        // The staged copy may have inherited a read-only profile.
+                        SetHeldFileAttributes(temporaryHandle, FILE_ATTRIBUTE_NORMAL, temporary);
+                        DeleteHeldTemporaryFile(temporaryHandle, temporary);
+                    }
                 }
             }
         }
@@ -2203,29 +2273,34 @@ namespace KettleInstaller
                         "single-link ordinary file: " + path);
                 }
                 RequireCurrentUserOwner(handle, path);
-                IntPtr disposition = Marshal.AllocHGlobal(4);
-                try
-                {
-                    Marshal.WriteInt32(disposition, 1);
-                    if (!SetFileInformationByHandle(
-                        handle,
-                        FILE_DISPOSITION_INFORMATION,
-                        disposition,
-                        4))
-                    {
-                        throw new Win32Exception(
-                            Marshal.GetLastWin32Error(),
-                            "Cannot delete installer temporary file " + path);
-                    }
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(disposition);
-                }
+                DeleteHeldTemporaryFile(handle, path);
             }
             finally
             {
                 handle.Dispose();
+            }
+        }
+
+        private static void DeleteHeldTemporaryFile(SafeFileHandle handle, string path)
+        {
+            IntPtr disposition = Marshal.AllocHGlobal(4);
+            try
+            {
+                Marshal.WriteInt32(disposition, 1);
+                if (!SetFileInformationByHandle(
+                    handle,
+                    FILE_DISPOSITION_INFORMATION,
+                    disposition,
+                    4))
+                {
+                    throw new Win32Exception(
+                        Marshal.GetLastWin32Error(),
+                        "Cannot delete installer temporary file " + path);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(disposition);
             }
         }
 
@@ -2759,14 +2834,7 @@ function Invoke-KettleProfileIntegration {
                 }
                 # Persist intent before the atomic rename. A retry may already see the block.
                 if (-not $Remove -and $script:addProfile -and $profilePaths.Add($profilePath)) {
-                    if ($integrationTest) {
-                        $registration = [IO.File]::ReadAllText($uninstallKey) | ConvertFrom-Json
-                        $registration.ProfilePaths = [string[]]$profilePaths
-                        [IO.File]::WriteAllText($uninstallKey, ($registration | ConvertTo-Json))
-                    } else {
-                        Set-ItemProperty -LiteralPath $uninstallKey -Name ProfilePaths `
-                            -Value ([string[]]$profilePaths) -Type MultiString
-                    }
+                    Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
                 }
                 $failBeforeAtomicReplace = (
                     -not [string]::IsNullOrWhiteSpace(
@@ -3040,6 +3108,11 @@ $packageRootFiles = @(
     'LICENSE', 'NOTICE', 'README.md', 'CHANGELOG.md'
 )
 $shellFiles = @('kettle.bash', 'kettle.fish', 'kettle.ps1', 'kettle.zsh')
+$lockNames = @('.kettle-update.lock', '.kettle-running.lock')
+$ownershipFiles = @(
+    'kettle.exe', 'kettle.com', 'install.ps1',
+    '.kettle-install-prefix', '.kettle-install.json'
+)
 $managedRootFiles = $packageRootFiles + @(
     'kettle-package-manifest.json', '.kettle-install-prefix', '.kettle-install.json',
     '.kettle-update-pending.json', '.kettle-update-journal.json'
@@ -3048,7 +3121,7 @@ $managedRootFiles = $packageRootFiles + @(
 function Test-KettleManagedRootFileName {
     param([Parameter(Mandatory = $true)][string] $Name)
 
-    if ($Name -cin $managedRootFiles -or $Name -cin @('.kettle-running.lock', '.kettle-update.lock')) {
+    if ($Name -cin $managedRootFiles -or $Name -cin $lockNames) {
         return $true
     }
     if ($Name -cmatch '^\.kettle-install-tmp-[0-9a-f]{32}$') {
@@ -3497,8 +3570,13 @@ function Read-KettlePackageJournal {
             $journal.schema -isnot [int] -and
             $journal.schema -isnot [long]
         ) -or
-        $journal.schema -notin @(2, 3) -or
-        ($journal.schema -eq 2 -and
+        $journal.schema -notin @(2, 3, 4) -or
+        ($journal.schema -eq 4 -and (
+            $journal.published -ne 0 -or
+            @($journal.created_directories).Count -ne 0 -or
+            $records.Count -ne $ownershipFiles.Count
+        )) -or
+        ($journal.schema -ne 3 -and
             $journal.PSObject.Properties.Name -contains 'phase') -or
         ($journal.schema -eq 3 -and (
             $journal.PSObject.Properties.Name -cnotcontains 'phase' -or
@@ -3538,6 +3616,9 @@ function Read-KettlePackageJournal {
                 -Relative $record.relative -AllowInstallMarker) -or
             $record.relative.Contains('\') -or
             $record.existed -isnot [bool] -or
+            ($journal.schema -eq 4 -and (
+                -not $record.existed -or $record.relative -cnotin $ownershipFiles
+            )) -or
             -not $seen.Add($record.relative)
         ) {
             throw 'The installer package journal contains an invalid file record.'
@@ -3752,7 +3833,40 @@ function Restore-KettlePackageTransaction {
         [object] $Journal
     )
 
-    if ($Journal.schema -eq 2) {
+    if ($Journal.schema -eq 4) {
+        if (Test-Path -LiteralPath (Join-Path $TransactionRoot 'stage')) {
+            throw 'Uninstall rollback found an unexpected staging directory.'
+        }
+        # A move leaves each file on exactly one side, even during rollback.
+        # File.Move refuses to replace a new occupant of the original path.
+        $backup = Join-Path $TransactionRoot 'backup'
+        if (Test-Path -LiteralPath $backup) {
+            $guard = [KettleInstaller.NativeFileSystemV1]::LockRealDirectory($backup)
+            try {
+                $saved = @(Get-ChildItem -LiteralPath $backup -Force -ErrorAction Stop)
+                $kept = @(Get-ChildItem -LiteralPath $Prefix -Force -ErrorAction Stop |
+                    Where-Object { $_.Name -cnotin $lockNames })
+                $expected = New-Object 'System.Collections.Generic.HashSet[string]' (
+                    [string[]]$ownershipFiles, [StringComparer]::Ordinal
+                )
+                foreach ($item in ($saved + $kept)) {
+                    if (-not $expected.Remove($item.Name)) {
+                        throw "Uninstall rollback found an unexpected or occupied path: $($item.Name)"
+                    }
+                    [void](Assert-KettleOrdinaryInstallFile -Path $item.FullName -Label $item.Name)
+                }
+                if ($expected.Count -ne 0) {
+                    throw 'Uninstall rollback is missing an ownership file.'
+                }
+                foreach ($item in $saved) {
+                    [IO.File]::Move($item.FullName, (Join-Path $Prefix $item.Name))
+                }
+            } finally {
+                $guard.Dispose()
+            }
+        }
+        Assert-KettleInstallOwnership -Path $Prefix
+    } elseif ($Journal.schema -eq 2) {
         $records = @($Journal.files)
         # Older installers could delete backups without recording a commit.
         # Refuse an ambiguous rollback before changing any installed file.
@@ -4237,6 +4351,30 @@ function Invoke-KettlePackageTransaction {
     }
 }
 
+function Assert-KettleNoPendingUpdate {
+    param([string] $Prefix)
+
+    if (
+        (Test-Path -LiteralPath (Join-Path $Prefix '.kettle-update-pending.json')) -or
+        (Test-Path -LiteralPath (Join-Path $Prefix '.kettle-update-journal.json'))
+    ) {
+        throw (
+            'An unfinished Kettle update prevents replacing installed files. ' +
+            'Start the installed Kettle to finish updating, close it, then retry. ' +
+            'If recovery fails, run the saved install.ps1 -Uninstall before reinstalling.'
+        )
+    }
+}
+
+$updateVersionPattern = (
+    '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.' +
+    '(?:0|[1-9][0-9]*)' +
+    '(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-]' +
+    '[0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|' +
+    '[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?' +
+    '(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z'
+)
+
 function Get-KettleUpdateJournal {
     param(
         [Parameter(Mandatory = $true)]
@@ -4244,9 +4382,6 @@ function Get-KettleUpdateJournal {
     )
 
     $journalPath = Join-Path $InstallRoot '.kettle-update-journal.json'
-    if (-not (Test-Path -LiteralPath $journalPath -PathType Leaf)) {
-        throw 'An updater backup directory exists without its transaction journal.'
-    }
     $raw = Read-KettleStrictUtf8File `
         -Path $journalPath -MaximumBytes 1048576 `
         -Label 'Update transaction journal'
@@ -4255,23 +4390,105 @@ function Get-KettleUpdateJournal {
     } catch {
         throw 'The update transaction journal is not valid bounded JSON.'
     }
-    $entries = @($journal.entries)
+    $keys = @($journal.PSObject.Properties.Name)
+    $allowed = @(
+        'schema', 'transaction_id', 'target_version', 'phase', 'backup_dir',
+        'created_directories', 'entries'
+    )
     if (
-        (
-            $journal.schema -isnot [int] -and
-            $journal.schema -isnot [long]
-        ) -or
+        $raw -cnotmatch '^\s*\{' -or $journal -isnot [pscustomobject] -or
+        @($keys | Where-Object { $_ -cnotin $allowed }).Count -ne 0 -or
+        ($journal.schema -isnot [int] -and $journal.schema -isnot [long]) -or
         $journal.schema -ne 2 -or
         $journal.transaction_id -isnot [string] -or
-        -not (Test-KettleUpdateTransactionId `
-            -Value $journal.transaction_id) -or
+        -not (Test-KettleUpdateTransactionId -Value $journal.transaction_id) -or
         $journal.backup_dir -isnot [string] -or
-        $journal.backup_dir -cne (
-            '.kettle-update-backup-' + $journal.transaction_id
-        ) -or
-        $entries.Count -gt 128
+        $journal.backup_dir -cne ('.kettle-update-backup-' + $journal.transaction_id) -or
+        $journal.target_version -isnot [string] -or
+        $journal.target_version.Length -gt 256 -or
+        $journal.target_version -cnotmatch $updateVersionPattern -or
+        $journal.phase -isnot [string] -or
+        $journal.phase -cnotmatch '^(prepared|applying|rolling_back|committed)\z' -or
+        $journal.entries -isnot [array] -or $journal.entries.Count -gt 128
     ) {
         throw 'The update transaction journal has an invalid artifact identity.'
+    }
+    $keyCount = $keys.Count
+    if ('created_directories' -cin $keys) {
+        if ($journal.created_directories -isnot [pscustomobject]) {
+            throw 'Invalid update journal directory map.'
+        }
+        # Rust records mode 0755 for created directories even on Windows.
+        foreach ($directory in $journal.created_directories.PSObject.Properties) {
+            $keyCount++
+            if (
+                $directory.Name -cne 'shell-integration' -or
+                ($directory.Value -isnot [int] -and $directory.Value -isnot [long]) -or
+                $directory.Value -ne 493
+            ) {
+                throw 'Invalid update journal directory.'
+            }
+        }
+    }
+
+    $allowed = @(
+        'relative', 'existed', 'previous_unix_mode', 'previous_size',
+        'previous_sha256', 'replacement_size', 'replacement_sha256', 'state'
+    )
+    $destinations = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    $backupBytes = $replacementBytes = 0L
+    foreach ($entry in $journal.entries) {
+        $keys = @($entry.PSObject.Properties.Name)
+        $keyCount += $keys.Count
+        if (
+            $entry -isnot [pscustomobject] -or
+            @($keys | Where-Object { $_ -cnotin $allowed }).Count -ne 0 -or
+            $entry.existed -isnot [bool] -or $entry.relative -isnot [string] -or
+            $entry.relative -cmatch '[^a-zA-Z0-9.\\/-]' -or
+            -not (Test-KettleWindowsPayloadRelativePath `
+                -Relative $entry.relative -AllowInstallMarker) -or
+            -not $destinations.Add($entry.relative.Replace('\', '/')) -or
+            $entry.state -isnot [string] -or
+            $entry.state -cnotmatch '^(prepared|installed|restored|backing_up|backup_discarded)\z' -or
+            ($entry.state -ceq 'backing_up' -and (
+                -not $entry.existed -or $destinations.Count -ne $journal.entries.Count -or
+                $journal.phase -cnotin @('applying', 'rolling_back')
+            )) -or
+            ($entry.state -ceq 'backup_discarded' -and -not $entry.existed) -or
+            ($entry.state -cin @('restored', 'backup_discarded') -and $journal.phase -cne 'rolling_back') -or
+            ($entry.replacement_size -isnot [int] -and $entry.replacement_size -isnot [long]) -or
+            $entry.replacement_size -lt 0 -or $entry.replacement_size -gt 512MB -or
+            $entry.replacement_sha256 -isnot [string] -or
+            $entry.replacement_sha256 -cnotmatch '^[0-9a-fA-F]{64}\z' -or
+            ($null -ne $entry.previous_unix_mode -and (
+                -not $entry.existed -or
+                ($entry.previous_unix_mode -isnot [int] -and $entry.previous_unix_mode -isnot [long]) -or
+                $entry.previous_unix_mode -lt 0 -or $entry.previous_unix_mode -gt [uint32]::MaxValue
+            ))
+        ) {
+            throw 'The update journal contains an invalid backup entry.'
+        }
+        $replacementBytes += $entry.replacement_size
+        if ($entry.existed) {
+            if (
+                ($entry.previous_size -isnot [int] -and $entry.previous_size -isnot [long]) -or
+                $entry.previous_size -lt 0 -or $entry.previous_size -gt 512MB -or
+                $entry.previous_sha256 -isnot [string] -or
+                $entry.previous_sha256 -cnotmatch '^[0-9a-fA-F]{64}\z'
+            ) {
+                throw 'The update journal contains an invalid backup identity.'
+            }
+            $backupBytes += $entry.previous_size
+        } elseif ($null -ne $entry.previous_size -or $null -ne $entry.previous_sha256) {
+            throw 'The update journal names a backup for a new file.'
+        }
+    }
+    # ConvertFrom-Json collapses duplicate keys. No valid journal value contains a colon.
+    if ([regex]::Matches($raw, ':').Count -ne $keyCount -or
+        $backupBytes -gt 512MB -or $replacementBytes -gt 512MB) {
+        throw 'The update journal has duplicate fields or exceeds its size limit.'
     }
     return $journal
 }
@@ -4282,6 +4499,7 @@ function Assert-KettleUpdateArtifactDirectory {
         [string] $InstallRoot,
         [Parameter(Mandatory = $true)]
         [System.IO.FileSystemInfo] $Directory,
+        [object] $Journal,
         [Parameter(Mandatory = $true)]
         [ref] $Seen,
         [Parameter(Mandatory = $true)]
@@ -4292,19 +4510,10 @@ function Assert-KettleUpdateArtifactDirectory {
         '.kettle-update-backup-',
         [StringComparison]::Ordinal
     )
-    $transactionId = $Directory.Name.Substring(
-        $Directory.Name.LastIndexOf('-') + 1
-    )
-    # LastIndexOf only returns the nanoseconds component. Recover the exact
-    # `PID-nanoseconds` suffix from the known fixed prefix instead.
-    $artifactPrefix = if ($isBackup) {
-        '.kettle-update-backup-'
-    } else {
-        '.kettle-update-stage-'
-    }
-    $transactionId = $Directory.Name.Substring($artifactPrefix.Length)
     $expectedBackup = $null
     $backupEntries = @{}
+    $incomplete = @()
+    $partialPath = $null
     $orphanBackup = $false
     if ($isBackup) {
         $expectedBackup =
@@ -4312,52 +4521,32 @@ function Assert-KettleUpdateArtifactDirectory {
                 [System.StringComparer]::OrdinalIgnoreCase
             )
         [void]$expectedBackup.Add('.kettle-update-backup.json')
-        $journalPath = Join-Path $InstallRoot `
-            '.kettle-update-journal.json'
-        if (Test-Path -LiteralPath $journalPath -PathType Leaf) {
-            $journal = Get-KettleUpdateJournal -InstallRoot $InstallRoot
-            if ($journal.transaction_id -cne $transactionId) {
-                throw 'Updater backup directory does not match its transaction journal.'
-            }
-            foreach ($entry in @($journal.entries)) {
-                if (
-                    $entry.existed -isnot [bool] -or
-                    $entry.relative -isnot [string]
-                ) {
-                    throw 'The update journal contains an invalid backup entry.'
+        # An older marked backup can survive cleanup while a new update is active.
+        $transactionId = $Directory.Name.Substring('.kettle-update-backup-'.Length)
+        if ($null -ne $Journal -and $Journal.transaction_id -ceq $transactionId) {
+            foreach ($entry in $Journal.entries) {
+                if (-not $entry.existed) { continue }
+                $relative = $entry.relative.Replace('\', '/')
+                $backupEntries[$relative] = $entry
+                if ($entry.state -cin @('backing_up', 'backup_discarded')) {
+                    if (-not $Uninstall) {
+                        throw 'Finish the interrupted Kettle update before refreshing integration.'
+                    }
+                    $incomplete += $entry
+                    if ($entry.state -ceq 'backup_discarded') { continue }
                 }
-                if ($entry.existed) {
-                    if (-not (Test-KettleWindowsPayloadRelativePath `
-                        -Relative $entry.relative -AllowInstallMarker)) {
-                        throw "The update journal names an unmanaged backup: $($entry.relative)"
-                    }
-                    if (-not $expectedBackup.Add(
-                        $entry.relative.Replace('\', '/')
-                    )) {
-                        throw 'The update journal contains duplicate backup paths.'
-                    }
-                    if (
-                        $entry.previous_size -isnot [int] -and
-                        $entry.previous_size -isnot [long]
-                    ) {
-                        throw 'The update journal contains an invalid backup size.'
-                    }
-                    if (
-                        $entry.previous_sha256 -isnot [string] -or
-                        $entry.previous_sha256 -cnotmatch '^[0-9a-fA-F]{64}$'
-                    ) {
-                        throw 'The update journal contains an invalid backup hash.'
-                    }
-                    $backupEntries[
-                        $entry.relative.Replace('\', '/').ToLowerInvariant()
-                    ] = $entry
-                }
+                [void]$expectedBackup.Add($relative)
             }
         } else {
             $orphanBackup = $true
         }
         $markerPath = Join-Path $Directory.FullName `
             '.kettle-update-backup.json'
+        # Uninstall removes the backup marker last, just before the empty directory.
+        if ($Uninstall -and $orphanBackup -and
+            -not (Get-ChildItem -LiteralPath $Directory.FullName -Force -ErrorAction Stop)) {
+            return
+        }
         $markerRaw = Read-KettleStrictUtf8File `
             -Path $markerPath -MaximumBytes 4096 `
             -Label 'Update backup marker'
@@ -4367,6 +4556,11 @@ function Assert-KettleUpdateArtifactDirectory {
             throw 'The update backup marker is not valid bounded JSON.'
         }
         if (
+            $markerRaw -cnotmatch '^\s*\{' -or $marker -isnot [pscustomobject] -or
+            [regex]::Matches($markerRaw, ':').Count -ne 3 -or
+            @($marker.PSObject.Properties.Name | Where-Object {
+                $_ -cnotin @('schema', 'product', 'transaction_id')
+            }).Count -ne 0 -or
             (
                 $marker.schema -isnot [int] -and
                 $marker.schema -isnot [long]
@@ -4407,7 +4601,9 @@ function Assert-KettleUpdateArtifactDirectory {
             if ($item.PSIsContainer) {
                 if (
                     $relative -cne 'shell-integration' -or
-                    $item.Parent.FullName -cne $Directory.FullName
+                    $item.Parent.FullName -cne $Directory.FullName -or
+                    ($isBackup -and -not $orphanBackup -and
+                        -not ($backupEntries.Keys -clike 'shell-integration/*'))
                 ) {
                     throw "Updater artifact contains an unmanaged directory: $relative"
                 }
@@ -4429,14 +4625,12 @@ function Assert-KettleUpdateArtifactDirectory {
                 } elseif (-not $expectedBackup.Remove($relative)) {
                     throw "Updater backup contains an unjournaled file: $relative"
                 } elseif ($relative -cne '.kettle-update-backup.json') {
-                    $entry = $backupEntries[$relative.ToLowerInvariant()]
-                    if (
-                        [long]$entry.previous_size -ne [long]$item.Length -or
-                        (Get-FileHash -LiteralPath $item.FullName `
-                            -Algorithm SHA256).Hash -cne (
-                                $entry.previous_sha256.ToUpperInvariant()
-                            )
-                    ) {
+                    $entry = $backupEntries[$relative]
+                    if ($entry.state -ceq 'backing_up') {
+                        $partialPath = $item.FullName
+                    } elseif (-not [KettleInstaller.NativeFileSystemV1]::MatchesUpdateFile(
+                        $item.FullName, $entry.previous_size, $entry.previous_sha256, $null
+                    )) {
                         throw "Updater backup failed its journal hash: $relative"
                     }
                 }
@@ -4445,6 +4639,19 @@ function Assert-KettleUpdateArtifactDirectory {
                     -Relative $relative)
             ) {
                 throw "Updater staging contains an unmanaged file: $relative"
+            }
+        }
+        foreach ($entry in $incomplete) {
+            $copy = $null
+            if ($entry.state -ceq 'backing_up') {
+                [void]$expectedBackup.Remove($entry.relative.Replace('\', '/'))
+                $copy = $partialPath
+            }
+            if (-not [KettleInstaller.NativeFileSystemV1]::MatchesUpdateFile(
+                (Join-Path $InstallRoot $entry.relative),
+                $entry.previous_size, $entry.previous_sha256, $copy
+            )) {
+                throw "Cannot verify the interrupted backup against the installed file: $($entry.relative)"
             }
         }
         if (
@@ -4473,8 +4680,13 @@ function Assert-KettleManagedInstallTree {
     }
     $seen = 0
     $totalBytes = [long]0
-    $backupDirectories = 0
-    $stageDirectories = 0
+    $updateJournal = $null
+    if ('.kettle-update-journal.json' -cin $rootItems.Name) {
+        $updateJournal = Get-KettleUpdateJournal -InstallRoot $Path
+        if ($updateJournal.backup_dir -cnotin $rootItems.Name) {
+            throw 'The update journal is missing its backup directory.'
+        }
+    }
     $failedTransactions =
         New-Object 'System.Collections.Generic.HashSet[string]' (
             [System.StringComparer]::Ordinal
@@ -4511,16 +4723,8 @@ function Assert-KettleManagedInstallTree {
             } elseif (
                 Test-KettleUpdateArtifactDirectoryName -Name $item.Name
             ) {
-                if ($item.Name.StartsWith(
-                    '.kettle-update-backup-',
-                    [StringComparison]::Ordinal
-                )) {
-                    $backupDirectories++
-                } else {
-                    $stageDirectories++
-                }
                 Assert-KettleUpdateArtifactDirectory `
-                    -InstallRoot $Path -Directory $item `
+                    -InstallRoot $Path -Directory $item -Journal $updateJournal `
                     -Seen ([ref]$seen) -TotalBytes ([ref]$totalBytes)
             } else {
                 throw "The install tree contains an unmanaged directory: $($item.Name)"
@@ -4597,14 +4801,7 @@ function Assert-KettleManagedInstallTree {
                 -Value $pending.transaction_id) -or
             $pending.target_version -isnot [string] -or
             $pending.target_version.Length -gt 256 -or
-            $pending.target_version -cnotmatch (
-                '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.' +
-                '(?:0|[1-9][0-9]*)' +
-                '(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-]' +
-                '[0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|' +
-                '[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?' +
-                '(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'
-            ) -or
+            $pending.target_version -cnotmatch $updateVersionPattern -or
             $pending.archive -isnot [string] -or
             $pending.archive -cne (
                 '.kettle-update-archive-' +
@@ -4785,6 +4982,11 @@ function Invoke-KettleManagedInstallTreeRemoval {
     )
 
     Assert-KettleManagedInstallTree -Path $Path
+    # Retire the validated update before deleting any of its files. A retry
+    # can then validate the remaining marked backup as an orphan.
+    foreach ($name in '.kettle-update-pending.json', '.kettle-update-journal.json') {
+        [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf((Join-Path $Path $name))
+    }
     foreach ($artifact in @(
         Get-ChildItem -LiteralPath $Path -Directory -Force -ErrorAction Stop |
             Where-Object {
@@ -4826,8 +5028,8 @@ function Invoke-KettleManagedInstallTreeRemoval {
                 )
             }
             foreach ($artifactFile in @(
-                Get-ChildItem -LiteralPath $artifact.FullName -Force `
-                    -ErrorAction Stop
+                Get-ChildItem -LiteralPath $artifact.FullName -Force -ErrorAction Stop |
+                    Sort-Object { $_.Name -ceq '.kettle-update-backup.json' }
             )) {
                 if ($artifactFile.PSIsContainer) {
                     throw "Refusing to recursively delete updater directory: $($artifactFile.FullName)"
@@ -4875,13 +5077,55 @@ function Invoke-KettleManagedInstallTreeRemoval {
         if (-not (Test-KettleManagedRootFileName -Name $item.Name)) {
             throw "Refusing to delete unmanaged file: $($item.Name)"
         }
-        if (
-            $item.Name -ceq '.kettle-update.lock' -or
-            $item.Name -ceq '.kettle-running.lock'
-        ) {
+        if ($item.Name -cin $ownershipFiles -or $item.Name -cin $lockNames) {
             continue
         }
         [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf($item.FullName)
+    }
+
+    # Keep the saved helper usable until only ownership and locks remain.
+    # Before commit, a verified ZIP can undo even a partially moved set.
+    Assert-KettleInstallOwnership -Path $Path
+    Remove-KettleIntegration
+    $transactionRoot = $Path + '.install-transaction'
+    [KettleInstaller.NativeFileSystemV1]::CreatePrivateDirectory($transactionRoot)
+    $guard = [KettleInstaller.NativeFileSystemV1]::LockPrivateDirectory($transactionRoot)
+    try {
+        $backup = Join-Path $transactionRoot 'backup'
+        [void][IO.Directory]::CreateDirectory($backup)
+        $backupLock = [KettleInstaller.NativeFileSystemV1]::LockRealDirectory($backup)
+        try {
+            $journal = [ordered]@{
+                schema = 4
+                product = 'kettle-installer'
+                prefix = $Path
+                published = 0
+                created_directories = @()
+                files = @(foreach ($name in $ownershipFiles) {
+                    [ordered]@{ relative = $name; existed = $true }
+                })
+            }
+            Write-KettlePackageJournal -TransactionRoot $transactionRoot -Journal $journal
+            foreach ($name in $ownershipFiles) {
+                [IO.File]::Move((Join-Path $Path $name), (Join-Path $backup $name))
+            }
+            if ($integrationTest -and $env:KETTLE_INSTALLER_HARD_KILL_PHASE -ceq 'uninstall-ownership') {
+                [KettleInstaller.NativeFileSystemV1]::HardTerminateInstallerForTesting()
+            }
+            if (@(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop |
+                Where-Object { $_.Name -cnotin $lockNames }).Count -ne 0) {
+                throw 'The install root changed during uninstall.'
+            }
+            $journal.schema = 3
+            $journal.phase = 'committed'
+            $journal.published = $ownershipFiles.Count
+            Write-KettlePackageJournal -TransactionRoot $transactionRoot -Journal $journal
+        } finally {
+            $backupLock.Dispose()
+        }
+    } finally {
+        $guard.Dispose()
+        Repair-KettlePackageTransactionRoot -Prefix $Path -TransactionRoot $transactionRoot
     }
 }
 
@@ -5054,6 +5298,18 @@ $defaultPrefix = if ($integrationTest) {
 $portable = -not (Test-KettleInstallPathEqual $Prefix $defaultPrefix)
 $shortcutPath = Join-Path $startMenuDir "kettle.lnk"
 
+function Set-KettleRegistrationValue {
+    param([string] $Name, $Value, [string] $Kind)
+
+    if ($integrationTest) {
+        $record = [IO.File]::ReadAllText($uninstallKey) | ConvertFrom-Json
+        $record.$Name = $Value
+        [IO.File]::WriteAllText($uninstallKey, ($record | ConvertTo-Json))
+    } else {
+        Set-ItemProperty -LiteralPath $uninstallKey -Name $Name -Value $Value -Type $Kind
+    }
+}
+
 function Invoke-KettleUserPathEdit {
     param([switch] $Remove)
 
@@ -5085,13 +5341,21 @@ function Invoke-KettleUserPathEdit {
             $new = $without -join ';'
         } else {
             if ($without.Count -ne $parts.Count) { return $false }
+            # A retry after publication sees the new entry as pre-existing.
+            Set-KettleRegistrationValue PathAdded 1 DWord
             $new = if ($current) { "$current;$Prefix" } else { $Prefix }
         }
-        if ($integrationTest) {
-            [IO.File]::WriteAllText($testPathFile, $new)
-            return $true
+        try {
+            if ($integrationTest) {
+                [IO.File]::WriteAllText($testPathFile, $new)
+            } else {
+                $environmentKey.SetValue('Path', $new, $kind)
+            }
+        } catch {
+            if (-not $Remove) { Set-KettleRegistrationValue PathAdded 0 DWord }
+            throw
         }
-        $environmentKey.SetValue('Path', $new, $kind)
+        if ($integrationTest) { return $true }
     } finally {
         if ($null -ne $environmentKey) { $environmentKey.Dispose() }
     }
@@ -5125,6 +5389,35 @@ function Assert-KettleShortcutOwnership {
     }
 }
 
+function Remove-KettleIntegration {
+    if ($portable) { return }
+    # An incomplete registration needs the live shortcut and ownership files
+    # to be recognized again, so retire it before either can disappear.
+    if ($null -ne $existingRegistration -and -not $existingRegistration.DisplayName) {
+        Remove-Item -LiteralPath $uninstallKey -Force
+        $existingRegistration = $null
+    }
+    if (Test-Path -LiteralPath $shortcutPath) {
+        Assert-KettleShortcutOwnership
+        [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf($shortcutPath)
+        Write-Output "  removed Start menu shortcut"
+    }
+    if ($existingRegistration.PathAdded -eq 1 -and (Invoke-KettleUserPathEdit -Remove)) {
+        Write-Output "  removed $Prefix from user PATH"
+    }
+    if (
+        $removeProfile -and (Test-Path -LiteralPath $profilePath) -and
+        (Invoke-KettleProfileIntegration `
+            -ProfilePath $profilePath -Remove)
+    ) {
+        Write-Output "  removed kettle.ps1 snippet from `$PROFILE"
+    }
+    if ($null -ne $existingRegistration) {
+        Remove-Item -LiteralPath $uninstallKey -Force
+        Write-Output "  removed Add/Remove Programs entry"
+    }
+}
+
 function Set-KettleIntegration {
     param([string] $Version)
 
@@ -5148,11 +5441,11 @@ function Set-KettleIntegration {
     }
 
     $helper = Join-Path $Prefix 'install.ps1'
-    $registration = @{
+    $registration = [ordered]@{
+        InstallLocation = $Prefix
         DisplayName = 'kettle'
         DisplayVersion = $Version
         Publisher = 'kettle contributors'
-        InstallLocation = $Prefix
         DisplayIcon = $installedIcon
         URLInfoAbout = 'https://github.com/Reddimus/kettle'
         NoModify = 1
@@ -5160,27 +5453,26 @@ function Set-KettleIntegration {
         UninstallString = "`"$powershell`" -NoProfile -ExecutionPolicy Bypass -File `"$helper`" -Uninstall"
         PathAdded = [int]($existingRegistration.PathAdded -eq 1)
     }
-    if (-not $RefreshIntegration -and -not $NoPath -and (Invoke-KettleUserPathEdit)) {
-        $registration.PathAdded = 1
-        Write-Output "  added $Prefix to user PATH"
-    }
     if ($integrationTest) {
         $registration.ProfilePaths = [string[]]$profilePaths
         [IO.File]::WriteAllText($uninstallKey, ($registration | ConvertTo-Json))
-        return
+    } else {
+        if ($null -eq $existingRegistration) {
+            New-Item -Path $uninstallKey -Force | Out-Null
+        }
+        foreach ($name in $registration.Keys) {
+            $value = $registration[$name]
+            $kind = if ($value -is [int]) { 'DWord' } else { 'String' }
+            Set-ItemProperty -LiteralPath $uninstallKey -Name $name -Value $value -Type $kind
+        }
+        try {
+            & (Join-Path ([Environment]::SystemDirectory) 'ie4uinit.exe') -show 2>$null
+        } catch {
+            Write-Verbose "Windows icon refresh failed: $($_.Exception.Message)"
+        }
     }
-    if ($null -eq $existingRegistration) {
-        New-Item -Path $uninstallKey -Force | Out-Null
-    }
-    foreach ($name in $registration.Keys) {
-        $value = $registration[$name]
-        $kind = if ($value -is [int]) { 'DWord' } else { 'String' }
-        Set-ItemProperty -LiteralPath $uninstallKey -Name $name -Value $value -Type $kind
-    }
-    try {
-        & (Join-Path ([Environment]::SystemDirectory) 'ie4uinit.exe') -show 2>$null
-    } catch {
-        Write-Verbose "Windows icon refresh failed: $($_.Exception.Message)"
+    if (-not $RefreshIntegration -and -not $NoPath -and (Invoke-KettleUserPathEdit)) {
+        Write-Output "  added $Prefix to user PATH"
     }
 }
 
@@ -5202,7 +5494,25 @@ if (-not $portable) {
         }
         if ($existingRegistration.DisplayName -ne 'kettle' -or
             -not (Test-KettleInstallPathEqual $existingRegistration.InstallLocation $Prefix)) {
-            throw 'The Installed apps entry belongs to a different installation.'
+            # Until the first two writes finish, require both the managed prefix and
+            # its exact shortcut. An interrupted key is empty or has only our path.
+            $names = @(
+                if ($integrationTest) {
+                    $existingRegistration.PSObject.Properties | ForEach-Object Name
+                } else {
+                    $key = Get-Item -LiteralPath $uninstallKey
+                    if ($key.SubKeyCount) { throw 'The Installed apps entry has unexpected subkeys.' }
+                    $key.GetValueNames()
+                }
+            )
+            if ($names.Count -gt 1 -or
+                ($names.Count -eq 1 -and ($names[0] -cne 'InstallLocation' -or
+                    -not (Test-KettleInstallPathEqual $existingRegistration.InstallLocation $Prefix))) -or
+                -not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
+                throw 'The Installed apps entry belongs to a different installation.'
+            }
+            Assert-KettleInstallOwnership -Path $Prefix
+            $existingRegistration = @{}
         }
         # Older registrations have no proof of profile ownership. Only act on
         # this host's own profile, never on a path supplied by the registration.
@@ -5272,7 +5582,6 @@ if ($Uninstall) {
                             -Directory $uninstallShell)
                     }
                     Remove-KettleManagedRustAtomicTemporarySet -Prefix $Prefix
-                    Assert-KettleManagedInstallTree -Path $Prefix
                     Invoke-KettleManagedInstallTreeRemoval -Path $Prefix
                 } finally {
                     $runningLock.Dispose()
@@ -5298,27 +5607,7 @@ if ($Uninstall) {
         throw "The install prefix is not a real directory: $Prefix"
     } else {
         Write-Output "  install dir already absent: $Prefix"
-    }
-    if (-not $portable) {
-        if (Test-Path -LiteralPath $shortcutPath) {
-            Assert-KettleShortcutOwnership
-            [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf($shortcutPath)
-            Write-Output "  removed Start menu shortcut"
-        }
-        if ($existingRegistration.PathAdded -eq 1 -and (Invoke-KettleUserPathEdit -Remove)) {
-            Write-Output "  removed $Prefix from user PATH"
-        }
-        if (
-            $removeProfile -and (Test-Path -LiteralPath $profilePath) -and
-            (Invoke-KettleProfileIntegration `
-                -ProfilePath $profilePath -Remove)
-        ) {
-            Write-Output "  removed kettle.ps1 snippet from `$PROFILE"
-        }
-        if ($null -ne $existingRegistration) {
-            Remove-Item -LiteralPath $uninstallKey -Force
-            Write-Output "  removed Add/Remove Programs entry"
-        }
+        Remove-KettleIntegration
     }
     Write-Output ""
     Write-Output "Uninstall complete. (Restart any open shells for PATH changes to take effect.)"
@@ -5424,6 +5713,7 @@ try {
         ) {
             throw 'The install prefix is not a real directory.'
         }
+        Assert-KettleNoPendingUpdate -Prefix $Prefix
         $existingSecurity = $null
         try {
             $existingSecurity =
@@ -5468,31 +5758,26 @@ $installUpdateLock = $null
 $installRunningLock = $null
 try {
 $recoveryRoot = $Prefix + '.install-transaction'
-$lockNames = @('.kettle-update.lock', '.kettle-running.lock')
 $upgradingManagedInstall = @(
     Get-ChildItem -LiteralPath $Prefix -Force -ErrorAction Stop |
         Where-Object { $_.Name -cnotin $lockNames }
 ).Count -gt 0
-if ($upgradingManagedInstall) {
-    # Only a validated journal can vouch for a partial first install.
-    $hasJournal = $false
-    if (Test-Path -LiteralPath $recoveryRoot) {
-        $guard = [KettleInstaller.NativeFileSystemV1]::LockPrivateDirectory($recoveryRoot)
-        try {
-            $hasJournal = Test-Path -LiteralPath (
-                Join-Path $recoveryRoot 'journal.json'
-            ) -PathType Leaf
-            if ($hasJournal) {
-                [void](Read-KettlePackageJournal `
-                    -TransactionRoot $recoveryRoot -Prefix $Prefix)
-            }
-        } finally {
-            $guard.Dispose()
+# A validated journal also covers a first install with only some files published.
+$pendingJournal = $null
+if (Test-Path -LiteralPath $recoveryRoot) {
+    $guard = [KettleInstaller.NativeFileSystemV1]::LockPrivateDirectory($recoveryRoot)
+    try {
+        if (Test-Path -LiteralPath (Join-Path $recoveryRoot 'journal.json') -PathType Leaf) {
+            $pendingJournal = Read-KettlePackageJournal -TransactionRoot $recoveryRoot -Prefix $Prefix
+            # An interrupted uninstall can leave only the two locks in the prefix.
+            if ($pendingJournal.schema -eq 4) { $upgradingManagedInstall = $true }
         }
+    } finally {
+        $guard.Dispose()
     }
-    if (-not $hasJournal) {
-        Assert-KettleInstallOwnership -Path $Prefix
-    }
+}
+if ($upgradingManagedInstall -and $null -eq $pendingJournal) {
+    Assert-KettleInstallOwnership -Path $Prefix
 }
 $installUpdateLock =
     [KettleInstaller.NativeFileSystemV1]::AcquireExclusiveFileLock(
@@ -5503,6 +5788,8 @@ $installRunningLock =
         (Join-Path $Prefix '.kettle-running.lock')
     )
 $installPrefixChain.Verify()
+# Recheck under both locks before installer recovery can replace any files.
+Assert-KettleNoPendingUpdate -Prefix $Prefix
 if (Test-Path -LiteralPath $recoveryRoot) {
     Repair-KettlePackageTransactionRoot -Prefix $Prefix -TransactionRoot $recoveryRoot
 }

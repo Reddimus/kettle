@@ -1060,6 +1060,8 @@ Assert-InstallerRejected `
     -MessagePattern '*pending update record has an invalid artifact identity*' `
     -Label 'pending-update unknown field'
 [System.IO.File]::WriteAllText($pendingPath, $pending, $utf8NoBom)
+Assert-InstallerRejected -Arguments @{ Prefix = $prefix } `
+    -MessagePattern '*unfinished Kettle update*' -Label 'pending update before publication'
 
 $backupPath = Join-Path $prefix ".kettle-update-backup-$transactionId"
 New-Item -ItemType Directory -Path $backupPath | Out-Null
@@ -1078,7 +1080,6 @@ $journal = [ordered]@{
     schema = 2
     transaction_id = $transactionId
     target_version = '99.0.0'
-    phase = 'applying'
     backup_dir = ".kettle-update-backup-$transactionId"
     entries = @(
         [ordered]@{
@@ -1089,20 +1090,20 @@ $journal = [ordered]@{
             previous_sha256 = $backupHash
             replacement_size = $backupSize
             replacement_sha256 = $backupHash
-            state = 'installed'
         }
     )
-} | ConvertTo-Json -Depth 5
-[System.IO.File]::WriteAllText(
-    (Join-Path $backupPath '.kettle-update-backup.json'),
-    $backupMarker,
-    $utf8NoBom
-)
-[System.IO.File]::WriteAllText(
-    (Join-Path $prefix '.kettle-update-journal.json'),
-    $journal,
-    $utf8NoBom
-)
+}
+
+$journalPath = Join-Path $prefix '.kettle-update-journal.json'
+function Write-UpdateJournal {
+    param([string] $Phase, [string] $State)
+    $journal.phase = $Phase
+    $journal.entries[0].state = $State
+    [IO.File]::WriteAllText($journalPath, ($journal | ConvertTo-Json -Depth 5), $utf8NoBom)
+}
+$backupMarkerPath = Join-Path $backupPath '.kettle-update-backup.json'
+[IO.File]::WriteAllText($backupMarkerPath, $backupMarker, $utf8NoBom)
+Write-UpdateJournal applying installed
 Set-Content -LiteralPath (
     Join-Path $prefix ".kettle-update-failed-$transactionId.txt"
 ) -Value 'bounded diagnostic' -NoNewline
@@ -1110,17 +1111,83 @@ Set-Content -LiteralPath (
 & (Join-Path $prefix 'install.ps1') -RefreshIntegration `
     -IntegrationTestRoot $integrationRoot | Out-Null
 Write-Output 'windows-installer check: schema-3 pending updater tree accepted'
-Remove-Item -LiteralPath (
-    Join-Path $prefix '.kettle-update-journal.json'
-) -Force
-& (Join-Path $prefix 'install.ps1') -RefreshIntegration `
-    -IntegrationTestRoot $integrationRoot | Out-Null
+Remove-Item -LiteralPath $pendingPath, $archivePath -Force
+$installedHelper = Join-Path $prefix 'install.ps1'
+foreach ($scriptPath in @($installer, $installedHelper)) {
+    Assert-InstallerRejected -Script $scriptPath -Arguments @{ Prefix = $prefix } `
+        -MessagePattern '*unfinished Kettle update*' -Label 'interrupted update with complete backups'
+}
+Write-UpdateJournal committed installed
+Assert-InstallerRejected -Script $installedHelper -Arguments @{} `
+    -MessagePattern '*unfinished Kettle update*' -Label 'update awaiting its first start'
+$olderBackup = Join-Path $prefix '.kettle-update-backup-123-455'
+New-Item -ItemType Directory -Path $olderBackup | Out-Null
+[IO.File]::WriteAllText(
+    (Join-Path $olderBackup '.kettle-update-backup.json'),
+    $backupMarker.Replace($transactionId, '123-455'), $utf8NoBom
+)
+& $installedHelper -RefreshIntegration -Prefix $prefix -IntegrationTestRoot $integrationRoot | Out-Null
+Assert-PathPresent $journalPath 'committed journal after integration refresh'
+Assert-PathPresent $olderBackup 'older orphan during committed refresh'
+Remove-Item -LiteralPath $journalPath -Force
+[IO.File]::WriteAllText($pendingPath, $pending, $utf8NoBom)
+& $installedHelper -RefreshIntegration -IntegrationTestRoot $integrationRoot | Out-Null
 Write-Output 'windows-installer check: post-commit orphan backup accepted'
+
+$uninstallArguments = @{ Prefix = $prefix; Uninstall = $true }
+$original = [IO.File]::ReadAllBytes($installedReadme)
+[IO.File]::WriteAllBytes($backupReadme, $original[0..7])
+Write-UpdateJournal applying prepared
+Assert-InstallerRejected -Arguments $uninstallArguments `
+    -MessagePattern '*failed its journal hash*' -Label 'truncated prepared backup'
+Write-UpdateJournal applying backing_up
+$changed = $original.Clone()
+$changed[-1] = $changed[-1] -bxor 1
+[IO.File]::WriteAllBytes($installedReadme, $changed)
+Assert-InstallerRejected -Arguments $uninstallArguments `
+    -MessagePattern '*Cannot verify the interrupted backup*' -Label 'changed backup source'
+Assert-PathPresent $backupReadme 'partial copy after refused uninstall'
+[IO.File]::WriteAllBytes($installedReadme, $original)
+[IO.File]::WriteAllBytes($backupReadme, $original[1..8])
+Assert-InstallerRejected -Arguments $uninstallArguments `
+    -MessagePattern '*Cannot verify the interrupted backup*' -Label 'unrelated partial bytes'
+Write-UpdateJournal rolling_back backup_discarded
+Assert-InstallerRejected -Arguments $uninstallArguments `
+    -MessagePattern '*unjournaled file*' -Label 'discarded backup still present'
+[IO.File]::WriteAllBytes($backupReadme, $original[0..7])
+Write-UpdateJournal applying backing_up
+
+$heldBackup = [IO.File]::OpenRead($backupReadme)
+try {
+    Assert-InstallerRejected -Arguments $uninstallArguments `
+        -MessagePattern '*Cannot delete *README.md*' -Label 'busy partial backup'
+    Assert-PathPresent $backupMarkerPath 'backup marker before retry'
+    Assert-PathAbsent $journalPath 'retired update journal before retry'
+} finally {
+    $heldBackup.Dispose()
+}
 
 # Run the saved helper without -Prefix; it should infer $prefix from the marker.
 & (Join-Path $prefix 'install.ps1') -Uninstall -IntegrationTestRoot $integrationRoot |
     Tee-Object -FilePath (Join-Path $tempRoot 'kettle-windows-uninstall.out')
 
+Assert-PathAbsent $prefix 'uninstall during backup streaming'
+foreach ($state in @('backing_up', 'backup_discarded')) {
+    & $installer -Prefix $prefix -IntegrationTestRoot $integrationRoot | Out-Null
+    New-Item -ItemType Directory -Path $backupPath | Out-Null
+    [IO.File]::WriteAllText($backupMarkerPath, $backupMarker, $utf8NoBom)
+    if ($state -ceq 'backup_discarded') {
+        $entry = $journal.entries[0]
+        $entry.relative = 'shell-integration/kettle.ps1'
+        $live = Join-Path $prefix $entry.relative
+        $entry.previous_size = (Get-Item -LiteralPath $live).Length
+        $entry.previous_sha256 = (Get-FileHash -LiteralPath $live).Hash
+        New-Item -ItemType Directory -Path (Join-Path $backupPath 'shell-integration') | Out-Null
+    }
+    Write-UpdateJournal rolling_back $state
+    & $installedHelper -Uninstall -IntegrationTestRoot $integrationRoot | Out-Null
+    Assert-PathAbsent $prefix "uninstall with missing $state copy"
+}
 Assert-PathAbsent (Join-Path $prefix 'kettle.exe') 'kettle.exe'
 Assert-PathAbsent (Join-Path $prefix 'install.ps1') 'install helper'
 Assert-PathAbsent (Join-Path $prefix '.kettle-install-prefix') 'prefix marker'
@@ -1287,6 +1354,46 @@ try {
     Assert-Equal ([IO.File]::ReadAllText($testPathFile)) $initialPath 'NoPath'
     Assert-Equal ([IO.File]::ReadAllText($profilePath)) $profileUserText 'profile without opt-in'
 
+    $foreign = @{ InstallLocation = $integrationPrefix; Publisher = 'other' } | ConvertTo-Json
+    [IO.File]::WriteAllText($testUninstallKey, $foreign)
+    Assert-InstallerRejected -Arguments @{ RefreshIntegration = $true } -Script $installedHelper `
+        -MessagePattern '*Installed apps entry belongs*' -Label 'foreign partial registration'
+    Assert-Equal ([IO.File]::ReadAllText($testUninstallKey)) $foreign 'foreign registration'
+
+    foreach ($partial in @(@{}, @{ InstallLocation = $integrationPrefix })) {
+        [IO.File]::WriteAllText($testUninstallKey, ($partial | ConvertTo-Json))
+        & $installedHelper -IntegrationTestRoot $integrationRoot -RefreshIntegration | Out-Null
+        $restored = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
+        Assert-Equal $restored.DisplayName 'kettle' 'interrupted registration'
+        Assert-Equal $restored.InstallLocation $integrationPrefix 'registration location'
+    }
+
+    [IO.File]::WriteAllText($testUninstallKey, '{}')
+    $busyRoot = [KettleInstaller.NativeFileSystemV1]::LockRealDirectory($integrationPrefix)
+    try {
+        Assert-InstallerRejected -Script $installedHelper -Arguments @{ Uninstall = $true } `
+            -MessagePattern '*Cannot remove the nonempty or busy directory*' -Label 'busy install directory'
+        Assert-PathAbsent $testUninstallKey 'incomplete registration at removal'
+        Assert-PathAbsent $shortcutPath 'shortcut before directory removal'
+    } finally {
+        $busyRoot.Dispose()
+    }
+    & $installer -IntegrationTestRoot $integrationRoot -NoPath | Out-Null
+
+    $heldPath = [IO.File]::OpenRead($testPathFile)
+    try {
+        Assert-InstallerRejected -Arguments @{} -MessagePattern '*WriteAllText*' -Label 'PATH write'
+        $pending = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
+        Assert-Equal $pending.PathAdded 0 'no ownership after failed PATH write'
+    } finally {
+        $heldPath.Dispose()
+    }
+    [IO.File]::WriteAllText($testPathFile, "$initialPath;$integrationPrefix")
+    & $installer -IntegrationTestRoot $integrationRoot | Out-Null
+    $retried = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
+    Assert-Equal $retried.PathAdded 0 'manual PATH entry after failed install'
+    [IO.File]::WriteAllText($testPathFile, $initialPath)
+
     $stale = $ws.CreateShortcut($shortcutPath)
     $windowsShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $recorder = '-NoProfile -WindowStyle Hidden -File "kettle-rec.ps1"'
@@ -1328,6 +1435,9 @@ try {
         $reserved = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
         Assert-Equal $reserved.ProfilePaths[0] $profilePath 'ownership before profile replacement'
         Assert-Equal ([IO.File]::ReadAllText($profilePath)) $profileUserText 'profile before retry'
+        if (Get-ChildItem -LiteralPath (Split-Path $profilePath -Parent) -Force -Filter '.kettle-install-tmp-*') {
+            throw 'profile replacement left a read-only temporary copy'
+        }
     } finally {
         Remove-Item Env:\KETTLE_INSTALLER_TEST_PROFILE_FAIL_BEFORE_REPLACE -ErrorAction SilentlyContinue
     }
@@ -1753,6 +1863,29 @@ try {
         Assert-PathAbsent $upgradeTransaction `
             "upgrade hard-kill transaction $upgradeKillPhase"
     }
+    $env:KETTLE_INSTALLER_HARD_KILL_PHASE = 'uninstall-ownership'
+    try {
+        $child = Start-Process -FilePath $hardKillShell -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-NonInteractive',
+            '-File', "`"$savedHelper`"", '-Uninstall',
+            '-IntegrationTestRoot', "`"$upgradeKillRoot`""
+        ) -NoNewWindow -PassThru -Wait
+    } finally {
+        Remove-Item Env:\KETTLE_INSTALLER_HARD_KILL_PHASE -ErrorAction SilentlyContinue
+    }
+    Assert-Equal $child.ExitCode '197' 'interrupted uninstall'
+    $child.Dispose()
+    Assert-PathAbsent $savedHelper 'interrupted uninstall helper'
+    Assert-PathAbsent (Join-Path $upgradeKillPrefix '.kettle-install-prefix') 'moved prefix marker'
+    Assert-PathAbsent $upgradeOwnership 'moved ownership marker'
+    [IO.File]::WriteAllText($savedHelper, 'must-survive')
+    Assert-InstallerRejected -Script $zipInstaller -Arguments @{ Prefix = $upgradeKillPrefix } `
+        -MessagePattern '*occupied path*install.ps1*' -Label 'uninstall rollback collision'
+    Assert-Equal ([IO.File]::ReadAllText($savedHelper)) 'must-survive' 'replacement helper'
+    [IO.File]::Delete($savedHelper)
+    & $zipInstaller -Prefix $upgradeKillPrefix -IntegrationTestRoot $upgradeKillRoot | Out-Null
+    Assert-PathAbsent $upgradeTransaction 'recovered uninstall transaction'
+    Assert-PathPresent $upgradeReadme 'reinstalled README'
     & $zipInstaller -Uninstall `
         -Prefix $upgradeKillPrefix -IntegrationTestRoot $upgradeKillRoot |
         Out-Null
@@ -1888,6 +2021,11 @@ try {
     Assert-PathAbsent (Join-Path $zipPrefix 'kettle-media-worker') 'Unix worker'
     # Only a stable installation takes the startup locks.
     Assert-Equal (Get-InstalledVersion $zipPrefix) $version 'stable launch'
+    $zipJournal = Join-Path $zipPrefix '.kettle-update-journal.json'
+    [IO.File]::WriteAllText($zipJournal, '{}', $utf8NoBom)
+    Assert-InstallerRejected -Script $zipInstaller -Arguments $zipArguments `
+        -MessagePattern '*unfinished Kettle update*' -Label 'release ZIP over a damaged update journal'
+    Remove-Item -LiteralPath $zipJournal -Force
     foreach ($name in '.kettle-update.lock', '.kettle-running.lock') {
         $lockPath = Join-Path $zipPrefix $name
         Assert-KettleProtectedAcl -Path $lockPath -Directory $false
@@ -1951,9 +2089,25 @@ try {
     $rerunMarker = Get-Content -LiteralPath (Join-Path $zipPrefix '.kettle-install.json') -Raw | ConvertFrom-Json
     Assert-Equal $rerunMarker.channel 'stable' 'saved helper preserves install marker channel'
     Assert-Equal $rerunMarker.version $zipMarker.version 'saved helper preserves version'
-    & (Join-Path $zipPrefix 'install.ps1') -Uninstall -IntegrationTestRoot $integrationRoot |
+    $savedHelper = Join-Path $zipPrefix 'install.ps1'
+    foreach ($name in @('README.md', '.kettle-install.json')) {
+        $held = [IO.File]::Open(
+            (Join-Path $zipPrefix $name), [IO.FileMode]::Open,
+            [IO.FileAccess]::Read, [IO.FileShare]::Read
+        )
+        try {
+            $expectedError = if ($name -ceq 'README.md') { '*Cannot delete *README.md*' } else { '*"Move"*' }
+            Assert-InstallerRejected -Script $savedHelper -Arguments @{ Uninstall = $true } `
+                -MessagePattern $expectedError -Label "busy $name"
+        } finally {
+            $held.Dispose()
+        }
+        Assert-PathAbsent ($zipPrefix + '.install-transaction') "failed removal of $name"
+    }
+    & $savedHelper -Uninstall -IntegrationTestRoot $integrationRoot |
         Tee-Object -FilePath (Join-Path $tempRoot 'kettle-windows-zip-uninstall.out')
-    Assert-PathAbsent (Join-Path $zipPrefix 'kettle.exe') 'release zip kettle.exe'
+    Assert-PathAbsent $zipPrefix 'release zip prefix after uninstall retry'
+    Assert-PathAbsent ($zipPrefix + '.install-transaction') 'uninstall transaction'
     Write-Output 'windows-installer check: release zip stable channel OK'
 } finally {
     Remove-Item Env:\KETTLE_INSTALLER_FAULT_AFTER_JOURNAL `
