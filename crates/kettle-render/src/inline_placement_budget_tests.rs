@@ -102,13 +102,31 @@ fn kitty_auto_size_keeps_texels_aligned_after_margin_scrolling() {
     placement.kitty_params = Some(Default::default());
     placement.source_crop = Some(kettle_core::ImageSourceCrop {
         top: 0.09375,
-        bottom: 0.875,
+        height: 0.78125,
+        bottom: 0.125,
     });
     placement.display_cols = 120.0 * 111.0 / 932.0;
     placement.display_rows = 56.25 * 35.0 / 613.0;
     let (rect, clip) = inline_placement_geometry((12.0, 12.0), 0, (8.4, 17.5), &placement, CLIP);
     assert_eq!(rect, (12.0, 11.75, 120.0, 56.25));
     assert_eq!(clip[1], 12.0);
+}
+
+#[test]
+fn a_top_only_kitty_crop_preserves_the_last_snapped_texel() {
+    let mut placement = placement_at(1);
+    placement.img = ImageData::new(10, 30, vec![0; 10 * 30 * 4]).unwrap();
+    placement.kitty_params = Some(Default::default());
+    placement.display_rows = 23.0 * 5.0 / 53.0;
+    placement.source_crop = Some(kettle_core::ImageSourceCrop {
+        top: 0.7,
+        height: 2.3,
+        bottom: 0.0,
+    });
+    let ((_, y, _, height), clip) =
+        inline_placement_geometry((0.0, 0.0), 1, (10.0, 10.5), &placement, CLIP);
+    assert_eq!(y + height, 34.0);
+    assert!(clip[1] + clip[3] > 33.5);
 }
 
 #[test]
@@ -119,7 +137,8 @@ fn kitty_auto_size_clips_the_last_texel_at_the_scroll_margin() {
     placement.display_rows = 3.0;
     placement.source_crop = Some(kettle_core::ImageSourceCrop {
         top: 0.0,
-        bottom: 3.0 * 613.0 / 35.0 / 64.0,
+        height: 3.0,
+        bottom: 64.0 * 35.0 / 613.0 - 3.0,
     });
     let ((x, y, width, height), clip) =
         inline_placement_geometry((12.0, 12.0), 3, (8.4, 17.5), &placement, CLIP);

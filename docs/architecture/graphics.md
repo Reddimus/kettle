@@ -151,11 +151,15 @@ the same dimensions hand their texture and GPU lease to the new image.
 Placement intent stays attached to each placement instead of being rounded to
 cells once: crop, size, in-cell offsets and `C=1` are re-resolved after a DPI
 change. Placements anchor to `history_origin` plus their grid row, and the
-parser prunes one only when its whole row span is older than retained history.
+parser keeps a placement while any painted or addressable row remains in
+history. Visible deletion uses the painted extent, and cell selectors use
+the effective cell span.
 Unless `C=1` keeps the cursor still, a Kitty placement advances it to the
 image's last row. At the bottom margin, the terminal reserves rows at the
 starting column before moving right. Only a column inside the horizontal
 margins can scroll the region, bounded by one screen and 256 lines.
+An image that ends exactly at a margin moves with the text. Whole-row
+scrolls preserve its pixel offsets. Only a cut at a margin crops the source.
 Full-screen scrolling carries even partly visible images into history.
 Deletion feeds the removed keys back to the decoder before later APCs in the
 same PTY read are parsed.
