@@ -3270,7 +3270,10 @@
           "then": {
             "properties": {
               "kind": {
-                "const": "pdf"
+                "enum": [
+                  "pdf",
+                  "markdown"
+                ]
               }
             }
           }
@@ -3311,7 +3314,7 @@
     },
     "show_page": {
       "type": "object",
-      "description": "PDF page metadata. index is zero-based and must be below count; that relation is checked at runtime.",
+      "description": "Page metadata for PDFs and paginated Markdown documents. The zero-based index must be below count, which is checked at runtime.",
       "properties": {
         "index": {
           "$ref": "#/$defs/u32"
