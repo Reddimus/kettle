@@ -1228,9 +1228,10 @@ impl App {
         // must not be stranded by a run of context-menu hover frames.
         self.publish_accessibility_if_due(ws, &overlay);
         let area = self.area(ws);
+        // An offscreen screenshot may be the only frame while covered.
+        let motion_allowed = !ws.window_occluded && self.motion_allowed();
         // The strip reflows from where the last frame drew it when a tab
         // opened or closed since; the layout below places each tab.
-        let motion_allowed = self.motion_allowed();
         ws.surface_motion
             .tabs
             .sync(ws.mux.tabs.len(), std::time::Instant::now(), motion_allowed);

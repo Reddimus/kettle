@@ -413,9 +413,11 @@ screenshot action, so it does not need a compositor drawable. It needs
 `agent-server = full` because it writes files. By default it captures the
 focused pane; `full_window: true` captures the window, and all four of
 `crop_x`, `crop_y`, `crop_width` and `crop_height` capture a window-relative
-region (not with `pane` or `full_window`). A minimized, hidden or not-yet-shown
-window is refused; Wayland cannot report that, so its request times out
-instead. An explicit `path` must be a new file under an existing folder, and
+region (not with `pane` or `full_window`). When the OS reports that another
+window covers Kettle, even the first screenshot shows overlays and tabs in
+their final positions. Kettle refuses a minimized, hidden or not-yet-shown
+window. Wayland cannot report that, so its request times out instead.
+An explicit `path` must be a new file under an existing folder, and
 Kettle never overwrites or follows an existing one; without `path`, the PNG goes
 to Kettle's private diagnostics folder. The file is written owner-only and
 appears complete or not at all. If publishing races a timeout, either no file
