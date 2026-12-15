@@ -703,6 +703,7 @@ fn failed_settings_saves_do_not_claim_session_application_or_discard_text() {
             .unwrap()
             .contains("return;")
     );
+    assert!(enter.split_once("if background {").unwrap().1.contains("background_edit.cancel_all()"));
 }
 
 #[test]
@@ -2556,6 +2557,8 @@ fn delayed_background_choices_belong_to_the_original_window_and_profile() {
     assert!(edit.current(2, newer, &profile));
     edit.cancel_all();
     assert!(!edit.current(2, newer, &profile));
+    let mouse = finding_body(include_str!("modals.rs"), "settings_mouse");
+    assert!(mouse.split_once("ws.settings_text_edit = None").unwrap().0.contains("cancel_path_check(ws)"));
 }
 
 #[test]

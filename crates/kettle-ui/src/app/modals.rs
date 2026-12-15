@@ -1396,6 +1396,7 @@ impl App {
                 {
                     return true;
                 }
+                self.background_edit.cancel_path_check(ws);
                 ws.settings_text_edit = None;
                 if let Some(nav) = ws.settings_nav.as_mut() {
                     nav.capturing = false;
@@ -3269,6 +3270,7 @@ impl App {
                     let background = e.key == "background-image";
                     ws.settings_text_edit = None;
                     if background {
+                        self.background_edit.cancel_all();
                         self.reload_config_and_background(ws);
                     } else {
                         self.reload_config(ws);
