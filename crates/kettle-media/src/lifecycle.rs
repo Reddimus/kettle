@@ -329,6 +329,11 @@ fn stop_rendered(
     let matches_job = match &rendered.animation {
         None => match job.kind {
             JobKind::Animation => false,
+            JobKind::Auto => {
+                rendered.page.is_none_or(|page| page.index == 0)
+                    && rendered.fence_index.is_none_or(|index| index == 0)
+            }
+            JobKind::PdfPage { index } => rendered.page.is_some_and(|page| page.index == index),
             JobKind::MarkdownDiagrams { index } => rendered.fence_index == Some(index),
             JobKind::MarkdownPage { index } => rendered
                 .page
@@ -1446,27 +1451,51 @@ mod tests {
     }
 
     #[test]
-    fn markdown_replies_match_the_requested_selection() {
-        let mut page = rendered_as(MediaKind::Markdown);
-        page.page = Some(crate::PageOf { index: 1, count: 2 });
-        let mut diagram = rendered_as(MediaKind::Markdown);
+    fn document_replies_match_the_requested_selection() {
+        use JobKind::{Auto, MarkdownDiagrams, MarkdownPage, PdfPage};
+        use MediaKind::{Markdown, Pdf};
+        let mut page = rendered_as(Markdown);
+        let mut diagram = rendered_as(Markdown);
         diagram.fence_sources = vec!["graph TD".into(), "graph LR".into()];
         diagram.fence_count = 2;
-        diagram.fence_index = Some(1);
-        for (kind, expected) in [
-            (JobKind::MarkdownPage { index: 1 }, Some(&page)),
-            (JobKind::MarkdownDiagrams { index: 1 }, Some(&diagram)),
-            (JobKind::MarkdownPage { index: 0 }, None),
-            (JobKind::MarkdownDiagrams { index: 0 }, None),
-        ] {
-            for response in [&page, &diagram] {
-                let output = reply(&[ready(build_id()), frame(&Frame::Rendered(response.clone()))]);
+        let mut pdf = rendered_as(Pdf);
+        for index in [1, 0] {
+            page.page = Some(crate::PageOf {
+                index: u32::from(index),
+                count: 2,
+            });
+            pdf.page = page.page;
+            diagram.fence_index = Some(index);
+            for (kind, media, response, accepted) in [
+                (Auto, Markdown, &page, index == 0),
+                (Auto, Markdown, &diagram, index == 0),
+                (Auto, Pdf, &pdf, index == 0),
+                (PdfPage { index: 1 }, Pdf, &pdf, index == 1),
+                (MarkdownPage { index: 1 }, Markdown, &page, index == 1),
+                (
+                    MarkdownDiagrams { index: 1 },
+                    Markdown,
+                    &diagram,
+                    index == 1,
+                ),
+                (MarkdownPage { index }, Markdown, &diagram, false),
+                (MarkdownDiagrams { index }, Markdown, &page, false),
+            ] {
+                let frame_out = if kind == Auto {
+                    Frame::DetectedRendered {
+                        kind: media,
+                        rendered: response.clone(),
+                    }
+                } else {
+                    Frame::Rendered(response.clone())
+                };
+                let output = reply(&[ready(build_id()), frame(&frame_out)]);
                 let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
                 let request = Job { kind, ..job(1) };
                 assert_eq!(
                     prompt(&fake).render(&request).is_ok(),
-                    Some(response) == expected,
-                    "{kind:?}"
+                    accepted,
+                    "{kind:?} {frame_out:?}"
                 );
             }
         }

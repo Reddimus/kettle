@@ -235,7 +235,8 @@ Version 9 added the PdfPage job, the Pdf media kind and page metadata for PDF re
 Version 10 adds Animation and MarkdownPage jobs, the animation tag and Markdown page metadata. Every PDF reply
 identifies a page. Markdown replies identify either a document page or a diagram
 in a gallery of fences, never both. Each index is below its count, with at most
-32 pages or diagrams for Markdown. Other media kinds carry neither.
+32 pages or diagrams for Markdown. The index must match the request, or be
+zero for Auto. Other media kinds carry neither.
 No version negotiates, so a peer with a different version is `RestartRequired` either way.
 
 ## Build identity and worker availability

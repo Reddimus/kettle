@@ -61,9 +61,10 @@ condensed to user-visible changes; for the full original notes, run
   Tall images stop at the top margin without scrolling away extra text.
 - Natural-size Kitty graphics keep sharp edges on fractional cell grids,
   even after scrolling part of an image out of view.
-- Multipage cards keep the initial page number visible in narrow captions
-  as the thumbnail follows page changes. When a page needs a file read,
-  the viewer explains how to turn it locally.
+- Multipage cards reject replies for the wrong page or diagram and keep the
+  initial page number visible in narrow captions as the thumbnail follows
+  page changes. When a page needs a file read, the viewer explains how to
+  turn it locally.
 - Pinned videos keep their playback buttons as the lane widens and use
   compact spacing to fit the timeline and clock in narrow or short lanes.
   Hovering over the timeline keeps elapsed time visible. The seek time
