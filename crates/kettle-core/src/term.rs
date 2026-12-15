@@ -11445,8 +11445,16 @@ fn place_image(
             advance_grid(processor, &mut term, context.hold, movement.as_bytes());
         }
         let moved = (term.grid().cursor.point.line - cursor.line).0 as usize;
-        let down = down.min(term.screen_lines().saturating_sub(1));
-        let overflow = down.saturating_sub(moved).min(MAX_IMAGE_LINE_ADVANCE);
+        // Stop when the starting row reaches the top margin. A placement
+        // in a fixed header or footer must never scroll the region.
+        let region = term.scroll_region();
+        let overflow = if region.contains(&cursor.line) {
+            down.saturating_sub(moved)
+                .min((cursor.line - region.start).0 as usize)
+                .min(MAX_IMAGE_LINE_ADVANCE)
+        } else {
+            0
+        };
         let movement = format!("{}\x1b[{right}C", "\x1bD".repeat(overflow));
         advance_grid(processor, &mut term, context.hold, movement.as_bytes());
         let batch = term.take_graphics_events();

@@ -1392,6 +1392,11 @@ impl<T> Term<T> {
         self.input_reset_generation
     }
 
+    /// Active vertical scrolling margins as a half-open range of screen lines.
+    pub fn scroll_region(&self) -> &Range<Line> {
+        &self.scroll_region
+    }
+
     /// Monotonic counter incremented when scrolling inside a partial vertical or
     /// horizontal margin region, where screen rows need not move uniformly with history.
     pub fn partial_scroll_generation(&self) -> u64 {

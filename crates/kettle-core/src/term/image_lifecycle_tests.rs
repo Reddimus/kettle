@@ -853,6 +853,28 @@ fn kitty_reserves_rows_inside_scrolling_margins() {
 }
 
 #[test]
+fn oversized_kitty_images_stop_at_the_top_margin() {
+    for (region, start, target, history) in [
+        ("1;3", 3, 0, 2),
+        ("2;4", 4, 1, 0),
+        ("2;3", 1, 0, 0),
+        ("1;3", 4, 3, 0),
+    ] {
+        let mut harness = SyncGraphicsHarness::new();
+        harness.feed(format!("\x1b[{region}r\x1b[2;1HT\x1b[{start};1HX").as_bytes());
+        harness.feed(&kitty_image(1, 1, 1, 4));
+        let term = harness.term.lock().unwrap();
+        assert_eq!(term.grid().history_size(), history, "{region} {start}");
+        assert_eq!(term.grid()[Point::new(Line(target), Column(0))].c, 'X');
+        if start == 1 {
+            assert_eq!(term.grid()[Point::new(Line(1), Column(0))].c, 'T');
+        }
+        let anchor = harness.images.lock().unwrap()[0].abs_line;
+        assert_eq!(anchor, history as u64 + target as u64);
+    }
+}
+
+#[test]
 fn successive_kitty_images_scroll_with_their_rows() {
     for mode in [b"\x1b[?69l", b"\x1b[?69h"] {
         for synchronized in [false, true] {

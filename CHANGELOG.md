@@ -55,6 +55,7 @@ condensed to user-visible changes; for the full original notes, run
   final positions, even if the window hasn't drawn them yet.
 - Successive Kitty images scroll into view at the bottom of the terminal
   or a scrolling region, including images that fit exactly against a margin.
+  Tall images stop at the top margin without scrolling away extra text.
 - Natural-size Kitty graphics keep sharp edges on fractional cell grids,
   even after scrolling part of an image out of view.
 - Multipage cards keep the initial page number visible in narrow captions
