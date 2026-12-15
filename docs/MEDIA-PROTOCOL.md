@@ -831,8 +831,12 @@ That root is found by one scan, before the SVG cap applies or the parser
 runs. Other markup can introduce a Markdown document, such as a README
 with a logo. The worker parses UTF-8 within the 1 MiB Markdown limit and
 looks for structure such as headings with prose, fenced code, tables or
-task lists. A nonempty Mermaid fence also identifies Markdown, even if a
-preceding example looks like DOT. It reports Markdown before drawing its first page. Other markup
+task lists. A nonempty Mermaid fence identifies Markdown even after a DOT
+example. An opening title or horizontal rule also keeps a structured document
+in Markdown. Otherwise a standalone Mermaid diagram takes precedence over
+apparent Markdown in labels or state dividers. If the diagram fails to parse,
+the worker can still show the structured document from the same snapshot.
+It reports Markdown before drawing its first page. Other markup
 is `UnsupportedMedia`. A Graphviz DOT graph (an optional `strict`, then `graph` or `digraph`, an
 optional name and `{`, after DOT's comments) is `UnsupportedMedia`: Mermaid's
 flowchart detector would take any text that starts `graph`. A bare `graph`

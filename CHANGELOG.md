@@ -72,8 +72,8 @@ condensed to user-visible changes; for the full original notes, run
 - Password-protected PDFs explain why they need a separate PDF reader.
 - The Find caret leaves the last letter of a right-to-left query clear.
 - A malformed Mermaid diagram no longer hides the rest of a Markdown page.
-- Mermaid diagrams with quoted YAML keys or spaces before a colon open as
-  diagrams even when the front matter includes comments.
+- Kettle recognizes standalone Mermaid diagrams with concurrent states,
+  task lists in labels or comments and quoted keys in YAML front matter.
 - Sixel images keep their pixel dimensions when their edges fall between
   terminal cells.
 - Images sent by `kitten icat` now display when the final Base64 chunk

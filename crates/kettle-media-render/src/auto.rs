@@ -126,21 +126,27 @@ fn render_loaded(
     // fonts load, and holds through both.
     let control = mermaid::control();
     let document = markdown::parse(text, snapshot, &control)?;
-    if document.is_markdown(dot) {
-        on_kind(MediaKind::Markdown);
-        return document
-            .render(job, snapshot, 0, control)
-            .map(|rendered| (MediaKind::Markdown, rendered));
+    let markdown = document.is_markdown(dot);
+    // Diagram labels and state dividers can look like Markdown. Announce
+    // Mermaid only after it renders, sharing the original snapshot and deadline.
+    if !markup && !dot && (!markdown || document.could_be_mermaid(text)?) {
+        snapshot.within(JobKind::Mermaid.input_cap())?;
+        match mermaid::render_loaded(job, snapshot, control.clone()) {
+            Ok(rendered) => {
+                on_kind(MediaKind::Mermaid);
+                return Ok((MediaKind::Mermaid, rendered));
+            }
+            Err(FailureCode::RenderParse | FailureCode::UnsupportedMedia) if markdown => {}
+            Err(error) => return Err(error),
+        }
     }
-    if markup || dot {
+    if !markdown {
         return Err(FailureCode::UnsupportedMedia);
     }
-    // Mermaid is known to be Mermaid only once it parses as a diagram, so
-    // the kind is heard after rendering.
-    snapshot.within(JobKind::Mermaid.input_cap())?;
-    let rendered = mermaid::render_loaded(job, snapshot, control)?;
-    on_kind(MediaKind::Mermaid);
-    Ok((MediaKind::Mermaid, rendered))
+    on_kind(MediaKind::Markdown);
+    document
+        .render(job, snapshot, 0, control)
+        .map(|rendered| (MediaKind::Markdown, rendered))
 }
 
 /// Whether `text` starts as a Graphviz DOT graph: after a byte-order mark,

@@ -65,12 +65,28 @@ pub(crate) struct Document {
     blocks: Vec<(Option<Marker>, Block)>,
     diagrams: Vec<String>,
     structured: bool,
+    opening_title: bool,
     overflow: bool,
 }
 
 impl Document {
     pub(crate) fn is_markdown(&self, dot: bool) -> bool {
         !self.diagrams.is_empty() || (self.structured && !dot)
+    }
+
+    pub(crate) fn could_be_mermaid(&self, source: &str) -> Result<bool, FailureCode> {
+        if !self.diagrams.is_empty()
+            || self.opening_title
+            || matches!(self.blocks.first(), Some((_, Block::Rule)))
+            || source.len() > kettle_media::MAX_MERMAID_BYTES
+        {
+            return Ok(false);
+        }
+        crate::guarded(FailureCode::RenderParse, || {
+            Ok(merman_core::DetectorRegistry::pinned_mermaid_baseline()
+                .detect_type(source, &mut merman_core::MermaidConfig::empty_object())
+                .is_ok())
+        })
     }
 
     fn push(&mut self, marker: Option<Marker>, block: Block) {
@@ -197,7 +213,8 @@ impl Text {
 // A pair of horizontal rules can surround ordinary Markdown. Require a YAML
 // mapping before removing a front matter block.
 fn without_front_matter(source: &str) -> &str {
-    match merman_core::preprocess::split_frontmatter_block(source.trim_start_matches('\u{feff}')) {
+    let source = source.trim_start_matches('\u{feff}');
+    match merman_core::preprocess::split_frontmatter_block(source) {
         Some(block) if is_metadata(&block.dedented_body) => block.stripped,
         _ => source,
     }
@@ -330,8 +347,13 @@ pub(crate) fn parse(
                 text.flush(&mut doc);
                 text.heading = Some(level as u8);
                 headings += 1;
-                // An underlined heading has an unambiguous second line.
-                rich |= level != HeadingLevel::H1 || source[range].trim_end().contains('\n');
+                // A state diagram's concurrency divider can underline several
+                // lines of source. Keep a single underlined title as Markdown.
+                let heading = &source[range];
+                if doc.blocks.is_empty() {
+                    doc.opening_title = heading.lines().count() <= 2;
+                }
+                rich |= level != HeadingLevel::H1 || heading.trim_end().contains('\n');
             }
             Event::Start(Tag::Paragraph) => other = true,
             Event::End(TagEnd::Heading(_) | TagEnd::Paragraph) => text.flush(&mut doc),
@@ -870,6 +892,34 @@ mod tests {
                 format!("---\n# Chart\n# Pipeline\n{fields}\n---\nflowchart LR\n  A --> B\n");
             let (kind, _) = crate::render_with_kind(&auto(&text), |_| {}).unwrap();
             assert_eq!(kind, expected, "{fields}");
+        }
+    }
+
+    #[test]
+    fn auto_distinguishes_standalone_mermaid_from_markdown() {
+        use kettle_media::MediaKind::{Markdown, Mermaid};
+
+        let state = "stateDiagram-v2\nstate Active {\n  A --> B\n  --\n  C --> D\n}\n";
+        let mixed = format!("{state}\n{}", fence("flowchart LR\n A --> B"));
+        for (source, expected) in [
+            (state, Mermaid),
+            (
+                "---\ntitle: Steps\n---\n%% Notes\nflowchart TD\nA[\"Steps\n- [x] Build\n- [ ] Deploy\"] --> B",
+                Mermaid,
+            ),
+            ("graph\n-----\n\n- [x] Discuss this term.", Markdown),
+            ("timeline\n-----\n\n- [x] Discuss this term.", Markdown),
+            ("flowchart TD\n A[unfinished\n\n# Heading\n\nBody", Markdown),
+            (
+                "\u{feff}---\n# Title\n# Notes\n---\nflowchart LR\n A --> B",
+                Markdown,
+            ),
+            (&mixed, Markdown),
+        ] {
+            let mut reported = Vec::new();
+            let (kind, _) = crate::render_with_kind(&auto(source), |k| reported.push(k)).unwrap();
+            assert_eq!(kind, expected, "{source}");
+            assert_eq!(reported, [expected]);
         }
     }
 
