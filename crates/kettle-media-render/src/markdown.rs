@@ -194,53 +194,31 @@ impl Text {
     }
 }
 
-// A pair of horizontal rules can surround ordinary Markdown. Only strip
-// a leading YAML mapping with simple top-level keys.
+// A pair of horizontal rules can surround ordinary Markdown. Require a YAML
+// mapping before removing a front matter block.
 fn without_front_matter(source: &str) -> &str {
-    let Some((first, body)) = source.trim_start_matches('\u{feff}').split_once('\n') else {
-        return source;
-    };
-    if first.trim_end() != "---" {
-        return source;
+    match merman_core::preprocess::split_frontmatter_block(source.trim_start_matches('\u{feff}')) {
+        Some(block) if is_metadata(&block.dedented_body) => block.stripped,
+        _ => source,
     }
-    let mut mapping = false;
-    let mut rest = body;
-    while let Some((line, after)) = rest.split_once('\n') {
-        let line = line.trim_end();
-        if line == "---" {
-            if mapping && is_metadata(&body[..body.len() - rest.len()]) {
-                return after;
-            }
-            break;
-        }
-        rest = after;
-        if line.is_empty() || line.starts_with([' ', '#']) {
-            continue;
-        }
-        let Some((key, value)) = line.split_once(':') else {
-            break;
-        };
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            || !(value.is_empty() || value.starts_with([' ', '\t']))
-        {
-            break;
-        }
-        mapping = true;
-    }
-    source
 }
 
 fn is_metadata(yaml: &str) -> bool {
     use granit_parser::{Event as Yaml, ScalarStyle};
 
+    let mut events = granit_parser::Parser::new_from_str(yaml);
+    let root = events
+        .by_ref()
+        .map_while(Result::ok)
+        .find(|(event, _)| event.is_node());
+    if !matches!(root, Some((Yaml::MappingStart(..), _))) {
+        return false;
+    }
     // Tildes can be plain YAML text. Check fences in their Markdown list
     // or quote context, omitting only the bodies of actual block scalars.
     let mut context = String::new();
     let mut start = 0;
-    for result in granit_parser::Parser::new_from_str(yaml) {
+    for result in events {
         let Ok((event, span)) = result else {
             return false;
         };
@@ -867,25 +845,32 @@ mod tests {
 
     #[test]
     fn prose_markdown_and_yaml_front_matter_mermaid_classify_cleanly() {
-        // Pure prose GFM renders as a Markdown document without Mermaid fences.
+        use kettle_media::MediaKind::{Markdown, Mermaid};
+
         let prose = "# Release Notes\n\n- [x] **Native** picker\n- `kettle show`\n\n| Feature | Status |\n|---|---|\n| Markdown | Done |\n";
-        let mut auto_job = auto(prose);
         let (kind, rendered) =
-            crate::render_with_kind(&auto_job, |_| {}).expect("prose markdown renders");
-        assert_eq!(kind, kettle_media::MediaKind::Markdown);
+            crate::render_with_kind(&auto(prose), |_| {}).expect("prose markdown renders");
+        assert_eq!(kind, Markdown);
         assert_eq!(
             rendered.page,
             Some(kettle_media::PageOf { index: 0, count: 1 })
         );
         assert_eq!(rendered.exact_source.as_deref(), Some(prose));
 
-        // Mermaid YAML front matter must stay Mermaid under Auto, not Markdown.
-        let mermaid_yaml =
-            "---\n# Chart\n# Pipeline\ntitle: Pipeline\n---\nflowchart LR\n  A --> B\n";
-        auto_job.source = Source::Bytes(mermaid_yaml.as_bytes().to_vec());
-        let (auto_kind, _) =
-            crate::render_with_kind(&auto_job, |_| {}).expect("yaml mermaid renders");
-        assert_eq!(auto_kind, kettle_media::MediaKind::Mermaid);
+        for (fields, expected) in [
+            ("title: Pipeline", Mermaid),
+            ("title : Pipeline", Mermaid),
+            ("'title': Pipeline", Mermaid),
+            ("  title: Pipeline", Mermaid),
+            ("{title: Pipeline}", Mermaid),
+            ("# More notes", Markdown),
+            ("- title: Pipeline", Markdown),
+        ] {
+            let text =
+                format!("---\n# Chart\n# Pipeline\n{fields}\n---\nflowchart LR\n  A --> B\n");
+            let (kind, _) = crate::render_with_kind(&auto(&text), |_| {}).unwrap();
+            assert_eq!(kind, expected, "{fields}");
+        }
     }
 
     #[test]
