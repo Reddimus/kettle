@@ -31,6 +31,10 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Changed
 
+- With `histappend` enabled, Bash panes save commands at each prompt so
+  new shells can recall them before the original pane closes. See
+  [Bash history across panes](docs/SHELL-INTEGRATION.md#bash-history-across-panes)
+  for the exit-only setting.
 - `kettle show` previews Markdown text, lists, tables, code and embedded
   Mermaid diagrams on up to 32 pages. List numbers stay with headings
   and diagrams across page breaks. Diagram collections and documents
