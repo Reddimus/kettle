@@ -74,6 +74,7 @@ fn every_job_source_theme_target_and_result_roundtrips() {
         JobKind::Raster,
         JobKind::Animation,
         JobKind::MarkdownDiagrams { index: 31 },
+        JobKind::MarkdownPage { index: 31 },
         JobKind::VideoProbe,
         JobKind::VideoStills(VideoStills {
             count: 16,
@@ -431,6 +432,7 @@ fn input_caps_fonts_and_video_options() {
         (JobKind::Raster, MAX_RASTER_BYTES),
         (JobKind::Animation, MAX_RASTER_BYTES),
         (JobKind::MarkdownDiagrams { index: 0 }, MAX_MARKDOWN_BYTES),
+        (JobKind::MarkdownPage { index: 0 }, MAX_MARKDOWN_BYTES),
         // A PDF's bytes in the frame are held to what a frame carries; a
         // larger one goes by path, under its own 64 MiB cap.
         (JobKind::PdfPage { index: 0 }, MAX_RASTER_BYTES),
@@ -444,7 +446,7 @@ fn input_caps_fonts_and_video_options() {
         assert!(encode(&Frame::Job(j), Direction::ParentToWorker).is_err());
         // An over-limit blob is rejected even with a short physical frame.
         let offset = match kind {
-            JobKind::MarkdownDiagrams { .. } => 14,
+            JobKind::MarkdownDiagrams { .. } | JobKind::MarkdownPage { .. } => 14,
             JobKind::PdfPage { .. } => 17,
             _ => 13,
         };
@@ -843,25 +845,30 @@ fn auto_job_has_its_own_tag() {
 }
 
 #[test]
-fn animation_jobs_never_cross_the_external_boundary() {
-    let mut job = common::external();
-    job.kind = JobKind::Animation;
-    assert_eq!(job.kind.input_cap(), MAX_RASTER_BYTES);
+fn viewer_jobs_never_cross_the_external_boundary() {
+    assert_eq!(JobKind::Animation.input_cap(), MAX_RASTER_BYTES);
     assert_eq!(
-        job.kind.render_deadline(),
+        JobKind::Animation.render_deadline(),
         JobKind::Raster.render_deadline()
     );
-    let mut bytes = encode_job(&job.clone().into()).unwrap();
-    assert_eq!(bytes[HEADER_BYTES], 9);
-    let error = WireError::Validation(ValidationError::BadParams);
-    assert_eq!(
-        encode(&Frame::ExternalRequest(job), Direction::ExternalToParent),
-        Err(error)
-    );
-    bytes[6] = 3;
-    let report = decode_with_stats(&bytes, Direction::ExternalToParent);
-    assert_eq!(report.result, Err(error));
-    assert_eq!(report.allocations.requested_bytes, 0);
+    for (kind, tag) in [
+        (JobKind::Animation, 9),
+        (JobKind::MarkdownPage { index: 1 }, 10),
+    ] {
+        let mut job = common::external();
+        job.kind = kind;
+        let mut bytes = encode_job(&job.clone().into()).unwrap();
+        assert_eq!(bytes[HEADER_BYTES], tag);
+        let error = WireError::Validation(ValidationError::BadParams);
+        assert_eq!(
+            encode(&Frame::ExternalRequest(job), Direction::ExternalToParent),
+            Err(error)
+        );
+        bytes[6] = 3;
+        let report = decode_with_stats(&bytes, Direction::ExternalToParent);
+        assert_eq!(report.result, Err(error));
+        assert_eq!(report.allocations.requested_bytes, 0);
+    }
 }
 
 #[test]

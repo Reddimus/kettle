@@ -1730,7 +1730,7 @@ fn a_documents_pages_read_its_file_again() {
     let panel = crate::window_state::PreviewPanel::new(4);
     assert_eq!(
         super::reload_of(&shelf[0], &panel).unwrap().1.page,
-        Some(crate::media::ReadPage::Document(299))
+        Some(crate::media::ReadPage::Pdf(299))
     );
     // Bytes a request carried cannot change: another digest is a render
     // gone by.

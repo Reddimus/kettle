@@ -154,7 +154,7 @@ impl Frame {
     }
 }
 fn validate_external_kind(kind: JobKind) -> Result<(), ValidationError> {
-    if kind == JobKind::Animation {
+    if matches!(kind, JobKind::Animation | JobKind::MarkdownPage { .. }) {
         return Err(ValidationError::BadParams);
     }
     Ok(())
@@ -170,7 +170,10 @@ fn validate_bytes(kind: JobKind, b: &[u8]) -> Result<(), ValidationError> {
     cap(b.len(), kind.inline_cap())?;
     if matches!(
         kind,
-        JobKind::Mermaid | JobKind::Svg | JobKind::MarkdownDiagrams { .. }
+        JobKind::Mermaid
+            | JobKind::Svg
+            | JobKind::MarkdownDiagrams { .. }
+            | JobKind::MarkdownPage { .. }
     ) {
         std::str::from_utf8(b).map_err(|_| ValidationError::InvalidUtf8)?;
     }
@@ -648,6 +651,10 @@ impl Writer {
                 self.u32(index)
             }
             JobKind::Animation => self.u8(9),
+            JobKind::MarkdownPage { index } => {
+                self.u8(10)?;
+                self.u8(index)
+            }
         }
     }
     fn job_tail<S>(&mut self, j: &Job<S>) -> Result<(), WireError> {
@@ -1158,6 +1165,7 @@ impl<'a> Reader<'a> {
             }),
             8 => JobKind::PdfPage { index: self.u32()? },
             9 => JobKind::Animation,
+            10 => JobKind::MarkdownPage { index: self.u8()? },
             _ => return Err(WireError::UnknownEnum),
         };
         k.validate()?;
@@ -1167,12 +1175,7 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0 => {
                 let b = self.blob(kind.inline_cap())?;
-                if matches!(
-                    kind,
-                    JobKind::Mermaid | JobKind::Svg | JobKind::MarkdownDiagrams { .. }
-                ) {
-                    std::str::from_utf8(b).map_err(|_| ValidationError::InvalidUtf8)?;
-                }
+                validate_bytes(kind, b)?;
                 Ok(Source::Bytes(self.bytes_owned(b)?))
             }
             1 => {

@@ -4,9 +4,7 @@
 
 `kettle-media` is a leaf crate whose only dependency is `sha2`. It opens no files and starts no process
 itself: its client reaches the filesystem and the worker only through a platform its caller supplies.
-The protocol uses ten job kinds (`Auto`, `Mermaid`, `Svg`, `Raster`,
-`MarkdownDiagrams`, `VideoProbe`, `VideoStills`, `CachedThumbnail`, `PdfPage`
-and `Animation`). Input limits apply when validating or encoding a job
+Input limits apply when validating or encoding a job
 and when decoding its frame. For paths, the worker later checks the opened object's size and
 permissions using the job kind's input cap. External attestations are declarations from the
 caller, not proof established by this crate.
@@ -80,14 +78,16 @@ nonoverlapping times and phase are checked again by the receiving role.
 External tools cannot send PCM frames. A PCM broker accepts no media path or
 encoded format.
 
-Job-kind tags 0 through 9 are Mermaid, Svg, Raster, MarkdownDiagrams, VideoProbe,
-VideoStills, Auto, CachedThumbnail, PdfPage and Animation. An Auto job asks the worker to classify the
+Job-kind tags 0 through 10 are Mermaid, Svg, Raster, MarkdownDiagrams, VideoProbe,
+VideoStills, Auto, CachedThumbnail, PdfPage, Animation and MarkdownPage. An Auto job asks the worker to classify the
 source by its bytes. PdfPage (job tag 8) adds the page's index from 0 as a u32; its input
 cap is 64 MiB for a file it reads, and 32 MiB, a raster's, for bytes the job carries, as a
 parent frame holds no more. CachedThumbnail adds the SHA-256 of the video's file URI (32 bytes), the video's
 modification time in seconds as a signed i64 and its nanoseconds as a u32 below one billion;
 it has the Raster kind's input cap and deadline.
-MarkdownDiagrams (job tag 3) adds one zero-based page or diagram index byte.
+MarkdownDiagrams (tag 3) indexes nonempty Mermaid fences in document order.
+MarkdownPage (tag 10) indexes laid-out pages. Both add one zero-based index
+byte below 32. Only the viewer can request MarkdownPage or Animation.
 Media-kind tags 0 through 5 are Raster, Svg, Mermaid, Markdown, Video and Pdf: what a
 DetectedRendered reply actually rendered. VideoStills (job tag 5) adds count u8,
 edge u32, start f64, optional end f64, optional single-frame time f64 and a layout:
@@ -232,7 +232,7 @@ Version 6 added playback sessions, commands, video frames and playback state.
 Version 7 added playback sound requests, sound status and mute controls.
 Version 8 added private PCM broker frames for Linux playback sound.
 Version 9 added the PdfPage job, the Pdf media kind and page metadata for PDF replies.
-Version 10 adds Animation jobs, the animation tag and Markdown page metadata. Every PDF reply
+Version 10 adds Animation and MarkdownPage jobs, the animation tag and Markdown page metadata. Every PDF reply
 identifies a page. Markdown replies identify either a document page or a diagram
 in a gallery of fences, never both. Each index is below its count, with at most
 32 pages or diagrams for Markdown. Other media kinds carry neither.
@@ -710,7 +710,7 @@ of 0 backs it up. Every size is checked before the work it would cost, so the
 worker's limits and the client's deadlines and memory limit are a second
 bound, not the only one. An empty target box, one over 4096 pixels on an
 edge, a scale that is not a positive finite number, or a crop that is empty or
-leaves the box, is `BadParams`. Raster, SVG, Mermaid, MarkdownDiagrams and
+leaves the box, is `BadParams`. Raster, SVG, Mermaid, MarkdownDiagrams, MarkdownPage,
 Auto, PdfPage and Animation jobs are rendered, and so are VideoStills jobs on animated images and,
 through the worker's external decoder, on video, and CachedThumbnail jobs.
 VideoProbe is `UnsupportedMedia`: a playback session's opening (Opened and a
@@ -875,7 +875,7 @@ It lays out at most 32 pages and draws just the requested page through
 the SVG renderer. The reply carries `page`, the complete document as
 `exact_source`, display lines and the digest of the same snapshot.
 
-A file containing only headings and Mermaid diagrams opens as a gallery.
+Auto opens a file containing only headings and Mermaid diagrams as a gallery.
 The same fallback applies if layout exceeds 32 pages, 1,200 blocks,
 65,536 text, code or image events, or a table exceeds 12 columns or
 200 data rows. A gallery returns the individual diagram sources and

@@ -16,7 +16,7 @@ use kettle_media::{
 };
 
 /// What a case's first byte picks.
-const KINDS: [JobKind; 9] = [
+const KINDS: [JobKind; 10] = [
     JobKind::Auto,
     JobKind::Raster,
     JobKind::Svg,
@@ -37,6 +37,7 @@ const KINDS: [JobKind; 9] = [
         mtime_nanos: 0,
     }),
     JobKind::Animation,
+    JobKind::MarkdownPage { index: 0 },
 ];
 /// The PDF pages a `pdf` case's first byte picks among.
 const PDF_PAGES: u32 = 4;
@@ -129,7 +130,9 @@ fn check(kind: JobKind, bytes: &[u8]) {
         }
         JobKind::Svg => Some(MediaKind::Svg),
         JobKind::Mermaid => Some(MediaKind::Mermaid),
-        JobKind::MarkdownDiagrams { .. } => Some(MediaKind::Markdown),
+        JobKind::MarkdownDiagrams { .. } | JobKind::MarkdownPage { .. } => {
+            Some(MediaKind::Markdown)
+        }
         JobKind::PdfPage { .. } => Some(MediaKind::Pdf),
         JobKind::VideoStills(_) => Some(MediaKind::Video),
         _ => None,
@@ -206,6 +209,7 @@ mod tests {
         const VIDEO_STILLS: usize = 6;
         const THUMBNAIL: usize = 7;
         const ANIMATION: usize = 8;
+        const MARKDOWN_PAGE: usize = 9;
         let mut seeds = Vec::new();
         for format in [
             ImageFormat::Png,
@@ -255,7 +259,7 @@ mod tests {
             // A bare `%%` line once hung the sequence lexer (#584).
             b"~~~mermaid\nsequenceDiagram\n  A->>B: hi\n%%\n  B->>A: ok\n~~~\n",
         ] {
-            seeds_for(&[AUTO, MARKDOWN], markdown, &mut seeds);
+            seeds_for(&[AUTO, MARKDOWN, MARKDOWN_PAGE], markdown, &mut seeds);
         }
         // Text that starts with an image format's short signature, and DOT,
         // which starts like a Mermaid flowchart: both are text to classify.

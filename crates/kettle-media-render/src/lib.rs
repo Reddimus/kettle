@@ -138,7 +138,7 @@ pub fn render_with(
                 on_kind(MediaKind::Mermaid);
                 mermaid::render(job).map(|rendered| (MediaKind::Mermaid, rendered))
             }
-            JobKind::MarkdownDiagrams { index } => {
+            JobKind::MarkdownDiagrams { index } | JobKind::MarkdownPage { index } => {
                 on_kind(MediaKind::Markdown);
                 markdown::render(job, index).map(|rendered| (MediaKind::Markdown, rendered))
             }

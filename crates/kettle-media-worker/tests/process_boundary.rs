@@ -314,7 +314,7 @@ fn a_mixed_markdown_document_pages_the_same_snapshot() {
     assert_eq!(first.index, 0);
     assert!(first.count >= 2);
     assert_eq!(rendered.exact_source.as_deref(), Some(document.as_str()));
-    let Some(Frame::Rendered(second)) = render(JobKind::MarkdownDiagrams { index: 1 }) else {
+    let Some(Frame::Rendered(second)) = render(JobKind::MarkdownPage { index: 1 }) else {
         panic!("no second page");
     };
     assert_eq!(
@@ -324,9 +324,13 @@ fn a_mixed_markdown_document_pages_the_same_snapshot() {
     assert_eq!(second.digest, rendered.digest);
     assert_ne!(second.rgba, rendered.rgba);
     assert_eq!(
-        render(JobKind::MarkdownDiagrams {
+        render(JobKind::MarkdownPage {
             index: first.count as u8
         }),
+        failure(FailureCode::IndexOutOfRange)
+    );
+    assert_eq!(
+        render(JobKind::MarkdownDiagrams { index: 1 }),
         failure(FailureCode::IndexOutOfRange)
     );
 }

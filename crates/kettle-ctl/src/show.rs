@@ -176,7 +176,7 @@ pub enum FileKind {
     Classified,
     /// Mermaid, as the caller says it is (`"kind": "mermaid"`).
     Mermaid,
-    /// Page `index`, from 0, of a Markdown document or diagram gallery
+    /// Diagram `index`, from 0, in a Markdown gallery
     /// (`"markdown_index"`), below [`MAX_FENCES`].
     MarkdownPage(u8),
     /// Page `index`, from 0, of the PDF it is (`"page_index"`).

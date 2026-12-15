@@ -956,8 +956,12 @@ pub enum JobKind {
     Raster,
     /// Internal request for all frames of an animated raster.
     Animation,
-    /// Page in a Markdown document or diagram in a gallery, from zero.
+    /// Mermaid fence in a Markdown gallery, from zero.
     MarkdownDiagrams {
+        index: u8,
+    },
+    /// Internal request for a page of a laid-out Markdown document.
+    MarkdownPage {
         index: u8,
     },
     VideoProbe,
@@ -975,7 +979,7 @@ impl JobKind {
         match self {
             Self::Mermaid => MAX_MERMAID_BYTES,
             Self::Svg => MAX_SVG_BYTES,
-            Self::MarkdownDiagrams { .. } => MAX_MARKDOWN_BYTES,
+            Self::MarkdownDiagrams { .. } | Self::MarkdownPage { .. } => MAX_MARKDOWN_BYTES,
             Self::PdfPage { .. } => MAX_PDF_BYTES,
             // The largest kind Auto can turn out to be from bytes a job
             // carries; the worker applies the actual kind's own cap once it
@@ -999,7 +1003,9 @@ impl JobKind {
     }
     pub fn validate(self) -> Result<(), ValidationError> {
         match self {
-            Self::MarkdownDiagrams { index } if usize::from(index) >= MAX_FENCES => {
+            Self::MarkdownDiagrams { index } | Self::MarkdownPage { index }
+                if usize::from(index) >= MAX_FENCES =>
+            {
                 Err(ValidationError::IndexOutOfRange)
             }
             Self::VideoStills(v) => v.validate(),
@@ -1033,7 +1039,7 @@ impl MediaKind {
             }
             JobKind::Svg => Some(Self::Svg),
             JobKind::Mermaid => Some(Self::Mermaid),
-            JobKind::MarkdownDiagrams { .. } => Some(Self::Markdown),
+            JobKind::MarkdownDiagrams { .. } | JobKind::MarkdownPage { .. } => Some(Self::Markdown),
             JobKind::VideoProbe | JobKind::VideoStills(_) => Some(Self::Video),
             JobKind::PdfPage { .. } => Some(Self::Pdf),
         }

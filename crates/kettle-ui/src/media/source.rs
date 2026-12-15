@@ -240,9 +240,8 @@ pub(crate) struct ItemSource {
     /// For a page of a gallery: every page, and the one shown. Given back
     /// with the item's other charged bytes.
     gallery: Option<(Arc<Gallery>, u8)>,
-    /// For a page of a gallery read from a file: that file, and the page
-    /// shown, which a reload reads again. Kept when the pages go.
-    origin: Option<(NativePath, u8)>,
+    /// A Markdown reload keeps the file and selection after the source bytes go.
+    origin: Option<(NativePath, ReadPage)>,
     document: Option<kettle_media::PageOf>,
 }
 
@@ -250,7 +249,8 @@ pub(crate) struct ItemSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadPage {
     Gallery(u8),
-    Document(u32),
+    Markdown(u8),
+    Pdf(u32),
 }
 
 impl ReadPage {
@@ -258,7 +258,8 @@ impl ReadPage {
     pub(crate) fn job_kind(self) -> JobKind {
         match self {
             Self::Gallery(index) => JobKind::MarkdownDiagrams { index },
-            Self::Document(index) => JobKind::PdfPage { index },
+            Self::Markdown(index) => JobKind::MarkdownPage { index },
+            Self::Pdf(index) => JobKind::PdfPage { index },
         }
     }
 }
@@ -354,11 +355,11 @@ impl ItemSource {
     // requests. Only an explicit reload needs the path again.
     pub(crate) fn with_markdown_page(mut self, page: kettle_media::PageOf) -> Option<Self> {
         let index = u8::try_from(page.index).ok()?;
-        self.spec.kind = JobKind::MarkdownDiagrams { index };
+        self.spec.kind = JobKind::MarkdownPage { index };
         if let SourceInput::Path { path, .. } = &self.spec.input {
             let bytes = self.file_text.take()?;
             self.digest = kettle_media::content_digest(bytes.as_slice(), None).ok()?;
-            self.origin = Some((path.clone(), index));
+            self.origin = Some((path.clone(), ReadPage::Markdown(index)));
             self.spec.input = SourceInput::Bytes(bytes);
         }
         Some(self.with_pages(Some(page)))
@@ -369,8 +370,8 @@ impl ItemSource {
             return None;
         }
         Some(match self.spec.kind {
-            JobKind::MarkdownDiagrams { .. } => ReadPage::Gallery(index.try_into().ok()?),
-            _ => ReadPage::Document(index),
+            JobKind::MarkdownPage { .. } => ReadPage::Markdown(index.try_into().ok()?),
+            _ => ReadPage::Pdf(index),
         })
     }
 
@@ -380,7 +381,7 @@ impl ItemSource {
     /// `None` past the last page.
     pub(crate) fn page(spec: &JobSpec, gallery: Arc<Gallery>, index: u8) -> Option<Self> {
         let origin = match &spec.input {
-            SourceInput::Path { path, .. } => Some((path.clone(), index)),
+            SourceInput::Path { path, .. } => Some((path.clone(), ReadPage::Gallery(index))),
             _ => None,
         };
         let mut source = Self {
@@ -412,8 +413,8 @@ impl ItemSource {
             if let Some(page) = &mut self.document {
                 page.index = index;
             }
-            if let (Some((_, shown)), ReadPage::Gallery(page)) = (&mut self.origin, request) {
-                *shown = page;
+            if let Some((_, shown)) = &mut self.origin {
+                *shown = request;
             }
             return true;
         }
@@ -436,7 +437,7 @@ impl ItemSource {
             *shown = index;
         }
         if let Some((_, page)) = &mut self.origin {
-            *page = index;
+            *page = ReadPage::Gallery(index);
         }
         true
     }
@@ -505,7 +506,7 @@ impl ItemSource {
                 Some((path, self.document_page(page.index)))
             }
             (SourceInput::Path { path, .. }, _, None) => Some((path, None)),
-            (_, Some((path, page)), _) => Some((path, Some(ReadPage::Gallery(*page)))),
+            (_, Some((path, page)), _) => Some((path, Some(*page))),
             _ => None,
         }
     }
@@ -1108,16 +1109,16 @@ mod tests {
         assert!(src.page_spec(2).is_none());
         let page1 = src.page_spec(1).unwrap();
         assert!(matches!(page1.input, SourceInput::Bytes(_)));
-        assert_eq!(page1.kind, JobKind::MarkdownDiagrams { index: 1 });
+        assert_eq!(page1.kind, JobKind::MarkdownPage { index: 1 });
         assert!(src.select(1));
         assert_eq!(src.shown_page(), Some((1, 2)));
         assert_eq!(
             src.reload_file().map(|(_, page)| page),
-            Some(Some(ReadPage::Gallery(1)))
+            Some(Some(ReadPage::Markdown(1)))
         );
         src.release();
         assert_eq!(src.page_digest(0), None);
         assert!(src.page_spec(0).is_none());
-        assert_eq!(src.reload_file().unwrap().1, Some(ReadPage::Gallery(1)));
+        assert_eq!(src.reload_file().unwrap().1, Some(ReadPage::Markdown(1)));
     }
 }

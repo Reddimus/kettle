@@ -444,6 +444,7 @@ mod tests {
         for kind in [
             JobKind::PdfPage { index: 1 },
             JobKind::MarkdownDiagrams { index: 0 },
+            JobKind::MarkdownPage { index: 0 },
             JobKind::Mermaid,
         ] {
             for code in [

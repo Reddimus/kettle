@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::mem::take;
 
 use kettle_media::{
-    FailureCode, Job, MAX_FENCE_BYTES, MAX_FENCES, MAX_MARKDOWN_BYTES, Rendered, content_digest,
+    FailureCode, Job, JobKind, MAX_FENCE_BYTES, MAX_FENCES, MAX_MARKDOWN_BYTES, Rendered,
+    content_digest,
 };
 use merman::OperationControl;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -89,20 +90,30 @@ impl Document {
     ) -> Result<Rendered, FailureCode> {
         // Keep a gallery's full-size diagrams and individual sources. A document
         // too long to paginate can still offer all its diagrams as a gallery.
-        let gallery = !self.diagrams.is_empty()
-            && self.blocks.iter().all(|(marker, block)| match block {
-                Block::Mermaid(_) | Block::Text(TextKind::Heading(_), _) => true,
-                Block::Text(_, spans) => marker.is_some() && spans.is_empty(),
-                _ => false,
-            });
-        if !gallery && !self.overflow {
-            match layout::render(job, snapshot, &self, index, &control) {
-                Err(FailureCode::TooLarge) => {}
-                result => return result,
+        let gallery = match job.kind {
+            JobKind::MarkdownDiagrams { .. } => true,
+            JobKind::Auto if !self.diagrams.is_empty() => {
+                self.blocks.iter().all(|(marker, block)| match block {
+                    Block::Mermaid(_) | Block::Text(TextKind::Heading(_), _) => true,
+                    Block::Text(_, spans) => marker.is_some() && spans.is_empty(),
+                    _ => false,
+                })
+            }
+            _ => false,
+        };
+        if !gallery {
+            if !self.overflow {
+                match layout::render(job, snapshot, &self, index, &control) {
+                    Err(FailureCode::TooLarge) => {}
+                    result => return result,
+                }
+            }
+            if job.kind != JobKind::Auto || self.diagrams.is_empty() {
+                return Err(too_large(snapshot));
             }
         }
         if self.diagrams.is_empty() {
-            return Err(too_large(snapshot));
+            return Err(FailureCode::UnsupportedMedia);
         }
         let page = self
             .diagrams
@@ -466,7 +477,7 @@ pub(crate) fn render(job: &Job, index: u8) -> Result<Rendered, FailureCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kettle_media::{Canvas, JobKind, Source, Target, Theme, content_digest};
+    use kettle_media::{Canvas, Source, Target, Theme, content_digest};
     use std::borrow::Cow;
     use std::time::Duration;
 
@@ -491,7 +502,7 @@ mod tests {
 
     fn job(document: &str, index: u8) -> Job {
         Job {
-            kind: JobKind::MarkdownDiagrams { index },
+            kind: JobKind::MarkdownPage { index },
             source: Source::Bytes(document.as_bytes().to_vec()),
             target: Target {
                 width: 320,
@@ -513,6 +524,13 @@ mod tests {
 
     fn fence(body: &str) -> String {
         format!("```mermaid\n{body}\n```\n")
+    }
+
+    fn auto(document: &str) -> Job {
+        Job {
+            kind: JobKind::Auto,
+            ..job(document, 0)
+        }
     }
 
     /// Mermaid fences are pages in document order, backtick or tilde, the
@@ -795,7 +813,7 @@ mod tests {
             Err(FailureCode::IndexOutOfRange)
         );
         assert_eq!(
-            crate::render(&job(&fence("flowchart TD\n A[unterminated"), 0)),
+            crate::render(&auto(&fence("flowchart TD\n A[unterminated"))),
             Err(FailureCode::RenderParse)
         );
         let mut binary = job(&document, 0);
@@ -816,7 +834,7 @@ mod tests {
         let before = fence("flowchart LR\n  A --> B");
         std::fs::write(&path, &before).unwrap();
         let metadata = std::fs::metadata(&path).unwrap();
-        let mut job = job("", 0);
+        let mut job = auto("");
         job.source = Source::Path {
             path: kettle_media::NativePath::from_path(&path).unwrap(),
             authorization: kettle_media::Authorization::ExternalAttested(
@@ -851,8 +869,7 @@ mod tests {
     fn prose_markdown_and_yaml_front_matter_mermaid_classify_cleanly() {
         // Pure prose GFM renders as a Markdown document without Mermaid fences.
         let prose = "# Release Notes\n\n- [x] **Native** picker\n- `kettle show`\n\n| Feature | Status |\n|---|---|\n| Markdown | Done |\n";
-        let mut auto_job = job(prose, 0);
-        auto_job.kind = JobKind::Auto;
+        let mut auto_job = auto(prose);
         let (kind, rendered) =
             crate::render_with_kind(&auto_job, |_| {}).expect("prose markdown renders");
         assert_eq!(kind, kettle_media::MediaKind::Markdown);
@@ -878,9 +895,7 @@ mod tests {
             "Release notes\n=============\nChanges here.\n",
             "# Comparison\n\n    digraph G { a -> b }\n\n```mermaid\nflowchart LR\n A --> B\n```",
         ] {
-            let mut job = job(text, 0);
-            job.kind = JobKind::Auto;
-            let (kind, rendered) = crate::render_with_kind(&job, |_| {}).unwrap();
+            let (kind, rendered) = crate::render_with_kind(&auto(text), |_| {}).unwrap();
             assert_eq!(kind, kettle_media::MediaKind::Markdown);
             assert!(rendered.page.is_some());
         }
@@ -938,8 +953,25 @@ mod tests {
             "- ## Example\n\n  ~~~mermaid\n  graph TD\n  A --> B\n  ~~~\n\n",
             "- ~~~mermaid\n  graph TD\n  B --> C\n  ~~~\n"
         );
-        let rendered = crate::render(&job(doc, 0)).unwrap();
+        let rendered = crate::render(&auto(doc)).unwrap();
         assert_eq!((rendered.fence_count, rendered.fence_index), (2, Some(0)));
+    }
+
+    #[test]
+    fn explicit_diagram_indices_ignore_prose_and_page_breaks() {
+        let doc =
+            "Intro\n\n".to_owned() + &fence("graph TD\nA --> B") + &fence("graph TD\nB --> C");
+        let mut request = auto(&doc);
+        let page = crate::render(&request).unwrap();
+        assert_eq!(page.page.unwrap().count, 1);
+        for index in [0, 1] {
+            request.kind = JobKind::MarkdownDiagrams { index };
+            let diagram = crate::render(&request).unwrap();
+            assert_eq!((diagram.fence_count, diagram.fence_index), (2, Some(index)));
+            assert_eq!(diagram.digest, page.digest);
+        }
+        request.source = Source::Bytes(b"# Notes\n\nNo diagrams.".to_vec());
+        assert_eq!(crate::render(&request), Err(FailureCode::UnsupportedMedia));
     }
 
     #[test]
@@ -951,7 +983,7 @@ mod tests {
         assert_eq!(page.page, Some(kettle_media::PageOf { index: 0, count: 1 }));
         assert_eq!(page.exact_source.as_deref(), Some(doc.as_str()));
         let doc = doc + &"word\n\n".repeat(1000);
-        let gallery = crate::render(&job(&doc, 0)).unwrap();
+        let gallery = crate::render(&auto(&doc)).unwrap();
         assert_eq!((gallery.fence_count, gallery.fence_index), (2, Some(0)));
     }
 

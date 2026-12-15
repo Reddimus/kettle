@@ -327,7 +327,14 @@ fn stop_rendered(
         .or(detected)
         .ok_or(FailureCode::WorkerUnavailable)?;
     let matches_job = match &rendered.animation {
-        None => job.kind != JobKind::Animation,
+        None => match job.kind {
+            JobKind::Animation => false,
+            JobKind::MarkdownDiagrams { index } => rendered.fence_index == Some(index),
+            JobKind::MarkdownPage { index } => rendered
+                .page
+                .is_some_and(|page| page.index == u32::from(index)),
+            _ => true,
+        },
         Some(Animation::Available) => matches!(job.kind, JobKind::Raster | JobKind::Auto),
         Some(Animation::Frames(_)) => job.kind == JobKind::Animation,
     };
@@ -1434,6 +1441,33 @@ mod tests {
                         "{kind:?} {response:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_replies_match_the_requested_selection() {
+        let mut page = rendered_as(MediaKind::Markdown);
+        page.page = Some(crate::PageOf { index: 1, count: 2 });
+        let mut diagram = rendered_as(MediaKind::Markdown);
+        diagram.fence_sources = vec!["graph TD".into(), "graph LR".into()];
+        diagram.fence_count = 2;
+        diagram.fence_index = Some(1);
+        for (kind, expected) in [
+            (JobKind::MarkdownPage { index: 1 }, Some(&page)),
+            (JobKind::MarkdownDiagrams { index: 1 }, Some(&diagram)),
+            (JobKind::MarkdownPage { index: 0 }, None),
+            (JobKind::MarkdownDiagrams { index: 0 }, None),
+        ] {
+            for response in [&page, &diagram] {
+                let output = reply(&[ready(build_id()), frame(&Frame::Rendered(response.clone()))]);
+                let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
+                let request = Job { kind, ..job(1) };
+                assert_eq!(
+                    prompt(&fake).render(&request).is_ok(),
+                    Some(response) == expected,
+                    "{kind:?}"
+                );
             }
         }
     }

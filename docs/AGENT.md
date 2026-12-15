@@ -556,16 +556,22 @@ not read itself.
 | `svg`: SVG text, at most 2 MiB | SVG |
 | `image_b64`: standard base64 bytes, at most 32 MiB decoded | whatever the media worker finds the bytes to be: raster, SVG, PDF, a Markdown document, or text that parses as a Mermaid diagram |
 | `mermaid`: Mermaid text, at most 64 KiB | Mermaid |
-| `path` + `dev` + `ino`: an absolute path (at most 4 KiB) and the device and inode the caller saw | whatever the worker finds in the file it opens, Mermaid with `kind: "mermaid"`, with `markdown_index` that page of its Markdown document or diagram gallery, or with `page_index` that page of a PDF; another file at that path is refused |
+| `path` + `dev` + `ino`: an absolute path (at most 4 KiB) and the device and inode the caller saw | whatever the worker finds in the file it opens, Mermaid with `kind: "mermaid"`, a Markdown diagram with `markdown_index`, or a PDF page with `page_index`. Kettle refuses another file at that path. |
 
 The whole request must fit the 1 MiB request line, so larger media goes by
-path. A file's name decides nothing; only `mermaid`, or `kind: "mermaid"` on a
-path, renders as Mermaid. `markdown_index` (0 to 31) and `page_index` (from 0)
-take only a path; a page past the end is `index_out_of_range`, and
-`page_index` on a non-PDF is `unsupported_media`. PDF and paginated Markdown
-results add `page: {index, count}`. A `markdown` result without `page` shows
-diagrams only. A `pane` param is honored only for full control, for a caller
-Kettle cannot place.
+path. Kettle detects the format from the contents. Use `mermaid` or
+`kind: "mermaid"` on a path to request Mermaid explicitly.
+
+On a Markdown path, omit `markdown_index` for the default preview. Set it
+to select a nonempty Mermaid fence in document order (0 to 31), even
+when several diagrams fit on one page. On a PDF path, `page_index` selects
+a page from 0. An index past the end gives `index_out_of_range`.
+Requesting a diagram from a file without one or a PDF page from a
+non-PDF gives `unsupported_media`.
+
+PDF and paginated Markdown results add `page: {index, count}`.
+A `markdown` result without `page` shows diagrams only. A `pane` param is
+honored only for full control, for a caller Kettle cannot place.
 
 **Where it goes.** To the pane whose own child process is the caller's nearest
 ancestor, in any window: that item is *verified*. Otherwise to full control's
