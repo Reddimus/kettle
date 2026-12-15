@@ -46,6 +46,29 @@ impl BackgroundEdit {
                 .is_some_and(|(owner, path)| *owner == window && path == profile)
     }
 
+    pub(super) fn finish(
+        &mut self,
+        window: u64,
+        generation: u64,
+        profile: &Option<std::path::PathBuf>,
+    ) -> bool {
+        if !self.current(window, generation, profile) {
+            return false;
+        }
+        self.target = None;
+        true
+    }
+
+    pub(super) fn cancel_path_check(&mut self, ws: &WindowState) {
+        if ws
+            .settings_text_edit
+            .as_ref()
+            .is_some_and(|edit| edit.key == "background-image")
+        {
+            self.cancel(ws.seq);
+        }
+    }
+
     pub(super) fn cancel_all(&mut self) {
         self.target = None;
     }
@@ -601,9 +624,10 @@ impl App {
     }
 
     /// What follows an edit of a modal field whose text was `before`.
-    fn modal_edited(&mut self, ws: &mut WindowState, before: &str) {
+    pub(super) fn modal_edited(&mut self, ws: &mut WindowState, before: &str) {
         let changed = modal_editor(ws).is_some_and(|editor| editor.text() != before);
         if changed {
+            self.background_edit.cancel_path_check(ws);
             reset_modal_results(ws);
             if ws.global_search_input.is_some() {
                 self.refresh_global_search_hits(ws);
@@ -2727,14 +2751,14 @@ impl App {
         fld: usize,
     ) {
         let field = &cats[cat].fields[fld];
-        if matches!(field.key, "background-image" | "background-type") {
-            self.cancel_background_file_picker(ws);
-            self.background_edit.cancel_all();
-        }
         if crate::settings::field_disabled(&self.cfg, field.key)
             || crate::settings::holds_default(&self.cfg, field)
         {
             return;
+        }
+        if matches!(field.key, "background-image" | "background-type") {
+            self.cancel_background_file_picker(ws);
+            self.background_edit.cancel_all();
         }
         if field.key == "quick-terminal-hotkey" && self.quick_portal_action(ws, true) {
             return;
@@ -3078,6 +3102,10 @@ impl App {
     /// exported parent handle.
     pub(super) fn cancel_background_file_picker(&mut self, ws: &mut WindowState) {
         self.background_edit.cancel(ws.seq);
+        self.release_background_file_picker(ws);
+    }
+
+    fn release_background_file_picker(&mut self, ws: &mut WindowState) {
         if let Some(mut active) = ws.bg_file_picker.take() {
             active.cancel();
             #[cfg(target_os = "linux")]
@@ -3104,14 +3132,14 @@ impl App {
         {
             return;
         }
-        let current = self
-            .background_edit
-            .current(ws.seq, generation, &self.config_path);
-        self.cancel_background_file_picker(ws);
+        // A Wayland drop can supersede the dialog before its paths arrive.
+        self.release_background_file_picker(ws);
         if let Some(w) = &ws.window {
             w.request_redraw();
         }
-        if !current
+        if !self
+            .background_edit
+            .finish(ws.seq, generation, &self.config_path)
             || ws.settings_nav.is_none()
             || crate::settings::field_disabled(&self.cfg, "background-image")
         {
@@ -3172,12 +3200,8 @@ impl App {
     ) {
         if !self
             .background_edit
-            .current(ws.seq, generation, &self.config_path)
-        {
-            return;
-        }
-        self.background_edit.cancel(ws.seq);
-        if ws.settings_nav.is_none()
+            .finish(ws.seq, generation, &self.config_path)
+            || ws.settings_nav.is_none()
             || (from_drop && !settings_accepts_background_drop(ws))
             || (!from_drop && crate::settings::field_disabled(&self.cfg, "background-image"))
         {
@@ -3219,13 +3243,7 @@ impl App {
         key: &Key,
         text: Option<&str>,
     ) {
-        if ws
-            .settings_text_edit
-            .as_ref()
-            .is_some_and(|e| e.key == "background-image")
-        {
-            self.background_edit.cancel(ws.seq);
-        }
+        self.background_edit.cancel_path_check(ws);
         if self.modal_editor_key(ws, key) {
             return;
         }

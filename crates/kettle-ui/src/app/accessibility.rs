@@ -1235,24 +1235,7 @@ impl App {
             }
             _ => return,
         }
-        if modal_editor(ws).is_some_and(|editor| editor.text() != before) {
-            reset_modal_results(ws);
-            if ws.global_search_input.is_some() {
-                self.refresh_global_search_hits(ws);
-            }
-            if let Some(nav) = ws.settings_nav.as_mut().filter(|nav| nav.search_focused) {
-                nav.reconcile(
-                    &crate::settings::categories(&self.gpu_choices, &self.font_choices),
-                    &self.cfg,
-                    &self.ui_text,
-                );
-            }
-        }
-        ws.accessibility_pending = true;
-        self.update_ime_cursor_area(ws);
-        if let Some(window) = &ws.window {
-            window.request_redraw();
-        }
+        self.modal_edited(ws, &before);
     }
 
     /// A screen reader's request to highlight a picker option: it becomes the

@@ -980,10 +980,13 @@ fn modal_text_actions_reach_the_open_editor() {
         "editor.set_character_selection(",
         "editor.replace_all(&value, crate::modal_input::MAX_MODAL_INPUT_BYTES);",
         "editor.insert(&value, crate::modal_input::MAX_MODAL_INPUT_BYTES);",
-        "reset_modal_results(ws);",
+        "self.modal_edited(ws, &before);",
     ] {
         assert!(action.contains(line), "{line}");
     }
+    let edited = kettle_test_support::method_body(&src, "modal_edited");
+    assert!(edited.contains("self.background_edit.cancel_path_check(ws);"));
+    assert!(edited.contains("reset_modal_results(ws);"));
 }
 
 #[test]

@@ -1632,6 +1632,10 @@ fn a_refused_capture_key_is_reported_in_the_settings_row() {
 fn settings_reset_is_one_edit_then_a_reload() {
     let src = production_source();
     let reset = kettle_test_support::method_body(&src, "settings_reset");
+    assert!(
+        reset.find("holds_default(").unwrap() < reset.find("background_edit.cancel_all()").unwrap(),
+        "an inactive Reset must leave another window's chooser alone"
+    );
     let flat: String = reset.split_whitespace().collect();
     assert!(
         flat.contains(
@@ -2538,11 +2542,15 @@ fn delayed_background_choices_belong_to_the_original_window_and_profile() {
     assert!(!edit.current(1, picker, &None));
     assert!(!edit.current(2, picker, &profile));
     let drop = edit.begin(1, &profile);
-    assert!(!edit.current(1, picker, &profile));
+    assert!(!edit.finish(1, picker, &profile));
     edit.cancel(2);
-    assert!(edit.current(1, drop, &profile));
-    edit.cancel(1);
-    assert!(!edit.current(1, drop, &profile));
+    assert!(edit.finish(1, drop, &profile));
+    assert!(!edit.finish(1, drop, &profile));
+    let check = edit.begin(1, &profile);
+    let mut ws = WindowState::new(1, Mux::new());
+    ws.settings_text_edit = super::begin_settings_text_edit("background-image", "new.png");
+    edit.cancel_path_check(&ws);
+    assert!(!edit.finish(1, check, &profile));
     let newer = edit.begin(2, &profile);
     assert!(!edit.current(1, drop, &profile));
     assert!(edit.current(2, newer, &profile));
