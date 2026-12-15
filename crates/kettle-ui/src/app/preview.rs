@@ -102,10 +102,6 @@ impl App {
             }
         };
         let had_panel = ws.preview_panels.insert(pane, panel).is_some();
-        let side = match self.cfg.preview_lane_side {
-            kettle_config::PreviewLaneSide::Bottom => crate::pane_partition::LaneSide::Bottom,
-            kettle_config::PreviewLaneSide::Right => crate::pane_partition::LaneSide::Right,
-        };
         let resized = if overlay {
             if ws.preview_overlay.is_none() {
                 ws.install_preview_overlay(crate::media::Overlay {
@@ -121,7 +117,7 @@ impl App {
             ws.mux.focus_pane(pane);
             ws.mux.close_lane(pane)
         } else {
-            ws.mux.open_lane(pane, side)
+            open_preview_lane(ws, pane, self.cfg.preview_lane_side)
         };
         // A pane too small for even the strip shows no lane: say so rather
         // than keep one nobody can see, and leave the item unseen. Measured
@@ -186,11 +182,7 @@ impl App {
             return;
         }
         self.restore_overlay_origin(ws, pane);
-        let side = match self.cfg.preview_lane_side {
-            kettle_config::PreviewLaneSide::Bottom => crate::pane_partition::LaneSide::Bottom,
-            kettle_config::PreviewLaneSide::Right => crate::pane_partition::LaneSide::Right,
-        };
-        let resized = ws.mux.open_lane(pane, side);
+        let resized = open_preview_lane(ws, pane, self.cfg.preview_lane_side);
         self.lanes_changed(ws, resized);
     }
 

@@ -154,7 +154,7 @@ configs were written against them: `green` is `#008000` and `gray`/`grey` is
 | `video-preview-hover` (alias `video_preview_hover`) | bool | `off` | Loop a video's silent preview while the pointer rests on its lane, for at most four seconds, from frames the lane already holds; it never starts decoding. Held back by `reduce-motion`. Applies live. |
 | `reduce-motion` (alias `reduce_motion`) | `auto`\|`on`\|`off` | `auto` | Whether Kettle avoids motion it would start on its own: the video hover preview, the visual-bell flash (the bell mark on the tab still shows), the toasts' fade, the quick terminal's slide in and out, the 140 ms open and 110 ms close of the command palette and other pickers, context menus, Settings, the find bar and confirmation dialogs, the 140 ms tab strip reflow when a tab opens or closes, the 140 ms Settings toggle and 120 ms scrollbar ease (all snapping immediately), the 450 ms prompt-jump arrival wash (shown as a static tint instead of fading), and an animated background (a starfield or animated image holds the frame it shows). `auto` follows macOS Reduce Motion, or on Linux the Settings portal's reduced-motion preference and, where the portal has none, GNOME's animations setting (`enable-animations`), read through the portal or, in a GNOME session it does not answer for, with `gsettings`; where the desktop says neither, motion is allowed. `on` always avoids it; `off` never. A preview the user starts plays either way. Applies live. |
 | `media-open-mode` (alias `media_open_mode`) | `overlay`\|`lane` | `overlay` | How manual previews open. `overlay` centers within 90% of the owning split without resizing its terminal. Esc or a backdrop click closes it; Pin moves the same preview into a lane. Applies to newly opened previews. |
-| `preview-lane-side` (alias `preview_lane_side`) | `bottom`\|`right` | `bottom` | Where a pane's preview lane opens: `bottom` keeps the terminal's columns, `right` keeps its rows. A lane takes about 40% of the pane and leaves the terminal at least 20 columns and 5 rows. Applies to lanes opened after it changes. See **Media** under keybind actions. |
+| `preview-lane-side` (alias `preview_lane_side`) | `bottom`\|`right` | `bottom` | Where new preview lanes open. `bottom` keeps the terminal's columns, `right` keeps its rows. See **Media** under keybind actions for sizing. |
 | `agent-display-claude-code` (alias `agent_display_claude_code`) | bool | `false` | Claude Code previews: Claude Code started in a new pane gets Kettle's own plugin (the display server and the hook that prints inline cards) through `CLAUDE_CODE_PLUGIN_DIRS`. Needs `agent-display`. Kettle writes the plugin into its own data directory, checks it before every new pane, and offers nothing while Claude Code's managed policy forbids plugins from the environment; it changes none of Claude Code's settings. On Linux, Kettle also offers a `claude` launch function for cards. Your own `claude` function (defined or autoloadable) still wins, and `kettle agent-setup --status` reports it. Aliases are not checked; fish abbreviations do not suppress Kettle's function. See [Wrapping your own claude or codex function](AGENT.md#wrapping-your-own-claude-or-codex-function). Panes already open keep what they started with. See [Kettle's Claude Code plugin](AGENT.md#kettles-claude-code-plugin) |
 | `agent-badge` | string | `"[agent] "` | The per-pane titlebar prefix shown while an agent connection has the pane attached. Set to any glyph you like (`agent-badge = 🤖 `); empty disables it |
 | `scroll-on-keystroke` (`scroll-on-input`) | bool | `true` | Jump back to the bottom when the user types while scrolled back |
@@ -1101,12 +1101,12 @@ reaching the terminal. Video waits for Play.
 
 Choose **Pin** (or P) to keep the same item, zoom and playback in a lane.
 Only then does the terminal resize. `media-open-mode = lane` opens directly
-in that layout. A lane takes about 40% of the pane on `preview-lane-side`,
-leaving at least 20 terminal columns and 5 rows. With less room it becomes
-a strip along the bottom, tall enough for 24-point buttons where the terminal
-keeps its 5 rows with that and one row where it does not; a pane too small
-even for that gets a notice. A bottom lane's buttons never reach the edge it
-resizes by.
+in that layout. A new lane takes about 60% of the pane for Markdown and PDF
+pages, 40% for other items. It leaves at least 20 terminal columns and
+5 rows. In a smaller pane the lane becomes a bottom strip with 24-point
+buttons, or a single row if taller buttons would cost the terminal its
+5 rows. A pane too small for the strip gets a notice. A bottom lane's
+buttons stay clear of its resize handle.
 Keys still go to the terminal while a lane shows. Drag the lane's edge
 beside the terminal, marked by a short grip, to give it more or less of the
 pane: the terminal keeps its 20 columns and 5 rows and the lane its least,

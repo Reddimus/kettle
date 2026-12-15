@@ -1644,6 +1644,41 @@ fn document_item(
     item
 }
 
+#[test]
+fn a_new_document_lane_gives_the_page_more_room_and_keeps_a_dragged_edge() {
+    use kettle_config::PreviewLaneSide::Bottom;
+    let digest = kettle_media::content_digest(b"%PDF-1.7", None).unwrap();
+    let (mux, panes) = super::tests::title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = super::WindowState::new(1, mux);
+    for (item, fraction) in [
+        (gallery_item(1, file(b"/plot.md")), 0.4),
+        (document_item(2, file(b"/report.pdf"), 1, &digest), 0.6),
+    ] {
+        ws.preview_panels
+            .insert(pane, crate::window_state::PreviewPanel::new(item.id));
+        ws.mux
+            .panes
+            .get_mut(&pane)
+            .unwrap()
+            .media_shelf
+            .publish(item, None, &[]);
+        assert!(super::open_preview_lane(&mut ws, pane, Bottom));
+        assert_eq!(ws.mux.lane(pane).unwrap().fraction(), fraction);
+        let style =
+            crate::pane_partition::LayoutStyle::new((9.0, 18.0), (4.0, 2.0), None, false).unwrap();
+        assert!(
+            ws.mux
+                .drag_lane_edge(pane, (0.0, 0.0, 960.0, 640.0), style, (300.0, 180.0))
+        );
+        let dragged = ws.mux.lane(pane);
+        assert!(ws.mux.set_lane_expanded(pane, false));
+        assert!(super::open_preview_lane(&mut ws, pane, Bottom));
+        assert_eq!(ws.mux.lane(pane), dragged);
+        assert!(ws.mux.close_lane(pane));
+    }
+}
+
 /// A document pages by reading its source again: every page has the
 /// document's digest, so another one on a page read again is a file that
 /// changed, not a page gone by; a page past the last is none, and a reload

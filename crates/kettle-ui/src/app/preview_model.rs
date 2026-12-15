@@ -222,6 +222,24 @@ pub(super) fn preview_item(ws: &WindowState, pane: u64) -> Option<&crate::media:
         .find(|item| item.id == panel.item)
 }
 
+pub(super) fn open_preview_lane(
+    ws: &mut WindowState,
+    pane: u64,
+    side: kettle_config::PreviewLaneSide,
+) -> bool {
+    use crate::pane_partition::LaneSide;
+    let side = match side {
+        kettle_config::PreviewLaneSide::Bottom => LaneSide::Bottom,
+        kettle_config::PreviewLaneSide::Right => LaneSide::Right,
+    };
+    let fraction = if preview_item(ws, pane).is_some_and(|item| item.source.is_document()) {
+        0.6
+    } else {
+        crate::pane_partition::DEFAULT_FRACTION
+    };
+    ws.mux.open_lane(pane, side, fraction)
+}
+
 pub(super) fn current_lane_playback(
     ws: &WindowState,
     pane: u64,
