@@ -58,8 +58,8 @@ palette (`Ctrl+Shift+K`) for workspace tools:
   directory; drop a `NAME.config` file there and reopen the menu.
 - **Layouts (`Save Layout…` / `Open Layout…` / `--layout NAME`):** Saves open
   windows, tabs, splits, and working directories, excluding quick terminals.
-  Reopening a layout starts fresh shells in those directories without prior
-  scrollback or live processes.
+  Reopening a layout starts fresh shells in those directories. Kettle can also
+  restore [recent output](SESSION-RESTORE.md#recent-output) from the last session.
 - **SSH launcher (`Ctrl+Shift+S`):** Search configured `ssh-host` entries and
   `Host` aliases from `~/.ssh/config`, or type a target such as
   `me@db.example.com` and press `Enter` to connect. Select **Save "…" as a
