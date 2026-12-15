@@ -1604,17 +1604,12 @@ struct VersionedPtyGeometry {
     generation: u64,
 }
 
-/// Convert a pixel extent to the number of cells it occupies using the exact
-/// total PTY geometry. Multiplying before dividing preserves fractional cell
-/// widths (for example, 960 px / 100 columns = 9.6 px per cell) without using
-/// floating-point arithmetic on the PTY reader thread.
-fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> usize {
-    if pixels == 0 || cells == 0 {
-        return 0;
-    }
-    let numerator = u64::from(pixels).saturating_mul(cells.min(u64::MAX as usize) as u64);
-    let occupied = numerator.div_ceil(u64::from(total_pixels.max(1)));
-    usize::try_from(occupied).unwrap_or(usize::MAX)
+// Reserve whole cells for text flow, but paint only the raster's fractional extent.
+fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usize, f32) {
+    let numerator = u64::from(pixels).saturating_mul(cells as u64);
+    let denominator = u64::from(total_pixels.max(1));
+    let occupied = usize::try_from(numerator.div_ceil(denominator)).unwrap_or(usize::MAX);
+    (occupied, (numerator as f64 / denominator as f64) as f32)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11507,9 +11502,9 @@ fn insert_image_at_cursor(
             None,
         ),
         PlacementGeometry::Natural => {
-            let cell_cols =
+            let (cell_cols, display_cols) =
                 image_cells_for_pixels(data.width, geometry.columns, geometry.pixel_width);
-            let cell_rows =
+            let (cell_rows, display_rows) =
                 image_cells_for_pixels(data.height, geometry.rows, geometry.pixel_height);
             (
                 ResolvedPlacement {
@@ -11518,8 +11513,8 @@ fn insert_image_at_cursor(
                     cell_rows,
                     x_offset_cells: 0.0,
                     y_offset_cells: 0.0,
-                    display_cols: cell_cols as f32,
-                    display_rows: cell_rows as f32,
+                    display_cols,
+                    display_rows,
                 },
                 None,
             )

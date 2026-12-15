@@ -111,6 +111,20 @@ fn ordinary_reply_bytes(harness: &SyncGraphicsHarness) -> Vec<String> {
 }
 
 #[test]
+fn sixel_reserves_whole_cells_but_draws_only_the_raster() {
+    let mut pane = SyncGraphicsHarness::sized(20, 12, TermConfig::default(), true);
+    pane.geometry.lock().unwrap().geometry = PtyGeometry::new(20, 12, 192, 216);
+    pane.feed(b"\x1bPq#0;2;100;0;0#0!12~\x1b\\X");
+    let images = pane.images.lock().unwrap();
+    let placed = &images[0];
+    assert_eq!((placed.cell_cols, placed.cell_rows), (2, 1));
+    close(placed.display_cols, 1.25);
+    close(placed.display_rows, 1.0 / 3.0);
+    drop(images);
+    assert_eq!(pane.term.lock().unwrap().grid()[Line(1)][Column(0)].c, 'X');
+}
+
+#[test]
 fn iterm_inline_box_controls_render_extent_and_following_text() {
     // A 30 x 12 RGB PNG. The pane has 10 x 20 pixel cells.
     let png = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAMCAIAAAD6TJplAAAAGklEQVR4nGMoV2KgEaKVuaNGjxo9avQgMhoAqdHXKYanVEwAAAAASUVORK5CYII=";

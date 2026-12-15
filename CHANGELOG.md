@@ -45,6 +45,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Sixel images keep their pixel dimensions when their edges fall between
+  terminal cells.
 - Images sent by `kitten icat` now display when the final Base64 chunk
   omits padding, including animated GIF frames.
 - **Theme switching & Settings:** `NextTheme`, `PrevTheme`, and
