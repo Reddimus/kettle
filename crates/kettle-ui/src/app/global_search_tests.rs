@@ -170,6 +170,39 @@ fn reflow_does_not_transfer_a_wrapped_suffix_to_another_line() {
 }
 
 #[test]
+fn reflow_rejects_replaced_results_at_the_pane_limit() {
+    let mut mux = Mux::new();
+    let pane = spawn_test_pane(&mut mux, None);
+    feed(
+        &mux,
+        pane,
+        &format!(
+            "needle{}",
+            "\r\nneedle extra".repeat(MAX_GLOBAL_SEARCH_HITS_PER_PANE - 1)
+        ),
+    );
+    let hits = find(&mux, "needle");
+    let hit = hits.last().unwrap();
+    assert_eq!(hit.span.start.line, 0);
+    let mut ws = WindowState::new(1, mux);
+    ws.search.editor.insert("needle", 1024);
+    let terminal = &ws.mux.panes[&pane].term;
+    let generation = terminal.output_generation();
+    assert!(terminal.apply_local_output(b"\r\nneedle"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while terminal.output_generation() == generation {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    terminal
+        .term
+        .lock()
+        .unwrap()
+        .resize(kettle_core::term::TermSize::new(60, 24));
+    assert!(global_search_anchor(&ws, &hits, hit.clone(), &EN).is_none());
+}
+
+#[test]
 fn an_overwritten_global_match_does_not_select_a_later_occurrence() {
     let mut mux = Mux::new();
     let pane = spawn_test_pane(&mut mux, None);

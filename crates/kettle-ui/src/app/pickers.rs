@@ -837,6 +837,7 @@ pub(super) fn collect_window_search_hits(
                 continue;
             };
             use kettle_core::Dimensions as _;
+            let output_generation = pane.term.output_generation();
             let top_line = term.topmost_line().0;
             let bottom_line = term.bottommost_line().0;
             let scan_start = bottom_line
@@ -942,7 +943,8 @@ pub(super) fn collect_window_search_hits(
                     span,
                     history,
                     columns: cols,
-                    complete_line,
+                    reflow_generation: (complete_line && !pane.term.frame_held(&term))
+                        .then_some(output_generation),
                     location: location.clone(),
                     snippet,
                     match_bytes,
@@ -983,10 +985,11 @@ pub(super) fn global_search_anchor(
     .ok()??;
     let mut term = pane.term.term.lock().ok()?;
     if term.columns() != hit.columns {
-        // A wrapped suffix can move to another logical line on reflow.
-        // Only carry a complete line unique in both lists.
+        // A new occurrence can push the old one out of the bounded results.
+        // Carry only a unique, complete line with no intervening output.
+        let generation = hit.reflow_generation?;
         drop(term);
-        if !hit.complete_line {
+        if pane.term.output_generation() != generation {
             return None;
         }
         let same = |other: &GlobalSearchHit| {
@@ -1002,11 +1005,14 @@ pub(super) fn global_search_anchor(
             collect_window_search_hits(&ws.mux, ws.search.query(), ws.search.case_mode, tr);
         let mut candidates = refreshed.into_iter().filter(same);
         let selected = candidates.next()?;
-        if !selected.complete_line || candidates.next().is_some() {
+        if selected.reflow_generation != Some(generation) || candidates.next().is_some() {
             return None;
         }
         hit = selected;
         term = pane.term.term.lock().ok()?;
+        if pane.term.frame_held(&term) || pane.term.output_generation() != generation {
+            return None;
+        }
     }
     if term.columns() != hit.columns {
         return None;
