@@ -2102,6 +2102,9 @@ context = "crates/kettle-ui/src/app.rs media_viewer_projection: shown in the med
 [messages.media_viewer_file_unsupported]
 context = "crates/kettle-ui/src/app/preview.rs preview_lane_panel: shown in the preview lane in place of a picture for a file Kettle shows as itself because it draws no file of that kind (a document, an archive, audio). The lane's detail line gives its size."
 
+[messages.media_viewer_pdf_password_required]
+context = "The viewer, preview lane and notification explain how to read a password-protected PDF. Kettle never asks for the password."
+
 [messages.media_viewer_file_no_decoder]
 context = "crates/kettle-ui/src/app/preview.rs preview_lane_panel: shown in the preview lane in place of a picture for a file of a kind Kettle draws (a video, a HEIC or AVIF image) when this system lacks the decoder for it. 'ffmpeg' is a program's name, lowercase; 'brew install ffmpeg' is a command and stays as it is."
 

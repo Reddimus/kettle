@@ -596,13 +596,14 @@ or `unknown`), `fps_milli` when known, and `has_audio`. A file Kettle does not
 draw (a document, archive or audio, one no decoder here reads, or one too
 large) is not a failure: it goes on the shelf as `kind: "file"` with `width`
 and `height` 0, and the result adds `file`: its `bytes` and the `reason`
-(`unsupported_media`, `codec_unavailable` or `too_large`). Kettle reads only
-its metadata.
+(`unsupported_media`, `pdf_password_required`, `codec_unavailable` or
+`too_large`). The card uses only file metadata. Open password-protected
+PDFs in a PDF reader. Kettle never asks for the password.
 
 **Failures** carry a fixed code, an optional fixed `reason` and wording that
 names no path, source or identifier: `not_in_kettle_pane`, `busy`,
 `bad_params`, `too_large`, `file_refused` (`not_found`, `permission`,
-`not_regular`, `too_large`), `changed`, `unsupported_media`,
+`not_regular`, `too_large`), `changed`, `unsupported_media`, `pdf_password_required`,
 `unsupported_platform`, `render_failed` (`timeout`, `resource`, `parse`),
 `over_budget`, `restart_required` and `worker_unavailable`. `kettle show`
 prints its own wording for each code and reason, never the reply's words, and

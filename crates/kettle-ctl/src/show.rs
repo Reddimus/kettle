@@ -535,9 +535,8 @@ pub struct ShowResult {
 pub struct ShowFile {
     /// Its length in bytes.
     pub bytes: u64,
-    /// Why nothing was drawn: `unsupported_media` (Kettle draws no file of
-    /// its kind), `codec_unavailable` (no decoder on this system for its
-    /// codec or its container) or `too_large` (larger than Kettle draws).
+    /// Why nothing was drawn, one of `unsupported_media`, `pdf_password_required`,
+    /// `codec_unavailable` or `too_large`.
     pub reason: String,
 }
 
@@ -625,6 +624,7 @@ impl ShowResult {
     pub fn summary(&self) -> String {
         if let Some(file) = &self.file {
             let why = match file.reason.as_str() {
+                "pdf_password_required" => "password-protected PDF",
                 "codec_unavailable" => {
                     "no decoder for it on this system; the user can install ffmpeg, which you \
                      must not install yourself"
@@ -1384,6 +1384,10 @@ mod tests {
         );
         assert_eq!(result.summary(), "file 2.4 MB, a kind Kettle does not draw");
         for (reason, line) in [
+            (
+                "pdf_password_required",
+                "file 2.4 MB, password-protected PDF",
+            ),
             (
                 "codec_unavailable",
                 "file 2.4 MB, no decoder for it on this system; the user can install ffmpeg, \

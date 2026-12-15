@@ -2923,6 +2923,9 @@ impl App {
                     Some(crate::media::FileWhy::Unsupported) => {
                         kettle_i18n::Text::MediaViewerFileUnsupported
                     }
+                    Some(crate::media::FileWhy::PdfPasswordRequired) => {
+                        kettle_i18n::Text::MediaViewerPdfPasswordRequired
+                    }
                     Some(crate::media::FileWhy::NoDecoder) => {
                         kettle_i18n::Text::MediaViewerFileNoDecoder
                     }

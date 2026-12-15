@@ -1707,6 +1707,7 @@ fn failure_code(v: u8) -> Result<FailureCode, WireError> {
         25 => OverBudget,
         26 => WorkerUnavailable,
         27 => SandboxUnavailable,
+        28 => PdfPasswordRequired,
         _ => return Err(WireError::UnknownEnum),
     })
 }

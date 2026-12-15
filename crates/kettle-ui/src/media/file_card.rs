@@ -18,6 +18,7 @@ use kettle_media::{FailureCode, JobKind, PathIdentity};
 pub(crate) enum FileWhy {
     /// Kettle draws no file of its kind.
     Unsupported,
+    PdfPasswordRequired,
     /// Kettle has no decoder on this system for its codec or its container,
     /// or none at all for what it is.
     NoDecoder,
@@ -31,6 +32,7 @@ impl FileWhy {
     pub(crate) fn of(code: FailureCode) -> Option<Self> {
         match code {
             FailureCode::UnsupportedMedia => Some(Self::Unsupported),
+            FailureCode::PdfPasswordRequired => Some(Self::PdfPasswordRequired),
             FailureCode::CodecUnavailable
             | FailureCode::UnsupportedContainer
             | FailureCode::BackendUnavailable => Some(Self::NoDecoder),
@@ -40,10 +42,8 @@ impl FileWhy {
     }
 
     /// The reason a `kind` job that failed with `code` shows its file
-    /// instead. Only a job that classified the file (`Auto`) can say Kettle
-    /// does not draw it: one that asked for a kind (a PDF's page, a Markdown
-    /// gallery's, Mermaid) and failed says the file is not that kind, which
-    /// stays the failure it was.
+    /// instead. Only automatic detection can fall back to a file card.
+    /// An explicit page or diagram request must report its failure.
     pub(crate) fn of_job(kind: &JobKind, code: FailureCode) -> Option<Self> {
         matches!(kind, JobKind::Auto)
             .then(|| Self::of(code))
@@ -54,6 +54,7 @@ impl FileWhy {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Unsupported => "unsupported_media",
+            Self::PdfPasswordRequired => FailureCode::PdfPasswordRequired.code(),
             Self::NoDecoder => "codec_unavailable",
             Self::TooLarge => "too_large",
         }
@@ -445,7 +446,11 @@ mod tests {
             JobKind::MarkdownDiagrams { index: 0 },
             JobKind::Mermaid,
         ] {
-            for code in [FailureCode::UnsupportedMedia, FailureCode::FileTooLarge] {
+            for code in [
+                FailureCode::UnsupportedMedia,
+                FailureCode::PdfPasswordRequired,
+                FailureCode::FileTooLarge,
+            ] {
                 assert_eq!(FileWhy::of_job(&kind, code), None, "{kind:?} {code:?}");
             }
         }
@@ -459,6 +464,12 @@ mod tests {
         assert_eq!(
             FileWhy::of(FailureCode::UnsupportedMedia),
             Some(FileWhy::Unsupported)
+        );
+        assert_eq!(
+            FileWhy::of(FailureCode::PdfPasswordRequired)
+                .unwrap()
+                .as_str(),
+            "pdf_password_required"
         );
         assert_eq!(
             FileWhy::of(FailureCode::CodecUnavailable),
@@ -482,6 +493,7 @@ mod tests {
             if !matches!(
                 code,
                 FailureCode::UnsupportedMedia
+                    | FailureCode::PdfPasswordRequired
                     | FailureCode::CodecUnavailable
                     | FailureCode::UnsupportedContainer
                     | FailureCode::BackendUnavailable

@@ -207,12 +207,14 @@ and content while reading. SHA-256 here does not establish file authorization or
 
 ## Fixed failures and bounds
 
-Failure bytes 0 through 27 are pinned in `FailureCode` and round-trip tests. `code`, `reason`
-and `model_message` map applicable cases to the model-facing error contract. Failures carry
-no source, path, parser diagnostic or other input. WorkerUnavailable is the added fixed
-reason for a missing or unverifiable worker. SandboxUnavailable (27) is `backend_unavailable`
-with reason `sandbox`: the worker could not confine itself, so it decodes no video and draws no PDF, HEIF or AVIF still. Codec/backend identities and platform package
-hints stay out of failure strings, and free-form failure payloads are refused.
+Failure bytes 0 through 28 are pinned in `FailureCode` and round-trip tests.
+`code`, `reason` and `model_message` give the model fixed errors without paths,
+source bytes or parser diagnostics. `WorkerUnavailable` (26) means a missing or
+unverifiable worker. `SandboxUnavailable` (27) gives `backend_unavailable` with
+reason `sandbox`. An unconfined worker decodes no video and draws no PDF,
+HEIF or AVIF still. `PdfPasswordRequired` (28) gives `pdf_password_required`.
+Codec and backend identities and platform package hints stay out of failure
+strings. The protocol refuses free-form failure payloads.
 
 The wire protocol caps string/list metadata at 64 bytes each for version
 and source hash hex, 32 uncovered script names of 64 UTF-8 bytes, and at most 16 warnings from four
@@ -856,11 +858,12 @@ worker's own process and is younger than the rest of what it runs, so a PDF
 renders only in a confined worker: unconfined it is `SandboxUnavailable`, as a
 video is. Its render cannot be cancelled, so the job's deadline, CPU limit and
 memory watch bound it; a corpus of public test documents renders page 1 well
-inside them, and the one that would not is killed at the deadline. A document
-opens when its user password is empty; another encrypted one is
-`UnsupportedMedia`, a broken one `RenderParse`, and a page past the last
-`IndexOutOfRange`, whose shared message covers pages and diagram indices:
-"The requested page or diagram index is outside this file's range."
+inside them, and the one that would not is killed at the deadline. A PDF
+with an empty user password opens normally. If the reader reports that a
+password is required, the worker returns `PdfPasswordRequired`. Kettle never
+requests a password. Other decryption errors give `UnsupportedMedia`, a
+broken document gives `RenderParse` and a page past the last gives
+`IndexOutOfRange`. Page and diagram indices share the same error message.
 A font the document does not embed is drawn with the
 standard fonts compiled in, never one read from the system; a font hayro cannot
 use is reported as `MissingGlyphs`.

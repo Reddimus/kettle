@@ -718,6 +718,7 @@
         "changed",
         "index_out_of_range",
         "unsupported_media",
+        "pdf_password_required",
         "unsupported_platform",
         "render_failed",
         "restart_required",
@@ -3383,6 +3384,7 @@
         "reason": {
           "enum": [
             "unsupported_media",
+            "pdf_password_required",
             "codec_unavailable",
             "too_large"
           ]

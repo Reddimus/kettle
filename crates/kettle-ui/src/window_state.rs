@@ -1076,6 +1076,7 @@ pub(crate) enum LaneNotice {
     /// That render failed; the item shows as it was.
     RenderFailed,
     PageInput,
+    PdfPasswordRequired,
     /// The file changed since the item was rendered.
     Changed,
     AnimationFailed,

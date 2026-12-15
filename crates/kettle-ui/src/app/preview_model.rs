@@ -599,6 +599,7 @@ pub(super) fn lane_notice_text(
         N::RenderingDocumentPage => T::MediaLaneNoticeRenderingDocumentPage,
         N::RenderFailed => T::MediaLaneNoticeRenderFailed,
         N::PageInput => T::MediaLaneNoticePageInput,
+        N::PdfPasswordRequired => T::MediaViewerPdfPasswordRequired,
         N::Changed => T::MediaLaneNoticeChanged,
         N::AnimationFailed => T::MediaLaneNoticeAnimationFailed,
         N::AnimationBusy => T::MediaLaneNoticeAnimationBusy,

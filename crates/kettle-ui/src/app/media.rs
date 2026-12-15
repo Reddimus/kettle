@@ -1124,6 +1124,9 @@ impl App {
                 self.mark_preview_changed(ws, &render);
                 return tell(self, ws, LaneNotice::Changed);
             }
+            Err(RenderError::Failure(FailureCode::PdfPasswordRequired)) => {
+                return tell(self, ws, LaneNotice::PdfPasswordRequired);
+            }
             Err(RenderError::Failure(_)) => return tell(self, ws, LaneNotice::RenderFailed),
         };
         let rendered = output.rendered;
@@ -2420,6 +2423,7 @@ pub(super) fn preview_failure_body(failure: kettle_media::FailureCode) -> kettle
         }
         // Installing anything would not help: the system has no sandbox.
         F::SandboxUnavailable => T::NotifyBodyPreviewNeedsSandbox,
+        F::PdfPasswordRequired => T::MediaViewerPdfPasswordRequired,
         F::UnsupportedMedia | F::RenderParse | F::IndexOutOfRange => {
             T::NotifyBodyPreviewUnsupported
         }

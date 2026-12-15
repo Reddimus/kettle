@@ -158,6 +158,7 @@ media_viewer_unverified_signed = "Remitente sin verificar: {program} (pid {pid})
 media_viewer_unknown_program = "un programa desconocido"
 media_viewer_released = "Se liberó para ahorrar memoria. Envíalo de nuevo para verlo."
 media_viewer_file_unsupported = "Kettle no dibuja este tipo de archivo."
+media_viewer_pdf_password_required = "Este PDF requiere una contraseña. Ábrelo en un lector de PDF."
 media_viewer_file_no_decoder = "Kettle no tiene un decodificador para este archivo en este sistema. ffmpeg puede añadir uno: brew install ffmpeg en macOS, o los paquetes de tu sistema en Linux. Kettle nunca lo instala."
 media_viewer_file_too_large = "Este archivo es más grande de lo que Kettle dibuja."
 media_lane_a11y = "Panel de vista previa, {index} de {count}: {title}, {detail}"

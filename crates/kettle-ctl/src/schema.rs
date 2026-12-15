@@ -170,6 +170,7 @@ mod tests {
                 &[kettle_media::Warning::FontFallback],
             ),
             ShowResult::file(route, 10, 2_400_000, "unsupported_media"),
+            ShowResult::file(route, 10, 4096, "pdf_password_required"),
         ];
         let mut page = ShowResult::new(route, 11, kettle_media::MediaKind::Pdf, (816, 1056), &[]);
         page.page = Some(ShowPage {

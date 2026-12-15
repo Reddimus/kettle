@@ -1288,10 +1288,11 @@ pub enum FailureCode {
     WorkerUnavailable = 26,
     /// The worker could not confine itself, so it decodes no video.
     SandboxUnavailable = 27,
+    PdfPasswordRequired = 28,
 }
 impl FailureCode {
     /// Every failure, in code order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::BadParams,
         Self::TooLarge,
         Self::FileNotFound,
@@ -1320,6 +1321,7 @@ impl FailureCode {
         Self::OverBudget,
         Self::WorkerUnavailable,
         Self::SandboxUnavailable,
+        Self::PdfPasswordRequired,
     ];
 
     /// The failure a control reply names by its `code` and `reason`, so a
@@ -1343,6 +1345,7 @@ impl FailureCode {
             Self::Changed => "changed",
             Self::IndexOutOfRange => "index_out_of_range",
             Self::UnsupportedMedia => "unsupported_media",
+            Self::PdfPasswordRequired => "pdf_password_required",
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::RenderTimeout | Self::RenderResource | Self::RenderParse => "render_failed",
             Self::RestartRequired => "restart_required",
@@ -1395,6 +1398,9 @@ impl FailureCode {
             }
             Self::UnsupportedMedia => {
                 "This media type is not supported. Keep the text/path version."
+            }
+            Self::PdfPasswordRequired => {
+                "This PDF needs a password. The user can open it in a PDF reader."
             }
             Self::UnsupportedPlatform => "Media previews are unavailable on this platform.",
             Self::RenderTimeout => "Rendering exceeded its deadline. Do not retry this one.",

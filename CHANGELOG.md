@@ -55,6 +55,7 @@ condensed to user-visible changes; for the full original notes, run
 - Hovering over a video timeline keeps elapsed time visible even in narrow
   viewers. The seek time beside the pointer hides when the window loses focus.
 - The media viewer draws the Copy icon even when the font lacks the symbol.
+- Password-protected PDFs explain why they need a separate PDF reader.
 - The Find caret leaves the last letter of a right-to-left query clear.
 - A malformed Mermaid diagram no longer hides the rest of a Markdown page.
 - Sixel images keep their pixel dimensions when their edges fall between

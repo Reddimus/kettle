@@ -456,7 +456,8 @@ pub(crate) fn refusal(code: FailureCode) -> FailureCode {
         BadParams | TooLarge | FileNotFound | FilePermission | FileNotRegular | FileTooLarge
         | Changed | IndexOutOfRange | UnsupportedMedia | UnsupportedPlatform | RenderTimeout
         | RenderResource | RenderParse | RestartRequired | UnknownMethod | WorkerUnavailable
-        | UnsupportedContainer | CodecUnavailable | BackendUnavailable | SandboxUnavailable => code,
+        | UnsupportedContainer | CodecUnavailable | BackendUnavailable | SandboxUnavailable
+        | PdfPasswordRequired => code,
         Busy
         | ExternalOpenUnavailable
         | DisplayDisabled
@@ -1603,6 +1604,11 @@ mod tests {
             (
                 FailureCode::UnsupportedMedia,
                 FailureCode::UnsupportedMedia,
+                FailureCode::WorkerUnavailable,
+            ),
+            (
+                FailureCode::PdfPasswordRequired,
+                FailureCode::PdfPasswordRequired,
                 FailureCode::WorkerUnavailable,
             ),
             (

@@ -186,11 +186,13 @@ fn every_job_source_theme_target_and_result_roundtrips() {
     )
     .unwrap();
     roundtrip(Frame::Rendered(r), Direction::WorkerToParent);
-    for n in 0..=26 {
+    assert_eq!(FailureCode::PdfPasswordRequired as u8, 28);
+    for (n, code) in FailureCode::ALL.into_iter().enumerate() {
         let mut b = bytes(include_str!("golden/failure.hex"));
-        b[11] = n;
-        let f = decode(&b, Direction::WorkerToParent).unwrap();
-        assert_eq!(encode(&f, Direction::WorkerToParent).unwrap(), b);
+        b[11] = n as u8;
+        let frame = Frame::Failure(Failure { code });
+        assert_eq!(decode(&b, Direction::WorkerToParent).unwrap(), frame);
+        assert_eq!(encode(&frame, Direction::WorkerToParent).unwrap(), b);
     }
 }
 #[test]
