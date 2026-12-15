@@ -2131,6 +2131,19 @@ fn timeline_hover_previews_the_seek_target_at_the_pointer() {
         Some(("0:03".into(), (x, top, 0.0, height)))
     );
     assert_eq!(preview((x, top - 1.0)), None);
+
+    lane.rect = (0.0, 0.0, 240.0, 500.0);
+    lane.play = Some(kettle_render::MediaLanePlay::Pause);
+    lane.pin_label = Some("Pin".into());
+    let cell = (7.8, 16.25);
+    let narrow = kettle_render::media_lane_geometry(&lane, cell, cell).unwrap();
+    let (left, top, _, height) = narrow.scrubber.unwrap();
+    let clock = narrow.scrub_label.unwrap();
+    assert!(clock.1 + clock.3 <= top);
+    let point = (left + 56.0, top + height / 2.0);
+    let (_, anchor) =
+        super::timeline_tooltip(&narrow, lane.scrubber.as_ref().unwrap(), point).unwrap();
+    assert!(anchor.1 <= clock.1 && anchor.1 + anchor.3 >= top + height);
 }
 
 #[test]
@@ -2904,6 +2917,12 @@ fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open
         }
     );
 
+    ws.window_focused = false;
+    assert_eq!(
+        media_overlay_interaction(&ws, std::slice::from_ref(&panel)).pointer,
+        None
+    );
+    ws.window_focused = true;
     // Non-search modals still hide media hover pointers.
     ws.palette_input = Some((Default::default(), 0));
     assert_eq!(media_overlay_interaction(&ws, &[panel]).pointer, None);

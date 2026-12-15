@@ -303,7 +303,7 @@ pub(super) fn media_overlay_interaction(
             .find(|lane| lane.pane == open.pane)
             .map(|lane| lane.rect)
     });
-    let pointer = (!non_search_modal(ws))
+    let pointer = (ws.window_focused && !non_search_modal(ws))
         .then_some(ws.native_pointer)
         .flatten()
         .map(|p| (p.x as f32, p.y as f32));

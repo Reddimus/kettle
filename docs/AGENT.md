@@ -779,8 +779,9 @@ Kettle paints a clickable thumbnail over placeholder cells in the pane. It
 uses a quarter of the pane's lines (three to eight) and preserves the item's
 shape. The caption gives the kind, size and sanitized filename when available.
 It omits the sender's title. As you turn pages, the thumbnail follows along
-and the printed caption keeps the initial page number and size. Windows has
-no cards.
+and the printed caption keeps the initial page number. Narrow captions
+omit dimensions first to keep the filename and page in view. Windows has no
+cards.
 
 A card takes a primary press and its release before anything else in the
 window except open dialogs and lanes, and opens its item when the release lands

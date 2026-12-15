@@ -159,25 +159,24 @@ pub(crate) fn card_caption(
         }
         (None, None) => format!("{} {width}x{height}", caption_kind(kind)),
     };
+    let name = name.map(caption_name).filter(|name| !name.is_empty());
     if let Some(page) = page.filter(|page| page.count > 1) {
-        detail.push_str(&format!(
-            " (initial page {}/{})",
-            u64::from(page.index) + 1,
-            page.count
-        ));
+        let number = format!("{}/{}", u64::from(page.index) + 1, page.count);
+        let initial = format!("initial page {number}");
+        let full = format!("{detail} ({initial})");
+        let prefix = name.as_deref().map_or(0, |name| cell_width(name) + 3);
+        detail = if prefix + cell_width(&full) <= columns {
+            full
+        } else if cell_width(&initial) <= columns {
+            initial
+        } else {
+            number
+        };
     }
-    let caption = match name.map(caption_name).filter(|name| !name.is_empty()) {
-        Some(name) => {
-            let detail = format!(" - {detail}");
-            let room = columns.saturating_sub(cell_width(detail.as_str()));
-            format!("{}{detail}", fit(&name, room))
-        }
-        None => detail,
-    };
-    if cell_width(caption.as_str()) > columns {
-        fit(&caption, columns)
-    } else {
-        caption
+    let room = columns.saturating_sub(cell_width(&detail) + 3);
+    match name {
+        Some(name) if room > 0 => format!("{} - {detail}", fit(&name, room)),
+        _ => fit(&detail, columns),
     }
 }
 
@@ -473,17 +472,24 @@ mod tests {
             "markdown diagrams only 640x480"
         );
         let page = |index, count| Some(kettle_media::PageOf { index, count });
-        assert_eq!(
-            card_caption(
-                Some("report.pdf"),
-                MediaKind::Pdf,
-                (816, 1056),
-                None,
-                page(2, 12),
-                80
-            ),
-            "report.pdf - pdf 816x1056 (initial page 3/12)"
-        );
+        for (width, expected) in [
+            (80, "report.pdf - pdf 816x1056 (initial page 3/12)"),
+            (30, "report.pdf - initial page 3/12"),
+            (17, "initial page 3/12"),
+            (4, "3/12"),
+        ] {
+            assert_eq!(
+                card_caption(
+                    Some("report.pdf"),
+                    MediaKind::Pdf,
+                    (816, 1056),
+                    None,
+                    page(2, 12),
+                    width
+                ),
+                expected
+            );
+        }
         assert_eq!(
             card_caption(None, MediaKind::Pdf, (816, 1056), None, page(0, 1), 80),
             "pdf 816x1056"

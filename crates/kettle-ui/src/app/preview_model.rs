@@ -912,7 +912,8 @@ pub(super) fn timeline_tooltip(
     if geometry.hit_test(x, y) != Some(kettle_render::MediaLaneHit::Scrub) {
         return None;
     }
-    let (_, top, _, height) = geometry.scrubber?;
+    // Narrow players put the elapsed time above the track.
+    let (_, top, _, height) = geometry.transport.or(geometry.scrubber)?;
     let time = crate::media::LanePlayback::scrub_time(geometry.scrub_at(x)?, bar.duration_ms);
     Some((kettle_render::duration_label(time), (x, top, 0.0, height)))
 }
