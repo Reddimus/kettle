@@ -158,6 +158,7 @@ column on the row below the reserved box. The renderer draws fractional cells
 from the original image pixels. Invalid or zero dimensions discard the placement.
 [iTerm2 inline image protocol](https://iterm2.com/documentation-images.html)
 
+Direct Kitty graphics uploads accept Base64 with or without final padding.
 Kitty transmission (`a=t`, `a=T`) and placement (`a=p`) commands with a
 nonzero image id (`i`) or image number (`I`) receive one completion reply.
 Transmit-only success means the image was stored; display success follows actual
