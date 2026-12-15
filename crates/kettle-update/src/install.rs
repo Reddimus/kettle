@@ -12,7 +12,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 #[cfg(any(windows, target_os = "linux", test))]
 use std::io::Seek;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 use std::path::Component;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,7 +67,7 @@ const MAX_PENDING_RECORD_BYTES: usize = 1024 * 1024;
 const MAX_FAILED_PENDING_TRANSACTIONS: usize = 8;
 #[cfg(any(windows, target_os = "linux", test))]
 const BACKUP_MARKER_FILE: &str = ".kettle-update-backup.json";
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const WINDOWS_ALLOWED_ROOTS: &[&str] = &[
     "kettle.exe",
     "kettle.com",
@@ -2186,7 +2186,7 @@ fn validate_windows_payload_tree(staging: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn is_allowed_windows_payload_path(relative: &Path) -> bool {
     let components = relative
         .components()
@@ -2570,7 +2570,7 @@ fn run_pending_update_helper_inner_with_timeout(
     // after the commit and pending-record removal are durable, otherwise the
     // synchronous integration refresh deadlocks behind this helper.
     release_windows_update_locks_then(running_lock, update_lock, || {
-        refresh_platform_integration(&install, &integration_script);
+        refresh_platform_integration(&install.prefix, &integration_script);
     });
     Ok(())
 }
@@ -7099,11 +7099,24 @@ fn transaction_id_parts(value: &str) -> Option<(u32, u128)> {
         .then_some((process_id_value, epoch_nanos_value))
 }
 
+// The helper canonicalizes its own path. Windows PowerShell 5.1 and the
+// installer both need a local drive path for -File and -Prefix.
+#[cfg(any(windows, test))]
+fn powershell_install_prefix(canonical: &str) -> Option<&str> {
+    let path = canonical.strip_prefix(r"\\?\")?;
+    matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        .then_some(path)
+}
+
 #[cfg(windows)]
-fn refresh_platform_integration(install: &ManagedInstall, verified_script: &[u8]) {
+fn refresh_platform_integration(canonical: &Path, verified_script: &[u8]) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = install.prefix.join("install.ps1");
+    let Some(prefix) = canonical.to_str().and_then(powershell_install_prefix) else {
+        log::warn!("skipping integration refresh outside a local Windows drive");
+        return;
+    };
+    let script = Path::new(prefix).join("install.ps1");
     let Ok(retained_script) = retain_verified_integration_script(&script, verified_script) else {
         log::warn!(
             "could not retain the verified post-update integration script; skipping integration refresh"
@@ -7116,15 +7129,22 @@ fn refresh_platform_integration(install: &ManagedInstall, verified_script: &[u8]
         );
         return;
     };
-    let _ = std::process::Command::new(powershell)
+    if !matches!(script.canonicalize(), Ok(path) if path == canonical.join("install.ps1")) {
+        log::warn!("skipping integration refresh because the installer path changed");
+        return;
+    }
+    let result = std::process::Command::new(powershell)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-RefreshIntegration")
         .arg("-Prefix")
-        .arg(&install.prefix)
+        .arg(prefix)
         .creation_flags(CREATE_NO_WINDOW)
         .status();
     drop(retained_script);
+    if !result.is_ok_and(|status| status.success()) {
+        log::warn!("Windows integration refresh failed after the update");
+    }
 }
 
 #[cfg(windows)]
@@ -7755,13 +7775,7 @@ mod tests {
         // here". A marker carrying a version no kettle installer would write
         // is not this build's marker.
         marker.channel = "stable".into();
-        // `unknown` is what the installers write when they cannot determine a
-        // version, so it has to verify. Refusing it would report those
-        // installations as unmanaged and break `kettle update` for them. See
-        // `scripts/install-unix.py`, which permits exactly this string, and
-        // `scripts/install.ps1` (archived at the `v3.3.0` tag), which
-        // substitutes it.
-        //
+        // Both installers record `unknown` when the version probe fails.
         // On Linux the marker is itself a provenance-recorded file, so
         // rewriting it invalidates the record that was seeded from its old
         // bytes; re-seed so this measures the version rule and not a stale
@@ -8031,11 +8045,16 @@ mod tests {
         assert_eq!(fs::read(sentinel).unwrap(), b"must survive");
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_payload_paths_are_an_exact_two_level_grammar() {
         for valid in [
             "kettle.exe",
+            "kettle.com",
+            "install.ps1",
+            "kettle.ico",
+            "LICENSE",
+            "NOTICE",
+            "CHANGELOG.md",
             "README.md",
             "kettle-package-manifest.json",
             "shell-integration/kettle.bash",
@@ -8047,6 +8066,7 @@ mod tests {
         }
         for invalid in [
             "KETTLE.EXE",
+            "kettle-media-worker.exe",
             ".kettle-install.json",
             "shell-integration",
             "shell-integration/extra.ps1",
@@ -12446,6 +12466,32 @@ mod tests {
         assert!(fs::write(&script, b"attacker script").is_err());
         assert!(fs::rename(&script, root.path().join("swapped.ps1")).is_err());
         drop(retained);
+    }
+
+    #[test]
+    fn powershell_only_receives_local_drive_paths() {
+        assert_eq!(
+            powershell_install_prefix(r"\\?\D:\User Apps\kettle"),
+            Some(r"D:\User Apps\kettle")
+        );
+        for path in [r"\\?\UNC\server\share", r"\\?\C:relative", r"\\.\C:\kettle"] {
+            assert_eq!(powershell_install_prefix(path), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn post_update_refresh_passes_the_canonical_install_to_windows_powershell() {
+        let root = test_tempdir();
+        let prefix = root.path().join("User Apps").join("kettle");
+        fs::create_dir_all(&prefix).unwrap();
+        let script = br#"param([switch]$RefreshIntegration, [string]$Prefix)
+if ($RefreshIntegration -and $Prefix -ceq $PSScriptRoot -and $Prefix -match '^[a-z]:\\') {
+    [IO.File]::WriteAllText((Join-Path $Prefix 'refreshed'), 'ok')
+}"#;
+        fs::write(prefix.join("install.ps1"), script).unwrap();
+        refresh_platform_integration(&prefix.canonicalize().unwrap(), script);
+        assert_eq!(fs::read(prefix.join("refreshed")).unwrap(), b"ok");
     }
 
     #[cfg(windows)]
