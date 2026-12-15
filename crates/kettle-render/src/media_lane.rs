@@ -793,8 +793,7 @@ pub fn media_lane_geometry_scaled(
     let seek_height = (24.0 * scale).max(lh);
     let time_scale = (14.0 * scale / (lh / 1.25)).max(1.0);
     let label_width = lane.scrubber.as_ref().map_or(12.0, |bar| {
-        // Reserve both timestamps at their longest, including when the
-        // pointer previews a later time while playback stays put.
+        // Reserve both timestamps at their longest so seeking cannot move the track.
         let digits = crate::duration_label(bar.duration_ms).len();
         (crate::display_width(&bar.label).max(2 * digits + 3) + 1) as f32
     }) * tw

@@ -2114,6 +2114,26 @@ fn viewer_pin_node_cannot_be_reused_as_a_lane_collapse() {
 }
 
 #[test]
+fn timeline_hover_previews_the_seek_target_at_the_pointer() {
+    let mut lane = super::tests::test_lane_panel();
+    lane.scrubber = Some(kettle_render::MediaLaneScrubber {
+        seekable: true,
+        position_ms: 5000,
+        duration_ms: 12000,
+        label: "0:05 / 0:12".into(),
+    });
+    let geometry = kettle_render::media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0)).unwrap();
+    let (left, top, width, height) = geometry.scrubber.unwrap();
+    let preview = |p| super::timeline_tooltip(&geometry, lane.scrubber.as_ref().unwrap(), p);
+    let x = left + width * 0.25;
+    assert_eq!(
+        preview((x, top + height / 2.0)),
+        Some(("0:03".into(), (x, top, 0.0, height)))
+    );
+    assert_eq!(preview((x, top - 1.0)), None);
+}
+
+#[test]
 fn viewer_keyboard_controls_include_the_video_seek_slider() {
     let mut lane = super::tests::test_lane_panel();
     lane.scrubber = Some(kettle_render::MediaLaneScrubber {

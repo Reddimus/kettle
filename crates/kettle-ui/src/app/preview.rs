@@ -3133,31 +3133,16 @@ impl App {
                 _ => None,
             },
         };
-        // Only the readout follows the pointer. The accessible instructions and
-        // the slider's current value stay put until a drag starts.
-        let scrub = ws
+        // Only dragging moves the thumb and elapsed time ahead of playback.
+        if let Some(fraction) = ws
             .lane_drag
             .filter(|drag| drag.pane == pane && drag.item == (item.id, item.generation))
-            .and_then(|drag| drag.scrub);
-        if lane.scrubber.as_ref().is_some_and(|bar| bar.seekable)
-            && let Some(fraction) = scrub.or_else(|| {
-                let pointer = ws.native_pointer?;
-                let geometry = self.preview_lane_geometry(ws, &lane)?;
-                if geometry.hit_test(pointer.x as f32, pointer.y as f32)
-                    != Some(kettle_render::MediaLaneHit::Scrub)
-                {
-                    return None;
-                }
-                geometry.scrub_at(pointer.x as f32)
-            })
-            && let Some(bar) = lane.scrubber.as_mut()
+            .and_then(|drag| drag.scrub)
+            && let Some(bar) = lane.scrubber.as_mut().filter(|bar| bar.seekable)
         {
-            let at_ms = crate::media::LanePlayback::scrub_time(fraction, bar.duration_ms);
-            if scrub.is_some() {
-                bar.position_ms = at_ms;
-            }
+            bar.position_ms = crate::media::LanePlayback::scrub_time(fraction, bar.duration_ms);
             bar.label = tr.media_lane_video_time(
-                &kettle_render::duration_label(at_ms),
+                &kettle_render::duration_label(bar.position_ms),
                 &kettle_render::duration_label(bar.duration_ms),
             );
         }

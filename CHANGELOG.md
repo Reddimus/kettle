@@ -51,6 +51,8 @@ condensed to user-visible changes; for the full original notes, run
 - Multipage cards label the initial page in scrollback as the thumbnail
   follows page changes. When a page needs a file read, the viewer explains
   how to turn it locally.
+- Hovering over a video timeline shows the seek target beside the pointer
+  and keeps elapsed time visible.
 - The media viewer draws the Copy icon even when the font lacks the symbol.
 - The Find caret leaves the last letter of a right-to-left query clear.
 - A malformed Mermaid diagram no longer hides the rest of a Markdown page.

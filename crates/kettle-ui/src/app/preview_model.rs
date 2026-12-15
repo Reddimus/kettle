@@ -904,6 +904,19 @@ pub(super) fn lane_button_tooltip_region(
     button.filter(|rect| rect_contains(*rect, x, y))
 }
 
+pub(super) fn timeline_tooltip(
+    geometry: &kettle_render::MediaLaneGeometry,
+    bar: &kettle_render::MediaLaneScrubber,
+    (x, y): (f32, f32),
+) -> Option<(String, Rect)> {
+    if geometry.hit_test(x, y) != Some(kettle_render::MediaLaneHit::Scrub) {
+        return None;
+    }
+    let (_, top, _, height) = geometry.scrubber?;
+    let time = crate::media::LanePlayback::scrub_time(geometry.scrub_at(x)?, bar.duration_ms);
+    Some((kettle_render::duration_label(time), (x, top, 0.0, height)))
+}
+
 /// A lane control's name in ctl `ui_geometry`.
 pub(super) fn lane_control_name(hit: kettle_render::MediaLaneHit) -> &'static str {
     use kettle_render::MediaLaneHit as Hit;

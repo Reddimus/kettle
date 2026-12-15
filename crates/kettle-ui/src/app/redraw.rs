@@ -1237,6 +1237,23 @@ impl App {
         let mut tabbar = self.tab_bar(ws);
         self.attach_lane_tooltip(ws, &mut tabbar);
         self.attach_search_tooltip(ws, &mut tabbar);
+        if tabbar.tooltip.is_none()
+            && ws.context_menu.is_none()
+            && ws.lane_drag.is_none()
+            && !ws.tab_drag_active
+            && let Some((x, y)) = overlay.media_pointer
+            && let Some(lane) = overlay.media_lanes.iter().find(|lane| {
+                lane.scrubber.is_some()
+                    && rect_contains(lane.rect, x, y)
+                    && self.preview_is_reachable(ws, lane.pane)
+            })
+            && let Some(bar) = &lane.scrubber
+            && let Some(geometry) = self.preview_lane_geometry(ws, lane)
+            && let Some((time, anchor)) = timeline_tooltip(&geometry, bar, (x, y))
+        {
+            tabbar.tooltip = Some(time);
+            tabbar.tooltip_anchor = Some(anchor);
+        }
         if self.cfg.tab_bar_pos.is_vertical()
             || ws.editing_title.is_some()
             || tabbar.segments.len() != ws.mux.tabs.len()

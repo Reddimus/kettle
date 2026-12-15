@@ -303,6 +303,8 @@ reserve their row before playback, so the picture does not jump when it
 starts; a viewer too short for the row keeps its picture instead. Controls take
 priority over the picture, so scrubbing never toggles playback, and the
 picture's click goes through the normal play action with its file-access
-guard. Paint and hit testing share the projected viewer rectangle, and
+guard. Hovering over the timeline shows the seek time beside the pointer
+while the playback clock keeps running. Dragging moves the thumb and clock
+together. Paint and hit testing share the projected viewer rectangle, and
 post-terminal effects (lane dimming, scrollbars, focus decoration) are clipped
 around it.
