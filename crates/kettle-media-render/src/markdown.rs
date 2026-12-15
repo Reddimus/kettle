@@ -203,7 +203,14 @@ fn without_front_matter(source: &str) -> &str {
         if text.starts_with('#') {
             continue;
         }
-        if indent <= 3 && (text.starts_with("```") || text.starts_with("~~~")) {
+        if (text.contains("```") || text.contains("~~~"))
+            && Parser::new(line).any(|event| {
+                matches!(
+                    event,
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                )
+            })
+        {
             return source;
         }
         let entry = text.split_once(':');
@@ -528,8 +535,12 @@ mod tests {
         let section = "---\n# Links\n[Guide](https://example.com)\n\n  ~~~mermaid\n  flowchart LR\n  A --> B\n  ~~~\n---\n\n# Notes\n\nBody.";
         assert_eq!(pages_of(section).unwrap(), ["flowchart LR\nA --> B\n"]);
         for label in ["Info: [Guide]", "Info: > [Guide]"] {
-            let labeled = section.replace("[Guide]", label);
-            assert_eq!(pages_of(&labeled).unwrap(), ["flowchart LR\nA --> B\n"]);
+            for prefix in ["  ", "  > ", "  > > "] {
+                let labeled = section
+                    .replace("[Guide]", label)
+                    .replace("\n  ", &format!("\n{prefix}"));
+                assert_eq!(pages_of(&labeled).unwrap(), ["flowchart LR\nA --> B\n"]);
+            }
         }
         for indicator in ["|", ">- # description", "|2-", ">+2"] {
             let scalar =
