@@ -46,6 +46,7 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- The Find caret leaves the last letter of a right-to-left query clear.
 - Sixel images keep their pixel dimensions when their edges fall between
   terminal cells.
 - Images sent by `kitten icat` now display when the final Base64 chunk

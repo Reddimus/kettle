@@ -3017,8 +3017,6 @@ impl Renderer {
             let lowest = geometry.editor.0 + 1.0;
             let highest = (geometry.editor.0 + geometry.editor.2 - 1.0).max(lowest);
             let inside = |x: f32| x.max(lowest).min(highest);
-            let x_at =
-                |byte: usize| inside(editor_left + stop_x(&stops, byte.saturating_sub(skip)));
             // The selection goes under the caret, so a caret at either end of
             // it stays whole.
             if let Some((a, b)) = search.selection {
@@ -3052,9 +3050,20 @@ impl Renderer {
                     accent,
                     1.0,
                 ));
-                // The caret is a bar on the boundary between two glyphs.
+                let byte = search.cursor_byte.min(search.query.len());
+                let stop = stop_x(&self.search_editor_stops, byte);
+                // A final RTL stroke can reach the left edge. Leave a pixel
+                // between it and the bar in the padding, keeping hit tests
+                // and selection on the shaped boundary.
+                let center = if self.search_editor_clusters.last().is_some_and(|cluster| {
+                    cluster.rtl && cluster.end == byte && (cluster.left - editor_left).abs() < 0.5
+                }) {
+                    stop - 2.0
+                } else {
+                    stop
+                };
                 quads.push(rect(
-                    x_at(search.cursor_byte.min(search.query.len())) - 1.0,
+                    inside(center) - 1.0,
                     geometry.editor.1 + ((geometry.editor.3 - ch) * 0.5).max(0.0),
                     2.0,
                     ch.min(geometry.editor.3),
