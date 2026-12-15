@@ -2528,3 +2528,24 @@ fn settings_field_pointer_routes_chevrons_clicks_and_wheels() {
         );
     }
 }
+
+#[test]
+fn delayed_background_choices_belong_to_the_original_window_and_profile() {
+    let mut edit = super::BackgroundEdit::default();
+    let profile = Some(std::path::PathBuf::from("profile"));
+    let picker = edit.begin(1, &profile);
+    assert!(edit.current(1, picker, &profile));
+    assert!(!edit.current(1, picker, &None));
+    assert!(!edit.current(2, picker, &profile));
+    let drop = edit.begin(1, &profile);
+    assert!(!edit.current(1, picker, &profile));
+    edit.cancel(2);
+    assert!(edit.current(1, drop, &profile));
+    edit.cancel(1);
+    assert!(!edit.current(1, drop, &profile));
+    let newer = edit.begin(2, &profile);
+    assert!(!edit.current(1, drop, &profile));
+    assert!(edit.current(2, newer, &profile));
+    edit.cancel_all();
+    assert!(!edit.current(2, newer, &profile));
+}

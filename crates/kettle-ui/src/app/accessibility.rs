@@ -1357,24 +1357,13 @@ impl App {
                 .find(|(id, _)| accessibility_bound_class(*id, BoundTarget::SettingsChange))
                 .zip(fields.get(focused_row))
                 .map(|((id, _), field)| (*id, *field));
-            let visible_categories: Vec<bool> = (0..cats.len())
-                .map(|index| {
-                    projection
-                        .nodes
-                        .iter()
-                        .find(|(id, _)| {
-                            *id == accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index + 1)
-                        })
-                        .is_some_and(|(_, node)| !node.is_hidden())
-                })
-                .collect();
             if handle_settings_category_accessibility_action(
                 ws,
                 &request,
                 &cats,
                 &self.cfg,
                 &self.ui_text,
-                &visible_categories,
+                &projection,
             ) {
                 self.update_ime_cursor_area(ws);
                 return;
@@ -2609,7 +2598,7 @@ pub(super) fn handle_settings_category_accessibility_action(
     cats: &[crate::settings::Category],
     cfg: &Config,
     tr: &kettle_i18n::Translator,
-    visible_categories: &[bool],
+    projection: &ModalAccessibilityProjection,
 ) -> bool {
     if request.target_tree != TreeId::ROOT
         || !matches!(
@@ -2629,7 +2618,11 @@ pub(super) fn handle_settings_category_accessibility_action(
     else {
         return false;
     };
-    if !visible_categories.get(category).copied().unwrap_or(false) {
+    if !projection
+        .nodes
+        .iter()
+        .any(|(id, node)| *id == request.target_node && node.supports_action(request.action))
+    {
         return false;
     }
     end_modal_composition(ws);
@@ -3881,7 +3874,13 @@ pub(super) fn modal_accessibility_projection(
         if !settings.categories.is_empty() {
             let tablist_id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, 0);
             let mut tab_ids = Vec::with_capacity(settings.categories.len());
-            let mut list_bounds: Option<accesskit::Rect> = None;
+            let list_bounds = layout
+                .category_rects
+                .iter()
+                .flatten()
+                .copied()
+                .map(bounds)
+                .reduce(|a, b| a.union(b));
             for (index, name) in settings.categories.iter().enumerate() {
                 let id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index + 1);
                 let mut tab = Node::new(Role::Tab);
@@ -3889,18 +3888,23 @@ pub(super) fn modal_accessibility_projection(
                 tab.set_selected(settings.highlighted_category() == Some(index));
                 tab.set_position_in_set(index);
                 tab.set_size_of_set(settings.categories.len());
-                match layout.category_rects.get(index).copied().flatten() {
-                    Some(rect) => {
-                        let rect = bounds(rect);
-                        tab.set_bounds(rect);
-                        tab.add_action(AccessibilityAction::Focus);
-                        tab.add_action(AccessibilityAction::Click);
-                        list_bounds = Some(match list_bounds {
-                            Some(acc) => acc.union(rect),
-                            None => rect,
-                        });
-                    }
-                    None => tab.set_hidden(),
+                if let Some(list) = list_bounds {
+                    // Like rows, offscreen tabs stay reachable at the edge they left.
+                    let rect = layout.category_rects[index].map(bounds).unwrap_or_else(|| {
+                        let before = index < settings.active_category;
+                        if layout.sidebar_rect.is_some() {
+                            let y = if before { list.y0 } else { list.y1 };
+                            accesskit::Rect::new(list.x0, y, list.x1, y)
+                        } else {
+                            let x = if before { list.x0 } else { list.x1 };
+                            accesskit::Rect::new(x, list.y0, x, list.y1)
+                        }
+                    });
+                    tab.set_bounds(rect);
+                    tab.add_action(AccessibilityAction::Focus);
+                    tab.add_action(AccessibilityAction::Click);
+                } else {
+                    tab.set_hidden();
                 }
                 projection.nodes.push((id, tab));
                 tab_ids.push(id);

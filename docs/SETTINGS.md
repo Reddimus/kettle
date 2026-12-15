@@ -117,6 +117,9 @@ All of them snap when [`reduce-motion`](CONFIG.md#keys) holds motion back:
 
 #### Cursor
 
+The preview shows focused and unfocused cursors side by side. Changes to
+shape, blink and unfocused style also apply to the terminal behind Settings.
+
 | Option | Config key | Notes |
 | --- | --- | --- |
 | Cursor shape | `cursor-style` | `Block` · `Bar` · `Underline` (live). |

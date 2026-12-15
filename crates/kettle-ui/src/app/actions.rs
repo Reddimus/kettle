@@ -1295,38 +1295,7 @@ impl App {
                     );
                 }
             }
-            Action::ToggleLightDark => {
-                if let Some(next) = pick_light_dark_target(
-                    &self.cfg.theme_name,
-                    &self.cfg.light_theme,
-                    &self.cfg.dark_theme,
-                ) {
-                    let (key, value) = toggle_light_dark_pref(&self.cfg, &next);
-                    self.set_runtime_theme_name(ws, &next);
-                    if self.persist_pref(key, value) {
-                        if key == "theme-mode" {
-                            self.cfg.theme_mode = if value == "light" {
-                                kettle_config::ThemeMode::Light
-                            } else {
-                                kettle_config::ThemeMode::Dark
-                            };
-                        }
-                    } else {
-                        // Config-governed; notify on failure.
-                        fire_notify(
-                            self.ui_text
-                                .text(kettle_i18n::Text::NotifyTitleThemeNotSaved),
-                            self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-                        );
-                    }
-                } else {
-                    log::warn!(
-                        "toggle-light-dark: needs both light-theme and dark-theme in config (current: light={:?} dark={:?})",
-                        self.cfg.light_theme,
-                        self.cfg.dark_theme,
-                    );
-                }
-            }
+            Action::ToggleLightDark => self.toggle_light_dark(ws),
             Action::ToggleSessionLog => {
                 // Terminator parity (`plugins/logger.py`):
                 // toggle the focused pane's session log. This arm computes the
@@ -1441,7 +1410,7 @@ impl App {
                     }
                 }
             }
-            Action::ReloadConfig => self.reload_config(ws),
+            Action::ReloadConfig => self.reload_config_and_background(ws),
             // Terminator's `move_tab` wraps at both ends of the bar; the drag
             // path clamps instead. See `Mux::nudge_active_tab`.
             Action::MoveTabLeft | Action::MoveTabRight => {

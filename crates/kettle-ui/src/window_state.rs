@@ -1556,9 +1556,6 @@ pub(crate) struct WindowState {
     pub(crate) settings_text_edit: Option<crate::settings::SettingsTextEdit>,
     /// Active native OS file picker opened from Settings > Background.
     pub(crate) bg_file_picker: Option<crate::file_dialog::ActiveFilePicker>,
-    /// Monotonic generation counter for [`Self::bg_file_picker`] so a stale
-    /// callback from a dismissed/replaced dialog is ignored.
-    pub(crate) bg_file_picker_gen: u64,
     /// True while Settings is open on cursor preferences (not typing in the
     /// search bar or capturing a keybind), releasing the steady cursor hold so
     /// live cursor changes and blinking preview immediately.
@@ -2341,7 +2338,6 @@ impl WindowState {
             settings_nav: None,
             settings_text_edit: None,
             bg_file_picker: None,
-            bg_file_picker_gen: 0,
             settings_previewing_cursor: false,
             settings_hover: None,
             surface_caps: SurfaceCaps::default(),

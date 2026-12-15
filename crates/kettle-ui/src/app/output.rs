@@ -961,6 +961,7 @@ impl App {
             | UserEvent::SessionResave
             | UserEvent::PastedImageEncoded
             | UserEvent::BackgroundImagePicked { .. }
+            | UserEvent::BackgroundImageChecked { .. }
             | UserEvent::NativeFullscreenExited { .. }
             | UserEvent::AccessibilityActivated { .. }
             | UserEvent::RemoteScanReady

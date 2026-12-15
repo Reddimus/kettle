@@ -99,31 +99,17 @@ pub(crate) fn expand_home_path(raw: &str, home: Option<&Path>) -> Option<PathBuf
     Some(PathBuf::from(trimmed))
 }
 
-/// Choose the initial folder for the file dialog: the current file's parent
-/// directory when it exists, else `~/Pictures` when it exists, else the home
-/// directory.
+/// Suggest a folder without probing the filesystem on the event loop.
 pub(crate) fn initial_directory(current: &str) -> Option<PathBuf> {
     let home = home_dir();
-    if let Some(path) = expand_home_path(current, home.as_deref()) {
-        if path.is_dir() {
-            return Some(path);
-        }
-        if let Some(parent) = path.parent()
-            && parent.is_dir()
-        {
-            return Some(parent.to_path_buf());
-        }
+    if !current.contains('\0')
+        && let Some(path) = expand_home_path(current, home.as_deref())
+        && let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        return Some(parent.to_path_buf());
     }
-    if let Some(home) = home {
-        let pictures = home.join("Pictures");
-        if pictures.is_dir() {
-            return Some(pictures);
-        }
-        if home.is_dir() {
-            return Some(home);
-        }
-    }
-    None
+    home.map(|home| home.join("Pictures"))
 }
 
 /// Abbreviate a leading `home` prefix to `~/` for config storage and display.
@@ -370,7 +356,7 @@ mod linux {
     use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
     use winit::window::Window;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-    use zbus::{Connection, MatchRule, Message, MessageStream};
+    use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
     use super::{ActiveFilePicker, FilePickerRequest, FilePickerResult, parse_portal_file_uri};
     use crate::app::UserEvent;
@@ -389,6 +375,53 @@ mod linux {
     enum ParentSource {
         Static(String),
         Wayland(async_channel::Receiver<String>),
+    }
+
+    async fn cancellable<T>(
+        cancel: &async_channel::Receiver<()>,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        future::or(
+            async {
+                let _ = cancel.recv().await;
+                None
+            },
+            async { Some(work.await) },
+        )
+        .await
+    }
+
+    // zbus's method timeout covers the reply, but not connection setup or writes.
+    async fn timed_call<T>(work: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+        future::or(work, async {
+            async_io::Timer::after(CALL_TIMEOUT).await;
+            Err(zbus::Error::Failure("file chooser call timed out".into()))
+        })
+        .await
+    }
+
+    async fn connect(parent: ParentSource) -> zbus::Result<(Connection, String)> {
+        let parent_window = match parent {
+            ParentSource::Static(s) => s,
+            ParentSource::Wayland(rx) => {
+                let got = future::or(async { rx.recv().await.ok() }, async {
+                    async_io::Timer::after(EXPORT_TIMEOUT).await;
+                    None
+                })
+                .await;
+                got.filter(|h| !h.is_empty() && !h.chars().any(char::is_control))
+                    .map_or_else(String::new, |h| format!("wayland:{h}"))
+            }
+        };
+        let connection = crate::dbus_bound::connect(
+            None,
+            crate::dbus_bound::Options {
+                max_queued: Some(16),
+                method_timeout: Some(CALL_TIMEOUT),
+            },
+        )
+        .await?;
+        Ok((connection, parent_window))
     }
 
     fn x11_parent_handle(window: &Window) -> Option<String> {
@@ -459,48 +492,41 @@ mod linux {
         request: &FilePickerRequest,
         cancel: &async_channel::Receiver<()>,
     ) -> FilePickerResult {
-        let Ok(handle_token) = random_token() else {
-            return FilePickerResult::Unavailable;
-        };
-        let Ok(rule) = MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .interface(REQUEST_IFACE)
-            .and_then(|b| b.member("Response"))
-            .and_then(|b| b.path_namespace("/org/freedesktop/portal/desktop/request"))
-            .map(|b| b.build())
-        else {
-            return FilePickerResult::Unavailable;
-        };
-        let Ok(mut signals) = MessageStream::for_match_rule(rule, connection, Some(16)).await
-        else {
-            return FilePickerResult::Unavailable;
-        };
+        let setup = async {
+            let portal = Proxy::new(connection, DEST, ROOT, FILE_CHOOSER).await?;
+            let owners = portal.receive_owner_changed().await?;
+            let rule = MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(REQUEST_IFACE)?
+                .member("Response")?
+                .path_namespace("/org/freedesktop/portal/desktop/request")?
+                .build();
+            let signals = MessageStream::for_match_rule(rule, connection, Some(16)).await?;
 
-        let (filters, current_filter) = build_filters(request);
-        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-        options.insert("handle_token", Value::from(handle_token.as_str()));
-        options.insert("modal", Value::from(true));
-        options.insert("multiple", Value::from(false));
-        options.insert("filters", Value::from(filters));
-        options.insert("current_filter", Value::from(current_filter));
-        if let Some(dir) = request.initial_dir.as_deref()
-            && dir.is_dir()
-        {
-            options.insert("current_folder", Value::from(folder_bytes(dir)));
-        }
-
-        let reply = match connection
-            .call_method(
-                Some(DEST),
-                ROOT,
-                Some(FILE_CHOOSER),
-                "OpenFile",
-                &(parent_window, request.title.as_str(), options),
-            )
-            .await
-        {
-            Ok(reply) if bounded_message(&reply).is_ok() => reply,
-            Ok(_) | Err(_) => return FilePickerResult::Unavailable,
+            let handle_token = random_token()?;
+            let (filters, current_filter) = build_filters(request);
+            let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+            options.insert("handle_token", Value::from(handle_token.as_str()));
+            options.insert("modal", Value::from(true));
+            options.insert("multiple", Value::from(false));
+            options.insert("filters", Value::from(filters));
+            options.insert("current_filter", Value::from(current_filter));
+            if let Some(dir) = request.initial_dir.as_deref() {
+                options.insert("current_folder", Value::from(folder_bytes(dir)));
+            }
+            let reply = portal
+                .call_method(
+                    "OpenFile",
+                    &(parent_window, request.title.as_str(), options),
+                )
+                .await?;
+            bounded_message(&reply)?;
+            Ok((owners, signals, reply))
+        };
+        let (mut owners, mut signals, reply) = match cancellable(cancel, timed_call(setup)).await {
+            Some(Ok(started)) => started,
+            Some(Err(_)) => return FilePickerResult::Unavailable,
+            None => return FilePickerResult::Cancelled,
         };
         let Some(expected_sender) = reply.header().sender().map(|s| s.to_owned()) else {
             return FilePickerResult::Unavailable;
@@ -512,17 +538,17 @@ mod linux {
             return FilePickerResult::Unavailable;
         }
 
-        enum WaitOutcome {
-            Response(FilePickerResult),
-            Cancelled,
-            Disconnected,
-        }
-
+        // OpenFile can activate the portal. Only its own acquisition is harmless.
+        let owner_lost = async {
+            while let Some(Some(owner)) = owners.next().await {
+                if owner != expected_sender {
+                    break;
+                }
+            }
+            FilePickerResult::Unavailable
+        };
         let wait_response = async {
-            while let Some(item) = signals.next().await {
-                let Ok(msg) = item else {
-                    return WaitOutcome::Disconnected;
-                };
+            while let Some(Ok(msg)) = signals.next().await {
                 if msg.header().path().map(|p| p.as_str()) != Some(handle.as_str()) {
                     continue;
                 }
@@ -530,45 +556,34 @@ mod linux {
                     continue;
                 }
                 if bounded_message(&msg).is_err() {
-                    return WaitOutcome::Response(FilePickerResult::Cancelled);
+                    return FilePickerResult::Cancelled;
                 }
                 let Ok((code, results)): zbus::Result<(u32, HashMap<String, OwnedValue>)> =
                     msg.body().deserialize()
                 else {
-                    return WaitOutcome::Response(FilePickerResult::Cancelled);
+                    return FilePickerResult::Cancelled;
                 };
-                return WaitOutcome::Response(extract_response_result(code, results));
+                return extract_response_result(code, results);
             }
-            WaitOutcome::Disconnected
-        };
-        let wait_cancel = async {
-            let _ = cancel.recv().await;
-            WaitOutcome::Cancelled
+            FilePickerResult::Unavailable
         };
 
-        match future::or(wait_response, wait_cancel).await {
-            WaitOutcome::Response(res) => res,
-            WaitOutcome::Cancelled => {
-                let _ = connection
-                    .call_method(
-                        Some(DEST),
-                        handle.as_str(),
-                        Some(REQUEST_IFACE),
-                        "Close",
-                        &(),
-                    )
-                    .await;
-                FilePickerResult::Cancelled
-            }
-            WaitOutcome::Disconnected => FilePickerResult::Cancelled,
+        if let Some(result) = cancellable(cancel, future::or(owner_lost, wait_response)).await {
+            return result;
         }
+        let _ = timed_call(async {
+            let request = Proxy::new(connection, expected_sender, handle, REQUEST_IFACE).await?;
+            request.call_noreply("Close", &()).await
+        })
+        .await;
+        FilePickerResult::Cancelled
     }
 
     pub(super) fn open(
         window_seq: u64,
         generation: u64,
         window: Option<&Arc<Window>>,
-        wayland: Option<&mut crate::wayland::Bridge>,
+        mut wayland: Option<&mut crate::wayland::Bridge>,
         request: FilePickerRequest,
         proxy: EventLoopProxy<UserEvent>,
     ) -> Option<ActiveFilePicker> {
@@ -576,7 +591,7 @@ mod linux {
         let parent_source = if let Some(win) = window {
             if let Some(x11) = x11_parent_handle(win) {
                 ParentSource::Static(x11)
-            } else if let Some(bridge) = wayland
+            } else if let Some(bridge) = wayland.as_deref_mut()
                 && let Some((id, rx)) = bridge.export_parent(win)
             {
                 wayland_export_id = Some(id);
@@ -593,29 +608,12 @@ mod linux {
             .name("kettle-file-dialog".into())
             .spawn(move || {
                 let result = future::block_on(async {
-                    let parent_window = match parent_source {
-                        ParentSource::Static(s) => s,
-                        ParentSource::Wayland(rx) => {
-                            let got = future::or(async { rx.recv().await.ok() }, async {
-                                async_io::Timer::after(EXPORT_TIMEOUT).await;
-                                None
-                            })
-                            .await;
-                            got.filter(|h| !h.is_empty() && !h.chars().any(char::is_control))
-                                .map_or_else(String::new, |h| format!("wayland:{h}"))
-                        }
-                    };
-                    let Ok(connection) = crate::dbus_bound::connect(
-                        None,
-                        crate::dbus_bound::Options {
-                            max_queued: Some(16),
-                            method_timeout: Some(CALL_TIMEOUT),
-                        },
-                    )
-                    .await
-                    else {
-                        return FilePickerResult::Unavailable;
-                    };
+                    let (connection, parent_window) =
+                        match cancellable(&cancel_rx, timed_call(connect(parent_source))).await {
+                            Some(Ok(connected)) => connected,
+                            Some(Err(_)) => return FilePickerResult::Unavailable,
+                            None => return FilePickerResult::Cancelled,
+                        };
                     open_on_connection(&connection, &parent_window, &request, &cancel_rx).await
                 });
                 let _ = proxy.send_event(UserEvent::BackgroundImagePicked {
@@ -625,6 +623,9 @@ mod linux {
                 });
             });
         if spawned.is_err() {
+            if let (Some(bridge), Some(id)) = (wayland, wayland_export_id) {
+                bridge.unexport_parent(id);
+            }
             return None;
         }
         Some(ActiveFilePicker {
@@ -736,9 +737,7 @@ mod windows_impl {
             if dialog.SetFileTypes(&filters).is_ok() {
                 let _ = dialog.SetFileTypeIndex(1);
             }
-            if let Some(dir) = request.initial_dir.as_deref()
-                && dir.is_dir()
-            {
+            if let Some(dir) = request.initial_dir.as_deref() {
                 let dir_w = wide_nul(dir.as_os_str());
                 if let Ok(folder) =
                     SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir_w.as_ptr()), None)
@@ -752,7 +751,7 @@ mod windows_impl {
                 Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {
                     return FilePickerResult::Cancelled;
                 }
-                Err(_) => return FilePickerResult::Cancelled,
+                Err(_) => return FilePickerResult::Unavailable,
             }
             let Ok(item) = dialog.GetResult() else {
                 return FilePickerResult::Cancelled;
@@ -826,6 +825,18 @@ mod tests {
     }
 
     #[test]
+    fn initial_directory_suggests_the_configured_parent_even_if_missing() {
+        let root = crate::test_tempdir();
+        let missing = root.path().join("missing");
+        let file = missing.join("bg.png");
+        assert_eq!(initial_directory(file.to_str().unwrap()), Some(missing));
+        let pictures = home_dir().map(|home| home.join("Pictures"));
+        for path in ["", "bg.png", "bad\0path/bg.png"] {
+            assert_eq!(initial_directory(path), pictures);
+        }
+    }
+
+    #[test]
     fn validate_picked_path_accepts_regular_files_and_rejects_directories_controls_and_oversized() {
         let dir = crate::test_tempdir();
         let file = dir.path().join("wallpaper.gif");
@@ -892,22 +903,24 @@ mod tests {
     #[test]
     fn portal_select_cancel_malformed_and_unavailable() {
         use std::collections::HashMap;
-        use std::sync::{Arc, Mutex};
         use std::time::Duration;
 
         use futures_lite::future;
         use zbus::Connection;
-        use zbus::object_server::SignalEmitter;
+        use zbus::object_server::{ResponseDispatchNotifier, SignalEmitter};
         use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
         struct MockFileChooser {
-            mode: Arc<Mutex<MockMode>>,
+            mode: MockMode,
+            cancel: async_channel::Sender<()>,
         }
 
         #[derive(Clone)]
         enum MockMode {
             Select(String),
             Cancel,
+            CancelDuringOpen,
+            LoseOwner,
             Unsupported,
         }
 
@@ -919,8 +932,13 @@ mod tests {
                 _parent_window: String,
                 _title: String,
                 options: HashMap<String, OwnedValue>,
-            ) -> zbus::fdo::Result<OwnedObjectPath> {
-                let mode = self.mode.lock().unwrap().clone();
+            ) -> zbus::fdo::Result<ResponseDispatchNotifier<OwnedObjectPath>> {
+                let mode = self.mode.clone();
+                if matches!(mode, MockMode::CancelDuringOpen) {
+                    self.cancel.try_send(()).unwrap();
+                    self.cancel.closed().await;
+                    return Err(zbus::fdo::Error::Failed("picker stopped".into()));
+                }
                 if matches!(mode, MockMode::Unsupported) {
                     return Err(zbus::fdo::Error::NotSupported("no portal".into()));
                 }
@@ -932,12 +950,11 @@ mod tests {
                     OwnedObjectPath::try_from(format!("{}1_1/{token}", linux::REQUEST_PREFIX))
                         .unwrap();
                 let conn_clone = conn.clone();
-                let path_clone = path.clone();
+                let (reply, sent) = ResponseDispatchNotifier::new(path.clone());
                 std::thread::spawn(move || {
                     future::block_on(async move {
-                        async_io::Timer::after(Duration::from_millis(15)).await;
-                        let Ok(emitter) = SignalEmitter::new(&conn_clone, path_clone.as_str())
-                        else {
+                        sent.await;
+                        let Ok(emitter) = SignalEmitter::new(&conn_clone, path.as_str()) else {
                             return;
                         };
                         let (code, body): (u32, HashMap<String, OwnedValue>) = match mode {
@@ -949,30 +966,31 @@ mod tests {
                                 );
                                 (0, map)
                             }
-                            MockMode::Cancel | MockMode::Unsupported => (1, HashMap::new()),
+                            MockMode::LoseOwner => {
+                                conn_clone.release_name(linux::DEST).await.unwrap();
+                                return;
+                            }
+                            MockMode::Cancel => (1, HashMap::new()),
+                            MockMode::Unsupported | MockMode::CancelDuringOpen => unreachable!(),
                         };
                         let _ = emitter
                             .emit(linux::REQUEST_IFACE, "Response", &(code, body))
                             .await;
                     });
                 });
-                Ok(path)
+                Ok(reply)
             }
         }
 
         fn run_mock(mode: MockMode) -> FilePickerResult {
             let bus = crate::test_bus::Bus::start();
             future::block_on(async {
+                let (cancel, rx) = async_channel::bounded(1);
                 let server = zbus::connection::Builder::address(bus.address.as_str())
                     .unwrap()
                     .name(linux::DEST)
                     .unwrap()
-                    .serve_at(
-                        linux::ROOT,
-                        MockFileChooser {
-                            mode: Arc::new(Mutex::new(mode)),
-                        },
-                    )
+                    .serve_at(linux::ROOT, MockFileChooser { mode, cancel })
                     .unwrap()
                     .build()
                     .await
@@ -986,14 +1004,20 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                let (_tx, rx) = async_channel::bounded(1);
                 let req = FilePickerRequest {
                     title: "Choose background image or GIF".into(),
                     filter_images_label: "Images and GIFs".into(),
                     filter_all_label: "All files".into(),
                     initial_dir: None,
                 };
-                let res = linux::open_on_connection(&client, "x11:1234", &req, &rx).await;
+                let res = future::or(
+                    linux::open_on_connection(&client, "x11:1234", &req, &rx),
+                    async {
+                        async_io::Timer::after(Duration::from_secs(3)).await;
+                        panic!("picker remained pending");
+                    },
+                )
+                .await;
                 drop(server);
                 res
             })
@@ -1004,6 +1028,11 @@ mod tests {
             FilePickerResult::Selected(PathBuf::from("/tmp/my bg.gif"))
         );
         assert_eq!(run_mock(MockMode::Cancel), FilePickerResult::Cancelled);
+        assert_eq!(
+            run_mock(MockMode::CancelDuringOpen),
+            FilePickerResult::Cancelled
+        );
+        assert_eq!(run_mock(MockMode::LoseOwner), FilePickerResult::Unavailable);
         assert_eq!(
             run_mock(MockMode::Select("https://example.com/bg.png".into())),
             FilePickerResult::Cancelled

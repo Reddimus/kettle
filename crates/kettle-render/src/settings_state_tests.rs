@@ -63,13 +63,14 @@ fn a_search_marks_no_category_as_open() {
 
 #[test]
 fn hovered_value_and_text_chips_compute_contrast_against_pressable_well() {
-    let theme = kettle_config::Theme::by_name("Kettle Day");
+    let theme = kettle_config::Theme::by_name("TokyoNight Day");
     let mut colors = chrome::Colors::default();
     let palette = settings_colors(&theme, theme.accent, true, &mut colors);
     let expected = colors.text(
         theme.foreground,
         super::settings::settings_pressable(palette.well),
     );
+    assert_ne!(expected, colors.text(theme.foreground, palette.well));
     for control in [SettingsControl::Value, SettingsControl::Text] {
         let mut set = panel("");
         set.rows[0].control = control;

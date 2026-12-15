@@ -51,7 +51,9 @@ condensed to user-visible changes; for the full original notes, run
 
 - **Theme switching & Settings:** `NextTheme`, `PrevTheme`, and
   `ToggleLightDark` now persist cleanly under `theme-mode = auto` instead of
-  reverting on config reload; Settings **Font family** and **Quick terminal
+  reverting on config reload. A scheduled toggle lasts until the next
+  transition and keeps the saved mode. Unrelated settings changes no longer
+  restart animated backgrounds. Settings **Font family** and **Quick terminal
   hotkey** now support Reset/Clear (with Delete/Backspace), `font-family` no
   longer falls back to the GPU "not detected" label, Settings category tabs are
   exposed as a `TabList`/`Tab` group to screen readers, `agent-display-agy`
