@@ -681,6 +681,9 @@ impl App {
         };
         if let Some(window) = self.window_by_seq(ws, seq) {
             window.lane_previews.remove(&pane);
+            if window_is_render_hidden(window) {
+                retire_hidden_surfaces(window);
+            }
             window.accessibility_pending = true;
             if let Some(handle) = &window.window {
                 handle.request_redraw();

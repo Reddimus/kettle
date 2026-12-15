@@ -694,6 +694,19 @@ pub(crate) fn cursor_glyph_damage_key(
 }
 
 impl Renderer {
+    /// Release the image layers holding animation sheets while the window
+    /// skips redraws. The next frame rebuilds them from the surviving previews.
+    pub fn discard_hidden_animations(&mut self) {
+        for (_, viewer, _) in self.animation_slots.drain(..) {
+            if viewer {
+                self.viewer_img = None;
+            } else {
+                self.lane_img = None;
+            }
+            self.last_scene = None;
+        }
+    }
+
     /// Panes whose animation frame could not be uploaded in the last draw.
     pub fn failed_animation_panes(&self) -> impl Iterator<Item = u64> + '_ {
         self.animation_slots

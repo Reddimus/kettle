@@ -63,6 +63,13 @@ pub(super) fn window_is_render_hidden(ws: &WindowState) -> bool {
     }) || ws.window_occluded
 }
 
+pub(super) fn retire_hidden_surfaces(ws: &mut WindowState) {
+    ws.surface_motion.snap();
+    if let Some(renderer) = ws.renderer.as_mut() {
+        renderer.discard_hidden_animations();
+    }
+}
+
 /// Poll the typed-echo settle under the output coalescer's guards: a hidden
 /// window or a pending frame recovery cancels it rather than requesting a
 /// redraw that would return early or waking with nothing to do. With nothing
@@ -1059,7 +1066,7 @@ impl App {
         // Overlay surfaces opening or closing (`SurfaceMotion`): a frame per
         // step while one runs, nothing once all are settled.
         let (surface_motion_redraw, surface_motion_wait) = if render_hidden {
-            ws.surface_motion.snap();
+            retire_hidden_surfaces(ws);
             (false, None)
         } else {
             let (redraw, wake) = ws.surface_motion.poll(now, motion_allowed);

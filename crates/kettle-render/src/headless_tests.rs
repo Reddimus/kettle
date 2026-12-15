@@ -3732,6 +3732,22 @@ fn a_playing_lane_draws_its_frame_and_bar() {
             "central Play has consistent visible proportions at scale {scale}: {height} vs {expected_height}"
         );
     }
+    for viewer in [false, true] {
+        let lane = &mut player.media_lanes[0];
+        lane.rect = (0.0, 60.0, 480.0, 260.0);
+        lane.pin_label = viewer.then(|| "Pin".into());
+        lane.play = Some(MediaLanePlay::PlayAnimation);
+        lane.play_feedback = None;
+        lane.scrubber = None;
+        for _ in 0..2 {
+            capture(&mut renderer, &cfg, &[view()], &player);
+            assert_eq!(renderer.animation_slots, [(1, viewer, 0)]);
+            assert_eq!(renderer.failed_animation_panes().next(), None);
+            renderer.discard_hidden_animations();
+            assert!(renderer.animation_slots.is_empty() && renderer.last_scene.is_none());
+            assert!(if viewer { renderer.viewer_img.is_none() } else { renderer.lane_img.is_none() });
+        }
+    }
 }
 }
 
