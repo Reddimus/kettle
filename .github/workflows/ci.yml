@@ -260,10 +260,7 @@ jobs:
           trap 'rm -rf "$out"' EXIT
           scripts/compile-macos-app-icon.sh "$out"
       - name: Windows .ico resource smoke
-        # Windows remains a compile/regression CI target after distribution
-        # ends. build.rs deliberately skips a missing icon, so this explicit
-        # check keeps the retained resource present, well-formed, and
-        # multi-resolution without creating a package.
+        # build.rs allows a missing icon in developer builds.
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -541,26 +538,16 @@ jobs:
           path: ${{ runner.temp }}/kettle-job-control
           if-no-files-found: ignore
           retention-days: 7
-      - name: Windows release-profile binary + CLI smoke
-        # The core matrix builds all targets in the debug profile. This extra
-        # build protects the retained GUI-subsystem + conditional console-attach
-        # path, the winresource .ico embed, and panic=abort codegen without
-        # packaging or publishing a Windows artifact. Smoke `--version` through
-        # a pwsh pipe. Capturing the output redirects stdout, the exact
-        # inherited-handle case the GUI-subsystem binary must still write to,
-        # so this verifies that behavior on real Windows under PowerShell 7
-        # (Kettle's default Windows shell), not just that it compiles.
+      - name: Build (Windows x86_64 MSVC)
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release -p kettle --bin kettle --bin kettle-console
+      - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          cargo build --locked --release -p kettle
-          $ver = (& ".\target\release\kettle.exe" --version | Out-String).Trim()
-          Write-Host "kettle --version => $ver"
-          if ($ver -notmatch 'kettle \d+\.\d+\.\d+') {
-            Write-Error "unexpected --version output (GUI-subsystem piped stdout may be broken): $ver"
-            exit 1
-          }
-          Write-Host "Windows release-profile build + piped --version smoke OK"
+        run: ./scripts/package-windows.ps1 -Archive "$env:RUNNER_TEMP/kettle-windows-x86_64.zip"
+      - name: Windows installer (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -NonInteractive -File scripts/check-windows-installer.ps1
       - name: Headless GPU smoke (Linux)
         if: runner.os == 'Linux'
         env:

@@ -9,6 +9,9 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Added
 
+- Windows 11 x64 support returns with a [per-user ZIP installer](docs/INSTALL.md#windows-11-x64),
+  a console launcher and signed updates. The media viewer and `kettle show`
+  still require macOS or Linux.
 - Play and pause short GIF, APNG and animated WebP images in the media
   viewer with `Space` or `K`. Zoom and pan while they play. Cards stay still.
 - **Settings → Background** now opens the native OS file picker (`NSOpenPanel`

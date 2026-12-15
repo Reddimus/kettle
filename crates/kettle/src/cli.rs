@@ -95,9 +95,10 @@ pub(crate) struct Cli {
 
     /// Print the OSC 133 shell-integration snippet for SHELL (one of
     /// `bash`, `zsh`, `fish`, `powershell` — also `pwsh` / `ps1`) and
-    /// exit. New macOS/Linux Bash, Zsh and Fish panes load these hooks
-    /// automatically (`shell-integration = auto`). For manual setup, append
-    /// to your shell rc file to enable `Ctrl+Up` / `Ctrl+Down` jump-to-prompt:
+    /// exit. With `shell-integration = auto`, new Bash, Zsh and Fish panes
+    /// on macOS/Linux and PowerShell panes launched without arguments on
+    /// Windows load the hooks automatically. For manual setup, append the
+    /// snippet to your startup file to enable `Ctrl+Up` / `Ctrl+Down`:
     ///
     ///   kettle --shell-integration bash       >> ~/.bashrc
     ///   kettle --shell-integration zsh        >> ~/.zshrc

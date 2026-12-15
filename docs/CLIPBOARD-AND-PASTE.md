@@ -68,7 +68,7 @@ When links or paths are visible on screen, press `Ctrl+Shift+H` (or choose
 
 ## Smart pasting
 
-Press `Cmd+V` on macOS or `Ctrl+Shift+V` on Linux (the window must be focused).
+Focus the window and press `Cmd+V` on macOS or `Ctrl+Shift+V` on Linux and Windows.
 Kettle checks the clipboard in the same priority order on every platform:
 
 1. **Copied files (`paste-files = on`):** Inserts shell-quoted local paths.
@@ -169,8 +169,9 @@ narrow, and never creates a text-input caret.
 
 - Use `Tab`/`Shift+Tab`, arrow keys, `Enter`, and `Esc` to navigate, and
   `PageUp`/`PageDown`/`Home`/`End` to scroll long text.
-- On Linux, `Alt` plus the underlined letter triggers each action (`C`/`W`/`O`/`P`/`S`
-  in English, `C`/`S`/`U`/`P`/`G` in Spanish, matched by active keyboard layout).
+- On Linux and Windows, press `Alt` and the underlined letter for each action
+  (`C`/`W`/`O`/`P`/`S` in English, `C`/`S`/`U`/`P`/`G` in Spanish, matched by
+  active keyboard layout).
 - With `vim-menu-nav`, `N` or `Q` cancels, `H`/`L` move focus, `J`/`K` act as
   the down and up arrows, `G` and `Shift+G` scroll long text to its start and
   end and `Ctrl+D`/`Ctrl+U` by half pages, and `Y` selects **Paste without

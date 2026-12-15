@@ -98,11 +98,10 @@ cargo build --release -p kettle
 `brew install gnu-time`). Output goes to stdout; pipe
 to a file or markdown table as you like.
 
-Kettle 4.0+ maintains macOS and Linux comparators in-tree
-([`scripts/perf/README.md`](../scripts/perf/README.md); `just linux-perf`,
-`just macos-perf`, `just macos-standing`), while Windows results remain
-archival from the
-[v3.3.0 source tree](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf).
+The in-tree [comparators](../scripts/perf/README.md) cover Linux and macOS
+(`just linux-perf`, `just macos-perf` and `just macos-standing`).
+The [v3.3.0 Windows measurements](https://github.com/Reddimus/kettle/tree/v3.3.0/scripts/perf)
+are historical. They do not measure Windows performance in 6.2.0.
 To see where time goes, build with the `profiling` feature and record a
 trace; see [Profiling](performance/profiling.md).
 

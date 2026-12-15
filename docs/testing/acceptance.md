@@ -27,8 +27,7 @@ candidate window, pointer drag and clipboard in those fields.
 
 The [media viewer smoke](live-ui-smokes.md#run-a-helper-directly) drives the
 viewer with native X11 input, but Xvfb without a window manager does not prove
-fullscreen presentation. On each native
-platform:
+fullscreen presentation. Check the following on native Linux and macOS desktops.
 
 - Open a video card in a split. The poster fits inside 90% of its split
   without cropping, with the central Play affordance and the controls beneath

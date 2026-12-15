@@ -19,8 +19,9 @@ windows; open terminals keep running until closed:
   processes preserve their taskbar identity for new windows.
 - **macOS:** Reopening Kettle from the Dock launches or focuses the updated
   bundle while old windows finish running. (Upgrade once from 3.1.1 manually.)
-- **Windows (historical through v3.3.0):** Clients older than v2.35 need a
-  one-time upgrade to v2.35 via `install.ps1` before self-update applies.
+- On **Windows 11 x64**, the updater stages the verified ZIP. Close all Kettle
+  windows to finish the update. A CLI command that hands off to the helper
+  exits with status `75` without running. Retry it after the update.
 
 ## Automatic updates
 
@@ -59,7 +60,7 @@ update-check-interval-hours = 24
 | Linux (`install.sh` / `install-online.sh`, `x86_64` / `aarch64`) | **Supported.** Verified by signed `stable` marker. |
 | macOS (`kettle.app`, v3.2.0+) | **Supported** (replace v3.1.1 manually once; translocated Downloads copies must move to Applications first). |
 | Source (`local-dev` marker), Cargo, Nix, Homebrew, AUR, manual copies | **Refused.** Rebuild or upgrade through the owning package manager. |
-| Windows 3.3.0 EOL / older 3.x | **EOL:** 3.3.0 links to the release page when viewing 4.0+ feeds; upgrade 3.x to 3.3.0 to see the notice. |
+| Windows 11 x64 (official ZIP installed with `install.ps1`) | **Supported** from 6.2.0, including managed custom prefixes. |
 
 Kettle inspects only its own running executable path (never searching `PATH` or
 requesting privilege elevation). On Linux, only official installers write the
@@ -68,26 +69,36 @@ requesting privilege elevation). On Linux, only official installers write the
 verified from `kettle.app`'s Developer ID bundle signature, layout, and writable
 parent directory.
 
-### Historical Windows transactions (through v3.3.0)
+### Windows updates
 
-Prior to Windows retirement in 4.0, Windows installs staged a bounded schema-3
-capsule (`kettle-update-manifest.json` + Ed25519 signature, verified before and
-inside the out-of-process helper under strict update and running locks, an
-unshared `CreateFileW` ZIP handle loaded into immutable memory, and up to three
-retries with five-minute handoff-timeout protection before quarantining up to
-eight failed diagnostics in `.kettle-update-failed-*.json`). Dedicated
-`kettle`-named prefixes and `install.ps1` shared the same lock and handle-chain
-rules.
+Version 6.2.0 restores `x86_64-pc-windows-msvc` in the signed
+manifest. From 4.0.0 until 6.2.0 the target was absent, so 3.3.0 offered
+the release page instead of an in-place update. Versions before 2.35 lack
+the update helper. For a manual upgrade, use the
+[Windows installer](INSTALL.md#windows-11-x64).
+
+The updater checks `.kettle-install.json` beside `kettle.exe` for the
+installer, `stable` channel and target. It stages a private ZIP and a schema-3
+pending record. A separate helper takes the update lock, then the running
+lock. It rechecks the signature, installed version, ZIP and package manifest
+before replacing files. The inner manifest records every payload path, size
+and SHA-256, with `null` for the Unix mode. The installer follows the same
+lock order.
+
+Startup retries interrupted updates. After three failed attempts or three
+handoff timeouts, Kettle sets aside the pending record and keeps up to eight
+`.kettle-update-failed-*.json` files. Handoff timeouts count only once the
+update has been pending for five minutes.
 
 ## Verification and recovery
 
-Every check below **fails closed**: nothing is modified until signature,
-freshness, version, archive, and inner-manifest verification all pass:
+Kettle replaces installed files only after checking the signature, freshness,
+version, archive and platform-specific package contents.
 
 ```mermaid
 flowchart TB
     accTitle: Update verification
-    accDescr: An update installs only after its signature, age, version, download, archive, and inner manifest all pass, and any failure writes nothing.
+    accDescr: An update installs only after its signature, age, version, download, archive, and inner manifest all pass, and failed checks leave the installation unchanged.
     subgraph manifest["Manifest checks"]
         direction LR
         fetch["fetch kettle-update-manifest.json<br/>+ detached Ed25519 signature"] --> sig{"signature valid over the<br/>domain-separated payload?"}
@@ -97,12 +108,12 @@ flowchart TB
     subgraph archive["Archive checks"]
         direction LR
         dl["download, capped at 256 MiB<br/>into one private handle / reserved buffer"] --> digest{"exact byte length and<br/>SHA-256 from the manifest?"}
-        digest -- yes --> parse["parse archive in memory<br/>max 128 entries, 512 MiB output<br/>reject traversal, links, dupes, device names"]
+        digest -- yes --> parse["parse archive<br/>max 128 entries, 512 MiB output<br/>reject traversal, links, dupes, device names"]
         parse --> inner{"inner kettle-package-manifest.json<br/>matches every path, size, SHA-256, mode?"}
     end
     manifest -- "all yes" --> archive
     archive -- "all yes" --> apply["take the install-prefix lock,<br/>journal, then atomically replace<br/>each destination on its own filesystem"]
-    manifest & archive -- "any no" --> reject["rejected — nothing is written"]
+    manifest & archive -- "any no" --> reject["rejected — installed files unchanged"]
 ```
 
 - **Signed feed freshness & anti-rollback:** Releases publish
@@ -110,13 +121,12 @@ flowchart TB
   against Kettle's compiled-in public key over a domain-separated payload. Feeds
   older than 90 days or more than 24 hours in the future, and candidates not
   strictly newer than both running and installed binaries, are rejected.
-- **In-memory archive & manifest enforcement:** Downloads cap at 256 MiB and
-  stay in memory (Linux `Cursor`, Windows unshared handle) through SHA-256
-  checking and parsing (max 128 entries and 512 MiB output; redundant directory
-  records are omitted from tarballs and Apple-created macOS ZIPs so nested
-  license notices fit). Links, traversal, duplicates, case aliases,
-  special/encrypted entries, Windows device names, and mismatched sizes are
-  rejected.
+- **Archive limits.** Downloads cap at 256 MiB. Linux checks a memory buffer.
+  Windows verifies and parses the ZIP through the same unshared file handle.
+  Archives allow at most 128 entries and 512 MiB of output. Linux tarballs and
+  Apple-created macOS ZIPs omit redundant directory records so nested license
+  notices fit. Kettle rejects links, traversal, duplicates, case aliases,
+  special or encrypted entries, Windows device names and mismatched sizes.
 - **Linux prefix preflight & inner manifests:** Before downloading anything (and
   again before touching the journal or backups), Linux checks every destination
   directory belongs to this user or `root` and is not group/world-writable
@@ -173,15 +183,11 @@ stateDiagram-v2
   unrecorded `0700` leftover owned by this user is moved briefly into a private
   same-volume state directory, verified via `codesign` + `PlistBuddy` (same
   bundle ID/team, older version), and removed—or reported once if skipped.
-- **Windows installer (historical through v3.3.0):** Uses the same lock order,
-  no-follow drive-root handle chains, 128-entry / 512 MiB archive bounds, and
-  narrow recognition of legacy `.bak-*` files.
-- **Release CI separation:** Signed annotated tags trigger artifact builds, a
-  read-only signer job, and a secret-free publisher that re-verifies hashes and
-  exact draft uploads. Cut any 3.3.x security hotfix from `v3.3.0` (4 targets),
-  not post-4.0 `main`. `universal-apple-darwin` serves Intel + Apple Silicon in
-  one lipo binary while Windows 3.3.0 treats absent `x86_64-pc-windows-msvc` in
-  4.0+ manifests as an EOL redirect.
+- **Windows installer.** The installer holds directory handles from the drive
+  root, rejects reparse points and recognizes only known legacy `.bak-*` files.
+- **Release CI.** Signed annotated tags trigger artifact builds, a read-only
+  signer job and a separate publisher that rechecks the draft uploads. See
+  [release targets and historical versions](RELEASING.md#windows-packages).
 
 ## Signing-key rotation
 

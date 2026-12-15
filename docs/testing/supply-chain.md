@@ -72,6 +72,21 @@ list. Other hosts cannot prove that native helper works.
 Mock signing fixtures check argument order and paths containing spaces;
 they do not establish notarization or Gatekeeper acceptance.
 
+### Windows installer
+
+On Windows 11 x64, run the installer tests from the checkout in Windows
+PowerShell 5.1 after building both launchers.
+
+```powershell
+just release
+powershell.exe -NoProfile -NonInteractive -File scripts/check-windows-installer.ps1
+```
+
+The harness uses private test locations for installation and removal.
+Keep the Start menu, profile, registry and `PATH` checks isolated from the
+user's desktop. Check the [release ZIP](../RELEASING.md#windows-packages)
+separately. A fixture run cannot verify a published update.
+
 ## Real packages and published assets
 
 `just linux-installer-smoke` builds the release binary and worker, then uses

@@ -81,9 +81,11 @@ def workflow_step(workflow: str, name: str) -> str:
 
 
 class ManifestTests(unittest.TestCase):
-    def assets(self, root: Path):
+    def assets(self, root: Path, *, windows=False):
         result = []
         for target, name in MODULE.EXPECTED_NAMES.items():
+            if target == "x86_64-pc-windows-msvc" and not windows:
+                continue
             path = root / name
             path.write_bytes((target + "\n").encode("ascii"))
             result.append((target, path))
@@ -125,10 +127,10 @@ class ManifestTests(unittest.TestCase):
                 (repository / directory).mkdir(parents=True)
             downloads.mkdir()
             shutil.copy2(SCRIPT, repository / "scripts" / SCRIPT.name)
-            assets = self.assets(downloads)
+            assets = self.assets(downloads, windows=True)
             manifest = downloads / "kettle-update-manifest.json"
             manifest.write_bytes(MODULE.encode_manifest(MODULE.build_manifest(
-                "v4.1.0", "2026-07-26T10:00:00-07:00", assets
+                "v6.2.0", "2026-07-26T10:00:00-07:00", assets
             )))
 
             def openssl(*arguments):
@@ -159,7 +161,7 @@ class ManifestTests(unittest.TestCase):
                             f"{digest}  {path.name}\n", encoding="ascii"
                         )
 
-            def verify(tag="v4.1.0"):
+            def verify(tag="v6.2.0"):
                 preamble = (
                     'fixture_repo=$1\nfixture_assets=$2\n'
                     'export TMPDIR="$fixture_repo/tmp"\n'
@@ -185,7 +187,7 @@ class ManifestTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     archive.write_bytes(original)
             refresh_sidecars()
-            self.assertNotEqual(verify("v4.1.1").returncode, 0)
+            self.assertNotEqual(verify("v6.2.1").returncode, 0)
             (downloads / (manifest.name + ".sha256")).write_text(
                 f"{'0' * 64}  {manifest.name}\n", encoding="ascii"
             )
@@ -205,6 +207,33 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(first["version"], "4.0.0")
             self.assertEqual(len(first["assets"]), 3)
             self.assertTrue(all(len(asset["sha256"]) == 64 for asset in first["assets"]))
+
+    def test_windows_only_returns_with_6_2(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            windows = ("x86_64-pc-windows-msvc", root / "kettle-windows-x86_64.zip")
+            previous = self.assets(root)
+            current = self.assets(root, windows=True)
+            self.assertIn(windows, current)
+            stamp = "2026-07-11T00:00:00Z"
+            path = root / "manifest.json"
+            for tag, expected, wrong in (
+                ("v4.0.0", previous, current),
+                ("v6.1.3", previous, current),
+                ("v6.2.0", current, previous),
+                ("v6.10.0", current, previous),
+                ("v7.0.0", current, previous),
+            ):
+                with self.subTest(tag=tag):
+                    manifest = MODULE.build_manifest(tag, stamp, expected)
+                    path.write_bytes(MODULE.encode_manifest(manifest))
+                    MODULE.verify_manifest(path, tag, expected)
+                    with self.assertRaisesRegex(ValueError, "exactly one"):
+                        MODULE.verify_manifest(path, tag, wrong)
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                MODULE.build_manifest("v6.2.0", stamp, [*current, windows])
+            with self.assertRaisesRegex(ValueError, "requires kettle-windows"):
+                MODULE.build_manifest("v6.2.0", stamp, [*previous, (windows[0], path)])
 
     def test_existing_signed_manifest_binds_exact_local_artifacts(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -334,9 +363,10 @@ class ManifestTests(unittest.TestCase):
         publication = release_workflow.split("\n  finalize:\n", 1)[1]
         self.assertEqual(
             publication.count("scripts/package-manifest.py extract"),
-            4,
+            6,
         )
         for archive, target in (
+            ("dist/kettle-windows-x86_64.zip", "x86_64-pc-windows-msvc"),
             (
                 "dist/kettle-linux-x86_64.tar.gz",
                 "x86_64-unknown-linux-gnu",
@@ -402,7 +432,7 @@ class ManifestTests(unittest.TestCase):
             linux_package.index("scripts/package-manifest.py extract"),
         )
         self.assertIn("environment: ${{ matrix.environment }}", package)
-        self.assertEqual(package.count("environment: release-build"), 2)
+        self.assertEqual(package.count("environment: release-build"), 3)
         self.assertEqual(package.count("environment: macos-signing"), 1)
         self.assertIn("printf '%s' \"$APPLE_CERT_P12\" | base64 -D", package)
         self.assertIn('-k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"', package)
@@ -437,6 +467,55 @@ class ManifestTests(unittest.TestCase):
             flags=re.MULTILINE,
         ):
             self.assertIn("--locked", cargo_line)
+
+    @unittest.skipUnless(shutil.which("sha256sum"), "Linux release checksums")
+    def test_release_requires_exact_platform_sidecars(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        step = workflow_step(workflow, "Verify complete platform artifact set")
+        check = step.split("run: |\n", 1)[1]
+        with tempfile.TemporaryDirectory() as raw:
+            dist = Path(raw) / "dist"
+            dist.mkdir()
+            assets = self.assets(dist, windows=True)
+            for _, path in assets:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                (dist / (path.name + ".sha256")).write_bytes(f"{digest}  {path.name}\n".encode())
+
+            def verify():
+                return subprocess.run(["bash", "-c", check], cwd=raw, capture_output=True)
+
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sidecar = dist / "kettle-windows-x86_64.zip.sha256"
+            record = sidecar.read_bytes()
+            for malformed in (record[:-1] + b"\r\n", record * 2, b"0" * 64 + record[64:]):
+                sidecar.write_bytes(malformed)
+                self.assertNotEqual(verify().returncode, 0)
+            sidecar.unlink()
+            self.assertNotEqual(verify().returncode, 0)
+
+    def test_windows_package_reaches_every_release_gate(self):
+        name = "kettle-windows-x86_64.zip"
+        asset = f'--asset "x86_64-pc-windows-msvc=dist/{name}"'
+        workflows = ROOT / ".github/workflows"
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        self.assertIn(f"artifact: {name}", release)
+        for workflow in (release, (workflows / "ci.yml").read_text(encoding="utf-8")):
+            self.assertIn("scripts/package-windows.ps1", workflow)
+            self.assertIn(
+                "powershell.exe -NoProfile -NonInteractive -File scripts/check-windows-installer.ps1",
+                workflow,
+            )
+        self.assertIn(asset, workflow_step(release, "Build deterministic signed update feed"))
+        reverify = workflow_step(release, "Reverify the tokenless finalized asset set")
+        self.assertIn(asset, reverify)
+        self.assertIn(f'"{name}.sha256"', reverify)
+        for step in (
+            "Stage the exact signed release set for the tokenless boundary",
+            "Upload a complete draft, verify it, then publish once",
+        ):
+            lines = {line.strip() for line in workflow_step(release, step).splitlines()}
+            self.assertTrue({f"dist/{name}", f"dist/{name}.sha256"} <= lines, step)
 
     def test_workflow_step_ends_where_its_own_block_ends(self):
         # The changelog copy lives in the step after the Linux one. Slicing

@@ -1,13 +1,13 @@
 # Terminal Client Compatibility
 
-Kettle supports Linux and macOS. Windows and WSL paragraphs on this page
-record the final Windows-supported 3.3.0 behavior and retained compatibility
-logic; they do not describe a current package or support commitment.
+The [Windows 11 x64 build](INSTALL.md#windows-11-x64) returns in 6.2.0.
+It uses native ConPTY even when it launches `wsl.exe`. A Linux build inside
+WSL uses Unix PTYs.
 
 Kettle transports terminal input and output; Codex CLI and Claude Code own image
 decoding and attachment. Kettle does not add a proprietary image protocol.
 
-On Unix and WSL, piped stdin EOF does not close Kettle's bidirectional PTY
+On Unix, piped stdin EOF does not close Kettle's bidirectional PTY
 master: doing so would also discard DA, DSR, Kitty-keyboard, and other replies
 that interactive clients issue after startup. Kettle signals canonical EOF
 with the live PTY's configured VEOF character. A client already in raw mode
@@ -298,7 +298,8 @@ previews go the other way: an agent sends media to the user through
 show`, and Kettle renders it for the user alone. The model never receives the
 pixels, and every result says so: showing is not seeing.
 
-Delivery depends on the harness and how it was started:
+Agent previews need the macOS or Linux media worker. On those platforms,
+delivery depends on the harness and how it was started.
 
 | Harness | How it gets `kettle_show` | What the user sees |
 |---|---|---|

@@ -17,15 +17,13 @@
 # a release cut or before changing packaging, installer or release scripts,
 # or the renderer.
 #
-# The supported development hosts are Linux and macOS. Platform-neutral Cargo
-# recipes still parse on Windows so the hosted compile/test leg can use them,
-# but Windows-only installer, performance, and live-UI recipes were retired
-# with the Windows distribution in 4.0.0. Two patterns remain:
+# Cargo recipes run on Linux, macOS and Windows 11 x64. The strict and full
+# gates require Unix tools. Windows CI checks its ZIP and installer separately.
 #
 #   - `export RUSTDOCFLAGS := "-D warnings"` below makes the env
 #     var visible to all recipes without a shell-prefix (`FOO=bar
 #     cmd` is bash-only; just's `export` is shell-agnostic).
-#   - `[unix]`, `[linux]`, and `[macos]` recipe attributes gate native checks.
+#   - `[unix]`, `[linux]`, `[macos]` and `[windows]` gate native checks.
 
 # Use Windows PowerShell (preinstalled on every Windows 10+
 # machine) as the recipe shell on Windows. Just's default is `sh` which
