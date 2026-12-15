@@ -1102,9 +1102,10 @@ reaching the terminal. Video waits for Play.
 Choose **Pin** (or P) to keep the same item, zoom and playback in a lane.
 Only then does the terminal resize. `media-open-mode = lane` opens directly
 in that layout. A new lane takes about 60% of the pane for Markdown and PDF
-pages, 40% for other items. It leaves at least 20 terminal columns and
-5 rows. In a smaller pane the lane becomes a bottom strip with 24-point
-buttons, or a single row if taller buttons would cost the terminal its
+pages, 40% for other items. It shrinks as needed to leave the terminal
+20 columns and 5 rows. If the lane and terminal no longer fit side by side
+or stacked, the lane becomes a bottom strip with 24-point buttons, or a
+single row if taller buttons would cost the terminal its
 5 rows. A pane too small for the strip gets a notice. A bottom lane's
 buttons stay clear of its resize handle.
 Keys still go to the terminal while a lane shows. Drag the lane's edge
