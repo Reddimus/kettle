@@ -868,20 +868,30 @@ fn media_lane_chips_and_inline_cards_clear_contrast_floors_across_all_themes() {
         let palette = colors.completion(&theme, theme.accent);
         let hover = crate::media_transport::hover_fill(palette.divider, palette.label);
         for (role, ink, bg) in [
+            ("title", palette.label, palette.panel_bg),
+            ("metadata", palette.description, palette.panel_bg),
+            ("header", palette.header, palette.panel_bg),
+            ("unverified sender", palette.warning, palette.panel_bg),
             ("chip_emphasis rest", palette.chip_emphasis, palette.divider),
-            ("chip_muted rest", palette.chip_muted, palette.divider),
             ("chip_emphasis hover", palette.chip_hover_emphasis, hover),
+        ] {
+            let floor = if !theme.is_dark() && reachable(&[bg], 7.0) {
+                7.0
+            } else {
+                TEXT_CONTRAST
+            };
+            if let Some(ratio) = shortfall(ink, &[bg], floor) {
+                failures.push(format!("{name} {role} {ratio:.2}:1"));
+            }
+        }
+        for (role, ink, bg) in [
+            ("chip_muted rest", palette.chip_muted, palette.divider),
             ("chip_muted hover", palette.chip_hover_muted, hover),
         ] {
             let ratio = color::contrast_ratio(ink, bg);
             if ratio < TEXT_CONTRAST {
                 failures.push(format!("{name} {role} {ratio:.2}:1"));
             }
-        }
-        let warning = colors.text(theme.palette[3], palette.panel_bg);
-        let ratio = color::contrast_ratio(warning, palette.panel_bg);
-        if ratio < TEXT_CONTRAST {
-            failures.push(format!("{name} unverified sender {ratio:.2}:1"));
         }
         let gutter_muted = colors.muted(theme.foreground, theme.background);
         let ratio = color::contrast_ratio(gutter_muted, theme.background);

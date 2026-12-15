@@ -890,6 +890,41 @@ mod tests {
     }
 
     #[test]
+    fn markdown_contrast_follows_the_painted_surface() {
+        let mut header = job("| Status |\n| --- |", 0);
+        header.theme.is_dark = false;
+        header.theme.background = [225, 226, 231, 255];
+        header.theme.foreground = [55, 96, 191, 255];
+        header.theme.accent = [46, 125, 233, 255];
+        let mut code = job("`Status`", 0);
+        code.theme.background = [255, 140, 217, 255];
+        code.theme.foreground = [11, 11, 11, 255];
+        code.theme.accent = [20, 95, 205, 255];
+        let mut gray = job("Status", 0);
+        gray.theme.is_dark = false;
+        gray.theme.background = [133, 133, 133, 255];
+        gray.theme.foreground = [0, 0, 0, 255];
+        gray.theme.accent = gray.theme.background;
+        for (mut job, surface, floor) in [
+            (header, [199, 211, 231, 255], 7.0),
+            (gray, [133, 133, 133, 255], 4.5),
+            (code, [225, 124, 192, 255], 7.0),
+        ] {
+            job.target.width = 1520;
+            job.target.height = 400;
+            let page = crate::render(&job).unwrap();
+            let pixels = page.rgba.as_chunks::<4>().0;
+            assert!(pixels.contains(&surface));
+            assert!(
+                pixels
+                    .iter()
+                    .any(|&p| mermaid::contrast(p, surface) >= floor),
+                "{surface:?}"
+            );
+        }
+    }
+
+    #[test]
     fn markdown_ink_stays_visible_with_a_dim_palette() {
         for shade in [24, 236] {
             let bg = [shade, shade, shade, 255];

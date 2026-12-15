@@ -67,11 +67,10 @@ fn palette_for(job: &Job) -> Palette {
     };
     let mut tint = |color, weight| {
         let fill = mixed_rgb(bg, color, weight);
-        let ratio = contrast(end, fill);
-        if ratio < 4.5 {
+        if mermaid::strongest_ink(fill) != end {
             return hex(bg);
         }
-        if ratio < contrast(end, surface) {
+        if contrast(end, fill) < contrast(end, surface) {
             surface = fill;
         }
         hex(fill)
@@ -80,7 +79,12 @@ fn palette_for(job: &Job) -> Palette {
     let header_bg = tint(accent, 14);
     let quote_bg = tint(accent, 8);
     let inline_code_bg = tint(fg, 12);
-    let ink = |color| contrasting_ink(color, surface, 4.5);
+    let target = if job.canvas == Canvas::Theme && contrast([0, 0, 0, 255], surface) >= 7.0 {
+        7.0
+    } else {
+        4.5
+    };
+    let ink = |color| contrasting_ink(color, surface, target);
     let green = ink(green);
     Palette {
         canvas_bg: (job.canvas != Canvas::Checker).then(|| hex(bg)),

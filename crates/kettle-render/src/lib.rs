@@ -4600,7 +4600,7 @@ impl Renderer {
                 params: [radius, border_w, 0.0, 0.0],
             });
             let rail_color = if receipt.remote {
-                self.chrome_colors.text(theme.palette[3], palette.panel_bg)
+                palette.warning
             } else {
                 palette.emphasis
             };
@@ -5161,7 +5161,7 @@ impl Renderer {
             }
             if let Some(text) = self.lane_texts.get(&lane.pane) {
                 let sender_color = if lane.sender.unverified {
-                    self.chrome_colors.text(theme.palette[3], palette.panel_bg)
+                    palette.warning
                 } else {
                     palette.description
                 };

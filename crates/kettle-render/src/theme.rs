@@ -41,6 +41,7 @@ pub(crate) struct CompletionPalette {
     pub(crate) header: Rgb,
     pub(crate) label: Rgb,
     pub(crate) description: Rgb,
+    pub(crate) warning: Rgb,
     pub(crate) emphasis: Rgb,
     pub(crate) chip_emphasis: Rgb,
     pub(crate) chip_muted: Rgb,
@@ -66,12 +67,12 @@ pub(crate) fn completion_palette_with_colors(
     let panel_bg = solid_blend(theme.foreground, theme.background, 9);
     let divider = solid_blend(theme.foreground, panel_bg, 16);
     let light = !theme.is_dark();
-    let strong_target = if light {
-        7.0
+    let strong_target = chrome::SECONDARY_TEXT_CONTRAST;
+    let secondary_target = if light {
+        strong_target
     } else {
-        chrome::SECONDARY_TEXT_CONTRAST
+        chrome::TEXT_CONTRAST
     };
-    let secondary_target = if light { 5.5 } else { chrome::TEXT_CONTRAST };
     let muted_chip_target = if light { 4.8 } else { chrome::TEXT_CONTRAST };
     let label = colors.resolve(theme.foreground, panel_bg, strong_target);
     let chip_hover = crate::media_transport::hover_fill(divider, label);
@@ -98,6 +99,7 @@ pub(crate) fn completion_palette_with_colors(
         header: secondary_ink,
         label,
         description: secondary_ink,
+        warning: colors.resolve(theme.palette[3], panel_bg, secondary_target),
         emphasis: colors.resolve(accent, panel_bg, strong_target),
         chip_emphasis: colors.resolve(accent, divider, strong_target),
         chip_muted,

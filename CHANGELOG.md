@@ -34,7 +34,8 @@ condensed to user-visible changes; for the full original notes, run
 - `kettle show` previews Markdown text, lists, tables, code and embedded
   Mermaid diagrams on up to 32 pages. Diagram galleries stay available for
   diagram collections and for larger documents with diagrams. New lanes
-  give Markdown and PDF pages more room for reading.
+  give Markdown and PDF pages more room for reading. Light themes use
+  stronger contrast for Markdown text, media details and sender warnings.
 - Media cards show transparent images on a checkerboard and adapt SVG
   backgrounds to the artwork. Double-click a picture to zoom or fit it.
   Hover over a video's timeline to see a timestamp, drag to seek, or mute

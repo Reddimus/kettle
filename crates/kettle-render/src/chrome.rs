@@ -22,7 +22,7 @@ pub(crate) struct Colors {
     muted: std::collections::HashMap<(u32, u32), Rgb>,
     secondary: std::collections::HashMap<(u32, u32), Rgb>,
     surfaces: std::collections::HashMap<([u32; 2], u64, bool), Rgb>,
-    completion: Option<([u32; 5], crate::CompletionPalette)>,
+    completion: Option<([u32; 6], crate::CompletionPalette)>,
     /// Per cell of an unfocused pane, so it keeps a whole frame of distinct
     /// cells from one frame to the next.
     inactive: FrameCache<([u32; 3], u32, bool), Rgb>,
@@ -49,6 +49,7 @@ impl Colors {
             theme.background,
             theme.selection_foreground,
             theme.selection_background,
+            theme.palette[3],
             accent,
         ]
         .map(MinimumContrastCache::color_key);
