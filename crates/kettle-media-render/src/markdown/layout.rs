@@ -869,6 +869,7 @@ pub(super) fn render(
         ..Pages::default()
     };
     let mut body = String::new();
+    let mut diagrams = Vec::new();
     for block in &doc.blocks {
         control
             .checkpoint()
@@ -891,37 +892,9 @@ pub(super) fn render(
                 }
             }
             Block::Mermaid(n) => {
-                // Reserve the same slot on every render. Only diagrams on the
-                // requested page need layout, including on a zoom or theme change.
-                let Some(y) = pages.place(DIAGRAM_HEIGHT + 16.0)? else {
-                    continue;
-                };
-                let source = &doc.diagrams[*n];
-                let diag = match render_embedded_mermaid(job, source, *n, &fonts, control) {
-                    Ok(diag) => diag,
-                    Err(FailureCode::RenderParse | FailureCode::UnsupportedMedia) => {
-                        let lines = wrap_code_lines(source, &ctx)?;
-                        if lines.len() as f64 * CODE_LEADING + 42.0 > DIAGRAM_HEIGHT {
-                            return Err(FailureCode::RenderParse);
-                        }
-                        emit_code_block("mermaid", &lines, y, &ctx, &mut body);
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                };
-                let (vx, vy, vw, vh) = diag.view_box;
-                let dx = PAD_X + DIAGRAM_PAD;
-                let dy = y + DIAGRAM_PAD;
-                let _ = write!(
-                    body,
-                    "<rect x=\"{PAD_X}\" y=\"{y}\" width=\"{CONTENT_W}\" height=\"{DIAGRAM_HEIGHT}\" rx=\"8\" fill=\"{}\" stroke=\"{}\"/>\
-                     <svg x=\"{dx}\" y=\"{dy}\" width=\"{}\" height=\"{}\" viewBox=\"{vx} {vy} {vw} {vh}\" preserveAspectRatio=\"xMidYMid meet\">{}</svg>",
-                    pal.diagram_bg,
-                    pal.rule,
-                    CONTENT_W - 2.0 * DIAGRAM_PAD,
-                    DIAGRAM_HEIGHT - 2.0 * DIAGRAM_PAD,
-                    diag.inner_xml
-                );
+                if let Some(y) = pages.place(DIAGRAM_HEIGHT + 16.0)? {
+                    diagrams.push((*n, y));
+                }
             }
         }
         if body.len() > kettle_media::MAX_SVG_BYTES {
@@ -930,6 +903,39 @@ pub(super) fn render(
     }
     if index > pages.current {
         return Err(FailureCode::IndexOutOfRange);
+    }
+    // A document that overflows goes straight to the gallery, even if
+    // another diagram on this page cannot be rendered.
+    for (n, y) in diagrams {
+        let source = &doc.diagrams[n];
+        let diag = match render_embedded_mermaid(job, source, n, &fonts, control) {
+            Ok(diag) => diag,
+            Err(FailureCode::RenderParse | FailureCode::UnsupportedMedia) => {
+                let lines = wrap_code_lines(source, &ctx)?;
+                if lines.len() as f64 * CODE_LEADING + 42.0 > DIAGRAM_HEIGHT {
+                    return Err(FailureCode::RenderParse);
+                }
+                emit_code_block("mermaid", &lines, y, &ctx, &mut body);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let (vx, vy, vw, vh) = diag.view_box;
+        let dx = PAD_X + DIAGRAM_PAD;
+        let dy = y + DIAGRAM_PAD;
+        let _ = write!(
+            body,
+            "<rect x=\"{PAD_X}\" y=\"{y}\" width=\"{CONTENT_W}\" height=\"{DIAGRAM_HEIGHT}\" rx=\"8\" fill=\"{}\" stroke=\"{}\"/>\
+                     <svg x=\"{dx}\" y=\"{dy}\" width=\"{}\" height=\"{}\" viewBox=\"{vx} {vy} {vw} {vh}\" preserveAspectRatio=\"xMidYMid meet\">{}</svg>",
+            pal.diagram_bg,
+            pal.rule,
+            CONTENT_W - 2.0 * DIAGRAM_PAD,
+            DIAGRAM_HEIGHT - 2.0 * DIAGRAM_PAD,
+            diag.inner_xml
+        );
+        if body.len() > kettle_media::MAX_SVG_BYTES {
+            return Err(FailureCode::RenderResource);
+        }
     }
     let page_count = pages.current + 1;
     let y = PAD_Y + pages.height;

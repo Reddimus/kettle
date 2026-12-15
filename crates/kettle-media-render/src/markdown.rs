@@ -196,7 +196,15 @@ fn without_front_matter(source: &str) -> &str {
         if line.is_empty() || line.starts_with('#') || line.starts_with(' ') {
             continue;
         }
-        if !line.contains(':') {
+        let Some((key, value)) = line.split_once(':') else {
+            break;
+        };
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            || !(value.is_empty() || value.starts_with(char::is_whitespace))
+        {
             break;
         }
         mapping = true;
@@ -216,10 +224,11 @@ pub(crate) fn parse(
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut parser = crate::guarded(FailureCode::RenderParse, || {
-        Ok(Parser::new_ext(source, options))
+        Ok(Parser::new_ext(source, options).into_offset_iter())
     })?;
     let mut doc = Document::default();
     let mut text = Text::default();
+    let mut styles = Vec::new();
     let mut lists = Vec::new();
     let mut code_block: Option<(String, String)> = None;
     let mut table = Table::default();
@@ -230,7 +239,8 @@ pub(crate) fn parse(
     let mut span_count = 0usize;
     loop {
         checkpoint()?;
-        let Some(event) = crate::guarded(FailureCode::RenderParse, || Ok(parser.next()))? else {
+        let Some((event, range)) = crate::guarded(FailureCode::RenderParse, || Ok(parser.next()))?
+        else {
             break;
         };
         // Continue scanning fences after a layout limit so a gallery is always complete.
@@ -280,7 +290,8 @@ pub(crate) fn parse(
                 text.flush(&mut doc);
                 text.heading = Some(level as u8);
                 headings += 1;
-                rich |= level != HeadingLevel::H1;
+                // An underlined heading has an unambiguous second line.
+                rich |= level != HeadingLevel::H1 || source[range].trim_end().contains('\n');
             }
             Event::Start(Tag::Paragraph) => other = true,
             Event::End(TagEnd::Heading(_) | TagEnd::Paragraph) => text.flush(&mut doc),
@@ -338,27 +349,25 @@ pub(crate) fn parse(
                 text.flush(&mut doc);
                 doc.push(Block::Rule);
             }
-            Event::Start(Tag::Strong) => {
-                rich = true;
-                text.style.bold = true;
-            }
-            Event::End(TagEnd::Strong) => text.style.bold = false,
-            Event::Start(Tag::Emphasis) => {
-                rich = true;
-                text.style.italic = true;
-            }
-            Event::End(TagEnd::Emphasis) => text.style.italic = false,
-            Event::Start(Tag::Strikethrough) => {
-                rich = true;
-                text.style.strike = true;
-            }
-            Event::End(TagEnd::Strikethrough) => text.style.strike = false,
-            Event::Start(Tag::Link { .. }) => {
-                rich = true;
-                text.style.link = true;
-            }
-            Event::End(TagEnd::Link) => text.style.link = false,
             Event::Start(Tag::Image { .. }) => text.push("[", text.style),
+            Event::Start(tag) => {
+                let mut style = text.style;
+                match tag {
+                    Tag::Strong => style.bold = true,
+                    Tag::Emphasis => style.italic = true,
+                    Tag::Strikethrough => style.strike = true,
+                    Tag::Link { .. } => style.link = true,
+                    _ => continue,
+                }
+                rich = true;
+                styles.push(text.style);
+                text.style = style;
+            }
+            Event::End(
+                TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link,
+            ) => {
+                text.style = styles.pop().unwrap_or_default();
+            }
             Event::End(TagEnd::Image) => text.push("]", text.style),
             Event::Code(value) => {
                 rich = true;
@@ -486,6 +495,8 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(pages_of("").unwrap(), Vec::<String>::new());
+        let section = "---\n# Links\n[Guide](https://example.com)\n\n  ~~~mermaid\n  flowchart LR\n  A --> B\n  ~~~\n---\n\n# Notes\n\nBody.";
+        assert_eq!(pages_of(section).unwrap(), ["flowchart LR\nA --> B\n"]);
     }
 
     /// Thirty-two pages are a gallery and a thirty-third refuses the
@@ -751,6 +762,7 @@ mod tests {
     fn auto_accepts_setext_headings_and_dot_examples_before_diagrams() {
         for text in [
             "Release notes\n=============\n\nChanges here.\n",
+            "Release notes\n=============\nChanges here.\n",
             "# Comparison\n\n    digraph G { a -> b }\n\n```mermaid\nflowchart LR\n A --> B\n```",
         ] {
             let mut job = job(text, 0);
@@ -759,6 +771,27 @@ mod tests {
             assert_eq!(kind, kettle_media::MediaKind::Markdown);
             assert!(rendered.page.is_some());
         }
+    }
+
+    #[test]
+    fn nested_emphasis_keeps_the_outer_style_until_its_end() {
+        for (nested, flat) in [
+            ("**outer __inner__ tail**", "**outer inner tail**"),
+            ("*outer _inner_ tail*", "*outer inner tail*"),
+        ] {
+            let rendered = |s| crate::render(&job(s, 0)).unwrap().rgba;
+            assert!(rendered(nested) == rendered(flat));
+        }
+    }
+
+    #[test]
+    fn a_later_invalid_diagram_does_not_hide_the_first_in_a_large_gallery() {
+        let doc = "Intro\n\n".to_owned()
+            + &fence("flowchart LR\n  A --> B")
+            + &fence(&"ordinary prose\n".repeat(16))
+            + &"word\n\n".repeat(1000);
+        let gallery = crate::render(&job(&doc, 0)).unwrap();
+        assert_eq!((gallery.fence_count, gallery.fence_index), (2, Some(0)));
     }
 
     #[test]
