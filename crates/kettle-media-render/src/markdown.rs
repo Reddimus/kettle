@@ -214,20 +214,7 @@ fn without_front_matter(source: &str) -> &str {
             return source;
         }
         let entry = text.split_once(':');
-        if let Some((_, value)) = entry
-            && let Some(suffix) = value.trim_start().strip_prefix(['|', '>'])
-            && matches!(
-                suffix
-                    .split('#')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_end()
-                    .as_bytes(),
-                [] | [b'+' | b'-' | b'1'..=b'9']
-                    | [b'+' | b'-', b'1'..=b'9']
-                    | [b'1'..=b'9', b'+' | b'-']
-            )
-        {
+        if entry.is_some_and(|(_, value)| yaml_block_scalar(value)) {
             scalar_parent = Some(indent);
         }
         if indent > 0 {
@@ -247,6 +234,32 @@ fn without_front_matter(source: &str) -> &str {
         mapping = true;
     }
     source
+}
+
+fn yaml_block_scalar(value: &str) -> bool {
+    // A tag and an anchor may precede the indicator, in either order.
+    let mut value = value.trim_start();
+    for _ in 0..2 {
+        let Some((property, rest)) = value.split_once(char::is_whitespace) else {
+            break;
+        };
+        if !(property.starts_with('!') || property.starts_with('&') && property.len() > 1) {
+            break;
+        }
+        value = rest.trim_start();
+    }
+    let Some(suffix) = value.strip_prefix(['|', '>']) else {
+        return false;
+    };
+    matches!(
+        suffix
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .as_bytes(),
+        [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
+    )
 }
 
 pub(crate) fn parse(
@@ -542,10 +555,21 @@ mod tests {
                 assert_eq!(pages_of(&labeled).unwrap(), ["flowchart LR\nA --> B\n"]);
             }
         }
-        for indicator in ["|", ">- # description", "|2-", ">+2"] {
-            let scalar =
-                format!("---\ntitle: {indicator}\n  ~~~mermaid\n  example\n  ~~~\n---\n# Notes\n");
-            assert!(pages_of(&scalar).unwrap().is_empty());
+        for indicator in [
+            "|",
+            ">- # description",
+            "|2-",
+            ">+2",
+            "&example |",
+            "!!str &example >-",
+            "&example !!str |2",
+        ] {
+            for quote in ["", "> "] {
+                let scalar = format!(
+                    "---\ntitle: {indicator}\n  {quote}~~~mermaid\n  {quote}example\n  {quote}~~~\n---\n# Notes\n"
+                );
+                assert!(pages_of(&scalar).unwrap().is_empty(), "{scalar}");
+            }
         }
     }
 
