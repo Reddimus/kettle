@@ -1762,14 +1762,18 @@ fn resolve_kitty_placement(
     // With one explicit axis, Kitty advances by the scaled box including
     // that axis's offset, independently of the painted extent.
     let cell_cols = if params.columns == 0 && params.rows != 0 {
-        let height_px = cell_height * f64::from(params.rows) + y_offset;
-        ceil_f64_to_usize(height_px * source_width_px / source_height_px / cell_width)
+        let height = f64::from(params.rows) * pixel_height + y_offset * rows;
+        ceil_f64_to_usize(
+            height * source_width_px * columns / (rows * source_height_px * pixel_width),
+        )
     } else {
         ceil_f64_to_usize(right)
     };
     let cell_rows = if params.rows == 0 && params.columns != 0 {
-        let width_px = cell_width * f64::from(params.columns) + x_offset;
-        ceil_f64_to_usize(width_px * source_height_px / source_width_px / cell_height)
+        let width = f64::from(params.columns) * pixel_width + x_offset * columns;
+        ceil_f64_to_usize(
+            width * source_height_px * rows / (columns * source_width_px * pixel_height),
+        )
     } else {
         ceil_f64_to_usize(bottom)
     };

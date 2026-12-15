@@ -716,6 +716,28 @@ fn kitty_pixel_offsets_preserve_exact_margin_fits() {
 }
 
 #[test]
+fn one_axis_kitty_placements_advance_only_past_real_cell_edges() {
+    let data = "AAAA".repeat(7 * 5);
+    for (pixels, span) in [(840, 1), (841, 2)] {
+        let wide = PtyGeometry::new(100, 24, pixels, 432);
+        let tall = PtyGeometry::new(24, 100, 432, pixels);
+        for (grid, size, right, scroll) in [
+            (wide, "s=7,v=5,c=3", 3, span - 1),
+            (tall, "s=5,v=7,r=3", span, 2),
+        ] {
+            let rows = grid.rows;
+            let mut harness =
+                SyncGraphicsHarness::sized(grid.columns, rows, TermConfig::default(), true);
+            commit_local_geometry(&harness.term, &harness.geometry, grid, None);
+            harness.feed(format!("\x1b[{rows};1H\x1b_Ga=T,f=24,{size};{data}\x1b\\").as_bytes());
+            let term = harness.term.lock().unwrap();
+            assert_eq!(term.grid().history_size(), scroll);
+            assert_eq!(term.grid().cursor.point.column, Column(right));
+        }
+    }
+}
+
+#[test]
 fn cropped_kitty_image_still_scrolls_after_a_pixel_resize() {
     for (cut, scroll, offset) in [("2T", "S", 0), ("2S", "T", 3), ("S\x1b[S", "T", 8)] {
         let mut harness = SyncGraphicsHarness::new();
