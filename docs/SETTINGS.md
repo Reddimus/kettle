@@ -35,7 +35,7 @@ every category, ignoring case and Spanish accents.
 | `Home` / `End` | First / last option |
 | `Page Up` / `Page Down` | Move one page less one row |
 | `←` / `→` | Step or toggle the highlighted value (`Shift` steps numbers by ten; on rows where `0` means no limit, a step down stops on the smallest limit first) |
-| `Delete` / `Backspace` | Reset the highlighted option (not Theme, GPU, the quick-terminal hotkey, or text rows) |
+| `Delete` / `Backspace` | Reset the highlighted option, except Theme and GPU |
 | `Space` / `Enter` | Toggle/cycle the option, edit text/shortcuts, or open the Theme picker |
 | `Tab` / `Shift+Tab`, `Ctrl+Page Down` / `Ctrl+Page Up` | Next / previous category |
 | `Esc` | Clear search query, or close Settings |

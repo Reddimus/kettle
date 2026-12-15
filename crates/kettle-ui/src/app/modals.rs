@@ -61,6 +61,36 @@ impl BackgroundEdit {
     }
 }
 
+pub(super) fn settings_accepts_background_drop(ws: &WindowState) -> bool {
+    if ws.confirm_dialog.is_some() || ws.theme_picker_input.is_some() || ws.context_menu.is_some() {
+        return false;
+    }
+    if let Some(edit) = &ws.settings_text_edit {
+        return edit.key == "background-image";
+    }
+    ws.settings_nav.as_ref().is_some_and(|nav| {
+        nav.filter_query().is_empty()
+            && crate::settings::categories(&[], &[])
+                .get(nav.category)
+                .is_some_and(|cat| cat.name == kettle_i18n::Text::SettingsCategoryBackground)
+    })
+}
+
+pub(super) fn background_image_focused(
+    ws: &WindowState,
+    cats: &[crate::settings::Category],
+    cfg: &Config,
+    tr: &kettle_i18n::Translator,
+) -> bool {
+    settings_hover_shows(ws)
+        && ws.settings_nav.as_ref().is_some_and(|nav| {
+            !nav.search_focused
+                && nav
+                    .focused_result(cats, &nav.visible_fields_for(cats, cfg, tr))
+                    .is_some_and(|(_, field)| field.key == "background-image")
+        })
+}
+
 pub(super) fn begin_settings_text_edit(
     key: &'static str,
     cur: &str,
@@ -3093,34 +3123,12 @@ impl App {
             }
             crate::file_dialog::FilePickerResult::Cancelled => {}
             crate::file_dialog::FilePickerResult::Unavailable => {
-                self.open_settings_text_edit(ws, "background-image")
+                let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+                if background_image_focused(ws, &cats, &self.cfg, &self.ui_text) {
+                    self.open_settings_text_edit(ws, "background-image");
+                }
             }
         }
-    }
-
-    /// Whether `ws` currently has Settings open on the Background category (or
-    /// the inline background-image editor), where dropping an image file sets
-    /// the wallpaper instead of dropping into a terminal.
-    pub(super) fn settings_accepts_background_drop(&self, ws: &WindowState) -> bool {
-        if ws.confirm_dialog.is_some()
-            || ws.theme_picker_input.is_some()
-            || ws.context_menu.is_some()
-        {
-            return false;
-        }
-        if ws
-            .settings_text_edit
-            .as_ref()
-            .is_some_and(|e| e.key == "background-image")
-        {
-            return true;
-        }
-        let Some(nav) = ws.settings_nav.as_ref() else {
-            return false;
-        };
-        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
-        cats.get(nav.category)
-            .is_some_and(|cat| cat.name == kettle_i18n::Text::SettingsCategoryBackground)
     }
 
     pub(super) fn check_background_image(
@@ -3170,7 +3178,7 @@ impl App {
         }
         self.background_edit.cancel(ws.seq);
         if ws.settings_nav.is_none()
-            || (from_drop && !self.settings_accepts_background_drop(ws))
+            || (from_drop && !settings_accepts_background_drop(ws))
             || (!from_drop && crate::settings::field_disabled(&self.cfg, "background-image"))
         {
             return;

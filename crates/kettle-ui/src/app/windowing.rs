@@ -1697,7 +1697,7 @@ impl App {
                     && !self.window_close_pending(window)
                     && let Some(ws) = self.windows.get(&window)
                 {
-                    if self.settings_accepts_background_drop(ws) {
+                    if settings_accepts_background_drop(ws) {
                         let generation = self.background_edit.begin(window, &self.config_path);
                         self.wayland_file_drops.insert(
                             id,
@@ -1723,7 +1723,7 @@ impl App {
                             WaylandDropKind::BackgroundSettings(generation) => {
                                 self.background_edit
                                     .current(*seq, *generation, &self.config_path)
-                                    && self.settings_accepts_background_drop(ws)
+                                    && settings_accepts_background_drop(ws)
                             }
                             WaylandDropKind::Pane(target) => {
                                 !self.any_modal_open(ws)

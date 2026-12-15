@@ -2549,3 +2549,39 @@ fn delayed_background_choices_belong_to_the_original_window_and_profile() {
     edit.cancel_all();
     assert!(!edit.current(2, newer, &profile));
 }
+
+#[test]
+fn background_drops_need_the_page_or_its_inline_editor() {
+    let cats = crate::settings::categories(&[], &[]);
+    let mut ws = WindowState::new(1, Mux::new());
+    let mut nav = crate::settings::SettingsNav::default();
+    assert!(nav.focus_key(&cats, "background-type"));
+    ws.settings_nav = Some(nav);
+    assert!(super::settings_accepts_background_drop(&ws));
+    let nav = ws.settings_nav.as_mut().unwrap();
+    nav.query = "no matching setting".into();
+    nav.reconcile(&cats, &kettle_config::Config::default(), &EN_TEXT);
+    assert!(!super::settings_accepts_background_drop(&ws));
+    ws.settings_text_edit = super::begin_settings_text_edit("background-image", "");
+    assert!(super::settings_accepts_background_drop(&ws));
+}
+
+#[test]
+fn delayed_chooser_fallback_leaves_the_new_focus_alone() {
+    let cats = crate::settings::categories(&[], &[]);
+    let mut ws = WindowState::new(1, Mux::new());
+    let cfg = kettle_config::Config { background_type: kettle_config::BackgroundType::Image, ..Default::default() };
+    let focused = |ws: &WindowState| super::background_image_focused(ws, &cats, &cfg, &EN_TEXT);
+    let mut nav = crate::settings::SettingsNav::default();
+    assert!(nav.focus_key(&cats, "background-image"));
+    ws.settings_nav = Some(nav);
+    assert!(focused(&ws));
+    assert!(ws.settings_nav.as_mut().unwrap().focus_key(&cats, "background-type"));
+    assert!(!focused(&ws));
+    let nav = ws.settings_nav.as_mut().unwrap();
+    nav.query = "background-image".into();
+    nav.reconcile(&cats, &cfg, &EN_TEXT);
+    assert!(focused(&ws));
+    ws.settings_nav.as_mut().unwrap().focus_search();
+    assert!(!focused(&ws));
+}

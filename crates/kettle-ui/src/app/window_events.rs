@@ -1462,7 +1462,7 @@ impl App {
                 // A file dropped while Settings > Background is open selects
                 // that file as the background image/GIF rather than injecting
                 // its path into the terminal behind the modal.
-                if self.settings_accepts_background_drop(ws) {
+                if settings_accepts_background_drop(ws) {
                     self.check_background_image(ws, path, true);
                     return;
                 }
