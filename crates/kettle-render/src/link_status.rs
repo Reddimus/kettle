@@ -34,6 +34,35 @@ impl PaneStatus {
             self.text.clone_from(&self.description);
         }
     }
+
+    /// Place the selection instructions beside the jump button or above it,
+    /// below any kept-history label.
+    pub fn place_scrolled_selection(&mut self, cell: (f32, f32), jump: Rect4, top: f32) {
+        let (x, y, w, h) = self.rect;
+        let gap = y + h - (jump.1 + jump.3);
+        let side_width = jump.0 - gap - x;
+        let width = self.text.lines().map(display_width).max().unwrap_or(0) as f32 * cell.0
+            + STATUS_TEXT_PADDING;
+        if width <= side_width && y >= top {
+            let center = jump.1 + (jump.3 - h) * 0.5;
+            self.rect = (jump.0 - gap - width, center.clamp(top, y), width, h);
+        } else if jump.1 - top >= h {
+            self.rect.1 = (jump.1 - gap - h).max(top);
+        } else {
+            let room = if jump.1 - top >= cell.1 {
+                (x, top, w, jump.1 - top)
+            } else {
+                (x, top, side_width, y + h - top)
+            };
+            if let Some(fitted) = selection_hint_layout(room, cell, &self.description) {
+                *self = fitted;
+            } else {
+                // Keep the full polite announcement even when no glyph fits.
+                self.rect = (x, top, 0.0, 0.0);
+                self.text.clear();
+            }
+        }
+    }
 }
 
 fn status_text_columns(width: f32, cell_width: f32) -> usize {

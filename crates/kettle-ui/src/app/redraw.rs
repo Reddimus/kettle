@@ -516,7 +516,7 @@ impl App {
             ) {
                 pane_statuses.push(status);
             } else {
-                pane_statuses.extend(terminal_pane_status(
+                let mut status = terminal_pane_status(
                     pane,
                     status_cell,
                     self.selection_hint_status(ws, pane, status_cell, std::time::Instant::now()),
@@ -561,7 +561,17 @@ impl App {
                             row,
                         )
                     },
-                ));
+                );
+                if let Some(hint) = status.as_mut().filter(|status| status.selection_hint)
+                    && let Some(id) = ws.mux.active_focus()
+                    && let Some(jump) = self.scrollback_pill_for(ws, id, pane)
+                {
+                    let top = self
+                        .kept_history_label_for(ws, id, pane)
+                        .map_or(pane.1, |label| label.rect.1 + label.rect.3);
+                    hint.place_scrolled_selection(status_cell, jump.rect, top);
+                }
+                pane_statuses.extend(status);
             }
         }
         let terminal_surface = terminal_surface_available(ws);
