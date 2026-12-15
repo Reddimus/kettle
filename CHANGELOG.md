@@ -38,7 +38,8 @@ condensed to user-visible changes; for the full original notes, run
   backgrounds to the artwork. Double-click a picture to zoom or fit it.
   Hover over a video's timeline to see a timestamp, drag to seek, or mute
   before playback. Unsupported files offer to show them in their folder.
-  Expired cards keep their caption and a single inactive marker.
+  The viewer casts a smooth shadow as it opens and closes. Expired cards
+  keep their caption and a single inactive marker.
 - Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total
   connection deadlines across proxy `CONNECT` and TCP fallback attempts and to
   enable hybrid post-quantum TLS key exchange (`X25519MLKEM768`) by default.

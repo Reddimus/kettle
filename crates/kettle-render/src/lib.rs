@@ -4785,16 +4785,21 @@ impl Renderer {
                     let radius = (overlays::MENU_PANEL_RADIUS * self.scale)
                         .min(width * 0.5)
                         .min(height * 0.5);
-                    for &(spread, drop, alpha) in overlays::MENU_SHADOW_LAYERS.iter().rev() {
-                        let (spread, drop) = (spread * self.scale, drop * self.scale);
-                        viewer_bg_surfaces.push(rounded_surface::RoundedSurface {
-                            pos: [x - spread, y - spread + drop],
-                            size: [width + 2.0 * spread, height + 2.0 * spread],
-                            fill: rgba(Rgb::new(0, 0, 0), alpha),
-                            stroke: [0.0; 4],
-                            params: [radius + spread, 0.0, 0.0, 0.0],
-                        });
-                    }
+                    // One smooth falloff avoids rounding the faded shadow into the
+                    // backdrop once per layer over the whole viewer.
+                    let spread = 10.0 * self.scale;
+                    viewer_bg_surfaces.push(rounded_surface::RoundedSurface {
+                        pos: [x - spread, y - 4.0 * self.scale],
+                        size: [width + 2.0 * spread, height + 2.0 * spread],
+                        fill: rgba(Rgb::new(0, 0, 0), 0.23),
+                        stroke: [0.0; 4],
+                        params: [
+                            radius + spread,
+                            14.0 * self.scale,
+                            rounded_surface::SHAPE_SHADOW,
+                            0.0,
+                        ],
+                    });
                     viewer_bg_surfaces.push(rounded_surface::RoundedSurface {
                         pos: [x, y],
                         size: [width, height],
