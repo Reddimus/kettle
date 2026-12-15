@@ -374,6 +374,10 @@ fn failed_text_prepare_keeps_the_retry_latch_armed() {
             && cursor_prepare < clear,
         "the retry latch must remain armed across every fallible shared-atlas prepare"
     );
+    assert!(
+        src.find("self.animation_slots").unwrap() > start + clear,
+        "the old slots must survive a failed prepare with their image layers"
+    );
 }
 
 /// Drift guard. The per-pane text-buffer vecs are grown with

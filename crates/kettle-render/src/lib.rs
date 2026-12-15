@@ -4730,7 +4730,7 @@ impl Renderer {
         let mut viewer_bg_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
         let mut viewer_q: Vec<QuadInstance> = Vec::new();
         let mut viewer_items: Vec<imgpipe::ImageItem> = Vec::new();
-        self.animation_slots.clear();
+        let mut animation_slots = Vec::new();
         let mut viewer_transport_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
         let mut viewer_areas: Vec<TextArea> = Vec::new();
         // Inside the pane's focus border, as the terminal's backdrop is.
@@ -5089,8 +5089,7 @@ impl Renderer {
                     height: height as f32,
                 });
                 if lane.frame.is_some() && lane.play.is_some_and(MediaLanePlay::is_animation) {
-                    self.animation_slots
-                        .push((lane.pane, is_centered_viewer, items_out.len()));
+                    animation_slots.push((lane.pane, is_centered_viewer, items_out.len()));
                 }
                 items_out.push(imgpipe::ImageItem::placement(
                     [rect.0, rect.1, rect.2, rect.3],
@@ -7520,6 +7519,7 @@ impl Renderer {
         if let Some(viewer) = &mut self.viewer_img {
             viewer.upload(self.device.handle(), [sw, sh], &viewer_items);
         }
+        self.animation_slots = animation_slots;
         self.viewer_quads
             .upload(self.device.handle(), [sw, sh], &viewer_q);
         if let Some(viewer) = overlay.media_viewer_rect {
