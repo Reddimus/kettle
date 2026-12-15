@@ -73,7 +73,7 @@ condensed to user-visible changes; for the full original notes, run
 - The Find caret leaves the last letter of a right-to-left query clear.
 - A malformed Mermaid diagram no longer hides the rest of a Markdown page.
 - Kettle recognizes standalone Mermaid diagrams with concurrent states,
-  task lists in labels or comments and quoted keys in YAML front matter.
+  dashes or task lists in labels, and comments or quoted keys in YAML front matter.
 - Sixel images keep their pixel dimensions when their edges fall between
   terminal cells.
 - Images sent by `kitten icat` now display when the final Base64 chunk

@@ -347,11 +347,11 @@ pub(crate) fn parse(
                 text.flush(&mut doc);
                 text.heading = Some(level as u8);
                 headings += 1;
-                // A state diagram's concurrency divider can underline several
-                // lines of source. Keep a single underlined title as Markdown.
+                // Dashes in a label or state diagram can underline several
+                // Mermaid statements, separated by newlines or semicolons.
                 let heading = &source[range];
                 if doc.blocks.is_empty() {
-                    doc.opening_title = heading.lines().count() <= 2;
+                    doc.opening_title = heading.lines().count() <= 2 && !heading.contains(';');
                 }
                 rich |= level != HeadingLevel::H1 || heading.trim_end().contains('\n');
             }
@@ -903,6 +903,7 @@ mod tests {
         let mixed = format!("{state}\n{}", fence("flowchart LR\n A --> B"));
         for (source, expected) in [
             (state, Mermaid),
+            ("flowchart TD; A[\"Build\n---\nDeploy\"] --> B", Mermaid),
             (
                 "---\ntitle: Steps\n---\n%% Notes\nflowchart TD\nA[\"Steps\n- [x] Build\n- [ ] Deploy\"] --> B",
                 Mermaid,
