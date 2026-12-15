@@ -29,8 +29,23 @@ MAX_MANIFEST_BYTES = 256 * 1024
 MAX_PACKAGE_PATH_BYTES = 240
 MAX_ZIP_CENTRAL_BYTES = 1024 * 1024
 COPY_CHUNK_BYTES = 1024 * 1024
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+WINDOWS_SOURCES = {
+    "kettle.exe": "target/release/kettle.exe",
+    "kettle.com": "target/release/kettle-console.exe",
+    "kettle.ico": "packaging/windows/kettle.ico",
+    "install.ps1": "scripts/install.ps1",
+    "LICENSE": "LICENSE",
+    "NOTICE": "NOTICE",
+    "README.md": "README.md",
+    "CHANGELOG.md": "CHANGELOG.md",
+    **{
+        f"shell-integration/kettle.{ext}": f"shell-integration/kettle.{ext}"
+        for ext in ("bash", "fish", "ps1", "zsh")
+    },
+}
 TARGETS = {
-    "x86_64-pc-windows-msvc",
+    WINDOWS_TARGET,
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
 }
@@ -215,6 +230,11 @@ def validate_manifest_document(
             raise ValueError("package contents exceed the 512 MiB safety limit")
         records[path] = value
         ordered_paths.append(path)
+    if target == WINDOWS_TARGET and tuple(map(int, version.split("."))) >= (6, 2, 0):
+        if records.keys() != WINDOWS_SOURCES.keys() or any(
+            not record["size"] for record in records.values()
+        ):
+            raise ValueError("Windows release requires the exact nonempty updater payload")
     if ordered_paths != sorted(ordered_paths):
         raise ValueError("package manifest file records are not sorted")
     if data != encode(manifest):
@@ -400,6 +420,35 @@ def pack_archive(archive_path: Path, root: Path, target: str, version: str) -> N
         os.link(temporary, archive_path)
     finally:
         os.unlink(temporary)
+
+
+def package_windows(archive_path: Path, root: Path, version: str) -> None:
+    with tempfile.TemporaryDirectory(dir=archive_path.parent) as temporary:
+        stage = Path(temporary) / "stage"
+        (stage / "shell-integration").mkdir(parents=True)
+        for name, source in WINDOWS_SOURCES.items():
+            shutil.copyfile(source, stage / name)
+
+        # Windows updaters reject a docs directory. Keep every upstream text
+        # intact in the NOTICE they already install.
+        licenses = collect_files(Path("docs/licenses"))
+        if Path("docs/licenses/tokyonight.nvim/LICENSE") not in licenses:
+            raise ValueError("missing TokyoNight license")
+        with (stage / "NOTICE").open("ab") as notice:
+            notice.write(b"\nOn Windows, docs/licenses files are reproduced below.\n")
+            for path in licenses:
+                notice.write(f"\n\n{path.as_posix()}\n\n".encode("ascii"))
+                notice.write(path.read_bytes())
+        generate(stage, WINDOWS_TARGET, version)
+
+        # ZipFile.write would copy Windows' synthetic writable Unix modes.
+        archive = Path(temporary) / "kettle.zip"
+        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as packed:
+            for name in sorted([*WINDOWS_SOURCES, MANIFEST_NAME]):
+                with (stage / name).open("rb") as source, packed.open(name, "w") as output:
+                    shutil.copyfileobj(source, output, COPY_CHUNK_BYTES)
+        extract_archive(archive, root, WINDOWS_TARGET, version)
+        os.link(archive, archive_path)
 
 
 def compact_macos_archive(archive_path: Path) -> None:
@@ -1074,7 +1123,8 @@ def extract_archive(archive_path: Path, root: Path, target: str, version: str) -
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "operation", choices=("generate", "verify", "pack", "extract", "compact-macos")
+        "operation",
+        choices=("generate", "verify", "pack", "extract", "package-windows", "compact-macos"),
     )
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--root", type=Path)
@@ -1088,6 +1138,11 @@ def main() -> int:
             ):
                 raise ValueError("compact-macos requires only --archive")
             compact_macos_archive(args.archive)
+            return 0
+        if args.operation == "package-windows":
+            if not (args.archive and args.root and args.version) or args.target is not None:
+                raise ValueError("package-windows requires only --archive, --root and --version")
+            package_windows(args.archive, args.root, args.version)
             return 0
         if args.root is None or args.target is None or args.version is None:
             raise ValueError("--root, --target and --version are required")
