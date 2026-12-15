@@ -382,10 +382,11 @@ mod tests {
                     == Some(libc::EINVAL)
             }
             "affinity-other-eperm" => {
+                // SAFETY: getpid has no preconditions and takes no pointers.
+                let pid = unsafe { libc::getpid() } as libc::c_long;
                 // SAFETY: a zero-length mask with a null pointer is rejected by
                 // the kernel with EINVAL when uncontained; the filter refuses
                 // any non-zero pid with EPERM.
-                let pid = unsafe { libc::getpid() } as libc::c_long;
                 errno(unsafe { libc::syscall(libc::SYS_sched_setaffinity, pid, zero, zero) })
                     == Some(libc::EPERM)
             }

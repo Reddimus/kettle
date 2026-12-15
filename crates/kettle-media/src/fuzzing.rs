@@ -142,8 +142,12 @@ mod tests {
             height: 1,
             rgba: vec![1; 8],
         };
+        #[cfg(windows)]
+        let sample_path = std::path::Path::new(r"C:\tmp\a");
+        #[cfg(not(windows))]
+        let sample_path = std::path::Path::new("/tmp/a");
         let path_source = crate::Source::user_pull(
-            crate::NativePath::from_path(std::path::Path::new("/tmp/a")).unwrap(),
+            crate::NativePath::from_path(sample_path).unwrap(),
             crate::GuiActionWitness::from_explicit_gui_action(),
         );
         let parent_frames = [

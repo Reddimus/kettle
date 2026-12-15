@@ -2283,6 +2283,27 @@ fn parse_osc9_9(payload: &[u8]) -> Option<String> {
 /// paths, and the local `\\wsl$\` / `\\wsl.localhost\` Plan 9 shares. Drive
 /// relative paths, general UNC/NT namespace paths, controls, and oversized
 /// values are rejected.
+#[inline]
+fn has_parent_segment(bytes: &[u8], backslash: bool) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = memchr::memchr(b'.', &bytes[offset..]) {
+        let i = offset + rel;
+        if bytes.get(i + 1) == Some(&b'.') {
+            let left_ok = i == 0 || bytes[i - 1] == b'/' || (backslash && bytes[i - 1] == b'\\');
+            let right_ok = match bytes.get(i + 2) {
+                None | Some(&b'/') => true,
+                Some(&b'\\') => backslash,
+                _ => false,
+            };
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        offset = i + 1;
+    }
+    false
+}
+
 fn safe_reported_cwd(path: String) -> Option<String> {
     // Case-insensitive, because Windows path components are.
     const WSL_P9_SERVERS: [&str; 2] = ["wsl$", "wsl.localhost"];
@@ -2308,8 +2329,8 @@ fn safe_reported_cwd(path: String) -> Option<String> {
             .any(|name| server.eq_ignore_ascii_case(name));
         let share = tail.split(is_separator).next().unwrap_or("");
         let valid_share = !share.is_empty() && share != "." && share != "..";
-        let climbs = tail.split(is_separator).any(|segment| segment == "..");
-        return (known && valid_share && !climbs).then_some(path);
+        return (known && valid_share && !has_parent_segment(tail.as_bytes(), true))
+            .then_some(path);
     }
 
     // POSIX-absolute. `/` specifically, not "a separator": a lone leading
@@ -2318,9 +2339,7 @@ fn safe_reported_cwd(path: String) -> Option<String> {
     // whichever drive happens to be current. Neither is a working directory
     // anyone reports. The two-separator case was handled above.
     if bytes[0] == b'/' && !bytes.get(1).is_some_and(|&b| b == b'/' || b == b'\\') {
-        let posix_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
-        let climbs = path.split(posix_sep).any(|segment| segment == "..");
-        return (!climbs).then_some(path);
+        return (!has_parent_segment(bytes, cfg!(windows))).then_some(path);
     }
 
     // Drive-rooted: a letter, a colon, then a separator, with no `..` segment.
@@ -2328,7 +2347,7 @@ fn safe_reported_cwd(path: String) -> Option<String> {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && is_separator(bytes[2] as char)
-        && !path[3..].split(is_separator).any(|segment| segment == "..");
+        && !has_parent_segment(&bytes[3..], true);
     drive_rooted.then_some(path)
 }
 
@@ -2374,6 +2393,16 @@ fn is_local_host(
 /// label of a qualified name (`host` ↔ `host.lan`), while two qualified names
 /// must match in full so hosts in different domains do not collide.
 fn same_host(host: &str, local: &str) -> bool {
+    let hb = host.as_bytes();
+    if !hb.is_empty()
+        && hb[0] != b'.'
+        && hb[hb.len() - 1] != b'.'
+        && !hb[0].is_ascii_whitespace()
+        && !hb[hb.len() - 1].is_ascii_whitespace()
+        && host.eq_ignore_ascii_case(local)
+    {
+        return true;
+    }
     let host = host.trim().trim_end_matches('.');
     let local = local.trim().trim_end_matches('.');
     if host.is_empty() || local.is_empty() {
@@ -2382,11 +2411,12 @@ fn same_host(host: &str, local: &str) -> bool {
     if host.eq_ignore_ascii_case(local) {
         return true;
     }
-    fn first_label(name: &str) -> Option<&str> {
-        name.split('.').next().filter(|label| !label.is_empty())
-    }
-    (!local.contains('.') && first_label(host).is_some_and(|l| l.eq_ignore_ascii_case(local)))
-        || (!host.contains('.') && first_label(local).is_some_and(|l| l.eq_ignore_ascii_case(host)))
+    let host_dot = memchr::memchr(b'.', host.as_bytes());
+    let local_dot = memchr::memchr(b'.', local.as_bytes());
+    (local_dot.is_none()
+        && host_dot.is_some_and(|dot| dot > 0 && host[..dot].eq_ignore_ascii_case(local)))
+        || (host_dot.is_none()
+            && local_dot.is_some_and(|dot| dot > 0 && local[..dot].eq_ignore_ascii_case(host)))
 }
 
 /// Parse an OSC 7 body in either scheme and validate its hostname.
