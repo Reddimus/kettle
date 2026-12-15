@@ -20,7 +20,7 @@ fn reverse_scan_resumes_inside_one_dense_wrapped_line() {
     let pane = spawn_test_pane(&mut mux, None);
     feed(&mux, pane, &"a".repeat(9000));
     let hits = find(&mux, "a");
-    assert_eq!(hits.first().map(|hit| hit.start_col), Some(99));
+    assert_eq!(hits.first().map(|hit| hit.span.start.column), Some(99));
 }
 
 #[test]
@@ -120,4 +120,34 @@ fn reflow_follows_a_unique_line_and_requires_reselection_for_duplicates() {
             );
         }
     }
+}
+
+#[test]
+fn prioritizing_the_focused_split_preserves_its_pane_number() {
+    let (mut mux, first, second) = title_test_split_mux();
+    for pane in [first, second] {
+        mux.panes.get_mut(&pane).unwrap().title.clear();
+        feed(&mux, pane, "needle");
+    }
+    assert!(mux.focus_pane(second));
+    let hits = find(&mux, "needle");
+    assert_eq!((hits[0].pane_id, hits[0].location.as_str()), (second, "#2"));
+    assert_eq!((hits[1].pane_id, hits[1].location.as_str()), (first, "#1"));
+}
+
+#[test]
+fn an_overwritten_global_match_does_not_select_a_later_occurrence() {
+    let mut mux = Mux::new();
+    let pane = spawn_test_pane(&mut mux, None);
+    feed(&mux, pane, "needle A");
+    let hits = find(&mux, "needle");
+    let mut ws = WindowState::new(1, mux);
+    ws.search.editor.insert("needle", 1024);
+    feed(&ws.mux, pane, "\rdone    \r\nneedle B\r\n");
+    assert!(global_search_anchor(&ws, &hits, hits[0].clone(), &EN).is_none());
+    let fresh = find(&ws.mux, "needle");
+    assert_eq!(
+        global_search_anchor(&ws, &fresh, fresh[0].clone(), &EN),
+        Some(kettle_core::SearchPoint::new(1, 0))
+    );
 }

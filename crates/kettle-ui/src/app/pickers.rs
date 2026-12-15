@@ -815,18 +815,18 @@ pub(super) fn collect_window_search_hits(
             break;
         }
         let tab = &mux.tabs[tab_idx];
-        let mut pane_ids = tab.root.leaf_ids();
-        if tab_idx == active_tab
-            && let Some(pos) = pane_ids.iter().position(|&id| id == tab.focus)
-        {
-            pane_ids.swap(0, pos);
-        }
+        let pane_ids = tab.root.leaf_ids();
+        let focused = pane_ids
+            .iter()
+            .position(|&id| tab_idx == active_tab && id == tab.focus);
+        let others = (0..pane_ids.len()).filter(|&pos| Some(pos) != focused);
         let multi_pane = pane_ids.len() > 1;
         let tab_label = tab_labels
             .get(tab_idx)
             .map(|label| label.text.as_str())
             .unwrap_or("tab");
-        for (pane_pos, pane_id) in pane_ids.into_iter().enumerate() {
+        for pane_pos in focused.into_iter().chain(others) {
+            let pane_id = pane_ids[pane_pos];
             if hits.len() >= MAX_GLOBAL_SEARCH_HITS {
                 break;
             }
@@ -874,8 +874,7 @@ pub(super) fn collect_window_search_hits(
                 cursor = next;
             }
             let grid = term.grid();
-            let origin = grid.history_origin();
-            let history = grid.history_size();
+            let history = kettle_core::search::term_history_state(&term);
             let cols = term.columns();
             let pane_title = pane.title.trim();
             let pane_tag = if pane_title.is_empty() {
@@ -932,13 +931,11 @@ pub(super) fn collect_window_search_hits(
                 if snippet.trim().is_empty() {
                     continue;
                 }
-                let abs_row =
-                    (origin as i128 + history as i128 + i128::from(span.start.line)).max(0) as u64;
                 hits.push(GlobalSearchHit {
                     tab_idx,
                     pane_id,
-                    abs_row,
-                    start_col: span.start.column,
+                    span,
+                    history,
                     columns: cols,
                     location: location.clone(),
                     snippet,
@@ -972,6 +969,12 @@ pub(super) fn global_search_anchor(
     tr: &kettle_i18n::Translator,
 ) -> Option<kettle_core::SearchPoint> {
     let pane = ws.mux.panes.get(&hit.pane_id)?;
+    let mut compiled = kettle_core::CompiledSearch::compile_mode(
+        ws.search.query(),
+        super::search::map_case_sensitivity(ws.search.case_mode),
+        false,
+    )
+    .ok()??;
     let mut term = pane.term.term.lock().ok()?;
     if term.columns() != hit.columns {
         // Reflow renumbers rows. Only carry an occurrence that is unique
@@ -995,23 +998,22 @@ pub(super) fn global_search_anchor(
         hit = selected;
         term = pane.term.term.lock().ok()?;
     }
-    let grid = term.grid();
-    let history = grid.history_size();
-    let line = i32::try_from(
-        i128::from(hit.abs_row) - i128::from(grid.history_origin()) - history as i128,
-    )
-    .ok()?;
-    if term.columns() != hit.columns
-        || !(term.topmost_line().0..=term.bottommost_line().0).contains(&line)
-    {
+    if term.columns() != hit.columns {
         return None;
     }
-    let current = grid.display_offset();
-    let wanted = kettle_core::search::reveal_offset(line, current, history, term.screen_lines());
+    let (span, _) =
+        kettle_core::search::anchor_span_after_output(&mut compiled, &term, hit.span, hit.history)?;
+    let current = term.grid().display_offset();
+    let wanted = kettle_core::search::reveal_offset(
+        span.start.line,
+        current,
+        term.grid().history_size(),
+        term.screen_lines(),
+    );
     if current != wanted {
         term.scroll_display(kettle_core::Scroll::Delta(wanted as i32 - current as i32));
     }
-    Some(kettle_core::SearchPoint::new(line, hit.start_col))
+    Some(span.start)
 }
 
 pub(super) fn global_search_picker_list(
@@ -1053,7 +1055,13 @@ pub(super) fn global_search_picker_list(
         .map(|hit| ContextMenuRow {
             label: hit.snippet.clone(),
             hint: hit.location.clone(),
-            a11y_key: Some(format!("{}:{}", hit.pane_id, hit.abs_row)),
+            a11y_key: Some(format!(
+                "{}:{}",
+                hit.pane_id,
+                hit.history
+                    .1
+                    .saturating_add_signed(i64::from(hit.span.start.line))
+            )),
             enabled: true,
             ..Default::default()
         })

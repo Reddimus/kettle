@@ -1304,8 +1304,8 @@ pub(crate) fn prompt_jump_alpha_at(
 pub(crate) struct GlobalSearchHit {
     pub(crate) tab_idx: usize,
     pub(crate) pane_id: u64,
-    pub(crate) abs_row: u64,
-    pub(crate) start_col: usize,
+    pub(crate) span: kettle_core::SearchSpan,
+    pub(crate) history: (bool, u64, u64),
     pub(crate) columns: usize,
     pub(crate) location: String,
     pub(crate) snippet: String,

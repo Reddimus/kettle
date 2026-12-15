@@ -2691,10 +2691,10 @@ fn global_search_picker_list_and_collector_cover_real_panes_tabs_and_bidi() {
     );
     assert_eq!(hits[0].pane_id, p1);
     assert!(hits[0].snippet.contains("second needle beta"));
-    assert_eq!(hits[0].start_col, 7);
+    assert_eq!(hits[0].span.start.column, 7);
     assert_eq!(hits[1].pane_id, p1);
     assert!(hits[1].snippet.contains("first needle alpha"));
-    assert_eq!(hits[1].start_col, 6);
+    assert_eq!(hits[1].span.start.column, 6);
     assert_eq!(hits[2].pane_id, p2);
     assert!(
         !hits[2]
