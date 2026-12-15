@@ -41,8 +41,9 @@ enum TextKind {
     Heading(u8),
     Paragraph,
     Quote,
-    Item(usize, ListMarker),
 }
+
+type Marker = (usize, ListMarker);
 
 #[derive(Default)]
 struct Table {
@@ -51,7 +52,7 @@ struct Table {
 }
 
 enum Block {
-    Text(TextKind, Vec<Span>),
+    Text(TextKind, Option<Marker>, Vec<Span>),
     Code { language: String, code: String },
     Table(Table),
     Rule,
@@ -89,11 +90,10 @@ impl Document {
         // Keep a gallery's full-size diagrams and individual sources. A document
         // too long to paginate can still offer all its diagrams as a gallery.
         let gallery = !self.diagrams.is_empty()
-            && self.blocks.iter().all(|block| {
-                matches!(
-                    block,
-                    Block::Mermaid(_) | Block::Text(TextKind::Heading(_), _)
-                )
+            && self.blocks.iter().all(|block| match block {
+                Block::Mermaid(_) | Block::Text(TextKind::Heading(_), ..) => true,
+                Block::Text(_, Some(_), spans) => spans.is_empty(),
+                _ => false,
             });
         if !gallery && !self.overflow {
             match layout::render(job, snapshot, &self, index, &control) {
@@ -141,7 +141,7 @@ struct Text {
     style: InlineStyle,
     heading: Option<u8>,
     quote_depth: usize,
-    marker: Option<(usize, ListMarker)>,
+    marker: Option<Marker>,
 }
 
 impl Text {
@@ -166,14 +166,20 @@ impl Text {
         }
         let kind = if let Some(level) = heading {
             TextKind::Heading(level)
-        } else if let Some((depth, marker)) = self.marker.take() {
-            TextKind::Item(depth, marker)
-        } else if self.quote_depth > 0 {
+        } else if self.quote_depth > 0 && self.marker.is_none() {
             TextKind::Quote
         } else {
             TextKind::Paragraph
         };
-        document.push(Block::Text(kind, spans));
+        document.push(Block::Text(kind, self.marker.take(), spans));
+    }
+
+    // A full-width block has no text line to carry the item's marker.
+    fn before_block(&mut self, document: &mut Document) {
+        self.flush(document);
+        if let Some(marker) = self.marker.take() {
+            document.push(Block::Text(TextKind::Paragraph, Some(marker), Vec::new()));
+        }
     }
 }
 
@@ -188,30 +194,34 @@ fn without_front_matter(source: &str) -> &str {
     }
     let mut mapping = false;
     let mut scalar_parent = None;
+    let mut context = String::new();
     while let Some((line, after)) = rest.split_once('\n') {
         rest = after;
         let line = line.trim_end();
         if line == "---" {
-            return if mapping { rest } else { source };
+            // A fence indented under a list can look like plain code in isolation.
+            let fenced = (context.contains("```") || context.contains("~~~"))
+                && Parser::new(&context).any(|event| {
+                    matches!(
+                        event,
+                        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                    )
+                });
+            return if mapping && !fenced { rest } else { source };
         }
         let text = line.trim_start_matches(' ');
         let indent = line.len() - text.len();
-        if text.is_empty() || scalar_parent.is_some_and(|parent| indent > parent) {
+        if scalar_parent.is_some_and(|parent| indent > parent) {
+            continue;
+        }
+        context.push_str(line);
+        context.push('\n');
+        if text.is_empty() {
             continue;
         }
         scalar_parent = None;
         if text.starts_with('#') {
             continue;
-        }
-        if (text.contains("```") || text.contains("~~~"))
-            && Parser::new(line).any(|event| {
-                matches!(
-                    event,
-                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
-                )
-            })
-        {
-            return source;
         }
         let entry = text.split_once(':');
         if entry.is_some_and(|(_, value)| yaml_block_scalar(value)) {
@@ -272,7 +282,10 @@ pub(crate) fn parse(
     let checkpoint = || control.checkpoint().map_err(|_| FailureCode::RenderTimeout);
     snapshot.within(MAX_MARKDOWN_BYTES)?;
     checkpoint()?;
-    let source = without_front_matter(source);
+    let source = crate::guarded(FailureCode::RenderParse, || {
+        Ok(without_front_matter(source))
+    })?;
+    checkpoint()?;
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut parser = crate::guarded(FailureCode::RenderParse, || {
@@ -305,7 +318,7 @@ pub(crate) fn parse(
         }
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
-                text.flush(&mut doc);
+                text.before_block(&mut doc);
                 let language = match kind {
                     CodeBlockKind::Fenced(info) => {
                         doc.structured = true;
@@ -357,7 +370,7 @@ pub(crate) fn parse(
                 text.quote_depth -= 1;
             }
             Event::Start(Tag::List(start)) => {
-                text.flush(&mut doc);
+                text.before_block(&mut doc);
                 lists.push(start);
                 other = true;
             }
@@ -376,8 +389,7 @@ pub(crate) fn parse(
                 text.marker = Some((lists.len().saturating_sub(1).min(3), marker));
             }
             Event::End(TagEnd::Item) => {
-                text.flush(&mut doc);
-                text.marker = None;
+                text.before_block(&mut doc);
             }
             Event::TaskListMarker(checked) => {
                 doc.structured = true;
@@ -387,7 +399,7 @@ pub(crate) fn parse(
             }
             Event::Start(Tag::Table(alignments)) => {
                 doc.structured = true;
-                text.flush(&mut doc);
+                text.before_block(&mut doc);
                 doc.overflow |= alignments.len() > MAX_TABLE_COLS;
                 table.alignments = alignments;
             }
@@ -398,7 +410,7 @@ pub(crate) fn parse(
             }
             Event::End(TagEnd::Table) => doc.push(Block::Table(take(&mut table))),
             Event::Rule => {
-                text.flush(&mut doc);
+                text.before_block(&mut doc);
                 doc.push(Block::Rule);
             }
             Event::Start(Tag::Image { .. }) => text.push("[", text.style),
@@ -549,6 +561,11 @@ mod tests {
         assert_eq!(pages_of("").unwrap(), Vec::<String>::new());
         let section = "---\n# Links\n[Guide](https://example.com)\n\n  ~~~mermaid\n  flowchart LR\n  A --> B\n  ~~~\n---\n\n# Notes\n\nBody.";
         assert_eq!(pages_of(section).unwrap(), ["flowchart LR\nA --> B\n"]);
+        let nested = concat!(
+            "---\nInfo: [Guide](https://example.com)\n\n  - Diagram\n\n",
+            "    ~~~mermaid\n    flowchart LR\n    A --> B\n    ~~~\n---\n# Notes\n"
+        );
+        assert_eq!(pages_of(nested).unwrap(), ["flowchart LR\nA --> B\n"]);
         for label in [
             "Info: [Guide](https://example.com)",
             "Info: > [Guide](https://example.com)",
@@ -859,6 +876,24 @@ mod tests {
     }
 
     #[test]
+    fn ordered_list_numbers_stay_with_the_first_block() {
+        for first in ["## Install", "```sh\n   install\n   ```"] {
+            let render = |n, tail: &str| {
+                let mut request = job(&format!("{n}. {first}{tail}"), 0);
+                request.target.width = 760;
+                request.target.height = 600;
+                crate::render(&request).unwrap().rgba
+            };
+            for tail in ["", "\n\n   Download."] {
+                let a = render(3, tail);
+                let b = render(7, tail);
+                assert!(a[..760 * 60 * 4] != b[..760 * 60 * 4], "{first}{tail}");
+                assert!(a[760 * 60 * 4..] == b[760 * 60 * 4..], "{first}{tail}");
+            }
+        }
+    }
+
+    #[test]
     fn nested_emphasis_keeps_the_outer_style_until_its_end() {
         for (nested, flat) in [
             ("**outer __inner__ tail**", "**outer inner tail**"),
@@ -867,6 +902,16 @@ mod tests {
             let rendered = |s| crate::render(&job(s, 0)).unwrap().rgba;
             assert!(rendered(nested) == rendered(flat));
         }
+    }
+
+    #[test]
+    fn a_list_of_diagrams_stays_a_gallery() {
+        let doc = concat!(
+            "- ## Example\n\n  ~~~mermaid\n  graph TD\n  A --> B\n  ~~~\n\n",
+            "- ~~~mermaid\n  graph TD\n  B --> C\n  ~~~\n"
+        );
+        let rendered = crate::render(&job(doc, 0)).unwrap();
+        assert_eq!((rendered.fence_count, rendered.fence_index), (2, Some(0)));
     }
 
     #[test]

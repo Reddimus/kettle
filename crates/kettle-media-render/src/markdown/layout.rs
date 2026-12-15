@@ -7,7 +7,7 @@ use kettle_media::{Canvas, FailureCode, Job, MAX_FENCES, PageOf, Rendered};
 use merman::OperationControl;
 use pulldown_cmark::Alignment;
 
-use super::{Block, Document, InlineStyle, ListMarker, Span, Table, TextKind};
+use super::{Block, Document, InlineStyle, ListMarker, Marker, Span, Table, TextKind};
 use crate::mermaid::{contrast, contrasting_ink, hex, mixed_rgb};
 use crate::{mermaid, source, svg};
 
@@ -653,6 +653,7 @@ impl Pages {
 
 fn draw_text(
     kind: &TextKind,
+    marker: Option<&Marker>,
     spans: &[Span],
     pages: &mut Pages,
     ctx: &TextCtx<'_>,
@@ -662,21 +663,21 @@ fn draw_text(
     let (size, leading, gap) = match kind {
         TextKind::Heading(level) => heading_metrics(*level),
         TextKind::Quote => (BODY_SIZE, BODY_LEADING, 32.0),
-        TextKind::Item(..) => (BODY_SIZE, BODY_LEADING, 5.0),
+        TextKind::Paragraph if marker.is_some() => (BODY_SIZE, BODY_LEADING, 5.0),
         TextKind::Paragraph => (BODY_SIZE, BODY_LEADING, 12.0),
     };
     let bold = matches!(kind, TextKind::Heading(_));
     let rule = matches!(kind, TextKind::Heading(1 | 2));
     let extra = gap + if rule { 10.0 } else { 0.0 };
-    let indent = match kind {
-        TextKind::Item(depth, marker) => {
+    let indent = match marker {
+        Some((depth, marker)) => {
             let label_width = match marker {
                 ListMarker::Number(n) => (n.to_string().len() as f64 * 9.0 + 12.0).max(24.0),
                 _ => 24.0,
             };
             *depth as f64 * 22.0 + label_width
         }
-        TextKind::Quote => 16.0,
+        None if matches!(kind, TextKind::Quote) => 16.0,
         _ => 0.0,
     };
     let quoted = matches!(kind, TextKind::Quote);
@@ -690,10 +691,17 @@ fn draw_text(
         let Some(mut y) = pages.place(height + extra)? else {
             continue;
         };
-        if let TextKind::Item(depth, marker) = kind
+        if let Some((depth, marker)) = marker
             && i == 0
         {
-            draw_marker(marker, *depth, indent, y, ctx, out);
+            draw_marker(
+                marker,
+                *depth,
+                indent,
+                y + (size - BODY_SIZE) * 0.82,
+                ctx,
+                out,
+            );
         }
         if quoted {
             let box_h = height + 18.0;
@@ -891,7 +899,9 @@ pub(super) fn render(
             .checkpoint()
             .map_err(|_| FailureCode::RenderTimeout)?;
         match block {
-            Block::Text(kind, spans) => draw_text(kind, spans, &mut pages, &ctx, &mut body)?,
+            Block::Text(kind, marker, spans) => {
+                draw_text(kind, marker.as_ref(), spans, &mut pages, &ctx, &mut body)?
+            }
             Block::Table(table) => draw_table(table, &mut pages, &ctx, &mut body)?,
             Block::Rule => {
                 if let Some(y) = pages.place(22.0)? {
