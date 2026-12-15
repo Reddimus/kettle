@@ -372,6 +372,12 @@ impl App {
                     self.sync_cursor_icon(ws);
                     return;
                 }
+                if take_linux_title_drag(ws, at)
+                    && let Some(window) = &ws.window
+                {
+                    let _ = window.drag_window();
+                    return;
+                }
                 self.update_search_hover(ws);
                 let settings_hover = self.track_settings_hover(ws);
                 self.track_confirm_hover(ws);
@@ -607,6 +613,7 @@ impl App {
                 // A paste still waiting for the clipboard never lands behind
                 // a click.
                 self.drop_clipboard_wait(ws);
+                let linux_click = ws.titlebar_click.take_if(|_| ws.linux_titlebar);
                 if button == MouseButton::Left {
                     let at = (ws.cursor.x as f32, ws.cursor.y as f32);
                     self.track_titlebar_pointer(ws, TitlebarPointer::Press(at.0, at.1));
@@ -734,7 +741,6 @@ impl App {
                     {
                         let _ = window.drag_resize_window(edge);
                     }
-                    ws.titlebar_click = None;
                     return;
                 }
 
@@ -846,7 +852,7 @@ impl App {
                 let in_bar = |r: kettle_render::Rect4, px: f32, py: f32| {
                     px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3
                 };
-                if self.press_linux_chrome(ws, &bar, px, py, bcode)
+                if self.press_linux_chrome(ws, &bar, (px, py), bcode, linux_click)
                     || bcode == 0 && self.press_titlebar_space(ws, &bar, px, py)
                 {
                     return;

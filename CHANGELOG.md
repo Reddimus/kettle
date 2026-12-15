@@ -54,6 +54,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- On GNOME Wayland, double-clicking the title or empty header maximizes
+  the window and double-clicking again restores it.
 - Screenshots of a covered window show the viewer, menus and tabs in their
   final positions, even if the window hasn't drawn them yet.
 - Successive Kitty images scroll into view at the bottom of the terminal

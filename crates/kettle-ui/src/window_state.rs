@@ -2054,6 +2054,9 @@ impl WindowState {
     /// End armed title-bar and toast presses when a modal takes the pointer
     /// or a new primary press begins. The `▾` acts on press and is left showing.
     pub(crate) fn cancel_button_presses(&mut self) {
+        if self.linux_titlebar {
+            self.titlebar_click = None;
+        }
         self.pressed_window_control = None;
         self.pressed_new_tab = false;
         self.pressed_search = false;

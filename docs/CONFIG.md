@@ -1478,8 +1478,9 @@ and the launch flags described above.
   Yaru weights when reported by the XDG portal (`+ ⌄` split button at widths
   `>= 520 pt`, centered title, `Find`, `≡` main menu, and portal-ordered window
   controls) plus a full-width `36 px` tab strip when 2+ tabs are open or
-  `tab-bar = always`. Empty header space and lone titles drag, double-clicking
-  maximizes, right-clicking opens the compositor menu, and a `6 px` inner border
+  `tab-bar = always`. Drag the title or empty header space to move the window,
+  double-click to maximize or restore it, or right-click for the compositor
+  menu. A `6 px` inner border
   resizes when unmaximized. KDE, wlroots compositors, and X11 keep their own
   frames, and `native` selects winit's titleless Adwaita header. The quick
   terminal stays borderless with either titlebar style.
