@@ -310,6 +310,14 @@ impl WorkerClient {
         &self.build_id
     }
 
+    /// Whether a preview can be requested without a known failure. Reading
+    /// this from a paint or pointer event never starts another file check.
+    pub fn can_request_preview(&self) -> bool {
+        self.shared.platform.worker_path().is_ok()
+            && self.shared.stuck.load(Ordering::Acquire) < MAX_STUCK_WORKERS
+            && !matches!(self.shared.lock().last, Some(Err(_)))
+    }
+
     /// The last answer, starting a fresh check in the background when none is
     /// running, so a replaced or removed worker shows on the next call. The
     /// first call answers [`MediaAvailability::Checking`].
@@ -653,6 +661,7 @@ mod tests {
             settle(&client),
             MediaAvailability::Unavailable(UnavailableCause::WorkerMissing)
         );
+        assert!(!client.can_request_preview());
         assert_eq!(platform.verify_calls.load(Ordering::SeqCst), 0);
     }
 
@@ -662,6 +671,7 @@ mod tests {
         scripted.path = Err(UnavailableCause::UnsupportedPlatform);
         let platform = Arc::new(scripted);
         let client = client(&platform);
+        assert!(!client.can_request_preview());
         assert_eq!(
             settle(&client),
             MediaAvailability::Unavailable(UnavailableCause::UnsupportedPlatform)
@@ -674,6 +684,7 @@ mod tests {
         let platform = Arc::new(Scripted::new(vec![Ok(identity(1))]));
         let client = client(&platform);
         assert_eq!(settle(&client), MediaAvailability::Available);
+        assert!(client.can_request_preview());
     }
 
     #[test]

@@ -83,9 +83,11 @@ Kettle checks the clipboard in the same priority order on every platform:
    stale folders from dead processes on startup. Note that remote shells cannot
    access local temporary paths automatically.
 
-Accepted image and video pastes display a temporary preview receipt. Click its
-body to inspect the image without typing into the pane; closing the receipt
-keeps the temporary PNG, and new media pastes or typing dismiss the card.
+Accepted image and video pastes display a temporary receipt. With a working
+media worker on macOS or Linux, click an image receipt to inspect the PNG.
+On Windows or without the worker, clicking dismisses it. Video receipts
+always dismiss on click. Closing a receipt leaves the pasted path and file
+intact. Typing or pasting new media also dismisses the receipt.
 Disable receipts with `paste-image-preview = false` and
 `paste-video-preview = false`.
 

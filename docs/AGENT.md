@@ -863,8 +863,9 @@ item leaves the shelf.
 
 ### Reading video: `kettle_video_frames` and `kettle video-frames`
 
-Showing media to the user and reading it yourself are separate. The full
-server offers `kettle_video_frames`, which returns a video's or animation's
+Frame extraction requires Kettle's media worker on macOS or Linux. Windows
+Shell thumbnails are only for paste receipts. The full server offers
+`kettle_video_frames`, which returns a video's or animation's
 frames to the model; the display server, the Claude Code plugin and Codex's
 launch never offer it, and nothing pre-approves it. It needs no Kettle window:
 the server opens the file and decodes it in a media worker of its own.

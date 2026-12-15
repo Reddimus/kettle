@@ -61,6 +61,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Clicking a pasted image receipt dismisses it when the media viewer is
+  unavailable. The PNG and pasted path stay in place.
 - On GNOME Wayland, double-clicking the title or empty header maximizes
   the window and double-clicking again restores it.
 - Screenshots of a covered window show the viewer, menus and tabs in their

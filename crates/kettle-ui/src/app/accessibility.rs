@@ -629,8 +629,13 @@ impl App {
             node.set_label(label);
             node.set_description(self.ui_text.text(if receipt.openable {
                 kettle_i18n::Text::ReceiptA11yOpenImage
-            } else {
+            } else if matches!(
+                receipt.kind,
+                kettle_render::MediaPasteReceiptKind::Video { .. }
+            ) {
                 kettle_i18n::Text::ReceiptA11yHideVideo
+            } else {
+                kettle_i18n::Text::ReceiptA11yDismiss
             }));
             node.set_live(accesskit::Live::Polite);
             node.add_action(AccessibilityAction::Click);
@@ -1086,6 +1091,7 @@ impl App {
                     preview_pending.hash(&mut hasher);
                 }
             }
+            receipt.openable.hash(&mut hasher);
             receipt.remote.hash(&mut hasher);
             receipt.expanded.hash(&mut hasher);
             let scale = ws
