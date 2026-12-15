@@ -47,6 +47,7 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Fixed
 
+- Natural-size Kitty graphics keep sharp edges on fractional cell grids.
 - The media viewer draws the Copy icon even when the font lacks the symbol.
 - The Find caret leaves the last letter of a right-to-left query clear.
 - A malformed Mermaid diagram no longer hides the rest of a Markdown page.

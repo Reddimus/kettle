@@ -143,11 +143,28 @@ pub(crate) fn inline_placement_rect(
     cell_height: f32,
     placement: &kettle_core::Placement,
 ) -> (f32, f32, f32, f32) {
+    // Whole-grid PTY dimensions round to pixels. Converting them back to
+    // fractional cells would resample a natural-size Kitty image.
+    let (width, height) = if placement.source_crop.is_none()
+        && placement
+            .kitty_params
+            .is_some_and(|params| params.columns == 0 && params.rows == 0)
+    {
+        placement.source_rect.map_or(
+            (placement.img.width as f32, placement.img.height as f32),
+            |rect| (rect.width, rect.height),
+        )
+    } else {
+        (
+            placement.display_cols * cell_width,
+            placement.display_rows * cell_height,
+        )
+    };
     (
         base_x + (placement.col as f32 + placement.x_offset_cells) * cell_width,
         base_y + (row as f32 + placement.y_offset_cells) * cell_height,
-        placement.display_cols * cell_width,
-        placement.display_rows * cell_height,
+        width,
+        height,
     )
 }
 

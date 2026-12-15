@@ -60,6 +60,34 @@ fn quotas_are_bounded_complete_and_deterministic() {
 }
 
 #[test]
+fn kitty_auto_size_keeps_source_pixels_on_a_fractional_grid() {
+    let mut placement = placement_at(0);
+    placement.img = ImageData::new(240, 144, vec![0; 240 * 144 * 4]).unwrap();
+    placement.kitty_params = Some(Default::default());
+    placement.display_cols = 240.0 * 111.0 / 932.0;
+    placement.display_rows = 144.0 * 35.0 / 613.0;
+    let rect = |p: &Placement| inline_placement_rect(12.0, 12.0, 0, 8.4, 17.5, p);
+    assert_eq!(rect(&placement), (12.0, 12.0, 240.0, 144.0));
+
+    placement.source_rect = Some(kettle_core::ImageSourceRect {
+        x: 10.0,
+        y: 8.0,
+        width: 120.0,
+        height: 72.0,
+    });
+    placement.display_cols /= 2.0;
+    placement.display_rows /= 2.0;
+    assert_eq!(rect(&placement), (12.0, 12.0, 120.0, 72.0));
+
+    let params = placement.kitty_params.as_mut().unwrap();
+    params.columns = 29;
+    params.rows = 8;
+    placement.display_cols = 29.0;
+    placement.display_rows = 8.0;
+    assert_eq!(rect(&placement), (12.0, 12.0, 29.0 * 8.4, 140.0));
+}
+
+#[test]
 fn kitty_offsets_and_fractional_extent_reach_the_gpu_destination() {
     let placement = Placement {
         abs_line: 12,
