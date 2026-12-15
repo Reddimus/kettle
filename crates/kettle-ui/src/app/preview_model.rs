@@ -58,16 +58,30 @@ pub(super) fn lane_previews_item(
     .then_some(())
 }
 
+pub(super) fn preview_play_label(play: Option<kettle_render::MediaLanePlay>) -> kettle_i18n::Text {
+    use kettle_i18n::Text as T;
+    use kettle_render::MediaLanePlay as P;
+    match play {
+        Some(P::PlayAnimation) => T::MediaLaneA11yPlayAnimation,
+        Some(P::PauseAnimation) => T::MediaLaneA11yPauseAnimation,
+        Some(P::Pause) => T::MediaLaneA11yPauseVideo,
+        Some(P::Stop) => T::MediaLaneA11yStopPreview,
+        _ => T::MediaLaneA11yPlayVideo,
+    }
+}
+
 pub(super) fn lane_frame(
     item: &crate::media::ShelfItem,
     panel: &crate::window_state::PreviewPanel,
     preview: Option<&crate::media::LanePreview>,
     playback: Option<&crate::media::LanePlayback>,
 ) -> Option<kettle_render::MediaLaneFrame> {
-    lane_previews_item(item, panel)?;
-    if let Some(preview) =
-        preview.filter(|preview| preview.serves(item.id, item.generation) && preview.active())
-    {
+    if !item.animated {
+        lane_previews_item(item, panel)?;
+    }
+    if let Some(preview) = preview.filter(|preview| {
+        preview.serves(item.id, item.generation) && (preview.active() || preview.is_animation())
+    }) {
         return preview.frame().map(|frame| kettle_render::MediaLaneFrame {
             sheet: frame.sheet.clone(),
             source: frame.source,
@@ -88,7 +102,7 @@ pub(super) fn lane_copy_image(
     item: &crate::media::ShelfItem,
     frame: Option<kettle_render::MediaLaneFrame>,
 ) -> Option<kettle_core::ImageData> {
-    let Some(frame) = frame else {
+    let Some(frame) = frame.filter(|_| !item.animated) else {
         return item.image().cloned();
     };
     let (x, y, width, height) = frame.source;
@@ -206,6 +220,38 @@ pub(super) fn preview_item(ws: &WindowState, pane: u64) -> Option<&crate::media:
         .items()
         .iter()
         .find(|item| item.id == panel.item)
+}
+
+pub(super) fn current_lane_playback(
+    ws: &WindowState,
+    pane: u64,
+) -> Option<&crate::media::LanePlayback> {
+    let item = preview_item(ws, pane)?;
+    if ws
+        .lane_previews
+        .get(&pane)
+        .is_some_and(|preview| preview.serves(item.id, item.generation) && preview.active())
+    {
+        return None;
+    }
+    ws.lane_playbacks
+        .get(&pane)
+        .filter(|playback| playback.serves(item.id, item.generation))
+}
+
+pub(super) fn preview_pending(
+    window: &WindowState,
+    render: &crate::media::LaneRender,
+    ticket: u64,
+) -> bool {
+    preview_item(window, render.pane)
+        .is_some_and(|item| (item.id, item.generation) == (render.item, render.generation))
+        && window
+            .lane_previews
+            .get(&render.pane)
+            .is_some_and(|preview| {
+                preview.waits_on() == Some(ticket) && preview.serves(render.item, render.generation)
+            })
 }
 
 /// What a lane's render of its item is worth when it comes back.
@@ -466,7 +512,9 @@ pub(super) fn lane_source(
 /// The worker's canvas for a lane's.
 pub(super) fn media_canvas(canvas: kettle_render::MediaCanvas) -> kettle_media::Canvas {
     match canvas {
-        kettle_render::MediaCanvas::Theme => kettle_media::Canvas::Theme,
+        kettle_render::MediaCanvas::Theme | kettle_render::MediaCanvas::Dark => {
+            kettle_media::Canvas::Theme
+        }
         kettle_render::MediaCanvas::White => kettle_media::Canvas::White,
         kettle_render::MediaCanvas::Checker => kettle_media::Canvas::Checker,
     }
@@ -475,7 +523,7 @@ pub(super) fn media_canvas(canvas: kettle_render::MediaCanvas) -> kettle_media::
 /// The canvas a lane shows `item` on. The user's choice for a raster or an
 /// SVG is drawn behind its pixels; a diagram's is the one its pixels were
 /// rendered for, as its colors follow the canvas, until a render for the
-/// choice comes back. Otherwise the kind's own: white for SVG, a checkerboard
+/// choice comes back. Otherwise the kind's own: adaptive for SVG, a checkerboard
 /// for a raster's transparency, the pane's background for a diagram.
 pub(super) fn preview_canvas(
     item: &crate::media::ShelfItem,
@@ -489,7 +537,7 @@ pub(super) fn preview_canvas(
             kettle_media::Canvas::Checker => C::Checker,
         },
         crate::media::ItemKind::Media(kettle_media::MediaKind::Svg) => {
-            panel.canvas.unwrap_or(C::White)
+            panel.canvas.unwrap_or(item.svg_canvas)
         }
         crate::media::ItemKind::Media(kettle_media::MediaKind::Raster) => {
             panel.canvas.unwrap_or(C::Checker)
@@ -533,6 +581,8 @@ pub(super) fn lane_notice_text(
         N::RenderingDocumentPage => T::MediaLaneNoticeRenderingDocumentPage,
         N::RenderFailed => T::MediaLaneNoticeRenderFailed,
         N::Changed => T::MediaLaneNoticeChanged,
+        N::AnimationFailed => T::MediaLaneNoticeAnimationFailed,
+        N::AnimationBusy => T::MediaLaneNoticeAnimationBusy,
         N::PreviewFailed => T::MediaLaneNoticePreviewFailed,
         N::PreviewTimedOut => T::MediaLaneNoticePreviewTimedOut,
         N::PreviewNeedsDecoder => T::MediaLaneNoticePreviewNeedsDecoder,
@@ -552,10 +602,14 @@ pub(super) fn lane_announced(
     notice: Option<crate::window_state::LaneNotice>,
     tr: &kettle_i18n::Translator,
 ) -> Option<String> {
-    if preview.is_some_and(|preview| preview.waits_on().is_some()) {
+    if let Some(loading) = preview.filter(|preview| preview.waits_on().is_some()) {
         return Some(
-            tr.text(kettle_i18n::Text::MediaLaneNoticePreviewLoading)
-                .to_string(),
+            tr.text(if loading.is_animation() {
+                kettle_i18n::Text::MediaLaneNoticeAnimationLoading
+            } else {
+                kettle_i18n::Text::MediaLaneNoticePreviewLoading
+            })
+            .to_string(),
         );
     }
     notice.map(|notice| lane_notice_text(notice, tr).to_string())
@@ -673,7 +727,11 @@ pub(super) fn lane_controls(
     [
         (1, geometry.previous, Hit::Previous),
         (2, geometry.next, Hit::Next),
-        (3, geometry.open_outside, Hit::OpenOutside),
+        (
+            3,
+            geometry.open_outside.or(geometry.open_outside_cta),
+            Hit::OpenOutside,
+        ),
         (
             if geometry.pinning { LANE_PIN_PART } else { 4 },
             Some(geometry.toggle),

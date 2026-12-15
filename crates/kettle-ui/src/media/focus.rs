@@ -55,7 +55,7 @@ pub(crate) enum PreviewKey {
     /// Scroll source text by half a page (`1` down, `-1` up).
     SourceHalfPage(i32),
     Copy,
-    /// Play or pause a video, or stop its silent preview, as Space.
+    /// Play or pause video or animation, or stop the silent video preview.
     Play,
     /// Mute a playing video's sound, or let it be heard, as M.
     Mute,

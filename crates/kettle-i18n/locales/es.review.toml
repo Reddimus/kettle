@@ -363,6 +363,7 @@ theme_builtin_dark = "accepted"
 theme_builtin_light = "accepted"
 update_toast_details = "accepted"
 update_toast_installed = "accepted"
+media_viewer_animation_hint = "draft"
 media_viewer_video_hint = "draft"
 media_viewer_theater = "draft"
 media_viewer_fullscreen = "draft"
@@ -407,7 +408,8 @@ media_viewer_kind_mermaid = "accepted"
 media_viewer_kind_video = "accepted"
 media_video_with_audio = "accepted"
 media_video_no_audio = "accepted"
-media_viewer_kind_markdown = "accepted"
+media_viewer_kind_markdown = "draft"
+media_viewer_kind_markdown_gallery = "draft"
 media_viewer_kind_pdf = "accepted"
 media_viewer_kind_file = "accepted"
 media_viewer_from_pane = "accepted"
@@ -463,6 +465,11 @@ media_lane_notice_preview_failed = "accepted"
 media_lane_notice_preview_timed_out = "accepted"
 media_lane_notice_preview_needs_decoder = "accepted"
 media_lane_notice_preview_needs_sandbox = "draft"
+media_lane_a11y_play_animation = "draft"
+media_lane_a11y_pause_animation = "draft"
+media_lane_notice_animation_loading = "draft"
+media_lane_notice_animation_failed = "draft"
+media_lane_notice_animation_busy = "draft"
 media_lane_a11y_play_video = "accepted"
 media_lane_a11y_pause_video = "accepted"
 media_lane_a11y_mute_video = "accepted"
@@ -1413,7 +1420,9 @@ keys = [
     "media_lane_a11y_next_diagram",
     "media_lane_a11y_next_page",
     "media_lane_a11y_page",
+    "media_lane_a11y_pause_animation",
     "media_lane_a11y_pause_video",
+    "media_lane_a11y_play_animation",
     "media_lane_a11y_play_video",
     "media_lane_a11y_previous",
     "media_lane_a11y_previous_diagram",

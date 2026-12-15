@@ -1007,6 +1007,8 @@ pub(crate) struct PreviewPanel {
     /// the item's generation then: only that request's render is taken, and
     /// the next step counts from its page.
     pub(crate) page: Option<(u64, crate::media::PageAsk)>,
+    /// Pre-play mute preference toggled before a video session is opened.
+    pub(crate) pre_play_muted: bool,
 }
 
 impl PreviewPanel {
@@ -1020,6 +1022,7 @@ impl PreviewPanel {
             notice: None,
             view: kettle_render::MediaViewport::FIT,
             page: None,
+            pre_play_muted: false,
         }
     }
 }
@@ -1045,15 +1048,15 @@ pub(crate) const LANE_RESIZE_PTY_INTERVAL: std::time::Duration =
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LaneDrag {
     pub(crate) pane: u64,
+    pub(crate) item: (u64, u64),
     /// Where the press was, in physical pixels.
     pub(crate) from: (f64, f64),
     /// Where the pointer was at the last pan.
     pub(crate) last: (f64, f64),
     /// Past the threshold: the pointer's motion pans the item.
     pub(crate) panning: bool,
-    /// A press on a playing video's bar: the pointer's motion moves where
-    /// the bar says the video is, and the release opens it there.
-    pub(crate) scrub: bool,
+    /// Fraction of the video selected by a timeline drag, even before playback.
+    pub(crate) scrub: Option<f64>,
 }
 
 /// What a lane says it did, in place of its hint.
@@ -1074,6 +1077,8 @@ pub(crate) enum LaneNotice {
     RenderFailed,
     /// The file changed since the item was rendered.
     Changed,
+    AnimationFailed,
+    AnimationBusy,
     /// A video's silent preview could not be made.
     PreviewFailed,
     /// Its frames did not come within their two seconds.
@@ -1448,7 +1453,7 @@ pub(crate) struct WindowState {
     /// A press on a lane's rendered item, until its release.
     pub(crate) lane_drag: Option<LaneDrag>,
     /// Last click inside a rendered lane/viewer canvas for double-click Fit <-> 200% zoom.
-    pub(crate) lane_last_click: Option<(Instant, u64, f32, f32)>,
+    pub(crate) lane_last_click: Option<(Instant, (u64, u64), f32, f32)>,
     /// A press on a lane's edge, until its release.
     pub(crate) lane_resize: Option<LaneResize>,
     /// The preview lane holding the keyboard (`focus_preview`), if one is.

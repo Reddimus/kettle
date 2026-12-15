@@ -137,6 +137,7 @@ fn preview_menu_copy_names_describe_the_clipboard_content() {
 
     for (kind, expected) in [
         ("image", "Copy image"),
+        ("animation", "Copy image"),
         ("document", "Copy page as image"),
         ("video", "Copy frame"),
         ("source", "Copy source"),
@@ -147,6 +148,9 @@ fn preview_menu_copy_names_describe_the_clipboard_content() {
         lane.document = kind == "document";
         if kind == "document" {
             lane.page = Some((1, 2));
+        }
+        if kind == "animation" {
+            lane.play = Some(P::PauseAnimation);
         }
         if kind == "video" {
             lane.play = Some(P::Play);
@@ -191,6 +195,16 @@ fn preview_menu_copy_names_describe_the_clipboard_content() {
             })
             .collect();
         assert_eq!(copies, [(expected, lane.mode)], "{kind}");
+        if kind == "animation" {
+            assert!(rows.iter().any(|row| matches!(
+                row,
+                ContextMenuItem::Preview {
+                    label: "Pause animation",
+                    action: PreviewMenuAction::Play(P::PauseAnimation),
+                    ..
+                }
+            )));
+        }
         for (index, row) in rows.iter().enumerate() {
             if matches!(row, ContextMenuItem::Separator) {
                 continue;
@@ -259,6 +273,34 @@ fn preview_menu_keeps_supported_actions_when_the_toolbar_overflows() {
         assert!(narrow.copy.is_none(), "{kind} toolbar has overflowed");
         assert_eq!(rows(&lane, &narrow), expected, "{kind}");
     }
+}
+
+#[test]
+fn narrow_viewer_keeps_the_visible_file_action_in_keyboard_order() {
+    let mut lane = super::tests::test_lane_panel();
+    lane.image = None;
+    lane.rect.3 = 420.0;
+    lane.pin_label = Some("Pin".into());
+    lane.copy = false;
+    lane.reload = true;
+    lane.open_outside = true;
+    lane.open_outside_label = Some("Show in Folder".into());
+    let geometry = (120..320)
+        .rev()
+        .find_map(|width| {
+            lane.rect.2 = width as f32;
+            let g = kettle_render::media_lane_geometry(&lane, (8.0, 16.0), (8.0, 16.0))?;
+            (g.open_outside.is_none() && g.open_outside_cta.is_some()).then_some(g)
+        })
+        .expect("the action fits in the body alone");
+    let button = geometry.open_outside_cta.unwrap();
+    assert!(
+        super::lane_interactive_controls(&lane, &geometry).contains(&(
+            3,
+            button,
+            kettle_render::MediaLaneHit::OpenOutside
+        ))
+    );
 }
 
 #[test]
@@ -504,9 +546,39 @@ fn copying_a_paused_video_uses_the_displayed_frame() {
     );
     let frame = super::lane_frame(&clip, &panel, Some(&loading), Some(&playback));
     assert!(frame.is_none(), "a loading silent preview shows the poster");
+    let (mux, panes) = super::tests::title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = super::WindowState::new(1, mux);
+    ws.mux
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .media_shelf
+        .publish(clip, None, &[]);
+    ws.preview_panels.insert(pane, panel);
+    ws.lane_playbacks.insert(pane, playback);
+    assert!(super::current_lane_playback(&ws, pane).is_some());
+    ws.lane_previews.insert(pane, loading);
+    assert!(
+        super::current_lane_playback(&ws, pane).is_none(),
+        "a preview must not seek the paused session"
+    );
+    let clip = ws
+        .mux
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .media_shelf
+        .get_mut(1)
+        .unwrap();
     clip.generation += 1;
-    let frame = super::lane_frame(&clip, &panel, None, Some(&playback));
-    let copied = super::lane_copy_image(&clip, frame).unwrap();
+    let frame = super::lane_frame(
+        clip,
+        &ws.preview_panels[&pane],
+        None,
+        ws.lane_playbacks.get(&pane),
+    );
+    let copied = super::lane_copy_image(clip, frame).unwrap();
     assert_eq!(
         copied.allocation_key(),
         clip.image().unwrap().allocation_key()
@@ -533,6 +605,91 @@ fn copying_a_sheet_frame_copies_only_its_pixels() {
     .unwrap();
     assert_eq!((copied.width, copied.height), (1, 1));
     assert_eq!(copied.rgba.as_slice(), &[4, 4, 4, 255]);
+}
+
+#[test]
+fn paused_animation_keeps_its_frame_and_copies_only_the_poster() {
+    let mut image = item(4, kettle_media::MediaKind::Raster, b"gif");
+    image.animated = true;
+    let now = std::time::Instant::now();
+    let mut preview = crate::media::LanePreview::loading(
+        4,
+        0,
+        7,
+        Default::default(),
+        now,
+        crate::media::PreviewStart::Animation,
+    );
+    let sheet = kettle_core::ImageData::new(2, 1, vec![255; 8]).unwrap();
+    let timing = kettle_media::AnimationFrames {
+        columns: 2,
+        ends_us: vec![100_000, 200_000],
+        plays: 0,
+    };
+    assert!(preview.ready_animation(7, sheet, timing, now));
+    assert!(preview.pause_animation(now + std::time::Duration::from_millis(150)));
+    let panel = crate::window_state::PreviewPanel::new(4);
+    let frame = super::lane_frame(&image, &panel, Some(&preview), None).unwrap();
+    assert_eq!(frame.source, (1, 0, 1, 1));
+    let copied = super::lane_copy_image(&image, Some(frame)).unwrap();
+    assert!(Arc::ptr_eq(&copied.rgba, &image.image().unwrap().rgba));
+}
+
+#[test]
+fn a_preview_reply_must_still_own_its_ticket_and_displayed_item() {
+    let (mux, panes) = super::tests::title_test_tab_mux(1);
+    let pane = panes[0];
+    let mut ws = super::WindowState::new(1, mux);
+    let image = item(4, kettle_media::MediaKind::Raster, b"gif");
+    ws.mux
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .media_shelf
+        .publish(image, None, &[]);
+    ws.preview_panels
+        .insert(pane, crate::window_state::PreviewPanel::new(4));
+    ws.lane_previews.insert(
+        pane,
+        crate::media::LanePreview::loading(
+            4,
+            0,
+            7,
+            Default::default(),
+            std::time::Instant::now(),
+            crate::media::PreviewStart::Animation,
+        ),
+    );
+    let render = crate::media::LaneRender {
+        window: 1,
+        pane,
+        item: 4,
+        generation: 0,
+        preview: Some(7),
+        tile: None,
+        page: None,
+    };
+    assert!(super::preview_pending(&ws, &render, 7));
+    assert!(!super::preview_pending(&ws, &render, 6));
+    ws.mux
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .media_shelf
+        .get_mut(4)
+        .unwrap()
+        .generation = 1;
+    assert!(!super::preview_pending(&ws, &render, 7));
+    ws.mux
+        .panes
+        .get_mut(&pane)
+        .unwrap()
+        .media_shelf
+        .get_mut(4)
+        .unwrap()
+        .generation = 0;
+    ws.preview_panels.get_mut(&pane).unwrap().item = 5;
+    assert!(!super::preview_pending(&ws, &render, 7));
 }
 
 /// A lane offers a silent preview only for a video with a length, shown
@@ -680,9 +837,14 @@ fn the_silent_preview_is_wired() {
     for kept in ["item.pixels", "set_poster", "item.size", "item.video"] {
         assert!(!finish.contains(kept), "a preview touched {kept}");
     }
-    assert!(finish.contains(
-        "preview.waits_on() == Some(ticket) && preview.serves(render.item, render.generation)"
-    ));
+    assert!(finish.contains("preview_pending(window, &render, ticket)"));
+    let failures = body("tell_preview_failures");
+    assert!(
+        failures
+            .find("preview_pending(window, &render, ticket)")
+            .unwrap()
+            < failures.find("lane_previews.remove(&render.pane)").unwrap()
+    );
     assert!(
         finish.contains("lane_render_verdict(pane.media_shelf.items(), &render, &rendered.digest)")
     );
@@ -895,16 +1057,16 @@ fn video_playback_is_wired() {
     );
     let tick = body("tick_lane_playbacks");
     assert!(tick.contains("playback.set_hidden(!visible.contains(pane)); playback.keep();"));
-    assert!(tick.contains("if scrubbing != Some(*pane) { playback.cancel_scrub(); }"));
     assert!(tick.contains("live.then_some(LANE_PLAYBACK_KEEP)"));
     let wait = body("about_to_wait_inner");
     assert!(wait.contains("let lane_playback_wait = self.tick_lane_playbacks(ws, now);"));
     assert!(wait.contains(
         "if let Some(next) = lane_playback_wait { wait = Some(wait.map_or(next, |current| current.min(next))); }"
     ));
-    assert!(
-        body("end_lane_drag").contains("if drag.scrub { self.seek_lane_playback(ws, drag.pane); }")
-    );
+    let press = body("press_preview_lane");
+    assert!(press.contains("!self.ctl_driving && !self.lua_driving"));
+    assert!(!press.contains("open_lane_playback("));
+    assert!(body("end_lane_drag").contains("self.open_lane_playback(ws, drag.pane, at_ms, play);"));
     assert!(body("close_preview").contains("ws.lane_playbacks.remove(&pane);"));
     assert!(
         body("prune_previews").contains("ws.lane_playbacks.retain(|pane, _| live.contains(pane));")
@@ -931,16 +1093,24 @@ fn video_playback_is_wired() {
     assert!(poll.contains(
         "for (pane, at_ms, play) in reopen { self.open_lane_playback(ws, pane, at_ms, play); }"
     ));
-    assert!(open.contains(
-        "if open.audio == kettle_media::AudioRequest::Off && let Some(playback) = ws.lane_playbacks.get_mut(&pane) { playback.play_silently(); }"
-    ));
+    assert!(open.contains("playback.opening_audio(open.audio);"));
     assert!(body("lane_play_open").contains("audio: if apple_reads(info.container) {"));
     // ui_geometry's playback carries it (keys are blanked as strings).
     assert!(flat.contains(": panel.frame.is_some(), : sound, });"));
     assert!(flat.contains("let sound = playback.sound().map(playback_sound_name);"));
     assert!(body("lane_play_open").contains(
-        "ws.lane_playbacks .get(&pane) .filter(|playback| playback.serves(item.id, item.generation)) .map_or( kettle_media::AudioRequest::On, crate::media::LanePlayback::audio_request, )"
+        "ws.lane_playbacks .get(&pane) .filter(|playback| playback.serves(item.id, item.generation)) .map_or( if panel.pre_play_muted { kettle_media::AudioRequest::Muted } else { kettle_media::AudioRequest::On }, crate::media::LanePlayback::audio_request, )"
     ));
+    // Pre-play mute also refuses script/ctl unmute before mutating pre_play_muted.
+    let pre_refused = sound
+        .find("if panel.pre_play_muted && (self.ctl_driving || self.lua_driving) { return; }")
+        .expect("pre-play mute blocks script/ctl unmute");
+    assert!(
+        pre_refused
+            < sound
+                .find("panel.pre_play_muted = !panel.pre_play_muted;")
+                .unwrap()
+    );
     assert!(flat.contains(
         "Action::PreviewPlay => { if let Some(pane) = ws.mux.active_focus() && ws.preview_panels.contains_key(&pane) { self.toggle_lane_preview(ws, pane); } }"
     ));
@@ -1781,7 +1951,7 @@ fn the_wheel_and_a_pinch_pan_or_zoom_a_rendered_item() {
 #[test]
 fn lane_gestures_are_wired() {
     let src = super::production_source();
-    let flat = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = src.split_whitespace().collect::<String>();
     for needle in [
         "if self.lane_takes_wheel(ws) { ws.wheel.reset(); self.wheel_over_lane(ws, &delta); return; }",
         "if self.lane_takes_wheel(ws) { ws.wheel.reset(); self.wheel_over_lane( ws, &winit::event::MouseScrollDelta::LineDelta(0.0, notches as f32), ); return true; }",
@@ -1810,10 +1980,13 @@ fn lane_gestures_are_wired() {
         "if (ws.lane_drag.is_some() || ws.lane_resize.is_some()) && (ws.context_menu.is_some() || self.non_search_modal_open(ws)) { ws.lane_drag = None; self.end_lane_resize(ws); }",
         "if let Some(sgr) = extra_mouse_sgr(button) { // Any press ends a lane's drag or edge drag, as below. self.end_lane_resize(ws); ws.lane_drag = None;",
         "if let Some(next) = lane_resize_wait { wait = Some(wait.map_or(next, |current| current.min(next))); }",
-        "if ws.context_menu.is_some() || self.non_search_modal_open(ws) { ws.lane_drag = None; return false; }",
-        "if hit == Some(kettle_render::MediaLaneHit::Inside) && let Some(geometry) = geometry && geometry.fit.is_some() && rect_contains(geometry.content, x, y)",
+        "if ws.context_menu.is_some() || self.non_search_modal_open(ws) || preview_item(ws, drag.pane).is_none_or(|item| (item.id, item.generation) != drag.item) { ws.lane_drag = None; return false; }",
+        "if hit == Some(kettle_render::MediaLaneHit::Inside) && let Some(item) = key && let Some(geometry) = geometry && geometry.fit.is_some() && rect_contains(geometry.content, x, y)",
     ] {
-        assert!(flat.contains(needle), "{needle}");
+        assert!(
+            flat.contains(&needle.split_whitespace().collect::<String>()),
+            "{needle}"
+        );
     }
 }
 
@@ -2628,10 +2801,11 @@ fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open
     ws.native_pointer = Some(PhysicalPosition::new(240.0, 180.0));
     ws.lane_drag = Some(LaneDrag {
         pane: 7,
+        item: (1, 0),
         from: (200.0, 180.0),
         last: (240.0, 180.0),
         panning: false,
-        scrub: true,
+        scrub: Some(0.5),
     });
     let panel = kettle_render::MediaLanePanel {
         pin_label: Some("Pin".into()),
@@ -2651,6 +2825,7 @@ fn media_overlay_interaction_preserves_viewer_pointer_and_scrub_with_search_open
         status: String::new(),
         canvas: kettle_render::MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: kettle_render::MediaLaneMode::Rendered,
         source: None,
         copy: false,

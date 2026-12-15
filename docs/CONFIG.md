@@ -1111,32 +1111,44 @@ beside the terminal, marked by a short grip, to give it more or less of the
 pane: the terminal keeps its 20 columns and 5 rows and the lane its least,
 and the program in the pane sees its new size as you drag. The lane's header browses
 the shelf (`‹`/`›`), opens the item outside (`↗`), collapses or expands the
-lane (`▾`/`▴`) and closes it (`×`). For an SVG or a Mermaid diagram it also
+lane (`▾`/`▴`) and closes it (`×`). For SVG, Mermaid and Markdown it also
 shows the source the item was rendered from (`≡`, and `▣` back to the
 picture), a row per line, with tabs expanded and characters that would
 reorder or hide text shown as `�`; the wheel scrolls the source, and a
 sideways swipe, or the wheel with Shift held, scrolls it sideways. The
 picture zooms with `−` and `+`, a pinch, or the wheel with Cmd held on
 macOS and Ctrl elsewhere, at the pointer, from an eighth of its fit to 32
-times it; the wheel or a drag pans it, and `⤢` shows it fitted again.
+times it. Drag or scroll to pan. Double-click a picture to zoom to 200% at the
+pointer or return to fit. `⤢` also fits the picture.
 Zoomed past the pixels the lane holds, the picture sharpens a moment after
 it stops moving: the part in view is drawn again at the size shown (a
 raster up to its own pixels), read from its file again only when you
 zoomed or panned it yourself, and not at all once the file changed.
-`◐` puts the picture on the next background: the pane's, white,
-then a checkerboard; a diagram is drawn again for it, as its colors follow
-the background, from the same source, and if the file changed since, the
-lane says so and keeps the picture as it was. `⧉` copies the picture, or the
+`◐` cycles through the pane background, white, dark (images and SVGs)
+and a checkerboard. Transparent SVG line art starts on a contrasting
+background. Diagrams redraw from the same source to match the background.
+If the file changed, the lane warns you and keeps the original picture. `⧉` copies the picture, or the
 source while the source shows, exactly as it was read. An item read from a
 file has `↻`, which reads the file again and shows what it holds now, in the
-same place on the shelf. A gallery (the Mermaid diagrams of a Markdown file,
-or several diagrams copied together) shows one diagram at a time, its place
-at the end of the detail line between `‹` and `›`, which show the one
-before or after; another diagram is drawn from the gallery as it was read,
-never the file again, on the background you chose, replaces the one shown
-only once it is ready (the place shows the one asked for meanwhile), starts
-fitted and its source from the top, and stays put if it cannot be drawn.
-`↻` reads a Markdown file's gallery again at the diagram shown. Where the header is too narrow, these give way,
+same place on the shelf.
+
+GIF, APNG and animated WebP start as still images. Use **Play animation**,
+`Space` or `K` in the focused viewer to play or pause. Hiding the viewer
+pauses playback until you resume. You can zoom and pan while it plays.
+Copy uses the original still. Up to two animations can play at once.
+Clips that exceed 120 frames, 67,108,864 decoded pixels or two seconds of
+preparation stay still. Longer clips may play at lower resolution.
+
+Markdown previews show text, tables, code and embedded Mermaid diagrams on
+up to 32 pages. Files containing just headings and diagrams open as a gallery.
+If the [layout limits](MEDIA-PROTOCOL.md#rendering-a-job) are exceeded and the
+file has Mermaid diagrams, the viewer labels the gallery **diagrams only**.
+Use `‹` and `›` on the detail line to turn a page or step through a gallery,
+including diagrams copied together. Kettle draws each page from the same
+Markdown snapshot and keeps the previous image until the new one is ready.
+`↻` reloads the file at the page or diagram shown.
+
+Where the header is too narrow, these give way,
 open outside first, then zoom out, zoom in and fit, copy, browsing, the
 background and the source, and reload last. Each of these buttons takes a
 press anywhere in a target at least 24 by 24 points. Where the lane has the
@@ -1157,8 +1169,7 @@ The command palette lists it as "Open media shelf". On macOS its default
 chord is `Ctrl+Shift+Cmd+I`; elsewhere it has no default binding.
 `preview_link` (`preview-link`) is quick select for previews: it labels the
 image (PNG, JPEG, WebP, BMP, GIF, TIFF, HEIF, AVIF), SVG, Mermaid (`.mmd`,
-`.mermaid`), Markdown (`.md`, `.markdown`, whose Mermaid diagrams are a
-gallery), PDF and video files the focused pane names, by their extension, as a
+`.mermaid`), Markdown (`.md`, `.markdown`), PDF and video files the focused pane names, by their extension, as a
 whole path (not on Windows, where path hints are never resolved) or a local
 `file://` link.
 Type a label to render that file in the configured preview presentation,
@@ -1215,8 +1226,8 @@ copy whose path would not last, or a clipboard Kettle could not reach. `preview_
 `preview_previous` and `close_preview` browse and close the focused pane's
 lane as its `›`, `‹` and `×` do ("Next preview", "Previous preview" and
 "Close media preview" in the palette), `preview_next_page` and
-`preview_previous_page` show the next or previous page of a PDF or of a
-gallery (a Markdown file's Mermaid diagrams, or several copied together) as
+`preview_previous_page` show the next or previous page of a PDF, Markdown
+document or diagram gallery as
 the `›` and `‹` on its detail line, PageDown and PageUp do ("Next page in
 preview" and "Previous page in preview"; `preview_next_diagram` and
 `preview_previous_diagram`, their first names, still bind), and `preview_source`,
@@ -1231,12 +1242,12 @@ request or a Lua script's action. `video_play` ("Play or pause the video") works
 the lane's `▶` and `‖` do: the video plays in the lane, with its sound, from
 where it stands, and pauses; it too never starts while Kettle handles a
 control request or a Lua script's action. `video_mute` ("Mute or unmute the
-video") works as the lane's `♪` does, once the video's sound can play: it
-mutes the sound, and lets it be heard again, the video playing on; a control
-request or a Lua script's action may mute it, but never unmute it. `focus_preview` ("Focus preview") gives the focused pane's expanded
+video") works like the sound button, including before playback starts.
+A control client or Lua script may mute a video, but never unmute it. Hover
+over the timeline to see the time. Click or drag to seek on release. `focus_preview` ("Focus preview") gives the focused pane's expanded
 lane the keyboard, and its footer says "Keyboard: preview": the arrows move
 the picture (or scroll a source), Page Up and Page Down show the previous
-and next page of a PDF or gallery, Home and End (or `g` and `G` with
+and next page of a PDF, Markdown document or gallery, Home and End (or `g` and `G` with
 `vim-menu-nav`) its first and last, `+` and
 `-` zoom, `0` fits it (or shows a source
 from its start), `c` copies, Space or `k` plays or pauses a video (or stops its

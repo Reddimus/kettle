@@ -342,6 +342,14 @@ impl App {
                 if !self.pointer_modal_open(ws) {
                     ws.link_hover_key = Some(current_links_scan_key(ws));
                 }
+                if matches!(
+                    ws.lane_control_hover,
+                    Some((_, kettle_render::MediaLaneHit::Scrub))
+                ) && ws.native_pointer.is_some_and(|last| position.x != last.x)
+                    && let Some(window) = &ws.window
+                {
+                    window.request_redraw();
+                }
                 ws.cursor = position;
                 ws.native_pointer = Some(position);
                 self.track_toast_press(ws);

@@ -134,16 +134,17 @@ Enable **Settings → Agents → Agent previews**, then follow the setup for
 [Codex](docs/AGENT.md#kettle-defines-it-for-you), or [agy on macOS](docs/AGENT.md#agys-native-plugin).
 
 From any shell or script, run `kettle show plot.png` to place an image, diagram,
-PDF, or video on the pane's media shelf, or `kettle show --inline plot.png` to
-embed a preview card directly beneath your command. Click any card to inspect
-it, press `Esc` to close, or **Pin** it beside the terminal.
+Markdown document, PDF, or video on the pane's media shelf, or run
+`kettle show --inline plot.png` to embed a preview card beneath your command.
+Click any card to inspect it, press `Esc` to close, or **Pin** it beside the terminal. Press `K` to
+play or pause video and short GIF, APNG or WebP animations.
 
 ```mermaid
 flowchart LR
     accTitle: How agent previews reach the screen
     accDescr: An agent or shell calls kettle show, the opt-in control server passes it to a sandboxed media worker, and the result appears beside the terminal.
     caller["Coding agent or shell<br/>Claude Code · Codex · agy · scripts"] -->|"kettle show / mcp / ctl"| ipc["Local IPC control server<br/>(opt-in, user-private socket)"]
-    ipc --> worker["Sandboxed kettle-media-worker<br/>Seatbelt (macOS) · Landlock + seccomp (Linux)<br/>Images · SVG · Mermaid · PDF · Video"]
+    ipc --> worker["Sandboxed kettle-media-worker<br/>Seatbelt (macOS) · Landlock + seccomp (Linux)<br/>Images · SVG · Mermaid · Markdown · PDF · Video"]
     worker -->|"Bounded RGBA frames"| view["Pane shelf · Inline card<br/>Centered viewer · Pinned side lane"]
 ```
 

@@ -74,14 +74,44 @@ fn caption_kind(kind: super::ItemKind) -> &'static str {
     }
 }
 
-/// Backdrop behind transparent pixels on an inline card: white for SVGs,
-/// checkerboard for rasters containing transparent pixels, theme otherwise.
+// A dense card with contrasting ink supplies its own background. A silhouette
+// still needs a contrasting matte, however much of the image it fills.
+pub(super) fn svg_default_canvas(image: &kettle_core::ImageData) -> kettle_render::MediaCanvas {
+    use kettle_render::MediaCanvas;
+    let pixels = image.rgba.as_slice().as_chunks::<4>().0;
+    let mut opaque = 0usize;
+    let mut visible = 0u64;
+    let mut luma = 0u64;
+    let (mut darkest, mut lightest) = (255_000, 0);
+    for &[r, g, b, a] in pixels {
+        opaque += usize::from(a >= 240);
+        if a >= 32 {
+            visible += 1;
+            let level = 213 * u64::from(r) + 715 * u64::from(g) + 72 * u64::from(b);
+            luma += level;
+            darkest = darkest.min(level);
+            lightest = lightest.max(level);
+        }
+    }
+    if opaque == pixels.len() {
+        MediaCanvas::White
+    } else if opaque * 2 >= pixels.len() && lightest >= darkest + 80_000 {
+        MediaCanvas::Theme
+    } else if visible > 0 && luma >= visible * 140_000 {
+        MediaCanvas::Dark
+    } else {
+        MediaCanvas::White
+    }
+}
+
+/// Backdrop behind transparent pixels on an inline card: adaptive canvas for
+/// SVGs, checkerboard for rasters containing transparent pixels, theme otherwise.
 pub(crate) fn inline_card_canvas(
     kind: super::ItemKind,
     image: &kettle_core::ImageData,
 ) -> kettle_render::MediaCanvas {
     match kind {
-        super::ItemKind::Media(kettle_media::MediaKind::Svg) => kettle_render::MediaCanvas::White,
+        super::ItemKind::Media(kettle_media::MediaKind::Svg) => svg_default_canvas(image),
         super::ItemKind::Media(kettle_media::MediaKind::Raster)
             if image
                 .rgba
@@ -125,6 +155,12 @@ pub(crate) fn card_caption(
             caption_kind(kind),
             kettle_render::duration_label(ms)
         ),
+        (None, None)
+            if kind == super::ItemKind::Media(kettle_media::MediaKind::Markdown)
+                && page.is_none() =>
+        {
+            format!("markdown diagrams only {width}x{height}")
+        }
         (None, None) => format!("{} {width}x{height}", caption_kind(kind)),
     };
     if let Some(page) = page.filter(|page| page.count > 1) {
@@ -432,6 +468,10 @@ mod tests {
             "clip.webm - video 1280x720 0:12",
             "a video's own size and length"
         );
+        assert_eq!(
+            card_caption(None, MediaKind::Markdown, (640, 480), None, None, 80),
+            "markdown diagrams only 640x480"
+        );
         // A document of several pages says which page of how many; one
         // page says nothing more.
         let page = |index, count| Some(kettle_media::PageOf { index, count });
@@ -540,5 +580,41 @@ mod tests {
         );
         assert_eq!(caption_name(&forged), "abcdefg");
         assert!(caption_name(&"é".repeat(400)).len() <= MAX_CAPTION_BYTES);
+    }
+
+    #[test]
+    fn svg_default_canvas_keeps_ink_visible_on_any_theme() {
+        use kettle_render::MediaCanvas;
+        let img = |rgba| kettle_core::ImageData::new(4, 4, rgba).unwrap();
+        // Rounded dark card: transparent corners, >=50% opaque dark interior.
+        let mut rounded = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..4 {
+                let corner = (x == 0 || x == 3) && (y == 0 || y == 3);
+                if !corner {
+                    let i = (y * 4 + x) * 4;
+                    rounded[i..i + 4].copy_from_slice(&[24, 28, 38, 255]);
+                }
+            }
+        }
+        let mut silhouette = rounded.clone();
+        for pixel in silhouette.as_chunks_mut::<4>().0 {
+            pixel[..3].fill(0);
+        }
+        rounded[20..24].copy_from_slice(&[240, 245, 255, 255]);
+        assert_eq!(svg_default_canvas(&img(rounded)), MediaCanvas::Theme);
+        assert_eq!(svg_default_canvas(&img(silhouette)), MediaCanvas::White);
+        // Dark line art on transparent background keeps white paper.
+        let mut line_art = vec![0u8; 4 * 4 * 4];
+        for i in 0..4 {
+            line_art[i * 4..i * 4 + 4].copy_from_slice(&[20, 20, 20, 255]);
+        }
+        assert_eq!(svg_default_canvas(&img(line_art)), MediaCanvas::White);
+        // White strokes disappear on a light theme or white paper.
+        let mut white_art = vec![0u8; 4 * 4 * 4];
+        for i in 0..4 {
+            white_art[i * 4..i * 4 + 4].copy_from_slice(&[240, 240, 245, 255]);
+        }
+        assert_eq!(svg_default_canvas(&img(white_art)), MediaCanvas::Dark);
     }
 }

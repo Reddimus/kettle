@@ -285,8 +285,18 @@ fn well_formed_extended_webp_still_renders() {
         let (rendered, _) = measured(bytes, 2, 2);
         let rendered = rendered.unwrap();
         assert_eq!((rendered.width, rendered.height), (2, 2));
+        assert!(rendered.animation.is_none());
         assert!(rendered.rgba.chunks(4).all(|pixel| pixel[3] == 255));
     }
+}
+
+#[test]
+fn animation_charges_each_full_canvas_before_allocating() {
+    let mut chunks = vec![vp8x(0x02, 4096, 4096), anim()];
+    chunks.extend(vec![anmf(2, 2, &[vp8(2, 2)]); 5]);
+    let (result, largest) = measured_as(JobKind::Animation, riff(&chunks), 1, 1);
+    assert_eq!(result.unwrap_err(), FailureCode::RenderResource);
+    assert!(largest < SMALL, "allocated {largest} bytes");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! The entry points for fuzzing what the worker renders from untrusted
-//! bytes: a raster, an SVG, a Mermaid diagram, a Markdown gallery, a PDF
+//! bytes: a raster, an SVG, a Mermaid diagram, a Markdown document, a PDF
 //! page, or bytes the worker classifies itself. Each case is a job the parent could send,
 //! rendered into a small box. It must not panic outside a guarded library
 //! call (whose panic the renderer answers with a fixed failure, as the
@@ -16,7 +16,7 @@ use kettle_media::{
 };
 
 /// What a case's first byte picks.
-const KINDS: [JobKind; 8] = [
+const KINDS: [JobKind; 9] = [
     JobKind::Auto,
     JobKind::Raster,
     JobKind::Svg,
@@ -36,6 +36,7 @@ const KINDS: [JobKind; 8] = [
         mtime_seconds: 1_700_000_000,
         mtime_nanos: 0,
     }),
+    JobKind::Animation,
 ];
 /// The PDF pages a `pdf` case's first byte picks among.
 const PDF_PAGES: u32 = 4;
@@ -123,7 +124,9 @@ fn check(kind: JobKind, bytes: &[u8]) {
         return;
     };
     let asked = match kind {
-        JobKind::Raster | JobKind::CachedThumbnail(_) => Some(MediaKind::Raster),
+        JobKind::Raster | JobKind::Animation | JobKind::CachedThumbnail(_) => {
+            Some(MediaKind::Raster)
+        }
         JobKind::Svg => Some(MediaKind::Svg),
         JobKind::Mermaid => Some(MediaKind::Mermaid),
         JobKind::MarkdownDiagrams { .. } => Some(MediaKind::Markdown),
@@ -137,11 +140,16 @@ fn check(kind: JobKind, bytes: &[u8]) {
     if let Err(error) = rendered.validate_as(made) {
         panic!("a {made:?} render the parent refuses: {error:?}");
     }
+    let (width, height) = match (&rendered.animation, kind) {
+        (Some(kettle_media::Animation::Frames(frames)), JobKind::Animation) => {
+            frames.tile(rendered.width, rendered.height).unwrap()
+        }
+        (_, JobKind::Animation) => panic!("animation without frames"),
+        _ => (rendered.width, rendered.height),
+    };
     assert!(
-        rendered.width <= EDGE && rendered.height <= EDGE,
-        "a {made:?} render of {}x{} for a {EDGE} box",
-        rendered.width,
-        rendered.height
+        width <= EDGE && height <= EDGE,
+        "a {made:?} render of {width}x{height} for a {EDGE} box"
     );
     let reply = match kind {
         JobKind::Auto => Frame::DetectedRendered {
@@ -197,6 +205,7 @@ mod tests {
         const PDF: usize = 5;
         const VIDEO_STILLS: usize = 6;
         const THUMBNAIL: usize = 7;
+        const ANIMATION: usize = 8;
         let mut seeds = Vec::new();
         for format in [
             ImageFormat::Png,
@@ -214,7 +223,7 @@ mod tests {
             seeds_for(kinds, &picture(format, 12, 8), &mut seeds);
         }
         seeds_for(
-            &[VIDEO_STILLS],
+            &[VIDEO_STILLS, ANIMATION],
             include_bytes!("../tests/fixtures/stills/anim.webp"),
             &mut seeds,
         );

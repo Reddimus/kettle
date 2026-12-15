@@ -20,7 +20,7 @@ flowchart LR
     end
     subgraph worker["kettle-media-worker process, one job"]
         hold["Hold the files<br/>the job names"] --> confine["kettle-media-native sandbox<br/>Landlock + seccomp, or Seatbelt"]
-        confine --> render["kettle-media-render<br/>raster, SVG, Mermaid,<br/>PDF, video stills"]
+        confine --> render["kettle-media-render<br/>raster, animation, SVG,<br/>Mermaid, Markdown, PDF, video stills"]
     end
     client -->|"Hello, then Job"| hold
     render -->|"Rendered: RGBA and digest"| client
@@ -104,8 +104,9 @@ the preview account and shared by the queue, the lane and the shelf; a push
 whose bytes do not fit is refused. A file is kept as its path and the
 authorization it was read under. A `ShelfKey` is the key a `show` named or a
 file's native path, so two paths that print alike never replace each other. A
-Markdown gallery keeps every page (`media::Gallery`), and paging asks the
-worker for one page at a time under a ticket of its own.
+Markdown document keeps one charged snapshot for paging and zoom. A diagram
+gallery keeps its individual sources (`media::Gallery`). Paging asks the worker
+for one page at a time under a ticket of its own. Reload reads the file again.
 
 A lane is the pane's preview area. `pane_partition` divides each split leaf
 into its titlebar, terminal and lane; everything about a terminal (PTY sizes,
@@ -166,6 +167,20 @@ the pointer. A press counts only on a card that has been in place for
 clicked by accident. The one-time cards tip (`media::CardsTip`) is recorded by
 creating `ui-tips.json` with `kettle_state::atomic_create_new`, so of two
 Kettles only the first shows it.
+
+## Animated images
+
+The worker identifies animated rasters while reading the poster. A user
+gesture requests the complete sequence from the same bytes or authorized
+file. The worker composites frames and preserves alpha in a [bounded sheet](../MEDIA-PROTOCOL.md#wire-version-10). The lane checks
+its ticket, displayed item, generation and digest before accepting it.
+
+Two sheets can be loading or held across all windows. Hidden or stale
+previews yield first, then the least recently viewed paused one. Pixels
+and timing data share the preview budget. A failed upload returns to the
+poster. A monotonic clock finds the current frame by binary search and
+changes the texture coordinates at most 60 times per second. Paused and
+hidden animations schedule no frame wakes.
 
 ## Video preview and playback
 

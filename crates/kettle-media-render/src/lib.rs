@@ -5,10 +5,10 @@
 //! nothing here trusts those to be the only bound, so every size is checked
 //! before the work it would cost.
 //!
-//! Raster, SVG, Mermaid, Markdown diagram gallery and PDF page jobs are
+//! Raster, SVG, Mermaid, Markdown and PDF page jobs are
 //! rendered, and Auto jobs, which are classified by their bytes as one of
-//! those. A stills
-//! job's animation (GIF, APNG, WebP) is decoded and laid out here; a video's
+//! those. GIF, APNG and animated WebP play from a raster sheet or supply
+//! sampled video stills. A video's
 //! frames come from a decoder the worker holds, which this lays out
 //! ([`stills`]). A video's cached thumbnail renders as a raster once it is
 //! shown to be that video's (`thumbnail`). VideoProbe answers
@@ -126,6 +126,10 @@ pub fn render_with(
                 on_kind(MediaKind::Raster);
                 raster::render(job).map(|rendered| (MediaKind::Raster, rendered))
             }
+            JobKind::Animation => {
+                on_kind(MediaKind::Raster);
+                animation::render(job).map(|rendered| (MediaKind::Raster, rendered))
+            }
             JobKind::Svg => {
                 on_kind(MediaKind::Svg);
                 svg::render(job).map(|rendered| (MediaKind::Svg, rendered))
@@ -172,6 +176,7 @@ mod tests {
         ("container.rs", include_str!("container.rs")),
         ("lib.rs", include_str!("lib.rs")),
         ("markdown.rs", include_str!("markdown.rs")),
+        ("markdown/layout.rs", include_str!("markdown/layout.rs")),
         ("mermaid.rs", include_str!("mermaid.rs")),
         ("mermaid/contrast.rs", include_str!("mermaid/contrast.rs")),
         ("pdf.rs", include_str!("pdf.rs")),

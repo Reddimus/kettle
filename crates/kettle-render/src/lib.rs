@@ -835,6 +835,7 @@ pub struct Renderer {
     /// drawn above the terminal and below every overlay.
     lane_quads: QuadLayer,
     lane_img: Option<ImageLayer>,
+    animation_slots: Vec<(u64, bool, usize)>,
     lane_text_renderer: TextRenderer,
     /// Each lane's text, by pane, kept while its lane shows.
     lane_texts: std::collections::HashMap<u64, media_lane::LaneText>,
@@ -4720,6 +4721,7 @@ impl Renderer {
         let mut viewer_bg_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
         let mut viewer_q: Vec<QuadInstance> = Vec::new();
         let mut viewer_items: Vec<imgpipe::ImageItem> = Vec::new();
+        self.animation_slots.clear();
         let mut viewer_transport_surfaces: Vec<rounded_surface::RoundedSurface> = Vec::new();
         let mut viewer_areas: Vec<TextArea> = Vec::new();
         // Inside the pane's focus border, as the terminal's backdrop is.
@@ -4960,6 +4962,51 @@ impl Renderer {
                     params: [thick * 0.5, 0.0, 0.0, 0.0],
                 });
             }
+            if let Some((cx, cy, cw_cta, ch_cta)) = geometry.open_outside_cta
+                && let Some(text) = self.lane_texts.get(&lane.pane)
+            {
+                let cta_fill = if hovered == Some(MediaLaneHit::OpenOutside) {
+                    media_transport::hover_fill(palette.divider, palette.label)
+                } else {
+                    palette.divider
+                };
+                let cta_radius = (6.0 * self.scale).min(cw_cta * 0.35).min(ch_cta * 0.45);
+                surfaces_out.push(rounded_surface::RoundedSurface {
+                    pos: [cx, cy],
+                    size: [cw_cta, ch_cta],
+                    fill: rgba(cta_fill, 1.0),
+                    stroke: rgba(palette.border, 1.0),
+                    params: [cta_radius, border_w, 0.0, 0.0],
+                });
+                let icon_w = (36.0 * self.scale).round();
+                let icon_h = (44.0 * self.scale).round();
+                let status = text.status_rect(&geometry, self.metrics.line_height);
+                let icon_y = (status.1 - 8.0 * self.scale - icon_h).round();
+                if icon_y >= geometry.image_area.1 + (8.0 * self.scale) {
+                    let icon_x =
+                        (geometry.image_area.0 + (geometry.image_area.2 - icon_w) * 0.5).round();
+                    let icon_r = (5.0 * self.scale).round();
+                    surfaces_out.push(rounded_surface::RoundedSurface {
+                        pos: [icon_x, icon_y],
+                        size: [icon_w, icon_h],
+                        fill: rgba(palette.divider, 0.55),
+                        stroke: rgba(palette.border, 1.0),
+                        params: [icon_r, border_w, 0.0, 0.0],
+                    });
+                    let bar_h = (2.0 * self.scale).round().max(1.5);
+                    let bar_pad = (8.0 * self.scale).round();
+                    for (row, frac) in [(0.36_f32, 0.58_f32), (0.54, 0.78), (0.72, 0.66)] {
+                        let bar_w = ((icon_w - 2.0 * bar_pad) * frac).max(4.0);
+                        surfaces_out.push(rounded_surface::RoundedSurface {
+                            pos: [icon_x + bar_pad, (icon_y + icon_h * row).round()],
+                            size: [bar_w, bar_h],
+                            fill: rgba(palette.description, 0.75),
+                            stroke: [0.0; 4],
+                            params: [bar_h * 0.5, 0.0, 0.0, 0.0],
+                        });
+                    }
+                }
+            }
             // A zoomed image reaches past the content, which clips it; its
             // canvas is drawn behind the part that shows. A preview's frame
             // is part of its sheet, in the item's place.
@@ -4977,6 +5024,9 @@ impl Renderer {
                     }
                     MediaCanvas::White => {
                         q_out.push(rect(ix, iy, iw, ih, Rgb::new(255, 255, 255), 1.0));
+                    }
+                    MediaCanvas::Dark => {
+                        q_out.push(rect(ix, iy, iw, ih, media_lane::DARK_MATTE, 1.0))
                     }
                     MediaCanvas::Checker => {
                         q_out.push(rect(ix, iy, iw, ih, Rgb::new(0xee, 0xee, 0xee), 1.0));
@@ -4999,6 +5049,10 @@ impl Renderer {
                     width: width as f32,
                     height: height as f32,
                 });
+                if lane.frame.is_some() && lane.play.is_some_and(MediaLanePlay::is_animation) {
+                    self.animation_slots
+                        .push((lane.pane, is_centered_viewer, items_out.len()));
+                }
                 items_out.push(imgpipe::ImageItem::placement(
                     [rect.0, rect.1, rect.2, rect.3],
                     pixels.clone(),
@@ -6933,6 +6987,7 @@ impl Renderer {
             self.media_receipt_title_text.hash(&mut h);
             self.media_receipt_detail_text.hash(&mut h);
             prepared_text_areas_damage_key(&lane_areas).hash(&mut h);
+            prepared_text_areas_damage_key(&viewer_areas).hash(&mut h);
             // Retained like the receipt's: a buffer keeps its address when
             // the viewer moves to another item, so hash what it shows.
             for lane in &overlay.media_lanes {

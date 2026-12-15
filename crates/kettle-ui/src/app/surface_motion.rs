@@ -630,6 +630,7 @@ mod tests {
             status: String::new(),
             canvas: kettle_render::MediaCanvas::Theme,
             open_outside: false,
+            open_outside_label: None,
             mode: kettle_render::MediaLaneMode::Rendered,
             source: None,
             copy: false,

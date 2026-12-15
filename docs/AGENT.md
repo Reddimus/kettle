@@ -374,10 +374,12 @@ Fields include:
   viewer, its controls, focus, modal state and `presentation`: `pane`,
   `theater` or `fullscreen`), and `preview_lanes` (pane, rect, `expanded`,
   `strip` or `badge`, and for a lane with an item its `mode` (`rendered` or
-  `source`), `canvas` (`theme`, `white` or `checker`), `zoom` (relative to
+  `source`), `canvas` (`theme`, `white`, `dark` or `checker`), `zoom` (relative to
   fit), `content` and `image` rects, `sharp` (where sharper pixels are drawn,
   or null), `edge` (the resize strip, or null), `keyboard` (`preview` or
-  `terminal`) and named `controls`). Video adds `transport`, `timeline`,
+  `terminal`) and named `controls`). Animated images report `animation`
+  (`poster`, `loading`, `playing` or `paused`). Only the user can start or
+  resume them. Video adds `transport`, `timeline`,
   `time_label`, `hovered_control` (lit only by the real pointer), `scrubbing`
   and `controls.scrubber`, and while a video plays, pauses or stops its
   `playback`: `state` (`playing`, `paused` or `stopped`), `position_ms`,
@@ -529,9 +531,9 @@ registry entries from a walk of at most 8,192 directory entries.
 
 ### Showing media
 
-`show` puts an image, SVG, Mermaid diagram, Markdown diagram gallery (a Markdown
-file's Mermaid diagrams, paged), PDF page or video on the media shelf of the
-pane its caller runs in. A video shows as its poster (the middle frame) and
+`show` puts an image, SVG, Mermaid diagram, Markdown document, PDF page or
+video on the media shelf of the caller's pane. Markdown can include headings,
+lists, tables, code blocks and embedded Mermaid diagrams. A video shows as its poster (the middle frame) and
 plays only when the user plays it. `show` needs only Display, so
 `agent-display` is enough; it grants no reads or mutations.
 
@@ -550,16 +552,17 @@ not read itself.
 | Source | Rendered as |
 |---|---|
 | `svg`: SVG text, at most 2 MiB | SVG |
-| `image_b64`: standard base64 bytes, at most 32 MiB decoded | whatever the media worker finds the bytes to be: raster, SVG, PDF, a Markdown gallery, or text that parses as a Mermaid diagram |
+| `image_b64`: standard base64 bytes, at most 32 MiB decoded | whatever the media worker finds the bytes to be: raster, SVG, PDF, a Markdown document, or text that parses as a Mermaid diagram |
 | `mermaid`: Mermaid text, at most 64 KiB | Mermaid |
-| `path` + `dev` + `ino`: an absolute path (at most 4 KiB) and the device and inode the caller saw | whatever the worker finds in the file it opens, Mermaid with `kind: "mermaid"`, with `markdown_index` that page of its Markdown gallery, or with `page_index` that page of a PDF; another file at that path is refused |
+| `path` + `dev` + `ino`: an absolute path (at most 4 KiB) and the device and inode the caller saw | whatever the worker finds in the file it opens, Mermaid with `kind: "mermaid"`, with `markdown_index` that page of its Markdown document or diagram gallery, or with `page_index` that page of a PDF; another file at that path is refused |
 
 The whole request must fit the 1 MiB request line, so larger media goes by
 path. A file's name decides nothing; only `mermaid`, or `kind: "mermaid"` on a
 path, renders as Mermaid. `markdown_index` (0 to 31) and `page_index` (from 0)
 take only a path; a page past the end is `index_out_of_range`, and
-`page_index` on a non-PDF is `unsupported_media`. A PDF's result adds `page:
-{index, count}`. A `pane` param is honored only for full control, for a caller
+`page_index` on a non-PDF is `unsupported_media`. PDF and paginated Markdown
+results add `page: {index, count}`. A `markdown` result without `page` shows
+diagrams only. A `pane` param is honored only for full control, for a caller
 Kettle cannot place.
 
 **Where it goes.** To the pane whose own child process is the caller's nearest
@@ -645,7 +648,7 @@ only the real pointer resting on a lane loops its silent preview.
 (`hint_mode`) labels cards too.
 
 **Reports.** `list_panes` gives each pane's `media_shelf`: item, generation,
-title, kind (the `show` result's word; a gallery is `markdown`), size,
+title, kind (the `show` result's word; both kinds of Markdown are `markdown`), size,
 warnings, `verified`, `from_user`, the `sender` of an unverified item
 (`executable`, `pid`, `signer`, null when unknown), and whether its pixels are
 `held`, `released`, or `none` for a file shown as itself (which adds `file`).

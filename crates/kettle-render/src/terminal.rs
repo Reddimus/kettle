@@ -694,6 +694,23 @@ pub(crate) fn cursor_glyph_damage_key(
 }
 
 impl Renderer {
+    /// Panes whose animation frame could not be uploaded in the last draw.
+    pub fn failed_animation_panes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.animation_slots
+            .iter()
+            .filter_map(|&(pane, viewer, slot)| {
+                let layer = if viewer {
+                    &self.viewer_img
+                } else {
+                    &self.lane_img
+                };
+                let drawn = layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.drawn_item_indices().any(|index| index == slot));
+                (!drawn).then_some(pane)
+            })
+    }
+
     /// The cards the last frame drew, whether or not it reached the screen.
     pub fn drawn_cards(&self) -> &[PaintedCard] {
         &self.drawn_cards

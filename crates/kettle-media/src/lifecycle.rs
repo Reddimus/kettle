@@ -18,8 +18,8 @@ use crate::client::{
 };
 use crate::wire::{self, Direction, Frame, MAX_READY_FRAME_BYTES, WireError};
 use crate::{
-    BuildId, FailureCode, HandshakeOutcome, Hello, Job, JobKind, MediaKind, RenderOutput, Rendered,
-    check_ready,
+    Animation, BuildId, FailureCode, HandshakeOutcome, Hello, Job, JobKind, MediaKind,
+    RenderOutput, Rendered, check_ready,
 };
 
 /// How often the caller's thread looks at the worker while it waits for the
@@ -272,21 +272,11 @@ fn attempt_work(
             },
         },
         Ok(Event::Reply(Ok(Some(Frame::Rendered(rendered))), true)) => {
-            let kind = match work {
-                Work::Render(job) => MediaKind::for_job(job.kind),
-                Work::Facts(_) => None,
-            };
-            stop_rendered(&mut worker, kind, rendered)
+            stop_rendered(&mut worker, work, None, rendered)
                 .map(|output| WorkOutput::Media(Box::new(output)))
         }
         Ok(Event::Reply(Ok(Some(Frame::DetectedRendered { kind, rendered })), true)) => {
-            let accepted = match work {
-                Work::Render(job) => {
-                    job.kind == JobKind::Auto || MediaKind::for_job(job.kind) == Some(kind)
-                }
-                Work::Facts(_) => false,
-            };
-            stop_rendered(&mut worker, accepted.then_some(kind), rendered)
+            stop_rendered(&mut worker, work, Some(kind), rendered)
                 .map(|output| WorkOutput::Media(Box::new(output)))
         }
         Ok(Event::Reply(Ok(Some(Frame::FileFactsReply(reply))), true)) => {
@@ -322,23 +312,32 @@ fn attempt_work(
 
 fn stop_rendered(
     worker: &mut Running<'_>,
-    kind: Option<MediaKind>,
+    work: Work<'_>,
+    detected: Option<MediaKind>,
     rendered: Rendered,
 ) -> Result<RenderOutput, FailureCode> {
     match worker.stop() {
-        // A reply is taken only as a render of the kind it is, its source
-        // with it when that kind is text and never otherwise.
-        Stopped::Exited(WorkerExit::Code(0))
-            if kind.is_some_and(|kind| rendered.validate_as(kind).is_ok()) =>
-        {
-            kind.map(|kind| RenderOutput { kind, rendered })
-                .ok_or(FailureCode::WorkerUnavailable)
-        }
-        Stopped::Exited(WorkerExit::Code(0)) => Err(FailureCode::WorkerUnavailable),
-        Stopped::Exited(exit) => Err(exit_failure(exit)),
-        Stopped::OverFootprint => Err(FailureCode::RenderResource),
-        Stopped::Killed | Stopped::Stuck => Err(FailureCode::WorkerUnavailable),
+        Stopped::Exited(WorkerExit::Code(0)) => {}
+        stopped => return Err(stopped.failure()),
     }
+    let Work::Render(job) = work else {
+        return Err(FailureCode::WorkerUnavailable);
+    };
+    let kind = MediaKind::for_job(job.kind)
+        .or(detected)
+        .ok_or(FailureCode::WorkerUnavailable)?;
+    let matches_job = match &rendered.animation {
+        None => job.kind != JobKind::Animation,
+        Some(Animation::Available) => matches!(job.kind, JobKind::Raster | JobKind::Auto),
+        Some(Animation::Frames(_)) => job.kind == JobKind::Animation,
+    };
+    if !matches_job
+        || detected.is_some_and(|actual| actual != kind)
+        || rendered.validate_as(kind).is_err()
+    {
+        return Err(FailureCode::WorkerUnavailable);
+    }
+    Ok(RenderOutput { kind, rendered })
 }
 
 enum SpawnSlot {
@@ -944,6 +943,7 @@ mod tests {
             warnings: vec![],
             video: None,
             page: None,
+            animation: None,
         }
     }
 
@@ -1386,6 +1386,58 @@ mod tests {
     }
 
     #[test]
+    fn raster_replies_match_the_requested_poster_or_animation() {
+        let thumbnail = JobKind::CachedThumbnail(crate::ThumbnailOf {
+            uri_sha256: [0; 32],
+            mtime_seconds: 0,
+            mtime_nanos: 0,
+        });
+        let mut poster = rendered();
+        poster.animation = Some(Animation::Available);
+        let mut sheet = rendered();
+        sheet.width = 2;
+        sheet.layout.result_in_target.width = 2;
+        sheet.rgba.resize(8, 0);
+        sheet.animation = Some(Animation::Frames(crate::AnimationFrames {
+            columns: 2,
+            ends_us: vec![1, 2],
+            plays: 0,
+        }));
+        for typed in [false, true] {
+            for (kind, still, available, frames) in [
+                (JobKind::Raster, true, true, false),
+                (JobKind::Auto, typed, typed, false),
+                (thumbnail, true, false, false),
+                (JobKind::Animation, false, false, true),
+            ] {
+                let mut job = job(1);
+                job.kind = kind;
+                for (result, accepted) in
+                    [(&rendered(), still), (&poster, available), (&sheet, frames)]
+                {
+                    let response = if typed {
+                        Frame::DetectedRendered {
+                            kind: MediaKind::Raster,
+                            rendered: result.clone(),
+                        }
+                    } else {
+                        Frame::Rendered(result.clone())
+                    };
+                    let output = reply(&[ready(build_id()), frame(&response)]);
+                    let fake = Fake::new(vec![Script::replies(output, WorkerExit::Code(0))]);
+                    assert_eq!(
+                        prompt(&fake).render(&job),
+                        accepted
+                            .then(|| result.clone())
+                            .ok_or(FailureCode::WorkerUnavailable),
+                        "{kind:?} {response:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_typed_reply_cannot_change_an_explicitly_requested_kind() {
         let output = reply(&[
             ready(build_id()),
@@ -1451,7 +1503,7 @@ mod tests {
             // past the exit grace period, but inside the render deadline.
             let result = match worker.next(&received, Instant::now() + FAST.ready, None) {
                 Ok(Event::Reply(Ok(Some(Frame::Rendered(rendered))), true)) => {
-                    stop_rendered(&mut worker, Some(MediaKind::Raster), rendered)
+                    stop_rendered(&mut worker, Work::Render(&job(1)), None, rendered)
                         .map(|output| output.rendered)
                 }
                 _ => Err(worker.stop_failure()),
@@ -1952,7 +2004,7 @@ mod tests {
         let mut worker = Running::new(process, &client.shared, FAST);
         worker.next_sample = Instant::now();
         assert_eq!(
-            stop_rendered(&mut worker, Some(MediaKind::Raster), rendered())
+            stop_rendered(&mut worker, Work::Render(&job(1)), None, rendered())
                 .map(|output| output.rendered),
             Err(FailureCode::WorkerUnavailable)
         );

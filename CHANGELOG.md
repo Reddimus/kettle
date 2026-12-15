@@ -9,6 +9,8 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Added
 
+- Play and pause short GIF, APNG and animated WebP images in the media
+  viewer with `Space` or `K`. Zoom and pan while they play. Cards stay still.
 - **Settings → Background** now opens the native OS file picker (`NSOpenPanel`
   sheet on macOS, XDG Desktop Portal `FileChooser` on Linux, and
   `IFileOpenDialog` on Windows) for **Image or GIF file** (PNG, JPEG, WebP,
@@ -29,20 +31,14 @@ condensed to user-visible changes; for the full original notes, run
 
 ### Changed
 
-- **Agent cards & media viewer:** Inline `kettle show` cards now use elevated
-  card surfaces with quiet idle borders and crisp `2px` accent hover outlines,
-  HiDPI-scaled geometry (`16`-column minimum floor for tall portrait media),
-  white SVG canvases and checkerboards for alpha-transparent rasters inside
-  exact poster bounds, WCAG AA muted provenance text, and antialiased SDF video
-  play badges and rounded dark-scrim pills. Centered floating viewers gain a
-  dim backdrop, multi-layer elevation shadow, rounded corners, smooth
-  open/close reveal motion (snapping under Reduce Motion or on Pin), double-click
-  Fit ↔ 200% cursor-anchored zoom, `ZoomIn`/`Grab`/`Grabbing` cursors, zoom
-  percentage metadata, pre-play click-to-seek and live hover markers/timestamps
-  on video timelines, Pause feedback flashes, crisp left-edge focus seam
-  borders on right-pinned lanes, rounded inset toolbar chips passing WCAG 2.2
-  AA across all bundled themes (rest and hover), and HiDPI-scaled rounded paste
-  receipts.
+- `kettle show` previews Markdown text, lists, tables, code and embedded
+  Mermaid diagrams on up to 32 pages. Diagram galleries stay available for
+  diagram collections and for larger documents with diagrams.
+- Media cards show transparent images on a checkerboard and adapt SVG
+  backgrounds to the artwork. Double-click a picture to zoom or fit it.
+  Hover over a video's timeline to see a timestamp, drag to seek, or mute
+  before playback. Unsupported files offer to show them in their folder.
+  Expired cards keep their caption and a single inactive marker.
 - Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total
   connection deadlines across proxy `CONNECT` and TCP fallback attempts and to
   enable hybrid post-quantum TLS key exchange (`X25519MLKEM768`) by default.

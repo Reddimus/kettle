@@ -4,9 +4,9 @@
 
 `kettle-media` is a leaf crate whose only dependency is `sha2`. It opens no files and starts no process
 itself: its client reaches the filesystem and the worker only through a platform its caller supplies.
-The public model uses nine job kinds (`Auto`, `Mermaid`, `Svg`, `Raster`,
-`MarkdownDiagrams`, `VideoProbe`, `VideoStills`, `CachedThumbnail`, and
-`PdfPage`). Input limits apply when validating or encoding a job
+The protocol uses ten job kinds (`Auto`, `Mermaid`, `Svg`, `Raster`,
+`MarkdownDiagrams`, `VideoProbe`, `VideoStills`, `CachedThumbnail`, `PdfPage`
+and `Animation`). Input limits apply when validating or encoding a job
 and when decoding its frame. For paths, the worker later checks the opened object's size and
 permissions using the job kind's input cap. External attestations are declarations from the
 caller, not proof established by this crate.
@@ -30,9 +30,9 @@ turns it into an `ExternalRequest` with an `ExternalAttested` path or inline
 bytes, and Mermaid text or `kind: "mermaid"` selects the Mermaid job kind
 rather than Auto.
 
-## Wire version 9
+## Wire version 10
 
-The header is 11 bytes: `KMED`, u16 LE protocol version 9, a frame kind, then u32 LE payload
+The header is 11 bytes: `KMED`, u16 LE protocol version 10, a frame kind, then u32 LE payload
 length. No padding or compression is permitted. Binary data and UTF-8 strings have u32 LE
 byte lengths. Lists have u32 LE counts. Integers and f64 bit patterns use LE. Boolean and
 optional-value discriminants are exactly 0 or 1. Floats must satisfy the field validators.
@@ -45,7 +45,7 @@ platform refuses the other encoding.
 | 2 Ready | Worker to parent | Same BuildId representation |
 | 3 ExternalRequest | External to parent | Kind, restricted source, theme, canvas, target, fonts |
 | 4 Job | Parent to worker | Kind, worker source, theme, canvas, target, fonts |
-| 5 Rendered | Worker to parent | Width, height, RGBA blob, 32 digest bytes, optional path identity, display lines, fence count, optional index, fence sources, script names, warning codes, layout, optional exact source, optional video result, optional PDF page (page shown and page count, u32 each; present exactly for PDF replies) |
+| 5 Rendered | Worker to parent | Width, height, RGBA blob, 32 digest bytes, optional path identity, display lines, fence count, optional index, fence sources, script names, warning codes, layout, optional exact source, optional video result, optional document page (zero-based page and page count, u32 each, for PDF and paginated Markdown), animation tag and its payload |
 | 6 Failure | Worker to parent | One fixed error-code byte |
 | 7 DetectedRendered | Worker to parent | One media-kind byte, then exactly the Rendered payload |
 | 8 PlayOpen | Parent to worker | Worker source, max width u32, max height u32, start ms u64, max frame rate u32, sound byte: 0 off, 1 on, 2 muted |
@@ -80,14 +80,14 @@ nonoverlapping times and phase are checked again by the receiving role.
 External tools cannot send PCM frames. A PCM broker accepts no media path or
 encoded format.
 
-Job-kind tags 0 through 8 are Mermaid, Svg, Raster, MarkdownDiagrams, VideoProbe,
-VideoStills, Auto, CachedThumbnail and PdfPage. An Auto job asks the worker to classify the
+Job-kind tags 0 through 9 are Mermaid, Svg, Raster, MarkdownDiagrams, VideoProbe,
+VideoStills, Auto, CachedThumbnail, PdfPage and Animation. An Auto job asks the worker to classify the
 source by its bytes. PdfPage (job tag 8) adds the page's index from 0 as a u32; its input
 cap is 64 MiB for a file it reads, and 32 MiB, a raster's, for bytes the job carries, as a
 parent frame holds no more. CachedThumbnail adds the SHA-256 of the video's file URI (32 bytes), the video's
 modification time in seconds as a signed i64 and its nanoseconds as a u32 below one billion;
 it has the Raster kind's input cap and deadline.
-MarkdownDiagrams (job tag 3) adds one index byte.
+MarkdownDiagrams (job tag 3) adds one zero-based page or diagram index byte.
 Media-kind tags 0 through 5 are Raster, Svg, Mermaid, Markdown, Video and Pdf: what a
 DetectedRendered reply actually rendered. VideoStills (job tag 5) adds count u8,
 edge u32, start f64, optional end f64, optional single-frame time f64 and a layout:
@@ -105,8 +105,8 @@ played here), Unavailable (this machine's output could not play it) and Off
 (none was asked for). An Opened that says Ready for a video without sound is
 refused. A sound byte asks for sound and starts none: only Play makes a sound.
 
-A video reply, and only a video reply, ends with a video result (its flag 1; every other
-reply writes 0): duration ms u64, width and height u32 as shown, rotation u16 (0, 90, 180
+Only a video reply carries a video result. Its presence flag is 1, followed by
+duration ms u64, width and height u32 as shown, rotation u16 (0, 90, 180
 or 270 degrees clockwise), a codec byte (0 unknown, then H.264, HEVC, VP8, VP9, AV1, MPEG-4,
 MPEG-2, ProRes, MJPEG, QuickTime Animation, Theora, GIF, APNG and WebP), an optional frame
 rate in frames per thousand seconds (its flag, then u32, which must be 0 without the flag),
@@ -118,6 +118,20 @@ frames are laid out, and an actual time is the frame shown, which a decoder may 
 to the tolerance away from the time asked: every sample is within the tolerance, and the
 tolerance is within the duration. Both checks run in the borrowed pass, before any pixel is
 copied.
+
+Every rendered payload ends with an animation tag byte. Tag 0 carries nothing.
+Tag 1 marks an animated raster poster returned by Auto or Raster. Only an
+internal Animation job (tag 9, no parameters) returns tag 2. It adds a column
+count u8, frame count u32, cumulative frame end times in microseconds (one
+u64 per frame) and total plays u32 (0 repeats forever). Both codecs reject
+external Animation requests. The client checks the reply against the job.
+
+The sheet holds 2 to 120 equal tiles in row-major order, with 1 to as many
+columns as frames. Width and height divide exactly by the column and row
+counts. Unused cells are transparent. End times must increase from zero and
+stay within the video duration limit. Sheet edges are at most 2048 pixels
+and RGBA data at most 16 MiB. Playback and still sampling both use 100 ms
+for GIF delays under 20 ms and zero delays in APNG or WebP.
 
 Kinds 8 through 14 serve playback after Hello and Ready. Linux PCM traffic is
 private to the decoder, parent relay and PCM broker. PlayOpen names the video file as a job
@@ -215,10 +229,11 @@ Version 5 added CachedThumbnail jobs bound to a video's URI and modification tim
 Version 6 added playback sessions, commands, video frames and playback state.
 Version 7 added playback sound requests, sound status and mute controls.
 Version 8 added private PCM broker frames for Linux playback sound.
-Version 9 added PDF pages: the PdfPage job, the Pdf media kind, and after a Rendered
-payload's video result a flag and, for a PDF only, the page shown and the document's page
-count as u32s; every PDF reply has them, the page is below the count, and no other kind's
-reply has them.
+Version 9 added the PdfPage job, the Pdf media kind and page metadata for PDF replies.
+Version 10 adds Animation jobs, the animation tag and Markdown page metadata. Every PDF reply
+identifies a page. Markdown replies identify either a document page or a diagram
+in a gallery of fences, never both. Each index is below its count, with at most
+32 pages or diagrams for Markdown. Other media kinds carry neither.
 No version negotiates, so a peer with a different version is `RestartRequired` either way.
 
 ## Build identity and worker availability
@@ -694,7 +709,7 @@ worker's limits and the client's deadlines and memory limit are a second
 bound, not the only one. An empty target box, one over 4096 pixels on an
 edge, a scale that is not a positive finite number, or a crop that is empty or
 leaves the box, is `BadParams`. Raster, SVG, Mermaid, MarkdownDiagrams and
-Auto jobs are rendered, and so are VideoStills jobs on animated images and,
+Auto, PdfPage and Animation jobs are rendered, and so are VideoStills jobs on animated images and,
 through the worker's external decoder, on video, and CachedThumbnail jobs.
 VideoProbe is `UnsupportedMedia`: a playback session's opening (Opened and a
 first frame, or the failure saying why) is what says whether Kettle can play
@@ -707,8 +722,7 @@ never by name. A GIF, PNG or WebP is an animation. It is read whole, under
 the raster cap, through the held descriptor, and checked unchanged after;
 it is decoded by the image crate's animation decoders twice, first for its
 frame delays and then for the frames the stills show, each resized to its
-tile as it is kept. A GIF delay under 20 ms shows for 100 ms, as browsers
-show it, and a delay of 0 in an APNG or WebP shows for 100 ms too. A single
+tile as it is kept. A single
 frame lasts 0 ms, and a PNG that does not animate is `UnsupportedMedia`.
 More than 10,000 frames, or more than two billion decoded pixels over both
 passes, is `RenderResource`, and the job has 2.5 s. A frame is scaled to
@@ -789,9 +803,10 @@ raster, a cached thumbnail renders even where the worker's sandbox cannot be
 applied, as any raster does.
 
 **Auto jobs.** The source is held, and its first 64 KiB are read through
-the held descriptor. A PDF's signature in its first KiB, and no image
-signature, makes it a PDF, which is read and drawn as **PDF pages** below
-says, and only in a confined worker (`SandboxUnavailable` otherwise). A
+the held descriptor. Without an image signature, `%PDF-` at byte zero
+selects the PDF renderer. A later signature in the first KiB selects it
+only if the file exceeds the Auto snapshot limit or no other kind claims
+the snapshot. This lets text and SVG mention PDF headers. A
 video container there, and no image signature, is a video: its poster is the frame in the middle of the video, fitted into the
 job's box as a raster is and never larger than the picture, taken by the
 worker's decoders from the held file exactly as a stills job's are, and the
@@ -811,12 +826,12 @@ its way to `UnsupportedMedia`. Otherwise UTF-8 markup whose first element, past 
 byte-order mark and the prolog (the XML declaration, processing
 instructions, comments and a document type declaration), is `svg` is SVG.
 That root is found by one scan, before the SVG cap applies or the parser
-runs, so other markup is `UnsupportedMedia` however large it is or however
-hard it would be to parse, unless it is a Markdown gallery. Other UTF-8 text
-within the 1 MiB Markdown cap, markup included (a README's HTML block or an
-autolink is no SVG), is parsed as CommonMark, and text with a Mermaid fence is
-a Markdown gallery, reported as Markdown before its first page renders. A
-Graphviz DOT graph (an optional `strict`, then `graph` or `digraph`, an
+runs. Other markup can introduce a Markdown document, such as a README
+with a logo. The worker parses UTF-8 within the 1 MiB Markdown limit and
+looks for structure such as headings with prose, fenced code, tables or
+task lists. A nonempty Mermaid fence also identifies Markdown, even if a
+preceding example looks like DOT. It reports Markdown before drawing its first page. Other markup
+is `UnsupportedMedia`. A Graphviz DOT graph (an optional `strict`, then `graph` or `digraph`, an
 optional name and `{`, after DOT's comments) is `UnsupportedMedia`: Mermaid's
 flowchart detector would take any text that starts `graph`. A bare `graph`
 whose name starts the next line is read as Mermaid's header with no
@@ -833,8 +848,7 @@ explicit SVG job's would be: `FileTooLarge` from a file and `TooLarge`
 inline. SVG behind a document type declaration is classified as SVG and then
 refused by the parser (`RenderParse`), as an explicit SVG job is.
 
-**PDF pages.** A file whose first kilobyte holds `%PDF-`, and which no image
-signature claims first, is a PDF, read whole under its 64 MiB cap
+**PDF pages.** A PDF is read whole under its 64 MiB cap
 (`FileTooLarge` beyond it). hayro, pinned exactly, draws the page asked for (an Auto job's first) on white, fitted to the
 target box within the vector ceiling exactly as an SVG is, a crop included; the
 reply says which page it is of how many. hayro parses the document in the
@@ -851,20 +865,22 @@ A font the document does not embed is drawn with the
 standard fonts compiled in, never one read from the system; a font hayro cannot
 use is reported as `MissingGlyphs`.
 
-**Markdown galleries.** A page is each fenced code block whose info
-string's first word is `mermaid`, in any case, in document order, wherever
-CommonMark puts it (the top level, a list item, a block quote, its
-container's indentation removed); an unclosed fence runs to its container's
-end. Indented code, other languages and fences of white space only are not
-pages, however long. A document over 1 MiB, with more than 32 pages or with a
-page over 64 KiB is refused whole (`FileTooLarge` from a file, `TooLarge` inline),
-never shown in part; no page is `UnsupportedMedia`, and a
-`MarkdownDiagrams` index past the last page is `IndexOutOfRange`. The reply
-carries every page as `fence sources`, the count, the index rendered, the
-document as read as its exact source, and the digest of that one snapshot,
-whose display lines are the rendered page's. A page renders exactly as the
-same text sent as a Mermaid job would, within the same two-second diagram
-deadline, which starts before the document is parsed.
+**Markdown documents.** The worker parses headings, paragraphs, emphasis,
+code, links, lists, tasks, quotes, rules, tables and Mermaid fences. It
+ignores raw HTML, uses image alt text and fetches no linked content.
+It lays out at most 32 pages and draws just the requested page through
+the SVG renderer. The reply carries `page`, the complete document as
+`exact_source`, display lines and the digest of the same snapshot.
+
+A file containing only headings and Mermaid diagrams opens as a gallery.
+The same fallback applies if layout exceeds 32 pages, 1,200 blocks,
+65,536 text, code or image events, or a table exceeds 12 columns or
+200 data rows. A gallery returns the individual diagram sources and
+the displayed fence's index instead of `page`. If no diagrams remain
+available after a layout limit, the preview is refused. Inputs over
+1 MiB, more than 32 nonempty Mermaid fences or a Mermaid fence over 64 KiB
+are always refused (`FileTooLarge` from a file, `TooLarge` inline). A page
+or diagram past the end is `IndexOutOfRange`.
 
 **The source.** Inline bytes over the job kind's inline cap (32 MiB for a
 raster, a PDF page or an Auto job, 2 MiB for an SVG) are `TooLarge`. A path is opened once, read-only, non-blocking and

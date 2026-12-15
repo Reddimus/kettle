@@ -136,6 +136,7 @@ pub(crate) fn render_loaded(
         fence_index: None,
         uncovered_scripts: Vec::new(),
         warnings,
+        animation: None,
         video: None,
         page: Some(PageOf { index, count }),
     };

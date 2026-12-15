@@ -133,6 +133,8 @@ pub(crate) struct ShelfItem {
     pub size: (u32, u32),
     pub warnings: Vec<Warning>,
     pub pixels: ItemPixels,
+    pub svg_canvas: kettle_render::MediaCanvas,
+    pub animated: bool,
     /// What it was rendered from, and how.
     pub source: super::ItemSource,
     /// Where the render put its pixels, and the source's own size: what a
@@ -142,7 +144,7 @@ pub(crate) struct ShelfItem {
     /// codec, rate and audio, kept when the pixels go.
     pub video: Option<kettle_media::VideoInfo>,
     /// When the user last looked at it, on the process-wide view clock.
-    viewed: u64,
+    pub(crate) viewed: u64,
     /// When it was last published, a replacement included, on that clock.
     published: u64,
     /// Whether the user has looked at it since it arrived or was replaced.
@@ -170,10 +172,16 @@ impl ShelfItem {
             kind: ItemKind::Media(kind),
             size: (pixels.width, pixels.height),
             warnings,
+            svg_canvas: if kind == MediaKind::Svg {
+                super::inline::svg_default_canvas(&pixels)
+            } else {
+                kettle_render::MediaCanvas::Theme
+            },
             pixels: ItemPixels::Ready(pixels),
             source,
             layout: None,
             video: None,
+            animated: false,
             viewed: 0,
             published: 0,
             seen: false,
@@ -200,10 +208,12 @@ impl ShelfItem {
             kind: ItemKind::File(facts),
             size: (0, 0),
             warnings: Vec::new(),
+            svg_canvas: kettle_render::MediaCanvas::Theme,
             pixels: ItemPixels::Undrawn,
             source,
             layout: None,
             video: None,
+            animated: false,
             viewed: 0,
             published: 0,
             seen: false,
@@ -227,10 +237,12 @@ impl ShelfItem {
             kind: ItemKind::CheckingFile(why),
             size: (0, 0),
             warnings: Vec::new(),
+            svg_canvas: kettle_render::MediaCanvas::Theme,
             pixels: ItemPixels::Undrawn,
             source,
             layout: None,
             video: None,
+            animated: false,
             viewed: 0,
             published: 0,
             seen: false,
@@ -412,6 +424,7 @@ impl Shelf {
             Some(item) if item.image().is_some() => {
                 // The bytes it kept to render again go with the pixels.
                 item.pixels = ItemPixels::Evicted;
+                item.animated = false;
                 item.source.release();
                 true
             }

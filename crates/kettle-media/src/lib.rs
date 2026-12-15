@@ -29,6 +29,12 @@ pub const MAX_MERMAID_BYTES: usize = 64 * 1024;
 pub const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
 /// Encoded raster input limit.
 pub const MAX_RASTER_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum frames in one animated raster.
+pub const MAX_ANIMATION_FRAMES: usize = 120;
+/// Maximum side of an animation sheet, in pixels.
+pub const MAX_ANIMATION_EDGE: u32 = 2048;
+/// Straight RGBA storage limit for the entire animation sheet.
+pub const MAX_ANIMATION_BYTES: usize = 16 * 1024 * 1024;
 /// PDF input limit: a document is read whole before a page renders. Peak
 /// memory on a corpus stays far inside the worker's group budget at this
 /// size.
@@ -58,7 +64,7 @@ pub const MAX_SVG_DEPTH: usize = 256;
 pub const MAX_SVG_WORK: u64 = 1_000_000;
 /// Whole Markdown input limit.
 pub const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
-/// Maximum Markdown diagram fences.
+/// Maximum Markdown pages or diagram fences.
 pub const MAX_FENCES: usize = 32;
 /// Maximum bytes in each saved fence.
 pub const MAX_FENCE_BYTES: usize = 64 * 1024;
@@ -94,7 +100,7 @@ pub const MAX_VERSION_BYTES: usize = 64;
 /// Hex digest of the source a binary was built from, up to 256 bits.
 pub const MAX_SOURCE_HASH_BYTES: usize = 64;
 /// No version negotiation. A header skew requires restart.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 /// Longest textual source a reply returns as it was read: the SVG input
 /// cap, the largest textual kind's.
 pub const MAX_EXACT_SOURCE_BYTES: usize = MAX_SVG_BYTES;
@@ -948,6 +954,9 @@ pub enum JobKind {
     Mermaid,
     Svg,
     Raster,
+    /// Internal request for all frames of an animated raster.
+    Animation,
+    /// Page in a Markdown document or diagram in a gallery, from zero.
     MarkdownDiagrams {
         index: u8,
     },
@@ -1019,7 +1028,9 @@ impl MediaKind {
     pub(crate) fn for_job(kind: JobKind) -> Option<Self> {
         match kind {
             JobKind::Auto => None,
-            JobKind::Raster | JobKind::CachedThumbnail(_) => Some(Self::Raster),
+            JobKind::Raster | JobKind::Animation | JobKind::CachedThumbnail(_) => {
+                Some(Self::Raster)
+            }
             JobKind::Svg => Some(Self::Svg),
             JobKind::Mermaid => Some(Self::Mermaid),
             JobKind::MarkdownDiagrams { .. } => Some(Self::Markdown),
@@ -1533,6 +1544,79 @@ impl RenderLayout {
         }
     }
 }
+/// A raster poster can offer playback. Only an animation job returns the sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Animation {
+    Available,
+    Frames(AnimationFrames),
+}
+
+/// Equal tiles in row-major order, with unused cells transparent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnimationFrames {
+    pub columns: u8,
+    /// Cumulative frame end times in microseconds from the start of one play.
+    pub ends_us: Vec<u64>,
+    /// Total plays, or zero to repeat indefinitely.
+    pub plays: u32,
+}
+
+impl AnimationFrames {
+    /// The tile size if the sheet dimensions and timeline are valid.
+    pub fn tile(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        Self::checked_tile(width, height, self.columns, &self.ends_us).ok()
+    }
+
+    fn checked_tile(
+        width: u32,
+        height: u32,
+        columns: u8,
+        ends_us: &[u64],
+    ) -> Result<(u32, u32), ValidationError> {
+        rgba_len(width, height, MAX_ANIMATION_EDGE, MAX_ANIMATION_BYTES)?;
+        let count = ends_us.len();
+        cap(count, MAX_ANIMATION_FRAMES)?;
+        if count < 2
+            || !(1..=count).contains(&usize::from(columns))
+            || ends_us[0] == 0
+            || !ends_us.is_sorted_by(|a, b| a < b)
+            || ends_us[count - 1] > MAX_VIDEO_DURATION_MS * 1000
+        {
+            return Err(ValidationError::BadParams);
+        }
+        let columns = u32::from(columns);
+        let rows = (count as u32).div_ceil(columns);
+        if !width.is_multiple_of(columns) || !height.is_multiple_of(rows) {
+            return Err(ValidationError::BadParams);
+        }
+        Ok((width / columns, height / rows))
+    }
+
+    fn validate_sheet(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        columns: u8,
+        ends_us: &[u64],
+    ) -> Result<(), ValidationError> {
+        let (tile_width, tile_height) = Self::checked_tile(width, height, columns, ends_us)?;
+        let used = ends_us.len() % usize::from(columns);
+        if used != 0 {
+            let padding = used * tile_width as usize * 4;
+            for row in rgba
+                .rchunks_exact(width as usize * 4)
+                .take(tile_height as usize)
+            {
+                let (pixels, _) = row[padding..].as_chunks::<4>();
+                if pixels.iter().any(|pixel| pixel[3] != 0) {
+                    return Err(ValidationError::BadParams);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rendered {
     pub width: u32,
@@ -1555,8 +1639,10 @@ pub struct Rendered {
     pub warnings: Vec<Warning>,
     /// For video stills: the video, and the times of the frames shown.
     pub video: Option<VideoStillsResult>,
-    /// For a PDF: the page shown and how many the document has.
+    /// The page shown in a PDF or paginated Markdown document.
     pub page: Option<PageOf>,
+    /// Animated rasters retain the digest of the complete encoded source.
+    pub animation: Option<Animation>,
 }
 
 /// A page of a document: which, from 0, and of how many.
@@ -1582,6 +1668,16 @@ pub struct RenderOutput {
 
 impl Rendered {
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_for(None)
+    }
+
+    /// Check the result ceiling, exact source and playback metadata for this kind.
+    /// Markdown carries either a document page or a diagram gallery, and PDFs always carry a page.
+    pub fn validate_as(&self, kind: MediaKind) -> Result<(), ValidationError> {
+        self.validate_for(Some(kind))
+    }
+
+    fn validate_for(&self, kind: Option<MediaKind>) -> Result<(), ValidationError> {
         if rgba_len(
             self.width,
             self.height,
@@ -1615,26 +1711,48 @@ impl Rendered {
         if let Some(page) = self.page {
             page.validate()?;
         }
-        Ok(())
+        if let Some(Animation::Frames(frames)) = &self.animation {
+            AnimationFrames::validate_sheet(
+                self.width,
+                self.height,
+                &self.rgba,
+                frames.columns,
+                &frames.ends_us,
+            )?;
+        }
+        if let Some(kind) = kind {
+            kind.validate_result_size(self.width, self.height)?;
+        }
+        self.validate_metadata(kind)
     }
-}
-impl Rendered {
-    /// [`Self::validate`], and as a render of `kind`: within the kind's
-    /// result ceiling, and a textual kind returns its source as read, within
-    /// the kind's input cap; any other kind none.
-    /// Video stills return what the video is and their frames' times, and a
-    /// PDF page which page it is of how many; no other kind does either.
-    pub fn validate_as(&self, kind: MediaKind) -> Result<(), ValidationError> {
-        self.validate()?;
-        kind.validate_result_size(self.width, self.height)?;
-        if (kind == MediaKind::Video) != self.video.is_some()
-            || (kind == MediaKind::Pdf) != self.page.is_some()
-        {
+
+    fn validate_metadata(&self, kind: Option<MediaKind>) -> Result<(), ValidationError> {
+        let kind = match (kind, &self.animation) {
+            (Some(kind), Some(_)) if kind != MediaKind::Raster => {
+                return Err(ValidationError::BadParams);
+            }
+            (Some(kind), _) => kind,
+            (None, Some(_)) => MediaKind::Raster,
+            (None, None) => return Ok(()),
+        };
+        if (kind == MediaKind::Video) != self.video.is_some() {
             return Err(ValidationError::BadParams);
         }
+        kind.validate_pages(self.page, self.fence_count)?;
         match (kind.exact_source_cap(), &self.exact_source) {
             (Some(cap_bytes), Some(source)) => cap(source.len(), cap_bytes),
             (None, None) => Ok(()),
+            _ => Err(ValidationError::BadParams),
+        }
+    }
+}
+impl MediaKind {
+    fn validate_pages(self, page: Option<PageOf>, fences: u8) -> Result<(), ValidationError> {
+        match (self, page, fences) {
+            (Self::Pdf, Some(_), 0) | (Self::Markdown, None, 1..) => Ok(()),
+            (Self::Markdown, Some(page), 0) if page.count <= MAX_FENCES as u32 => Ok(()),
+            (Self::Pdf | Self::Markdown, _, _) => Err(ValidationError::BadParams),
+            (_, None, 0) => Ok(()),
             _ => Err(ValidationError::BadParams),
         }
     }

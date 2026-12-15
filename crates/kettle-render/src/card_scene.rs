@@ -423,6 +423,9 @@ impl CardScene {
             MediaCanvas::White => {
                 self.base.push(quad(clipped, Rgb::new(255, 255, 255), 1.0));
             }
+            MediaCanvas::Dark => self
+                .base
+                .push(quad(clipped, crate::media_lane::DARK_MATTE, 1.0)),
             MediaCanvas::Checker => {
                 self.base
                     .push(quad(clipped, Rgb::new(0xee, 0xee, 0xee), 1.0));

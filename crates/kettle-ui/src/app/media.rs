@@ -489,23 +489,16 @@ impl App {
         for render in self.media.take_lane_failures() {
             // A preview that could not even start says so; the poster stays.
             if let Some(ticket) = render.preview {
-                let failed = self
-                    .window_by_seq(ws, render.window)
-                    .and_then(|window| {
-                        window
-                            .lane_previews
-                            .remove(&render.pane)
-                            .filter(|preview| preview.waits_on() == Some(ticket))
-                    })
-                    .is_some();
-                if failed {
-                    self.tell_lane(
-                        ws,
-                        render.window,
-                        render.pane,
-                        render.item,
-                        LaneNotice::PreviewFailed,
-                    );
+                if let Some(window) = self.window_by_seq(ws, render.window)
+                    && preview_pending(window, &render, ticket)
+                    && let Some(preview) = window.lane_previews.remove(&render.pane)
+                {
+                    let notice = if preview.is_animation() {
+                        LaneNotice::AnimationFailed
+                    } else {
+                        LaneNotice::PreviewFailed
+                    };
+                    self.tell_lane(ws, render.window, render.pane, render.item, notice);
                 }
                 continue;
             }
@@ -1196,9 +1189,13 @@ impl App {
         {
             return;
         }
+        if let Some(canvas) = card_canvas {
+            item.svg_canvas = canvas;
+        }
         item.pixels = crate::media::ItemPixels::Ready(image);
         item.size = (width, height);
         item.layout = Some(layout);
+        item.animated = matches!(rendered.animation, Some(kettle_media::Animation::Available));
         item.warnings = warnings;
         if video.is_some() {
             item.video = video;
@@ -1438,16 +1435,29 @@ impl App {
             };
             (kettle_media::MediaKind::Mermaid, page)
         } else if kind == kettle_media::MediaKind::Markdown {
-            let page = rendered
-                .fence_index
-                .zip(crate::media::Gallery::new(rendered.fence_sources))
-                .and_then(|(index, gallery)| {
-                    crate::media::ItemSource::page(&spec, Arc::new(gallery), index)
-                });
-            let Some(page) = page else {
-                return notify_preview_failure(tr, origin.refuse(FailureCode::OverBudget));
-            };
-            (kettle_media::MediaKind::Markdown, page)
+            if let Some(page) = page {
+                let Some(source) = crate::media::ItemSource::new(
+                    spec,
+                    rendered.digest,
+                    true,
+                    rendered.exact_source,
+                )
+                .with_markdown_page(page) else {
+                    return notify_preview_failure(tr, origin.refuse(FailureCode::OverBudget));
+                };
+                (kettle_media::MediaKind::Markdown, source)
+            } else {
+                let page = rendered
+                    .fence_index
+                    .zip(crate::media::Gallery::new(rendered.fence_sources))
+                    .and_then(|(index, gallery)| {
+                        crate::media::ItemSource::page(&spec, Arc::new(gallery), index)
+                    });
+                let Some(page) = page else {
+                    return notify_preview_failure(tr, origin.refuse(FailureCode::OverBudget));
+                };
+                (kettle_media::MediaKind::Markdown, page)
+            }
         } else {
             let source = crate::media::ItemSource::new(
                 spec,
@@ -1470,6 +1480,7 @@ impl App {
         );
         item.layout = Some(layout);
         item.video = video;
+        item.animated = matches!(rendered.animation, Some(kettle_media::Animation::Available));
         self.publish_show(
             ws,
             (origin, route, control),

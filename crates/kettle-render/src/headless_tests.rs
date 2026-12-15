@@ -2810,6 +2810,7 @@ fn lane_play_control_changes_invalidate_retained_text() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: false,
@@ -2875,6 +2876,7 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: false,
@@ -2965,6 +2967,7 @@ fn a_lane_draws_a_gallerys_page_controls() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: false,
@@ -3124,6 +3127,7 @@ fn a_lane_in_source_mode_shows_rows_instead_of_the_image() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode,
         source: Some(MediaLaneSource {
             rows: vec!["flowchart LR".into(), "  A --> B".into()],
@@ -3222,6 +3226,7 @@ fn a_zoomed_lane_covers_its_content_and_stays_inside_it() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: true,
@@ -3265,6 +3270,26 @@ fn a_zoomed_lane_covers_its_content_and_stays_inside_it() {
     assert_eq!(outside, 0, "nothing past the content");
     let area = (cw * ch) as usize;
     assert!(inside * 100 >= area * 99, "{inside} of {area}: covered");
+
+    // Zoom must sample only the displayed tile, including on retained frames.
+    let mut animated = overlay;
+    let lane = &mut animated.media_lanes[0];
+    lane.play = Some(MediaLanePlay::PauseAnimation);
+    let rgba = [[0, 255, 0, 255], [0, 0, 255, 255]].concat();
+    lane.frame = Some(MediaLaneFrame {
+        sheet: kettle_core::ImageData::new(2, 1, rgba).unwrap(),
+        source: (0, 0, 1, 1),
+        size: (16, 16),
+    });
+    for (column, channel) in [(0, 1), (1, 2)] {
+        animated.media_lanes[0].frame.as_mut().unwrap().source.0 = column;
+        let shot = capture(&mut renderer, &cfg, &[view()], &animated);
+        assert_eq!(renderer.failed_animation_panes().next(), None);
+        for x in [cx + 2.0, cx + cw / 2.0, cx + cw - 3.0] {
+            let pixel = shot.get_pixel(x as u32, (cy + ch / 2.0) as u32);
+            assert!(pixel[channel] > 245, "tile {column}, x={x}: {pixel:?}");
+        }
+    }
 }
 }
 
@@ -3311,6 +3336,7 @@ fn a_tile_that_covers_the_view_is_drawn_instead_of_the_image() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: true,
@@ -3404,6 +3430,7 @@ fn a_preview_lane_paints_its_panel_and_leaves_the_terminal() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: false,
@@ -3501,6 +3528,7 @@ fn a_playing_lane_draws_its_frame_and_bar() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: false,
@@ -4152,6 +4180,7 @@ fn regression_inactive_images_cards_and_preview_lanes_dim() {
         status: String::new(),
         canvas: MediaCanvas::Theme,
         open_outside: false,
+        open_outside_label: None,
         mode: MediaLaneMode::Rendered,
         source: None,
         copy: false,
@@ -10146,4 +10175,71 @@ fn pane_status_is_not_reshaped_when_unchanged() {
             .iter()
             .all(|b| b.lines[0].metadata().is_none())
     );
+}
+
+parity_scene! {
+fn centered_viewer_text_reprepares_when_reveal_settles() {
+    let _serialized = gpu_test_guard();
+    let Some((mut renderer, cfg)) = renderer(800, 600) else {
+        eprintln!("no GPU adapter on this host; skipped");
+        return;
+    };
+    let snap = snapshot_of(80, 30, b"");
+    let panes = [pane(&snap, 800, 600)];
+    let viewer = MediaLanePanel {
+        focused: true,
+        focused_control: None,
+        pin_label: Some("Pin".into()),
+        play: None,
+        play_feedback: None,
+        sound: None,
+        frame: None,
+        scrubber: None,
+        pane: 1,
+        rect: (40.0, 40.0, 720.0, 520.0),
+        collapsed: false,
+        title: "sample.png".into(),
+        detail: "Image · 4×4".into(),
+        sender: MediaLaneSender {
+            text: "From this pane".into(),
+            program: None,
+            signer: None,
+            unverified: false,
+        },
+        hint: "Esc closes".into(),
+        position: (1, 1),
+        page: None,
+        document: false,
+        image: Some(kettle_core::ImageData::new(4, 4, vec![200; 64]).unwrap()),
+        status: String::new(),
+        canvas: MediaCanvas::Theme,
+        open_outside: true,
+        open_outside_label: None,
+        mode: MediaLaneMode::Rendered,
+        source: None,
+        copy: true,
+        reload: true,
+        notice: None,
+        view: crate::MediaViewport::FIT,
+        tile: None,
+        edge: None,
+    };
+    let mut partial = focused(false);
+    partial.media_viewer_rect = Some(viewer.rect);
+    partial.media_lanes = vec![viewer.clone()];
+    partial.motion.media_viewer = crate::Reveal {
+        opacity: 0.4,
+        offset: (0.0, 6.0),
+        closing: false,
+    };
+    capture(&mut renderer, &cfg, &panes, &partial);
+    let prepares_partial = renderer.text_prepares;
+    let mut settled = partial;
+    settled.motion.media_viewer = crate::Reveal::SHOWN;
+    capture(&mut renderer, &cfg, &panes, &settled);
+    assert!(
+        renderer.text_prepares > prepares_partial,
+        "viewer text must re-prepare when media_viewer reveal settles to full opacity"
+    );
+}
 }

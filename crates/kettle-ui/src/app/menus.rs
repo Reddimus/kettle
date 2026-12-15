@@ -125,9 +125,7 @@ pub(super) fn preview_menu_items(
     tr: kettle_i18n::Translator,
 ) -> Vec<ContextMenuItem> {
     use kettle_i18n::Text as T;
-    use kettle_render::{
-        MediaLaneHit as H, MediaLaneMode as M, MediaLanePlay as P, MediaLaneSound as S,
-    };
+    use kettle_render::{MediaLaneHit as H, MediaLaneMode as M, MediaLaneSound as S};
 
     let row = |label, action| ContextMenuItem::Preview {
         label,
@@ -135,13 +133,9 @@ pub(super) fn preview_menu_items(
         action,
     };
     // Keep supported actions available when toolbar buttons overflow.
-    let video = lane.play.is_some() && lane.mode == M::Rendered;
+    let video = lane.play.is_some_and(|action| !action.is_animation()) && lane.mode == M::Rendered;
     let pinning = lane.pin_label.is_some();
-    let zooms = content_visible
-        && lane.mode == M::Rendered
-        && lane.image.is_some()
-        && lane.frame.is_none()
-        && !video;
+    let zooms = content_visible && lane.mode == M::Rendered && lane.image.is_some() && !video;
     let mut items = Vec::with_capacity(16);
     if lane.copy {
         let label = if lane.mode == M::Source {
@@ -198,15 +192,7 @@ pub(super) fn preview_menu_items(
             },
             H::NextPage,
         ),
-        (
-            lane.play.is_some(),
-            match lane.play {
-                Some(P::Pause) => T::MediaLaneA11yPauseVideo,
-                Some(P::Stop) => T::MediaLaneA11yStopPreview,
-                _ => T::MediaLaneA11yPlayVideo,
-            },
-            H::Play,
-        ),
+        (lane.play.is_some(), preview_play_label(lane.play), H::Play),
         (
             lane.sound.is_some(),
             if lane.sound == Some(S::Heard) {

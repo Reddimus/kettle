@@ -310,7 +310,7 @@ pub(super) fn media_overlay_interaction(
     MediaOverlayInteraction {
         viewer_rect,
         pointer,
-        scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub),
+        scrubbing: ws.lane_drag.is_some_and(|drag| drag.scrub.is_some()),
     }
 }
 
@@ -1557,6 +1557,33 @@ impl App {
             // pointer may rest on one that moved or arrived.
             ws.accessibility_pending = true;
             ws.card_hover_stale = true;
+        }
+        if presented {
+            // A closing viewer can still be painted after a new item opens.
+            for pane in renderer.failed_animation_panes() {
+                let painted = overlay
+                    .media_lanes
+                    .iter()
+                    .find(|lane| lane.pane == pane)
+                    .and_then(|lane| lane.frame.as_ref());
+                let current = ws
+                    .lane_previews
+                    .get(&pane)
+                    .filter(|preview| preview.is_animation())
+                    .and_then(crate::media::LanePreview::frame);
+                if let Some((painted, current)) = painted.zip(current)
+                    && Arc::ptr_eq(&painted.sheet.rgba, &current.sheet.rgba)
+                {
+                    ws.lane_previews.remove(&pane);
+                    if let Some(panel) = ws.preview_panels.get_mut(&pane) {
+                        panel.notice = Some(crate::window_state::LaneNotice::AnimationFailed);
+                    }
+                    ws.accessibility_pending = true;
+                    if let Some(window) = &window {
+                        window.request_redraw();
+                    }
+                }
+            }
         }
         if presented && overlay.update_toast.is_some() {
             self.update_toast_presented(ws.seq);

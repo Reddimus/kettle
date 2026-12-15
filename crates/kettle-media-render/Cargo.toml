@@ -53,8 +53,7 @@ dugong = { version = "=0.9.4", default-features = false }
 dugong-graphlib = { version = "=0.9.4", default-features = false }
 manatee = { version = "=0.9.4", default-features = false }
 roughr-merman = { version = "=0.12.8", default-features = false }
-# CommonMark, for the Mermaid fences in a Markdown gallery: the version
-# merman-render shares, with no HTML writer or command line.
+# Parse Markdown with the version shared by merman-render, without an HTML writer.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 # PDF pages, pinned exactly with its parser and interpreter: a young renderer
 # whose bounds a version change must be checked against again, used only in a

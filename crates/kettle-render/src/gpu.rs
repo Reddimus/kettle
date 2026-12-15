@@ -1412,6 +1412,7 @@ impl Renderer {
             card_posters: None,
             lane_quads,
             lane_img: None,
+            animation_slots: Vec::new(),
             lane_text_renderer,
             lane_texts: std::collections::HashMap::new(),
             lane_labels_prepared: false,
