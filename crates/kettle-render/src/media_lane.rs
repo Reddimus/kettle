@@ -694,17 +694,24 @@ pub fn media_lane_geometry_scaled(
     let page = lane.page.filter(|&(_, count)| count > 1);
     let page_counter_width =
         page.map(|page| (media_lane_counter(page).chars().count() as f32 + 1.0) * tw);
-    // Expanded viewers and pinned lanes get breathing room when ample space
-    // exists, gracefully falling back to compact `base_pad` in tight panes or
-    // when widening padding would crowd out gallery/document page controls.
+    let seekable = lane.scrubber.as_ref().is_some_and(|bar| bar.seekable);
+    let clock_width = lane.scrubber.as_ref().map_or(12.0, |bar| {
+        // Reserve both timestamps at their longest so seeking cannot move the track.
+        let digits = crate::duration_label(bar.duration_ms).len();
+        (crate::display_width(&bar.label).max(2 * digits + 3) + 1) as f32
+    }) * tw;
+    // Extra padding must leave room for the page controls and pinned timeline.
     let viewer_pad = (tw * 1.25).round().max(10.0 * scale);
-    let page_min_width = page_counter_width.map_or(0.0, |counter| {
-        2.0 * button + counter + MIN_TITLE_COLUMNS * tw + 3.0 * viewer_pad
-    });
-    let pad = if !lane.collapsed
-        && rect.3 >= 5.0 * lh + 4.0 * viewer_pad
-        && rect.2 >= header_width(button, toggle_width, viewer_pad).max(page_min_width)
-    {
+    let mut wide = header_width(button, toggle_width, viewer_pad);
+    let mut tall = 5.0 * lh + 4.0 * viewer_pad;
+    if let Some(counter) = page_counter_width {
+        wide = wide.max(2.0 * button + counter + MIN_TITLE_COLUMNS * tw + 3.0 * viewer_pad);
+    }
+    if seekable && lane.pin_label.is_none() {
+        wide = wide.max(clock_width + MIN_SCRUBBER_COLUMNS * tw + 3.0 * viewer_pad);
+        tall += min_target.max(lh) + viewer_pad;
+    }
+    let pad = if !lane.collapsed && rect.3 >= tall && rect.2 >= wide {
         viewer_pad
     } else {
         base_pad
@@ -718,8 +725,7 @@ pub fn media_lane_geometry_scaled(
     let left_extra = if full
         && lane.edge == Some(MediaLaneEdge::Left)
         && pad == viewer_pad
-        && rect.2
-            >= header_width(button, toggle_width, viewer_pad).max(page_min_width) + 4.0 * scale
+        && rect.2 >= wide + (4.0 * scale).round()
     {
         (4.0 * scale).round()
     } else {
@@ -796,12 +802,7 @@ pub fn media_lane_geometry_scaled(
     let target = (44.0 * scale).max(2.0 * lh);
     let seek_height = (24.0 * scale).max(lh);
     let time_scale = (14.0 * scale / (lh / 1.25)).max(1.0);
-    let label_width = lane.scrubber.as_ref().map_or(12.0, |bar| {
-        // Reserve both timestamps at their longest so seeking cannot move the track.
-        let digits = crate::duration_label(bar.duration_ms).len();
-        (crate::display_width(&bar.label).max(2 * digits + 3) + 1) as f32
-    }) * tw
-        * time_scale;
+    let label_width = clock_width * time_scale;
     let label_height = lh * time_scale;
     let separate_time = right - left < 4.0 * target + label_width + 2.0 * pad;
     let time_row_height = if separate_time {
@@ -826,8 +827,15 @@ pub fn media_lane_geometry_scaled(
     // copy, fit, zoom in, zoom out, open outside, then the counter. When the
     // bottom video transport bar owns playback buttons, keep them out of the
     // header so no invisible gap sits beside Pin.
-    let title_floor = left + MIN_TITLE_COLUMNS * tw + pad;
-    let mut edge = right;
+    // A pinned lane can widen its body padding without losing header buttons.
+    // Give the title the same inset only while its minimum width still fits.
+    let header_pad = if lane.pin_label.is_some() {
+        pad
+    } else {
+        base_pad
+    };
+    let title_floor = rect.0 + MIN_TITLE_COLUMNS * tw + 2.0 * header_pad;
+    let mut edge = rect.0 + rect.2 - header_pad;
     let mut take = |width: f32, always: bool| {
         (always || edge - width >= title_floor).then(|| {
             edge -= width;
@@ -903,7 +911,15 @@ pub fn media_lane_geometry_scaled(
     } else {
         (edge, text_y, 0.0, lh)
     };
-    let title = (left, text_y, (edge - pad - left).max(0.0), lh);
+    let title_end = edge - header_pad;
+    let title_left = (title_end - MIN_TITLE_COLUMNS * tw)
+        .max(rect.0 + header_pad)
+        .min(left);
+    let title = (title_left, text_y, (title_end - title_left).max(0.0), lh);
+    let resize = lane.edge.map(|edge| match edge {
+        MediaLaneEdge::Top => (rect.0, rect.1, rect.2, pad),
+        MediaLaneEdge::Left => (rect.0, rect.1, pad.min(title_left - rect.0), rect.3),
+    });
     let empty = (left, header_y, 0.0, 0.0);
     if !full {
         return Some(MediaLaneGeometry {
@@ -934,12 +950,7 @@ pub fn media_lane_geometry_scaled(
             zoom_out,
             zoom_in,
             zoom_fit,
-            // An expanded lane too short for its rows still resizes by its
-            // edge, which its centered header leaves clear.
-            resize: lane.edge.map(|edge| match edge {
-                MediaLaneEdge::Top => (rect.0, rect.1, rect.2, pad),
-                MediaLaneEdge::Left => (rect.0, rect.1, pad, rect.3),
-            }),
+            resize,
             toggle,
             close,
             full,
@@ -982,13 +993,9 @@ pub fn media_lane_geometry_scaled(
     if transport {
         area_bottom -= transport_height + pad;
     }
-    if lane.scrubber.as_ref().is_some_and(|bar| bar.seekable)
-        && !transport
-        && area_bottom - lh - pad >= area_top + lh
-    {
+    if seekable && !transport && area_bottom - lh - pad >= area_top + lh {
         let row = hint.1 - pad - lh;
-        let label = label_width / time_scale;
-        let label_left = right - label;
+        let label_left = right - clock_width;
         if label_left - pad - left >= MIN_SCRUBBER_COLUMNS * tw {
             scrub_label = Some((label_left, row, right - label_left, lh));
             scrubber = Some((left, row, label_left - pad - left, lh));
@@ -1053,12 +1060,7 @@ pub fn media_lane_geometry_scaled(
         zoom_out,
         zoom_in,
         zoom_fit,
-        // The padding along the edge that borders the terminal: nothing
-        // else in the lane reaches into it.
-        resize: lane.edge.map(|edge| match edge {
-            MediaLaneEdge::Top => (rect.0, rect.1, rect.2, pad),
-            MediaLaneEdge::Left => (rect.0, rect.1, pad, rect.3),
-        }),
+        resize,
         toggle,
         close,
         full,
@@ -1971,11 +1973,41 @@ mod tests {
     }
 
     #[test]
+    fn widening_a_pinned_video_keeps_the_sound_button() {
+        let mut lane = viewer((1, 1), Some((160, 90)));
+        lane.edge = Some(MediaLaneEdge::Left);
+        lane.play = Some(MediaLanePlay::Pause);
+        lane.sound = Some(MediaLaneSound::Heard);
+        lane.scrubber = Some(MediaLaneScrubber {
+            seekable: true,
+            position_ms: 3000,
+            duration_ms: 9000,
+            label: "0:03 / 0:09".into(),
+        });
+        for width in 140..=164 {
+            lane.rect = (0.0, 0.0, width as f32, 400.0);
+            let geometry = media_lane_geometry(&lane, (7.0, 16.0), (7.0, 16.0)).unwrap();
+            assert!(geometry.sound.is_some(), "lost sound at width {width}");
+            assert!(geometry.scrubber.is_some(), "lost seek at width {width}");
+            let strip = geometry.resize.unwrap();
+            assert!(
+                strip.0 + strip.2 <= geometry.title.0,
+                "resize overlaps the title at width {width}"
+            );
+        }
+    }
+
+    #[test]
     fn compact_scrubber_stays_fixed_across_timestamp_digit_boundaries() {
-        let mut scrubbed = false;
-        for width in [160.0, 168.0, 176.0] {
+        for (edge, width, height) in [
+            (MediaLaneEdge::Left, 160.0, 400.0),
+            (MediaLaneEdge::Left, 168.0, 400.0),
+            (MediaLaneEdge::Left, 176.0, 400.0),
+            (MediaLaneEdge::Top, 320.0, 140.0),
+        ] {
             let mut lane = viewer((1, 1), Some((160, 90)));
-            lane.rect = (0.0, 0.0, width, 400.0);
+            lane.edge = Some(edge);
+            lane.rect = (0.0, 0.0, width, height);
             lane.play = Some(MediaLanePlay::Pause);
             lane.scrubber = Some(MediaLaneScrubber {
                 seekable: true,
@@ -1996,12 +2028,12 @@ mod tests {
             );
             assert_eq!(before.scrub_label, after.scrub_label);
             assert_eq!(before.image, after.image);
-            if let Some(track) = before.scrubber {
+            if width >= 168.0 {
+                let track = before.scrubber.expect("room for the compact track");
+                assert!(before.scrub_label.is_some());
                 assert_eq!(after.scrub_at(track.0 + track.2 * 0.5), Some(0.5));
-                scrubbed = true;
             }
         }
-        assert!(scrubbed, "the narrow lanes must include a usable scrubber");
     }
 
     #[test]

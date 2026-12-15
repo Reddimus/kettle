@@ -58,8 +58,10 @@ condensed to user-visible changes; for the full original notes, run
 - Multipage cards keep the initial page number visible in narrow captions
   as the thumbnail follows page changes. When a page needs a file read,
   the viewer explains how to turn it locally.
-- Hovering over a video timeline keeps elapsed time visible even in narrow
-  viewers. The seek time beside the pointer hides when the window loses focus.
+- Pinned videos keep their playback buttons as the lane widens and use
+  compact spacing to fit the timeline and clock in narrow or short lanes.
+  Hovering over the timeline keeps elapsed time visible. The seek time
+  beside the pointer hides when the window loses focus.
 - The media viewer draws the Copy icon even when the font lacks the symbol.
 - Password-protected PDFs explain why they need a separate PDF reader.
 - The Find caret leaves the last letter of a right-to-left query clear.
