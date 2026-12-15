@@ -1353,14 +1353,13 @@ impl Renderer {
         let mut decorations = Vec::new();
         // Drawn after lane content: lane dimming and scrollbar thumbs.
         let mut over: Vec<QuadInstance> = Vec::with_capacity(panes.len() * 4 + 8);
-        let mut img_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(16);
-        let mut media_receipt_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(1);
+        let mut media_receipt_item = None;
         let mut lane_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(overlay.media_lanes.len());
         let mut lane_q: Vec<QuadInstance> = Vec::new();
         // The wallpaper is always one retained item in its own back-most pass;
         // tile mode repeats UVs in the sampler instead of rebuilding a quad per
         // tile on every frame.
-        let mut bg_img_items: Vec<imgpipe::ImageItem> = Vec::with_capacity(1);
+        let mut wallpaper = None;
         // When `chrome-background = auto`, the average color of the
         // currently-displayed wallpaper frame, used to tint the chrome strips.
         // Computed once from the displayed frame below (only when auto is set).
@@ -1373,7 +1372,7 @@ impl Renderer {
 
         // Terminator parity, bg-image: when cfg.background_type = Image +
         // cfg.background_image is set, decode once, cache, and push the
-        // wallpaper into `bg_img_items`, its own back-most pass. The
+        // wallpaper into its own back-most pass. The
         // `decode_bg_image_frames_with_blur` helper handles the
         // file-not-found / decode-error paths gracefully.
         if matches!(cfg.background_type, BackgroundType::Image) && !cfg.background_image.is_empty()
@@ -1473,7 +1472,7 @@ impl Renderer {
                 let img_w = data.width as f32;
                 let img_h = data.height as f32;
                 if cfg.background_image_mode == "tile" {
-                    bg_img_items.push(imgpipe::ImageItem::tiled(sw, sh, data.clone()));
+                    wallpaper = Some(imgpipe::ImageItem::tiled(sw, sh, data.clone()));
                     opaque_wallpaper_covers_surface = frame_is_opaque;
                 } else {
                     let rect @ [x, y, w, h] = background_image_rect(
@@ -1483,7 +1482,7 @@ impl Renderer {
                         [sw, sh],
                         [img_w, img_h],
                     );
-                    bg_img_items.push(imgpipe::ImageItem::full(x, y, w, h, data.clone()));
+                    wallpaper = Some(imgpipe::ImageItem::full(x, y, w, h, data.clone()));
                     opaque_wallpaper_covers_surface =
                         frame_is_opaque && rect_covers_surface(rect, [sw, sh]);
                 }
@@ -2097,6 +2096,7 @@ impl Renderer {
             })
             .collect::<Vec<_>>();
         let placement_quotas = fair_placement_quotas(&visible_placement_counts, placement_limit);
+        let mut img_items = Vec::with_capacity(placement_quotas.iter().sum());
         let mut card_frames = std::mem::take(&mut self.card_frames);
         card_frames.resize_with(panes.len(), inline_cards::CardFrame::default);
         card_frames.truncate(panes.len());
@@ -4644,7 +4644,7 @@ impl Renderer {
                     1.0,
                 ));
                 if let Some(image) = receipt.image.as_ref() {
-                    media_receipt_items.push(imgpipe::ImageItem::placement(
+                    media_receipt_item = Some(imgpipe::ImageItem::placement(
                         [
                             preview_rect.0,
                             preview_rect.1,
@@ -7470,10 +7470,10 @@ impl Renderer {
         self.card_decoration
             .upload(self.device.handle(), [sw, sh], &self.card_scene.decoration);
         self.bg_imgs
-            .prepare_frame(self.device.handle(), &bg_img_items);
+            .prepare_frame(self.device.handle(), wallpaper.as_slice());
         self.imgs.prepare_frame(self.device.handle(), &img_items);
         self.media_receipt_img
-            .prepare_frame(self.device.handle(), &media_receipt_items);
+            .prepare_frame(self.device.handle(), media_receipt_item.as_slice());
         if self.lane_img.is_none() && !lane_items.is_empty() {
             // Preview pressure cannot prevent a frame: without room a lane
             // paints its frame and text, and tries again next frame.
@@ -7498,7 +7498,7 @@ impl Renderer {
         }
         let wallpaper_upload_complete =
             self.bg_imgs
-                .upload_retained(self.device.handle(), [sw, sh], &bg_img_items);
+                .upload_retained(self.device.handle(), [sw, sh], wallpaper.as_slice());
         opaque_wallpaper_covers_surface &= wallpaper_upload_complete;
         // Refresh the procedural starfield's per-frame uniform (just
         // resolution + the continuous `time` clock; the look is baked into the
@@ -7515,8 +7515,11 @@ impl Renderer {
             );
         }
         self.imgs.upload(self.device.handle(), [sw, sh], &img_items);
-        self.media_receipt_img
-            .upload(self.device.handle(), [sw, sh], &media_receipt_items);
+        self.media_receipt_img.upload(
+            self.device.handle(),
+            [sw, sh],
+            media_receipt_item.as_slice(),
+        );
         if let Some(lanes) = &mut self.lane_img {
             lanes.upload(self.device.handle(), [sw, sh], &lane_items);
         }
