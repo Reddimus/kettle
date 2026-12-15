@@ -171,35 +171,42 @@ fn reflow_does_not_transfer_a_wrapped_suffix_to_another_line() {
 
 #[test]
 fn reflow_rejects_replaced_results_at_the_pane_limit() {
-    let mut mux = Mux::new();
-    let pane = spawn_test_pane(&mut mux, None);
-    feed(
-        &mux,
-        pane,
-        &format!(
-            "needle{}",
-            "\r\nneedle extra".repeat(MAX_GLOBAL_SEARCH_HITS_PER_PANE - 1)
-        ),
-    );
-    let hits = find(&mux, "needle");
-    let hit = hits.last().unwrap();
-    assert_eq!(hit.span.start.line, 0);
-    let mut ws = WindowState::new(1, mux);
-    ws.search.editor.insert("needle", 1024);
-    let terminal = &ws.mux.panes[&pane].term;
-    let generation = terminal.output_generation();
-    assert!(terminal.apply_local_output(b"\r\nneedle"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while terminal.output_generation() == generation {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    for replacement in ["\r\nneedle", "\x1b[?2026h\r\nneedle"] {
+        let mut mux = Mux::new();
+        let pane = spawn_test_pane(&mut mux, None);
+        feed(
+            &mux,
+            pane,
+            &format!(
+                "needle{}",
+                "\r\nneedle extra".repeat(MAX_GLOBAL_SEARCH_HITS_PER_PANE - 1)
+            ),
+        );
+        let hits = find(&mux, "needle");
+        let hit = hits.last().unwrap();
+        assert_eq!(hit.span.start.line, 0);
+        let mut ws = WindowState::new(1, mux);
+        ws.search.editor.insert("needle", 1024);
+        let terminal = &mut ws.mux.panes.get_mut(&pane).unwrap().term;
+        assert!(terminal.apply_local_output(replacement.as_bytes()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while terminal
+            .screen_text(0)
+            .unwrap()
+            .text
+            .matches("needle")
+            .count()
+            <= MAX_GLOBAL_SEARCH_HITS_PER_PANE
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        terminal.resize(60, 24, 8, 16).unwrap();
+        assert!(
+            global_search_anchor(&ws, &hits, hit.clone(), &EN).is_none(),
+            "{replacement:?}"
+        );
     }
-    terminal
-        .term
-        .lock()
-        .unwrap()
-        .resize(kettle_core::term::TermSize::new(60, 24));
-    assert!(global_search_anchor(&ws, &hits, hit.clone(), &EN).is_none());
 }
 
 #[test]

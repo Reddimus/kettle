@@ -837,7 +837,7 @@ pub(super) fn collect_window_search_hits(
                 continue;
             };
             use kettle_core::Dimensions as _;
-            let output_generation = pane.term.output_generation();
+            let generation = pane.term.visible_parse_generation(&term);
             let top_line = term.topmost_line().0;
             let bottom_line = term.bottommost_line().0;
             let scan_start = bottom_line
@@ -943,8 +943,7 @@ pub(super) fn collect_window_search_hits(
                     span,
                     history,
                     columns: cols,
-                    reflow_generation: (complete_line && !pane.term.frame_held(&term))
-                        .then_some(output_generation),
+                    reflow_generation: if complete_line { generation } else { None },
                     location: location.clone(),
                     snippet,
                     match_bytes,
@@ -988,10 +987,10 @@ pub(super) fn global_search_anchor(
         // A new occurrence can push the old one out of the bounded results.
         // Carry only a unique, complete line with no intervening output.
         let generation = hit.reflow_generation?;
-        drop(term);
-        if pane.term.output_generation() != generation {
+        if pane.term.visible_parse_generation(&term)? != generation {
             return None;
         }
+        drop(term);
         let same = |other: &GlobalSearchHit| {
             other.pane_id == hit.pane_id
                 && other.snippet == hit.snippet
@@ -1010,7 +1009,7 @@ pub(super) fn global_search_anchor(
         }
         hit = selected;
         term = pane.term.term.lock().ok()?;
-        if pane.term.frame_held(&term) || pane.term.output_generation() != generation {
+        if pane.term.visible_parse_generation(&term)? != generation {
             return None;
         }
     }

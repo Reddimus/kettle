@@ -7825,6 +7825,12 @@ impl Terminal {
         self.sync_hold.is_held()
     }
 
+    /// The latest parse under this lock, or None while a synchronized update hides the grid.
+    /// Parsing advances this counter even when a resize releases the frame before publication.
+    pub fn visible_parse_generation(&self, locked: &Term<EventProxy>) -> Option<u64> {
+        (!self.frame_held(locked)).then(|| self.sync_hold.generation())
+    }
+
     /// Run `read` between two parses of this pane's output. The reader
     /// changes the grid and the image registries together under one gate, so
     /// what `read` sees of both comes from the same parse. The reader waits
