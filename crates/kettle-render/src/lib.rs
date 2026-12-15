@@ -4904,6 +4904,26 @@ impl Renderer {
                         stroke: [0.0; 4],
                         params: [chip_radius, 0.0, 0.0, 0.0],
                     });
+                    if hit == MediaLaneHit::Copy {
+                        let ink = if hovered == Some(hit) {
+                            palette.chip_hover_emphasis
+                        } else {
+                            palette.chip_emphasis
+                        };
+                        let size = (12.0 * self.scale).min(0.75 * cw_chip.min(ch_chip)).round();
+                        let offset = (size * 0.25).round();
+                        let left = (cx + (cw_chip - size) * 0.5).round();
+                        let top = (cy + (ch_chip - size) * 0.5).round();
+                        for pos in [[left + offset, top], [left, top + offset]] {
+                            surfaces_out.push(rounded_surface::RoundedSurface {
+                                pos,
+                                size: [size - offset; 2],
+                                fill: rgba(fill, 1.0),
+                                stroke: rgba(ink, 1.0),
+                                params: [size / 6.0, size / 9.0, 0.0, 0.0],
+                            });
+                        }
+                    }
                 }
             }
             // A muted video's sound button: draw the strike-through in the
@@ -4976,9 +4996,7 @@ impl Renderer {
                     params: [thick * 0.5, 0.0, 0.0, 0.0],
                 });
             }
-            if let Some((cx, cy, cw_cta, ch_cta)) = geometry.open_outside_cta
-                && let Some(text) = self.lane_texts.get(&lane.pane)
-            {
+            if let Some((cx, cy, cw_cta, ch_cta)) = geometry.open_outside_cta {
                 let cta_fill = if hovered == Some(MediaLaneHit::OpenOutside) {
                     media_transport::hover_fill(palette.divider, palette.label)
                 } else {
@@ -4992,11 +5010,18 @@ impl Renderer {
                     stroke: rgba(palette.border, 1.0),
                     params: [cta_radius, border_w, 0.0, 0.0],
                 });
+            }
+            if geometry.full
+                && lane.shows_status()
+                && let Some(text) = self.lane_texts.get(&lane.pane)
+            {
                 let icon_w = (36.0 * self.scale).round();
                 let icon_h = (44.0 * self.scale).round();
                 let status = text.status_rect(&geometry, self.metrics.line_height);
                 let icon_y = (status.1 - 8.0 * self.scale - icon_h).round();
-                if icon_y >= geometry.image_area.1 + (8.0 * self.scale) {
+                if icon_y >= geometry.image_area.1 + 8.0 * self.scale
+                    && geometry.image_area.2 >= icon_w + 16.0 * self.scale
+                {
                     let icon_x =
                         (geometry.image_area.0 + (geometry.image_area.2 - icon_w) * 0.5).round();
                     let icon_r = (5.0 * self.scale).round();

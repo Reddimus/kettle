@@ -210,6 +210,15 @@ pub struct MediaLanePanel {
     pub scrubber: Option<MediaLaneScrubber>,
 }
 
+impl MediaLanePanel {
+    pub(crate) fn shows_status(&self) -> bool {
+        self.mode == MediaLaneMode::Rendered
+            && self.image.is_none()
+            && self.frame.is_none()
+            && !self.status.is_empty()
+    }
+}
+
 /// Who sent an item, in the UI language, with where the sending program's
 /// path and its signer sit in that line: the path is what gets shortened, and
 /// the signer is kept whole.
@@ -1062,10 +1071,7 @@ pub fn media_lane_geometry_scaled(
         image,
         tile: None,
         source_rows,
-        open_outside_cta: if lane.mode == MediaLaneMode::Rendered
-            && lane.image.is_none()
-            && lane.frame.is_none()
-            && !lane.status.is_empty()
+        open_outside_cta: if lane.shows_status()
             && lane.open_outside
             && image_area.3 >= 4.0 * lh + 2.0 * pad
             && let Some(label) = lane
@@ -1248,10 +1254,9 @@ pub(crate) struct LaneText {
     page_counter: TextBuffer,
     scrub_label: TextBuffer,
     /// Previous, next, open outside, collapse, expand, close, show source,
-    /// show rendered, canvas, copy, reload, zoom out, zoom in, fit, a
-    /// gallery's page before and after, and a video's play, stop, pause and
-    /// sound.
-    controls: [TextBuffer; 22],
+    /// show rendered, canvas, reload, zoom out, zoom in, fit, a gallery's page
+    /// before and after, play, stop, pause, sound, theater and fullscreen.
+    controls: [TextBuffer; 21],
     pin_label: Option<String>,
     open_outside_cta: TextBuffer,
     open_outside_cta_label: Option<String>,
@@ -1303,7 +1308,6 @@ impl LaneText {
                 control(font_system, "{}"),
                 control(font_system, "◧"),
                 control(font_system, "◐"),
-                control(font_system, "⧉"),
                 control(font_system, "↻"),
                 control(font_system, "−"),
                 control(font_system, "+"),
@@ -1376,10 +1380,10 @@ impl LaneText {
                 String::new()
             }
         };
-        let status = if lane.image.is_some() || lane.frame.is_some() {
-            String::new()
-        } else {
+        let status = if lane.shows_status() {
             full(&lane.status)
+        } else {
+            String::new()
         };
         let columns = (geometry.sender.2 / glyph_width.max(1.0)).floor() as usize;
         let sender = full(&lane.sender.fitted(columns));
@@ -1627,7 +1631,6 @@ impl LaneText {
             geometry.mode.filter(|_| !source),
             geometry.mode.filter(|_| source),
             geometry.canvas,
-            geometry.copy,
             geometry.reload,
             geometry.zoom_out,
             geometry.zoom_in,
@@ -1665,7 +1668,6 @@ impl LaneText {
             MediaLaneHit::Mode,
             MediaLaneHit::Mode,
             MediaLaneHit::Canvas,
-            MediaLaneHit::Copy,
             MediaLaneHit::Reload,
             MediaLaneHit::ZoomOut,
             MediaLaneHit::ZoomIn,
@@ -1682,14 +1684,21 @@ impl LaneText {
         let (shelf_first, shelf_last) = (position.0 <= 1, position.0 >= position.1);
         let (first, last) =
             page.map_or((true, true), |(shown, count)| (shown <= 1, shown >= count));
-        for (at, ((buffer, rect), hit)) in self.controls.iter().zip(buttons).zip(hits).enumerate() {
+        for ((buffer, rect), hit) in self.controls.iter().zip(buttons).zip(hits) {
             if let Some(rect) = rect {
-                let idle = (at == 0 && shelf_first)
-                    || (at == 1 && shelf_last)
-                    || (at == 13 && is_fit)
-                    || (at == 14 && first)
-                    || (at == 15 && last)
-                    || (at == 19 && sound == Some(MediaLaneSound::Muted));
+                if geometry.transport.is_some_and(|bar| rect.1 >= bar.1) {
+                    // The player draws its own vector controls.
+                    continue;
+                }
+                let idle = match hit {
+                    MediaLaneHit::Previous => shelf_first,
+                    MediaLaneHit::Next => shelf_last,
+                    MediaLaneHit::Fit => is_fit,
+                    MediaLaneHit::PreviousPage => first,
+                    MediaLaneHit::NextPage => last,
+                    MediaLaneHit::Sound => sound == Some(MediaLaneSound::Muted),
+                    _ => false,
+                };
                 let is_hovered = hovered == Some(hit);
                 let ink = match (idle, is_hovered) {
                     (true, true) => chip_hover_muted,
@@ -1704,26 +1713,13 @@ impl LaneText {
                     rect
                 };
                 let mut glyph = area(buffer, frame, ink);
-                if geometry.transport.is_some()
-                    && (16..=21).contains(&at)
-                    && rect.1 >= geometry.transport.unwrap().1
-                {
-                    // Player icons are vector shapes; retain semantic controls and
-                    // their larger pointer targets without terminal-font glyphs.
-                    continue;
-                }
-                let fallback_width = if at == 3 && geometry.pinning {
+                let fallback_width = if hit == MediaLaneHit::Pin {
                     self.pin_label.as_deref().map_or(1, crate::display_width) as f32 * glyph_width
-                } else if at == 6 {
+                } else if hit == MediaLaneHit::Mode && !source {
                     2.0 * glyph_width
                 } else {
                     glyph_width
                 };
-                // Scale oversized fallback symbols like Copy (`⧉`) slightly down
-                // and center by shaped width so every glyph sits inside its pill.
-                if at == 9 {
-                    glyph.scale = 0.80;
-                }
                 let shaped_width = buffer
                     .layout_runs()
                     .map(|run| run.line_w)
@@ -1733,8 +1729,8 @@ impl LaneText {
                 } else {
                     fallback_width
                 };
-                glyph.left = frame.0 + ((frame.2 - control_width * glyph.scale) / 2.0).max(0.0);
-                glyph.top = frame.1 + ((frame.3 - line_height * glyph.scale) / 2.0).max(0.0);
+                glyph.left = frame.0 + ((frame.2 - control_width) / 2.0).max(0.0);
+                glyph.top = frame.1 + ((frame.3 - line_height) / 2.0).max(0.0);
                 areas.push(glyph);
             }
         }
@@ -2804,9 +2800,9 @@ mod tests {
             GColor::rgb(3, 3, 3),
         );
         for (play, glyph) in [
-            (MediaLanePlay::Play, 16),
-            (MediaLanePlay::Stop, 17),
-            (MediaLanePlay::Pause, 18),
+            (MediaLanePlay::Play, 15),
+            (MediaLanePlay::Stop, 16),
+            (MediaLanePlay::Pause, 17),
         ] {
             lane.play = Some(play);
             lane.sound = None;
@@ -2826,7 +2822,7 @@ mod tests {
                 8.0,
                 18.0,
             );
-            let shown: Vec<usize> = (16..20)
+            let shown: Vec<usize> = (15..19)
                 .filter(|&at| {
                     areas
                         .iter()
@@ -2867,7 +2863,7 @@ mod tests {
             );
             let glyph: Vec<_> = areas
                 .iter()
-                .filter(|area| std::ptr::eq(area.buffer, &text.controls[19]))
+                .filter(|area| std::ptr::eq(area.buffer, &text.controls[18]))
                 .map(|area| area.default_color)
                 .collect();
             assert_eq!(glyph, [color], "{sound:?}");

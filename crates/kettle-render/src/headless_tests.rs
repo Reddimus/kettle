@@ -2924,6 +2924,15 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
         corner(&plain, geometry.close),
         "no button where none is offered"
     );
+    let fallback = &mut overlay.media_lanes[0];
+    fallback.image = None;
+    fallback.status = "Unsupported file".into();
+    let file = capture(&mut renderer, &cfg, &[pane(&snap, 800, 600)], &overlay);
+    let (x, y, w, h) = geometry.image_area;
+    assert!(
+        distinct_colors(&file, [x + w / 2.0 - 20.0, y + h / 2.0 - 56.0, 40.0, 32.0]) > 2,
+        "the file icon above the message does not depend on an external action"
+    );
     eprintln!("MEDIA_LANE_GPU_ACCEPTANCE: open-outside button");
 }
 }
@@ -3179,6 +3188,15 @@ fn a_lane_in_source_mode_shows_rows_instead_of_the_image() {
     assert!(
         distinct_colors(&source, first_row) > 2,
         "the first source row is drawn"
+    );
+    let (x, y, w, h) = geometry.chip(geometry.copy.unwrap());
+    let (cx, cy) = ((x + w / 2.0).round() as u32, (y + h / 2.0).round() as u32);
+    let background = source.get_pixel(cx, cy);
+    let ink = |x| source.get_pixel(x, cy)[1].abs_diff(background[1]) > 45;
+    assert_eq!(
+        (cx - 7..cx + 7).filter(|&x| ink(x) && !ink(x - 1)).count(),
+        3,
+        "Copy shows both overlapping squares"
     );
 }
 }

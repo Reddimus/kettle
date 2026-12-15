@@ -1113,7 +1113,7 @@ pane: the terminal keeps its 20 columns and 5 rows and the lane its least,
 and the program in the pane sees its new size as you drag. The lane's header browses
 the shelf (`‹`/`›`), opens the item outside (`↗`), collapses or expands the
 lane (`▾`/`▴`) and closes it (`×`). For SVG, Mermaid and Markdown it also
-shows the source the item was rendered from (`≡`, and `▣` back to the
+shows the source the item was rendered from (`{}`, and `◧` back to the
 picture), a row per line, with tabs expanded and characters that would
 reorder or hide text shown as `�`; the wheel scrolls the source, and a
 sideways swipe, or the wheel with Shift held, scrolls it sideways. The
