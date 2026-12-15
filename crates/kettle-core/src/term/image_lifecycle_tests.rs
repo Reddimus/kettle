@@ -46,6 +46,7 @@ use super::{
 use crate::event::{OutputWakeGate, TermEvent};
 use crate::{EventProxy, ImageData, Waker};
 use alacritty_terminal::Term;
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Config as TermConfig;
 use alacritty_terminal::vte::ansi::Processor;
@@ -201,19 +202,19 @@ fn iterm_inline_box_controls_render_extent_and_following_text() {
 fn ordinary_graphics_no_cursor_movement_is_an_accepted_placement() {
     for synchronized in [false, true] {
         let mut harness = SyncGraphicsHarness::new();
+        harness.feed(b"\x1b[4;2H");
         if synchronized {
             harness.feed(b"\x1b[?2026h");
         }
-        harness.feed(b"\x1b_Ga=T,i=381,p=9,f=24,s=1,v=1,C=1;AAAA\x1b\\");
+        harness.feed(b"\x1b_Ga=T,i=381,p=9,f=24,s=1,v=1,r=3,C=1;AAAA\x1b\\");
         if synchronized {
             harness.feed(b"\x1b[?2026l");
         }
         assert_eq!(ordinary_reply_bytes(&harness), ["\x1b_Gi=381,p=9;OK\x1b\\"]);
         assert_eq!(harness.active_ids(), [381]);
-        assert_eq!(
-            harness.term.lock().unwrap().grid().cursor.point,
-            Point::new(Line(0), Column(0))
-        );
+        let term = harness.term.lock().unwrap();
+        assert_eq!(term.grid().cursor.point, Point::new(Line(3), Column(1)));
+        assert_eq!(term.grid().history_size(), 0);
     }
 }
 
@@ -625,6 +626,31 @@ fn kitty_image(id: u32, placement: u32, columns: u32, rows: u32) -> Vec<u8> {
         .into_bytes()
 }
 
+#[test]
+fn successive_kitty_images_scroll_with_their_rows() {
+    for mode in [b"\x1b[?69l", b"\x1b[?69h"] {
+        for synchronized in [false, true] {
+            let mut harness = SyncGraphicsHarness::new();
+            harness.feed(mode);
+            if synchronized {
+                harness.feed(b"\x1b[?2026h");
+            }
+            harness.feed(&kitty_image(1, 1, 1, 3));
+            harness.feed(b"\r\n");
+            harness.feed(&kitty_image(2, 1, 1, 3));
+            harness.feed(b"X\r\n");
+            if synchronized {
+                harness.feed(b"\x1b[?2026l");
+            }
+            let term = harness.term.lock().unwrap();
+            assert_eq!(term.grid().history_size(), 3);
+            assert_eq!(term.grid()[Point::new(Line(2), Column(1))].c, 'X');
+            let images = harness.images.lock().unwrap();
+            assert_eq!((images[0].abs_line, images[1].abs_line), (0, 3));
+        }
+    }
+}
+
 /// A placement asking for billions of rows or columns moves the cursor to
 /// the same cell inside a synchronized update as outside one: the grid's
 /// last row and column, not a row its line arithmetic wrapped to.
@@ -642,7 +668,9 @@ fn kitty_cursor_movement_is_bounded_in_both_placement_paths() {
             if synchronized {
                 harness.feed(b"\x1b[?2026l");
             }
-            cursors.push(harness.term.lock().unwrap().grid().cursor.point);
+            let term = harness.term.lock().unwrap();
+            cursors.push(term.grid().cursor.point);
+            assert_eq!(term.grid().history_size(), 1);
         }
         assert_eq!(cursors[0], cursors[1], "c={columns}, r={rows}");
         assert_eq!(cursors[1].line, Line(3), "c={columns}, r={rows}");

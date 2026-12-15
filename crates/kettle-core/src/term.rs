@@ -1623,7 +1623,7 @@ struct ResolvedPlacement {
     display_rows: f32,
 }
 
-// CR/LF reservation for Sixel and OSC 1337 is bounded on both dispatch paths.
+// Bound the number of line advances a single image can request.
 const MAX_IMAGE_LINE_ADVANCE: usize = 256;
 
 fn resolve_iterm_placement(
@@ -2194,7 +2194,7 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
             return true;
         }
 
-        // Kitty scrolls only images entirely contained by the page margins.
+        // With margins, Kitty scrolls only images contained by the region.
         // Everything else remains at the same visual row; re-anchoring is
         // still required when a top-anchored region advances stable row ids.
         let outside_columns = columns.as_ref().is_some_and(|columns| {
@@ -2207,6 +2207,11 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
         });
         if outside_columns {
             return set_placement_viewport_start(placement, new_screen_top, start);
+        }
+        // Full-height scrolling carries Kitty anchors with the text even
+        // when the last rows of a new image are still below the viewport.
+        if scrolls_into_history && bottom == screen_lines && placement.kitty_params.is_some() {
+            return true;
         }
         if scrolls_into_history && start < 0.0 && end <= region_bottom {
             return true;
@@ -11615,7 +11620,16 @@ fn place_image(
     let mut advanced = false;
     if let Some(params) = params {
         if let Some(movement) = kitty_cursor_movement(params, cell_cols, cell_rows) {
+            let start = t.grid().cursor.point.line;
             advance_grid(processor, &mut t, hold, movement.as_bytes());
+            // CUD stops at the bottom margin. Index the remaining rows without
+            // a carriage return, reserving at most one screen for a tall image.
+            let moved = (t.grid().cursor.point.line - start).0 as usize;
+            let down = cell_rows.min(t.screen_lines()).saturating_sub(1);
+            let overflow = down.saturating_sub(moved).min(MAX_IMAGE_LINE_ADVANCE);
+            if overflow > 0 {
+                advance_grid(processor, &mut t, hold, &b"\x1bD".repeat(overflow));
+            }
             advanced = true;
         }
     } else {
