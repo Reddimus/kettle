@@ -600,6 +600,10 @@ fn lane_pad(text_column: f32) -> f32 {
     (text_column * 0.75).round().max(4.0)
 }
 
+fn status_gap(line_height: f32, scale: f32) -> f32 {
+    (line_height * 0.75).max(8.0 * scale)
+}
+
 /// Whether `hit` does anything on `lane` now: browsing past either end of
 /// the shelf, or of a gallery's pages, does not.
 pub fn media_lane_control_enabled(lane: &MediaLanePanel, hit: MediaLaneHit) -> bool {
@@ -1083,10 +1087,13 @@ pub fn media_lane_geometry_scaled(
                 .max(min_target.min(image_area.2));
             let cta_h = min_target.max((lh + 10.0 * scale).round());
             let cta_x = image_area.0 + ((image_area.2 - cta_w) / 2.0).max(0.0).round();
-            let cta_y = (image_area.1 + image_area.3 * 0.5 + lh * 0.9 + pad * 0.5)
-                .min(image_area.1 + (image_area.3 - cta_h).max(0.0))
-                .round();
-            (cta_w >= min_target && cta_h > 0.0).then_some((cta_x, cta_y, cta_w, cta_h))
+            let columns = (image_area.2 / tw).floor() as usize;
+            let rows = crate::confirm::wrap(&lane.status, columns).len();
+            let above = rows as f32 * lh + status_gap(lh, scale);
+            let spare = image_area.3 - above - cta_h;
+            let cta_y = (image_area.1 + above + spare * 0.5).ceil();
+            (cta_w >= min_target && spare >= 0.0 && cta_y + cta_h <= image_area.1 + image_area.3)
+                .then_some((cta_x, cta_y, cta_w, cta_h))
         } else {
             None
         },
@@ -1499,8 +1506,7 @@ impl LaneText {
         let (x, y, w, h) = geometry.image_area;
         let height = self.status.layout_runs().count() as f32 * line_height;
         if let Some(cta) = geometry.open_outside_cta {
-            let gap = (line_height * 0.75).max(8.0 * geometry.scale);
-            let bottom = (cta.1 - gap).max(y);
+            let bottom = (cta.1 - status_gap(line_height, geometry.scale)).max(y);
             let top = (bottom - height).max(y);
             (x, top, w, bottom - top)
         } else {
@@ -2739,6 +2745,11 @@ mod tests {
             area.top + rows as f32 * 18.0 <= (area.bounds.bottom as f32) + 1.0,
             "remediation extends below the status paint bounds"
         );
+        lane.rect = (0.0, 0.0, 426.0, 256.0);
+        let cell = (10.0, 20.0);
+        let short = media_lane_geometry(&lane, cell, cell).unwrap();
+        assert!(short.open_outside_cta.is_none(), "{:?}", short.image_area);
+        assert!(short.open_outside.is_some());
     }
 
     #[test]

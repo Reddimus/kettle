@@ -644,6 +644,10 @@ pub(super) fn apple_reads(container: Option<kettle_media::video::VideoContainer>
         || container.is_none_or(|container| matches!(container, C::IsoBmff | C::QuickTime))
 }
 
+pub(super) fn pre_play_audio(video: kettle_media::VideoInfo) -> bool {
+    video.has_audio && apple_reads(video.container)
+}
+
 /// A playing video's sound in ctl `ui_geometry`: heard, muted, or why there
 /// is none.
 pub(super) fn playback_sound_name(sound: crate::media::PlaybackSound) -> &'static str {

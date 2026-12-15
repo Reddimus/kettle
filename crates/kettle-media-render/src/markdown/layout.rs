@@ -57,34 +57,46 @@ fn palette_for(job: &Job) -> Palette {
             [26, 127, 55, 255],
         )
     };
-    // Pick a common ink against the least forgiving tint. Near mid-gray a
-    // tint can cross from light to dark, so keep the base in that case.
+    // A tint crossing mid-gray can require the opposite ink from the page.
     let end = mermaid::strongest_ink(bg);
-    let mut surface = if job.canvas == Canvas::Checker {
+    let checker = if job.canvas == Canvas::Checker {
         [204, 204, 204, 255]
     } else {
         bg
     };
-    let mut tint = |color, weight| {
+    let tint = |color, weight| {
         let fill = mixed_rgb(bg, color, weight);
-        if mermaid::strongest_ink(fill) != end {
-            return hex(bg);
+        if mermaid::strongest_ink(fill) == end {
+            fill
+        } else {
+            bg
         }
-        if contrast(end, fill) < contrast(end, surface) {
-            surface = fill;
-        }
-        hex(fill)
     };
     let code_bg = tint(fg, 7);
     let header_bg = tint(accent, 14);
     let quote_bg = tint(accent, 8);
     let inline_code_bg = tint(fg, 12);
+    let surfaces = [bg, checker, code_bg, header_bg, quote_bg, inline_code_bg];
+    let surface = surfaces
+        .into_iter()
+        .min_by(|&a, &b| contrast(end, a).total_cmp(&contrast(end, b)))
+        .unwrap();
     let target = if job.canvas == Canvas::Theme && contrast([0, 0, 0, 255], surface) >= 7.0 {
         7.0
     } else {
         4.5
     };
-    let ink = |color| contrasting_ink(color, surface, target);
+    let ink = |color| {
+        let candidate = contrasting_ink(color, surface, target);
+        if surfaces
+            .iter()
+            .all(|&fill| contrast(candidate, fill) >= target)
+        {
+            candidate
+        } else {
+            end
+        }
+    };
     let green = ink(green);
     Palette {
         canvas_bg: (job.canvas != Canvas::Checker).then(|| hex(bg)),
@@ -92,10 +104,10 @@ fn palette_for(job: &Job) -> Palette {
         accent: hex(ink(accent)),
         muted: hex(ink(mixed_rgb(fg, bg, 32))),
         rule: hex(mixed_rgb(bg, fg, 22)),
-        code_bg,
-        header_bg,
-        quote_bg,
-        inline_code_bg,
+        code_bg: hex(code_bg),
+        header_bg: hex(header_bg),
+        quote_bg: hex(quote_bg),
+        inline_code_bg: hex(inline_code_bg),
         green: hex(green),
         check: hex(contrasting_ink(bg, green, 4.5)),
         diagram_bg: hex(mixed_rgb(bg, fg, 4)),

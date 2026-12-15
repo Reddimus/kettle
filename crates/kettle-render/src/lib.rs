@@ -4954,6 +4954,7 @@ impl Renderer {
             if let Some(focus) = lane
                 .focused_control
                 .filter(|r| geometry.transport.is_none_or(|transport| r.1 < transport.1))
+                && Some(focus) != geometry.open_outside_cta
             {
                 let chip = geometry.chip(focus);
                 let ring = if chip.2 > 0.0 && chip.3 > 0.0 {
@@ -5003,12 +5004,17 @@ impl Renderer {
                     palette.divider
                 };
                 let cta_radius = (6.0 * self.scale).min(cw_cta * 0.35).min(ch_cta * 0.45);
+                let (stroke, width) = if lane.focused_control == geometry.open_outside_cta {
+                    (palette.emphasis, (2.0 * self.scale).max(1.0))
+                } else {
+                    (palette.border, border_w)
+                };
                 surfaces_out.push(rounded_surface::RoundedSurface {
                     pos: [cx, cy],
                     size: [cw_cta, ch_cta],
                     fill: rgba(cta_fill, 1.0),
-                    stroke: rgba(palette.border, 1.0),
-                    params: [cta_radius, border_w, 0.0, 0.0],
+                    stroke: rgba(stroke, 1.0),
+                    params: [cta_radius, width, 0.0, 0.0],
                 });
             }
             if geometry.full

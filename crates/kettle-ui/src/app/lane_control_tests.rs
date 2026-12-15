@@ -931,16 +931,24 @@ fn a_gallery_page_being_drawn_is_not_a_new_canvas() {
 #[test]
 fn only_apples_containers_ask_for_sound_on_macos() {
     use kettle_media::video::VideoContainer as C;
+    let mut clip = video(9);
     for container in [Some(C::IsoBmff), Some(C::QuickTime), None] {
         assert!(super::apple_reads(container), "{container:?}");
+        clip.container = container;
+        assert!(super::pre_play_audio(clip));
     }
     for container in [C::WebM, C::Matroska, C::Avi] {
+        clip.container = Some(container);
         assert_eq!(
             super::apple_reads(Some(container)),
             !cfg!(target_os = "macos"),
             "{container:?}"
         );
+        assert_eq!(super::pre_play_audio(clip), !cfg!(target_os = "macos"));
     }
+    clip.container = Some(C::IsoBmff);
+    clip.has_audio = false;
+    assert!(!super::pre_play_audio(clip));
 }
 
 /// A video playing without sound says why, each reason in its own

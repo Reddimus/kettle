@@ -2888,15 +2888,9 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
         tile: None,
         edge: None,
     };
-    let geometry = media_lane_geometry(
-        &viewer(true),
-        (renderer.cell_w, renderer.cell_h),
-        (
-            renderer.overlay_text_cell_width(),
-            renderer.metrics.line_height,
-        ),
-    )
-    .expect("the lane fits");
+    let cell = (renderer.cell_w, renderer.cell_h);
+    let text = (renderer.overlay_text_cell_width(), renderer.metrics.line_height);
+    let geometry = media_lane_geometry(&viewer(true), cell, text).expect("the lane fits");
     let open = geometry.open_outside.expect("offered");
     // The chip behind a button's glyph, on its row's text line.
     let corner = |frame: &image::RgbaImage, rect: (f32, f32, f32, f32)| {
@@ -2933,6 +2927,20 @@ fn a_lane_draws_its_open_outside_button_only_when_offered() {
         distinct_colors(&file, [x + w / 2.0 - 20.0, y + h / 2.0 - 56.0, 40.0, 32.0]) > 2,
         "the file icon above the message does not depend on an external action"
     );
+    let fallback = &mut overlay.media_lanes[0];
+    fallback.rect.2 = 16.0 * text.0;
+    fallback.pin_label = Some("Pin".into());
+    fallback.open_outside = true;
+    fallback.open_outside_label = Some("Show in Folder".into());
+    let narrow = media_lane_geometry(fallback, cell, text).unwrap();
+    assert!(narrow.open_outside.is_none());
+    let button = narrow.open_outside_cta.unwrap();
+    let idle = capture(&mut renderer, &cfg, &[pane(&snap, 800, 600)], &overlay);
+    overlay.media_lanes[0].focused_control = Some(button);
+    let active = capture(&mut renderer, &cfg, &[pane(&snap, 800, 600)], &overlay);
+    let x = (button.0 + button.2 / 2.0) as u32;
+    let y = button.1 as u32;
+    assert_ne!(idle.get_pixel(x, y), active.get_pixel(x, y), "folder button focus ring");
     eprintln!("MEDIA_LANE_GPU_ACCEPTANCE: open-outside button");
 }
 }

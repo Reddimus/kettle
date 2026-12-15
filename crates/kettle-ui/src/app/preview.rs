@@ -521,7 +521,7 @@ impl App {
             (
                 item.id,
                 item.generation,
-                item.video.is_some_and(|video| video.has_audio),
+                item.video.is_some_and(pre_play_audio),
             )
         });
         if let Some(playback) = ws.lane_playbacks.get_mut(&pane).filter(|playback| {
@@ -3087,7 +3087,7 @@ impl App {
             }
         } else if lane_previews_item(item, panel).is_some()
             && !previewing
-            && item.video.is_some_and(|video| video.has_audio)
+            && item.video.is_some_and(pre_play_audio)
         {
             lane.sound = Some(if panel.pre_play_muted {
                 kettle_render::MediaLaneSound::Muted

@@ -905,9 +905,14 @@ mod tests {
         gray.theme.background = [133, 133, 133, 255];
         gray.theme.foreground = [0, 0, 0, 255];
         gray.theme.accent = gray.theme.background;
+        let mut link = job("[Status](https://example.org)", 0);
+        link.theme.background = [135, 135, 135, 255];
+        link.theme.foreground = [0, 0, 0, 255];
+        link.theme.accent = [255; 4];
         for (mut job, surface, floor) in [
             (header, [199, 211, 231, 255], 7.0),
             (gray, [133, 133, 133, 255], 4.5),
+            (link, [135, 135, 135, 255], 4.5),
             (code, [225, 124, 192, 255], 7.0),
         ] {
             job.target.width = 1520;

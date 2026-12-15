@@ -36,10 +36,13 @@ condensed to user-visible changes; for the full original notes, run
   diagram collections and for larger documents with diagrams. New lanes
   give Markdown and PDF pages more room for reading. Light themes use
   stronger contrast for Markdown text, media details and sender warnings.
+  Markdown links stay legible against both the page and tinted backgrounds.
 - Media cards show transparent images on a checkerboard and adapt SVG
   backgrounds to the artwork. Double-click a picture to zoom or fit it.
-  Hover over a video's timeline to see a timestamp, drag to seek, or mute
-  before playback. Unsupported files offer to show them in their folder.
+  Hover over a video's timeline to see a timestamp or drag to seek. Videos
+  with playable audio offer a mute button before playback. For unsupported
+  files, the viewer shows a folder button with a keyboard focus ring
+  when there's room below the instructions.
   The viewer casts a smooth shadow as it opens and closes. Expired cards
   keep their caption and a single inactive marker.
 - Updated `kettle update`'s HTTP/TLS client (`ureq` 3.6.0) to enforce total
