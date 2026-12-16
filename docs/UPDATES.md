@@ -85,11 +85,19 @@ before replacing files. The inner manifest records every payload path, size
 and SHA-256, with `null` for the Unix mode. The installer follows the same
 lock order.
 
-Kettle tries to install an update up to three times. If the last attempt
+Kettle will not stage an update while the ZIP installer's
+`<prefix>.install-transaction` folder exists. Leave that folder intact,
+close Kettle and rerun `install.ps1` from the verified, extracted ZIP
+with the same `-Prefix`.
+
+Kettle tries to install an update up to three times. If an attempt stops
+after replacing the executable, the new version handles the retry and
+checks the installed version again after rollback. If the last attempt
 stops mid-update, the helper can try once to roll back the matching
-transaction. Three handoff timeouts also stop retries. Timeouts count
-after the update has been pending for five minutes. A later startup tries
-to set the pending record aside. Kettle keeps up to eight
+transaction. Handoff timeouts count once the update has been pending
+for five minutes. After three, startup stops requesting retries. A helper
+already running can still proceed. A later startup tries to set the pending
+record aside. Kettle keeps up to eight
 `.kettle-update-failed-*.json` files.
 
 ## Verification and recovery
