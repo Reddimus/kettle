@@ -145,7 +145,7 @@ impl App {
     /// Either action, on zoom-*out*, restores the font from
     /// `scaled_zoom_prev_font_size` and clears it if a scaled-zoom baseline is
     /// pending, so the pairing never desyncs whichever action toggled the flag.
-    fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
+    pub(super) fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
         ws.mux.toggle_zoom();
         let now_zoomed = ws.mux.is_zoomed();
         if let Some(r) = ws.renderer.as_mut() {
@@ -845,6 +845,8 @@ impl App {
             }
             Action::ToggleCursorBlink => {
                 self.cfg.cursor_blink = !self.cfg.cursor_blink;
+                ws.mux
+                    .set_cursor_defaults(self.cfg.cursor_style, self.cfg.cursor_blink);
                 // Turning blink on from the menu after the idle timeout
                 // must show it blinking, not rest steady until a keystroke.
                 self.reset_blink_phase(ws);
@@ -996,17 +998,25 @@ impl App {
                 }
             }
             Action::SelectAll => {
+                self.finish_selection_gesture(ws);
+                let mut selected = false;
                 if let Some(p) = ws.mux.focused()
                     && let Ok(mut t) = p.term.term.lock()
                 {
                     kettle_core::select_whole_buffer(&mut t);
+                    selected = t.selection.is_some();
+                }
+                if selected && self.cfg.copy_on_select {
+                    self.copy_selection(ws);
                 }
             }
             Action::SelectToTop | Action::SelectToBottom => {
+                self.finish_selection_gesture(ws);
                 // Extend the selection to the first line / last cell of the
                 // buffer (the AskUbuntu "select all in terminator" gesture,
                 // Shift+Home / Shift+End), then scroll to reveal the new extent.
                 let to_top = matches!(action, Action::SelectToTop);
+                let mut selected = false;
                 if let Some(p) = ws.mux.focused()
                     && let Ok(mut t) = p.term.term.lock()
                 {
@@ -1037,7 +1047,11 @@ impl App {
                             t.selection = Some(sel);
                         }
                     }
+                    selected = t.selection.is_some();
                     t.scroll_display(if to_top { Scroll::Top } else { Scroll::Bottom });
+                }
+                if selected && self.cfg.copy_on_select {
+                    self.copy_selection(ws);
                 }
             }
             Action::JumpPrevPrompt | Action::JumpNextPrompt => {
@@ -1072,6 +1086,7 @@ impl App {
                 open_ssh_launcher(
                     ws,
                     &self.cfg,
+                    &self.ui_text,
                     kettle_config::ssh_config::user_ssh_config_path,
                 );
             }
@@ -1126,6 +1141,9 @@ impl App {
                 ws.layout_picker_entries = crate::session::Session::list_layouts();
                 ws.layout_picker_input = Some((Default::default(), 0));
                 reset_picker_view(ws);
+            }
+            Action::StartGlobalSearch => {
+                self.open_global_search(ws);
             }
             Action::OpenThemePicker => self.open_theme_picker(ws),
             Action::OpenMediaShelf => self.open_media_shelf(ws),
@@ -1261,8 +1279,14 @@ impl App {
                 // Stay with the current theme's appearance, one similar
                 // look at a time; switching light and dark is its own action.
                 let name = kettle_config::Theme::cycle_by_look(&self.cfg.theme_name, fwd);
+                let key = self.theme_pick_key();
+                match key {
+                    "light-theme" => self.cfg.light_theme = name.to_string(),
+                    "dark-theme" => self.cfg.dark_theme = name.to_string(),
+                    _ => {}
+                }
                 self.set_runtime_theme_name(ws, name);
-                if !self.persist_pref("theme", name) {
+                if !self.persist_pref(key, name) {
                     // Config-governed; notify on failure.
                     fire_notify(
                         self.ui_text
@@ -1271,29 +1295,7 @@ impl App {
                     );
                 }
             }
-            Action::ToggleLightDark => {
-                if let Some(next) = pick_light_dark_target(
-                    &self.cfg.theme_name,
-                    &self.cfg.light_theme,
-                    &self.cfg.dark_theme,
-                ) {
-                    self.set_runtime_theme_name(ws, &next);
-                    if !self.persist_pref("theme", &next) {
-                        // Config-governed; notify on failure.
-                        fire_notify(
-                            self.ui_text
-                                .text(kettle_i18n::Text::NotifyTitleThemeNotSaved),
-                            self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-                        );
-                    }
-                } else {
-                    log::warn!(
-                        "toggle-light-dark: needs both light-theme and dark-theme in config (current: light={:?} dark={:?})",
-                        self.cfg.light_theme,
-                        self.cfg.dark_theme,
-                    );
-                }
-            }
+            Action::ToggleLightDark => self.toggle_light_dark(ws),
             Action::ToggleSessionLog => {
                 // Terminator parity (`plugins/logger.py`):
                 // toggle the focused pane's session log. This arm computes the
@@ -1408,7 +1410,7 @@ impl App {
                     }
                 }
             }
-            Action::ReloadConfig => self.reload_config(ws),
+            Action::ReloadConfig => self.reload_config_and_background(ws),
             // Terminator's `move_tab` wraps at both ends of the bar; the drag
             // path clamps instead. See `Mux::nudge_active_tab`.
             Action::MoveTabLeft | Action::MoveTabRight => {
@@ -1475,7 +1477,9 @@ impl App {
                     GroupBulkScope::Single,
                     &ws.last_title,
                 );
-                ws.pending_resize = true;
+                if self.title_edit_uses_top_bar(ws) {
+                    ws.pending_resize = true;
+                }
                 if let Some(w) = &ws.window {
                     w.request_redraw();
                 }
@@ -1488,7 +1492,9 @@ impl App {
                     GroupBulkScope::Single,
                     &ws.last_title,
                 );
-                ws.pending_resize = true;
+                if self.title_edit_uses_top_bar(ws) {
+                    ws.pending_resize = true;
+                }
                 if let Some(w) = &ws.window {
                     w.request_redraw();
                 }

@@ -471,7 +471,7 @@ pub(crate) enum Cmd {
     /// Run a Model Context Protocol server over stdio, exposing kettle as native
     /// agent tools. Register with Claude Code: `claude mcp add kettle -- kettle mcp`.
     Mcp(McpArgs),
-    /// Send a local image, SVG, Mermaid diagram, Markdown diagram gallery, PDF
+    /// Send a local image, SVG, Mermaid diagram, Markdown document, PDF
     /// or video (shown as its poster) to the media shelf of the pane this runs
     /// in, in the Kettle it runs inside.
     /// Without a path, or

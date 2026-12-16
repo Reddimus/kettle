@@ -26,9 +26,7 @@ use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{
     Config as TermConfig, GraphicsEvent, GraphicsEventBatch, GraphicsScrollDirection, MIN_COLUMNS,
 };
-use alacritty_terminal::vte::ansi::{
-    Color as AnsiColor, CursorShape, Handler, NamedColor, Processor,
-};
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor};
 use anyhow::{Context, Result};
 use kettle_vt::kitty::{Delete as KittyDelete, DeleteTarget as KittyDeleteTarget, PlacementKey};
 use kettle_vt::placeholder::{self, CellDiacritics, RawCell};
@@ -718,19 +716,17 @@ impl PtyReadProgressState {
     }
 
     fn set_status(&self, status: PtyReadStatus) {
-        #[allow(deprecated)]
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 Some((state & !Self::STATUS_MASK) | status as u64)
             });
     }
 
     fn mark_chunk_read(&self) -> u64 {
-        #[allow(deprecated)]
         let previous = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 let pending = (state & Self::PENDING_MASK) >> Self::PENDING_SHIFT;
                 assert!(
                     pending < (1 << Self::PENDING_BITS) - 1,
@@ -743,10 +739,9 @@ impl PtyReadProgressState {
     }
 
     fn mark_chunk_handled(&self) {
-        #[allow(deprecated)]
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 let pending = (state & Self::PENDING_MASK) >> Self::PENDING_SHIFT;
                 debug_assert!(
                     pending != 0,
@@ -1609,17 +1604,12 @@ struct VersionedPtyGeometry {
     generation: u64,
 }
 
-/// Convert a pixel extent to the number of cells it occupies using the exact
-/// total PTY geometry. Multiplying before dividing preserves fractional cell
-/// widths (for example, 960 px / 100 columns = 9.6 px per cell) without using
-/// floating-point arithmetic on the PTY reader thread.
-fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> usize {
-    if pixels == 0 || cells == 0 {
-        return 0;
-    }
-    let numerator = u64::from(pixels).saturating_mul(cells.min(u64::MAX as usize) as u64);
-    let occupied = numerator.div_ceil(u64::from(total_pixels.max(1)));
-    usize::try_from(occupied).unwrap_or(usize::MAX)
+// Reserve whole cells for text flow, but paint only the raster's fractional extent.
+fn image_cells_for_pixels(pixels: u32, cells: usize, total_pixels: u16) -> (usize, f32) {
+    let numerator = u64::from(pixels).saturating_mul(cells as u64);
+    let denominator = u64::from(total_pixels.max(1));
+    let occupied = usize::try_from(numerator.div_ceil(denominator)).unwrap_or(usize::MAX);
+    (occupied, (numerator as f64 / denominator as f64) as f32)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1627,13 +1617,13 @@ struct ResolvedPlacement {
     source_rect: Option<ImageSourceRect>,
     cell_cols: usize,
     cell_rows: usize,
-    x_offset_cells: f32,
-    y_offset_cells: f32,
-    display_cols: f32,
-    display_rows: f32,
+    x_offset_cells: f64,
+    y_offset_cells: f64,
+    display_cols: f64,
+    display_rows: f64,
 }
 
-// CR/LF reservation for Sixel and OSC 1337 is bounded on both dispatch paths.
+// Bound the number of line advances a single image can request.
 const MAX_IMAGE_LINE_ADVANCE: usize = 256;
 
 fn resolve_iterm_placement(
@@ -1694,18 +1684,13 @@ fn resolve_iterm_placement(
         cell_rows: (rows as f32).ceil() as usize,
         x_offset_cells: 0.0,
         y_offset_cells: 0.0,
-        display_cols: display_cols as f32,
-        display_rows: display_rows as f32,
+        display_cols: f64::from(display_cols as f32),
+        display_rows: f64::from(display_rows as f32),
     })
 }
 
-/// Resolve Kitty's raw placement rectangle against the current cell geometry.
-///
-/// `effective_num_{cols,rows}` (used for cursor movement and deletion bounds)
-/// intentionally differs from the exact rendered rectangle when `X`/`Y` is
-/// non-zero. This mirrors Kitty's `update_dest_rect` and layer construction:
-/// offsets count toward auto-sized occupied cells, while an explicitly sized
-/// destination ends at the requested cell boundary.
+// Kitty uses the effective cell span for cursor movement and cell selectors.
+// Pixel offsets can make the painted rectangle differ from that span.
 fn resolve_kitty_placement(
     image: &crate::ImageData,
     params: PlacementParams,
@@ -1729,15 +1714,15 @@ fn resolve_kitty_placement(
         return None;
     }
 
-    let cell_width = f64::from(geometry.pixel_width) / geometry.columns.max(1) as f64;
-    let cell_height = f64::from(geometry.pixel_height) / geometry.rows.max(1) as f64;
-    if !cell_width.is_finite()
-        || !cell_height.is_finite()
-        || cell_width <= 0.0
-        || cell_height <= 0.0
-    {
+    let columns = geometry.columns.max(1) as f64;
+    let rows = geometry.rows.max(1) as f64;
+    let pixel_width = f64::from(geometry.pixel_width);
+    let pixel_height = f64::from(geometry.pixel_height);
+    if pixel_width == 0.0 || pixel_height == 0.0 {
         return None;
     }
+    let cell_width = pixel_width / columns;
+    let cell_height = pixel_height / rows;
 
     // Protocol offsets are integral pixels and must be smaller than a cell.
     // `ceil(cell)-1` is the largest integral offset below a fractional cell
@@ -1751,55 +1736,50 @@ fn resolve_kitty_placement(
     let source_width_px = f64::from(source_width);
     let source_height_px = f64::from(source_height);
 
-    let auto_cols = params.columns == 0;
-    let auto_rows = params.rows == 0;
-    let cell_cols = if auto_cols {
-        let width_px = if auto_rows {
-            source_width_px + x_offset
-        } else {
-            let height_px = cell_height * f64::from(params.rows) + y_offset;
-            height_px * source_width_px / source_height_px
-        };
-        ceil_f64_to_usize(width_px / cell_width)
-    } else {
-        usize::try_from(params.columns).unwrap_or(usize::MAX)
-    };
-    let cell_rows = if auto_rows {
-        let height_px = if auto_cols {
-            source_height_px + y_offset
-        } else {
-            let width_px = cell_width * f64::from(params.columns) + x_offset;
-            width_px * source_height_px / source_width_px
-        };
-        ceil_f64_to_usize(height_px / cell_height)
-    } else {
-        usize::try_from(params.rows).unwrap_or(usize::MAX)
-    };
-    if cell_cols == 0 || cell_rows == 0 {
-        return None;
-    }
-
-    let display_cols = if auto_cols {
-        if auto_rows {
-            source_width_px / cell_width
-        } else {
-            let display_height = f64::from(params.rows) - y_offset_cells;
-            display_height * cell_height * source_width_px / source_height_px / cell_width
+    // Combine the offset and scaled source in pixels before dividing into
+    // cells. Separately rounded fractions can move an exact fit past a margin.
+    let (right, bottom) = match (params.columns, params.rows) {
+        (0, 0) => (
+            (source_width_px + x_offset) * columns / pixel_width,
+            (source_height_px + y_offset) * rows / pixel_height,
+        ),
+        (0, r) => {
+            let height = f64::from(r) * pixel_height - y_offset * rows;
+            let scale = rows * source_height_px;
+            let width = (height * source_width_px + x_offset * scale) * columns;
+            (width / (scale * pixel_width), f64::from(r))
         }
-    } else {
-        f64::from(params.columns) - x_offset_cells
+        (c, 0) => {
+            let width = f64::from(c) * pixel_width - x_offset * columns;
+            let scale = columns * source_width_px;
+            let height = (width * source_height_px + y_offset * scale) * rows;
+            (f64::from(c), height / (scale * pixel_height))
+        }
+        (c, r) => (f64::from(c), f64::from(r)),
     };
-    let display_rows = if auto_rows {
-        let display_width = if auto_cols {
-            source_width_px / cell_width
-        } else {
-            f64::from(params.columns) - x_offset_cells
-        };
-        display_width * cell_width * source_height_px / source_width_px / cell_height
+    let display_cols = right - x_offset_cells;
+    let display_rows = bottom - y_offset_cells;
+    // With one explicit axis, Kitty advances by the scaled box including
+    // that axis's offset, independently of the painted extent.
+    let cell_cols = if params.columns == 0 && params.rows != 0 {
+        let height = f64::from(params.rows) * pixel_height + y_offset * rows;
+        ceil_f64_to_usize(
+            height * source_width_px * columns / (rows * source_height_px * pixel_width),
+        )
     } else {
-        f64::from(params.rows) - y_offset_cells
+        ceil_f64_to_usize(right)
     };
-    if !display_cols.is_finite()
+    let cell_rows = if params.rows == 0 && params.columns != 0 {
+        let width = f64::from(params.columns) * pixel_width + x_offset * columns;
+        ceil_f64_to_usize(
+            width * source_height_px * rows / (columns * source_width_px * pixel_height),
+        )
+    } else {
+        ceil_f64_to_usize(bottom)
+    };
+    if cell_cols == 0
+        || cell_rows == 0
+        || !display_cols.is_finite()
         || !display_rows.is_finite()
         || display_cols <= 0.0
         || display_rows <= 0.0
@@ -1821,10 +1801,10 @@ fn resolve_kitty_placement(
         source_rect,
         cell_cols,
         cell_rows,
-        x_offset_cells: x_offset_cells as f32,
-        y_offset_cells: y_offset_cells as f32,
-        display_cols: display_cols as f32,
-        display_rows: display_rows as f32,
+        x_offset_cells,
+        y_offset_cells,
+        display_cols,
+        display_rows,
     })
 }
 
@@ -1838,29 +1818,15 @@ fn ceil_f64_to_usize(value: f64) -> usize {
     }
 }
 
-/// How far a Kitty placement moves the cursor: right past the image and down
-/// to its last row. A placement can ask for up to `u32::MAX` cells, but VT
-/// parameters saturate at `u16::MAX`, and the terminal's line arithmetic
-/// assumes they do, so both placement paths bound the counts here.
-fn kitty_cursor_counts(cell_cols: usize, cell_rows: usize) -> (usize, usize) {
-    let max = usize::from(u16::MAX);
-    (cell_cols.min(max), cell_rows.saturating_sub(1).min(max))
-}
-
 fn kitty_cursor_movement(
     params: PlacementParams,
     cell_cols: usize,
     cell_rows: usize,
-) -> Option<String> {
-    if params.suppress_cursor_movement {
-        return None;
-    }
-    let (cell_cols, down) = kitty_cursor_counts(cell_cols, cell_rows);
-    if down == 0 {
-        Some(format!("\x1b[{cell_cols}C"))
-    } else {
-        Some(format!("\x1b[{cell_cols}C\x1b[{down}B"))
-    }
+) -> Option<(usize, usize)> {
+    // Kitty accepts u32 dimensions, but VT cursor parameters saturate at u16.
+    let max = usize::from(u16::MAX);
+    (!params.suppress_cursor_movement)
+        .then_some((cell_cols.min(max), cell_rows.saturating_sub(1).min(max)))
 }
 
 fn recompute_kitty_placements(placements: &mut Vec<Placement>, geometry: PtyGeometry) {
@@ -1877,23 +1843,21 @@ fn recompute_kitty_placements(placements: &mut Vec<Placement>, geometry: PtyGeom
         placement.source_rect = resolved.source_rect;
 
         if let Some(crop) = placement.source_crop {
-            if !crop.top.is_finite()
-                || !crop.bottom.is_finite()
-                || crop.top < 0.0
-                || crop.top >= crop.bottom
-                || crop.bottom > 1.0
-            {
+            if crop.normalized().is_none() {
                 return false;
             }
-
-            // `source_crop` is already composed in the original source
-            // rectangle's normalized coordinates. Re-resolve the raw Kitty
-            // request for the new cell geometry, then retain only that
-            // permanent fragment. Its post-scroll document anchor and
-            // fractional y offset are intentionally preserved; resetting the
-            // offset from `params.cell_y_offset` would visibly jump it.
-            let retained_fraction = crop.bottom - crop.top;
-            placement.display_rows = resolved.display_rows * retained_fraction;
+            // A margin cut subtracts rows from the full image. Bound the
+            // rounding error at that scale, even for a tiny fragment.
+            let height = crop.height * (resolved.display_rows / crop.full_height());
+            let bottom = placement.y_offset_cells + height;
+            let edge = bottom.round();
+            placement.display_rows = if edge > placement.y_offset_cells
+                && (bottom - edge).abs() <= 4.0 * f64::EPSILON * resolved.display_rows
+            {
+                edge - placement.y_offset_cells
+            } else {
+                height
+            };
             refresh_placement_cell_rows(placement)
         } else {
             placement.cell_rows = resolved.cell_rows;
@@ -2058,95 +2022,9 @@ struct GraphicsRegistries<'a> {
     relatives: &'a Relatives,
 }
 
-fn placement_viewport_start(placement: &Placement, screen_top: u64) -> f64 {
-    let line = if placement.abs_line >= screen_top {
-        placement.abs_line.saturating_sub(screen_top) as f64
-    } else {
-        -(screen_top.saturating_sub(placement.abs_line) as f64)
-    };
-    line + f64::from(placement.y_offset_cells)
-}
-
-fn set_placement_viewport_start(
-    placement: &mut Placement,
-    screen_top: u64,
-    viewport_start: f64,
-) -> bool {
-    if !viewport_start.is_finite()
-        || viewport_start < i64::MIN as f64
-        || viewport_start > i64::MAX as f64
-    {
-        return false;
-    }
-
-    let row = viewport_start.floor() as i128;
-    let fraction = viewport_start - row as f64;
-    let absolute = i128::from(screen_top).saturating_add(row);
-    if absolute < 0 {
-        placement.abs_line = 0;
-        placement.y_offset_cells = (absolute as f64 + fraction) as f32;
-    } else {
-        placement.abs_line = u64::try_from(absolute).unwrap_or(u64::MAX);
-        placement.y_offset_cells = fraction as f32;
-    }
-
-    refresh_placement_cell_rows(placement)
-}
-
 fn refresh_placement_cell_rows(placement: &mut Placement) -> bool {
-    let occupied_rows =
-        (f64::from(placement.y_offset_cells) + f64::from(placement.display_rows)).ceil();
-    if !occupied_rows.is_finite() || occupied_rows <= 0.0 {
-        return false;
-    }
-    placement.cell_rows = if occupied_rows >= usize::MAX as f64 {
-        usize::MAX
-    } else {
-        occupied_rows as usize
-    };
-    true
-}
-
-fn retain_source_vertical_range(
-    placement: &mut Placement,
-    retained_top: f64,
-    retained_bottom: f64,
-) -> bool {
-    if !retained_top.is_finite()
-        || !retained_bottom.is_finite()
-        || retained_top < 0.0
-        || retained_top >= retained_bottom
-        || retained_bottom > 1.0
-    {
-        return false;
-    }
-    if retained_top == 0.0 && retained_bottom == 1.0 {
-        return true;
-    }
-
-    let existing = placement.source_crop.unwrap_or(ImageSourceCrop {
-        top: 0.0,
-        bottom: 1.0,
-    });
-    if !existing.top.is_finite()
-        || !existing.bottom.is_finite()
-        || existing.top < 0.0
-        || existing.top >= existing.bottom
-        || existing.bottom > 1.0
-    {
-        return false;
-    }
-    let span = f64::from(existing.bottom - existing.top);
-    let top = f64::from(existing.top) + span * retained_top;
-    let bottom = f64::from(existing.top) + span * retained_bottom;
-    if top >= bottom {
-        return false;
-    }
-    placement.source_crop = Some(ImageSourceCrop {
-        top: top as f32,
-        bottom: bottom as f32,
-    });
-    true
+    placement.cell_rows = placement.painted_rows();
+    placement.cell_rows != 0
 }
 
 #[derive(Clone)]
@@ -2159,6 +2037,22 @@ struct GraphicsScroll {
     new_screen_top: u64,
     screen_lines: usize,
     columns: Option<std::ops::Range<usize>>,
+}
+
+fn within_scroll_columns(
+    columns: Option<&std::ops::Range<usize>>,
+    col: usize,
+    offset: f64,
+    width: f64,
+) -> bool {
+    columns.is_none_or(|columns| {
+        let left = col as f64 + offset;
+        let right = offset + width;
+        left.is_finite()
+            && right.is_finite()
+            && left >= columns.start as f64
+            && right <= columns.end.saturating_sub(col) as f64
+    })
 }
 
 fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
@@ -2182,19 +2076,18 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
     let scrolls_into_history =
         direction == GraphicsScrollDirection::Up && top == 0 && new_screen_top > old_screen_top;
     let displacement = match direction {
-        GraphicsScrollDirection::Up if scrolls_into_history => {
-            -(new_screen_top.saturating_sub(old_screen_top) as f64)
-        }
-        GraphicsScrollDirection::Up => -(lines as f64),
-        GraphicsScrollDirection::Down => lines as f64,
+        GraphicsScrollDirection::Up => -(lines as i128),
+        GraphicsScrollDirection::Down => lines as i128,
     };
     let mut placements = images
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     placements.retain_mut(|placement| {
-        let start = placement_viewport_start(placement, old_screen_top);
-        let height = f64::from(placement.display_rows);
-        let end = start + height;
+        let line = i128::from(placement.abs_line) - i128::from(old_screen_top);
+        let start = line as f64 + placement.y_offset_cells;
+        let height = placement.display_rows;
+        let extent = placement.y_offset_cells + height;
+        let end = line as f64 + extent;
         if !start.is_finite() || !height.is_finite() || height <= 0.0 || !end.is_finite() {
             return false;
         }
@@ -2204,46 +2097,60 @@ fn scroll_regular_placements(images: &Images, scroll: GraphicsScroll) -> bool {
             return true;
         }
 
-        // Kitty scrolls only images entirely contained by the page margins.
-        // Everything else remains at the same visual row; re-anchoring is
-        // still required when a top-anchored region advances stable row ids.
-        let outside_columns = columns.as_ref().is_some_and(|columns| {
-            let left = placement.col as f64 + f64::from(placement.x_offset_cells);
-            let right = left + f64::from(placement.display_cols);
-            !left.is_finite()
-                || !right.is_finite()
-                || left < columns.start as f64
-                || right > columns.end as f64
-        });
-        if outside_columns {
-            return set_placement_viewport_start(placement, new_screen_top, start);
-        }
-        if scrolls_into_history && start < 0.0 && end <= region_bottom {
+        let in_columns = within_scroll_columns(
+            columns.as_ref(),
+            placement.col,
+            placement.x_offset_cells,
+            placement.display_cols,
+        );
+        // History carries the anchor, even for a Kitty image extending below
+        // a full-screen scroll region. Fixed rows follow the new origin.
+        if in_columns
+            && scrolls_into_history
+            && (end <= region_bottom
+                || (bottom == screen_lines && placement.kitty_params.is_some()))
+        {
             return true;
         }
-        if start < region_top || end > region_bottom {
-            return set_placement_viewport_start(placement, new_screen_top, start);
+        if !in_columns || start < region_top || end > region_bottom {
+            placement.abs_line = placement
+                .abs_line
+                .saturating_add(new_screen_top.saturating_sub(old_screen_top));
+            return true;
         }
 
-        let moved_start = start + displacement;
-        let moved_end = end + displacement;
-        let retained_start = if scrolls_into_history {
-            moved_start
+        // Moving by whole rows must not round the subcell offset or crop an
+        // intact image. Only a cut at a margin changes the painted rectangle.
+        let moved = line + displacement;
+        let moved_start = moved as f64 + placement.y_offset_cells;
+        let moved_end = moved as f64 + extent;
+        if moved_start >= region_bottom || moved_end <= region_top {
+            return false;
+        }
+        placement.abs_line = new_screen_top.saturating_add(moved.max(top as i128) as u64);
+        if moved_start >= region_top && moved_end <= region_bottom {
+            return true;
+        }
+        let (mut top_cut, mut bottom_cut) = placement.source_crop.map_or((0.0, 0.0), |crop| {
+            let scale = height / crop.height;
+            (crop.top * scale, crop.bottom * scale)
+        });
+        if moved_start < region_top {
+            let cut = (top as i128 - moved) as f64;
+            top_cut += cut - placement.y_offset_cells;
+            placement.display_rows = extent - cut;
+            placement.y_offset_cells = 0.0;
         } else {
-            moved_start.max(region_top)
-        };
-        let retained_end = moved_end.min(region_bottom);
-        if retained_start >= retained_end {
-            return false;
+            let rows = (bottom as i128 - moved) as f64;
+            bottom_cut += extent - rows;
+            placement.display_rows = rows - placement.y_offset_cells;
         }
-
-        let retained_top = (retained_start - moved_start) / height;
-        let retained_bottom = (retained_end - moved_start) / height;
-        if !retain_source_vertical_range(placement, retained_top, retained_bottom) {
-            return false;
-        }
-        placement.display_rows = (retained_end - retained_start) as f32;
-        set_placement_viewport_start(placement, new_screen_top, retained_start)
+        placement.source_crop = Some(ImageSourceCrop {
+            top: top_cut,
+            height: placement.display_rows,
+            bottom: bottom_cut,
+        });
+        refresh_placement_cell_rows(placement)
     });
     true
 }
@@ -3039,13 +2946,22 @@ fn apply_completion_prompt_start(
     }
 }
 
+#[derive(Default)]
+struct PromptMarks {
+    ring: std::collections::VecDeque<u64>,
+    /// The last prompt row jumped to and the `display_offset` left after that
+    /// jump, so repeated Previous/Next Prompt presses step cleanly through
+    /// on-screen prompts without sticking at `display_offset == 0`.
+    jump: Option<(u64, usize)>,
+}
+
 /// Reader-thread bridge from one parsed prompt mark to both retained prompt
 /// navigation and completion-session state. Keeping the two decisions in one
 /// function prevents a future reader refactor from deduplicating the prompt
 /// ring but unconditionally resetting completion again.
 fn apply_completion_reader_prompt_start(
     completion: &Mutex<CompletionSlot>,
-    prompts: &Mutex<std::collections::VecDeque<u64>>,
+    prompts: &Mutex<PromptMarks>,
     prompt_row: Option<(u64, u64)>,
     read_generation: u64,
 ) {
@@ -3058,8 +2974,12 @@ fn apply_completion_reader_prompt_start(
     };
     let starts_new_session = {
         if let Ok(mut marks) = prompts.lock() {
-            marks.retain(|mark| *mark >= history_origin);
-            push_prompt_mark(&mut marks, row_id)
+            marks.ring.retain(|mark| *mark >= history_origin);
+            let pushed = push_prompt_mark(&mut marks.ring, row_id);
+            if pushed {
+                marks.jump = None;
+            }
+            pushed
         } else {
             true
         }
@@ -3150,6 +3070,8 @@ pub(crate) fn seed_restored_content(
 ) {
     let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
     parser.advance(term, content.as_bytes());
+    // The restored rows predate every image the child can place.
+    term.take_graphics_events();
     if cfg!(not(windows)) {
         term.arm_restore_clear_guard(user_input.clone());
     }
@@ -3167,6 +3089,20 @@ fn disarm_restore_guard_at_prompt(boundary: &command_marks::Boundary, term: &mut
 struct AdvanceOutcome {
     pruner_key: (bool, u64),
     graphics_touched: bool,
+}
+
+// Image placement can scroll a region even when the read contains no text.
+fn advance_grid(
+    processor: &mut Processor,
+    term: &mut Term<EventProxy>,
+    hold: &SyncHold,
+    bytes: &[u8],
+) {
+    if hold.take_end_request() {
+        processor.stop_sync(term);
+    }
+    processor.advance(term, bytes);
+    hold.commit(processor.sync_timeout().sync_timeout().is_some());
 }
 
 /// Advance terminal bytes, then mirror what they committed in the graphics
@@ -3202,15 +3138,7 @@ fn advance_terminal_bytes_with_commit_hook(
         if !bytes.is_empty() {
             term.note_restore_clear_guard_output();
         }
-        // A resize ends the open update before anything after it is parsed.
-        if context.hold.take_end_request() {
-            processor.stop_sync(&mut *term);
-        }
-        processor.advance(&mut *term, bytes);
-        // Under the lock, so a frame captured after it sees the matching grid.
-        context
-            .hold
-            .commit(processor.sync_timeout().sync_timeout().is_some());
+        advance_grid(processor, &mut term, context.hold, bytes);
         let key = (
             term.mode()
                 .contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
@@ -3666,12 +3594,6 @@ fn commit_local_geometry(
     );
 }
 
-/// Whether the row above the cursor's soft-wraps into it.
-fn row_above_cursor_wraps(grid: &alacritty_terminal::grid::Grid<Cell>) -> bool {
-    let preceding = alacritty_terminal::index::Line(grid.cursor.point.line.0 - 1);
-    preceding >= grid.topmost_line() && grid.row_end(preceding).wraps
-}
-
 /// Returns how many rows the resize pushed off the primary screen into its
 /// history, measured under the `Term` lock so no output is counted, or `None`
 /// when the columns changed and reflow makes the rows incomparable.
@@ -3679,7 +3601,7 @@ fn row_above_cursor_wraps(grid: &alacritty_terminal::grid::Grid<Cell>) -> bool {
 fn commit_local_geometry_inner(
     term: &SharedTerm,
     geometry: &Arc<Mutex<VersionedPtyGeometry>>,
-    prompts: Option<&Mutex<std::collections::VecDeque<u64>>>,
+    prompts: Option<&Mutex<PromptMarks>>,
     correlation: Option<&Mutex<command_correlation::CommandCorrelation>>,
     excluded_output_end: Option<&mut Option<u64>>,
     desired: PtyGeometry,
@@ -3690,15 +3612,6 @@ fn commit_local_geometry_inner(
     // snapshots: Term first, geometry second.
     let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let old_columns = term.columns();
-    let preceding_row_wrapped = row_above_cursor_wraps(term.grid());
-    let old_cursor = {
-        let grid = term.grid();
-        stable_grid_line_id(
-            grid.history_origin(),
-            grid.history_size(),
-            grid.cursor.point.line.0,
-        )
-    };
     let grid_resized = grid_options.is_some();
     let primary_top = |term: &Term<EventProxy>| {
         let grid = term.primary_grid();
@@ -3706,11 +3619,21 @@ fn commit_local_geometry_inner(
     };
     let top_before = primary_top(&term);
     let columns_reflow = grid_options.is_some() && old_columns != desired.columns;
-    // A reflow renumbers the rows; carry the boundary across by lines.
+    // A reflow renumbers the rows; carry the boundary and prompt marks across
+    // by logical lines relative to the primary cursor's line.
     let excluded = excluded_output_end.and_then(|end| {
         let before = (*end).filter(|_| columns_reflow)?;
         Some((end, crate::restore::boundary_before_reflow(&term, before)))
     });
+    let prompt_snapshot = if columns_reflow
+        && let Some(prompts) = prompts
+        && let Ok(marks) = prompts.lock()
+        && !marks.ring.is_empty()
+    {
+        Some(prompt_marks_before_reflow(term.primary_grid(), &marks))
+    } else {
+        None
+    };
     if let Some(options) = grid_options {
         term.set_options_preserving_history(options);
         term.resize_pulling_history(TermSize::new(desired.columns, desired.rows), history_pull);
@@ -3735,25 +3658,11 @@ fn commit_local_geometry_inner(
     {
         state.invalidate_capture();
     }
-    if grid_resized
-        && old_columns != desired.columns
+    if let Some(snapshot) = prompt_snapshot
         && let Some(prompts) = prompts
         && let Ok(mut marks) = prompts.lock()
     {
-        let grid = term.grid();
-        let new_cursor = stable_grid_line_id(
-            grid.history_origin(),
-            grid.history_size(),
-            grid.cursor.point.line.0,
-        );
-        rebase_prompt_marks_after_column_reflow(
-            &mut marks,
-            old_columns,
-            desired.columns,
-            old_cursor,
-            new_cursor,
-            preceding_row_wrapped,
-        );
+        rebase_prompt_marks_after_reflow(term.primary_grid(), &snapshot, &mut marks);
     }
     history_pushed
 }
@@ -3996,7 +3905,7 @@ pub struct Terminal {
     /// A `VecDeque` so the ring-buffer trim is an O(1)
     /// `pop_front`, not a `Vec::drain(0..1)` that shifts all ~2048 elements on
     /// every prompt once full — this is the hot reader-thread path.
-    prompts: Arc<Mutex<std::collections::VecDeque<u64>>>,
+    prompts: Arc<Mutex<PromptMarks>>,
     command_marks: Arc<Mutex<command_marks::CommandMarks>>,
     prompt_seen: Arc<AtomicBool>,
     /// Set by the UI when user input is queued. The restore clear guard reads
@@ -4303,6 +4212,7 @@ mod foreground_job_tests {
 #[cfg(all(test, unix))]
 mod local_output_tests {
     use super::*;
+    use alacritty_terminal::vte::ansi::Handler;
 
     /// `/bin/cat` in cooked mode: the line discipline echoes every byte the
     /// child receives, so input that reaches the child shows up on screen.
@@ -5644,27 +5554,172 @@ fn push_prompt_mark(ring: &mut std::collections::VecDeque<u64>, row_id: u64) -> 
     true
 }
 
-/// Re-anchor the active prompt after a column reflow when its start and cursor
-/// occupied the same physical row beforehand, without a preceding wrapped row
-/// that widening could partially merge into it.
-/// Narrowing is safe only when the stable cursor row did not move, proving the
-/// prompt and everything before it gained no wrapped rows. Every ambiguous
-/// change clears the ring rather than guessing across wraps.
-fn rebase_prompt_marks_after_column_reflow(
-    ring: &mut std::collections::VecDeque<u64>,
-    old_columns: usize,
-    new_columns: usize,
-    old_cursor: u64,
-    new_cursor: u64,
-    preceding_row_wrapped: bool,
-) {
-    let cursor_row_is_safe = new_columns > old_columns || new_cursor == old_cursor;
-    let preserve_active =
-        !preceding_row_wrapped && cursor_row_is_safe && ring.back() == Some(&old_cursor);
-    ring.clear();
-    if preserve_active {
-        push_prompt_mark(ring, new_cursor);
+const PROMPT_FP_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const PROMPT_FP_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[derive(Clone, Copy)]
+struct PromptReflowMark {
+    rel: isize,
+    fingerprint: u64,
+}
+
+/// Logical-line offsets and content fingerprints of retained prompt marks
+/// relative to the primary grid's cursor line, captured before a column reflow
+/// and verified afterwards so cursor clamping cannot move marks onto unrelated
+/// output.
+struct PromptReflowSnapshot {
+    origin: u64,
+    cursor_logical: usize,
+    marks: Vec<PromptReflowMark>,
+    jump: Option<PromptReflowMark>,
+}
+
+fn logical_line_starts(grid: &alacritty_terminal::grid::Grid<Cell>) -> (Vec<i32>, usize) {
+    let top = grid.topmost_line().0;
+    let bottom = grid.bottommost_line().0;
+    let cursor_row = grid.cursor.point.line.0;
+    let mut starts = Vec::new();
+    let mut cursor_logical = 0usize;
+    for row in top..=bottom {
+        if row == top || !grid.row_end(alacritty_terminal::index::Line(row - 1)).wraps {
+            starts.push(row);
+        }
+        if row == cursor_row {
+            cursor_logical = starts.len().saturating_sub(1);
+        }
     }
+    (starts, cursor_logical)
+}
+
+fn logical_line_fingerprint(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    starts: &[i32],
+    logical_idx: usize,
+) -> u64 {
+    let start_row = starts[logical_idx];
+    let end_row = starts
+        .get(logical_idx + 1)
+        .copied()
+        .unwrap_or_else(|| grid.bottommost_line().0.saturating_add(1));
+    let cols = grid.columns();
+    let mut text = String::new();
+    for row in start_row..end_row {
+        crate::grid_text::append_row_text(grid, row, cols, &mut text);
+    }
+    let trimmed = text.trim_end_matches(' ');
+    let mut hash = PROMPT_FP_OFFSET;
+    for byte in trimmed.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PROMPT_FP_PRIME);
+    }
+    hash
+}
+
+fn prompt_marks_before_reflow(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    prompts: &PromptMarks,
+) -> PromptReflowSnapshot {
+    let (starts, cursor_logical) = logical_line_starts(grid);
+    let origin = grid.history_origin();
+    let history = grid.history_size();
+    let top = grid.topmost_line().0;
+    let bottom = grid.bottommost_line().0;
+    let to_mark = |row_id: u64| -> Option<PromptReflowMark> {
+        let delta = row_id.checked_sub(origin)?;
+        let row = i32::try_from(delta as i128 - history as i128).ok()?;
+        if row < top || row > bottom {
+            return None;
+        }
+        // A prompt on a soft-wrapped continuation row could partially merge
+        // into its preceding row after widening; discard rather than guess.
+        if row > top && grid.row_end(alacritty_terminal::index::Line(row - 1)).wraps {
+            return None;
+        }
+        let logical = starts
+            .partition_point(|&start| start <= row)
+            .saturating_sub(1);
+        Some(PromptReflowMark {
+            rel: logical as isize - cursor_logical as isize,
+            fingerprint: logical_line_fingerprint(grid, &starts, logical),
+        })
+    };
+    PromptReflowSnapshot {
+        origin,
+        cursor_logical,
+        marks: prompts.ring.iter().copied().filter_map(to_mark).collect(),
+        jump: active_prompt_jump(
+            prompts.jump,
+            origin,
+            history,
+            grid.screen_lines(),
+            grid.display_offset(),
+        )
+        .and_then(to_mark),
+    }
+}
+
+fn rebase_prompt_marks_after_reflow(
+    grid: &alacritty_terminal::grid::Grid<Cell>,
+    snapshot: &PromptReflowSnapshot,
+    prompts: &mut PromptMarks,
+) {
+    let (starts, cursor_logical) = logical_line_starts(grid);
+    let origin = grid.history_origin();
+    let history = grid.history_size();
+    let display_offset = grid.display_offset();
+    // A cursor on the first row may still be on its original logical line.
+    let cursor_clamped_top = grid.cursor.point.line.0 == 0
+        && (origin != snapshot.origin || cursor_logical != snapshot.cursor_logical);
+    let mut fp_cache: Vec<Option<u64>> = vec![None; starts.len()];
+    let mut fp_at = |idx: usize| -> u64 {
+        if let Some(fp) = fp_cache[idx] {
+            return fp;
+        }
+        let fp = logical_line_fingerprint(grid, &starts, idx);
+        fp_cache[idx] = Some(fp);
+        fp
+    };
+    let mut resolve_mark = |mark: PromptReflowMark, min_idx: usize| -> Option<(usize, u64)> {
+        let idx = usize::try_from(cursor_logical as isize + mark.rel).ok()?;
+        if !cursor_clamped_top {
+            // Cursor movement can put a newer prompt above an older one.
+            if idx < starts.len() && fp_at(idx) == mark.fingerprint {
+                return Some((idx, stable_grid_line_id(origin, history, starts[idx])));
+            }
+            return None;
+        }
+        // When narrowing pushes lines below a top-row cursor into scrollback,
+        // alacritty clamps cursor.line at 0, shifting `cursor_logical` forward
+        // by 0 or more logical lines relative to earlier content. Require a
+        // unique non-empty match across `min_idx..=idx` so identical output
+        // below the prompt cannot steal the mark; discard if ambiguous.
+        if mark.fingerprint == PROMPT_FP_OFFSET {
+            return None;
+        }
+        let search_end = idx.saturating_add(1).min(starts.len());
+        let mut found = None;
+        for cand in min_idx..search_end {
+            if fp_at(cand) == mark.fingerprint {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(cand);
+            }
+        }
+        found.map(|cand| (cand, stable_grid_line_id(origin, history, starts[cand])))
+    };
+    prompts.ring.clear();
+    let mut min_idx = 0usize;
+    for &mark in &snapshot.marks {
+        if let Some((idx, row_id)) = resolve_mark(mark, min_idx) {
+            push_prompt_mark(&mut prompts.ring, row_id);
+            min_idx = idx.saturating_add(1);
+        }
+    }
+    prompts.jump = snapshot
+        .jump
+        .and_then(|mark| resolve_mark(mark, 0))
+        .map(|(_, row_id)| (row_id, display_offset));
 }
 
 /// Prune marks that have left the retained grid, then find the display offset
@@ -5680,6 +5735,7 @@ fn prompt_navigation_offset(
 ) -> Option<usize> {
     prompt_navigation_offset_with_row(
         ring,
+        None,
         history_origin,
         history_size,
         screen_lines,
@@ -5691,6 +5747,7 @@ fn prompt_navigation_offset(
 
 fn prompt_navigation_offset_with_row(
     ring: &mut std::collections::VecDeque<u64>,
+    jump: Option<(u64, usize)>,
     history_origin: u64,
     history_size: usize,
     screen_lines: usize,
@@ -5703,6 +5760,7 @@ fn prompt_navigation_offset_with_row(
     ring.retain(|mark| *mark >= history_origin && *mark < retained_end);
     prompt_navigation_target_with_row(
         ring,
+        jump,
         history_origin,
         history_size,
         screen_lines,
@@ -5715,6 +5773,7 @@ fn prompt_navigation_offset_with_row(
 /// when there is no prompt that way. Marks outside the retained grid are
 /// skipped rather than pruned, so a caller that only asks (the keyboard
 /// ownership check) needs neither a mutable ring nor a copy of it.
+#[cfg(test)]
 fn prompt_navigation_target(
     ring: &std::collections::VecDeque<u64>,
     history_origin: u64,
@@ -5725,6 +5784,7 @@ fn prompt_navigation_target(
 ) -> Option<usize> {
     prompt_navigation_target_with_row(
         ring,
+        None,
         history_origin,
         history_size,
         screen_lines,
@@ -5734,8 +5794,27 @@ fn prompt_navigation_target(
     .map(|(_, offset)| offset)
 }
 
+fn active_prompt_jump(
+    jump: Option<(u64, usize)>,
+    history_origin: u64,
+    history_size: usize,
+    screen_lines: usize,
+    display_offset: usize,
+) -> Option<u64> {
+    let (row, saved_offset) = jump?;
+    let screen_top = history_origin.saturating_add(history_size as u64);
+    let retained_end = screen_top.saturating_add(screen_lines as u64);
+    let current_top = screen_top.saturating_sub(display_offset.min(history_size) as u64);
+    let current_end = current_top.saturating_add(screen_lines as u64);
+    (saved_offset == display_offset
+        && (history_origin..retained_end).contains(&row)
+        && (current_top..current_end).contains(&row))
+    .then_some(row)
+}
+
 fn prompt_navigation_target_with_row(
     ring: &std::collections::VecDeque<u64>,
+    jump: Option<(u64, usize)>,
     history_origin: u64,
     history_size: usize,
     screen_lines: usize,
@@ -5744,16 +5823,31 @@ fn prompt_navigation_target_with_row(
 ) -> Option<(u64, usize)> {
     let screen_top = history_origin.saturating_add(history_size as u64);
     let retained_end = screen_top.saturating_add(screen_lines as u64);
+    let anchor = if let Some(row) = active_prompt_jump(
+        jump,
+        history_origin,
+        history_size,
+        screen_lines,
+        display_offset,
+    ) {
+        row
+    } else if display_offset == 0 {
+        ring.iter()
+            .copied()
+            .filter(|mark| *mark >= screen_top && *mark < retained_end)
+            .max()
+            .unwrap_or(screen_top)
+    } else {
+        screen_top.saturating_sub(display_offset.min(history_size) as u64)
+    };
     let retained = ring
         .iter()
         .copied()
         .filter(|mark| *mark >= history_origin && *mark < retained_end);
-
-    let current_top = screen_top.saturating_sub(display_offset.min(history_size) as u64);
     let target = if previous {
-        retained.filter(|mark| *mark < current_top).max()
+        retained.filter(|mark| *mark < anchor).max()
     } else {
-        retained.filter(|mark| *mark > current_top).min()
+        retained.filter(|mark| *mark > anchor).min()
     }?;
 
     let offset = screen_top.saturating_sub(target).min(history_size as u64);
@@ -5809,7 +5903,7 @@ fn kitty_delete_matches_placement(
     match delete.target {
         KittyDeleteTarget::Visible => row_spans_intersect(
             placement.abs_line,
-            placement.cell_rows,
+            placement.painted_rows(),
             geometry.screen_top,
             geometry.screen_lines,
         ),
@@ -6422,8 +6516,7 @@ impl Terminal {
             Arc::new(Mutex::new(BufferGraphicsState::default()));
         let graphics_gate = Arc::new(Mutex::new(()));
         let graphics_reflow_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let prompts: Arc<Mutex<std::collections::VecDeque<u64>>> =
-            Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let prompts: Arc<Mutex<PromptMarks>> = Arc::new(Mutex::new(PromptMarks::default()));
         let command_marks = Arc::new(Mutex::new(command_marks::CommandMarks::default()));
         let prompt_seen = Arc::new(AtomicBool::new(false));
         // Terminator parity (`command_notify.py`):
@@ -6586,7 +6679,9 @@ impl Terminal {
                         // Keep draining native output for ConPTY close, but give the
                         // parser only the test's exact bytes and explicit EOF.
                         drain_output.store(true, Ordering::Release);
-                        test_input.send(raw_tx.clone()).expect("test input receiver");
+                        test_input
+                            .send(raw_tx.clone())
+                            .expect("test input receiver");
                     }
                     {
                         let pump_stop = stop.clone();
@@ -6686,8 +6781,7 @@ impl Terminal {
                                                 // waiting on an out-of-scope
                                                 // slave holder.
                                                 release_slave(&retained_slave);
-                                                pump_progress
-                                                    .set_status(PtyReadStatus::EofTimeout);
+                                                pump_progress.set_status(PtyReadStatus::EofTimeout);
                                                 if !pump_drain_output.load(Ordering::Acquire) {
                                                     let _ = raw_tx.send(None);
                                                 }
@@ -6793,7 +6887,8 @@ impl Terminal {
                                                     while total < buffer.len()
                                                         && reads < PTY_COALESCE_MAX_READS
                                                         && !pump_stop.load(Ordering::Relaxed)
-                                                        && !pump_drain_output.load(Ordering::Acquire)
+                                                        && !pump_drain_output
+                                                            .load(Ordering::Acquire)
                                                     {
                                                         let exiting = match lifecycle_watcher
                                                             .wait_coalesce(reader_poll_fd)
@@ -6913,7 +7008,8 @@ impl Terminal {
                                 if processor.sync_timeout().sync_timeout().is_some() {
                                     force_sync_update_flush(&mut processor, &mut sync_flush);
                                 }
-                                let reset = term.lock()
+                                let reset = term
+                                    .lock()
                                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                                     .input_reset_generation();
                                 if reset != observed_input_reset {
@@ -7031,6 +7127,13 @@ impl Terminal {
                                             observed_reflow_generation = generation;
                                         }
                                     }
+                                    let registries = GraphicsRegistries {
+                                        inactive: &inactive_graphics,
+                                        images: &images,
+                                        virtuals: &virtuals,
+                                        anims: &anims,
+                                        relatives: &relatives,
+                                    };
                                     let chunk = match chunk {
                                         ChunkRef::Raw(_) => return,
                                         ChunkRef::Pass(bytes) | ChunkRef::Terminal(bytes) => {
@@ -7038,13 +7141,7 @@ impl Terminal {
                                                 hold: &sync_hold_reader,
                                                 active_alternate: &mut active_alternate,
                                                 marks: &command_mark_feed,
-                                                registries: GraphicsRegistries {
-                                                    inactive: &inactive_graphics,
-                                                    images: &images,
-                                                    virtuals: &virtuals,
-                                                    anims: &anims,
-                                                    relatives: &relatives,
-                                                },
+                                                registries,
                                                 extractor,
                                             };
                                             let outcome = advance_terminal_bytes(
@@ -7062,7 +7159,9 @@ impl Terminal {
                                         ChunkRef::Other(chunk) => *chunk,
                                     };
                                     match chunk {
-                                        Chunk::GraphicsReply(reply) => send_graphics_reply(&proxy, reply),
+                                        Chunk::GraphicsReply(reply) => {
+                                            send_graphics_reply(&proxy, reply)
+                                        }
                                         Chunk::Pass(_) | Chunk::Terminal(_) => {
                                             unreachable!("handled by slice arm above");
                                         }
@@ -7085,288 +7184,47 @@ impl Terminal {
                                         Chunk::Image(mut placed) => {
                                             images_may_exist = true;
                                             pruner_key = None;
-                                            let key = placed.id.map(|id| (id, placed.placement_id));
                                             let completion = placed.completion.take();
-                                            let result = place_image(&term, &images, &relatives, &shared_geometry, &mut processor, placed, extractor);
-                                            let admission = result.as_ref().map(|_| ()).map_err(|error| *error);
-                                            if admission.is_ok() {
-                                                reconcile_named_placement(&images, &virtuals, &relatives, key, PlacementForm::Physical);
-                                            }
-                                            if let Ok(Some(batch)) = result {
-                                                command_mark_feed.apply_command_mark_events(&batch);
-                                                apply_graphics_batch(
-                                                    batch,
-                                                    &mut active_alternate,
-                                                    GraphicsRegistries {
-                                                        inactive: &inactive_graphics,
-                                                        images: &images,
-                                                        virtuals: &virtuals,
-                                                        anims: &anims,
-                                                        relatives: &relatives,
-                                                    },
+                                            let admission = place_image(
+                                                &term,
+                                                &shared_geometry,
+                                                &mut processor,
+                                                placed,
+                                                &mut ParseContext {
+                                                    hold: &sync_hold_reader,
+                                                    active_alternate: &mut active_alternate,
+                                                    marks: &command_mark_feed,
+                                                    registries,
                                                     extractor,
-                                                );
-                                            }
-                                            finish_graphics_placement(extractor, &proxy, completion, admission);
+                                                },
+                                            );
+                                            finish_graphics_placement(
+                                                extractor, &proxy, completion, admission,
+                                            );
                                         }
-                                        // This arm's depth makes rustfmt reflow unrelated PTY
-                                        // reader code whenever its body changes.
-                                        #[rustfmt::skip]
                                         Chunk::DeleteImages(delete) => {
-                                            let relative_snapshot = relatives
-                                                .lock()
-                                                .map(|placements| placements.clone())
-                                                .unwrap_or_default();
-                                            let (
-                                                delete_geometry,
-                                                placeholder_cells,
-                                                render_geometry,
-                                            ) = {
-                                                let (
-                                                    screen_top,
-                                                    screen_lines,
-                                                    cursor_abs_line,
-                                                    cursor_col,
-                                                    cells,
-                                                ) = term.lock().map_or(
-                                                        (0, 1, 0, 0, Vec::new()),
-                                                        |t| {
-                                                            let grid = t.grid();
-                                                            let screen_top = stable_grid_line_id(
-                                                                grid.history_origin(),
-                                                                grid.history_size(),
-                                                                0,
-                                                            );
-                                                            let cursor = grid.cursor.point;
-                                                            (
-                                                                screen_top,
-                                                                grid.screen_lines(),
-                                                                stable_grid_line_id(
-                                                                    grid.history_origin(),
-                                                                    grid.history_size(),
-                                                                    cursor.line.0,
-                                                                ),
-                                                                cursor.column.0,
-                                                                if relative_snapshot.is_empty() {
-                                                                    Vec::new()
-                                                                } else {
-                                                                    Terminal::placeholder_cells_from_term(
-                                                                        &t,
-                                                                    )
-                                                                },
-                                                            )
-                                                        },
-                                                    );
-                                                let render_geometry = shared_geometry
-                                                    .lock()
-                                                    .map(|geometry| geometry.geometry)
-                                                    .unwrap_or_else(|_| {
-                                                        PtyGeometry::new(1, 1, 1, 1)
-                                                    });
-                                                (
-                                                    KittyDeleteGeometry {
-                                                        screen_top,
-                                                        screen_lines,
-                                                        cursor_abs_line,
-                                                        cursor_col,
-                                                    },
-                                                    cells,
-                                                    render_geometry,
-                                                )
-                                            };
-
-                                            // Resolve relative-placement origins before mutating
-                                            // any registry. Physical selectors use the same
-                                            // render-time parent chain as Terminal::relative_tiles.
-                                            let resolver = relative_resolver(
-                                                &images,
-                                                &virtuals,
-                                                &placeholder_cells,
-                                                relative_snapshot.iter().map(|(&key, entry)| (key, entry)),
-                                            );
-                                            let relative_positions = relative_snapshot
-                                                .iter()
-                                                .filter_map(|(&(id, placement_id), entry)| {
-                                                    let (parent_abs, parent_col) = resolver.resolve(
-                                                        PlacementKey {
-                                                            image_id: entry.parent_img,
-                                                            placement_id: entry.parent_placement,
-                                                        },
-                                                        crate::images::MAX_RELATIVE_DEPTH - 1,
-                                                    )?;
-                                                    let (abs_line, col) = relative_origin(
-                                                        parent_abs,
-                                                        parent_col,
-                                                        entry.h,
-                                                        entry.v,
-                                                    );
-                                                    let resolved = resolve_kitty_placement(
-                                                        &entry.img,
-                                                        entry.params,
-                                                        render_geometry,
-                                                    )?;
-                                                    Some((
-                                                        (id, placement_id),
-                                                        Placement {
-                                                            abs_line,
-                                                            col,
-                                                            cell_cols: resolved.cell_cols,
-                                                            cell_rows: resolved.cell_rows,
-                                                            x_offset_cells: resolved.x_offset_cells,
-                                                            y_offset_cells: resolved.y_offset_cells,
-                                                            display_cols: resolved.display_cols,
-                                                            display_rows: resolved.display_rows,
-                                                            img: entry.img.clone(),
-                                                            source_rect: resolved.source_rect,
-                                                            source_crop: None,
-                                                            id: Some(id),
-                                                            placement_id,
-                                                            kitty_params: Some(entry.params),
-                                                            z: entry.z,
-                                                        },
-                                                    ))
-                                                })
-                                                .collect::<std::collections::HashMap<_, _>>();
-
-                                            let mut removed_keys =
-                                                std::collections::HashSet::<PlacementKey>::new();
-                                            let mut removed_ids =
-                                                std::collections::HashSet::<u32>::new();
-                                            if let Ok(mut placements) = images.lock() {
-                                                placements.retain(|placement| {
-                                                    if kitty_delete_matches_placement(
-                                                        &delete,
-                                                        placement,
-                                                        delete_geometry,
-                                                    ) {
-                                                        if let Some(image_id) = placement.id {
-                                                            removed_ids.insert(image_id);
-                                                            removed_keys.insert(PlacementKey {
-                                                                image_id,
-                                                                placement_id: placement
-                                                                    .placement_id,
-                                                            });
-                                                        }
-                                                        false
-                                                    } else {
-                                                        true
-                                                    }
-                                                });
-                                            }
-                                            if let Ok(mut virtual_placements) = virtuals.lock() {
-                                                virtual_placements.retain(
-                                                    |&(image_id, placement_id), _| {
-                                                        if kitty_delete_matches_virtual(
-                                                            &delete,
-                                                            image_id,
-                                                            placement_id,
-                                                        ) {
-                                                            removed_ids.insert(image_id);
-                                                            removed_keys.insert(PlacementKey {
-                                                                image_id,
-                                                                placement_id,
-                                                            });
-                                                            false
-                                                        } else {
-                                                            true
-                                                        }
-                                                    },
-                                                );
-                                            }
-                                            if let Ok(mut relative_placements) = relatives.lock() {
-                                                relative_placements.retain(
-                                                    |&(image_id, placement_id), entry| {
-                                                        let matched = matches!(delete.target, KittyDeleteTarget::ZIndex { z } if entry.z == z)
-                                                            || relative_positions
-                                                            .get(&(image_id, placement_id))
-                                                            .is_some_and(|placement| {
-                                                                kitty_delete_matches_placement(
-                                                                    &delete,
-                                                                    placement,
-                                                                    delete_geometry,
-                                                                )
-                                                            })
-                                                            || kitty_delete_matches_virtual(
-                                                                &delete,
-                                                                image_id,
-                                                                placement_id,
-                                                            );
-                                                        if matched {
-                                                            removed_ids.insert(image_id);
-                                                            removed_keys.insert(PlacementKey {
-                                                                image_id,
-                                                                placement_id,
-                                                            });
-                                                            false
-                                                        } else {
-                                                            true
-                                                        }
-                                                    },
-                                                );
-
-                                                cascade_removed_relatives(
-                                                    &mut relative_placements,
-                                                    &mut removed_keys,
-                                                    &mut removed_ids,
-                                                );
-                                            }
-
-                                            let mut freed_ids = Vec::new();
-                                            if delete.free_data {
-                                                removed_ids.extend(
-                                                    delete.free_candidates.iter().copied(),
-                                                );
-                                                let referenced = {
-                                                    let mut ids =
-                                                        std::collections::HashSet::<u32>::new();
-                                                    if let Ok(placements) = images.lock() {
-                                                        ids.extend(
-                                                            placements
-                                                                .iter()
-                                                                .filter_map(|placement| {
-                                                                    placement.id
-                                                                }),
-                                                        );
-                                                    }
-                                                    if let Ok(virtual_placements) = virtuals.lock() {
-                                                        ids.extend(
-                                                            virtual_placements
-                                                                .keys()
-                                                                .map(|&(id, _)| id),
-                                                        );
-                                                    }
-                                                    if let Ok(relative_placements) = relatives.lock()
-                                                    {
-                                                        ids.extend(
-                                                            relative_placements
-                                                                .keys()
-                                                                .map(|&(id, _)| id),
-                                                        );
-                                                    }
-                                                    ids
-                                                };
-                                                freed_ids = kitty_delete_freed_ids(
-                                                    &delete,
-                                                    &removed_ids,
-                                                    &referenced,
-                                                );
-                                                if let Ok(mut animations) = anims.lock() {
-                                                    for id in &freed_ids {
-                                                        animations.remove(id);
-                                                    }
-                                                }
-                                            }
-                                            let removed_keys =
-                                                removed_keys.into_iter().collect::<Vec<_>>();
-                                            extractor.apply_kitty_delete_result(
-                                                &removed_keys,
-                                                &freed_ids,
+                                            apply_kitty_delete(
+                                                &term,
+                                                delete,
+                                                GraphicsActionContext {
+                                                    inactive: &inactive_graphics,
+                                                    images: &images,
+                                                    virtuals: &virtuals,
+                                                    anims: &anims,
+                                                    relatives: &relatives,
+                                                    geometry: &shared_geometry,
+                                                    proxy: &proxy,
+                                                },
+                                                extractor,
                                             );
                                         }
-                                        chunk @ (Chunk::RelativePlacement { .. } | Chunk::VirtualImage { .. }) => {
+                                        chunk @ (Chunk::RelativePlacement { .. }
+                                        | Chunk::VirtualImage { .. }) => {
                                             images_may_exist = true;
                                             pruner_key = None;
-                                            let mut current = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                                            let mut current = term
+                                                .lock()
+                                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                                             apply_graphics_chunk_at(
                                                 &mut current,
                                                 chunk,
@@ -7404,27 +7262,32 @@ impl Terminal {
                                                 },
                                             );
                                         }
-                                        Chunk::Prompt(kind @ (PromptKind::PromptStart | PromptKind::IntegratedPromptStart(_) | PromptKind::CorrelationDisabledPromptStart)) => {
+                                        Chunk::Prompt(
+                                            kind @ (PromptKind::PromptStart
+                                            | PromptKind::IntegratedPromptStart(_)
+                                            | PromptKind::CorrelationDisabledPromptStart),
+                                        ) => {
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::PromptStart, &term,
+                                                command_marks::Boundary::PromptStart,
+                                                &term,
                                             );
                                             command_shell.announce(kind);
                                             let prompt_row = if let Ok(t) = term.lock()
                                                 && !t.mode().contains(
                                                     alacritty_terminal::term::TermMode::ALT_SCREEN,
                                                 ) {
-                                                    // Use the application's writing cursor, not
-                                                    // RenderableContent's cursor (which becomes the
-                                                    // user-controlled vi cursor while vi mode is
-                                                    // active). `history_origin` keeps this identity
-                                                    // stable after a bounded history ring wraps.
-                                                    let grid = t.grid();
-                                                    let row_id = stable_grid_line_id(
-                                                        grid.history_origin(),
-                                                        grid.history_size(),
-                                                        grid.cursor.point.line.0,
-                                                    );
-                                                    Some((row_id, grid.history_origin()))
+                                                // Use the application's writing cursor, not
+                                                // RenderableContent's cursor (which becomes the
+                                                // user-controlled vi cursor while vi mode is
+                                                // active). `history_origin` keeps this identity
+                                                // stable after a bounded history ring wraps.
+                                                let grid = t.grid();
+                                                let row_id = stable_grid_line_id(
+                                                    grid.history_origin(),
+                                                    grid.history_size(),
+                                                    grid.cursor.point.line.0,
+                                                );
+                                                Some((row_id, grid.history_origin()))
                                             } else {
                                                 None
                                             };
@@ -7452,12 +7315,19 @@ impl Terminal {
                                         // shell handed control to a user command. Record
                                         // the timestamp so the matching CommandEnd (D)
                                         // can compute the elapsed duration.
-                                        Chunk::Prompt(kind @ (PromptKind::OutputStart | PromptKind::CorrelatedOutputStart(_))) => {
+                                        Chunk::Prompt(
+                                            kind @ (PromptKind::OutputStart
+                                            | PromptKind::CorrelatedOutputStart(_)),
+                                        ) => {
                                             if let PromptKind::CorrelatedOutputStart(token) = kind {
                                                 command_correlation::CommandMarker::record(
                                                     &command_correlation,
-                                                    command_correlation::CommandBoundary::Begin(token),
-                                                    std::time::Instant::now(), &term, &proxy,
+                                                    command_correlation::CommandBoundary::Begin(
+                                                        token,
+                                                    ),
+                                                    std::time::Instant::now(),
+                                                    &term,
+                                                    &proxy,
                                                 );
                                             }
                                             if let Ok(mut completion) = completion_cell.lock() {
@@ -7472,13 +7342,16 @@ impl Terminal {
                                             if let Ok(mut t) = output_started_at.lock()
                                                 && t.is_none()
                                             {
-                                                command_generation
-                                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                                command_generation.fetch_add(
+                                                    1,
+                                                    std::sync::atomic::Ordering::Relaxed,
+                                                );
                                                 *t = Some(std::time::Instant::now());
                                                 command_shell.command_started();
                                             }
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::Begin, &term,
+                                                command_marks::Boundary::Begin,
+                                                &term,
                                             );
                                             // `shell_idle` needs a REAL OutputStart source.
                                             // Prompt marks alone never authorize a
@@ -7494,32 +7367,50 @@ impl Terminal {
                                         // 32 entries — a runaway / hostile shell that
                                         // spams CommandEnd would otherwise grow the
                                         // Vec without bound.
-                                        Chunk::Prompt(kind @ (PromptKind::CommandEnd(_) | PromptKind::CorrelatedCommandEnd(_, _))) => {
+                                        Chunk::Prompt(
+                                            kind @ (PromptKind::CommandEnd(_)
+                                            | PromptKind::CorrelatedCommandEnd(_, _)),
+                                        ) => {
                                             let (code, token) = match kind {
-                                                PromptKind::CorrelatedCommandEnd(code, token) => (code, Some(token)),
+                                                PromptKind::CorrelatedCommandEnd(code, token) => {
+                                                    (code, Some(token))
+                                                }
                                                 PromptKind::CommandEnd(code) => (code, None),
                                                 _ => unreachable!(),
                                             };
                                             if let Some(token) = token {
                                                 command_correlation::CommandMarker::record(
                                                     &command_correlation,
-                                                    command_correlation::CommandBoundary::End(token,
-                                                        command_generation.load(std::sync::atomic::Ordering::Relaxed), code),
-                                                    std::time::Instant::now(), &term, &proxy,
+                                                    command_correlation::CommandBoundary::End(
+                                                        token,
+                                                        command_generation.load(
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                        ),
+                                                        code,
+                                                    ),
+                                                    std::time::Instant::now(),
+                                                    &term,
+                                                    &proxy,
                                                 );
                                             }
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::End(code), &term,
+                                                command_marks::Boundary::End(code),
+                                                &term,
                                             );
-                                            let started = output_started_at.lock().ok().and_then(|mut t| t.take());
+                                            let started = output_started_at
+                                                .lock()
+                                                .ok()
+                                                .and_then(|mut t| t.take());
                                             if let Some(started) = started
-                                                && let Ok(mut q) = command_finished.lock() {
+                                                && let Ok(mut q) = command_finished.lock()
+                                            {
                                                 if q.len() >= 32 {
                                                     let count = q.len() - 31;
                                                     q.drain(0..count);
                                                 }
                                                 q.push(CommandFinished {
-                                                    generation: command_generation.load(std::sync::atomic::Ordering::Relaxed),
+                                                    generation: command_generation
+                                                        .load(std::sync::atomic::Ordering::Relaxed),
                                                     duration: started.elapsed(),
                                                     exit_code: code,
                                                 });
@@ -7537,7 +7428,8 @@ impl Terminal {
                                         // command end, so no CommandFinished is pushed.
                                         Chunk::Prompt(PromptKind::CommandStart) => {
                                             command_mark_feed.record_command_mark(
-                                                command_marks::Boundary::Cancel, &term,
+                                                command_marks::Boundary::Cancel,
+                                                &term,
                                             );
                                             if let Ok(mut completion) = completion_cell.lock() {
                                                 hide_completion_view_slot(&mut completion);
@@ -7564,17 +7456,18 @@ impl Terminal {
                                             }
                                         }
                                         Chunk::Notification { title, body } => {
-                                            let wake = if let Ok(mut q) = protocol_notifications.lock() {
-                                                let wake = q.is_empty();
-                                                if q.len() >= 32 {
-                                                    let d = q.len() - 31;
-                                                    q.drain(0..d);
-                                                }
-                                                q.push(ProtocolNotification { title, body });
-                                                wake
-                                            } else {
-                                                false
-                                            };
+                                            let wake =
+                                                if let Ok(mut q) = protocol_notifications.lock() {
+                                                    let wake = q.is_empty();
+                                                    if q.len() >= 32 {
+                                                        let d = q.len() - 31;
+                                                        q.drain(0..d);
+                                                    }
+                                                    q.push(ProtocolNotification { title, body });
+                                                    wake
+                                                } else {
+                                                    false
+                                                };
                                             if wake {
                                                 proxy.wake_owner();
                                             }
@@ -7629,7 +7522,9 @@ impl Terminal {
                                                     context.registries.relatives,
                                                     context.registries.inactive,
                                                 );
-                                                context.extractor.clear_reflowed_regular_placements();
+                                                context
+                                                    .extractor
+                                                    .clear_reflowed_regular_placements();
                                                 observed_reflow_generation = generation;
                                             }
                                         },
@@ -7656,7 +7551,8 @@ impl Terminal {
                                     break;
                                 }
                                 if other_processor.is_some() {
-                                    let reset = term.lock()
+                                    let reset = term
+                                        .lock()
                                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                                         .input_reset_generation();
                                     if reset != observed_input_reset {
@@ -7830,6 +7726,12 @@ impl Terminal {
     /// under that lock, so the answer matches the grid read under it.
     pub fn frame_held(&self, _locked: &Term<EventProxy>) -> bool {
         self.sync_hold.is_held()
+    }
+
+    /// The latest parse under this lock, or None while a synchronized update hides the grid.
+    /// Parsing advances this counter even when a resize releases the frame before publication.
+    pub fn visible_parse_generation(&self, locked: &Term<EventProxy>) -> Option<u64> {
+        (!self.frame_held(locked)).then(|| self.sync_hold.generation())
     }
 
     /// Run `read` between two parses of this pane's output. The reader
@@ -8127,18 +8029,17 @@ impl Terminal {
             self.prompts
                 .lock()
                 .map(|marks| {
-                    // A jump counts only if it would move the view: a prompt
-                    // already on screen at the bottom maps back to offset 0.
                     let can_jump = |previous| {
-                        prompt_navigation_target(
-                            &marks,
+                        prompt_navigation_target_with_row(
+                            &marks.ring,
+                            marks.jump,
                             history_origin,
                             history_size,
                             screen_lines,
                             display_offset,
                             previous,
                         )
-                        .is_some_and(|offset| offset != display_offset)
+                        .is_some()
                     };
                     (can_jump(true), can_jump(false))
                 })
@@ -8554,21 +8455,37 @@ impl Terminal {
             )
         });
         let Ok(mut completion) = self.completion.lock() else {
-            let result = admit(echo).0;
+            let (result, queued) = admit(echo);
             drop(term);
+            if queued
+                && !inputs.is_empty()
+                && let Ok(mut marks) = self.prompts.lock()
+            {
+                marks.jump = None;
+            }
             return Ok(result);
         };
-        Ok(with_completion_input_admission_slot_at(
+        let mut admitted = false;
+        let result = with_completion_input_admission_slot_at(
             &mut completion,
             inputs,
             std::time::Instant::now(),
             cursor_col,
             || {
-                let result = admit(echo);
+                let (result, queued) = admit(echo);
                 drop(term);
-                result
+                admitted = queued;
+                (result, queued)
             },
-        ))
+        );
+        drop(completion);
+        if admitted
+            && !inputs.is_empty()
+            && let Ok(mut marks) = self.prompts.lock()
+        {
+            marks.jump = None;
+        }
+        Ok(result)
     }
 
     /// Expire a grace-hidden completion or report how long the event loop must
@@ -8621,8 +8538,10 @@ impl Terminal {
         self.prompts
             .lock()
             .map(|mut marks| {
-                marks.retain(|mark| *mark >= origin && *mark < retained_end);
-                marks.iter().copied().collect()
+                marks
+                    .ring
+                    .retain(|mark| *mark >= origin && *mark < retained_end);
+                marks.ring.iter().copied().collect()
             })
             .unwrap_or_default()
     }
@@ -8702,6 +8621,7 @@ impl Terminal {
         let screen_lines = grid.screen_lines();
         let prompts = self.prompts.lock().ok()?;
         let prompt = prompts
+            .ring
             .iter()
             .rev()
             .copied()
@@ -8737,14 +8657,17 @@ impl Terminal {
         let screen_lines = grid.screen_lines();
         let display_offset = grid.display_offset();
         let mut marks = self.prompts.lock().ok()?;
+        let jump = marks.jump;
         let (target_row, new_offset) = prompt_navigation_offset_with_row(
-            &mut marks,
+            &mut marks.ring,
+            jump,
             history_origin,
             history_size,
             screen_lines,
             display_offset,
             previous,
         )?;
+        marks.jump = Some((target_row, new_offset));
         drop(marks);
 
         let delta = if new_offset >= display_offset {
@@ -9078,6 +9001,11 @@ impl Terminal {
     }
 
     pub fn write(&self, bytes: &[u8]) {
+        if !bytes.is_empty()
+            && let Ok(mut marks) = self.prompts.lock()
+        {
+            marks.jump = None;
+        }
         if let Err(error) = PtyWriter(Arc::clone(&self.writer)).write_all_checked(bytes) {
             log::error!("cannot deliver complete input to child PTY: {error:#}");
         }
@@ -10243,8 +10171,8 @@ fn fcntl_retry(
     argument: libc::c_int,
 ) -> std::io::Result<libc::c_int> {
     loop {
-        // SAFETY: All callers use F_GETFL, F_SETFL or F_DUPFD_CLOEXEC on borrowed descriptors;
-        // these commands accept the integer argument supplied here, never a pointer.
+        // SAFETY: All callers use borrowed descriptors and commands that take
+        // an integer argument or none, never a pointer.
         let result = unsafe { libc::fcntl(fd, command, argument) };
         if result >= 0 {
             return Ok(result);
@@ -10736,8 +10664,8 @@ fn relative_resolver_excluding<'a>(
     )
 }
 
-fn apply_kitty_delete_at(
-    term: &Term<EventProxy>,
+fn apply_kitty_delete(
+    term: &SharedTerm,
     delete: KittyDelete,
     context: GraphicsActionContext<'_>,
     extractor: &mut Extractor,
@@ -10747,29 +10675,44 @@ fn apply_kitty_delete_at(
         .lock()
         .map(|placements| placements.clone())
         .unwrap_or_default();
-    let grid = term.grid();
-    let delete_geometry = KittyDeleteGeometry {
-        screen_top: stable_grid_line_id(grid.history_origin(), grid.history_size(), 0),
-        screen_lines: grid.screen_lines(),
-        cursor_abs_line: stable_grid_line_id(
-            grid.history_origin(),
-            grid.history_size(),
-            grid.cursor.point.line.0,
-        ),
-        cursor_col: grid.cursor.point.column.0,
+    let (delete_geometry, placeholder_cells, render_geometry) = {
+        let (screen_top, screen_lines, cursor_abs_line, cursor_col, cells) =
+            term.lock().map_or((0, 1, 0, 0, Vec::new()), |t| {
+                let grid = t.grid();
+                let screen_top = stable_grid_line_id(grid.history_origin(), grid.history_size(), 0);
+                let cursor = grid.cursor.point;
+                (
+                    screen_top,
+                    grid.screen_lines(),
+                    stable_grid_line_id(grid.history_origin(), grid.history_size(), cursor.line.0),
+                    cursor.column.0,
+                    if relative_snapshot.is_empty() {
+                        Vec::new()
+                    } else {
+                        Terminal::placeholder_cells_from_term(&t)
+                    },
+                )
+            });
+        let render_geometry = context
+            .geometry
+            .lock()
+            .map(|geometry| geometry.geometry)
+            .unwrap_or_else(|_| PtyGeometry::new(1, 1, 1, 1));
+        (
+            KittyDeleteGeometry {
+                screen_top,
+                screen_lines,
+                cursor_abs_line,
+                cursor_col,
+            },
+            cells,
+            render_geometry,
+        )
     };
-    let placeholder_cells = if relative_snapshot.is_empty() {
-        Vec::new()
-    } else {
-        Terminal::placeholder_cells_from_term(term)
-    };
-    let render_geometry = context
-        .geometry
-        .lock()
-        .map(|geometry| geometry.geometry)
-        .unwrap_or_else(|_| PtyGeometry::new(1, 1, 1, 1));
 
     // Resolve relative-placement origins before mutating any registry.
+    // Physical selectors use the same render-time parent chain as
+    // Terminal::relative_tiles.
     let resolver = relative_resolver(
         context.images,
         context.virtuals,
@@ -10784,7 +10727,7 @@ fn apply_kitty_delete_at(
                     image_id: entry.parent_img,
                     placement_id: entry.parent_placement,
                 },
-                8,
+                crate::images::MAX_RELATIVE_DEPTH - 1,
             )?;
             let (abs_line, col) = relative_origin(parent_abs, parent_col, entry.h, entry.v);
             let resolved = resolve_kitty_placement(&entry.img, entry.params, render_geometry)?;
@@ -11301,36 +11244,6 @@ fn apply_graphics_chunk_at(
     extractor: &mut Extractor,
 ) -> bool {
     match chunk {
-        Chunk::GraphicsReply(reply) => send_graphics_reply(context.proxy, reply),
-        Chunk::Image(mut placed) => {
-            let key = placed.id.map(|id| (id, placed.placement_id));
-            let completion = placed.completion.take();
-            let geometry = context
-                .geometry
-                .lock()
-                .map(|geometry| geometry.geometry)
-                .unwrap_or_else(|_| PtyGeometry::new(1, 1, 1, 1));
-            let result = place_image_during_sync(
-                term,
-                context.images,
-                context.relatives,
-                geometry,
-                placed,
-                extractor,
-            );
-            if result.is_ok() {
-                reconcile_named_placement(
-                    context.images,
-                    context.virtuals,
-                    context.relatives,
-                    key,
-                    PlacementForm::Physical,
-                );
-            }
-            finish_graphics_placement(extractor, context.proxy, completion, result);
-        }
-        Chunk::DeleteImages(delete) => apply_kitty_delete_at(term, delete, context, extractor),
-        Chunk::ImageQuota(request) => apply_image_quota(request, context, extractor),
         Chunk::RelativePlacement {
             id,
             placement,
@@ -11461,30 +11374,24 @@ fn apply_graphics_chunk_at(
             }
             finish_graphics_placement(extractor, context.proxy, completion, result);
         }
-        Chunk::Animation {
-            id,
-            imgs,
-            gaps,
-            state,
-        } => {
-            apply_animation_snapshot(id, imgs, gaps, state, context);
-        }
         _ => return false,
     }
     true
 }
 
-/// Anchor a decoded image at the application cursor. Kitty advances right by
-/// the effective columns and down by rows minus one unless `C=1`; the legacy
-/// iTerm2/Sixel path retains Kettle's line-reservation policy.
-fn insert_image_at_cursor(
-    term: &mut Term<EventProxy>,
-    images: &Images,
-    relatives: &Relatives,
-    geometry: PtyGeometry,
+fn place_image(
+    term: &SharedTerm,
+    geometry: &Arc<Mutex<VersionedPtyGeometry>>,
+    processor: &mut Processor,
     placed: kettle_vt::Placed,
-    extractor: &mut Extractor,
-) -> Result<(Option<PlacementParams>, usize, usize), GraphicsAdmissionError> {
+    context: &mut ParseContext<'_>,
+) -> Result<(), GraphicsAdmissionError> {
+    // Match resize's lock order through the cursor snapshot and row reservation.
+    let mut term = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let geometry = geometry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let geometry = geometry.geometry;
     let kettle_vt::Placed {
         img: data,
         id,
@@ -11493,7 +11400,7 @@ fn insert_image_at_cursor(
         geometry: request,
         completion: _,
     } = placed;
-    let cursor = term.grid().cursor.point;
+    let mut cursor = term.grid().cursor.point;
     let (resolved, params) = match request {
         PlacementGeometry::Kitty(params) => (
             resolve_kitty_placement(&data, params, geometry)
@@ -11506,9 +11413,9 @@ fn insert_image_at_cursor(
             None,
         ),
         PlacementGeometry::Natural => {
-            let cell_cols =
+            let (cell_cols, display_cols) =
                 image_cells_for_pixels(data.width, geometry.columns, geometry.pixel_width);
-            let cell_rows =
+            let (cell_rows, display_rows) =
                 image_cells_for_pixels(data.height, geometry.rows, geometry.pixel_height);
             (
                 ResolvedPlacement {
@@ -11517,8 +11424,8 @@ fn insert_image_at_cursor(
                     cell_rows,
                     x_offset_cells: 0.0,
                     y_offset_cells: 0.0,
-                    display_cols: cell_cols as f32,
-                    display_rows: cell_rows as f32,
+                    display_cols: f64::from(display_cols),
+                    display_rows: f64::from(display_rows),
                 },
                 None,
             )
@@ -11526,11 +11433,72 @@ fn insert_image_at_cursor(
     };
     let cell_cols = resolved.cell_cols;
     let cell_rows = resolved.cell_rows;
+    if let Some((right, down)) = params.and_then(|p| kitty_cursor_movement(p, cell_cols, cell_rows))
+    {
+        if context.registries.images.is_poisoned() {
+            return Err(GraphicsAdmissionError::Unavailable);
+        }
+        // IND scrolls only inside the horizontal margins. Reserve the rows
+        // at the image's original column before moving past its right edge.
+        if down > 0 {
+            let movement = format!("\x1b[{down}B");
+            advance_grid(processor, &mut term, context.hold, movement.as_bytes());
+        }
+        let moved = (term.grid().cursor.point.line - cursor.line).0 as usize;
+        // Stop when the starting row reaches the top margin. A placement
+        // in a fixed header or footer must never scroll the region.
+        let region = term.scroll_region();
+        let overflow = if region.contains(&cursor.line) {
+            down.saturating_sub(moved)
+                .min((cursor.line - region.start).0 as usize)
+                .min(MAX_IMAGE_LINE_ADVANCE)
+        } else {
+            0
+        };
+        let movement = format!("{}\x1b[{right}C", "\x1bD".repeat(overflow));
+        advance_grid(processor, &mut term, context.hold, movement.as_bytes());
+        let batch = term.take_graphics_events();
+        for &event in &batch.events {
+            let (top, lines, columns) = match event {
+                GraphicsEvent::Scroll {
+                    top,
+                    lines,
+                    columns,
+                    ..
+                } => (top, lines, columns.map(|(left, right)| left..right)),
+                GraphicsEvent::PartialScroll {
+                    top,
+                    lines,
+                    left,
+                    right,
+                    ..
+                } => (top, lines, Some(left..right)),
+                _ => continue,
+            };
+            if cursor.line.0 >= top as i32
+                && within_scroll_columns(
+                    columns.as_ref(),
+                    cursor.column.0,
+                    resolved.x_offset_cells,
+                    resolved.display_cols,
+                )
+            {
+                cursor.line.0 = (cursor.line.0 - lines as i32).max(top as i32);
+            }
+        }
+        apply_parsed_graphics(batch, context);
+    }
     let abs_line = stable_grid_line_id(
         term.grid().history_origin(),
         term.grid().history_size(),
         cursor.line.0,
     );
+    let GraphicsRegistries {
+        images,
+        relatives,
+        virtuals,
+        ..
+    } = context.registries;
     let mut removed = std::collections::HashSet::new();
     {
         let mut placements = images
@@ -11579,68 +11547,24 @@ fn insert_image_at_cursor(
             &mut removed,
             &mut std::collections::HashSet::new(),
         );
-        extractor.apply_kitty_delete_result(&removed.into_iter().collect::<Vec<_>>(), &[]);
+        context
+            .extractor
+            .apply_kitty_delete_result(&removed.into_iter().collect::<Vec<_>>(), &[]);
     }
-    Ok((params, cell_cols, cell_rows))
-}
-
-fn place_image_during_sync(
-    term: &mut Term<EventProxy>,
-    images: &Images,
-    relatives: &Relatives,
-    geometry: PtyGeometry,
-    placed: kettle_vt::Placed,
-    extractor: &mut Extractor,
-) -> Result<(), GraphicsAdmissionError> {
-    let (params, cell_cols, cell_rows) =
-        insert_image_at_cursor(term, images, relatives, geometry, placed, extractor)?;
-    if let Some(params) = params {
-        if !params.suppress_cursor_movement {
-            let (right, down) = kitty_cursor_counts(cell_cols, cell_rows);
-            term.move_forward(right);
-            term.move_down(down);
-        }
-    } else {
-        for _ in 0..cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE) {
-            term.carriage_return();
-            term.linefeed();
-        }
+    reconcile_named_placement(
+        images,
+        virtuals,
+        relatives,
+        id.map(|id| (id, placement_id)),
+        PlacementForm::Physical,
+    );
+    if params.is_none() {
+        // iTerm2 and Sixel reserve rows after placement.
+        let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
+        advance_grid(processor, &mut term, context.hold, nl.as_bytes());
+        apply_parsed_graphics(term.take_graphics_events(), context);
     }
     Ok(())
-}
-
-fn place_image(
-    term: &SharedTerm,
-    images: &Images,
-    relatives: &Relatives,
-    geometry: &Arc<Mutex<VersionedPtyGeometry>>,
-    processor: &mut Processor,
-    placed: kettle_vt::Placed,
-    extractor: &mut Extractor,
-) -> Result<Option<GraphicsEventBatch>, GraphicsAdmissionError> {
-    // Match resize's Term -> geometry lock order. Holding both through the
-    // cursor snapshot and row reservation makes the grid/pixel generation one
-    // atomic observation for image placement.
-    let mut t = term.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let geometry = geometry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let geometry = geometry.geometry;
-    let (params, cell_cols, cell_rows) =
-        insert_image_at_cursor(&mut t, images, relatives, geometry, placed, extractor)?;
-    let mut advanced = false;
-    if let Some(params) = params {
-        if let Some(movement) = kitty_cursor_movement(params, cell_cols, cell_rows) {
-            processor.advance(&mut *t, movement.as_bytes());
-            advanced = true;
-        }
-    } else {
-        // Legacy iTerm2/Sixel policy: reserve rows by emitting line breaks.
-        let nl = "\r\n".repeat(cell_rows.clamp(1, MAX_IMAGE_LINE_ADVANCE));
-        processor.advance(&mut *t, nl.as_bytes());
-        advanced = true;
-    }
-    Ok(advanced.then(|| t.take_graphics_events()))
 }
 
 #[cfg(test)]

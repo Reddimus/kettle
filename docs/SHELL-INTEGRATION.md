@@ -43,6 +43,19 @@ Kettle verifies ownership and permissions on its private wrappers, accepts
 standard shell startup flags for Bash, and leaves arbitrary commands/scripts or
 Windows PowerShell/WSL untouched (use manual setup for WSL).
 
+## Bash history across panes
+
+With `shopt -s histappend`, Kettle's Bash hook appends new commands to
+`$HISTFILE` after your prompt hooks run. A new Bash pane or terminal reading
+the same file can recall them immediately. Open shells keep their own Up
+arrow and `!!` history. Commands from another terminal appear only after
+that shell writes them.
+
+Bash still applies `HISTCONTROL` and `HISTIGNORE`. Kettle leaves saving to
+Bash if you use `erasedups` or add another prompt hook after Kettle's.
+To keep writes until shell exit, set `env = KETTLE_BASH_HISTORY=exit` in
+Kettle's config and open a new pane. Your own hooks still run.
+
 ## Completed-command marks
 
 Finished commands emitting `OSC 133;D` paint status ticks along the scrollbar

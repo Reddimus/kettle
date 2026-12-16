@@ -226,10 +226,9 @@ impl PlaySession {
         ) else {
             return Err(FailureCode::BadParams);
         };
-        #[allow(deprecated)]
         let admitted = shared
             .sessions
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |open| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
                 (open < MAX_PLAY_SESSIONS).then_some(open + 1)
             });
         if admitted.is_err() {

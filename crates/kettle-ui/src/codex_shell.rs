@@ -767,7 +767,6 @@ mod tests {
             input: &str,
             kettle: Option<&[(&str, &str)]>,
         ) -> String {
-            use std::io::Write as _;
             let _ = std::fs::remove_file(self.home.join("trace"));
             let additions = kettle.map(|_| self.additions(program, zdotdir));
             let mut command = std::process::Command::new(program);
@@ -778,24 +777,14 @@ mod tests {
                 .env("PATH", "/usr/bin:/bin")
                 .envs(kettle.into_iter().flatten().copied())
                 .args(arguments)
-                .args(additions.iter().flat_map(|additions| &additions.args))
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
+                .args(additions.iter().flat_map(|additions| &additions.args));
             if let Some(zdotdir) = zdotdir {
                 command.env("ZDOTDIR", zdotdir);
             }
             if let Some(additions) = additions {
                 command.envs(additions.env);
             }
-            let mut child = command.spawn().unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-            let output = child.wait_with_output().unwrap();
+            let output = crate::shell_integration::test_shell_output(command, Some(input));
             String::from_utf8_lossy(&output.stdout).into_owned()
                 + &String::from_utf8_lossy(&output.stderr)
         }

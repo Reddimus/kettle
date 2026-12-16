@@ -2295,6 +2295,7 @@ impl App {
             && (ws.palette_input.is_some()
                 || ws.theme_picker_input.is_some()
                 || ws.layout_picker_input.is_some()
+                || ws.global_search_input.is_some()
                 || ws.ssh_input.is_some()))
         .then(|| self.picker_menu(ws))
         .flatten();

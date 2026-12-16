@@ -275,8 +275,7 @@ impl ScreenshotPersistencePermit {
     pub(crate) fn try_acquire(
         outstanding: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) -> Option<Self> {
-        #[allow(deprecated)]
-        let acquired = outstanding.fetch_update(
+        let acquired = outstanding.try_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
             |current| (current < MAX_SCREENSHOT_PERSISTENCE_JOBS).then_some(current + 1),

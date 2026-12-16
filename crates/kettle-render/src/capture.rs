@@ -184,6 +184,7 @@ pub fn render_tab_bar_preview_to_png(
         palette_hint: String::new(),
         layout_picker_query: None,
         layout_picker_hint: String::new(),
+        global_search_query: None,
         theme_picker_query: None,
         theme_picker_hint: String::new(),
         edit_title: None,

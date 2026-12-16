@@ -182,17 +182,22 @@ fn source_path(source: &Source) -> Option<Named<'_>> {
 
 /// Admit each of `paths` on this thread, as [`hold_inputs`] describes.
 fn admit<'a>(paths: impl Iterator<Item = Named<'a>>) -> Vec<File> {
-    let mut admitted = Vec::new();
+    let mut admitted: Vec<(Vec<u8>, Result<File, FailureCode>)> = Vec::new();
     let mut files = Vec::new();
     for (path, attested) in paths {
-        let opened = open_by_name(Path::new(std::ffi::OsStr::from_bytes(path)), attested)
-            .map(|(file, _)| file);
-        if let Ok(copy) = opened.as_ref().map(File::try_clone) {
-            match copy {
-                Ok(copy) => files.push(copy),
-                Err(_) => continue,
-            }
+        if admitted.iter().any(|(seen, _)| seen.as_slice() == path) {
+            continue;
         }
+        let opened = match open_by_name(Path::new(std::ffi::OsStr::from_bytes(path)), attested) {
+            Ok((file, _)) => match file.try_clone() {
+                Ok(copy) => {
+                    files.push(copy);
+                    Ok(file)
+                }
+                Err(_) => Err(FailureCode::RenderResource),
+            },
+            Err(code) => Err(code),
+        };
         admitted.push((path.to_vec(), opened));
     }
     ADMITTED.with(|cell| *cell.borrow_mut() = Some(admitted));
@@ -211,7 +216,13 @@ fn admitted(path: &Path) -> Option<Result<File, FailureCode>> {
             .iter()
             .find(|(name, _)| name.as_slice() == path.as_os_str().as_bytes());
         Some(match entry {
-            Some((_, Ok(file))) => file.try_clone().map_err(|_| FailureCode::Changed),
+            Some((_, Ok(file))) => file.try_clone().map_err(|err| {
+                if matches!(err.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) {
+                    FailureCode::RenderResource
+                } else {
+                    FailureCode::Changed
+                }
+            }),
             Some((_, Err(failure))) => Err(*failure),
             None => Err(FailureCode::FileNotFound),
         })
@@ -419,6 +430,9 @@ fn identity(metadata: &Metadata) -> Result<PathIdentity, FailureCode> {
 }
 
 fn open_failure(error: std::io::Error) -> FailureCode {
+    if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) {
+        return FailureCode::RenderResource;
+    }
     match error.kind() {
         std::io::ErrorKind::PermissionDenied => FailureCode::FilePermission,
         _ => FailureCode::FileNotFound,
@@ -666,6 +680,25 @@ mod tests {
         assert_eq!(
             load_path(&path, &other, 1024, || {}).unwrap_err(),
             FailureCode::Changed
+        );
+    }
+
+    #[test]
+    fn admit_deduplicates_paths_and_maps_fd_exhaustion_to_resource_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dup.png");
+        std::fs::write(&path, b"content").unwrap();
+        let raw = path.as_os_str().as_bytes();
+        let files = admit([(raw, None), (raw, None)].into_iter());
+        assert_eq!(files.len(), 1);
+        ADMITTED.with(|cell| *cell.borrow_mut() = None);
+        assert_eq!(
+            open_failure(std::io::Error::from_raw_os_error(libc::EMFILE)),
+            FailureCode::RenderResource
+        );
+        assert_eq!(
+            open_failure(std::io::Error::from_raw_os_error(libc::ENFILE)),
+            FailureCode::RenderResource
         );
     }
 }

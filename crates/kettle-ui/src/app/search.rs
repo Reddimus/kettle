@@ -1253,6 +1253,13 @@ impl App {
             self.sync_search_editor_scroll(ws);
             return true;
         }
+        if matches!(
+            resolve_keybind_action(&self.cfg.keybinds, Some(key), None, mods, unshifted_key),
+            Some((_, Action::StartGlobalSearch))
+        ) {
+            self.open_global_search(ws);
+            return true;
+        }
         let bound = resolve_keybind_action(
             &self.cfg.keybinds,
             Some(key),
@@ -2030,7 +2037,9 @@ impl App {
 /// Bridge from kettle-config's `SearchCaseSensitivity`
 /// to kettle-core's `CaseSensitivity`. Kept as a pure helper so
 /// the two crates don't grow a circular trait dependency.
-fn map_case_sensitivity(m: kettle_config::SearchCaseSensitivity) -> kettle_core::CaseSensitivity {
+pub(super) fn map_case_sensitivity(
+    m: kettle_config::SearchCaseSensitivity,
+) -> kettle_core::CaseSensitivity {
     match m {
         kettle_config::SearchCaseSensitivity::Smart => kettle_core::CaseSensitivity::Smart,
         kettle_config::SearchCaseSensitivity::Always => kettle_core::CaseSensitivity::Always,

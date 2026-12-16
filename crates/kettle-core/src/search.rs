@@ -329,6 +329,18 @@ pub fn anchor_span_after_output<T>(
     prev_span: SearchSpan,
     prev_history: (bool, u64, u64),
 ) -> Option<(SearchSpan, (bool, u64, u64))> {
+    anchor_span_with_budget(compiled, term, prev_span, prev_history, 1)
+}
+
+/// Like [`anchor_span_after_output`], allowing up to `batches` work slices
+/// to check an occurrence inside a dense soft-wrapped line.
+pub fn anchor_span_with_budget<T>(
+    compiled: &mut CompiledSearch,
+    term: &Term<T>,
+    prev_span: SearchSpan,
+    prev_history: (bool, u64, u64),
+    batches: usize,
+) -> Option<(SearchSpan, (bool, u64, u64))> {
     let current_history = term_history_state(term);
     if prev_history.0 != current_history.0 || current_history.1 < prev_history.1 {
         return None;
@@ -355,17 +367,29 @@ pub fn anchor_span_after_output<T>(
         return None;
     }
     compiled.clear_progress();
-    let result = compiled.find_in_range(
-        term,
-        SearchBounds::new(shifted.start, shifted.end),
-        SearchDirection::Forward,
-        64,
-    );
-    compiled.clear_progress();
-    if result.accuracy_limited || !result.matches.contains(&shifted) {
-        return None;
+    let mut cursor = shifted.start;
+    let mut found = false;
+    for _ in 0..batches {
+        let result = compiled.find_in_range(
+            term,
+            SearchBounds::new(cursor, shifted.end),
+            SearchDirection::Forward,
+            64,
+        );
+        if result.accuracy_limited {
+            break;
+        }
+        if result.matches.contains(&shifted) {
+            found = true;
+            break;
+        }
+        let Some(next) = result.continuation else {
+            break;
+        };
+        cursor = next;
     }
-    Some((shifted, current_history))
+    compiled.clear_progress();
+    found.then_some((shifted, current_history))
 }
 
 /// Expand a forward scan endpoint to a soft-wrapped logical-line boundary,

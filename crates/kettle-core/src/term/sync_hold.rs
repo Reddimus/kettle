@@ -25,6 +25,8 @@ pub(crate) use alacritty_terminal::vte::ansi::SYNC_UPDATE_TIMEOUT;
 /// Whether a pane's frame is held, shared by its reader and its renderer.
 pub(crate) struct SyncHold {
     held: AtomicBool,
+    // The reader can change the grid several times before publishing a frame.
+    generation: AtomicU64,
     /// A resize asked the reader to end the open update.
     end_requested: AtomicBool,
     /// Reader-owned: whether the last parse ended inside an update.
@@ -41,6 +43,7 @@ impl Default for SyncHold {
     fn default() -> Self {
         Self {
             held: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
             end_requested: AtomicBool::new(false),
             open: AtomicBool::new(false),
             since: AtomicU64::new(0),
@@ -57,9 +60,15 @@ impl SyncHold {
         self.held.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
     /// Record, under the terminal lock, whether the parser stopped inside an
     /// update.
     pub(crate) fn commit(&self, update_open: bool) {
+        self.generation
+            .store(self.generation().wrapping_add(1), Ordering::Relaxed);
         self.open.store(update_open, Ordering::Relaxed);
         if !update_open {
             self.held.store(false, Ordering::Relaxed);

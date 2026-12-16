@@ -17,6 +17,7 @@
 use glyphon::{Color as GColor, TextArea, TextBounds};
 use kettle_config::Rgb;
 
+use crate::imgpipe::ImageItem;
 use crate::quad::QuadInstance;
 use crate::rounded_surface::RoundedSurface;
 
@@ -80,6 +81,8 @@ pub struct OverlayMotion {
     pub confirm: Reveal,
     /// The find bar.
     pub search: Reveal,
+    /// The centered floating media viewer and its backdrop.
+    pub media_viewer: Reveal,
     /// The text field, following the surface that owns it (a picker's
     /// query or Settings' search box).
     pub text_field: Reveal,
@@ -121,6 +124,18 @@ pub(crate) fn reveal_surfaces(surfaces: &mut [RoundedSurface], reveal: Reveal, f
         surface.pos[1] += dy;
         surface.fill[3] *= opacity;
         surface.stroke[3] *= opacity;
+    }
+}
+
+/// Fade and move `items`.
+pub(crate) fn reveal_images(items: &mut [ImageItem], reveal: Reveal) {
+    if reveal.is_shown() {
+        return;
+    }
+    let opacity = reveal.opacity();
+    let (dx, dy) = reveal.shift();
+    for item in items {
+        item.translate_and_fade(dx, dy, opacity);
     }
 }
 

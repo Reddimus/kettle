@@ -28,9 +28,9 @@ pub(super) fn should_zoom_font(ctrl: bool, notches: i32, disabled: bool) -> Opti
     }
 }
 
-/// Fallback vertical-strip width used by layout helpers; production uses
-/// cfg.tab_bar_width.
-#[allow(dead_code)] // doc-only reference + layout-helper test fixture; production uses cfg.tab_bar_width
+/// Fallback vertical-strip width used by layout-helper tests; production uses
+/// `cfg.tab_bar_width`.
+#[cfg(test)]
 pub const VERTICAL_TAB_STRIP_W: f32 = 180.0;
 
 /// Whether a font-size change shows the size chip: always, unless the user
@@ -138,23 +138,29 @@ pub(super) fn tab_band_rect(
 ) -> Rect {
     let (sw, sh) = (surface.0 as f32, surface.1 as f32);
     match pos {
-        TabBarPos::Top => (0.0, 0.0, sw, height),
-        TabBarPos::Bottom => (
-            0.0,
-            sh - search_height - bottom_status_height - height,
-            sw,
-            height,
-        ),
-        TabBarPos::Left | TabBarPos::Right => (
-            if pos == TabBarPos::Left {
-                0.0
-            } else {
-                sw - strip_width
-            },
-            top_status_height,
-            strip_width,
-            (sh - top_status_height - search_height - bottom_status_height).max(0.0),
-        ),
+        TabBarPos::Top => (0.0, 0.0, sw, height.min(sh)),
+        TabBarPos::Bottom => {
+            let h = height.min(sh);
+            (
+                0.0,
+                (sh - search_height - bottom_status_height - h).max(0.0),
+                sw,
+                h,
+            )
+        }
+        TabBarPos::Left | TabBarPos::Right => {
+            let w = strip_width.min(sw);
+            (
+                if pos == TabBarPos::Left {
+                    0.0
+                } else {
+                    (sw - w).max(0.0)
+                },
+                top_status_height.min(sh),
+                w,
+                (sh - top_status_height - search_height - bottom_status_height).max(0.0),
+            )
+        }
     }
 }
 
@@ -169,8 +175,7 @@ pub(super) fn tab_band_rect(
 /// Pure (no `&self`, renderer, or winit) so the layout math can be unit-tested
 /// without constructing a full App. `App::area` calls
 /// [`content_rect_for_with_strip`] directly with the configured strip width.
-#[allow(dead_code)]
-// production callers use content_rect_for_with_strip; this wrapper drives the layout-math drift guards (app.rs:9411+)
+#[cfg(test)]
 pub(super) fn content_rect_for(
     surface: (u32, u32),
     tab_bar_h: f32,
@@ -385,7 +390,7 @@ impl App {
         self.area_with_bands(ws, self.content_bands(ws))
     }
 
-    fn area_with_bands(&self, ws: &WindowState, bands: ContentBands) -> Rect {
+    pub(super) fn area_with_bands(&self, ws: &WindowState, bands: ContentBands) -> Rect {
         let surface = Self::surface_size(ws).unwrap_or((800, 600));
         // Delegate to the pure helper, threading
         // `cfg.tab_bar_width` so a user-configured strip width

@@ -63,6 +63,13 @@ pub(super) fn window_is_render_hidden(ws: &WindowState) -> bool {
     }) || ws.window_occluded
 }
 
+pub(super) fn retire_hidden_surfaces(ws: &mut WindowState) {
+    ws.surface_motion.snap();
+    if let Some(renderer) = ws.renderer.as_mut() {
+        renderer.discard_hidden_animations();
+    }
+}
+
 /// Poll the typed-echo settle under the output coalescer's guards: a hidden
 /// window or a pending frame recovery cancels it rather than requesting a
 /// redraw that would return early or waking with nothing to do. With nothing
@@ -239,6 +246,7 @@ pub(super) fn terminal_surface_available(ws: &WindowState) -> bool {
         && ws.palette_input.is_none()
         && ws.settings_nav.is_none()
         && ws.layout_picker_input.is_none()
+        && ws.global_search_input.is_none()
         && ws.theme_picker_input.is_none()
         && ws.ssh_input.is_none()
         && ws.confirm_dialog.is_none()
@@ -828,6 +836,7 @@ impl App {
             && context_menu_snapshot_reuse_safe(ws)
             && self.torn_drag.is_none()
             && self.pane_snapshots_match_current_layout(ws);
+        self.sync_settings_cursor_preview(ws);
         let pane_blink = self.pane_cursor_blinking(ws, cached_menu_snapshots);
         let blink_timed_out = cursor_blink_timed_out(
             now.saturating_duration_since(ws.last_blink_activity),
@@ -841,7 +850,11 @@ impl App {
         let blink_active = !render_hidden
             && !layer_blink
             && !blink_timed_out
-            && cursor_blink_active(self.cfg.cursor_blink, pane_blink, ws.window_focused);
+            && cursor_blink_active(
+                self.cfg.cursor_blink,
+                pane_blink || ws.settings_previewing_cursor,
+                ws.window_focused,
+            );
         let blink_interval = std::time::Duration::from_millis(self.cfg.cursor_blink_interval);
         let blink_elapsed = now.saturating_duration_since(ws.last_blink);
         let next_blink =
@@ -1053,7 +1066,7 @@ impl App {
         // Overlay surfaces opening or closing (`SurfaceMotion`): a frame per
         // step while one runs, nothing once all are settled.
         let (surface_motion_redraw, surface_motion_wait) = if render_hidden {
-            ws.surface_motion.snap();
+            retire_hidden_surfaces(ws);
             (false, None)
         } else {
             let (redraw, wake) = ws.surface_motion.poll(now, motion_allowed);

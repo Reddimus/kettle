@@ -1,4 +1,9 @@
 use super::*;
+use crate::window_state::GlobalSearchHit;
+
+#[cfg(test)]
+#[path = "global_search_tests.rs"]
+mod global_search_tests;
 
 /// Terminator parity (`layoutlauncher.py`): rank saved
 /// layouts against the user-typed query. Empty query returns
@@ -306,19 +311,48 @@ pub(super) fn ssh_completion(
 pub(super) fn open_ssh_launcher(
     ws: &mut WindowState,
     cfg: &Config,
+    tr: &kettle_i18n::Translator,
     ssh_config: impl FnOnce() -> Option<std::path::PathBuf>,
 ) {
+    let mut import_status = None;
     ws.ssh_imported = if cfg.ssh_config_hosts {
-        ssh_config()
-            .map(|path| kettle_config::ssh_config::user_ssh_host_aliases(&path).aliases)
-            .unwrap_or_default()
+        match ssh_config() {
+            Some(path) => match kettle_config::ssh_config::read_host_aliases(&path) {
+                Ok(aliases) => {
+                    if aliases.truncated {
+                        log::info!("ssh config import kept a bounded prefix of the Host aliases");
+                    }
+                    aliases.aliases
+                }
+                Err(reason) => {
+                    log::warn!("ssh config import skipped: {reason}");
+                    let display = kettle_config::ssh_config::SSH_CONFIG_DISPLAY_PATH;
+                    let text = match reason {
+                        kettle_config::ssh_config::SshImportSkip::InsecurePermissions => {
+                            tr.ssh_status_config_permissions(display)
+                        }
+                        kettle_config::ssh_config::SshImportSkip::NotRegular
+                        | kettle_config::ssh_config::SshImportSkip::Io(_) => {
+                            tr.ssh_status_config_unreadable(display)
+                        }
+                    };
+                    import_status = Some(crate::window_state::SshStatus {
+                        text,
+                        query: String::new(),
+                        banner: true,
+                    });
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        }
     } else {
         Vec::new()
     };
     ws.ssh_input = Some((Default::default(), 0));
     reset_picker_view(ws);
     ws.ssh_hosts_shown = cfg.ssh_hosts.clone();
-    ws.ssh_status = None;
+    ws.ssh_status = import_status;
 }
 
 /// The launcher's status line, while the query it was set for is unchanged.
@@ -327,6 +361,24 @@ pub(super) fn ssh_status_line(ws: &WindowState) -> Option<&str> {
     ws.ssh_status
         .as_ref()
         .filter(|status| status.query == query.text())
+        .map(|status| status.text.as_str())
+}
+
+/// Short SSH save/remove status painted in the header hint lane.
+pub(super) fn ssh_header_status_line(ws: &WindowState) -> Option<&str> {
+    let (query, _) = ws.ssh_input.as_ref()?;
+    ws.ssh_status
+        .as_ref()
+        .filter(|status| !status.banner && status.query == query.text())
+        .map(|status| status.text.as_str())
+}
+
+/// Longer SSH config diagnostic rendered in the wrapped picker status banner.
+fn ssh_banner_status_line(ws: &WindowState) -> Option<&str> {
+    let (query, _) = ws.ssh_input.as_ref()?;
+    ws.ssh_status
+        .as_ref()
+        .filter(|status| status.banner && status.query == query.text())
         .map(|status| status.text.as_str())
 }
 
@@ -357,8 +409,8 @@ pub(super) fn palette_card_scale(ws: &WindowState) -> f32 {
 }
 
 pub(super) struct PickerStatus {
-    message: &'static str,
-    compact: &'static str,
+    message: std::borrow::Cow<'static, str>,
+    compact: std::borrow::Cow<'static, str>,
     guidance: String,
 }
 
@@ -607,8 +659,8 @@ pub(super) fn command_picker_list(
         })
         .collect::<Vec<_>>();
     let status = profiles::palette_profile_status(profiles, tr).map(|message| PickerStatus {
-        message,
-        compact: tr.text(kettle_i18n::Text::PickerProfilesPending),
+        message: message.into(),
+        compact: tr.text(kettle_i18n::Text::PickerProfilesPending).into(),
         guidance: picker_hint(
             tr,
             &[
@@ -649,6 +701,397 @@ pub(super) fn command_picker_list(
             rows,
             footer: None,
         }
+    }
+}
+
+/// Maximum lines scanned per pane (newest first) in Find Across Splits & Tabs.
+const GLOBAL_SEARCH_LINES_PER_PANE: usize = 2_000;
+/// Maximum total matches returned across the window.
+const MAX_GLOBAL_SEARCH_HITS: usize = 64;
+/// Maximum matches collected from any single pane so one noisy split cannot
+/// crowd out matches from other panes and tabs.
+const MAX_GLOBAL_SEARCH_HITS_PER_PANE: usize = 16;
+/// Maximum display columns shown per snippet row.
+const GLOBAL_SEARCH_SNIPPET_COLS: usize = 72;
+
+/// Maximum search-engine batches per pane in Find Across Panes & Tabs so
+/// scanning up to [`GLOBAL_SEARCH_LINES_PER_PANE`] follows bounded engine
+/// continuations without unbounded event-loop work.
+const MAX_GLOBAL_SEARCH_BATCHES_PER_PANE: usize = 16;
+
+pub(super) fn trim_snippet_around_col(line: &str, match_col: usize, max_cols: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation as _;
+
+    let width = line.width();
+    let skip = match_col
+        .saturating_sub(max_cols / 2)
+        .min(width.saturating_sub(max_cols));
+    if skip == 0 || max_cols < 2 {
+        return ellipsize_menu_label(line, max_cols);
+    }
+    let mut skipped = 0;
+    let mut rest = line;
+    for grapheme in line.graphemes(true) {
+        skipped += grapheme.width();
+        rest = &rest[grapheme.len()..];
+        if skipped > skip {
+            break;
+        }
+    }
+    format!("…{}", ellipsize_menu_label(rest, max_cols - 1))
+}
+
+fn search_snippet(
+    line: &str,
+    columns: &[usize],
+    cols: usize,
+    start: usize,
+    end: usize,
+) -> (String, std::ops::Range<usize>) {
+    let context = GLOBAL_SEARCH_SNIPPET_COLS.saturating_sub(end - start);
+    let used = line.trim_end().width().max(end);
+    let left = start
+        .saturating_sub(context / 2)
+        .min(used.saturating_sub(GLOBAL_SEARCH_SNIPPET_COLS));
+    let right = left + GLOBAL_SEARCH_SNIPPET_COLS;
+    let byte = |column| {
+        if column >= cols {
+            line.len()
+        } else {
+            columns.partition_point(|&c| c < column)
+        }
+    };
+    let clean = |s: &str| s.replace(|c: char| c.is_control() || is_bidi_format_char(c), " ");
+    let prefix = clean(&line[byte(left)..byte(start)]);
+    let suffix = clean(&line[byte(end.min(right))..byte(right)]);
+    let mut snippet = String::new();
+    if left > 0 && !line[..byte(left)].trim().is_empty() {
+        snippet.push('…');
+    }
+    snippet.push_str(prefix.trim_start());
+    let from = snippet.len();
+    snippet.push_str(&clean(&line[byte(start)..byte(end.min(right))]));
+    let matched = from..snippet.len();
+    snippet.push_str(suffix.trim_end());
+    if used > right {
+        snippet.push('…');
+    }
+    (snippet, matched)
+}
+
+/// Scan every split and tab in the active window (active tab and focused pane
+/// first), returning bounded match snippets newest-first per pane.
+pub(super) fn collect_window_search_hits(
+    mux: &Mux,
+    query: &str,
+    case_mode: kettle_config::SearchCaseSensitivity,
+    tr: &kettle_i18n::Translator,
+) -> Vec<GlobalSearchHit> {
+    if query.is_empty() || mux.tabs.is_empty() {
+        return Vec::new();
+    }
+    let Ok(Some(mut compiled)) = kettle_core::CompiledSearch::compile_mode(
+        query,
+        super::search::map_case_sensitivity(case_mode),
+        false,
+    ) else {
+        return Vec::new();
+    };
+    let tab_labels = mux.tab_labels(tr);
+    let active_tab = mux.active.min(mux.tabs.len().saturating_sub(1));
+    let mut tab_order = Vec::with_capacity(mux.tabs.len());
+    tab_order.push(active_tab);
+    for idx in 0..mux.tabs.len() {
+        if idx != active_tab {
+            tab_order.push(idx);
+        }
+    }
+    let multi_tab = mux.tabs.len() > 1;
+    let mut hits = Vec::new();
+    let mut line_buf = String::new();
+    let mut columns = Vec::new();
+    for tab_idx in tab_order {
+        if hits.len() >= MAX_GLOBAL_SEARCH_HITS {
+            break;
+        }
+        let tab = &mux.tabs[tab_idx];
+        let pane_ids = tab.root.leaf_ids();
+        let focused = pane_ids
+            .iter()
+            .position(|&id| tab_idx == active_tab && id == tab.focus);
+        let others = (0..pane_ids.len()).filter(|&pos| Some(pos) != focused);
+        let multi_pane = pane_ids.len() > 1;
+        let tab_label = tab_labels
+            .get(tab_idx)
+            .map(|label| label.text.as_str())
+            .unwrap_or("tab");
+        for pane_pos in focused.into_iter().chain(others) {
+            let pane_id = pane_ids[pane_pos];
+            if hits.len() >= MAX_GLOBAL_SEARCH_HITS {
+                break;
+            }
+            let Some(pane) = mux.panes.get(&pane_id) else {
+                continue;
+            };
+            let Ok(term) = pane.term.term.lock() else {
+                continue;
+            };
+            use kettle_core::Dimensions as _;
+            let generation = pane.term.visible_parse_generation(&term);
+            let top_line = term.topmost_line().0;
+            let bottom_line = term.bottommost_line().0;
+            let scan_start = bottom_line
+                .saturating_sub(GLOBAL_SEARCH_LINES_PER_PANE as i32)
+                .max(top_line);
+            let remaining =
+                (MAX_GLOBAL_SEARCH_HITS - hits.len()).min(MAX_GLOBAL_SEARCH_HITS_PER_PANE);
+            let scan_end = kettle_core::SearchPoint::new(scan_start, 0);
+            let mut cursor = kettle_core::SearchPoint::new(bottom_line, term.last_column().0);
+            let mut spans = Vec::new();
+            let span_limit = remaining.saturating_mul(4);
+            compiled.clear_progress();
+            for _ in 0..MAX_GLOBAL_SEARCH_BATCHES_PER_PANE {
+                if spans.len() >= span_limit || cursor < scan_end {
+                    break;
+                }
+                let batch = compiled.find_in_range(
+                    &term,
+                    kettle_core::SearchBounds::new(cursor, scan_end),
+                    kettle_core::SearchDirection::Reverse,
+                    span_limit.saturating_sub(spans.len()),
+                );
+                spans.extend(batch.matches);
+                if batch.exhausted || batch.accuracy_limited || spans.len() >= span_limit {
+                    break;
+                }
+                let Some(next) = batch.continuation else {
+                    break;
+                };
+                // A dense logical line can yield with saved regex progress
+                // at the same grid position. The batch limit still applies.
+                if next > cursor {
+                    break;
+                }
+                cursor = next;
+            }
+            let grid = term.grid();
+            let history = kettle_core::search::term_history_state(&term);
+            let cols = term.columns();
+            let pane_title = pane.title.trim();
+            let pane_tag = if pane_title.is_empty() {
+                format!("#{}", pane_pos + 1)
+            } else if multi_pane {
+                format!("#{} {pane_title}", pane_pos + 1)
+            } else {
+                pane_title.to_string()
+            };
+            let location = if multi_tab && multi_pane {
+                format!("{tab_label} · {pane_tag}")
+            } else if multi_tab {
+                tab_label.to_string()
+            } else {
+                pane_tag
+            };
+            let mut last_line = None;
+            let mut pane_hits = 0usize;
+            for span in spans {
+                if hits.len() >= MAX_GLOBAL_SEARCH_HITS || pane_hits >= remaining {
+                    break;
+                }
+                if last_line == Some(span.start.line) {
+                    continue;
+                }
+                last_line = Some(span.start.line);
+                kettle_core::grid_text::row_text_into(
+                    grid,
+                    span.start.line,
+                    cols,
+                    &mut line_buf,
+                    &mut columns,
+                );
+                let start = span.start.column;
+                let end = (span.end.line - span.start.line) as usize * cols + span.end.column + 1;
+                // A soft-wrapped match needs only its continuation, up to
+                // the snippet limit. All surrounding context is on row one.
+                let mut remaining = end
+                    .min(start + GLOBAL_SEARCH_SNIPPET_COLS)
+                    .saturating_sub(cols);
+                for line in span.start.line + 1..=span.end.line {
+                    if remaining == 0 {
+                        break;
+                    }
+                    kettle_core::grid_text::append_row_text(
+                        grid,
+                        line,
+                        cols.min(remaining),
+                        &mut line_buf,
+                    );
+                    remaining = remaining.saturating_sub(cols);
+                }
+                let (snippet, match_bytes) = search_snippet(&line_buf, &columns, cols, start, end);
+                if snippet.trim().is_empty() {
+                    continue;
+                }
+                let row = kettle_core::Line(span.start.line);
+                let complete_line = span.start.line == span.end.line
+                    && (span.start.line == top_line || !grid.row_end(row - 1).wraps)
+                    && !grid.row_end(row).wraps
+                    && line_buf.trim_end() == snippet;
+                hits.push(GlobalSearchHit {
+                    tab_idx,
+                    pane_id,
+                    span,
+                    history,
+                    columns: cols,
+                    reflow_generation: if complete_line { generation } else { None },
+                    location: location.clone(),
+                    snippet,
+                    match_bytes,
+                });
+                pane_hits += 1;
+            }
+        }
+    }
+    hits
+}
+
+/// Whether revealing the newly focused pane requires leaving zoom.
+pub(super) fn focus_global_search_hit(mux: &mut Mux, pane: u64) -> Option<bool> {
+    let hidden = mux
+        .tabs
+        .iter()
+        .any(|tab| tab.zoomed && tab.focus != pane && tab.root.contains(pane));
+    if !mux.focus_pane(pane) {
+        return None;
+    }
+    mux.touch_active_tab_seen();
+    mux.clear_focused_pane_bell();
+    Some(hidden)
+}
+
+pub(super) fn global_search_anchor(
+    ws: &WindowState,
+    previous: &[GlobalSearchHit],
+    mut hit: GlobalSearchHit,
+    tr: &kettle_i18n::Translator,
+) -> Option<kettle_core::SearchPoint> {
+    let pane = ws.mux.panes.get(&hit.pane_id)?;
+    let mut compiled = kettle_core::CompiledSearch::compile_mode(
+        ws.search.query(),
+        super::search::map_case_sensitivity(ws.search.case_mode),
+        false,
+    )
+    .ok()??;
+    let mut term = pane.term.term.lock().ok()?;
+    if term.columns() != hit.columns {
+        // A new occurrence can push the old one out of the bounded results.
+        // Carry only a unique, complete line with no intervening output.
+        let generation = hit.reflow_generation?;
+        if pane.term.visible_parse_generation(&term)? != generation {
+            return None;
+        }
+        drop(term);
+        let same = |other: &GlobalSearchHit| {
+            other.pane_id == hit.pane_id
+                && other.snippet == hit.snippet
+                && other.match_bytes == hit.match_bytes
+                && other.span.start.column == hit.span.start.column
+        };
+        if previous.iter().filter(|other| same(other)).count() != 1 {
+            return None;
+        }
+        let refreshed =
+            collect_window_search_hits(&ws.mux, ws.search.query(), ws.search.case_mode, tr);
+        let mut candidates = refreshed.into_iter().filter(same);
+        let selected = candidates.next()?;
+        if selected.reflow_generation != Some(generation) || candidates.next().is_some() {
+            return None;
+        }
+        hit = selected;
+        term = pane.term.term.lock().ok()?;
+        if pane.term.visible_parse_generation(&term)? != generation {
+            return None;
+        }
+    }
+    if term.columns() != hit.columns {
+        return None;
+    }
+    let (span, _) = kettle_core::search::anchor_span_with_budget(
+        &mut compiled,
+        &term,
+        hit.span,
+        hit.history,
+        MAX_GLOBAL_SEARCH_BATCHES_PER_PANE,
+    )?;
+    let current = term.grid().display_offset();
+    let wanted = kettle_core::search::reveal_offset(
+        span.start.line,
+        current,
+        term.grid().history_size(),
+        term.screen_lines(),
+    );
+    if current != wanted {
+        term.scroll_display(kettle_core::Scroll::Delta(wanted as i32 - current as i32));
+    }
+    Some(span.start)
+}
+
+pub(super) fn global_search_picker_list(
+    query: &str,
+    selected: usize,
+    hits: &[GlobalSearchHit],
+    tr: &kettle_i18n::Translator,
+) -> PickerList {
+    if query.is_empty() {
+        return PickerList {
+            status: None,
+            card_scale: 1.0,
+            rows: vec![ContextMenuRow {
+                label: tr.text(kettle_i18n::Text::PickerFindTypePrompt).to_string(),
+                enabled: false,
+                ..Default::default()
+            }],
+            selected: 0,
+            footer: None,
+        };
+    }
+    if hits.is_empty() {
+        return PickerList {
+            status: None,
+            card_scale: 1.0,
+            rows: vec![ContextMenuRow {
+                label: tr
+                    .text(kettle_i18n::Text::PickerNoMatchingLines)
+                    .to_string(),
+                enabled: false,
+                ..Default::default()
+            }],
+            selected: 0,
+            footer: None,
+        };
+    }
+    let rows = hits
+        .iter()
+        .map(|hit| ContextMenuRow {
+            label: hit.snippet.clone(),
+            hint: hit.location.clone(),
+            a11y_key: Some(format!(
+                "{}:{}",
+                hit.pane_id,
+                hit.history
+                    .1
+                    .saturating_add_signed(i64::from(hit.span.start.line))
+            )),
+            enabled: true,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    PickerList {
+        status: None,
+        card_scale: 1.0,
+        selected: selected.min(rows.len() - 1),
+        rows,
+        footer: None,
     }
 }
 
@@ -1224,7 +1667,13 @@ pub(super) fn ssh_picker_list_for(
     tr: &kettle_i18n::Translator,
 ) -> Option<PickerList> {
     let (query, selected) = ws.ssh_input.as_ref()?;
+    let status = ssh_banner_status_line(ws).map(|message| PickerStatus {
+        message: message.to_string().into(),
+        compact: message.to_string().into(),
+        guidance: String::new(),
+    });
     Some(PickerList {
+        status,
         card_scale: palette_card_scale(ws),
         ..ssh_picker_list(query, *selected, &cfg.ssh_hosts, &ws.ssh_imported, tr)
     })
@@ -1533,16 +1982,26 @@ pub(super) fn picker_context_menu(
     picker_context_menu_at(list, surface, cell, text_cell, top_chrome, None)
 }
 
-/// The picker's card and rows for `list`, which showed row `shown` first
-/// when it was last painted (`PickerView::scroll`; `None` before the first
-/// frame). See [`picker_scroll_offset_from`].
+#[cfg(test)]
 pub(super) fn picker_context_menu_at(
+    list: PickerList,
+    surface: (f32, f32),
+    cell: (f32, f32),
+    text_cell: (f32, f32),
+    top_chrome: f32,
+    shown: Option<usize>,
+) -> Option<ContextMenu> {
+    layout_picker_menu(list, surface, cell, text_cell, top_chrome, shown, &[])
+}
+
+fn layout_picker_menu(
     mut list: PickerList,
     surface: (f32, f32),
     cell: (f32, f32),
     text_cell: (f32, f32),
     top_chrome: f32,
     shown: Option<usize>,
+    hits: &[GlobalSearchHit],
 ) -> Option<ContextMenu> {
     // At least one row: the query header comes from this layout, and an
     // open picker keeps its field even with nothing listed.
@@ -1552,24 +2011,28 @@ pub(super) fn picker_context_menu_at(
     // guidance, then the explanation, then a truthful compact message; never
     // hide the whole picker just because a restored window cannot fit a band.
     let status = list.status.as_ref().and_then(|status| {
-        [
-            format!("{}\n{}", status.message, status.guidance),
-            status.message.to_string(),
-            status.compact.to_string(),
-        ]
-        .into_iter()
-        .map(|text| kettle_render::MenuStatus::new(&text, base.header.2, text_cell))
-        .find(|status| {
-            picker_card_geometry_with_status(
-                surface,
-                cell,
-                top_chrome,
-                rows,
-                list.card_scale,
-                status.height(),
-            )
-            .is_some()
-        })
+        let mut variants = Vec::with_capacity(3);
+        if !status.guidance.is_empty() {
+            variants.push(format!("{}\n{}", status.message, status.guidance));
+        }
+        variants.push(status.message.to_string());
+        if status.compact != status.message {
+            variants.push(status.compact.to_string());
+        }
+        variants
+            .into_iter()
+            .map(|text| kettle_render::MenuStatus::new(&text, base.header.2, text_cell))
+            .find(|status| {
+                picker_card_geometry_with_status(
+                    surface,
+                    cell,
+                    top_chrome,
+                    rows,
+                    list.card_scale,
+                    status.height(),
+                )
+                .is_some()
+            })
     });
     let status_height = status
         .as_ref()
@@ -1619,9 +2082,26 @@ pub(super) fn picker_context_menu_at(
             row.hint = hint;
         }
     }
-    for row in &mut list.rows {
+    for (index, row) in list.rows.iter_mut().enumerate() {
         let built = row.a11y_name.is_none().then(|| row.label.clone());
-        fit_context_menu_row(row, max_columns);
+        if let Some(hit) = hits.get(index) {
+            let matched = &hit.snippet[hit.match_bytes.clone()];
+            let width = matched.width();
+            let available = menu_label_columns(&mut row.hint, max_columns, width.max(1));
+            if row.hint.is_empty() {
+                row.a11y_description = Some(hit.location.clone());
+            }
+            if row.label.width() > available {
+                row.label = if available < width + 2 {
+                    ellipsize_menu_label(matched, available)
+                } else {
+                    let center = hit.snippet[..hit.match_bytes.start].width() + width / 2;
+                    trim_snippet_around_col(&hit.snippet, center, available)
+                };
+            }
+        } else {
+            fit_context_menu_row(row, max_columns);
+        }
         // A screen reader still hears the whole name.
         row.a11y_name = row
             .a11y_name
@@ -1679,13 +2159,19 @@ pub(super) fn open_picker_menu(
     text_cell: (f32, f32),
     top_chrome: f32,
 ) -> Option<ContextMenu> {
-    let mut menu = picker_context_menu_at(
+    let hits = if ws.global_search_input.is_some() {
+        ws.global_search_hits.as_slice()
+    } else {
+        &[]
+    };
+    let mut menu = layout_picker_menu(
         open_picker_list(ws, cfg, theme_key, tr, notice)?,
         surface,
         cell,
         text_cell,
         top_chrome,
         ws.picker_view.scroll,
+        hits,
     )?;
     // Lit only while the physical pointer is in the window: a pointer that
     // left it, or a control client's move, lights nothing.
@@ -1757,6 +2243,11 @@ pub(super) fn open_picker_list(
         Some(PickerList {
             card_scale: scale,
             ..layout_picker_list(query, *selected, &ws.layout_picker_entries, tr)
+        })
+    } else if let Some((query, selected)) = &ws.global_search_input {
+        Some(PickerList {
+            card_scale: scale,
+            ..global_search_picker_list(query, *selected, &ws.global_search_hits, tr)
         })
     } else {
         ssh_picker_list_for(ws, cfg, tr)
@@ -1839,7 +2330,8 @@ fn picker_pointer_select_limit(ws: &WindowState, cfg: &Config) -> usize {
         Some((query, _))
             if ws.palette_input.is_none()
                 && ws.theme_picker_input.is_none()
-                && ws.layout_picker_input.is_none() =>
+                && ws.layout_picker_input.is_none()
+                && ws.global_search_input.is_none() =>
         {
             ssh_wheel_limit(&ssh_rows(query, &cfg.ssh_hosts, &ws.ssh_imported))
         }
@@ -1910,6 +2402,8 @@ fn set_picker_selection(ws: &mut WindowState, menu: &ContextMenu, row: usize) ->
     } else if let Some(state) = ws.theme_picker_input.as_mut() {
         &mut state.selected
     } else if let Some((_, selected)) = ws.layout_picker_input.as_mut() {
+        selected
+    } else if let Some((_, selected)) = ws.global_search_input.as_mut() {
         selected
     } else if let Some((_, selected)) = ws.ssh_input.as_mut() {
         selected
@@ -2135,6 +2629,7 @@ pub(super) fn apply_picker_pointer(
     if ws.palette_input.is_none()
         && ws.theme_picker_input.is_none()
         && ws.layout_picker_input.is_none()
+        && ws.global_search_input.is_none()
         && ws.ssh_input.is_none()
     {
         return false;
@@ -2369,6 +2864,8 @@ impl App {
                 self.theme_picker_key(ws, &key, None);
             } else if ws.layout_picker_input.is_some() {
                 self.layout_picker_key(ws, &key, None);
+            } else if ws.global_search_input.is_some() {
+                self.global_search_key(ws, &key, None);
             } else if ws.ssh_input.is_some() {
                 self.ssh_key(ws, &key, None);
             }
@@ -2587,12 +3084,13 @@ pub(super) fn sync_ssh_hosts(ws: &mut WindowState, hosts: &[(String, String)]) {
 pub(super) fn reopen_ssh_launcher(
     ws: &mut WindowState,
     cfg: &Config,
+    tr: &kettle_i18n::Translator,
     ssh_config: impl FnOnce() -> Option<std::path::PathBuf>,
     query: &str,
     select: Option<(&str, &str)>,
     status: String,
 ) {
-    open_ssh_launcher(ws, cfg, ssh_config);
+    open_ssh_launcher(ws, cfg, tr, ssh_config);
     let Some((editor, selected)) = ws.ssh_input.as_mut() else {
         return;
     };
@@ -2608,6 +3106,7 @@ pub(super) fn reopen_ssh_launcher(
     ws.ssh_status = Some(crate::window_state::SshStatus {
         text: status,
         query: editor.text().to_string(),
+        banner: false,
     });
     ws.accessibility_pending = true;
 }
@@ -2657,7 +3156,15 @@ pub(super) fn submit_ssh_host_name(
                 return SshHostEffect::NotSaved;
             }
             let status = tr.ssh_status_saved(&name);
-            reopen_ssh_launcher(ws, cfg, ssh_config, &name, Some((&name, &target)), status);
+            reopen_ssh_launcher(
+                ws,
+                cfg,
+                tr,
+                ssh_config,
+                &name,
+                Some((&name, &target)),
+                status,
+            );
             SshHostEffect::Changed
         }
     }
@@ -2686,13 +3193,14 @@ pub(super) fn confirm_ssh_host_change(
             let expect = HostExpect::Target(old_target);
             if save_ssh_host_to(path, &mut cfg.ssh_hosts, &name, &new_target, &expect).is_err() {
                 let status = tr.ssh_status_not_saved(&name);
-                reopen_ssh_launcher(ws, cfg, ssh_config, &new_target, None, status);
+                reopen_ssh_launcher(ws, cfg, tr, ssh_config, &new_target, None, status);
                 return SshHostEffect::NotSaved;
             }
             let status = tr.ssh_status_saved(&name);
             reopen_ssh_launcher(
                 ws,
                 cfg,
+                tr,
                 ssh_config,
                 &name,
                 Some((&name, &new_target)),
@@ -2703,11 +3211,11 @@ pub(super) fn confirm_ssh_host_change(
         ConfirmAction::RemoveSshHost { name, target } => {
             if remove_ssh_host_from(path, &mut cfg.ssh_hosts, &name, &target).is_err() {
                 let status = tr.ssh_status_not_removed(&name);
-                reopen_ssh_launcher(ws, cfg, ssh_config, &name, None, status);
+                reopen_ssh_launcher(ws, cfg, tr, ssh_config, &name, None, status);
                 return SshHostEffect::NotRemoved;
             }
             let status = tr.ssh_status_removed(&name);
-            reopen_ssh_launcher(ws, cfg, ssh_config, "", None, status);
+            reopen_ssh_launcher(ws, cfg, tr, ssh_config, "", None, status);
             SshHostEffect::Changed
         }
         _ => SshHostEffect::None,

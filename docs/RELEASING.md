@@ -169,6 +169,26 @@ reproducible evidence:
 - **Animations, UI/UX, and visual fidelity:** frame pacing, smooth transitions,
   native window/icon polish, theme fidelity, and accessibility across macOS and
   Linux.
+- **Agent cards and inline media presentation:** compare `kettle show` inline
+  cards, centered viewers, pinned lanes, and paste receipts against peer
+  terminals and desktop media viewers (for example Kitty, WezTerm, iTerm2,
+  Warp, VS Code, Cursor, Zed, Slack, Discord, Linear, and macOS Quick Look /
+  Preview) across every supported media type (opaque and transparent raster
+  images, SVGs, Mermaid diagrams, Markdown documents, PDFs, videos, and
+  fallback files):
+  - **Visual craft and legibility:** crisp HiDPI geometry, elevated surfaces
+    and depth cues, transparent/SVG canvas treatment, WCAG 2.2 AA contrast on
+    all bundled themes, clear provenance badges, and clean narrow/portrait
+    fallbacks.
+  - **Animations and motion:** smooth open/close viewer transitions, play/pause
+    feedback, Reduce Motion compliance, and zero per-frame jank or layout shift.
+  - **Gestures, hover, drag, and controls:** responsive hover states, cursor
+    affordances, double-click zoom, cursor-anchored pinch/wheel zoom,
+    drag-to-pan, pre-play and live video timeline hover/scrubbing, smooth lane
+    resize, and full keyboard/AccessKit parity.
+  - **Media complexity, performance, and safety:** bounded decode/upload memory,
+    GPU instance efficiency, sandboxed helper execution, and zero host/path
+    leakage.
 - **User and contributor friendliness:** low-friction onboarding for both
   non-technical users (installers, quick start, settings, troubleshooting) and
   developers/contributors (`just` workflows, clear crate boundaries, crisp PR

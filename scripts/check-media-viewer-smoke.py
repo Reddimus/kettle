@@ -69,29 +69,38 @@ def check_control_mouse(app):
     wait_for(lambda: geometry()["preview_overlay"])
 
 
-def check_pages(app, native, binary, assets, out):
-    def show(path):
-        command = shlex.join([binary, "show", str(path)])
-        command += " && printf 'MEDIA_READY_%s\\n' " + shlex.quote(path.name) + "\n"
-        app.json_ctl("send_text", {"text": command})
-        wait_for(lambda: "MEDIA_READY_" + path.name in app.json_ctl("read_screen")["text"])
-        app.json_ctl("perform_action", {"action": "open_media_shelf"})
-        wait_for(lambda: app.json_ctl("ui_geometry")["preview_overlay"])
+def open_fixture(app, binary, path):
+    command = shlex.join([binary, "show", str(path)])
+    command += " && printf 'MEDIA_READY_%s\\n' " + shlex.quote(path.name) + "\n"
+    app.json_ctl("send_text", {"text": command})
+    wait_for(lambda: "MEDIA_READY_" + path.name in app.json_ctl("read_screen")["text"])
+    app.json_ctl("perform_action", {"action": "open_media_shelf"})
+    wait_for(lambda: app.json_ctl("ui_geometry")["preview_overlay"])
 
+
+def check_pages(app, native, binary, assets, out):
     def color_page(name, blue):
+        overlay = app.json_ctl("ui_geometry")["preview_overlay"]
+        image = overlay.get("image")
+        if not image or overlay["mode"] != "rendered":
+            return False
         path = out / name
         path.unlink(missing_ok=True)
         app.screenshot(path)
         _, _, rows = live.read_rgba_png(path)
-        if blue:
-            count = sum(1 for row in rows for i in range(0, len(row), 4)
-                        if row[i + 2] > 170 and row[i] < 85 and row[i + 1] < 120)
-        else:
-            count = sum(1 for row in rows for i in range(0, len(row), 4)
-                        if abs(row[i] - 40) < 6 and abs(row[i + 1] - 108) < 6 and abs(row[i + 2] - 88) < 6)
-        return count > 5000
+        # Never count another card behind the viewer. Both page colors must
+        # switch, since a label alone can change while pixels are still pending.
+        greens = blues = 0
+        left = max(0, int(image["x"])) * 4
+        right = int(image["x"] + image["width"]) * 4
+        for row in rows[max(0, int(image["y"])):int(image["y"] + image["height"]):2]:
+            for i in range(left, min(len(row), right), 8):
+                r, g, b = row[i:i + 3]
+                greens += abs(r - 40) < 6 and abs(g - 108) < 6 and abs(b - 88) < 6
+                blues += abs(r - 51) < 6 and abs(g - 89) < 6 and abs(b - 204) < 6
+        return (blues > 250 and greens < 30) if blue else (greens > 250 and blues < 30)
 
-    show(assets["pdf"])
+    open_fixture(app, binary, assets["pdf"])
     wait_for(lambda: color_page("pdf-first.png", False))
     native.keys("Next")
     wait_for(lambda: color_page("pdf-second.png", True))
@@ -105,21 +114,68 @@ def check_pages(app, native, binary, assets, out):
     wait_for(lambda: color_page("pdf-end.png", True))
     native.keys("Escape")
     wait_for(lambda: app.json_ctl("ui_geometry")["preview_overlay"] is None)
-    show(assets["markdown"])
-    wait_for(lambda: color_page("gallery-first.png", False))
-    native.keys("Next")
-    wait_for(lambda: not color_page("gallery-second.png", False) and
-             app.json_ctl("ui_geometry")["preview_overlay"]["image"])
-    assert (out / "gallery-first.png").read_bytes() != (out / "gallery-second.png").read_bytes()
+    for name in ("gallery", "document"):
+        path = assets["markdown"].with_name(f"{name}-pages.md")
+        first = assets["mermaid"].read_text()
+        second = first.replace("#286c58", "#3359cc").replace("Input", "Second")
+        prose = "A paragraph with **emphasis** and `code`.\n\n" * 10 if name == "document" else ""
+        path.write_text(f"# Notes\n\n```mermaid\n{first}```\n\n{prose}```mermaid\n{second}```\n")
+        open_fixture(app, binary, path)
+        wait_for(lambda: color_page(f"{name}-first.png", False))
+        native.keys("Next")
+        wait_for(lambda: color_page(f"{name}-second.png", True))
+        if name == "document":
+            for mode in ("source", "rendered"):
+                app.json_ctl("perform_action", {"action": "preview_source"})
+                wait_for(lambda: app.json_ctl("ui_geometry")["preview_overlay"]["mode"] == mode)
+            wait_for(lambda: color_page("document-restored.png", True))
+        native.keys("Escape")
+        wait_for(lambda: app.json_ctl("ui_geometry")["preview_overlay"] is None)
+
+
+def check_animation(app, native, binary, path, out):
+    open_fixture(app, binary, path)
+    viewer = lambda: app.json_ctl("ui_geometry")["preview_overlay"]
+    state = lambda: viewer().get("animation")
+    initial = viewer()
+    assert state() == "poster" and "play" in initial["controls"]
+    assert initial["timeline"] is None and "theater" not in initial["controls"]
+    app.json_ctl("perform_action", {"action": "video_play"})
+    assert state() == "poster", "a control client started an animation"
+    rect = initial["image"]
+
+    def pixels(name):
+        shot = out / name
+        shot.unlink(missing_ok=True)
+        app.screenshot(shot)
+        _, _, rows = live.read_rgba_png(shot)
+        x = int(rect["x"]) + 3
+        y = int(rect["y"]) + 3
+        width = int(rect["width"]) - 6
+        height = int(rect["height"]) - 6
+        return b"".join(bytes(row[x * 4:(x + width) * 4]) for row in rows[y:y + height])
+
+    native.keys("k")
+    wait_for(lambda: state() == "playing")
+    first = pixels("animation-first.png")
+    assert first
+    wait_for(lambda: pixels("animation-next.png") != first, timeout=5)
+    native.keys("space")
+    wait_for(lambda: state() == "paused")
+    paused = pixels("animation-paused.png")
+    time.sleep(0.6)  # Past the two-frame fixture's next half-second boundary.
+    assert pixels("animation-held.png") == paused
+    native.keys("equal")
+    wait_for(lambda: viewer()["zoom"] > initial["zoom"])
+    native.keys("k")
+    wait_for(lambda: state() == "playing")
+    assert viewer()["zoom"] > initial["zoom"]
     native.keys("Escape")
-    wait_for(lambda: app.json_ctl("ui_geometry")["preview_overlay"] is None)
+    wait_for(lambda: viewer() is None)
 
 
 def check_video(app, native, binary, path, out):
-    command = shlex.join([binary, "show", str(path)]) + " && printf 'VIDEO_%s\\n' READY\n"
-    app.json_ctl("send_text", {"text": command})
-    wait_for(lambda: "VIDEO_READY" in app.json_ctl("read_screen")["text"])
-    app.json_ctl("perform_action", {"action": "open_media_shelf"})
+    open_fixture(app, binary, path)
     geometry = lambda: app.json_ctl("ui_geometry")
     viewer = lambda: geometry()["preview_overlay"]
     opened = wait_for(viewer)
@@ -228,12 +284,26 @@ def check_video(app, native, binary, path, out):
 
     app.json_ctl("perform_action", {"action": "split_vert"})
     wait_for(lambda: len(geometry()["panes"]) == 2)
-    app.json_ctl("send_text", {"text": command})
-    wait_for(lambda: "VIDEO_READY" in app.json_ctl("read_screen")["text"])
-    app.json_ctl("perform_action", {"action": "open_media_shelf"})
+    open_fixture(app, binary, path)
     split = wait_for(viewer)
     pane = next(p["terminal"] for p in geometry()["panes"] if p["id"] == split["pane"])
     assert abs(split["rect"]["width"] / pane["width"] - 0.9) < 0.0001
+    track = split["controls"]["scrubber"]
+    y = int(track["y"] + track["height"] / 2)
+    native.move(window, int(track["x"] + track["width"] * 0.2), y)
+    wait_for(lambda: viewer()["hovered_control"] == "scrubber")
+    native.button(1, True)
+    try:
+        wait_for(lambda: viewer()["scrubbing"])
+        native.move(window, int(track["x"] + track["width"] * 0.65), y)
+        assert "playback" not in viewer(), "poster started playing before release"
+    finally:
+        native.button(1, False)
+    started = wait_for(lambda: playback("playing"))
+    assert abs(started["position_ms"] / started["duration_ms"] - 0.65) < 0.07, started
+    assert not viewer()["scrubbing"]
+    native.keys("k")
+    wait_for(lambda: playback("paused"))
     native.keys("t")
     theater = wait_for(lambda: (lambda v: v if v["presentation"] == "theater" else None)(viewer()))
     assert theater["rect"]["width"] > split["rect"]["width"] * 1.5
@@ -391,11 +461,13 @@ def check(kettle, worker, out, case):
                     wait_for(lambda: not geometry()["preview_lanes"])
                     assets = media.card_fixtures(root / "assets")
                     check_pages(app, native, binary, assets, out)
+                    check_animation(app, native, binary, assets["gif"], out)
+                    result["checks"].append("GIF poster, explicit motion, paused pixels, zoom and resume")
                     check_video(app, native, binary, assets["video"], out)
                     check_large_video(app, native, binary, out)
-                    result["checks"].append("video fits window; native picture click and K toggle; paused seek; theater toggle; no terminal input")
+                    result["checks"].append("video fits window; native picture click and K toggle; first drag and paused seek; theater toggle; no terminal input")
                     result["checks"].append("1920x1080 video reaches its final frame without further input or polling")
-                    result["checks"].append("PDF distinct pages, Home/End and first/last boundaries; Markdown gallery paging")
+                    result["checks"].append("PDF distinct pages, Home/End and first/last boundaries; Markdown gallery and document paging with source toggle")
                 result["pass"] = True
     finally:
         (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")

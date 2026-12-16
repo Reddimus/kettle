@@ -76,7 +76,7 @@ pub(super) fn desktop_lacks_server_decorations(desktop: Option<&str>) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LinuxTitlebarGesture {
-    Drag,
+    ArmDrag,
     ToggleMaximize,
     WindowMenu,
     Ignore,
@@ -85,7 +85,7 @@ pub(super) enum LinuxTitlebarGesture {
 pub(super) fn linux_titlebar_gesture(button: u8, double: bool) -> LinuxTitlebarGesture {
     match (button, double) {
         (0, true) => LinuxTitlebarGesture::ToggleMaximize,
-        (0, false) => LinuxTitlebarGesture::Drag,
+        (0, false) => LinuxTitlebarGesture::ArmDrag,
         (2, _) => LinuxTitlebarGesture::WindowMenu,
         _ => LinuxTitlebarGesture::Ignore,
     }
@@ -95,6 +95,25 @@ pub(super) fn linux_titlebar_gesture(button: u8, double: bool) -> LinuxTitlebarG
 /// still counts as a double-click.
 pub(super) const LINUX_TITLE_DOUBLE_CLICK: std::time::Duration =
     std::time::Duration::from_millis(400);
+
+fn title_tolerance(ws: &WindowState) -> f32 {
+    4.0 * ws
+        .window
+        .as_ref()
+        .map_or(ws.startup_scale, |w| w.scale_factor() as f32)
+}
+
+// Mutter takes the pointer even for a stationary move request. Wait for
+// motion beyond the double-click tolerance before giving it the press.
+pub(super) fn take_linux_title_drag(ws: &mut WindowState, (x, y): (f32, f32)) -> bool {
+    if !ws.linux_titlebar || !ws.titlebar_pressed || ws.titlebar_click.is_none() {
+        return false;
+    }
+    let tolerance = title_tolerance(ws);
+    ws.titlebar_click
+        .take_if(|&mut (_, px, py)| (x - px).abs() > tolerance || (y - py).abs() > tolerance)
+        .is_some()
+}
 
 /// Whether a press at `(x, y)` at `now` is the second of a double-click on
 /// the header: `previous` is the primary press it follows, if any, and
@@ -291,30 +310,19 @@ impl App {
         &self,
         ws: &mut WindowState,
         bar: &TabBar,
-        x: f32,
-        y: f32,
+        (x, y): (f32, f32),
         button: u8,
+        previous: Option<(std::time::Instant, f32, f32)>,
     ) -> bool {
         if !ws.linux_titlebar {
             return false;
         }
-        if let Some(edge) = self.linux_resize_at(ws, x, y) {
-            if button == 0
-                && let Some(window) = &ws.window
-            {
-                let _ = window.drag_resize_window(edge);
-            }
-            ws.titlebar_click = None;
-            return true;
-        }
         let now = std::time::Instant::now();
-        let tolerance = 4.0 * ws.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
-        let double = linux_title_double_click(ws.titlebar_click, now, (x, y), tolerance);
+        let double = linux_title_double_click(previous, now, (x, y), title_tolerance(ws));
         let gesture = match linux_header_press(bar, (x, y), button, double) {
             None => return false,
             Some(LinuxHeaderPress::Control(action)) => {
                 ws.pressed_window_control = (button == 0).then_some(action);
-                ws.titlebar_click = None;
                 if let Some(window) = &ws.window {
                     window.request_redraw();
                 }
@@ -325,15 +333,8 @@ impl App {
         let Some(window) = &ws.window else {
             return true;
         };
-        ws.titlebar_click = if button == 0 && !double {
-            Some((now, x, y))
-        } else {
-            None
-        };
         match gesture {
-            LinuxTitlebarGesture::Drag => {
-                let _ = window.drag_window();
-            }
+            LinuxTitlebarGesture::ArmDrag => ws.titlebar_click = Some((now, x, y)),
             LinuxTitlebarGesture::ToggleMaximize => window.set_maximized(!window.is_maximized()),
             LinuxTitlebarGesture::WindowMenu => {
                 window.show_window_menu(winit::dpi::PhysicalPosition::new(x as i32, y as i32))

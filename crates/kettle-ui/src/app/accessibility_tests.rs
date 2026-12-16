@@ -980,10 +980,13 @@ fn modal_text_actions_reach_the_open_editor() {
         "editor.set_character_selection(",
         "editor.replace_all(&value, crate::modal_input::MAX_MODAL_INPUT_BYTES);",
         "editor.insert(&value, crate::modal_input::MAX_MODAL_INPUT_BYTES);",
-        "reset_modal_results(ws);",
+        "self.modal_edited(ws, &before);",
     ] {
         assert!(action.contains(line), "{line}");
     }
+    let edited = kettle_test_support::method_body(&src, "modal_edited");
+    assert!(edited.contains("self.background_edit.cancel_path_check(ws);"));
+    assert!(edited.contains("reset_modal_results(ws);"));
 }
 
 #[test]
@@ -1172,18 +1175,6 @@ fn review_allocated_terminal_rows_do_not_alias_preview_lanes() {
         );
         assert!(super::accessibility_lane_part(id).is_none());
     }
-}
-
-#[test]
-fn review_terminal_row_allocator_allows_only_the_deprecated_atomic() {
-    let body = finding_body(
-        include_str!("accessibility.rs"),
-        "next_terminal_accessibility_row_id",
-    );
-    assert!(
-        body.contains("#[allow(deprecated)]\n    let id = NEXT"),
-        "the MSRV-compatible fetch_update call needs a statement-scoped allowance"
-    );
 }
 
 #[test]
@@ -4501,4 +4492,91 @@ fn command_mark_nodes_keep_their_ids_across_output() {
     assert_eq!(command_mark_accessibility_ids(7, &marks[1..]), first[1..]);
     let other = command_mark_accessibility_ids(8, &marks);
     assert!(other.iter().all(|id| !first.contains(id)), "{other:?}");
+}
+
+#[test]
+fn settings_categories_expose_tablist_and_dispatch_click_focus() {
+    use super::accessibility::{
+        MODAL_KIND_SETTINGS_CATEGORIES, accessibility_modal_id,
+        handle_settings_category_accessibility_action,
+    };
+    let cats = crate::settings::categories(&[], &[]);
+    let cfg = kettle_config::Config::default();
+    let active = cats.len() / 2;
+    let overlay = kettle_render::Overlay {
+        settings: Some(kettle_render::SettingsOverlay {
+            categories: cats.iter().map(|c| EN_TEXT.text(c.name).into()).collect(),
+            active_category: active,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for surface in [(340.0, 420.0), (1000.0, 200.0)] {
+        let metrics = (8.4, 17.5);
+        let layout = kettle_render::settings_layout(
+            overlay.settings.as_ref().unwrap(),
+            metrics,
+            surface,
+            metrics.0,
+            1.0,
+        );
+        let projection =
+            super::modal_accessibility_projection(&overlay, surface, metrics, 1.0, &EN_TEXT);
+        let node = |index| {
+            let id = accessibility_modal_id(MODAL_KIND_SETTINGS_CATEGORIES, index);
+            &projection
+                .nodes
+                .iter()
+                .find(|(key, _)| *key == id)
+                .unwrap()
+                .1
+        };
+        let list = node(0);
+        assert_eq!(list.role(), accesskit::Role::TabList);
+        assert_eq!(list.children().len(), cats.len());
+        let bounds = list.bounds().unwrap();
+        assert!(node(active + 1).bounds().unwrap().area() > 0.0);
+        for (index, action) in [
+            (0, accesskit::Action::Focus),
+            (cats.len() - 1, accesskit::Action::Click),
+        ] {
+            assert!(layout.category_rects[index].is_none());
+            let tab = node(index + 1);
+            assert_eq!(tab.role(), accesskit::Role::Tab);
+            assert!(!tab.is_hidden());
+            assert!(tab.supports_action(accesskit::Action::Click));
+            assert!(tab.supports_action(accesskit::Action::Focus));
+            let rect = tab.bounds().unwrap();
+            if layout.sidebar_rect.is_some() {
+                let y = if index == 0 { bounds.y0 } else { bounds.y1 };
+                assert_eq!((rect.y0, rect.y1, rect.width()), (y, y, bounds.width()));
+            } else {
+                let x = if index == 0 { bounds.x0 } else { bounds.x1 };
+                assert_eq!((rect.x0, rect.x1, rect.height()), (x, x, bounds.height()));
+            }
+            let mut ws = WindowState::new(1, Mux::new());
+            ws.settings_nav = Some(crate::settings::SettingsNav {
+                category: active,
+                search_focused: true,
+                ..Default::default()
+            });
+            let req = accesskit::ActionRequest {
+                action,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: list.children()[index],
+                data: None,
+            };
+            assert!(handle_settings_category_accessibility_action(
+                &mut ws,
+                &req,
+                &cats,
+                &cfg,
+                &EN_TEXT,
+                &projection,
+            ));
+            let nav = ws.settings_nav.as_ref().unwrap();
+            assert_eq!(nav.category, index);
+            assert!(!nav.search_focused);
+        }
+    }
 }

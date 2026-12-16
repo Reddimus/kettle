@@ -116,6 +116,13 @@ impl SyncGraphicsHarness {
             hold,
             graphics_only,
         } = self;
+        let registries = GraphicsRegistries {
+            inactive,
+            images,
+            virtuals,
+            anims,
+            relatives,
+        };
         extractor.feed_with(bytes, |extractor, chunk| match chunk {
             Chunk::GraphicsReply(reply) => send_graphics_reply(proxy, reply),
             Chunk::Pass(bytes) => {
@@ -123,13 +130,7 @@ impl SyncGraphicsHarness {
                     hold,
                     active_alternate,
                     marks,
-                    registries: GraphicsRegistries {
-                        inactive,
-                        images,
-                        virtuals,
-                        anims,
-                        relatives,
-                    },
+                    registries,
                     extractor,
                 };
                 advance_terminal_bytes(processor, term, &bytes, &mut context);
@@ -150,6 +151,76 @@ impl SyncGraphicsHarness {
                     std::time::Instant::now(),
                     term,
                     proxy,
+                );
+            }
+            Chunk::ImageQuota(request) => {
+                apply_image_quota(
+                    request,
+                    GraphicsActionContext {
+                        inactive,
+                        images,
+                        virtuals,
+                        anims,
+                        relatives,
+                        geometry,
+                        proxy,
+                    },
+                    extractor,
+                );
+            }
+            Chunk::Image(mut placed) => {
+                let completion = placed.completion.take();
+                let admission = place_image(
+                    term,
+                    geometry,
+                    processor,
+                    placed,
+                    &mut ParseContext {
+                        hold,
+                        active_alternate,
+                        marks,
+                        registries,
+                        extractor,
+                    },
+                );
+                finish_graphics_placement(extractor, proxy, completion, admission);
+            }
+            Chunk::DeleteImages(delete) => {
+                apply_kitty_delete(
+                    term,
+                    delete,
+                    GraphicsActionContext {
+                        inactive,
+                        images,
+                        virtuals,
+                        anims,
+                        relatives,
+                        geometry,
+                        proxy,
+                    },
+                    extractor,
+                );
+            }
+            Chunk::Animation {
+                id,
+                imgs,
+                gaps,
+                state,
+            } => {
+                apply_animation_snapshot(
+                    id,
+                    imgs,
+                    gaps,
+                    state,
+                    GraphicsActionContext {
+                        inactive,
+                        images,
+                        virtuals,
+                        anims,
+                        relatives,
+                        geometry,
+                        proxy,
+                    },
                 );
             }
             chunk => {

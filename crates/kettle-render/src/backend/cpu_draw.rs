@@ -567,6 +567,7 @@ mod tests {
                 1.0 - 0.5 / image.width as f32,
                 1.0 - 0.5 / image.height as f32,
             ],
+            opacity: 1.0,
         }
     }
 

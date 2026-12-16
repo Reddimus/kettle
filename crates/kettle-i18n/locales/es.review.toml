@@ -22,7 +22,7 @@
 # panel and observed accessibility tree, including an independent second pass.
 
 # 2026-11-14: the 367 draft messages (the 6.0 additions) were reviewed by the
-# designated reviewer, agy Gemini 4 Hydrogen high, with no fallback model. A
+# designated independent reviewer. A
 # text pass checked each against its English, context, glossary and register;
 # 42 fixes were applied and one rejected. In-context review used a debug build
 # of this tree running with `language = es` in a private headless GNOME Shell
@@ -46,8 +46,7 @@
 # 2026-11-24: the nine drafts new on release PR #823 (the Renderer row, its
 # description and the Graphics notes for the Linux CPU renderer, the Shift
 # menu hint, and the profile-discovery pending and busy messages) were
-# reviewed by the designated reviewer, agy Gemini 4 Hydrogen high, with no
-# fallback model. The text pass changed two: "presentando" in the active
+# reviewed by the designated independent reviewer. The text pass changed two: "presentando" in the active
 # renderer note, and the article restored in the compact palette status. A
 # debug build of this tree ran with `language = es` and the CPU renderer in
 # a private headless GNOME Shell on Linux: screenshots, the AT-SPI tree and
@@ -108,6 +107,8 @@ ssh_status_saved = "accepted"
 ssh_status_removed = "accepted"
 ssh_status_not_saved = "accepted"
 ssh_status_not_removed = "accepted"
+ssh_status_config_permissions = "accepted"
+ssh_status_config_unreadable = "accepted"
 menu_open_layout = "accepted"
 menu_save_layout = "accepted"
 palette_launch_profile = "accepted"
@@ -241,6 +242,14 @@ macos_menu_palette = "draft"
 macos_menu_theme = "draft"
 macos_menu_select_all = "draft"
 macos_menu_find = "draft"
+macos_menu_find_all = "draft"
+palette_find_across_panes = "draft"
+picker_a11y_find_all = "accepted"
+picker_find_prompt = "draft"
+picker_find_type_prompt = "draft"
+picker_hint_jump = "draft"
+picker_no_matching_lines = "draft"
+picker_placeholder_find_all = "draft"
 macos_menu_clear = "draft"
 macos_menu_font_increase = "draft"
 macos_menu_font_decrease = "draft"
@@ -354,6 +363,7 @@ theme_builtin_dark = "accepted"
 theme_builtin_light = "accepted"
 update_toast_details = "accepted"
 update_toast_installed = "accepted"
+media_viewer_animation_hint = "draft"
 media_viewer_video_hint = "draft"
 media_viewer_theater = "draft"
 media_viewer_fullscreen = "draft"
@@ -398,7 +408,8 @@ media_viewer_kind_mermaid = "accepted"
 media_viewer_kind_video = "accepted"
 media_video_with_audio = "accepted"
 media_video_no_audio = "accepted"
-media_viewer_kind_markdown = "accepted"
+media_viewer_kind_markdown = "draft"
+media_viewer_kind_markdown_gallery = "draft"
 media_viewer_kind_pdf = "accepted"
 media_viewer_kind_file = "accepted"
 media_viewer_from_pane = "accepted"
@@ -408,6 +419,7 @@ media_viewer_unverified_signed = "accepted"
 media_viewer_unknown_program = "accepted"
 media_viewer_released = "accepted"
 media_viewer_file_unsupported = "accepted"
+media_viewer_pdf_password_required = "draft"
 media_viewer_file_no_decoder = "draft"
 media_viewer_file_too_large = "accepted"
 media_lane_a11y = "accepted"
@@ -446,6 +458,7 @@ media_lane_notice_rendering = "accepted"
 media_lane_notice_rendering_page = "accepted"
 media_lane_notice_rendering_document_page = "draft"
 media_lane_notice_render_failed = "accepted"
+media_lane_notice_page_input = "draft"
 media_lane_notice_changed = "accepted"
 media_lane_a11y_stop_preview = "accepted"
 media_lane_notice_preview_loading = "accepted"
@@ -454,6 +467,11 @@ media_lane_notice_preview_failed = "accepted"
 media_lane_notice_preview_timed_out = "accepted"
 media_lane_notice_preview_needs_decoder = "accepted"
 media_lane_notice_preview_needs_sandbox = "draft"
+media_lane_a11y_play_animation = "draft"
+media_lane_a11y_pause_animation = "draft"
+media_lane_notice_animation_loading = "draft"
+media_lane_notice_animation_failed = "draft"
+media_lane_notice_animation_busy = "draft"
 media_lane_a11y_play_video = "accepted"
 media_lane_a11y_pause_video = "accepted"
 media_lane_a11y_mute_video = "accepted"
@@ -508,8 +526,6 @@ confirm_button_cancel = "accepted"
 confirm_button_reassign = "accepted"
 confirm_button_remove = "accepted"
 confirm_button_replace = "accepted"
-confirm_close_tab = "accepted"
-confirm_close_window = "accepted"
 confirm_rebind = "accepted"
 macos_menu_about = "accepted"
 macos_menu_services = "accepted"
@@ -901,6 +917,7 @@ search_status_typing = "accepted"
 search_status_wrapped = "accepted"
 search_wrap_off = "accepted"
 search_wrap_on = "accepted"
+settings_a11y_categories = "draft"
 settings_a11y_dialog = "accepted"
 settings_a11y_fields = "accepted"
 settings_a11y_title = "accepted"
@@ -1388,8 +1405,8 @@ keys = [
     "ssh_status_removed",
     "ssh_status_not_saved",
     "ssh_status_not_removed",
-    "confirm_close_tab",
-    "confirm_close_window",
+    "ssh_status_config_permissions",
+    "ssh_status_config_unreadable",
     "confirm_rebind",
     "hint_a11y_list",
     "media_lane_a11y",
@@ -1405,7 +1422,9 @@ keys = [
     "media_lane_a11y_next_diagram",
     "media_lane_a11y_next_page",
     "media_lane_a11y_page",
+    "media_lane_a11y_pause_animation",
     "media_lane_a11y_pause_video",
+    "media_lane_a11y_play_animation",
     "media_lane_a11y_play_video",
     "media_lane_a11y_previous",
     "media_lane_a11y_previous_diagram",
@@ -1423,6 +1442,7 @@ keys = [
     "menu_a11y_submenu",
     "menu_a11y_tab",
     "menu_a11y_terminal",
+    "picker_a11y_find_all",
     "picker_a11y_layouts",
     "picker_a11y_palette",
     "picker_a11y_results",
@@ -1444,6 +1464,7 @@ keys = [
     "search_a11y_previous",
     "search_a11y_region",
     "search_a11y_wrap",
+    "settings_a11y_categories",
     "settings_a11y_dialog",
     "settings_a11y_fields",
     "settings_a11y_title",

@@ -23,8 +23,9 @@ use image::{
     DynamicImage, ImageDecoder as _, ImageError, ImageFormat, ImageReader, Limits, RgbaImage,
 };
 use kettle_media::{
-    Crop, FailureCode, Job, MAX_DECODED_BYTES, MAX_DECODED_EDGE, MAX_RENDERED_BYTES,
-    MAX_RENDERED_EDGE, RenderLayout, Rendered, Target, content_digest, rgba_len,
+    Animation, Crop, FailureCode, Job, JobKind, MAX_DECODED_BYTES, MAX_DECODED_EDGE,
+    MAX_RENDERED_BYTES, MAX_RENDERED_EDGE, MediaKind, RenderLayout, Rendered, Target,
+    content_digest, rgba_len,
 };
 
 use crate::{container, source};
@@ -39,8 +40,17 @@ pub(crate) fn render_loaded(
     job: &Job,
     snapshot: &source::Snapshot<'_>,
 ) -> Result<Rendered, FailureCode> {
-    let image = crate::guarded(FailureCode::RenderParse, || decode(&snapshot.bytes))?;
-    let (width, height, rgba, layout) = fit(image, job.target)?;
+    let (image, available) = crate::guarded(FailureCode::RenderParse, || decode(&snapshot.bytes))?;
+    let animation = (available && matches!(job.kind, JobKind::Auto | JobKind::Raster))
+        .then_some(Animation::Available);
+    finish(snapshot, fit(image, job.target)?, animation)
+}
+
+pub(crate) fn finish(
+    snapshot: &source::Snapshot<'_>,
+    (width, height, rgba, layout): (u32, u32, Vec<u8>, RenderLayout),
+    animation: Option<Animation>,
+) -> Result<Rendered, FailureCode> {
     let digest =
         content_digest(&snapshot.bytes, snapshot.identity).map_err(|_| FailureCode::BadParams)?;
     let rendered = Rendered {
@@ -56,11 +66,12 @@ pub(crate) fn render_loaded(
         fence_index: None,
         uncovered_scripts: Vec::new(),
         warnings: Vec::new(),
+        animation,
         video: None,
         page: None,
     };
     rendered
-        .validate()
+        .validate_as(MediaKind::Raster)
         .map_err(|_| FailureCode::RenderResource)?;
     Ok(rendered)
 }
@@ -91,18 +102,14 @@ fn supported(format: ImageFormat) -> bool {
 
 /// Decode `bytes` to RGBA, checking the dimensions and the decoded size the
 /// decoder reports before it decodes a pixel. A GIF yields its first frame.
-pub(crate) fn decode(bytes: &[u8]) -> Result<RgbaImage, FailureCode> {
+fn decode(bytes: &[u8]) -> Result<(RgbaImage, bool), FailureCode> {
     let format = image::guess_format(bytes).map_err(|_| FailureCode::UnsupportedMedia)?;
     if !supported(format) {
         return Err(FailureCode::UnsupportedMedia);
     }
-    container::check(format, bytes)?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DECODED_EDGE);
-    limits.max_image_height = Some(MAX_DECODED_EDGE);
-    limits.max_alloc = u64::try_from(MAX_DECODED_BYTES).ok();
+    let sequence = container::check(format, bytes)?;
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
+    reader.limits(limits());
     let mut decoder = reader.into_decoder().map_err(decode_failure)?;
     let (width, height) = decoder.dimensions();
     // The RGBA the result will need, and the decoder's own native size (a
@@ -115,10 +122,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<RgbaImage, FailureCode> {
     let orientation = decoder.orientation().map_err(decode_failure)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_failure)?;
     image.apply_orientation(orientation);
-    Ok(image.into_rgba8())
+    let available = sequence.is_some_and(|s| s.admit(width, height).is_ok());
+    Ok((image.into_rgba8(), available))
 }
 
-fn decode_failure(error: ImageError) -> FailureCode {
+pub(crate) fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DECODED_EDGE);
+    limits.max_image_height = Some(MAX_DECODED_EDGE);
+    limits.max_alloc = u64::try_from(MAX_DECODED_BYTES).ok();
+    limits
+}
+
+pub(crate) fn decode_failure(error: ImageError) -> FailureCode {
     match error {
         ImageError::Limits(_) => FailureCode::RenderResource,
         ImageError::Unsupported(_) => FailureCode::UnsupportedMedia,
@@ -136,13 +152,7 @@ pub(crate) fn fit(
     target: Target,
 ) -> Result<(u32, u32, Vec<u8>, RenderLayout), FailureCode> {
     let (width, height) = image.dimensions();
-    let scale = f64::min(
-        f64::from(target.width) / f64::from(width),
-        f64::from(target.height) / f64::from(height),
-    )
-    .min(1.0);
-    let fitted_width = scaled(width, scale, target.width);
-    let fitted_height = scaled(height, scale, target.height);
+    let (fitted_width, fitted_height) = fit_size(width, height, target.width, target.height);
     let mut fitted = if (fitted_width, fitted_height) == (width, height) {
         image
     } else {
@@ -174,6 +184,18 @@ pub(crate) fn fit(
             Ok((width, height, rgba, layout(crop)))
         }
     }
+}
+
+pub(crate) fn fit_size(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let scale = f64::min(
+        f64::from(max_width) / f64::from(width),
+        f64::from(max_height) / f64::from(height),
+    )
+    .min(1.0);
+    (
+        scaled(width, scale, max_width),
+        scaled(height, scale, max_height),
+    )
 }
 
 /// `edge * scale`, rounded, kept within 1..=`limit`.

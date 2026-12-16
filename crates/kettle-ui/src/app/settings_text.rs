@@ -41,7 +41,12 @@ pub(super) fn settings_footer_note(
         notes.push(gpu);
     }
     match focused_key {
-        Some("agent-display" | "agent-display-claude-code" | "agent-display-codex") => {
+        Some(
+            "agent-display"
+            | "agent-display-claude-code"
+            | "agent-display-codex"
+            | "agent-display-agy",
+        ) => {
             notes.extend(agent_previews.map(|note| tr.text(note)));
         }
         // Where the session cannot blur, the Window blur row already says
@@ -134,6 +139,12 @@ pub(super) fn codex_note(
         None if !display_on => Text::SettingsNoteCodexNeedsPreviews,
         None => Text::SettingsNoteCodexNewPanes,
     }
+}
+
+/// What the agy previews row's footer says: when agent previews are off,
+/// explain that the parent toggle must be on.
+pub(super) fn agy_note(display_on: bool) -> Option<kettle_i18n::Text> {
+    (!display_on).then_some(kettle_i18n::Text::SettingsNoteCodexNeedsPreviews)
 }
 
 /// What the Agent previews row's footer says: the one fact that explains

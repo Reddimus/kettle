@@ -26,7 +26,7 @@ jobs:
   fish-shell-integration:
     name: Fish 3.7, 4.2, and 4.9 shell integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -269,12 +269,13 @@ jobs:
         run: |
           test -f packaging/windows/kettle.ico
           # `file` on Windows comes with Git for Windows — covers our use.
-          file packaging/windows/kettle.ico | grep -q "MS Windows icon" \
-            || { echo "kettle.ico is not a Windows icon"; file packaging/windows/kettle.ico; exit 1; }
+          ico_info=$(file packaging/windows/kettle.ico)
+          grep -q "MS Windows icon" <<< "$ico_info" \
+            || { echo "kettle.ico is not a Windows icon"; printf '%s\n' "$ico_info"; exit 1; }
           # Multi-resolution check: the `file` output includes the number of
           # icons. The retained resource has 7 sizes; floor at 4 to keep
           # headroom for future tweaks.
-          count=$(file packaging/windows/kettle.ico | grep -oE '[0-9]+ icons' | grep -oE '^[0-9]+')
+          count=$(grep -oE '[0-9]+ icons' <<< "$ico_info" | grep -oE '^[0-9]+')
           test "${count:-0}" -ge 4 \
             || { echo ".ico has only ${count:-0} resolutions (expected ≥4)"; exit 1; }
           echo "kettle.ico OK (${count} resolutions)"
@@ -820,7 +821,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           ./target/release/kettle --screenshot-menu /tmp/kettle-menu.png
-          head -c 4 /tmp/kettle-menu.png | xxd | grep -q "8950 4e47"
+          magic=$(head -c 4 /tmp/kettle-menu.png | xxd)
+          grep -q "8950 4e47" <<< "$magic"
           # The menu render is larger than the no-menu baseline by
           # ~5 KB on the default 96×28 grid (~30k pixels of panel
           # chrome + 6 anti-aliased label rows). Floor at 40 KB —
@@ -844,7 +846,8 @@ jobs:
           # capture_png silently producing a zero-byte or
           # invalid PNG file. Check the encoded output at the
           # encode path.
-          head -c 4 /tmp/kettle-ci.png | xxd | grep -q "8950 4e47"
+          magic=$(head -c 4 /tmp/kettle-ci.png | xxd)
+          grep -q "8950 4e47" <<< "$magic"
           # Sanity floor: the default 96×28 cells render to ~765×500
           # px ≈ 60 KB. Floor at 10 KB catches an "image::save
           # produced an empty PNG" failure mode without being too

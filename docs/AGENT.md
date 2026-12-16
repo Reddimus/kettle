@@ -374,10 +374,12 @@ Fields include:
   viewer, its controls, focus, modal state and `presentation`: `pane`,
   `theater` or `fullscreen`), and `preview_lanes` (pane, rect, `expanded`,
   `strip` or `badge`, and for a lane with an item its `mode` (`rendered` or
-  `source`), `canvas` (`theme`, `white` or `checker`), `zoom` (relative to
+  `source`), `canvas` (`theme`, `white`, `dark` or `checker`), `zoom` (relative to
   fit), `content` and `image` rects, `sharp` (where sharper pixels are drawn,
   or null), `edge` (the resize strip, or null), `keyboard` (`preview` or
-  `terminal`) and named `controls`). Video adds `transport`, `timeline`,
+  `terminal`) and named `controls`). Animated images report `animation`
+  (`poster`, `loading`, `playing` or `paused`). Only the user can start or
+  resume them. Video adds `transport`, `timeline`,
   `time_label`, `hovered_control` (lit only by the real pointer), `scrubbing`
   and `controls.scrubber`, and while a video plays, pauses or stops its
   `playback`: `state` (`playing`, `paused` or `stopped`), `position_ms`,
@@ -411,9 +413,11 @@ screenshot action, so it does not need a compositor drawable. It needs
 `agent-server = full` because it writes files. By default it captures the
 focused pane; `full_window: true` captures the window, and all four of
 `crop_x`, `crop_y`, `crop_width` and `crop_height` capture a window-relative
-region (not with `pane` or `full_window`). A minimized, hidden or not-yet-shown
-window is refused; Wayland cannot report that, so its request times out
-instead. An explicit `path` must be a new file under an existing folder, and
+region (not with `pane` or `full_window`). When the OS reports that another
+window covers Kettle, even the first screenshot shows overlays and tabs in
+their final positions. Kettle refuses a minimized, hidden or not-yet-shown
+window. Wayland cannot report that, so its request times out instead.
+An explicit `path` must be a new file under an existing folder, and
 Kettle never overwrites or follows an existing one; without `path`, the PNG goes
 to Kettle's private diagnostics folder. The file is written owner-only and
 appears complete or not at all. If publishing races a timeout, either no file
@@ -529,9 +533,9 @@ registry entries from a walk of at most 8,192 directory entries.
 
 ### Showing media
 
-`show` puts an image, SVG, Mermaid diagram, Markdown diagram gallery (a Markdown
-file's Mermaid diagrams, paged), PDF page or video on the media shelf of the
-pane its caller runs in. A video shows as its poster (the middle frame) and
+`show` puts an image, SVG, Mermaid diagram, Markdown document, PDF page or
+video on the media shelf of the caller's pane. Markdown can include headings,
+lists, tables, code blocks and embedded Mermaid diagrams. A video shows as its poster (the middle frame) and
 plays only when the user plays it. `show` needs only Display, so
 `agent-display` is enough; it grants no reads or mutations.
 
@@ -550,17 +554,24 @@ not read itself.
 | Source | Rendered as |
 |---|---|
 | `svg`: SVG text, at most 2 MiB | SVG |
-| `image_b64`: standard base64 bytes, at most 32 MiB decoded | whatever the media worker finds the bytes to be: raster, SVG, PDF, a Markdown gallery, or text that parses as a Mermaid diagram |
+| `image_b64`: standard base64 bytes, at most 32 MiB decoded | whatever the media worker finds the bytes to be: raster, SVG, PDF, a Markdown document, or text that parses as a Mermaid diagram |
 | `mermaid`: Mermaid text, at most 64 KiB | Mermaid |
-| `path` + `dev` + `ino`: an absolute path (at most 4 KiB) and the device and inode the caller saw | whatever the worker finds in the file it opens, Mermaid with `kind: "mermaid"`, with `markdown_index` that page of its Markdown gallery, or with `page_index` that page of a PDF; another file at that path is refused |
+| `path` + `dev` + `ino`: an absolute path (at most 4 KiB) and the device and inode the caller saw | whatever the worker finds in the file it opens, Mermaid with `kind: "mermaid"`, a Markdown diagram with `markdown_index`, or a PDF page with `page_index`. Kettle refuses another file at that path. |
 
 The whole request must fit the 1 MiB request line, so larger media goes by
-path. A file's name decides nothing; only `mermaid`, or `kind: "mermaid"` on a
-path, renders as Mermaid. `markdown_index` (0 to 31) and `page_index` (from 0)
-take only a path; a page past the end is `index_out_of_range`, and
-`page_index` on a non-PDF is `unsupported_media`. A PDF's result adds `page:
-{index, count}`. A `pane` param is honored only for full control, for a caller
-Kettle cannot place.
+path. Kettle detects the format from the contents. Use `mermaid` or
+`kind: "mermaid"` on a path to request Mermaid explicitly.
+
+On a Markdown path, omit `markdown_index` for the default preview. Set it
+to select a nonempty Mermaid fence in document order (0 to 31), even
+when several diagrams fit on one page. On a PDF path, `page_index` selects
+a page from 0. An index past the end gives `index_out_of_range`.
+Requesting a diagram from a file without one or a PDF page from a
+non-PDF gives `unsupported_media`.
+
+PDF and paginated Markdown results add `page: {index, count}`.
+A `markdown` result without `page` shows diagrams only. A `pane` param is
+honored only for full control, for a caller Kettle cannot place.
 
 **Where it goes.** To the pane whose own child process is the caller's nearest
 ancestor, in any window: that item is *verified*. Otherwise to full control's
@@ -593,14 +604,16 @@ or `unknown`), `fps_milli` when known, and `has_audio`. A file Kettle does not
 draw (a document, archive or audio, one no decoder here reads, or one too
 large) is not a failure: it goes on the shelf as `kind: "file"` with `width`
 and `height` 0, and the result adds `file`: its `bytes` and the `reason`
-(`unsupported_media`, `codec_unavailable` or `too_large`). Kettle reads only
-its metadata.
+(`unsupported_media`, `pdf_password_required`, `codec_unavailable` or
+`too_large`). The card uses only file metadata. Open password-protected
+PDFs in a PDF reader. Kettle never asks for the password.
 
 **Failures** carry a fixed code, an optional fixed `reason` and wording that
 names no path, source or identifier: `not_in_kettle_pane`, `busy`,
 `bad_params`, `too_large`, `file_refused` (`not_found`, `permission`,
-`not_regular`, `too_large`), `changed`, `unsupported_media`,
-`unsupported_platform`, `render_failed` (`timeout`, `resource`, `parse`),
+`not_regular`, `too_large`), `changed`, `unsupported_media`, `pdf_password_required`,
+`index_out_of_range`, `unsupported_platform`,
+`render_failed` (`timeout`, `resource`, `parse`),
 `over_budget`, `restart_required` and `worker_unavailable`. `kettle show`
 prints its own wording for each code and reason, never the reply's words, and
 adds `not_in_kettle` when no Kettle it runs in has agent previews on.
@@ -636,8 +649,9 @@ a lane holds the keyboard (`focus_preview`), `send_keys` and `send_text` to any
 pane in that window answer `busy` and write nothing; use `dispatch_ui_key` for
 viewer and lane keys (`escape` closes the viewer). `perform_action` takes
 `preview_zoom_in`, `preview_zoom_out` and `preview_fit` for the focused pane's
-lane. No file is read again while Kettle handles a control request, so a
-control client cannot start a video or silent preview (`video_play`,
+lane. Kettle never rereads a file for a control request. When turning a page
+requires a file read, use the page buttons or keyboard directly in Kettle.
+A control client cannot start a video or silent preview (`video_play`,
 `preview_play`) or seek one, and may mute a video (`video_mute`) but never
 unmute it. With `video-preview-hover` on and motion allowed (`reduce-motion`),
 only the real pointer resting on a lane loops its silent preview.
@@ -645,7 +659,7 @@ only the real pointer resting on a lane loops its silent preview.
 (`hint_mode`) labels cards too.
 
 **Reports.** `list_panes` gives each pane's `media_shelf`: item, generation,
-title, kind (the `show` result's word; a gallery is `markdown`), size,
+title, kind (the `show` result's word; both kinds of Markdown are `markdown`), size,
 warnings, `verified`, `from_user`, the `sender` of an unverified item
 (`executable`, `pid`, `signer`, null when unknown), and whether its pixels are
 `held`, `released`, or `none` for a file shown as itself (which adds `file`).
@@ -771,11 +785,13 @@ descriptions, so Codex shows media when asked ("show it in Kettle", or naming
 
 ### Inline cards
 
-A card is a block of placeholder cells printed in the pane, over which Kettle
-paints the item; clicking it opens the item. Kettle builds the card: a quarter
-of the pane's lines (three to eight), as wide as the item's shape allows, and a
-caption of the file's sanitized name, kind and size (kind and size alone for
-bytes; a title never reaches a card). Windows has no cards.
+Kettle paints a clickable thumbnail over placeholder cells in the pane. It
+uses a quarter of the pane's lines (three to eight) and preserves the item's
+shape. The caption gives the kind, size and sanitized filename when available.
+It omits the sender's title. As you turn pages, the thumbnail follows along
+and the printed caption keeps the initial page number. Narrow captions
+omit dimensions first to keep the filename and page in view. Windows has no
+cards.
 
 A card takes a primary press and its release before anything else in the
 window except open dialogs and lanes, and opens its item when the release lands

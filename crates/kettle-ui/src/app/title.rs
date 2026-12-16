@@ -45,6 +45,29 @@ pub(super) fn title_edit_caret_cols(
 /// no caret, no horizontal scroll) while Enter still commits the invisible
 /// buffer. For `EditPaneGroup` that buffer names the broadcast group, so it
 /// decides which panes receive subsequent keystrokes.
+/// Minimum width for inline tab/pane title editing before falling back to the
+/// full-width top bar: 12 character cells or 110 logical px.
+pub(super) fn inline_title_edit_min_width(cw: f32, scale: f32) -> f32 {
+    (12.0 * cw).max(110.0 * scale)
+}
+
+/// Whether `rect` fits inside `(surface_w, surface_h)` with enough horizontal
+/// room for inline title editing.
+pub(super) fn inline_title_edit_fits(
+    rect: kettle_render::Rect4,
+    surface: (u32, u32),
+    cw: f32,
+    scale: f32,
+) -> bool {
+    let min_w = inline_title_edit_min_width(cw, scale);
+    rect.2 >= min_w
+        && rect.3 > 0.0
+        && rect.0 >= -0.5
+        && rect.1 >= -0.5
+        && rect.0 + rect.2 <= surface.0 as f32 + 0.5
+        && rect.1 + rect.3 <= surface.1 as f32 + 0.5
+}
+
 pub(super) fn title_edit_rect_for(
     vertical: bool,
     bar_y: f32,

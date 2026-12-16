@@ -145,10 +145,11 @@ class PackageSetupTests(unittest.TestCase):
         os_release.write_text('NAME="Ubuntu"\nVERSION_CODENAME=resolute\n')
         restore = 'restore_empty_ubuntu_sources "$2" "$3"'
 
-        sources.write_text("URIs: mirror+file:/etc/apt/apt-mirrors.txt\n")
+        original = "URIs: mirror+file:/etc/apt/apt-mirrors.txt\n"
+        sources.write_text(original)
         result = self.shell(restore, str(self.root), str(os_release))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sources.read_text(), "URIs: mirror+file:/etc/apt/apt-mirrors.txt\n")
+        self.assertEqual(sources.read_text(), original)
 
         sources.write_text("")
         result = self.shell(restore, str(self.root), str(os_release))
@@ -165,7 +166,10 @@ class PackageSetupTests(unittest.TestCase):
 
     def test_install_is_noninteractive_bounded_and_preserves_arguments(self) -> None:
         packages = ["libx11-dev", "literal; echo unexpected", "--help"]
-        result = self.shell('install_ci_packages "${@:2}"', *packages)
+        sources = self.root / "sources.list.d" / "ubuntu.sources"
+        sources.parent.mkdir()
+        sources.write_text("Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\n")
+        result = self.shell('install_ci_packages "${@:2}"', str(self.root), *packages)
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
         self.assertEqual(len(calls), 2)
@@ -177,6 +181,9 @@ class PackageSetupTests(unittest.TestCase):
         for call in calls:
             self.assertEqual(call["frontend"], "noninteractive")
             for option in (
+                f"Dir::Etc::sourcelist={sources}",
+                "Dir::Etc::sourceparts=-",
+                "APT::Get::List-Cleanup=false",
                 "Acquire::Retries=2",
                 "Acquire::http::Timeout=30",
                 "Acquire::https::Timeout=30",
@@ -186,13 +193,14 @@ class PackageSetupTests(unittest.TestCase):
 
     def test_failed_update_never_starts_installation(self) -> None:
         self.environment["KETTLE_CI_APT_FAIL"] = "update"
-        result = self.shell('install_ci_packages "${@:2}"', "fish")
+        result = self.shell('install_ci_packages "${@:2}"', str(self.root), "fish")
         self.assertEqual(result.returncode, 23)
         self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn("Dir::Etc::sourceparts=-", self.calls()[0]["argv"])
 
     def test_install_failure_is_reported(self) -> None:
         self.environment["KETTLE_CI_APT_FAIL"] = "install"
-        result = self.shell('install_ci_packages "${@:2}"', "fish")
+        result = self.shell('install_ci_packages "${@:2}"', str(self.root), "fish")
         self.assertEqual(result.returncode, 23)
         self.assertEqual(len(self.calls()), 2)
 

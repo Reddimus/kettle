@@ -433,6 +433,13 @@ fn refused(runs_programs: bool) -> Vec<(i64, u32)> {
         (libc::SYS_semop, EPERM),
         (libc::SYS_semtimedop, EPERM),
         (libc::SYS_semctl, EPERM),
+        // POSIX message queues, which no file right reaches.
+        (libc::SYS_mq_open, EPERM),
+        (libc::SYS_mq_unlink, EPERM),
+        (libc::SYS_mq_timedsend, EPERM),
+        (libc::SYS_mq_timedreceive, EPERM),
+        (libc::SYS_mq_notify, EPERM),
+        (libc::SYS_mq_getsetattr, EPERM),
         // A signal through a process descriptor, which nothing here needs.
         (unified::PIDFD_SEND_SIGNAL, EPERM),
     ];
@@ -577,6 +584,7 @@ fn filter(runs_programs: bool, me: u32, scoped: bool) -> Vec<sock_filter> {
         libc::SYS_sched_setscheduler,
         libc::SYS_sched_setparam,
         libc::SYS_sched_setattr,
+        libc::SYS_sched_setaffinity,
     ] {
         ops.push(jeq(number as u32, To::Label("caller"), To::Next));
     }
@@ -866,6 +874,7 @@ mod tests {
                 libc::SYS_sched_setscheduler,
                 libc::SYS_sched_setparam,
                 libc::SYS_sched_setattr,
+                libc::SYS_sched_setaffinity,
             ] {
                 for pid in [0, 4000, 4001, u32::MAX] {
                     assert_eq!(
@@ -897,6 +906,12 @@ mod tests {
             ("shmat", libc::SYS_shmat),
             ("semop", libc::SYS_semop),
             ("msgsnd", libc::SYS_msgsnd),
+            ("mq_open", libc::SYS_mq_open),
+            ("mq_unlink", libc::SYS_mq_unlink),
+            ("mq_timedsend", libc::SYS_mq_timedsend),
+            ("mq_timedreceive", libc::SYS_mq_timedreceive),
+            ("mq_notify", libc::SYS_mq_notify),
+            ("mq_getsetattr", libc::SYS_mq_getsetattr),
             ("setsid", libc::SYS_setsid),
             ("fchmod", libc::SYS_fchmod),
             ("ptrace", libc::SYS_ptrace),

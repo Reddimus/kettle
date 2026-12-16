@@ -103,6 +103,11 @@ pub fn grouped_commands() -> Vec<(PaletteGroup, Text, Action)> {
             ToggleWindowVisibility,
         ),
         (G::SearchAndSelection, T::PaletteStartSearch, StartSearch),
+        (
+            G::SearchAndSelection,
+            T::PaletteFindAcrossPanes,
+            StartGlobalSearch,
+        ),
         (G::SearchAndSelection, T::PaletteHintMode, HintMode),
         (G::SearchAndSelection, T::PaletteCopy, Copy),
         (G::SearchAndSelection, T::PalettePaste, Paste),
@@ -448,6 +453,8 @@ fn search_synonyms(action: &Action, language: Language) -> &'static [&'static st
         (OpenSettings, Language::Es) => &["preferencias", "opciones", "ajustes", "configuración"],
         (SaveLayout | OpenLayoutPicker, Language::En) => &["session", "workspace"],
         (SaveLayout | OpenLayoutPicker, Language::Es) => &["sesión", "espacio de trabajo"],
+        (StartGlobalSearch, Language::En) => &["search all", "panes", "tabs", "global find"],
+        (StartGlobalSearch, Language::Es) => &["buscar todo", "paneles", "pestañas"],
         (ToggleSessionLog, Language::En) => &["record output", "transcript"],
         (ToggleSessionLog, Language::Es) => &["grabar salida", "registro de sesión"],
         _ => &[],
@@ -878,6 +885,7 @@ mod tests {
             DecreaseFontSize,
             ResetFontSize,
             StartSearch,
+            StartGlobalSearch,
             ToggleBroadcastAll,
             ToggleBroadcastGroup,
             ToggleBroadcastWindow,
@@ -1047,6 +1055,7 @@ mod tests {
                 | DecreaseFontSize
                 | ResetFontSize
                 | StartSearch
+                | StartGlobalSearch
                 | ToggleSearchRegex
                 | ToggleBroadcastAll
                 | ToggleBroadcastGroup

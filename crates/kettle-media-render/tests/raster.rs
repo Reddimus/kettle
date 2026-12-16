@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use kettle_media::{
-    Canvas, Crop, FailureCode, GuiActionWitness, Job, JobKind, NativePath, PathIdentity,
-    RenderLayout, Source, Target, Theme, content_digest,
+    Animation, Canvas, Crop, FailureCode, GuiActionWitness, Job, JobKind, MAX_ANIMATION_FRAMES,
+    NativePath, PathIdentity, RenderLayout, Source, Target, Theme, content_digest,
 };
 use kettle_media_render::render;
+
+// Little-endian TIFF with one SHORT Orientation entry.
+const ROTATE_90: &[u8] = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
 
 fn theme() -> Theme {
     Theme {
@@ -86,6 +89,7 @@ fn every_supported_format_renders() {
         .unwrap_or_else(|code| panic!("{format:?}: {code:?}"));
         assert_eq!((rendered.width, rendered.height), (4, 2), "{format:?}");
         assert_eq!(rendered.rgba.len(), 4 * 2 * 4);
+        assert_eq!(rendered.animation, None, "{format:?}");
     }
 }
 
@@ -243,27 +247,191 @@ fn gif_frames_past_the_edge_cap_are_refused() {
 }
 
 #[test]
-fn gif_returns_first_frame_only() {
-    use image::codecs::gif::GifEncoder;
+fn gif_poster_and_playback_have_distinct_pixels_and_timing() {
+    use image::codecs::gif::{GifEncoder, Repeat};
     use image::{Delay, Frame};
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (repeat, plays) in [
+        (None, 1),
+        (Some(Repeat::Finite(2)), 3),
+        (Some(Repeat::Infinite), 0),
+    ] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut bytes);
+            if let Some(repeat) = repeat {
+                encoder.set_repeat(repeat).unwrap();
+            }
+            for (color, delay) in [(red, 10), (blue, 20)] {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        solid(3, 3, color),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(delay, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        let mut request = job(Source::Bytes(bytes), target(3, 3, None));
+        let poster = render(&request).unwrap();
+        assert_eq!(poster.animation, Some(Animation::Available));
+        assert_eq!(poster.rgba, red.repeat(9));
+        request.kind = JobKind::Animation;
+        request.target = target(1, 1, None);
+        let sheet = render(&request).unwrap();
+        let Some(Animation::Frames(frames)) = sheet.animation else {
+            panic!("missing frames")
+        };
+        assert_eq!(frames.plays, plays);
+        assert_eq!(frames.ends_us, [100_000, 120_000]);
+        assert_eq!(sheet.rgba, [red, blue].concat());
+        assert_eq!(sheet.digest, poster.digest);
+    }
+}
+
+#[test]
+fn apng_playback_skips_the_default_image_and_orients_composited_frames() {
     let mut bytes = Vec::new();
+    let white = [255, 255, 255, 255];
+    let half = [220, 0, 0, 128];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
     {
-        let mut encoder = GifEncoder::new(&mut bytes);
-        for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
-            encoder
-                .encode_frame(Frame::from_parts(
-                    solid(3, 3, color),
-                    0,
-                    0,
-                    Delay::from_numer_denom_ms(100, 1),
-                ))
-                .unwrap();
+        let mut info = png::Info::with_size(2, 1);
+        info.color_type = png::ColorType::Rgba;
+        info.exif_metadata = Some(ROTATE_90.into());
+        let mut encoder = png::Encoder::with_info(&mut bytes, info).unwrap();
+        encoder.set_animated(3, 2).unwrap();
+        encoder.set_sep_def_img(true).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&white.repeat(2)).unwrap();
+        writer.set_frame_delay(1, 60).unwrap();
+        writer
+            .write_image_data(&[half, [255, 0, 0, 0]].concat())
+            .unwrap();
+        writer.set_frame_dimension(1, 1).unwrap();
+        writer.set_dispose_op(png::DisposeOp::Background).unwrap();
+        writer.write_image_data(&green).unwrap();
+        writer.set_frame_position(1, 0).unwrap();
+        writer.set_frame_delay(0, 0).unwrap();
+        writer.write_image_data(&blue).unwrap();
+    }
+    let mut request = job(Source::Bytes(bytes), target(2, 2, None));
+    request.kind = JobKind::Auto;
+    let poster = render(&request).unwrap();
+    assert_eq!(poster.animation, Some(Animation::Available));
+    assert_eq!(
+        (poster.width, poster.height, poster.rgba),
+        (1, 2, white.repeat(2))
+    );
+    request.kind = JobKind::Animation;
+    let sheet = render(&request).unwrap();
+    let Some(Animation::Frames(frames)) = sheet.animation else {
+        panic!("missing frames")
+    };
+    assert_eq!(frames.plays, 2);
+    assert_eq!(frames.ends_us, [16_667, 33_333, 133_333]);
+    assert_eq!(frames.tile(sheet.width, sheet.height), Some((1, 2)));
+    let clear = [0; 4];
+    for (i, pixels) in [[half, clear], [green, clear], [clear, blue]]
+        .iter()
+        .enumerate()
+    {
+        let columns = usize::from(frames.columns);
+        for (y, pixel) in pixels.iter().enumerate() {
+            let offset = ((i / columns * 2 + y) * sheet.width as usize + i % columns) * 4;
+            assert_eq!(&sheet.rgba[offset..offset + 4], pixel);
         }
     }
-    let rendered = render(&job(Source::Bytes(bytes), target(3, 3, None))).unwrap();
-    for pixel in rendered.rgba.chunks(4) {
-        assert_eq!(pixel, [255, 0, 0, 255]);
+
+    // A bad control chunk after the default image need not spoil that image.
+    let Source::Bytes(bytes) = &mut request.source else {
+        unreachable!()
+    };
+    let control = bytes.windows(4).rposition(|tag| tag == b"fcTL").unwrap();
+    bytes[control + 4] ^= 1;
+    request.kind = JobKind::Raster;
+    assert_eq!(render(&request).unwrap().animation, None);
+}
+
+#[test]
+fn webp_playback_keeps_the_posters_orientation_and_file_digest() {
+    let mut bytes = include_bytes!("fixtures/stills/anim.webp").to_vec();
+    bytes[20] |= 0x08;
+    bytes.extend(b"EXIF");
+    bytes.extend((ROTATE_90.len() as u32).to_le_bytes());
+    bytes.extend(ROTATE_90);
+    let riff_len = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("animation.webp");
+    std::fs::write(&path, &bytes).unwrap();
+    let mut request = job(user_pull(&path), target(8, 8, None));
+    let poster = render(&request).unwrap();
+    assert_eq!((poster.width, poster.height), (6, 8));
+    request.kind = JobKind::Animation;
+    let sheet = render(&request).unwrap();
+    let Some(Animation::Frames(frames)) = sheet.animation else {
+        panic!("missing frames")
+    };
+    assert_eq!(frames.tile(sheet.width, sheet.height), Some((6, 8)));
+    assert_eq!(frames.plays, 0);
+    assert_eq!(sheet.digest, poster.digest);
+    assert!(sheet.digest.path_identity.is_some());
+}
+
+#[test]
+fn gif_playback_limits_never_truncate_or_cost_a_poster() {
+    let mut truncated = gif_frames(&[(1, 1); 2]);
+    truncated.pop();
+    let mut off_screen = gif_frames(&[(1, 1); 2]);
+    off_screen[35] = 1; // The second frame starts beyond the only column.
+    for (bytes, failure) in [
+        (gif_frames(&[(1, 1)]), Some(FailureCode::UnsupportedMedia)),
+        (truncated, Some(FailureCode::RenderParse)),
+        (off_screen, Some(FailureCode::RenderParse)),
+        (gif_frames(&[(1, 1); MAX_ANIMATION_FRAMES]), None),
+        (
+            gif_frames(&[(1, 1); MAX_ANIMATION_FRAMES + 1]),
+            Some(FailureCode::RenderResource),
+        ),
+    ] {
+        let mut request = job(Source::Bytes(bytes), target(1, 1, None));
+        assert_eq!(
+            render(&request).unwrap().animation.is_some(),
+            failure.is_none()
+        );
+        request.kind = JobKind::Animation;
+        assert_eq!(render(&request).err(), failure);
     }
+}
+
+#[test]
+fn animation_tiles_fill_a_bounded_sheet_with_transparent_padding() {
+    let mut bytes = gif_frames(&[(1, 1); 3]);
+    // A full 1024-square composited canvas for each small subframe.
+    bytes[6..10].copy_from_slice(&[0, 4, 0, 4]);
+    let mut request = job(Source::Bytes(bytes), target(2048, 2048, None));
+    request.kind = JobKind::Animation;
+    let sheet = render(&request).unwrap();
+    let Some(Animation::Frames(frames)) = sheet.animation else {
+        panic!("missing frames")
+    };
+    assert_eq!(frames.tile(sheet.width, sheet.height), Some((1024, 1024)));
+    assert_eq!(sheet.rgba.len(), kettle_media::MAX_ANIMATION_BYTES);
+    let whole = Crop {
+        x: 0,
+        y: 0,
+        width: 2048,
+        height: 2048,
+    };
+    assert_eq!(sheet.layout.image_in_target, whole);
+    assert_eq!(sheet.layout.result_in_target, whole);
+    let pixel = |x: usize, y: usize| &sheet.rgba[(y * 2048 + x) * 4..][..4];
+    assert_eq!(pixel(0, 1024), [255, 0, 0, 255]);
+    assert_eq!(pixel(1024, 1024), [0; 4]);
 }
 
 #[test]
@@ -427,13 +595,11 @@ fn jpeg_exif_orientation_precedes_fitting() {
         }
     });
     let encoded = encode(&image, ImageFormat::Jpeg);
-    // Little-endian TIFF with a single SHORT Orientation entry.
-    let mut exif =
-        b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+    let exif = [b"Exif\0\0", ROTATE_90].concat();
     let mut bytes = encoded[..2].to_vec();
     bytes.extend([0xff, 0xe1]);
     bytes.extend(u16::try_from(exif.len() + 2).unwrap().to_be_bytes());
-    bytes.append(&mut exif);
+    bytes.extend(exif);
     bytes.extend_from_slice(&encoded[2..]);
     let rendered = render(&job(Source::Bytes(bytes), target(16, 16, None))).unwrap();
     assert_eq!((rendered.width, rendered.height), (8, 16));

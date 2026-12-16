@@ -19,15 +19,26 @@ pub struct ImageSourceRect {
     pub height: f32,
 }
 
-/// Normalized vertical range retained from a placement's source rectangle.
-///
-/// Margin scrolling can permanently discard part of an image at a fractional
-/// pixel boundary. Keeping the range normalized lets the renderer crop UVs
-/// exactly without allocating a replacement texture or rounding to pixels.
+/// The top cut, retained height and bottom cut in cell units at the last
+/// scroll margin. A zero cut identifies an untouched edge at any scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageSourceCrop {
-    pub top: f32,
-    pub bottom: f32,
+    pub top: f64,
+    pub height: f64,
+    pub bottom: f64,
+}
+
+impl ImageSourceCrop {
+    pub(crate) fn full_height(self) -> f64 {
+        self.top + self.height + self.bottom
+    }
+
+    /// The retained top and height as fractions of the original source.
+    pub fn normalized(self) -> Option<(f64, f64)> {
+        let full = self.full_height();
+        (full.is_finite() && self.top >= 0.0 && self.height > 0.0 && self.bottom >= 0.0)
+            .then(|| (self.top / full, self.height / full))
+    }
 }
 
 #[derive(Clone)]
@@ -42,15 +53,15 @@ pub struct Placement<I = ImageData> {
     pub cell_cols: usize,
     pub cell_rows: usize,
     /// Destination offset within the first cell, in cell units.
-    pub x_offset_cells: f32,
-    pub y_offset_cells: f32,
+    pub x_offset_cells: f64,
+    pub y_offset_cells: f64,
     /// Exact painted extent in cell units, including fractional cells.
-    pub display_cols: f32,
-    pub display_rows: f32,
+    pub display_cols: f64,
+    pub display_rows: f64,
     pub img: I,
     /// Optional source pixels within `img`; `None` samples the full image.
     pub source_rect: Option<ImageSourceRect>,
-    /// Permanent normalized vertical crop within `source_rect` (or the full
+    /// Permanent vertical crop within `source_rect` (or the full
     /// image when `source_rect` is `None`).
     pub source_crop: Option<ImageSourceCrop>,
     /// kitty image id (for deletion); `None` for Sixel/iTerm2.
@@ -72,6 +83,11 @@ pub type Images = Arc<Mutex<Vec<Placement>>>;
 pub type WeakPlacement = Placement<(u32, u32, Weak<PixelBuffer>)>;
 
 impl Placement {
+    pub(crate) fn painted_rows(&self) -> usize {
+        // A one-axis Kitty placement can paint below its cursor advance.
+        (self.y_offset_cells + self.display_rows).ceil() as usize
+    }
+
     /// This placement with a weak handle to its pixels.
     pub fn downgrade(&self) -> WeakPlacement {
         let ImageData {
@@ -405,11 +421,10 @@ pub fn prune(images: &Images, oldest_abs: u64) {
 /// whether any placements remain (conservative `true` if the lock is poisoned).
 pub(crate) fn prune_and_report_non_empty(images: &Images, oldest_abs: u64) -> bool {
     if let Ok(mut v) = images.lock() {
+        // Pruning runs between reads. A later deletion can still address
+        // the effective cell span even after the last painted row is gone.
         v.retain(|p| {
-            p.cell_rows != 0
-                && p.abs_line
-                    .checked_add(p.cell_rows as u64)
-                    .is_none_or(|end| end > oldest_abs)
+            p.cell_rows.max(p.painted_rows()) as u64 > oldest_abs.saturating_sub(p.abs_line)
         });
         let limit = kettle_vt::GraphicsLimits::default().placements;
         if v.len() > limit {

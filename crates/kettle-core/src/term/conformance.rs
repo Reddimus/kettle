@@ -3960,8 +3960,22 @@ fn cursor_default_edits_apply_live_without_unhiding_or_resetting_on_noop() {
         CursorShape::Beam,
         "no-op keeps application style"
     );
+    // Toggling only blink updates blinking without clobbering the app's shape.
+    let blinked = CursorStyle {
+        shape: style.shape,
+        blinking: true,
+    };
+    feed(&mut term, &mut parser, b"\x1b[6 q");
+    term.set_default_cursor_style(blinked);
+    assert_eq!(
+        term.cursor_style(),
+        CursorStyle {
+            shape: CursorShape::Beam,
+            blinking: true,
+        }
+    );
     feed(&mut term, &mut parser, b"\x1bc");
-    assert_eq!(term.cursor_style(), style, "RIS uses the edited default");
+    assert_eq!(term.cursor_style(), blinked, "RIS uses the edited default");
 }
 
 #[test]

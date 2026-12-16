@@ -235,7 +235,10 @@ impl Context {
             | Action::SplitLeft
             | Action::SplitUp
             | Action::StartSearch
-            | Action::HintMode => self.pane,
+            | Action::StartGlobalSearch
+            | Action::HintMode
+            | Action::JumpPrevPrompt
+            | Action::JumpNextPrompt => self.pane,
             _ => true,
         }
     }
@@ -398,7 +401,11 @@ pub(crate) fn menu_model_with_profiles(
                 item(T::MacosMenuSelectAll, Action::SelectAll),
                 Sep,
                 item(T::MacosMenuFind, Action::StartSearch),
+                item(T::MacosMenuFindAll, Action::StartGlobalSearch),
                 item(T::MacosMenuQuickSelect, Action::HintMode),
+                Sep,
+                item(T::MenuPrevPrompt, Action::JumpPrevPrompt),
+                item(T::MenuNextPrompt, Action::JumpNextPrompt),
                 Sep,
                 item(T::MacosMenuClear, Action::ClearHistory),
             ],

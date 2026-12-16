@@ -1332,9 +1332,13 @@ mod tests {
             destination,
             now + REAPER_RESCAN_COOLDOWN - Duration::from_millis(1)
         ));
-        assert!(schedule.reserve(destination, now + REAPER_RESCAN_COOLDOWN));
+        let later = now + REAPER_RESCAN_COOLDOWN;
+        let other = Path::new("state/other.json");
+        assert!(schedule.reserve(destination, later));
+        assert!(schedule.reserve(other, later));
         schedule.cancel(destination);
-        assert!(schedule.reserve(destination, now + REAPER_RESCAN_COOLDOWN));
+        assert!(schedule.reserve(destination, later));
+        assert!(!schedule.reserve(other, later));
     }
 
     #[test]

@@ -41,7 +41,12 @@ pub(crate) struct CompletionPalette {
     pub(crate) header: Rgb,
     pub(crate) label: Rgb,
     pub(crate) description: Rgb,
+    pub(crate) warning: Rgb,
     pub(crate) emphasis: Rgb,
+    pub(crate) chip_emphasis: Rgb,
+    pub(crate) chip_muted: Rgb,
+    pub(crate) chip_hover_emphasis: Rgb,
+    pub(crate) chip_hover_muted: Rgb,
     pub(crate) selected_label: Rgb,
     pub(crate) selected_description: Rgb,
     pub(crate) selected_emphasis: Rgb,
@@ -60,6 +65,17 @@ pub(crate) fn completion_palette_with_colors(
     colors: &mut chrome::Colors,
 ) -> CompletionPalette {
     let panel_bg = solid_blend(theme.foreground, theme.background, 9);
+    let divider = solid_blend(theme.foreground, panel_bg, 16);
+    let light = !theme.is_dark();
+    let strong_target = chrome::SECONDARY_TEXT_CONTRAST;
+    let secondary_target = if light {
+        strong_target
+    } else {
+        chrome::TEXT_CONTRAST
+    };
+    let muted_chip_target = if light { 4.8 } else { chrome::TEXT_CONTRAST };
+    let label = colors.resolve(theme.foreground, panel_bg, strong_target);
+    let chip_hover = crate::media_transport::hover_fill(divider, label);
     let selection_bg = completion_selection_surface(theme.selection_background, panel_bg, accent);
     // A blended surface is no longer the pair the theme designed its selection
     // foreground for, so fall back to the ordinary text color there.
@@ -68,16 +84,27 @@ pub(crate) fn completion_palette_with_colors(
     } else {
         theme.foreground
     };
+    let secondary_ink = colors.secondary(theme.foreground, panel_bg);
+    let secondary_ink = colors.resolve(secondary_ink, panel_bg, secondary_target);
+    let chip_muted = colors.muted(theme.foreground, divider);
+    let chip_muted = colors.resolve(chip_muted, divider, muted_chip_target);
+    let chip_hover_muted = colors.muted(theme.foreground, chip_hover);
+    let chip_hover_muted = colors.resolve(chip_hover_muted, chip_hover, muted_chip_target);
     CompletionPalette {
         panel_bg,
         border: solid_blend(theme.foreground, theme.background, 30),
-        divider: solid_blend(theme.foreground, panel_bg, 16),
+        divider,
         selection_bg,
         rail: colors.icon(accent, selection_bg),
-        header: colors.muted(theme.foreground, panel_bg),
-        label: colors.text(theme.foreground, panel_bg),
-        description: colors.muted(theme.foreground, panel_bg),
-        emphasis: colors.text(accent, panel_bg),
+        header: secondary_ink,
+        label,
+        description: secondary_ink,
+        warning: colors.resolve(theme.palette[3], panel_bg, secondary_target),
+        emphasis: colors.resolve(accent, panel_bg, strong_target),
+        chip_emphasis: colors.resolve(accent, divider, strong_target),
+        chip_muted,
+        chip_hover_emphasis: colors.resolve(accent, chip_hover, strong_target),
+        chip_hover_muted,
         selected_label: colors.text(selected_fg, selection_bg),
         selected_description: colors.muted(selected_fg, selection_bg),
         selected_emphasis: colors.text(accent, selection_bg),

@@ -818,3 +818,86 @@ fn the_painter_uses_the_swept_helpers() {
     assert_eq!(source.matches("border,1.0,6.0);").count(), 1);
     assert!(!source.contains("{acc}else{border}"));
 }
+
+/// Media viewer/lane toolbar chips, unverified-sender warnings, and inline
+/// agent card text/scrims clear WCAG 2.2 AA contrast in every bundled theme.
+#[test]
+fn media_lane_chips_and_inline_cards_clear_contrast_floors_across_all_themes() {
+    let mut colors = Colors::default();
+    let mut failures = Vec::new();
+    let white = Rgb::new(255, 255, 255);
+    let black = Rgb::new(0, 0, 0);
+    // Dark scrim worst-case composites over pure white and pure black posters in
+    // linear light, matching both the GPU sRGB render target and CPU rasterizer.
+    let card_scrims = [
+        color::over(
+            white,
+            black,
+            f64::from(crate::card_scene::CARD_SCRIM_ALPHA),
+            true,
+        ),
+        color::over(
+            black,
+            black,
+            f64::from(crate::card_scene::CARD_SCRIM_ALPHA),
+            true,
+        ),
+    ];
+    let play_scrims = [
+        color::over(
+            white,
+            black,
+            f64::from(crate::card_scene::PLAY_SCRIM_ALPHA),
+            true,
+        ),
+        color::over(
+            black,
+            black,
+            f64::from(crate::card_scene::PLAY_SCRIM_ALPHA),
+            true,
+        ),
+    ];
+    if let Some(ratio) = shortfall(white, &card_scrims, TEXT_CONTRAST) {
+        failures.push(format!("card scrim text {ratio:.2}:1"));
+    }
+    if let Some(ratio) = shortfall(white, &play_scrims, TEXT_CONTRAST) {
+        failures.push(format!("play scrim glyph {ratio:.2}:1"));
+    }
+    for name in Theme::list() {
+        let theme = Theme::by_name(name);
+        let palette = colors.completion(&theme, theme.accent);
+        let hover = crate::media_transport::hover_fill(palette.divider, palette.label);
+        for (role, ink, bg) in [
+            ("title", palette.label, palette.panel_bg),
+            ("metadata", palette.description, palette.panel_bg),
+            ("header", palette.header, palette.panel_bg),
+            ("unverified sender", palette.warning, palette.panel_bg),
+            ("chip_emphasis rest", palette.chip_emphasis, palette.divider),
+            ("chip_emphasis hover", palette.chip_hover_emphasis, hover),
+        ] {
+            let floor = if !theme.is_dark() && reachable(&[bg], 7.0) {
+                7.0
+            } else {
+                TEXT_CONTRAST
+            };
+            if let Some(ratio) = shortfall(ink, &[bg], floor) {
+                failures.push(format!("{name} {role} {ratio:.2}:1"));
+            }
+        }
+        for (role, ink, bg) in [
+            ("chip_muted rest", palette.chip_muted, palette.divider),
+            ("chip_muted hover", palette.chip_hover_muted, hover),
+        ] {
+            let ratio = color::contrast_ratio(ink, bg);
+            if ratio < TEXT_CONTRAST {
+                failures.push(format!("{name} {role} {ratio:.2}:1"));
+            }
+        }
+        let gutter_muted = colors.muted(theme.foreground, theme.background);
+        let ratio = color::contrast_ratio(gutter_muted, theme.background);
+        if ratio < TEXT_CONTRAST {
+            failures.push(format!("{name} card gutter muted {ratio:.2}:1"));
+        }
+    }
+    report(&failures, "media lane & inline card contrast");
+}

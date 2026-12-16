@@ -216,6 +216,7 @@ fn bench_other_pipelines_1600x1000() {
         uv_origin: [0.0, 0.0],
         uv_size: [1.0, 1.0],
         uv_clamp: [-1.0; 4],
+        opacity: 1.0,
     };
     time("wallpaper image", &mut fb, &|fb| {
         draw_image(

@@ -125,6 +125,7 @@ mod tests {
             include_str!("../tests/golden/external.hex"),
             include_str!("../tests/golden/job.hex"),
             include_str!("../tests/golden/rendered.hex"),
+            include_str!("../tests/golden/animation.hex"),
             include_str!("../tests/golden/failure.hex"),
         ];
         let mut seeds: Vec<Vec<u8>> = Vec::new();
@@ -142,10 +143,117 @@ mod tests {
             height: 1,
             rgba: vec![1; 8],
         };
-        for frame in [
+        #[cfg(windows)]
+        let sample_path = std::path::Path::new(r"C:\tmp\a");
+        #[cfg(not(windows))]
+        let sample_path = std::path::Path::new("/tmp/a");
+        let path_source = crate::Source::user_pull(
+            crate::NativePath::from_path(sample_path).unwrap(),
+            crate::GuiActionWitness::from_explicit_gui_action(),
+        );
+        let parent_frames = [
+            Frame::PlayOpen(crate::PlayOpen {
+                source: path_source.clone(),
+                max_width: 2,
+                max_height: 1,
+                max_fps_milli: 30_000,
+                start_ms: 0,
+                audio: crate::AudioRequest::On,
+            }),
+            Frame::PlayCommand(crate::PlayCommand::Pause),
+            Frame::Pcm(crate::pcm::Message::End {
+                generation: 1,
+                sequence: 0,
+            }),
+            Frame::FileFactsRequest(crate::FileFactsRequest {
+                generation: 1,
+                source: path_source,
+            }),
+        ];
+        for frame in parent_frames {
+            let mut seed = vec![1];
+            seed.extend(wire::encode(&frame, Direction::ParentToWorker).unwrap());
+            seeds.push(seed);
+        }
+        let worker_frames = [
+            Frame::DetectedRendered {
+                kind: crate::MediaKind::Raster,
+                rendered: crate::Rendered {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0; 4],
+                    digest: crate::Digest {
+                        sha256: [0; 32],
+                        path_identity: None,
+                    },
+                    layout: crate::RenderLayout {
+                        source_width: 1.0,
+                        source_height: 1.0,
+                        image_in_target: crate::Crop {
+                            x: 0,
+                            y: 0,
+                            width: 1,
+                            height: 1,
+                        },
+                        result_in_target: crate::Crop {
+                            x: 0,
+                            y: 0,
+                            width: 1,
+                            height: 1,
+                        },
+                    },
+                    exact_source: None,
+                    source_text: Vec::new(),
+                    fence_sources: Vec::new(),
+                    fence_count: 0,
+                    fence_index: None,
+                    uncovered_scripts: Vec::new(),
+                    warnings: Vec::new(),
+                    video: None,
+                    page: None,
+                    animation: Some(crate::Animation::Available),
+                },
+            },
+            Frame::Opened(crate::Opened {
+                info: crate::VideoInfo {
+                    duration_ms: 1000,
+                    width: 2,
+                    height: 1,
+                    rotation: 0,
+                    codec: crate::VideoCodec::H264,
+                    fps_milli: Some(30_000),
+                    has_audio: true,
+                    container: None,
+                },
+                width: 2,
+                height: 1,
+                fps_milli: 30_000,
+                start_ms: 0,
+                audio: crate::AudioStatus::Ready,
+            }),
             Frame::VideoFrame(frame),
             Frame::PlayState(PlayState::Paused),
-        ] {
+            Frame::AudioState(crate::AudioStatus::Unavailable),
+            Frame::Pcm(crate::pcm::Message::Feedback(crate::pcm::Feedback {
+                generation: 1,
+                consumed: 1,
+                played_frame: Some(480),
+                age_us: 1000,
+                done: false,
+                failed: false,
+            })),
+            Frame::FileFactsReply(crate::FileFactsReply {
+                generation: 1,
+                identity: Some(crate::PathIdentity {
+                    size: 42,
+                    mtime_seconds: 1_700_000_000,
+                    mtime_nanos: 0,
+                    dev: 1,
+                    ino: 2,
+                }),
+            }),
+        ];
+        for frame in worker_frames {
             let mut seed = vec![2];
             seed.extend(wire::encode(&frame, Direction::WorkerToParent).unwrap());
             seeds.push(seed);

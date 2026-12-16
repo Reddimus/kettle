@@ -1,6 +1,19 @@
 use super::{Rect4, display_width, fit_single_line_label};
 use kettle_config::Rgb;
 
+/// Live cursor preview shown while editing cursor preferences in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsCursorPreview {
+    pub style: kettle_config::CursorStyle,
+    pub unfocused_style: kettle_config::CursorUnfocusedStyle,
+    pub blink: bool,
+    pub blink_on: bool,
+    /// True when `cursor-unfocused-style` is focused, so the real terminal
+    /// cursor behind Settings previews the unfocused style and the swatch
+    /// highlights the unfocused half.
+    pub preview_unfocused: bool,
+}
+
 /// Resolved settings data. Every consumer uses `settings_layout` for placement.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingsOverlay {
@@ -9,6 +22,7 @@ pub struct SettingsOverlay {
     pub value_cols: usize,
     pub active_category: usize,
     pub background_page: bool,
+    pub cursor_preview: Option<SettingsCursorPreview>,
     pub rows: Vec<SettingsRow>,
     pub focused_row: usize,
     pub title: String,
@@ -1041,7 +1055,7 @@ pub fn settings_layout(
         (
             inner.0 + search_rect.2 + 4.0,
             inner.1,
-            inner.2 - search_rect.2 - 4.0,
+            (inner.2 - search_rect.2 - 4.0).max(0.0),
             control_h,
         )
     } else {
@@ -1701,16 +1715,16 @@ pub(crate) fn settings_text_color(
     // chips are filled with the panel, or a well, moved for the pointer over
     // a choice or Reset.
     let surface = match kind {
-        SettingsTextKind::Value(_)
-            if matches!(row.control, SettingsControl::Value | SettingsControl::Text) =>
-        {
-            palette.well
-        }
         SettingsTextKind::Value(_) if set.hover == Some(SettingsHover::Choice(index)) => {
             settings_pressable(bg)
         }
         SettingsTextKind::Value(_) if !switch && set.hover == Some(SettingsHover::Value(index)) => {
             settings_pressable(palette.well)
+        }
+        SettingsTextKind::Value(_)
+            if matches!(row.control, SettingsControl::Value | SettingsControl::Text) =>
+        {
+            palette.well
         }
         SettingsTextKind::Reset(_) if set.hover == Some(SettingsHover::Reset(index)) => {
             settings_pressable(bg)
@@ -2167,4 +2181,135 @@ pub(crate) fn shape_settings_text(
         *key = current;
     }
     buffer.shape_until_scroll(font_system, false);
+}
+
+/// Geometry of the compact two-cell live cursor preview pill in the Settings
+/// header row, or `None` when no cursor preview is active or the header lacks
+/// spare horizontal room past the title.
+pub fn settings_cursor_preview_rect(
+    set: &SettingsOverlay,
+    layout: &SettingsLayout,
+) -> Option<Rect4> {
+    set.cursor_preview?;
+    if layout.title_rect.3 <= 0.0 {
+        return None;
+    }
+    let scale = layout.scale;
+    let h = layout.title_rect.3.min(layout.line * 1.15 + 4.0 * scale);
+    let cell_w = (layout.text_cw * 1.05).max(8.0 * scale).round();
+    let pad_x = (8.0 * scale).round();
+    let divider_gap = (7.0 * scale).round();
+    let w = (cell_w * 2.0 + pad_x * 4.0 + divider_gap).round();
+    let title_w = display_width(&set.title) as f32 * layout.text_cw * 1.2;
+    if title_w + w + 16.0 * scale > layout.title_rect.2 {
+        return None;
+    }
+    let x = layout.title_rect.0 + layout.title_rect.2 - w;
+    let y = layout.title_rect.1 + (layout.title_rect.3 - h) * 0.5;
+    Some((x, y, w, h))
+}
+
+/// Paint surfaces for the live cursor preview pill: outer terminal-colored
+/// well, center divider, active-half accent bar, focused cursor cell (left),
+/// and unfocused cursor cell (right).
+pub(crate) fn settings_cursor_preview_surfaces(
+    set: &SettingsOverlay,
+    layout: &SettingsLayout,
+    palette: &SettingsColors,
+    theme: &kettle_config::Theme,
+    focus: Rgb,
+    scale: f32,
+) -> Vec<SettingsSurface> {
+    let (Some(preview), Some(rect)) = (
+        set.cursor_preview,
+        settings_cursor_preview_rect(set, layout),
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(6);
+    // Outer well on the real terminal canvas color.
+    out.push(SettingsSurface {
+        rect,
+        fill: theme.background,
+        stroke: palette.control,
+        width: scale,
+        radius: 5.0 * scale,
+    });
+    let mid_x = (rect.0 + rect.2 * 0.5).round();
+    let div_pad = (4.0 * scale).round();
+    out.push(SettingsSurface {
+        rect: (
+            mid_x,
+            rect.1 + div_pad,
+            scale.max(1.0),
+            (rect.3 - 2.0 * div_pad).max(1.0),
+        ),
+        fill: palette.border,
+        stroke: palette.border,
+        width: 0.0,
+        radius: 0.0,
+    });
+    // Accent underline beneath whichever half matches the focused row.
+    let half_w = (rect.2 * 0.5 - 6.0 * scale).max(4.0);
+    let accent_x = if preview.preview_unfocused {
+        mid_x + 3.0 * scale
+    } else {
+        rect.0 + 3.0 * scale
+    };
+    let bar_h = (2.0 * scale).max(1.0);
+    out.push(SettingsSurface {
+        rect: (accent_x, rect.1 + rect.3 - bar_h - scale, half_w, bar_h),
+        fill: focus,
+        stroke: focus,
+        width: 0.0,
+        radius: 0.5 * scale,
+    });
+
+    let cell_w = (layout.text_cw * 1.05).max(8.0 * scale).round();
+    let cell_h = (layout.line * 0.82)
+        .max(10.0 * scale)
+        .min((rect.3 - 8.0 * scale).max(6.0 * scale))
+        .round();
+    let cell_y = (rect.1 + (rect.3 - bar_h - cell_h) * 0.5).round();
+    let left_x = (rect.0 + (rect.2 * 0.5 - cell_w) * 0.5).round();
+    let right_x = (mid_x + (rect.2 * 0.5 - cell_w) * 0.5).round();
+    let cursor_color = theme.cursor;
+    let stroke_t = (2.0 * scale).max(1.0);
+
+    let push_shape = |out: &mut Vec<SettingsSurface>, x: f32, style: kettle_config::CursorStyle| {
+        let shape_rect = match style {
+            kettle_config::CursorStyle::Block => (x, cell_y, cell_w, cell_h),
+            kettle_config::CursorStyle::Bar => (x, cell_y, stroke_t, cell_h),
+            kettle_config::CursorStyle::Underline => {
+                (x, cell_y + cell_h - stroke_t, cell_w, stroke_t)
+            }
+        };
+        out.push(SettingsSurface {
+            rect: shape_rect,
+            fill: cursor_color,
+            stroke: cursor_color,
+            width: 0.0,
+            radius: 0.5 * scale,
+        });
+    };
+
+    if !preview.blink || preview.blink_on {
+        push_shape(&mut out, left_x, preview.style);
+    }
+    match preview.unfocused_style {
+        kettle_config::CursorUnfocusedStyle::Hollow => {
+            out.push(SettingsSurface {
+                rect: (right_x, cell_y, cell_w, cell_h),
+                fill: theme.background,
+                stroke: cursor_color,
+                width: (1.5 * scale).max(1.0),
+                radius: 0.5 * scale,
+            });
+        }
+        kettle_config::CursorUnfocusedStyle::Unchanged => {
+            push_shape(&mut out, right_x, preview.style);
+        }
+        kettle_config::CursorUnfocusedStyle::Hidden => {}
+    }
+    out
 }

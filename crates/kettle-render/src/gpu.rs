@@ -395,6 +395,7 @@ struct RendererLayers {
     cursor_glyph_renderer: TextRenderer,
     card_text_renderer: TextRenderer,
     lane_text_renderer: TextRenderer,
+    viewer_text_renderer: TextRenderer,
     pane_bases: QuadLayer,
     quads: QuadLayer,
     pane_dimming: QuadLayer,
@@ -404,6 +405,7 @@ struct RendererLayers {
     ime_quads: QuadLayer,
     card_base: QuadLayer,
     lane_quads: QuadLayer,
+    viewer_quads: QuadLayer,
     card_cursors: QuadLayer,
     card_decoration: QuadLayer,
     pane_outlines: OutlineLayer,
@@ -921,6 +923,8 @@ impl Renderer {
         let card_base = shared.quads.blend(&device);
         let lane_quads = shared.quads.blend(&device);
         let lane_text_renderer = TextRenderer::new(&mut atlas, handle);
+        let viewer_quads = shared.quads.blend(&device);
+        let viewer_text_renderer = TextRenderer::new(&mut atlas, handle);
         let card_cursors = shared.quads.blend(&device);
         let card_decoration = shared.quads.blend(&device);
         let presentation = presentation_build.join();
@@ -965,6 +969,7 @@ impl Renderer {
             cursor_glyph_renderer,
             card_text_renderer,
             lane_text_renderer,
+            viewer_text_renderer,
             pane_bases: QuadLayer::Gpu(pane_bases),
             quads: QuadLayer::Gpu(quads),
             pane_dimming: QuadLayer::Gpu(pane_dimming),
@@ -974,6 +979,7 @@ impl Renderer {
             ime_quads: QuadLayer::Gpu(ime_quads),
             card_base: QuadLayer::Gpu(card_base),
             lane_quads: QuadLayer::Gpu(lane_quads),
+            viewer_quads: QuadLayer::Gpu(viewer_quads),
             card_cursors: QuadLayer::Gpu(card_cursors),
             card_decoration: QuadLayer::Gpu(card_decoration),
             pane_outlines: OutlineLayer::Gpu(pane_outlines),
@@ -1057,7 +1063,8 @@ impl Renderer {
         let mut text = || TextRenderer::new(&mut atlas, handle);
         let (text_renderer, ime_text_renderer, menu_text_renderer) = (text(), text(), text());
         let (confirmation_text_renderer, cursor_glyph_renderer) = (text(), text());
-        let (card_text_renderer, lane_text_renderer) = (text(), text());
+        let (card_text_renderer, lane_text_renderer, viewer_text_renderer) =
+            (text(), text(), text());
         // The graphics budget is charged in the GPU constructor's order.
         let image_layer = |max_instances: usize, what: &str| {
             CpuImageLayer::new(graphics_budget.clone(), max_instances)
@@ -1080,6 +1087,7 @@ impl Renderer {
             cursor_glyph_renderer,
             card_text_renderer,
             lane_text_renderer,
+            viewer_text_renderer,
             pane_bases: QuadLayer::cpu_replace(),
             quads: QuadLayer::cpu_blend(),
             pane_dimming: QuadLayer::cpu_blend(),
@@ -1089,6 +1097,7 @@ impl Renderer {
             ime_quads: QuadLayer::cpu_blend(),
             card_base: QuadLayer::cpu_blend(),
             lane_quads: QuadLayer::cpu_blend(),
+            viewer_quads: QuadLayer::cpu_blend(),
             card_cursors: QuadLayer::cpu_blend(),
             card_decoration: QuadLayer::cpu_blend(),
             pane_outlines: OutlineLayer::Cpu(Vec::new()),
@@ -1149,6 +1158,7 @@ impl Renderer {
             cursor_glyph_renderer,
             card_text_renderer,
             lane_text_renderer,
+            viewer_text_renderer,
             pane_bases,
             quads,
             pane_dimming,
@@ -1158,6 +1168,7 @@ impl Renderer {
             ime_quads,
             card_base,
             lane_quads,
+            viewer_quads,
             card_cursors,
             card_decoration,
             pane_outlines,
@@ -1221,14 +1232,6 @@ impl Renderer {
         media_receipt_dismiss_buffer.set_wrap(Wrap::None);
         media_receipt_dismiss_buffer.set_text(
             "×",
-            &Attrs::new().weight(Weight::BOLD),
-            Shaping::Advanced,
-            None,
-        );
-        let mut media_receipt_badge_buffer = TextBuffer::new(&mut font_system, metrics);
-        media_receipt_badge_buffer.set_wrap(Wrap::None);
-        media_receipt_badge_buffer.set_text(
-            "▶",
             &Attrs::new().weight(Weight::BOLD),
             Shaping::Advanced,
             None,
@@ -1357,7 +1360,6 @@ impl Renderer {
             media_receipt_detail_buffer,
             media_receipt_detail_text: String::new(),
             media_receipt_dismiss_buffer,
-            media_receipt_badge_buffer,
             tabbar_buffer,
             new_tab_arrow_buffer,
             tab_tooltip_buffer,
@@ -1394,7 +1396,10 @@ impl Renderer {
             menu_swatch_surfaces,
             menu_level_draws: Vec::new(),
             menu_level_text: Vec::new(),
+            card_surface_count: 0,
             transport_surface_count: 0,
+            viewer_bg_surface_count: 0,
+            viewer_transport_surface_count: 0,
             settings_surface_count: 0,
             confirmation_text_renderer,
             confirmation_text,
@@ -1407,9 +1412,14 @@ impl Renderer {
             card_posters: None,
             lane_quads,
             lane_img: None,
+            animation_slots: Vec::new(),
             lane_text_renderer,
             lane_texts: std::collections::HashMap::new(),
             lane_labels_prepared: false,
+            viewer_quads,
+            viewer_img: None,
+            viewer_text_renderer,
+            viewer_labels_prepared: false,
             card_image_shared,
             card_frames: Vec::new(),
             card_scene: card_scene::CardScene::default(),

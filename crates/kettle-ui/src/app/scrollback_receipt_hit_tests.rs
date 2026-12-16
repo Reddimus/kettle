@@ -208,6 +208,7 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
         completion: None,
         cell: (8.0, 16.0),
         text_cell: (8.0, 16.0),
+        scale: 1.0,
     }
 }
 
@@ -215,11 +216,11 @@ fn placement(height: f32, expanded: bool, notice: Option<Rect4>) -> MediaPasteRe
 fn scrollback_receipt_hit_expanded_notice_preserves_receipt_recipient() {
     let mut fixture = Fixture::new(1);
     let stale = placement(192.0, true, None).geometry().unwrap();
-    assert_eq!(stale.rect, (448.0, 8.0, 336.0, 112.0));
+    assert_eq!(stale.rect, (416.0, 8.0, 368.0, 112.0));
     let receipt = placement(192.0, true, Some((0.0, 0.0, 800.0, 192.0)));
     assert_eq!(receipt.notices[0].geometry.rect, (0.0, 0.0, 800.0, 56.0));
     let displayed = receipt.geometry().unwrap();
-    assert_eq!(displayed.rect, (448.0, 64.0, 336.0, 112.0));
+    assert_eq!(displayed.rect, (416.0, 64.0, 368.0, 112.0));
     let point = (740.0, 170.0);
     assert_eq!(
         displayed.hit_test(point.0, point.1),

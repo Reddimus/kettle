@@ -15,7 +15,7 @@ body:
     attributes:
       label: kettle version
       description: Output of `kettle --version` (includes the git SHA on git checkouts).
-      placeholder: "kettle 6.0.0"
+      placeholder: "kettle 6.2.0"
     validations:
       required: true
 
