@@ -4361,7 +4361,8 @@ function Assert-KettleNoPendingUpdate {
         throw (
             'An unfinished Kettle update prevents replacing installed files. ' +
             'Start the installed Kettle to finish updating, close it, then retry. ' +
-            'If recovery fails, run the saved install.ps1 -Uninstall before reinstalling.'
+            'If recovery fails, leave this folder intact. From a verified ZIP, ' +
+            'use -Prefix to install a separate copy in a new folder named kettle.'
         )
     }
 }
