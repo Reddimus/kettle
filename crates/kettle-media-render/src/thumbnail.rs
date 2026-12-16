@@ -287,24 +287,8 @@ mod tests {
         let mut bytes = PNG_SIGNATURE.to_vec();
         bytes.extend_from_slice(&13_u32.to_be_bytes());
         bytes.extend_from_slice(&ihdr);
-        bytes.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        bytes.extend_from_slice(&crate::container::crc32(&ihdr).to_be_bytes());
         bytes
-    }
-
-    /// The CRC-32 a PNG chunk carries (ISO 3309), bit by bit.
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc = u32::MAX;
-        for &byte in bytes {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 {
-                    (crc >> 1) ^ 0xedb8_8320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        !crc
     }
 
     /// A recorded `Thumb::MTime` is the video's time in whole seconds, or

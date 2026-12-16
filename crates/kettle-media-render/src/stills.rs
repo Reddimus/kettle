@@ -303,6 +303,7 @@ pub fn compose(
         fence_index: None,
         uncovered_scripts: Vec::new(),
         warnings: Vec::new(),
+        animation: None,
         video: Some(VideoStillsResult {
             info,
             samples: frames.iter().map(|frame| frame.sample).collect(),

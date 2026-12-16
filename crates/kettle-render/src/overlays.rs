@@ -1310,7 +1310,7 @@ fn media_paste_receipt_geometry_avoiding(
         }
         rect
     };
-    let expanded_w = (cw * 42.0).min(width - inset_x * 2.0);
+    let expanded_w = (cw * 46.0).min(width - inset_x * 2.0);
     let pad = (cw * 0.75).round().max(6.0);
     let detail_lines = if receipt.remote { 4.0 } else { 2.0 };
     let text_height = pad * 2.0 + text_line_height * (1.8 + detail_lines);

@@ -1697,9 +1697,12 @@ impl App {
                     && !self.window_close_pending(window)
                     && let Some(ws) = self.windows.get(&window)
                 {
-                    if self.settings_accepts_background_drop(ws) {
-                        self.wayland_file_drops
-                            .insert(id, (window, WaylandDropKind::BackgroundSettings));
+                    if settings_accepts_background_drop(ws) {
+                        let generation = self.background_edit.begin(window, &self.config_path);
+                        self.wayland_file_drops.insert(
+                            id,
+                            (window, WaylandDropKind::BackgroundSettings(generation)),
+                        );
                     } else if !self.any_modal_open(ws) && ws.mux.active_focus().is_some() {
                         let target = WaylandDropTarget::capture(ws, self.broadcast_recipients(ws));
                         self.wayland_file_drops
@@ -1717,8 +1720,10 @@ impl App {
                     !self.quit_requested
                         && !self.window_close_pending(*seq)
                         && self.windows.get(seq).is_some_and(|ws| match kind {
-                            WaylandDropKind::BackgroundSettings => {
-                                self.settings_accepts_background_drop(ws)
+                            WaylandDropKind::BackgroundSettings(generation) => {
+                                self.background_edit
+                                    .current(*seq, *generation, &self.config_path)
+                                    && settings_accepts_background_drop(ws)
                             }
                             WaylandDropKind::Pane(target) => {
                                 !self.any_modal_open(ws)
@@ -1753,9 +1758,9 @@ impl App {
                 };
                 if let Some(mut ws) = self.windows.remove(&seq) {
                     match kind {
-                        WaylandDropKind::BackgroundSettings => {
+                        WaylandDropKind::BackgroundSettings(_) => {
                             if let Some(path) = paths.into_iter().next() {
-                                self.apply_background_image_drop(&mut ws, path);
+                                self.check_background_image(&mut ws, path, true);
                             }
                         }
                         WaylandDropKind::Pane(_) => {
@@ -2620,7 +2625,7 @@ const DEMOTION_TRAVEL_PX: f64 = 24.0;
 #[cfg(target_os = "linux")]
 pub(super) enum WaylandDropKind {
     Pane(WaylandDropTarget),
-    BackgroundSettings,
+    BackgroundSettings(u64),
 }
 
 #[cfg(any(target_os = "linux", test))]

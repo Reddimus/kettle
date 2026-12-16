@@ -145,7 +145,7 @@ impl App {
     /// Either action, on zoom-*out*, restores the font from
     /// `scaled_zoom_prev_font_size` and clears it if a scaled-zoom baseline is
     /// pending, so the pairing never desyncs whichever action toggled the flag.
-    fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
+    pub(super) fn toggle_zoom_with_scale(&mut self, ws: &mut WindowState, scale: Option<f32>) {
         ws.mux.toggle_zoom();
         let now_zoomed = ws.mux.is_zoomed();
         if let Some(r) = ws.renderer.as_mut() {
@@ -998,6 +998,7 @@ impl App {
                 }
             }
             Action::SelectAll => {
+                self.finish_selection_gesture(ws);
                 let mut selected = false;
                 if let Some(p) = ws.mux.focused()
                     && let Ok(mut t) = p.term.term.lock()
@@ -1010,6 +1011,7 @@ impl App {
                 }
             }
             Action::SelectToTop | Action::SelectToBottom => {
+                self.finish_selection_gesture(ws);
                 // Extend the selection to the first line / last cell of the
                 // buffer (the AskUbuntu "select all in terminator" gesture,
                 // Shift+Home / Shift+End), then scroll to reveal the new extent.
@@ -1293,38 +1295,7 @@ impl App {
                     );
                 }
             }
-            Action::ToggleLightDark => {
-                if let Some(next) = pick_light_dark_target(
-                    &self.cfg.theme_name,
-                    &self.cfg.light_theme,
-                    &self.cfg.dark_theme,
-                ) {
-                    let (key, value) = toggle_light_dark_pref(&self.cfg, &next);
-                    self.set_runtime_theme_name(ws, &next);
-                    if self.persist_pref(key, value) {
-                        if key == "theme-mode" {
-                            self.cfg.theme_mode = if value == "light" {
-                                kettle_config::ThemeMode::Light
-                            } else {
-                                kettle_config::ThemeMode::Dark
-                            };
-                        }
-                    } else {
-                        // Config-governed; notify on failure.
-                        fire_notify(
-                            self.ui_text
-                                .text(kettle_i18n::Text::NotifyTitleThemeNotSaved),
-                            self.ui_text.text(kettle_i18n::Text::NotifyBodyNotSaved),
-                        );
-                    }
-                } else {
-                    log::warn!(
-                        "toggle-light-dark: needs both light-theme and dark-theme in config (current: light={:?} dark={:?})",
-                        self.cfg.light_theme,
-                        self.cfg.dark_theme,
-                    );
-                }
-            }
+            Action::ToggleLightDark => self.toggle_light_dark(ws),
             Action::ToggleSessionLog => {
                 // Terminator parity (`plugins/logger.py`):
                 // toggle the focused pane's session log. This arm computes the
@@ -1439,7 +1410,7 @@ impl App {
                     }
                 }
             }
-            Action::ReloadConfig => self.reload_config(ws),
+            Action::ReloadConfig => self.reload_config_and_background(ws),
             // Terminator's `move_tab` wraps at both ends of the bar; the drag
             // path clamps instead. See `Mux::nudge_active_tab`.
             Action::MoveTabLeft | Action::MoveTabRight => {

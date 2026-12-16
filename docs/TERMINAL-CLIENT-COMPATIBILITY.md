@@ -145,6 +145,9 @@ region, images wholly contained by the page margins move with text and crop
 their destination/source range at an edge; images already crossing a margin
 stay fixed, matching the Kitty graphics protocol.
 
+Sixel reserves whole rows for the following text and draws the raster at
+its pixel size, including partial cells at the right and bottom edges.
+
 For iTerm2 `OSC 1337;File=` with `inline=1`, `width` and `height` accept
 positive 32-bit unsigned integers in cells (`8`), pixels (`65px`), or percent of that
 pane axis (`50%`, capped at 100%). An omitted axis or `auto` follows the
@@ -158,6 +161,7 @@ column on the row below the reserved box. The renderer draws fractional cells
 from the original image pixels. Invalid or zero dimensions discard the placement.
 [iTerm2 inline image protocol](https://iterm2.com/documentation-images.html)
 
+Direct Kitty graphics uploads accept Base64 with or without final padding.
 Kitty transmission (`a=t`, `a=T`) and placement (`a=p`) commands with a
 nonzero image id (`i`) or image number (`I`) receive one completion reply.
 Transmit-only success means the image was stored; display success follows actual

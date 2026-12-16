@@ -9,7 +9,7 @@ fn image(width: u32, height: u32) -> ImageData {
         .expect("test image")
 }
 
-fn close(actual: f32, expected: f32) {
+fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
 }
 
@@ -106,6 +106,24 @@ fn one_axis_auto_uses_aspect_ratio_and_keeps_effective_bounds_distinct() {
 }
 
 #[test]
+fn fractional_cells_keep_exact_kitty_edges() {
+    let grid = PtyGeometry::new(3, 3, 22, 22);
+    let img = image(20, 20);
+    for (columns, rows) in [(0, 0), (3, 0), (0, 3)] {
+        let params = PlacementParams {
+            columns,
+            rows,
+            cell_x_offset: 2,
+            cell_y_offset: 2,
+            ..PlacementParams::default()
+        };
+        let p = resolve_kitty_placement(&img, params, grid).unwrap();
+        assert_eq!(p.x_offset_cells + p.display_cols, 3.0);
+        assert_eq!(p.y_offset_cells + p.display_rows, 3.0);
+    }
+}
+
+#[test]
 fn natural_size_recomputes_after_a_monitor_pixel_geometry_change() {
     let img = image(96, 40);
     let params = PlacementParams::default();
@@ -150,8 +168,9 @@ fn cropped_natural_size_recomputes_without_restoring_discarded_source_rows() {
     let initial =
         resolve_kitty_placement(&img, params, PtyGeometry::new(100, 40, 960, 800)).unwrap();
     let crop = ImageSourceCrop {
-        top: 0.5,
-        bottom: 1.0,
+        top: 1.0,
+        height: 1.0,
+        bottom: 0.0,
     };
     let mut placements = vec![Placement {
         abs_line: 77,
@@ -161,7 +180,7 @@ fn cropped_natural_size_recomputes_without_restoring_discarded_source_rows() {
         x_offset_cells: initial.x_offset_cells,
         y_offset_cells: 0.0,
         display_cols: initial.display_cols,
-        display_rows: initial.display_rows * (crop.bottom - crop.top),
+        display_rows: crop.height,
         img,
         source_rect: initial.source_rect,
         source_crop: Some(crop),
@@ -198,8 +217,9 @@ fn cropped_one_axis_auto_recomputes_width_but_preserves_scrolled_y_offset() {
     let initial =
         resolve_kitty_placement(&img, params, PtyGeometry::new(100, 40, 1000, 800)).unwrap();
     let crop = ImageSourceCrop {
-        top: 0.2,
-        bottom: 0.6,
+        top: 0.2 * initial.display_rows,
+        height: 0.4 * initial.display_rows,
+        bottom: 0.4 * initial.display_rows,
     };
     let preserved_y_offset = 0.125;
     let mut placements = vec![Placement {
@@ -210,7 +230,7 @@ fn cropped_one_axis_auto_recomputes_width_but_preserves_scrolled_y_offset() {
         x_offset_cells: initial.x_offset_cells,
         y_offset_cells: preserved_y_offset,
         display_cols: initial.display_cols,
-        display_rows: initial.display_rows * (crop.bottom - crop.top),
+        display_rows: crop.height,
         img,
         source_rect: initial.source_rect,
         source_crop: Some(crop),
@@ -258,12 +278,12 @@ fn offsets_are_bounded_and_cursor_policy_uses_effective_cells() {
     assert_eq!(resolved.cell_cols, 11);
 
     assert_eq!(
-        kitty_cursor_movement(PlacementParams::default(), 5, 3).as_deref(),
-        Some("\x1b[5C\x1b[2B")
+        kitty_cursor_movement(PlacementParams::default(), 5, 3),
+        Some((5, 2))
     );
     assert_eq!(
-        kitty_cursor_movement(PlacementParams::default(), 5, 1).as_deref(),
-        Some("\x1b[5C")
+        kitty_cursor_movement(PlacementParams::default(), 5, 1),
+        Some((5, 0))
     );
     assert_eq!(
         kitty_cursor_movement(

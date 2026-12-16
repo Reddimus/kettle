@@ -18,6 +18,102 @@ pub(super) fn capture_global_hotkey(
     crate::settings::capture_hotkey(to_kkey(key), to_mods(physical_mods))
 }
 
+// All windows write to the same active profile. A later choice supersedes
+// a pending dialog, Wayland transfer or file check in any window.
+#[derive(Default)]
+pub(super) struct BackgroundEdit {
+    generation: u64,
+    target: Option<(u64, Option<std::path::PathBuf>)>,
+}
+
+impl BackgroundEdit {
+    pub(super) fn begin(&mut self, window: u64, profile: &Option<std::path::PathBuf>) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.target = Some((window, profile.clone()));
+        self.generation
+    }
+
+    pub(super) fn current(
+        &self,
+        window: u64,
+        generation: u64,
+        profile: &Option<std::path::PathBuf>,
+    ) -> bool {
+        self.generation == generation
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|(owner, path)| *owner == window && path == profile)
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        window: u64,
+        generation: u64,
+        profile: &Option<std::path::PathBuf>,
+    ) -> bool {
+        if !self.current(window, generation, profile) {
+            return false;
+        }
+        self.target = None;
+        true
+    }
+
+    pub(super) fn cancel_path_check(&mut self, ws: &WindowState) {
+        if ws
+            .settings_text_edit
+            .as_ref()
+            .is_some_and(|edit| edit.key == "background-image")
+        {
+            self.cancel(ws.seq);
+        }
+    }
+
+    pub(super) fn cancel_all(&mut self) {
+        self.target = None;
+    }
+
+    pub(super) fn cancel(&mut self, window: u64) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == window)
+        {
+            self.target = None;
+        }
+    }
+}
+
+pub(super) fn settings_accepts_background_drop(ws: &WindowState) -> bool {
+    if ws.confirm_dialog.is_some() || ws.theme_picker_input.is_some() || ws.context_menu.is_some() {
+        return false;
+    }
+    if let Some(edit) = &ws.settings_text_edit {
+        return edit.key == "background-image";
+    }
+    ws.settings_nav.as_ref().is_some_and(|nav| {
+        nav.filter_query().is_empty()
+            && crate::settings::categories(&[], &[])
+                .get(nav.category)
+                .is_some_and(|cat| cat.name == kettle_i18n::Text::SettingsCategoryBackground)
+    })
+}
+
+pub(super) fn background_image_focused(
+    ws: &WindowState,
+    cats: &[crate::settings::Category],
+    cfg: &Config,
+    tr: &kettle_i18n::Translator,
+) -> bool {
+    settings_hover_shows(ws)
+        && ws.settings_nav.as_ref().is_some_and(|nav| {
+            !nav.search_focused
+                && nav
+                    .focused_result(cats, &nav.visible_fields_for(cats, cfg, tr))
+                    .is_some_and(|(_, field)| field.key == "background-image")
+        })
+}
+
 pub(super) fn begin_settings_text_edit(
     key: &'static str,
     cur: &str,
@@ -135,6 +231,9 @@ impl App {
             return false;
         };
         let consumed = dispatch_modal_press(ws, kind, inside, button);
+        if !inside && matches!(kind, ModalKind::Settings | ModalKind::SettingsCapture) {
+            self.cancel_background_file_picker(ws);
+        }
         if kind == ModalKind::Theme && !inside {
             self.sync_theme_preview(ws);
         }
@@ -525,9 +624,10 @@ impl App {
     }
 
     /// What follows an edit of a modal field whose text was `before`.
-    fn modal_edited(&mut self, ws: &mut WindowState, before: &str) {
+    pub(super) fn modal_edited(&mut self, ws: &mut WindowState, before: &str) {
         let changed = modal_editor(ws).is_some_and(|editor| editor.text() != before);
         if changed {
+            self.background_edit.cancel_path_check(ws);
             reset_modal_results(ws);
             if ws.global_search_input.is_some() {
                 self.refresh_global_search_hits(ws);
@@ -1296,6 +1396,7 @@ impl App {
                 {
                     return true;
                 }
+                self.background_edit.cancel_path_check(ws);
                 ws.settings_text_edit = None;
                 if let Some(nav) = ws.settings_nav.as_mut() {
                     nav.capturing = false;
@@ -1394,6 +1495,7 @@ impl App {
                 if !is_click {
                     return false; // let a stray wheel fall through to the swallow
                 }
+                self.cancel_background_file_picker(ws);
                 ws.settings_nav = None;
             }
             kettle_render::SettingsHit::Inert => {
@@ -2230,6 +2332,7 @@ impl App {
     ) {
         let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
         if cats.is_empty() {
+            self.cancel_background_file_picker(ws);
             ws.settings_nav = None;
             return;
         }
@@ -2391,6 +2494,7 @@ impl App {
         };
         match command {
             Some(RowCommand::Close) => {
+                self.cancel_background_file_picker(ws);
                 ws.settings_nav = None;
                 self.reset_blink_phase(ws);
             }
@@ -2648,12 +2752,16 @@ impl App {
         fld: usize,
     ) {
         let field = &cats[cat].fields[fld];
-        if field.key == "quick-terminal-hotkey" && self.quick_portal_action(ws, true) {
-            return;
-        }
         if crate::settings::field_disabled(&self.cfg, field.key)
             || crate::settings::holds_default(&self.cfg, field)
         {
+            return;
+        }
+        if matches!(field.key, "background-image" | "background-type") {
+            self.cancel_background_file_picker(ws);
+            self.background_edit.cancel_all();
+        }
+        if field.key == "quick-terminal-hotkey" && self.quick_portal_action(ws, true) {
             return;
         }
         if let Some(action) = crate::settings::keybind_action(field) {
@@ -2831,6 +2939,10 @@ impl App {
     /// Persist `new_val` for `key_str` from Settings, with the companion keys
     /// and restart notes some settings need, then reload.
     fn settings_store(&mut self, ws: &mut WindowState, key_str: &str, new_val: String) {
+        if matches!(key_str, "background-type" | "background-image") {
+            self.cancel_background_file_picker(ws);
+            self.background_edit.cancel_all();
+        }
         // Freezing the active palette must survive a reload, including a config
         // that still has a different fixed theme from before system following.
         if key_str == "theme-mode"
@@ -2931,7 +3043,11 @@ impl App {
     /// row, pre-filled with the current config value.
     pub(super) fn open_settings_text_edit(&mut self, ws: &mut WindowState, key: &'static str) {
         let cur = match key {
-            "background-image" => self.cfg.background_image.clone(),
+            "background-image" => {
+                self.cancel_background_file_picker(ws);
+                self.background_edit.cancel_all();
+                self.cfg.background_image.clone()
+            }
             _ => String::new(),
         };
         ws.settings_text_edit = begin_settings_text_edit(key, &cur);
@@ -2947,8 +3063,7 @@ impl App {
         if ws.bg_file_picker.is_some() {
             return;
         }
-        ws.bg_file_picker_gen = ws.bg_file_picker_gen.wrapping_add(1);
-        let generation = ws.bg_file_picker_gen;
+        let generation = self.background_edit.begin(ws.seq, &self.config_path);
         let request = crate::file_dialog::FilePickerRequest {
             title: self
                 .ui_text
@@ -2987,6 +3102,11 @@ impl App {
     /// Cancel an active native file picker for `ws` and release any Wayland
     /// exported parent handle.
     pub(super) fn cancel_background_file_picker(&mut self, ws: &mut WindowState) {
+        self.background_edit.cancel(ws.seq);
+        self.release_background_file_picker(ws);
+    }
+
+    fn release_background_file_picker(&mut self, ws: &mut WindowState) {
         if let Some(mut active) = ws.bg_file_picker.take() {
             active.cancel();
             #[cfg(target_os = "linux")]
@@ -2995,7 +3115,7 @@ impl App {
             {
                 bridge.unexport_parent(id);
             }
-            ws.bg_file_picker_gen = ws.bg_file_picker_gen.wrapping_add(1);
+            ws.accessibility_pending = true;
         }
     }
 
@@ -3013,76 +3133,82 @@ impl App {
         {
             return;
         }
-        if let Some(mut active) = ws.bg_file_picker.take() {
-            #[cfg(target_os = "linux")]
-            if let Some(id) = active.wayland_export_id.take()
-                && let Some(bridge) = self.wayland.as_mut()
-            {
-                bridge.unexport_parent(id);
-            }
-            let _ = &mut active;
+        // A Wayland drop can supersede the dialog before its paths arrive.
+        self.release_background_file_picker(ws);
+        if let Some(w) = &ws.window {
+            w.request_redraw();
+        }
+        if !self
+            .background_edit
+            .finish(ws.seq, generation, &self.config_path)
+            || ws.settings_nav.is_none()
+            || crate::settings::field_disabled(&self.cfg, "background-image")
+        {
+            return;
         }
         match result {
             crate::file_dialog::FilePickerResult::Selected(path) => {
-                self.apply_picked_background_image(ws, &path, false);
+                self.check_background_image(ws, path, false);
             }
             crate::file_dialog::FilePickerResult::Cancelled => {}
             crate::file_dialog::FilePickerResult::Unavailable => {
-                if ws.settings_nav.is_some()
-                    && !crate::settings::field_disabled(&self.cfg, "background-image")
-                {
+                let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
+                if background_image_focused(ws, &cats, &self.cfg, &self.ui_text) {
                     self.open_settings_text_edit(ws, "background-image");
                 }
             }
         }
-        ws.accessibility_pending = true;
-        if let Some(w) = &ws.window {
-            w.request_redraw();
-        }
     }
 
-    /// Whether `ws` currently has Settings open on the Background category (or
-    /// the inline background-image editor), where dropping an image file sets
-    /// the wallpaper instead of dropping into a terminal.
-    pub(super) fn settings_accepts_background_drop(&self, ws: &WindowState) -> bool {
-        if ws.confirm_dialog.is_some()
-            || ws.theme_picker_input.is_some()
-            || ws.context_menu.is_some()
-        {
-            return false;
-        }
-        if ws
-            .settings_text_edit
-            .as_ref()
-            .is_some_and(|e| e.key == "background-image")
-        {
-            return true;
-        }
-        let Some(nav) = ws.settings_nav.as_ref() else {
-            return false;
-        };
-        let cats = crate::settings::categories(&self.gpu_choices, &self.font_choices);
-        cats.get(nav.category)
-            .is_some_and(|cat| cat.name == kettle_i18n::Text::SettingsCategoryBackground)
-    }
-
-    /// Apply a file dropped onto Settings > Background (switching
-    /// `background-type` to `image` if needed).
-    pub(super) fn apply_background_image_drop(
+    pub(super) fn check_background_image(
         &mut self,
         ws: &mut WindowState,
         path: std::path::PathBuf,
+        from_drop: bool,
     ) {
-        self.apply_picked_background_image(ws, &path, true);
+        // A network volume can block metadata indefinitely.
+        static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        self.cancel_background_file_picker(ws);
+        let window_seq = ws.seq;
+        let generation = self.background_edit.begin(window_seq, &self.config_path);
+        let proxy = self.proxy.clone();
+        if let Some(slot) = take_opener_slot(&CHECKS, 4)
+            && std::thread::Builder::new()
+                .name("kettle-background-file".into())
+                .spawn(move || {
+                    let _slot = slot;
+                    let stored = crate::file_dialog::validate_picked_path(&path).ok();
+                    let _ = proxy.send_event(UserEvent::BackgroundImageChecked {
+                        window_seq,
+                        generation,
+                        stored,
+                        from_drop,
+                    });
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.finish_background_image_check(ws, generation, None, from_drop);
     }
 
-    fn apply_picked_background_image(
+    pub(super) fn finish_background_image_check(
         &mut self,
         ws: &mut WindowState,
-        path: &std::path::Path,
-        enable_image_mode: bool,
+        generation: u64,
+        stored: Option<String>,
+        from_drop: bool,
     ) {
-        let Ok(stored) = crate::file_dialog::validate_picked_path(path) else {
+        if !self
+            .background_edit
+            .finish(ws.seq, generation, &self.config_path)
+            || ws.settings_nav.is_none()
+            || (from_drop && !settings_accepts_background_drop(ws))
+            || (!from_drop && crate::settings::field_disabled(&self.cfg, "background-image"))
+        {
+            return;
+        }
+        let Some(stored) = stored else {
             fire_notify(
                 self.ui_text
                     .text(kettle_i18n::Text::NotifyTitleBackgroundImageRejected),
@@ -3091,8 +3217,7 @@ impl App {
             );
             return;
         };
-        let saved = if enable_image_mode
-            && self.cfg.background_type != kettle_config::BackgroundType::Image
+        let saved = if from_drop && self.cfg.background_type != kettle_config::BackgroundType::Image
         {
             self.persist_prefs(&[("background-type", "image"), ("background-image", &stored)])
         } else {
@@ -3108,7 +3233,7 @@ impl App {
             return;
         }
         ws.settings_text_edit = None;
-        self.reload_config(ws);
+        self.reload_config_and_background(ws);
     }
 
     /// Keyboard routing while the settings inline text prompt is open.
@@ -3119,6 +3244,7 @@ impl App {
         key: &Key,
         text: Option<&str>,
     ) {
+        self.background_edit.cancel_path_check(ws);
         if self.modal_editor_key(ws, key) {
             return;
         }
@@ -3141,8 +3267,14 @@ impl App {
                         );
                         return;
                     }
+                    let background = e.key == "background-image";
                     ws.settings_text_edit = None;
-                    self.reload_config(ws);
+                    if background {
+                        self.background_edit.cancel_all();
+                        self.reload_config_and_background(ws);
+                    } else {
+                        self.reload_config(ws);
+                    }
                 }
             }
             _ => {
@@ -3207,56 +3339,31 @@ impl App {
         hit: crate::window_state::GlobalSearchHit,
         query: String,
     ) {
-        ws.global_search_input = None;
-        ws.global_search_hits.clear();
-        ws.global_search_query.clear();
-        let unzoom_target = ws
-            .mux
-            .tabs
-            .iter()
-            .find(|tab| tab.root.leaf_ids().contains(&hit.pane_id))
-            .is_some_and(|tab| tab.zoomed && tab.focus != hit.pane_id);
-        if !ws.mux.focus_pane(hit.pane_id) {
+        let pre = self.focus_key(ws);
+        let Some(hidden) = focus_global_search_hit(&mut ws.mux, hit.pane_id) else {
+            ws.global_search_query.clear();
+            self.refresh_global_search_hits(ws);
+            if let Some(w) = &ws.window {
+                w.request_redraw();
+            }
             return;
+        };
+        self.note_focus_change(ws, pre);
+        self.sync_window_title(ws);
+        if hidden {
+            self.toggle_zoom_with_scale(ws, None);
         }
-        if unzoom_target && let Some(tab) = ws.mux.tabs.get_mut(ws.mux.active) {
-            tab.zoomed = false;
-            ws.pending_resize = true;
-        }
+        let previous = std::mem::take(&mut ws.global_search_hits);
         ws.search_queries.insert(hit.pane_id, query);
         self.open_search(ws);
         ws.search.regex = false;
         ws.search.note_edit(std::time::Instant::now());
-        if let Some(pane) = ws.mux.panes.get(&hit.pane_id)
-            && let Ok(mut term) = pane.term.term.lock()
-        {
-            use kettle_core::Dimensions as _;
-            let grid = term.grid();
-            let origin = grid.history_origin();
-            let history = grid.history_size();
-            let screen_lines = term.screen_lines();
-            let top_line = term.topmost_line().0;
-            let bottom_line = term.bottommost_line().0;
-            let last_col = term.last_column().0;
-            let cur_off = grid.display_offset();
-            let match_line = (hit.abs_row as i128 - origin as i128 - history as i128)
-                .clamp(i128::from(i32::MIN), i128::from(i32::MAX))
-                as i32;
-            if term.columns() == hit.columns && (top_line..=bottom_line).contains(&match_line) {
-                let want =
-                    kettle_core::search::reveal_offset(match_line, cur_off, history, screen_lines);
-                let delta = want as i32 - cur_off as i32;
-                if delta != 0 {
-                    term.scroll_display(kettle_core::Scroll::Delta(delta));
-                }
-                ws.search.anchor = Some(kettle_core::SearchPoint::new(
-                    match_line,
-                    hit.start_col.min(last_col),
-                ));
-            }
+        ws.search.anchor = global_search_anchor(ws, &previous, hit, &self.ui_text);
+        if ws.search.anchor.is_none() {
+            self.open_global_search(ws);
+            return;
         }
         self.update_search(ws);
-        self.sync_window_title(ws);
         if let Some(w) = &ws.window {
             w.request_redraw();
         }

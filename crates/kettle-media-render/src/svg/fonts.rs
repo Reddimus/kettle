@@ -28,6 +28,13 @@ const MAX_CMAP_RECORDS: usize = 64;
 /// License 1.1; see NOTICE.
 static BUNDLED: &[u8] =
     include_bytes!("../../../../assets/fonts/JetBrainsMonoNerdFont-Regular.ttf");
+static FIRA_REGULAR: &[u8] =
+    include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-Regular.ttf");
+static FIRA_BOLD: &[u8] = include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-Bold.ttf");
+static FIRA_ITALIC: &[u8] =
+    include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-Italic.ttf");
+static FIRA_BOLD_ITALIC: &[u8] =
+    include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-BoldItalic.ttf");
 
 /// The bundled face's database and family name, built once.
 pub(crate) fn bundled() -> &'static (Arc<fontdb::Database>, String) {
@@ -63,12 +70,7 @@ pub(crate) fn mermaid_bundled() -> &'static (Arc<fontdb::Database>, String) {
     static FONTS: OnceLock<(Arc<fontdb::Database>, String)> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut database = fontdb::Database::new();
-        for bytes in [
-            include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-Regular.ttf").as_slice(),
-            include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-Bold.ttf").as_slice(),
-            include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-Italic.ttf").as_slice(),
-            include_bytes!("../../../../assets/fonts/fira-sans/FiraSans-BoldItalic.ttf").as_slice(),
-        ] {
+        for bytes in [FIRA_REGULAR, FIRA_BOLD, FIRA_ITALIC, FIRA_BOLD_ITALIC] {
             database.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
         }
         let family = database
@@ -85,6 +87,73 @@ pub(crate) fn mermaid_bundled() -> &'static (Arc<fontdb::Database>, String) {
         database.set_fantasy_family(family.clone());
         (Arc::new(database), family)
     })
+}
+
+struct FaceMetrics<'a> {
+    face: &'a fontdb::FaceInfo,
+    map: skrifa::charmap::Charmap<'a>,
+    metrics: skrifa::metrics::GlyphMetrics<'a>,
+}
+
+impl FaceMetrics<'_> {
+    fn advance(&self, c: char) -> Option<f64> {
+        let glyph = self.map.map(c).filter(|g| g.to_u32() != 0)?;
+        self.metrics.advance_width(glyph).map(f64::from)
+    }
+}
+
+pub(crate) struct Advances<'a>(Vec<FaceMetrics<'a>>);
+
+impl<'a> Advances<'a> {
+    pub(crate) fn new(fonts: &'a JobFonts) -> Result<Self, FailureCode> {
+        let mut faces = Vec::new();
+        for face in fonts.database.faces() {
+            #[allow(
+                irrefutable_let_patterns,
+                reason = "fontdb file variants depend on feature unification"
+            )]
+            let fontdb::Source::Binary(bytes) = &face.source else {
+                return Err(FailureCode::RenderParse);
+            };
+            let font = FontRef::from_index(bytes.as_ref().as_ref(), face.index)
+                .map_err(|_| FailureCode::RenderParse)?;
+            faces.push(FaceMetrics {
+                face,
+                map: font.charmap(),
+                metrics: font.glyph_metrics(
+                    skrifa::prelude::Size::new(1.0),
+                    skrifa::prelude::LocationRef::default(),
+                ),
+            });
+        }
+        Ok(Self(faces))
+    }
+
+    pub(crate) fn width(&self, c: char, mono: bool, bold: bool, italic: bool) -> f64 {
+        // mermaid_bundled loads four proportional styles, then the terminal face.
+        let index = if mono {
+            4
+        } else {
+            usize::from(bold) + 2 * usize::from(italic)
+        };
+        let base = &self.0[index];
+        if let Some(width) = base.advance(c) {
+            return width;
+        }
+        self.0
+            .iter()
+            .filter_map(|f| Some((face_distance(base.face, f.face), f.advance(c)?)))
+            .min_by_key(|(distance, _)| *distance)
+            .map_or(1.0, |(_, width)| width)
+    }
+}
+
+fn face_distance(base: &fontdb::FaceInfo, face: &fontdb::FaceInfo) -> (u8, u16, u16) {
+    (
+        u8::from(base.style != face.style),
+        base.stretch.to_number().abs_diff(face.stretch.to_number()),
+        base.weight.0.abs_diff(face.weight.0),
+    )
 }
 
 pub(crate) fn for_job(entries: &[FallbackFont]) -> Result<JobFonts, FailureCode> {
@@ -275,13 +344,7 @@ pub(crate) fn resolver() -> usvg::FontResolver<'static> {
                         })
                     }) == Some(true);
                     let distance = base
-                        .map(|base| {
-                            (
-                                u8::from(base.style != face.style),
-                                base.stretch.to_number().abs_diff(face.stretch.to_number()),
-                                base.weight.0.abs_diff(face.weight.0),
-                            )
-                        })
+                        .map(|base| face_distance(base, face))
                         .unwrap_or_default();
                     // usvg reshapes the whole run, but asks only about its
                     // first missing character. Try other supplied faces even

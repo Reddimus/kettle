@@ -55,6 +55,8 @@ date. Recheck that before upgrading a crate or dropping a patch.
   and exposes sticky overflow plus the current active screen for fail-safe
   resynchronization. An independent copy of this bounded journal lets output
   triggers move consumed spans with rows without draining graphics events.
+  `Term::scroll_region` exposes the vertical margins so image placement
+  can reserve rows without scrolling past the top of the region.
   The Windows ConPTY backend also no longer probes a bare
   `conpty.dll`. A bare name searches the application directory, the working
   directory, and `PATH`, which is a DLL preloading vector for a terminal

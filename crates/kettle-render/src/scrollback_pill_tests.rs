@@ -66,6 +66,49 @@ fn top_of(size: usize) -> HistoryView {
     }
 }
 
+#[test]
+fn scrolled_selection_hint_keeps_clear_of_the_jump_button() {
+    for (language, modifier) in [(Language::En, "Option"), (Language::Es, "Alt")] {
+        let tr = Translator::new(language);
+        let text = tr.selection_gesture_hint(modifier);
+        for (width, height) in [
+            (1304.0, 350.0),
+            (400.0, 180.0),
+            (260.0, 65.0),
+            (180.0, 48.0),
+            (120.0, 35.0),
+        ] {
+            let pane = (10.0, 54.0, width, height);
+            let cell = (8.0, 16.25);
+            let jump = scrollback_pill(pane, 20, 1.0, cell, 6.0, Some("^End"), &tr).unwrap();
+            let kept = kept_history_label(pane, top_of(20), 1.0, cell, 6.0, &tr);
+            let top = kept.map_or(pane.1, |label| bottom(label.rect));
+            let mut hint = crate::selection_hint_layout(pane, cell, &text).unwrap();
+            hint.place_scrolled_selection(cell, jump.rect, top);
+            assert!(!overlaps(hint.rect, jump.rect));
+            assert!(inside(hint.rect, pane) && hint.rect.1 >= top);
+            assert_eq!(hint.description, text);
+            assert_eq!(hint.text.is_empty(), width == 120.0);
+            for line in hint.text.lines() {
+                assert!(crate::display_width(line) as f32 * cell.0 + 12.0 <= hint.rect.2);
+            }
+            if width >= 400.0 {
+                assert_eq!(hint.text.replace('\n', " · "), text);
+            }
+            if width == 1304.0 {
+                let last_line = (
+                    pane.0 + 12.0,
+                    pane.1 + 12.0 + 19.0 * cell.1,
+                    18.0 * cell.0,
+                    cell.1,
+                );
+                assert!(!overlaps(hint.rect, last_line));
+                assert!(right(hint.rect) < jump.rect.0);
+            }
+        }
+    }
+}
+
 /// The chord shows after the count while the pane has room for both, and
 /// the count alone below that: narrowing a pane drops the chord first and
 /// the button last, and the count-only button is the one a pane with no

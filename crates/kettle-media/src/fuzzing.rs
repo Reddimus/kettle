@@ -125,6 +125,7 @@ mod tests {
             include_str!("../tests/golden/external.hex"),
             include_str!("../tests/golden/job.hex"),
             include_str!("../tests/golden/rendered.hex"),
+            include_str!("../tests/golden/animation.hex"),
             include_str!("../tests/golden/failure.hex"),
         ];
         let mut seeds: Vec<Vec<u8>> = Vec::new();
@@ -210,6 +211,7 @@ mod tests {
                     warnings: Vec::new(),
                     video: None,
                     page: None,
+                    animation: Some(crate::Animation::Available),
                 },
             },
             Frame::Opened(crate::Opened {

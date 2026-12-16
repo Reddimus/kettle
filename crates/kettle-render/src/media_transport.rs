@@ -64,8 +64,10 @@ pub(crate) fn paint(
             size,
         );
         match feedback {
-            MediaLanePlay::Play => shape(icon, white, 0.0, 0.0, 1.0, 0.0),
-            MediaLanePlay::Pause => {
+            MediaLanePlay::Play | MediaLanePlay::PlayAnimation => {
+                shape(icon, white, 0.0, 0.0, 1.0, 0.0)
+            }
+            MediaLanePlay::Pause | MediaLanePlay::PauseAnimation => {
                 for offset in [5.0, 14.0] {
                     shape(
                         (
@@ -242,18 +244,16 @@ pub(crate) fn paint(
             0.0,
             0.0,
         );
-        if active {
-            let diameter = (12.0 * unit).min(track.3);
-            let x = crate::media_lane::knob_left(track, played, diameter);
-            shape(
-                (x, track.1 + (track.3 - diameter) / 2.0, diameter, diameter),
-                progress,
-                diameter / 2.0,
-                0.0,
-                0.0,
-                0.0,
-            );
-        }
+        let diameter = (if active { 12.0 } else { 8.0 } * unit).min(track.3);
+        let x = crate::media_lane::knob_left(track, played, diameter);
+        shape(
+            (x, track.1 + (track.3 - diameter) / 2.0, diameter, diameter),
+            progress,
+            diameter / 2.0,
+            0.0,
+            0.0,
+            0.0,
+        );
     }
     if let Some(focus) = lane.focused_control.filter(|r| r.1 >= transport.1) {
         shape(focus, white, 2.0 * unit, 2.0 * unit, 0.0, 0.0);

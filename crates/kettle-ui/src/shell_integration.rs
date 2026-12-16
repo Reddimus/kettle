@@ -169,6 +169,43 @@ pub(crate) fn for_new_pane(mut startup: ShellStartup, enabled: bool) -> ShellSta
 }
 
 #[cfg(test)]
+pub(crate) fn test_shell_output(
+    mut command: std::process::Command,
+    stdin: Option<&str>,
+) -> std::process::Output {
+    use std::io::Write as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Stdio;
+
+    // Interactive shells can read /dev/tty instead of the piped test input.
+    // SAFETY: The child calls only async-signal-safe setsid and reads errno.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let Some(input) = stdin else {
+        return command.output().unwrap();
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
@@ -193,9 +230,6 @@ mod tests {
         env: &[(&str, &str)],
         stdin: Option<&str>,
     ) -> String {
-        use std::io::Write as _;
-        use std::os::unix::process::CommandExt as _;
-
         let mut command = Command::new(shell);
         command
             .current_dir(home)
@@ -208,36 +242,7 @@ mod tests {
         for (key, value) in env {
             command.env(key, value);
         }
-        // Detach interactive test shells from any inherited controlling
-        // terminal so job-control setup cannot stop on SIGTTIN/SIGTTOU.
-        // SAFETY: The pre_exec closure calls only libc::setsid and
-        // std::io::Error::last_os_error, which are async-signal-safe and
-        // allocate nothing after fork.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let output = match stdin {
-            None => command.output().unwrap(),
-            Some(input) => {
-                command
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped());
-                let mut child = command.spawn().unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(input.as_bytes())
-                    .unwrap();
-                child.wait_with_output().unwrap()
-            }
-        };
+        let output = test_shell_output(command, stdin);
         assert!(
             output.status.success(),
             "{shell} ({}): {}",
@@ -896,30 +901,45 @@ mod tests {
             );
         }
 
-        // Real interactive Bash (without -c) loads ~/.bash_history from other
-        // terminals and appends new commands back to ~/.bash_history on exit.
-        let history_out = temp.path().join("history.out");
-        let script = format!(
-            "history > {}; echo from_kettle >/dev/null; exit\n",
-            quote(&history_out).unwrap()
-        );
-        run_with_stdin(
-            bash,
-            &["--posix", "--login", "-i"],
-            &home,
-            &[("ENV", rc_str)],
-            Some(&script),
-        );
-        let loaded = std::fs::read_to_string(&history_out).unwrap();
-        assert!(
-            loaded.contains("echo from_terminator") && loaded.contains("echo from_gnome"),
-            "Kettle bash must load existing ~/.bash_history: {loaded:?}"
-        );
-        let persisted = std::fs::read_to_string(&bash_history).unwrap();
-        assert!(
-            persisted.contains("echo from_kettle"),
-            "Kettle bash must append new commands to ~/.bash_history: {persisted:?}"
-        );
+        // Read the file from the next prompt, while this shell is still open.
+        for (name, settings, visible, saved) in [
+            ("append", "", true, 1),
+            ("exit", "KETTLE_BASH_HISTORY=exit", false, 1),
+            ("overwrite", "shopt -u histappend", false, 1),
+            ("disabled", "set +o history", false, 0),
+            ("dedup", "HISTCONTROL=ignoreboth:erasedups", false, 1),
+            ("filter", "PROMPT_COMMAND=(true)", false, 0),
+        ] {
+            std::fs::write(
+                home.join(".bashrc"),
+                format!("shopt -s histappend\n{settings}\n"),
+            )
+            .unwrap();
+            let marker = format!(": kettle_{name}");
+            let mut script = String::from("history > loaded\n");
+            if name == "filter" {
+                script.push_str("PROMPT_COMMAND+=('history -d -1')\n");
+            } else if name == "dedup" {
+                script.push_str(&format!("{marker}\n: between\n"));
+            }
+            script.push_str(&format!("{marker}\ncat \"$HISTFILE\" > flushed\nexit\n"));
+            run_with_stdin(
+                bash,
+                &["--posix", "--login", "-i"],
+                &home,
+                &[("ENV", rc_str), ("TERM_PROGRAM", "kettle")],
+                Some(&script),
+            );
+            let read = |name| std::fs::read_to_string(home.join(name)).unwrap();
+            let loaded = read("loaded");
+            assert!(loaded.contains("echo from_terminator") && loaded.contains("echo from_gnome"));
+            assert_eq!(read("flushed").contains(&marker), visible, "{marker}");
+            assert_eq!(
+                read(".bash_history").matches(&marker).count(),
+                saved,
+                "{marker}"
+            );
+        }
         assert!(
             !home.join(".sh_history").exists(),
             "Kettle bash must not create ~/.sh_history"

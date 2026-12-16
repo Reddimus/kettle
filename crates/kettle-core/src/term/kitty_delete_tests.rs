@@ -105,8 +105,7 @@ fn all_kitty_delete_selectors_match_exact_placement_geometry() {
 #[test]
 fn visible_delete_keeps_scrollback_and_kitty_never_deletes_other_protocols() {
     let mut above = placement();
-    above.abs_line = 96;
-    above.cell_rows = 4; // bottom is exactly the active-screen origin.
+    above.abs_line = 97; // bottom is exactly the active-screen origin.
     assert!(!kitty_delete_matches_placement(
         &delete(DeleteTarget::Visible, false),
         &above,

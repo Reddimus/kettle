@@ -926,6 +926,8 @@ impl App {
             last_remote_poll: None,
             remote_poll_due: None,
             last_schedule_decision: None,
+            manual_theme_dark: None,
+            background_edit: BackgroundEdit::default(),
             os_theme_dark: None,
             system_appearance: std::sync::OnceLock::new(),
             config_path: startup.config.clone(),

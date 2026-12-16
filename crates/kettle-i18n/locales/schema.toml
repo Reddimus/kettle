@@ -340,7 +340,7 @@ context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when Kettle 
 context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when the file is over Kettle's preview size limit."
 
 [messages.notify_body_preview_unsupported]
-context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when the file is not an image, SVG, Mermaid diagram, Markdown diagram gallery, PDF or video Kettle can render. 'Mermaid', 'SVG', 'Markdown' and 'PDF' are names."
+context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when the file is not an image, SVG, Mermaid diagram, Markdown document, PDF or video Kettle can render. 'Mermaid', 'SVG', 'Markdown' and 'PDF' are names."
 
 [messages.notify_body_preview_unavailable]
 context = "crates/kettle-ui/src/app.rs notify_preview_failure: body when Kettle's media worker, which renders previews in a separate process, is not available."
@@ -2068,7 +2068,10 @@ context = "crates/kettle-ui/src/app.rs video_detail: in a video's detail line af
 context = "crates/kettle-ui/src/app.rs video_detail: in a video's detail line after its size, codec and length, saying it has no sound track."
 
 [messages.media_viewer_kind_markdown]
-context = "crates/kettle-ui/src/app/preview.rs media_item_kind_and_sender: kind of a page of a Markdown file's Mermaid diagrams in the media viewer's detail line. 'Markdown' is a name."
+context = "crates/kettle-ui/src/app/preview.rs media_item_kind_and_sender: kind of a rendered CommonMark/GFM Markdown document page in the media viewer's detail line. 'Markdown' is a name."
+
+[messages.media_viewer_kind_markdown_gallery]
+context = "Viewer detail when only the Mermaid diagrams from a Markdown file are shown, without its surrounding prose."
 
 [messages.media_viewer_kind_pdf]
 context = "crates/kettle-ui/src/app/preview.rs media_item_kind_and_sender: kind of a PDF document's page shown in the media viewer's detail line, which lists kind, size and sender. 'PDF' is a format name."
@@ -2098,6 +2101,9 @@ context = "crates/kettle-ui/src/app.rs media_viewer_projection: shown in the med
 
 [messages.media_viewer_file_unsupported]
 context = "crates/kettle-ui/src/app/preview.rs preview_lane_panel: shown in the preview lane in place of a picture for a file Kettle shows as itself because it draws no file of that kind (a document, an archive, audio). The lane's detail line gives its size."
+
+[messages.media_viewer_pdf_password_required]
+context = "The viewer, preview lane and notification explain how to read a password-protected PDF. Kettle never asks for the password."
 
 [messages.media_viewer_file_no_decoder]
 context = "crates/kettle-ui/src/app/preview.rs preview_lane_panel: shown in the preview lane in place of a picture for a file of a kind Kettle draws (a video, a HEIC or AVIF image) when this system lacks the decoder for it. 'ffmpeg' is a program's name, lowercase; 'brew install ffmpeg' is a command and stays as it is."
@@ -2211,6 +2217,21 @@ context = "crates/kettle-ui/src/app.rs lane_notice_text: no decoder Kettle may u
 [messages.media_lane_notice_preview_needs_sandbox]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: Kettle decodes some kinds of file (videos and PDFs, for example) only in its sandbox, and this system cannot provide one, so there is no preview of this one."
 
+[messages.media_lane_a11y_play_animation]
+context = "Action to start or resume an animated image in the media viewer."
+
+[messages.media_lane_a11y_pause_animation]
+context = "Action to pause an animated image on its current frame."
+
+[messages.media_lane_notice_animation_loading]
+context = "An animated image is being decoded after the user pressed Play."
+
+[messages.media_lane_notice_animation_failed]
+context = "The animation failed to load or exceeded the playback limits. The still image remains available."
+
+[messages.media_lane_notice_animation_busy]
+context = "Two animated images are already playing."
+
 [messages.media_lane_a11y_play_video]
 context = "crates/kettle-ui/src/app.rs: screen-reader name and tooltip of a preview lane's button that plays the video the lane shows, in the lane, from where it stands, with its sound unless muted."
 
@@ -2276,6 +2297,9 @@ context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane
 [messages.media_lane_notice_render_failed]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer when rendering the item again (for another background) failed; the old picture stays."
 
+[messages.media_lane_notice_page_input]
+context = "crates/kettle-ui/src/app/preview.rs page_preview shows this hint when changing pages requires the user to act directly in the viewer or preview lane."
+
 [messages.media_lane_notice_changed]
 context = "crates/kettle-ui/src/app.rs lane_notice_text: shown in a preview lane's footer when the file the item came from changed since it was shown, so it was not rendered again from the new contents."
 
@@ -2311,6 +2335,9 @@ context = "Empty destination chooser when there are no other windows in this Ket
 
 [messages.notify_body_drop_unreadable]
 context = "Desktop notification when a Wayland file drop cannot be read or exceeds local-file limits."
+
+[messages.media_viewer_animation_hint]
+context = "Keyboard and mouse hints for animated images in the viewer. Keep the key names K, Esc and P."
 
 [messages.media_viewer_video_hint]
 context = "Video viewer keyboard hint. K or click toggles play; T toggles theater size; F toggles fullscreen; Esc exits fullscreen before closing; P pins."

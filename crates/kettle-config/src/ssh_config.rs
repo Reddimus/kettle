@@ -1,10 +1,9 @@
 //! Host aliases from the user's OpenSSH client config, for the SSH launcher.
 //!
-//! Only `Host` and bounded `Include` lines are read, and only literal aliases
-//! that pass an ASCII allowlist are kept. Every other keyword (`HostName`,
-//! `User`, `IdentityFile`, ...) is skipped unparsed, and `Match` blocks
-//! contribute nothing. The launcher reads the file when it opens; nothing here
-//! is persisted or logged beyond a fixed reason.
+//! Only literal `Host` aliases that pass an ASCII allowlist are kept. Bounded
+//! `Include` directives are followed at file scope, under an unnegated `Host *`
+//! or under `Match all`. The launcher reads the file when it opens. Nothing
+//! here is persisted or logged beyond a fixed reason.
 //!
 //! The same module holds the validators that the `ssh-host` config key, the
 //! launcher and the spawn path share, so a target is judged by one rule, and
@@ -50,7 +49,7 @@ pub struct SshAliases {
     /// More than [`SSH_ALIAS_CAP`] aliases, or more than
     /// [`SSH_CONFIG_MAX_BYTES`] of file, were present.
     pub truncated: bool,
-    /// `Include` lines seen and not followed.
+    /// Skipped `Include` patterns and files, including conditional ones.
     pub includes_skipped: usize,
 }
 
@@ -170,20 +169,17 @@ fn split_arguments(arguments: &str) -> Option<Vec<String>> {
     }
 }
 
-/// The literal `Host` aliases in `text`, an `ssh_config(5)` file.
-///
-/// Pure. Keywords are case-insensitive and separated from their arguments by
-/// whitespace or one `=`. A token that is not a literal alias is skipped on
-/// its own, so `Host prod !old` keeps `prod`.
 enum ParsedDirective {
     Host(String),
-    Include(String),
+    Include(Option<String>),
 }
 
-/// Parse one config file's `Host` aliases and `Include` patterns in file order.
 fn parse_directives(text: &str) -> Vec<ParsedDirective> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut items = Vec::new();
+    // Each file starts in the caller's unconditional scope. A new Host or
+    // Match replaces the previous condition, even if it names no literal alias.
+    let mut unconditional = true;
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let line = line.trim_start_matches([' ', '\t']);
@@ -198,19 +194,24 @@ fn parse_directives(text: &str) -> Vec<ParsedDirective> {
             match split_arguments(rest) {
                 Some(tokens) if !tokens.is_empty() => {
                     for token in tokens {
-                        items.push(ParsedDirective::Include(token));
+                        items.push(ParsedDirective::Include(unconditional.then_some(token)));
                     }
                 }
-                _ => items.push(ParsedDirective::Include(String::new())),
+                _ => items.push(ParsedDirective::Include(None)),
             }
+            continue;
+        }
+        if keyword.eq_ignore_ascii_case("match") {
+            unconditional = matches!(split_arguments(rest).as_deref(),
+                Some([condition]) if condition.eq_ignore_ascii_case("all"));
             continue;
         }
         if !keyword.eq_ignore_ascii_case("host") {
             continue;
         }
-        let Some(tokens) = split_arguments(rest) else {
-            continue;
-        };
+        let tokens = split_arguments(rest).unwrap_or_default();
+        unconditional = tokens.iter().any(|token| token == "*")
+            && !tokens.iter().any(|token| token.starts_with('!'));
         for token in tokens {
             if is_literal_alias(&token) {
                 items.push(ParsedDirective::Host(token));
@@ -235,6 +236,7 @@ fn push_alias(out: &mut SshAliases, token: String) {
     out.aliases.push(token);
 }
 
+/// Collect literal `Host` aliases in one config text without following includes.
 pub fn host_aliases(text: &str) -> SshAliases {
     let mut out = SshAliases::default();
     for item in parse_directives(text) {
@@ -281,7 +283,7 @@ fn expand_include_pattern(
     pattern: &str,
     ssh_dir: &Path,
     home_dir: Option<&Path>,
-    cap: usize,
+    file_cap: usize,
     dir_entry_budget: &mut usize,
     budget_exhausted: &mut bool,
 ) -> Option<Vec<PathBuf>> {
@@ -319,14 +321,20 @@ fn expand_include_pattern(
         return None;
     }
     let mut candidates = vec![base];
-    for seg in segments {
-        let has_glob = seg.contains(['*', '?']);
-        let mut next = Vec::new();
-        for dir in candidates {
-            if !has_glob {
-                next.push(dir.join(&seg));
-                continue;
+    for (index, seg) in segments.iter().enumerate() {
+        let last = index + 1 == segments.len();
+        if !seg.contains(['*', '?']) {
+            for candidate in &mut candidates {
+                candidate.push(seg);
             }
+            if last && pattern.contains(['*', '?']) {
+                candidates.retain(|path| path.is_file());
+                candidates.truncate(file_cap);
+            }
+            continue;
+        }
+        let mut next = Vec::new();
+        'directories: for dir in candidates {
             if *dir_entry_budget == 0 {
                 *budget_exhausted = true;
                 break;
@@ -334,8 +342,7 @@ fn expand_include_pattern(
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
-            let need = cap.saturating_sub(next.len());
-            let mut matched: Vec<String> = Vec::new();
+            let mut matched = Vec::new();
             for entry in entries {
                 if *dir_entry_budget == 0 {
                     *budget_exhausted = true;
@@ -350,23 +357,21 @@ fn expand_include_pattern(
                 };
                 // OpenSSH globs skip dotfiles unless the pattern starts with `.`.
                 if (!name.starts_with('.') || seg.starts_with('.'))
-                    && glob_segment_matches(&seg, &name)
-                    && need > 0
+                    && glob_segment_matches(seg, &name)
                 {
-                    let pos = matched.partition_point(|existing| existing.as_str() < name.as_str());
-                    if pos < need {
-                        matched.insert(pos, name);
-                        if matched.len() > need {
-                            matched.pop();
-                        }
-                    }
+                    matched.push(name);
                 }
             }
+            matched.sort_unstable();
             for name in matched {
-                next.push(dir.join(name));
-            }
-            if next.len() >= cap {
-                break;
+                let path = dir.join(name);
+                if last && path.is_dir() {
+                    continue;
+                }
+                next.push(path);
+                if last && next.len() >= file_cap {
+                    break 'directories;
+                }
             }
         }
         candidates = next;
@@ -517,7 +522,8 @@ fn read_host_aliases_recursive(
     for item in parse_directives(&String::from_utf8_lossy(&bytes)) {
         match item {
             ParsedDirective::Host(token) => push_alias(out, token),
-            ParsedDirective::Include(pattern) => {
+            ParsedDirective::Include(None) => out.includes_skipped += 1,
+            ParsedDirective::Include(Some(pattern)) => {
                 if depth >= SSH_INCLUDE_MAX_DEPTH || *files_opened >= SSH_INCLUDE_MAX_FILES {
                     out.includes_skipped += 1;
                     continue;
@@ -1100,6 +1106,66 @@ mod tests {
         }
 
         #[test]
+        fn includes_follow_only_unconditional_scopes() {
+            let (home, config) = scratch_home("scope");
+            let ssh = home.path().join(".ssh");
+            write_private(
+                &ssh.join("private"),
+                b"Host db\n  HostName internal.example\n",
+            );
+            write_private(&ssh.join("common"), b"Host common\n");
+            write_private(&ssh.join("shared"), b"Host shared\n");
+            write_private(
+                &config,
+                b"Match originalhost other\n  Include private\n\
+                  Match all\n  Include shared\n\
+                  Host other\n  Include private\n\
+                  Host *\n  Include common\n\
+                  Host * !db\n  Include private\n",
+            );
+            let parsed = read_host_aliases(&config).unwrap();
+            assert_eq!(parsed.aliases, ["shared", "other", "common"]);
+            assert_eq!(parsed.includes_skipped, 3);
+        }
+
+        #[test]
+        fn nested_glob_counts_files_instead_of_parent_directories() {
+            let (home, config) = scratch_home("nested");
+            let profiles = home.path().join(".ssh/profiles");
+            for index in 0..=SSH_INCLUDE_MAX_FILES {
+                kettle_test_support::create_private_dir_all(&profiles.join(format!("{index:03}")))
+                    .unwrap();
+            }
+            let last = profiles.join("last");
+            kettle_test_support::create_private_dir_all(&last).unwrap();
+            write_private(&last.join("db.conf"), b"Host db\n");
+            for name in ["*.conf", "db.conf"] {
+                write_private(&config, format!("Include profiles/*/{name}\n").as_bytes());
+                assert_eq!(
+                    read_host_aliases(&config).unwrap().aliases,
+                    ["db"],
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn glob_keeps_the_first_files_in_lexical_order() {
+            let (home, config) = scratch_home("file-cap");
+            let ssh = home.path().join(".ssh");
+            let names: Vec<_> = (0..=SSH_INCLUDE_MAX_FILES)
+                .map(|index| format!("host{index:03}"))
+                .collect();
+            for name in names.iter().rev() {
+                write_private(&ssh.join(name), format!("Host {name}\n").as_bytes());
+            }
+            write_private(&config, b"Include host*\n");
+            let parsed = read_host_aliases(&config).unwrap();
+            assert_eq!(parsed.aliases, names[..SSH_INCLUDE_MAX_FILES]);
+            assert_eq!(parsed.includes_skipped, 1);
+        }
+
+        #[test]
         fn include_directives_follow_relative_globs_tilde_and_stop_cycles() {
             let (home, config) = scratch_home("includes");
             let dot_ssh = home.path().join(".ssh");
@@ -1116,7 +1182,7 @@ mod tests {
             }
             write_private(
                 &conf_d.join("01-work.conf"),
-                b"Host work-db\nInclude config\n",
+                b"Include config\nHost work-db\n",
             );
             write_private(&conf_d.join("02-home.conf"), b"Host home-nas\n");
             write_private(&orb.join("config"), b"Host orb-linux\n");

@@ -1126,7 +1126,8 @@ fn images_match_the_gpu() {
             }),
             Some(ImageSourceCrop {
                 top: 0.1,
-                bottom: 0.9,
+                height: 0.8,
+                bottom: 0.1,
             }),
             [20.5, 64.0, 60.0, 50.0],
         ),

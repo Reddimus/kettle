@@ -442,6 +442,52 @@ fn column_reflow_preserves_multiline_and_historical_prompt_marks() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn reflow_keeps_a_prompt_jump_only_while_active() {
+    use alacritty_terminal::grid::Scroll;
+
+    let prompt = format!(r"\033]133;A\007$ {}", r"\n".repeat(10));
+    let output = format!("{}{}", r"\n".repeat(80), prompt.repeat(3));
+    let mut pane = pane_after(
+        &output,
+        |t| t.keyboard_claims().history_size == 87,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(pane.jump_to_prompt_row(true), Some(90));
+    pane.resize(90, 24, 8, 16).unwrap();
+    assert_eq!(pane.jump_to_prompt_row(true), Some(80));
+    pane.term.lock().unwrap().scroll_display(Scroll::Delta(1));
+    pane.resize(100, 24, 8, 16).unwrap();
+    assert_eq!(pane.jump_to_prompt_row(false), Some(80));
+
+    // Shrinking hides row 90 without changing the bottom scroll offset.
+    assert_eq!(pane.jump_to_prompt_row(false), Some(90));
+    pane.resize(100, 12, 8, 16).unwrap();
+    pane.resize(110, 24, 8, 16).unwrap();
+    assert_eq!(pane.jump_to_prompt_row(true), Some(90));
+}
+
+#[cfg(unix)]
+#[test]
+fn reflow_keeps_a_newer_prompt_above_an_older_one() {
+    for row in [2, 1] {
+        let output = format!(r"\033[5;1H\033]133;A\007$ \033[{row};1H\033]133;A\007$ ");
+        let mut pane = pane_after(
+            &output,
+            |t| t.prompt_marks().len() == 2,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let start = row - 1;
+        assert_eq!(pane.completion_command_rows(), Some((start, start)));
+        pane.resize(100, 24, 8, 16).unwrap();
+        assert_eq!(pane.completion_command_rows(), Some((start, start)));
+        assert_eq!(pane.prompt_marks(), [4, start as u64]);
+    }
+}
+
 #[test]
 fn on_screen_prompts_step_both_ways_without_sticking_at_bottom() {
     use std::collections::VecDeque;

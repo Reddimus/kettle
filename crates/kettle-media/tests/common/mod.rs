@@ -79,6 +79,21 @@ pub fn rendered() -> Rendered {
         warnings: vec![],
         video: None,
         page: None,
+        animation: None,
+    }
+}
+pub fn animation() -> Rendered {
+    Rendered {
+        width: 2,
+        height: 2,
+        layout: layout(2, 2),
+        rgba: vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0],
+        animation: Some(Animation::Frames(AnimationFrames {
+            columns: 2,
+            ends_us: vec![5_000, 25_000, 75_000],
+            plays: 2,
+        })),
+        ..rendered_as(MediaKind::Raster)
     }
 }
 /// A two-frame sheet's video result.
@@ -117,7 +132,7 @@ pub fn rendered_as(kind: MediaKind) -> Rendered {
     if kind == MediaKind::Video {
         rendered.video = Some(video_result());
     }
-    if kind == MediaKind::Pdf {
+    if matches!(kind, MediaKind::Pdf | MediaKind::Markdown) {
         rendered.page = Some(kettle_media::PageOf { index: 0, count: 1 });
     }
     rendered

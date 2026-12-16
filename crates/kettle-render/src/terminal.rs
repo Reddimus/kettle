@@ -694,6 +694,36 @@ pub(crate) fn cursor_glyph_damage_key(
 }
 
 impl Renderer {
+    /// Release the image layers holding animation sheets while the window
+    /// skips redraws. The next frame rebuilds them from the surviving previews.
+    pub fn discard_hidden_animations(&mut self) {
+        for (_, viewer, _) in self.animation_slots.drain(..) {
+            if viewer {
+                self.viewer_img = None;
+            } else {
+                self.lane_img = None;
+            }
+            self.last_scene = None;
+        }
+    }
+
+    /// Panes whose animation frame could not be uploaded in the last draw.
+    pub fn failed_animation_panes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.animation_slots
+            .iter()
+            .filter_map(|&(pane, viewer, slot)| {
+                let layer = if viewer {
+                    &self.viewer_img
+                } else {
+                    &self.lane_img
+                };
+                let drawn = layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.drawn_item_indices().any(|index| index == slot));
+                (!drawn).then_some(pane)
+            })
+    }
+
     /// The cards the last frame drew, whether or not it reached the screen.
     pub fn drawn_cards(&self) -> &[PaintedCard] {
         &self.drawn_cards
@@ -1163,7 +1193,9 @@ impl Renderer {
             } else {
                 color::resolve(raw_fg, theme, term_colors)
             };
-            let bg = if owned_cell {
+            let bg = if matches!(card_cell, inline_cards::CardCell::Inactive { .. }) {
+                crate::theme::solid_blend(theme.foreground, theme.background, 6)
+            } else if owned_cell {
                 theme.background
             } else {
                 color::resolve(raw_bg, theme, term_colors)
@@ -1332,10 +1364,12 @@ impl Renderer {
             }
             if matches!(
                 card_cell,
-                inline_cards::CardCell::Neutral | inline_cards::CardCell::Unknown
+                inline_cards::CardCell::Neutral
+                    | inline_cards::CardCell::Unknown
+                    | inline_cards::CardCell::Inactive { .. }
             ) {
                 let backdrop = match highlight {
-                    CellHighlight::None => theme.background,
+                    CellHighlight::None => bg,
                     _ => cell_background,
                 };
                 if let Some(clip) = fallback_clip {
@@ -2198,7 +2232,9 @@ impl Renderer {
             };
             let on_card_fallback = matches!(
                 card_frame.cell_at(snap, cp.line.0, cp.column.0),
-                inline_cards::CardCell::Neutral | inline_cards::CardCell::Unknown
+                inline_cards::CardCell::Neutral
+                    | inline_cards::CardCell::Unknown
+                    | inline_cards::CardCell::Inactive { .. }
             );
             let cursor_quads = if on_card_fallback {
                 card_cursors

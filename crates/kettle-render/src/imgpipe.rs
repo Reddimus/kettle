@@ -869,17 +869,10 @@ fn source_uv(
     let Some(crop) = source_crop else {
         return Some((uv_origin, uv_size));
     };
-    if !crop.top.is_finite()
-        || !crop.bottom.is_finite()
-        || crop.top < 0.0
-        || crop.bottom > 1.0
-        || crop.top >= crop.bottom
-    {
-        return None;
-    }
+    let (top, height) = crop.normalized()?;
     Some((
-        [uv_origin[0], uv_origin[1] + uv_size[1] * crop.top],
-        [uv_size[0], uv_size[1] * (crop.bottom - crop.top)],
+        [uv_origin[0], uv_origin[1] + uv_size[1] * top as f32],
+        [uv_size[0], uv_size[1] * height as f32],
     ))
 }
 
@@ -1012,7 +1005,7 @@ fn retained_upload_key(screen: [f32; 2], items: &[ImageItem]) -> u64 {
             .map(|r| [r.x, r.y, r.width, r.height].map(f32::to_bits))
             .hash(&mut hash);
         item.source_crop
-            .map(|c| (c.top.to_bits(), c.bottom.to_bits()))
+            .map(|c| [c.top, c.height, c.bottom].map(f64::to_bits))
             .hash(&mut hash);
         item.clip_rect
             .map(|rect| rect.map(f32::to_bits))
@@ -2186,8 +2179,9 @@ mod aba_guard_tests {
                 &image,
                 None,
                 Some(ImageSourceCrop {
-                    top: 0.25,
-                    bottom: 0.75,
+                    top: 1.0,
+                    height: 2.0,
+                    bottom: 1.0,
                 }),
             ),
             Some(([0.0, 0.25], [1.0, 0.5]))
@@ -2202,8 +2196,9 @@ mod aba_guard_tests {
                     height: 2.0,
                 }),
                 Some(ImageSourceCrop {
-                    top: 0.25,
-                    bottom: 0.75,
+                    top: 1.0,
+                    height: 2.0,
+                    bottom: 1.0,
                 }),
             ),
             Some(([0.5, 0.25], [0.5, 0.5]))
@@ -2213,8 +2208,9 @@ mod aba_guard_tests {
                 &image,
                 None,
                 Some(ImageSourceCrop {
-                    top: 0.75,
-                    bottom: 0.25,
+                    top: 3.0,
+                    height: 2.0,
+                    bottom: -1.0,
                 }),
             ),
             None

@@ -1,7 +1,7 @@
 # libFuzzer dictionary for the frame decoder: the magic, the version, and
 # lengths and kinds as the header writes them.
 magic="KMED"
-version="\x09\x00"
+version="\x0a\x00"
 kind_hello="\x01"
 kind_ready="\x02"
 kind_external="\x03"

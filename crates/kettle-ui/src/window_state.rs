@@ -1007,6 +1007,8 @@ pub(crate) struct PreviewPanel {
     /// the item's generation then: only that request's render is taken, and
     /// the next step counts from its page.
     pub(crate) page: Option<(u64, crate::media::PageAsk)>,
+    /// Pre-play mute preference toggled before a video session is opened.
+    pub(crate) pre_play_muted: bool,
 }
 
 impl PreviewPanel {
@@ -1020,6 +1022,7 @@ impl PreviewPanel {
             notice: None,
             view: kettle_render::MediaViewport::FIT,
             page: None,
+            pre_play_muted: false,
         }
     }
 }
@@ -1045,15 +1048,15 @@ pub(crate) const LANE_RESIZE_PTY_INTERVAL: std::time::Duration =
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LaneDrag {
     pub(crate) pane: u64,
+    pub(crate) item: (u64, u64),
     /// Where the press was, in physical pixels.
     pub(crate) from: (f64, f64),
     /// Where the pointer was at the last pan.
     pub(crate) last: (f64, f64),
     /// Past the threshold: the pointer's motion pans the item.
     pub(crate) panning: bool,
-    /// A press on a playing video's bar: the pointer's motion moves where
-    /// the bar says the video is, and the release opens it there.
-    pub(crate) scrub: bool,
+    /// Fraction of the video selected by a timeline drag, even before playback.
+    pub(crate) scrub: Option<f64>,
 }
 
 /// What a lane says it did, in place of its hint.
@@ -1072,8 +1075,12 @@ pub(crate) enum LaneNotice {
     RenderingDocumentPage,
     /// That render failed; the item shows as it was.
     RenderFailed,
+    PageInput,
+    PdfPasswordRequired,
     /// The file changed since the item was rendered.
     Changed,
+    AnimationFailed,
+    AnimationBusy,
     /// A video's silent preview could not be made.
     PreviewFailed,
     /// Its frames did not come within their two seconds.
@@ -1299,11 +1306,13 @@ pub(crate) fn prompt_jump_alpha_at(
 pub(crate) struct GlobalSearchHit {
     pub(crate) tab_idx: usize,
     pub(crate) pane_id: u64,
-    pub(crate) abs_row: u64,
-    pub(crate) start_col: usize,
+    pub(crate) span: kettle_core::SearchSpan,
+    pub(crate) history: (bool, u64, u64),
     pub(crate) columns: usize,
+    pub(crate) reflow_generation: Option<u64>,
     pub(crate) location: String,
     pub(crate) snippet: String,
+    pub(crate) match_bytes: std::ops::Range<usize>,
 }
 
 pub(crate) struct WindowState {
@@ -1447,7 +1456,7 @@ pub(crate) struct WindowState {
     /// A press on a lane's rendered item, until its release.
     pub(crate) lane_drag: Option<LaneDrag>,
     /// Last click inside a rendered lane/viewer canvas for double-click Fit <-> 200% zoom.
-    pub(crate) lane_last_click: Option<(Instant, u64, f32, f32)>,
+    pub(crate) lane_last_click: Option<(Instant, (u64, u64), f32, f32)>,
     /// A press on a lane's edge, until its release.
     pub(crate) lane_resize: Option<LaneResize>,
     /// The preview lane holding the keyboard (`focus_preview`), if one is.
@@ -1555,9 +1564,6 @@ pub(crate) struct WindowState {
     pub(crate) settings_text_edit: Option<crate::settings::SettingsTextEdit>,
     /// Active native OS file picker opened from Settings > Background.
     pub(crate) bg_file_picker: Option<crate::file_dialog::ActiveFilePicker>,
-    /// Monotonic generation counter for [`Self::bg_file_picker`] so a stale
-    /// callback from a dismissed/replaced dialog is ignored.
-    pub(crate) bg_file_picker_gen: u64,
     /// True while Settings is open on cursor preferences (not typing in the
     /// search bar or capturing a keybind), releasing the steady cursor hold so
     /// live cursor changes and blinking preview immediately.
@@ -2048,6 +2054,9 @@ impl WindowState {
     /// End armed title-bar and toast presses when a modal takes the pointer
     /// or a new primary press begins. The `▾` acts on press and is left showing.
     pub(crate) fn cancel_button_presses(&mut self) {
+        if self.linux_titlebar {
+            self.titlebar_click = None;
+        }
         self.pressed_window_control = None;
         self.pressed_new_tab = false;
         self.pressed_search = false;
@@ -2340,7 +2349,6 @@ impl WindowState {
             settings_nav: None,
             settings_text_edit: None,
             bg_file_picker: None,
-            bg_file_picker_gen: 0,
             settings_previewing_cursor: false,
             settings_hover: None,
             surface_caps: SurfaceCaps::default(),

@@ -389,6 +389,21 @@ mod tests {
     use super::*;
     use alacritty_terminal::index::Point;
 
+    #[test]
+    fn grid_motion_preserves_columns_across_scrollback() {
+        use alacritty_terminal::index::Boundary;
+        let mut grid: Grid<Cell> = Grid::new(2, 2, 1);
+        grid.scroll_up(&(Line(0)..Line(2)), 1);
+        let first = Point::new(Line(-1), Column(0));
+        let next = Point::new(Line(-1), Column(1));
+        assert_eq!(first.sub(&grid, Boundary::Grid, 1), first);
+        assert_eq!(first.add(&grid, Boundary::Grid, 1), next);
+        assert_eq!(
+            Point::new(Line(1), Column(0)).sub(&grid, Boundary::Grid, 3),
+            next
+        );
+    }
+
     /// Each typed character, a space included, reaches a screen reader as
     /// its own insertion at the end of the cursor's row; rows the cursor
     /// left, a hidden cursor and a cursor scrolled out of view keep the
