@@ -2274,15 +2274,29 @@ fn copy_file_new_durable(
 ) -> Result<(), UpdateError> {
     // A restart may reuse the published helper. A crash during the copy
     // must leave only a separate file that idle cleanup already recognizes.
-    let temporary = format!(".kettle-update-helper-{}.exe", unique_suffix());
-    if temporary == name {
-        return Err(UpdateError::UpdateLocked);
+    const MAX_TEMP_ATTEMPTS: usize = 8;
+    let mut staged = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let temporary = format!(".kettle-update-helper-{}.exe", unique_suffix());
+        if temporary == name {
+            continue;
+        }
+        let (parent, path) = anchored_destination(prefix, Path::new(&temporary), false)?;
+        match kettle_state::create_private_file_new(&path) {
+            Ok(file) => {
+                staged = Some(WindowsHeldFile {
+                    file,
+                    _parent: parent,
+                    path,
+                });
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
-    let (parent, path) = anchored_destination(prefix, Path::new(&temporary), false)?;
-    let mut staged = WindowsHeldFile {
-        file: kettle_state::create_private_file_new(&path)?,
-        _parent: parent,
-        path,
+    let Some(mut staged) = staged else {
+        return Err(UpdateError::UpdateLocked);
     };
     let result = (|| {
         std::io::copy(&mut source, &mut staged.file)?;
@@ -5300,7 +5314,11 @@ fn open_transaction_snapshot(path: &Path) -> Result<(File, Option<u32>), UpdateE
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = match options.open(path) {
+    #[cfg(windows)]
+    let open_result = retry_windows_sharing_violation(|| options.open(path));
+    #[cfg(not(windows))]
+    let open_result = options.open(path);
+    let file = match open_result {
         Ok(file) => file,
         Err(error) => {
             #[cfg(target_os = "linux")]
@@ -7284,14 +7302,24 @@ fn remove_new_backup_dir_checked(prefix: &Path, path: &Path) -> Result<(), Updat
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn unique_suffix() -> String {
-    format!(
-        "{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    )
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static LAST_STAMP: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    // Keep stamps strictly increasing per process so rapid calls or a stalled
+    // clock never collide while staying compatible with `is_transaction_id`.
+    let mut prev = LAST_STAMP.load(Ordering::Relaxed);
+    let stamp = loop {
+        let next = prev.saturating_add(1).max(now);
+        match LAST_STAMP.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break next,
+            Err(current) => prev = current,
+        }
+    };
+    format!("{}-{stamp}", std::process::id())
 }
 
 #[cfg(windows)]
@@ -12722,6 +12750,17 @@ mod tests {
         copy_file_new_durable(b"complete".as_slice(), prefix, name).unwrap();
         assert!(copy_file_new_durable(b"later".as_slice(), prefix, name).is_err());
         assert_eq!(fs::read(path).unwrap(), b"complete");
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unique_suffix_is_strictly_increasing_per_call() {
+        let first = unique_suffix();
+        let second = unique_suffix();
+        assert_ne!(first, second);
+        let (_, stamp_a) = first.split_once('-').unwrap();
+        let (_, stamp_b) = second.split_once('-').unwrap();
+        assert!(stamp_b.parse::<u64>().unwrap() > stamp_a.parse::<u64>().unwrap());
     }
 
     #[cfg(windows)]
