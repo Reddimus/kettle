@@ -1473,6 +1473,33 @@ namespace KettleInstaller
             }
         }
 
+        public static string RollbackFileHash(string path)
+        {
+            FileStream file;
+            try
+            {
+                file = OpenUpdateFile(path);
+            }
+            catch (Win32Exception error)
+            {
+                if (error.NativeErrorCode == ERROR_FILE_NOT_FOUND ||
+                    error.NativeErrorCode == ERROR_PATH_NOT_FOUND)
+                {
+                    return null;
+                }
+                throw;
+            }
+            using (file)
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            {
+                if (file.Length > 536870912)
+                {
+                    throw new IOException("Installer rollback file exceeds 512 MiB: " + path);
+                }
+                return BitConverter.ToString(hash.ComputeHash(file));
+            }
+        }
+
         public static bool MatchesUpdateFile(
             string path, long size, string sha256, string partialPath)
         {
@@ -3867,38 +3894,74 @@ function Restore-KettlePackageTransaction {
         Assert-KettleInstallOwnership -Path $Prefix
     } elseif ($Journal.schema -eq 2) {
         $records = @($Journal.files)
-        # Older installers could delete backups without recording a commit.
-        # Refuse an ambiguous rollback before changing any installed file.
-        for ($index = 0; $index -lt $Journal.published; $index++) {
-            $record = $records[$index]
-            if ($record.existed) {
-                [void](Assert-KettleOrdinaryInstallFile `
-                    -Path (Join-Path $TransactionRoot ('backup\' + $record.relative)) `
-                    -Label "Installer rollback backup for $($record.relative)")
+        $stage = Join-Path $TransactionRoot 'stage'
+        $backup = Join-Path $TransactionRoot 'backup'
+        $prefixShell = Join-Path $Prefix 'shell-integration'
+        $guards = @{}
+        $pending = @{}
+        try {
+            foreach ($directory in @(
+                $stage, $backup, $prefixShell,
+                (Join-Path $stage 'shell-integration'),
+                (Join-Path $backup 'shell-integration')
+            )) {
+                if (Test-Path -LiteralPath $directory) {
+                    $guards[$directory] = [KettleInstaller.NativeFileSystemV1]::LockRealDirectory($directory)
+                }
             }
-        }
-        for ($index = [int]$Journal.published - 1; $index -ge 0; $index--) {
-            $record = $records[$index]
-            $destination = Join-Path $Prefix $record.relative.Replace('/', '\')
-            if ($record.existed) {
-                [KettleInstaller.NativeFileSystemV1]::CopyRegularFileAtomic(
-                    (Join-Path $TransactionRoot (
-                        'backup\' + $record.relative.Replace('/', '\')
-                    )),
-                    $destination,
-                    536870912
-                )
-            } else {
-                [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf(
-                    $destination
-                )
+            # The count advances before publication and retreats after rollback.
+            # Check every covered path before undoing even the last copy.
+            for ($index = 0; $index -lt $Journal.published; $index++) {
+                $record = $records[$index]
+                $relative = $record.relative.Replace('/', '\')
+                $destination = Join-Path $Prefix $relative
+                $original = $null
+                if ($record.existed) {
+                    if ($relative.Contains('\') -and -not $guards[$prefixShell]) {
+                        throw "Restore the missing directory $prefixShell and retry installer rollback."
+                    }
+                    $original = [KettleInstaller.NativeFileSystemV1]::RollbackFileHash(
+                        (Join-Path $backup $relative)
+                    )
+                    if ($null -eq $original) {
+                        throw "Installer rollback backup for $relative is missing."
+                    }
+                }
+                $live = [KettleInstaller.NativeFileSystemV1]::RollbackFileHash($destination)
+                if ($live -ceq $original) { continue }
+                if (
+                    $null -ne $live -and
+                    $live -cne [KettleInstaller.NativeFileSystemV1]::RollbackFileHash(
+                        (Join-Path $stage $relative)
+                    )
+                ) {
+                    throw (
+                        "Installer rollback conflict at $destination. Move this file outside " +
+                        "the install folder and leave $TransactionRoot intact. Rerun " +
+                        "install.ps1 from a verified extracted release with -Prefix '" +
+                        $Prefix.Replace("'", "''") + "'."
+                    )
+                }
+                $pending[$index] = $destination
             }
-            $Journal.published = $index
-            Write-KettlePackageJournal `
-                -TransactionRoot $TransactionRoot -Journal $Journal
+            for ($index = [int]$Journal.published - 1; $index -ge 0; $index--) {
+                $record = $records[$index]
+                $destination = $pending[$index]
+                if ($destination -and $record.existed) {
+                    [KettleInstaller.NativeFileSystemV1]::CopyRegularFileAtomic(
+                        (Join-Path $backup $record.relative), $destination, 536870912
+                    )
+                } elseif ($destination) {
+                    [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf($destination)
+                }
+                $Journal.published = $index
+                Write-KettlePackageJournal `
+                    -TransactionRoot $TransactionRoot -Journal $Journal
+            }
+        } finally {
+            foreach ($guard in $guards.Values) { $guard.Dispose() }
         }
         [void](Remove-KettleInstallerTemporarySet -Directory $Prefix)
-        $prefixShell = Join-Path $Prefix 'shell-integration'
         if (Test-Path -LiteralPath $prefixShell -PathType Container) {
             [void](Remove-KettleInstallerTemporarySet `
                 -Directory $prefixShell)
@@ -5930,9 +5993,8 @@ if ($sourceMode -eq 'zip') {
     }
 }
 
-# Generate ownership records before publication so they participate in the
-# same write-ahead rollback transaction as every payload file. A hard kill can
-# never leave a nonempty first-install prefix without its ownership markers.
+# Journal ownership records with the payload so an interrupted first install
+# can roll back even before both markers have been published.
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 if ($sourceMode -eq 'zip') {
     $installChannel = 'stable'

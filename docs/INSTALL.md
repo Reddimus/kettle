@@ -152,8 +152,10 @@ You can append these options to the install command.
   Choose a private, dedicated folder named `kettle` on a fixed local drive.
 
 If a ZIP installation is interrupted, close Kettle and repeat the command
-from the verified ZIP with the same prefix. Rename any customized shortcut
-the installer reports before retrying.
+from the verified ZIP with the same prefix. If rollback reports a conflict,
+move the named file outside the install folder and retry. Keep the transaction
+folder intact. Rename any customized shortcut the installer reports before
+retrying.
 
 If the installer reports an unfinished update, start the installed Kettle,
 close it and retry. A damaged update journal can prevent both replacement
