@@ -4543,8 +4543,8 @@ function Assert-KettleUpdateArtifactDirectory {
         }
         $markerPath = Join-Path $Directory.FullName `
             '.kettle-update-backup.json'
-        # Uninstall removes the backup marker last, just before the empty directory.
-        if ($Uninstall -and $orphanBackup -and
+        # Cleanup can stop between removing the marker and its empty directory.
+        if ($orphanBackup -and
             -not (Get-ChildItem -LiteralPath $Directory.FullName -Force -ErrorAction Stop)) {
             return
         }

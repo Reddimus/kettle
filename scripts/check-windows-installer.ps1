@@ -1129,6 +1129,7 @@ New-Item -ItemType Directory -Path $olderBackup | Out-Null
 & $installedHelper -RefreshIntegration -Prefix $prefix -IntegrationTestRoot $integrationRoot | Out-Null
 Assert-PathPresent $journalPath 'committed journal after integration refresh'
 Assert-PathPresent $olderBackup 'older orphan during committed refresh'
+Remove-Item -LiteralPath (Join-Path $olderBackup '.kettle-update-backup.json') -Force
 Remove-Item -LiteralPath $journalPath -Force
 [IO.File]::WriteAllText($pendingPath, $pending, $utf8NoBom)
 & $installedHelper -RefreshIntegration -IntegrationTestRoot $integrationRoot | Out-Null
