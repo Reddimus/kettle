@@ -256,7 +256,7 @@ fn inspect_pending_start_with(
     }
     let fingerprint = pending_file_fingerprint(&path).ok();
     match load_pending(prefix).and_then(|pending| {
-        authenticate_pending_upgrade(&pending, public_key, now, installed)?;
+        authenticate_pending_handoff(prefix, &pending, public_key, now, installed)?;
         Ok(pending)
     }) {
         Ok(pending) if pending.attempts >= MAX_PENDING_ATTEMPTS => {
@@ -1925,7 +1925,7 @@ fn resume_pending_rollback(prefix: &Path) -> Result<(), UpdateError> {
 
 /// The schema-2 journal of a transaction that has not committed, if one is
 /// there and valid. Anything else is `recover_transaction`'s to report.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn pending_journal(prefix: &Path) -> Option<Journal> {
     let bytes =
         read_bounded_regular(&prefix.join(".kettle-update-journal.json"), 1024 * 1024).ok()?;
@@ -2358,15 +2358,36 @@ fn authenticate_pending_release(
 }
 
 #[cfg(windows)]
-fn authenticate_pending_upgrade(
+fn authenticate_pending_handoff(
+    prefix: &Path,
     pending: &PendingUpdate,
     public_key: &[u8; 32],
     now: SystemTime,
-    installed: &semver::Version,
-) -> Result<AvailableUpdate, UpdateError> {
+    running: &semver::Version,
+) -> Result<(), UpdateError> {
     let update = authenticate_pending_release(pending, public_key, now)?;
-    require_strict_upgrade(&update.version, installed)?;
-    Ok(update)
+    // The new executable can start before its transaction commits. Only its
+    // own unfinished replacement can hand off for rollback at equal version.
+    if update.version == *running
+        && let Some(journal) = pending_journal(prefix)
+        && journal.transaction_id == pending.transaction_id
+        && journal.target_version == pending.target_version
+        && matches!(
+            journal.phase,
+            JournalPhase::Applying | JournalPhase::RollingBack
+        )
+        && journal.entries.iter().any(|entry| {
+            entry.relative == "kettle.exe"
+                && entry.existed
+                && matches!(
+                    entry.state,
+                    JournalEntryState::Prepared | JournalEntryState::Installed
+                )
+        })
+    {
+        return Ok(());
+    }
+    require_strict_upgrade(&update.version, running)
 }
 
 #[cfg(windows)]
@@ -2412,7 +2433,13 @@ fn spawn_pending_helper(prefix: &Path) -> Result<(), UpdateError> {
     let pending = load_pending(prefix)?;
     let installed = semver::Version::parse(env!("CARGO_PKG_VERSION"))
         .expect("the crate package version is valid semver");
-    authenticate_pending_upgrade(&pending, &UPDATE_PUBLIC_KEY, SystemTime::now(), &installed)?;
+    authenticate_pending_handoff(
+        prefix,
+        &pending,
+        &UPDATE_PUBLIC_KEY,
+        SystemTime::now(),
+        &installed,
+    )?;
     let helper = verify_pending_helper(prefix, &pending)?;
     std::process::Command::new(&helper.path)
         .arg("--kettle-apply-pending-update")
@@ -2517,18 +2544,17 @@ fn run_pending_update_helper_inner_with_timeout(
             ));
         }
 
-        let installed_version = installed_windows_version(&install.executable)?;
-        confirm_committed_transaction(prefix, &installed_version)?;
+        confirm_committed_transaction(prefix, &installed_windows_version(&install.executable)?)?;
         recover_transaction(prefix)?;
         let backup = prefix.join(format!(".kettle-update-backup-{}", pending.transaction_id));
         if backup.exists() {
             remove_orphan_windows_backup_checked(prefix, &backup)?;
         }
-        let update = authenticate_pending_upgrade(
-            &pending,
-            &UPDATE_PUBLIC_KEY,
-            SystemTime::now(),
-            &installed_version,
+        let update = authenticate_pending_release(&pending, &UPDATE_PUBLIC_KEY, SystemTime::now())?;
+        // Rollback may have restored the previous executable under both locks.
+        require_strict_upgrade(
+            &update.version,
+            &installed_windows_version(&install.executable)?,
         )?;
         let mut archive = verify_pending_archive(prefix, &pending)?;
         let package = load_windows_package(
@@ -12424,6 +12450,43 @@ mod tests {
             PendingStartInspection::Failed { reason, .. }
                 if reason.contains("signature is invalid")
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pending_retry_recognizes_its_own_interrupted_executable() {
+        let root = test_tempdir();
+        let prefix = root.path();
+        let pending = seed_windows_pending(prefix, 1);
+        let running = semver::Version::new(99, 0, 0);
+        let retries = || {
+            matches!(
+                inspect_pending_start_with(
+                    prefix,
+                    &pending_test_key(),
+                    pending_test_now(),
+                    &running
+                ),
+                Some(PendingStartInspection::Retry { .. })
+            )
+        };
+        let exe = Path::new("kettle.exe");
+        fs::write(prefix.join(exe), b"prior").unwrap();
+        assert!(!retries());
+        for id in ["123-457", &pending.transaction_id] {
+            let mut tx =
+                Transaction::begin_with_transaction_id(prefix, &pending.target_version, id)
+                    .unwrap();
+            tx.install_bytes(exe, b"target", None).unwrap();
+            let matched = id == pending.transaction_id;
+            assert_eq!(retries(), matched);
+            // The replacement can reach disk before its Installed checkpoint.
+            tx.journal.entries[0].state = JournalEntryState::Prepared;
+            tx.persist_journal().unwrap();
+            assert_eq!(retries(), matched);
+            recover_transaction(prefix).unwrap();
+            assert_eq!(fs::read(prefix.join(exe)).unwrap(), b"prior");
+        }
     }
 
     #[cfg(windows)]
