@@ -85,10 +85,12 @@ before replacing files. The inner manifest records every payload path, size
 and SHA-256, with `null` for the Unix mode. The installer follows the same
 lock order.
 
-Startup retries interrupted updates. After three failed attempts or three
-handoff timeouts, Kettle sets aside the pending record and keeps up to eight
-`.kettle-update-failed-*.json` files. Handoff timeouts count only once the
-update has been pending for five minutes.
+Kettle tries to install an update up to three times. If the last attempt
+stops mid-update, the helper can try once to roll back the matching
+transaction. Three handoff timeouts also stop retries. Timeouts count
+after the update has been pending for five minutes. A later startup tries
+to set the pending record aside. Kettle keeps up to eight
+`.kettle-update-failed-*.json` files.
 
 ## Verification and recovery
 
@@ -172,7 +174,7 @@ stateDiagram-v2
   `0600`/`0755` permissions and preserved descriptors on staged inodes before
   publication, and retain backups until a launched binary at or above the target
   version confirms startup. If one file cannot be restored, rollback continues
-  with the others and retries on the next launch. On macOS and Linux,
+  with the others and keeps the journal for recovery. On macOS and Linux,
   `--version`, `--help` and `kettle ctl` remain available during recovery.
   On Windows, even these commands exit with status `75` if they hand off to
   the update helper. The Linux installers retire validated pending journals.
