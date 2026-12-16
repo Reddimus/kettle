@@ -259,12 +259,15 @@ fn inspect_pending_start_with(
         authenticate_pending_handoff(prefix, &pending, public_key, now, installed)?;
         Ok(pending)
     }) {
-        Ok(pending) if pending.attempts >= MAX_PENDING_ATTEMPTS => {
+        Ok(pending)
+            if pending.attempts >= MAX_PENDING_ATTEMPTS
+                && !pending_rollback_due(prefix, &pending) =>
+        {
             Some(PendingStartInspection::Failed {
                 fingerprint,
                 reason: format!(
                     "the staged update failed {} times{}",
-                    pending.attempts,
+                    pending.attempts.min(MAX_PENDING_ATTEMPTS),
                     pending
                         .last_error
                         .as_deref()
@@ -2358,6 +2361,21 @@ fn authenticate_pending_release(
 }
 
 #[cfg(windows)]
+fn matching_pending_journal(prefix: &Path, pending: &PendingUpdate) -> Option<Journal> {
+    pending_journal(prefix).filter(|journal| {
+        journal.transaction_id == pending.transaction_id
+            && journal.target_version == pending.target_version
+    })
+}
+
+#[cfg(windows)]
+fn pending_rollback_due(prefix: &Path, pending: &PendingUpdate) -> bool {
+    pending.attempts == MAX_PENDING_ATTEMPTS
+        && pending.handoff_timeouts < MAX_HANDOFF_TIMEOUTS
+        && matching_pending_journal(prefix, pending).is_some()
+}
+
+#[cfg(windows)]
 fn authenticate_pending_handoff(
     prefix: &Path,
     pending: &PendingUpdate,
@@ -2369,9 +2387,7 @@ fn authenticate_pending_handoff(
     // The new executable can start before its transaction commits. Only its
     // own unfinished replacement can hand off for rollback at equal version.
     if update.version == *running
-        && let Some(journal) = pending_journal(prefix)
-        && journal.transaction_id == pending.transaction_id
-        && journal.target_version == pending.target_version
+        && let Some(journal) = matching_pending_journal(prefix, pending)
         && matches!(
             journal.phase,
             JournalPhase::Applying | JournalPhase::RollingBack
@@ -2440,13 +2456,91 @@ fn spawn_pending_helper(prefix: &Path) -> Result<(), UpdateError> {
         SystemTime::now(),
         &installed,
     )?;
-    let helper = verify_pending_helper(prefix, &pending)?;
+    let mut helper = verify_pending_helper(prefix, &pending)?;
+    if pending_rollback_due(prefix, &pending) {
+        helper = rollback_helper(prefix, &pending, true)?;
+    }
     std::process::Command::new(&helper.path)
         .arg("--kettle-apply-pending-update")
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(UpdateError::from)
+}
+
+#[cfg(windows)]
+fn rollback_helper(
+    prefix: &Path,
+    pending: &PendingUpdate,
+    stage: bool,
+) -> Result<VerifiedWindowsHelper, UpdateError> {
+    // The staged version may refuse even rollback at its attempt limit.
+    // PID zero reserves one reusable copy per transaction for the running version.
+    let (_, timestamp) =
+        transaction_id_parts(&pending.transaction_id).expect("validated pending transaction id");
+    let name = format!(".kettle-update-helper-0-{timestamp}.exe");
+    let (parent, path) = anchored_destination(prefix, Path::new(&name), false)?;
+    let installed = prefix.join("kettle.exe");
+    let (mut source, _) = open_transaction_snapshot(&installed)?;
+    if stage && !path.try_exists()? {
+        copy_file_new_durable(&installed, &path)?;
+    }
+    let (mut file, _) = open_transaction_snapshot(&path)?;
+    if file.metadata()?.len() != source.metadata()?.len()
+        || sha256_open_file(&mut file)? != sha256_open_file(&mut source)?
+    {
+        return Err(UpdateError::Transaction(
+            "rollback helper does not match the installed executable".into(),
+        ));
+    }
+    Ok(VerifiedWindowsHelper {
+        path,
+        _parent: parent,
+        _file: file,
+    })
+}
+
+#[cfg(windows)]
+fn rollback_exhausted_update(
+    prefix: &Path,
+    mut pending: PendingUpdate,
+    public_key: &[u8; 32],
+    now: SystemTime,
+    running: &semver::Version,
+) -> Result<(), UpdateError> {
+    authenticate_pending_handoff(prefix, &pending, public_key, now, running)?;
+    if !pending_rollback_due(prefix, &pending) || load_pending(prefix)? != pending {
+        return Err(UpdateError::Transaction(
+            "no matching interrupted update to roll back".into(),
+        ));
+    }
+    // Checkpoint the single rollback-only handoff before waiting. A crash
+    // cannot cause a fourth install or an endless loop of helper launches.
+    pending.attempts += 1;
+    pending.last_error = Some("the final rollback was interrupted".into());
+    persist_pending(prefix, &pending)?;
+    let result = wait_for_windows_update_targets(prefix).and_then(|()| {
+        if load_pending(prefix)? != pending {
+            return Err(UpdateError::Transaction(
+                "pending update changed before rollback".into(),
+            ));
+        }
+        let journal = matching_pending_journal(prefix, &pending).ok_or_else(|| {
+            UpdateError::Transaction("update journal changed before rollback".into())
+        })?;
+        recover_validated_transaction(prefix, journal)
+    });
+    if load_pending(prefix)? == pending {
+        pending.last_error = Some(match &result {
+            Ok(()) => {
+                pending.attempts = MAX_PENDING_ATTEMPTS;
+                "the previous installation was restored".into()
+            }
+            Err(error) => error.to_string().chars().take(4096).collect(),
+        });
+        persist_pending(prefix, &pending)?;
+    }
+    result
 }
 
 /// Bounds how long the helper waits for the update-transaction and
@@ -2520,12 +2614,27 @@ fn run_pending_update_helper_inner_with_timeout(
         return Ok(());
     }
     let helper_pending = load_pending(prefix)?;
-    let verified_helper = verify_pending_helper(prefix, &helper_pending)?;
+    let mut verified_helper = verify_pending_helper(prefix, &helper_pending)?;
+    let rollback = pending_rollback_due(prefix, &helper_pending);
+    if rollback {
+        verified_helper = rollback_helper(prefix, &helper_pending, false)?;
+    }
     let (current_helper_file, _) = open_transaction_snapshot(helper)?;
     if !same_transaction_file_identity(&verified_helper._file, &current_helper_file)? {
         return Err(UpdateError::Transaction(
             "running pending helper does not match the authenticated helper identity".into(),
         ));
+    }
+    if rollback {
+        let running = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+            .expect("the crate package version is valid semver");
+        return rollback_exhausted_update(
+            prefix,
+            helper_pending,
+            &UPDATE_PUBLIC_KEY,
+            SystemTime::now(),
+            &running,
+        );
     }
     let install = ManagedInstall {
         prefix: prefix.to_path_buf(),
@@ -5944,6 +6053,12 @@ fn recover_transaction(prefix: &Path) -> Result<(), UpdateError> {
     }
     let journal: Journal = serde_json::from_slice(&bytes)?;
     validate_journal(&journal)?;
+    recover_validated_transaction(prefix, journal)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn recover_validated_transaction(prefix: &Path, journal: Journal) -> Result<(), UpdateError> {
+    let journal_path = prefix.join(".kettle-update-journal.json");
     let backup_dir = prefix.join(&journal.backup_dir);
     validate_incomplete_backup_destinations(prefix, &journal)?;
     let _backup_root = validate_backup_tree(prefix, &backup_dir, &journal)?;
@@ -12486,6 +12601,105 @@ mod tests {
             assert_eq!(retries(), matched);
             recover_transaction(prefix).unwrap();
             assert_eq!(fs::read(prefix.join(exe)).unwrap(), b"prior");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_last_attempt_can_only_roll_back_its_interrupted_update() {
+        let root = test_tempdir();
+        let prefix = root.path();
+        let mut pending = seed_windows_pending(prefix, MAX_PENDING_ATTEMPTS);
+        let helper = prefix.join(&pending.helper).canonicalize().unwrap();
+        let exe = prefix.join("kettle.exe");
+        fs::write(&exe, b"prior").unwrap();
+        let retries = |major| {
+            matches!(
+                inspect_pending_start_with(
+                    prefix,
+                    &pending_test_key(),
+                    pending_test_now(),
+                    &semver::Version::new(major, 0, 0)
+                ),
+                Some(PendingStartInspection::Retry { .. })
+            )
+        };
+        for id in ["123-457", &pending.transaction_id] {
+            let mut tx =
+                Transaction::begin_with_transaction_id(prefix, &pending.target_version, id)
+                    .unwrap();
+            tx.install_bytes(Path::new("kettle.com"), b"shim", None)
+                .unwrap();
+            let matched = id == pending.transaction_id;
+            assert_eq!(retries(98), matched);
+            assert!(!retries(99));
+            tx.install_bytes(Path::new("kettle.exe"), b"target", None)
+                .unwrap();
+            assert_eq!(retries(99), matched);
+            assert!(!retries(100));
+            assert!(begin_pending_attempt(prefix, &helper).is_err());
+            if matched {
+                pending.handoff_timeouts = MAX_HANDOFF_TIMEOUTS;
+                persist_pending(prefix, &pending).unwrap();
+                assert!(!retries(99));
+            }
+            recover_transaction(prefix).unwrap();
+            assert_eq!(fs::read(&exe).unwrap(), b"prior");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_exhausted_helper_restores_only_its_own_files_once() {
+        for conflict in [false, true] {
+            let root = test_tempdir();
+            let prefix = root.path();
+            let pending = seed_windows_pending(prefix, MAX_PENDING_ATTEMPTS);
+            let exe = prefix.join("kettle.exe");
+            fs::write(&exe, b"prior").unwrap();
+            let mut tx = Transaction::begin_with_transaction_id(
+                prefix,
+                &pending.target_version,
+                &pending.transaction_id,
+            )
+            .unwrap();
+            tx.install_bytes(Path::new("kettle.exe"), b"target", None)
+                .unwrap();
+            let path = rollback_helper(prefix, &pending, true).unwrap().path;
+            assert_ne!(path, prefix.join(&pending.helper));
+            assert_eq!(fs::read(&path).unwrap(), b"target");
+            assert_eq!(rollback_helper(prefix, &pending, true).unwrap().path, path);
+            fs::write(&path, b"edited").unwrap();
+            assert!(rollback_helper(prefix, &pending, false).is_err());
+            fs::write(&path, b"target").unwrap();
+            let old = prefix.join(&pending.helper).canonicalize().unwrap();
+            let error = run_pending_update_helper_inner(prefix, &old).unwrap_err();
+            assert!(error.to_string().contains("helper identity"));
+            let recover = |record, key: &[u8; 32]| {
+                rollback_exhausted_update(
+                    prefix,
+                    record,
+                    key,
+                    pending_test_now(),
+                    &semver::Version::new(99, 0, 0),
+                )
+            };
+            assert!(recover(pending.clone(), &[0; 32]).is_err());
+            assert_eq!(load_pending(prefix).unwrap(), pending);
+            tx.install_bytes(Path::new("README.md"), b"replacement", None)
+                .unwrap();
+            if conflict {
+                fs::write(prefix.join("README.md"), b"private").unwrap();
+            }
+            assert_eq!(recover(pending, &pending_test_key()).is_err(), conflict);
+            assert_eq!(fs::read(&exe).unwrap(), b"prior");
+            assert_eq!(pending_journal(prefix).is_some(), conflict);
+            if conflict {
+                assert_eq!(fs::read(prefix.join("README.md")).unwrap(), b"private");
+            }
+            let recorded = load_pending(prefix).unwrap();
+            assert!(!pending_rollback_due(prefix, &recorded));
+            assert!(recover(recorded, &pending_test_key()).is_err());
         }
     }
 
