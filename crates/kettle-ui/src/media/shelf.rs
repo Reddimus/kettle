@@ -408,14 +408,26 @@ impl Shelf {
         self.items.iter().filter(|item| !item.seen).count()
     }
 
-    /// The least recently viewed item still holding pixels and not on
-    /// screen in any window (`visible`), and when it was viewed.
-    pub(crate) fn eviction_candidate(&self, visible: &[u64]) -> Option<(u64, u64)> {
-        self.items
-            .iter()
-            .filter(|item| !visible.contains(&item.id) && item.image().is_some())
-            .min_by_key(|item| item.viewed)
-            .map(|item| (item.viewed, item.id))
+    /// Offscreen images in eviction order across all windows. The shelves
+    /// stay unchanged except for these evictions while admitting one image.
+    pub(crate) fn eviction_order(
+        shelves: &mut dyn Iterator<Item = (u64, &Self)>,
+        mut visible: Vec<u64>,
+    ) -> impl Iterator<Item = (u64, u64)> + use<> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        visible.sort_unstable();
+        let mut images = Vec::new();
+        for (pane, shelf) in shelves {
+            for item in &shelf.items {
+                if item.image().is_some() && visible.binary_search(&item.id).is_err() {
+                    images.push(Reverse((item.viewed, pane, item.id)));
+                }
+            }
+        }
+        let mut order = BinaryHeap::from(images);
+        std::iter::from_fn(move || order.pop().map(|Reverse((_, pane, id))| (pane, id)))
     }
 
     /// Release `id`'s pixels, and the bytes it kept to render again.
@@ -547,10 +559,12 @@ mod tests {
         ));
         let mut shelf = Shelf::default();
         shelf.publish(file, None, &[]);
-        assert_eq!(shelf.eviction_candidate(&[]), None, "nothing to give back");
+        let next =
+            |shelf: &Shelf| Shelf::eviction_order(&mut [(0, shelf)].into_iter(), Vec::new()).next();
+        assert_eq!(next(&shelf), None, "nothing to give back");
         assert!(!shelf.evict_pixels(7));
         shelf.publish(item(8, None), None, &[]);
-        assert_eq!(shelf.eviction_candidate(&[]).map(|(_, id)| id), Some(8));
+        assert_eq!(next(&shelf), Some((0, 8)));
         let report = report(&shelf);
         let file = &report[1];
         assert_eq!(file["kind"], "file");
@@ -734,14 +748,24 @@ mod tests {
         for id in 1..=3 {
             shelf.publish(item(id, None), None, &[]);
         }
+        let mut other = Shelf::default();
+        other.publish(item(4, None), None, &[]);
+        other.publish(item(5, None), None, &[]);
         shelf.viewed(1);
-        assert_eq!(shelf.eviction_candidate(&[2]).map(|(_, id)| id), Some(3));
+        let mut order =
+            Shelf::eviction_order(&mut [(7, &shelf), (8, &other)].into_iter(), vec![5, 5, 2]);
+        assert_eq!(order.next(), Some((7, 3)));
         assert!(shelf.evict_pixels(3));
         assert!(!shelf.evict_pixels(3));
         assert!(shelf.get(3).unwrap().image().is_none());
-        assert_eq!(shelf.eviction_candidate(&[2]).map(|(_, id)| id), Some(1));
+        assert_eq!(order.next(), Some((8, 4)));
+        assert_eq!(order.next(), Some((7, 1)));
+        assert_eq!(order.next(), None);
         assert!(shelf.evict_pixels(1));
-        assert_eq!(shelf.eviction_candidate(&[2]), None);
+        assert_eq!(
+            Shelf::eviction_order(&mut [(7, &shelf)].into_iter(), vec![2]).next(),
+            None
+        );
         assert_eq!(ids(&shelf), [3, 2, 1]);
     }
 

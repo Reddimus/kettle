@@ -743,15 +743,8 @@ impl App {
         request: &accesskit::ActionRequest,
     ) {
         let shown = self
-            .preview_lane_projections(ws)
-            .into_iter()
-            .find(|lane| lane.pane == pane)
-            .is_some_and(|lane| {
-                lane.scrubber.is_some()
-                    && self
-                        .preview_lane_geometry(ws, &lane)
-                        .is_some_and(|geometry| geometry.scrubber.is_some())
-            });
+            .preview_lane_geometry_of(ws, pane)
+            .is_some_and(|geometry| geometry.scrubber.is_some());
         if !shown {
             return;
         }
@@ -2799,7 +2792,21 @@ impl App {
             .filter(|(pane, _)| lane_is_uncovered(ws.preview_overlay, *pane))
             .filter_map(|(pane, partition)| {
                 let (rect, collapsed) = self.preview_placement(ws, pane, partition)?;
-                self.preview_lane_panel(ws, pane, rect, collapsed)
+                let mut lane = self.preview_lane_panel(ws, pane, rect, collapsed)?;
+                // Hit tests need the Source button but never the formatted rows.
+                if lane.mode == kettle_render::MediaLaneMode::Source
+                    && let Some(geometry) = self.preview_lane_geometry(ws, &lane)
+                {
+                    let glyph = self.overlay_text_cell_width(ws).max(1.0);
+                    let columns = (geometry.image_area.2 / glyph).ceil() as usize + 1;
+                    lane.source = Some(lane_source(
+                        &preview_item(ws, pane)?.source,
+                        ws.preview_panels.get(&pane)?.scroll,
+                        geometry.source_rows,
+                        columns,
+                    ));
+                }
+                Some(lane)
             })
             .collect()
     }
@@ -2830,7 +2837,7 @@ impl App {
         ))
     }
 
-    /// `pane`'s lane in `rect`, projected for painting.
+    /// Controls and content bounds shared by painting and hit testing.
     pub(super) fn preview_lane_panel(
         &self,
         ws: &WindowState,
@@ -3094,21 +3101,6 @@ impl App {
             } else {
                 kettle_render::MediaLaneSound::Heard
             });
-        }
-        // The source rows in view, for the room the lane has: only those are
-        // read out of the text.
-        if mode == kettle_render::MediaLaneMode::Source
-            && text.is_some()
-            && let Some(geometry) = self.preview_lane_geometry(ws, &lane)
-        {
-            let glyph = self.overlay_text_cell_width(ws).max(1.0);
-            let columns = (geometry.image_area.2 / glyph).ceil() as usize + 1;
-            lane.source = Some(lane_source(
-                &item.source,
-                panel.scroll,
-                geometry.source_rows,
-                columns,
-            ));
         }
         if let Some(control) = ws
             .preview_overlay
