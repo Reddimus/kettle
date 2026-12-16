@@ -1129,6 +1129,7 @@ New-Item -ItemType Directory -Path $olderBackup | Out-Null
 & $installedHelper -RefreshIntegration -Prefix $prefix -IntegrationTestRoot $integrationRoot | Out-Null
 Assert-PathPresent $journalPath 'committed journal after integration refresh'
 Assert-PathPresent $olderBackup 'older orphan during committed refresh'
+Remove-Item -LiteralPath (Join-Path $olderBackup '.kettle-update-backup.json') -Force
 Remove-Item -LiteralPath $journalPath -Force
 [IO.File]::WriteAllText($pendingPath, $pending, $utf8NoBom)
 & $installedHelper -RefreshIntegration -IntegrationTestRoot $integrationRoot | Out-Null
@@ -1324,22 +1325,29 @@ $retainedProfile =
         $profilePath,
         4194304
 )
-$concurrentWriteRejected = $false
 try {
-    try {
-        [System.IO.File]::WriteAllText(
-            $profilePath,
-            'concurrent replacement must not win during retained publication'
-        )
-    } catch {
-        $concurrentWriteRejected = $true
+    foreach ($phase in @('capture', 'replacement')) {
+        if ($phase -eq 'replacement') {
+            try {
+                [KettleInstaller.NativeFileSystemV1]::PublishProfile(
+                    $retainedProfile, $profileBytesBefore, $true
+                )
+                throw 'profile publication did not stop before replacement'
+            } catch {
+                if ($_.Exception.Message -notlike '*Injected profile publication failure*') { throw }
+            }
+        }
+        try {
+            $writer = [IO.File]::Open($profilePath, 'Open', 'Write', 'ReadWrite, Delete')
+            $writer.Dispose()
+            throw "a concurrent profile write was allowed during $phase"
+        } catch {
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+        }
     }
 } finally {
     $retainedProfile.Dispose()
     [System.IO.File]::SetAttributes($profilePath, $profileAttributesBefore)
-}
-if (-not $concurrentWriteRejected) {
-    throw 'a concurrent PowerShell profile replacement was not blocked'
 }
 Assert-Equal (
     [Convert]::ToBase64String(
@@ -1434,7 +1442,7 @@ try {
         Assert-InstallerRejected -Arguments @{ WithShellIntegration = $true } `
             -MessagePattern '*Injected profile publication failure*' -Label 'profile write ahead'
         $reserved = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
-        Assert-Equal $reserved.ProfilePaths[0] $profilePath 'ownership before profile replacement'
+        Assert-Equal $reserved.ProfilePaths.Count 0 'no ownership after failed profile replacement'
         Assert-Equal ([IO.File]::ReadAllText($profilePath)) $profileUserText 'profile before retry'
         if (Get-ChildItem -LiteralPath (Split-Path $profilePath -Parent) -Force -Filter '.kettle-install-tmp-*') {
             throw 'profile replacement left a read-only temporary copy'
@@ -1838,6 +1846,19 @@ try {
                     -MessagePattern '*verified extracted release with -Prefix*' -Label $operation
                 Assert-PathPresent $upgradeTransaction "pending transaction after $operation"
             }
+            $editedReadme = [IO.File]::ReadAllBytes($upgradeReadme)
+            $editedReadme[0] = $editedReadme[0] -bxor 1
+            [IO.File]::WriteAllBytes($upgradeReadme, $editedReadme)
+            $editedHash = (Get-FileHash -LiteralPath $upgradeReadme).Hash
+            $upgradeJournal = Join-Path $upgradeTransaction 'journal.json'
+            $journalHash = (Get-FileHash -LiteralPath $upgradeJournal).Hash
+            Assert-InstallerRejected -Script $zipInstaller -Arguments @{ Prefix = $upgradeKillPrefix } `
+                -MessagePattern '*rollback conflict*README.md*Move*' -Label 'edited upgrade file'
+            Assert-Equal (Get-FileHash -LiteralPath $upgradeReadme).Hash $editedHash 'edited README'
+            Assert-Equal (Get-FileHash -LiteralPath $upgradeJournal).Hash $journalHash 'upgrade journal'
+            Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($upgradeOwnership))) `
+                ([Convert]::ToBase64String($publishedOwnership)) 'ownership before resolving conflict'
+            [IO.File]::Move($upgradeReadme, (Join-Path $upgradeKillRoot 'saved-README.md'))
             & $savedHelper -IntegrationTestRoot $upgradeKillRoot | Out-Null
         } else {
             $env:KETTLE_INSTALLER_TEST_RECOVER_ONLY = '1'
@@ -1941,6 +1962,15 @@ try {
     if ($prePublicationPayload.Count -ne 0) {
         throw 'write-ahead journal checkpoint published a package file early'
     }
+    $occupiedExe = Join-Path $zipPrefix 'kettle.exe'
+    [IO.File]::WriteAllText($occupiedExe, 'must-survive')
+    $journalFile = Join-Path $writeAheadTransaction 'journal.json'
+    $journalHash = (Get-FileHash -LiteralPath $journalFile).Hash
+    Assert-InstallerRejected -Script $zipInstaller -Arguments $zipArguments `
+        -MessagePattern '*rollback conflict*kettle.exe*Move*' -Label 'occupied first destination'
+    Assert-Equal ([IO.File]::ReadAllText($occupiedExe)) 'must-survive' 'replacement kettle.exe'
+    Assert-Equal (Get-FileHash -LiteralPath $journalFile).Hash $journalHash 'write-ahead journal'
+    [IO.File]::Move($occupiedExe, (Join-Path $zipInstallRoot 'saved-kettle.exe'))
     & $zipInstaller -Prefix $zipPrefix `
         -IntegrationTestRoot $integrationRoot | Out-Null
     Assert-PathAbsent $writeAheadTransaction `

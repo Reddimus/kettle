@@ -2872,6 +2872,10 @@ fn remove_orphan_windows_backup_checked(
             .ok_or_else(|| UpdateError::Transaction("backup path has no name".into()))?,
     );
     let mut tree = hold_windows_two_level_tree(prefix, &root_relative, Some(BACKUP_MARKER_FILE))?;
+    // Cleanup can stop after the marker is removed but before the directory is gone.
+    if tree.files.is_empty() && tree.nested.is_none() {
+        return tree.delete();
+    }
     let marker_file = tree
         .files
         .iter_mut()
@@ -4653,13 +4657,21 @@ struct WindowsHeldTree {
 #[cfg(windows)]
 impl WindowsHeldTree {
     fn delete(self) -> Result<(), UpdateError> {
-        for (_, held) in &self.files {
-            mark_windows_handle_for_deletion(&held.file)?;
+        // An interrupted cleanup needs the marker to recognize the remaining backup.
+        let mut marker = None;
+        for (relative, held) in self.files {
+            if relative == Path::new(BACKUP_MARKER_FILE) {
+                marker = Some(held);
+            } else {
+                mark_windows_handle_for_deletion(&held.file)?;
+            }
         }
-        drop(self.files);
         if let Some(nested) = self.nested {
             mark_windows_handle_for_deletion(&nested.directory)?;
             drop(nested);
+        }
+        if let Some(marker) = marker {
+            mark_windows_handle_for_deletion(&marker.file)?;
         }
         mark_windows_handle_for_deletion(&self.root.directory)?;
         drop(self.root);
@@ -4785,7 +4797,6 @@ fn hold_windows_two_level_tree(
             files.push((relative, held));
         }
     }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(WindowsHeldTree {
         root,
         nested,
@@ -12044,6 +12055,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_helper_retries_an_empty_orphan_but_preserves_unmarked_contents() {
+        let root = test_tempdir();
+        let backup = root.path().join(".kettle-update-backup-123-456");
+        let shell = backup.join("shell-integration");
+        fs::create_dir_all(&shell).unwrap();
+        assert!(remove_orphan_windows_backup_checked(root.path(), &backup).is_err());
+        fs::remove_dir(shell).unwrap();
+        let file = backup.join("README.md");
+        fs::write(&file, b"keep").unwrap();
+        assert!(remove_orphan_windows_backup_checked(root.path(), &backup).is_err());
+        fs::remove_file(file).unwrap();
+
+        remove_orphan_windows_backup_checked(root.path(), &backup).unwrap();
+        Transaction::begin_with_transaction_id(root.path(), "99.0.0", "123-456")
+            .unwrap()
+            .rollback()
+            .unwrap();
+        assert!(!backup.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_stale_cleanup_removes_only_bounded_marked_orphan_backups() {
         let root = test_tempdir();
         let valid = root.path().join(".kettle-update-backup-123-456");
@@ -12059,6 +12092,17 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let shell = valid.join("shell-integration");
+        fs::create_dir(&shell).unwrap();
+        let tree = hold_windows_two_level_tree(
+            root.path(),
+            Path::new(".kettle-update-backup-123-456"),
+            Some(BACKUP_MARKER_FILE),
+        )
+        .unwrap();
+        fs::write(shell.join("kettle.ps1"), b"late file").unwrap();
+        assert!(tree.delete().is_err());
+        assert!(valid.join(BACKUP_MARKER_FILE).is_file());
         assert!(cleanup_stale_windows_update_files_if_idle(root.path()).unwrap());
         assert!(!valid.exists());
 

@@ -665,6 +665,7 @@ namespace KettleInstaller
 
             public byte[] Bytes { get; private set; }
             public bool Exists { get { return Handle != null; } }
+            public bool Published { get; internal set; }
 
             internal ProfileSnapshot(
                 string path,
@@ -1472,6 +1473,33 @@ namespace KettleInstaller
             }
         }
 
+        public static string RollbackFileHash(string path)
+        {
+            FileStream file;
+            try
+            {
+                file = OpenUpdateFile(path);
+            }
+            catch (Win32Exception error)
+            {
+                if (error.NativeErrorCode == ERROR_FILE_NOT_FOUND ||
+                    error.NativeErrorCode == ERROR_PATH_NOT_FOUND)
+                {
+                    return null;
+                }
+                throw;
+            }
+            using (file)
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            {
+                if (file.Length > 536870912)
+                {
+                    throw new IOException("Installer rollback file exceeds 512 MiB: " + path);
+                }
+                return BitConverter.ToString(hash.ComputeHash(file));
+            }
+        }
+
         public static bool MatchesUpdateFile(
             string path, long size, string sha256, string partialPath)
         {
@@ -1848,10 +1876,11 @@ namespace KettleInstaller
         private static void PrepareProfileReplacementHold(
             ProfileSnapshot snapshot)
         {
+            // Allow the atomic rename only after staging, without admitting in-place writes.
             SafeFileHandle replacementHold = ReOpenFile(
                 snapshot.Handle,
-                FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                GENERIC_READ | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_DELETE,
                 FILE_FLAG_OPEN_REPARSE_POINT);
             if (replacementHold.IsInvalid)
             {
@@ -1938,7 +1967,7 @@ namespace KettleInstaller
             Thread.Sleep(Timeout.Infinite);
         }
 
-        public static bool PublishProfile(
+        public static void PublishProfile(
             ProfileSnapshot snapshot,
             byte[] bytes,
             bool failBeforeAtomicReplace)
@@ -2025,24 +2054,16 @@ namespace KettleInstaller
                         snapshot.Information.FileAttributes,
                         temporary);
                 }
+                if (snapshot.Exists)
+                {
+                    PrepareProfileReplacementHold(snapshot);
+                }
                 if (failBeforeAtomicReplace)
                 {
                     throw new IOException(
                         "Injected profile publication failure before atomic replacement.");
                 }
-                if (snapshot.Exists)
-                {
-                    // The read handle blocks all writers while bytes and
-                    // metadata are captured and staged. ReOpenFile then keeps
-                    // the same file object pinned without delete sharing, but
-                    // with the share mode required by POSIX replacement.
-                    PrepareProfileReplacementHold(snapshot);
-                }
                 int renameError;
-                // The retained destination handle denies delete sharing.
-                // FileRenameInfoEx POSIX replacement is the single namespace
-                // operation that can replace that held name without first
-                // making the user's profile path disappear.
                 if (!RenameHeldFileAtomic(
                     temporaryHandle,
                     destination,
@@ -2053,12 +2074,13 @@ namespace KettleInstaller
                         (renameError == ERROR_ALREADY_EXISTS ||
                             renameError == 80))
                     {
-                        return false;
+                        return;
                     }
                     throw new Win32Exception(
                         renameError,
                         "Cannot atomically publish the PowerShell profile");
                 }
+                snapshot.Published = true;
                 temporary = null;
                 if (snapshot.Exists)
                 {
@@ -2067,7 +2089,6 @@ namespace KettleInstaller
                         snapshot.Information.FileAttributes,
                         destination);
                 }
-                return true;
             }
             finally
             {
@@ -2765,6 +2786,7 @@ function Invoke-KettleProfileIntegration {
                 $ProfilePath,
                 4MB
             )
+            $reserved = $false
             try {
                 $document = Get-KettleProfileDocument `
                     -Path $ProfilePath -Bytes $snapshot.Bytes
@@ -2833,7 +2855,8 @@ function Invoke-KettleProfileIntegration {
                     throw 'Adding shell integration would exceed the 4 MiB PowerShell profile limit.'
                 }
                 # Persist intent before the atomic rename. A retry may already see the block.
-                if (-not $Remove -and $script:addProfile -and $profilePaths.Add($profilePath)) {
+                $reserved = -not $Remove -and $script:addProfile -and $profilePaths.Add($ProfilePath)
+                if ($reserved) {
                     Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
                 }
                 $failBeforeAtomicReplace = (
@@ -2843,18 +2866,21 @@ function Invoke-KettleProfileIntegration {
                     $env:KETTLE_INSTALLER_TEST_PROFILE_FAIL_BEFORE_REPLACE `
                         -ceq '1'
                 )
-                $published =
-                    [KettleInstaller.NativeFileSystemV1]::PublishProfile(
-                        $snapshot,
-                        $bytes,
-                        $failBeforeAtomicReplace
-                    )
+                [KettleInstaller.NativeFileSystemV1]::PublishProfile(
+                    $snapshot,
+                    $bytes,
+                    $failBeforeAtomicReplace
+                )
                 $chain.Verify()
-                if ($published) {
+                if ($snapshot.Published) {
                     return $true
                 }
             } finally {
                 $snapshot.Dispose()
+                if ($reserved -and -not $snapshot.Published) {
+                    [void]$profilePaths.Remove($ProfilePath)
+                    Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
+                }
             }
         }
         throw 'PowerShell profile changed repeatedly during publication.'
@@ -3868,38 +3894,74 @@ function Restore-KettlePackageTransaction {
         Assert-KettleInstallOwnership -Path $Prefix
     } elseif ($Journal.schema -eq 2) {
         $records = @($Journal.files)
-        # Older installers could delete backups without recording a commit.
-        # Refuse an ambiguous rollback before changing any installed file.
-        for ($index = 0; $index -lt $Journal.published; $index++) {
-            $record = $records[$index]
-            if ($record.existed) {
-                [void](Assert-KettleOrdinaryInstallFile `
-                    -Path (Join-Path $TransactionRoot ('backup\' + $record.relative)) `
-                    -Label "Installer rollback backup for $($record.relative)")
+        $stage = Join-Path $TransactionRoot 'stage'
+        $backup = Join-Path $TransactionRoot 'backup'
+        $prefixShell = Join-Path $Prefix 'shell-integration'
+        $guards = @{}
+        $pending = @{}
+        try {
+            foreach ($directory in @(
+                $stage, $backup, $prefixShell,
+                (Join-Path $stage 'shell-integration'),
+                (Join-Path $backup 'shell-integration')
+            )) {
+                if (Test-Path -LiteralPath $directory) {
+                    $guards[$directory] = [KettleInstaller.NativeFileSystemV1]::LockRealDirectory($directory)
+                }
             }
-        }
-        for ($index = [int]$Journal.published - 1; $index -ge 0; $index--) {
-            $record = $records[$index]
-            $destination = Join-Path $Prefix $record.relative.Replace('/', '\')
-            if ($record.existed) {
-                [KettleInstaller.NativeFileSystemV1]::CopyRegularFileAtomic(
-                    (Join-Path $TransactionRoot (
-                        'backup\' + $record.relative.Replace('/', '\')
-                    )),
-                    $destination,
-                    536870912
-                )
-            } else {
-                [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf(
-                    $destination
-                )
+            # The count advances before publication and retreats after rollback.
+            # Check every covered path before undoing even the last copy.
+            for ($index = 0; $index -lt $Journal.published; $index++) {
+                $record = $records[$index]
+                $relative = $record.relative.Replace('/', '\')
+                $destination = Join-Path $Prefix $relative
+                $original = $null
+                if ($record.existed) {
+                    if ($relative.Contains('\') -and -not $guards[$prefixShell]) {
+                        throw "Restore the missing directory $prefixShell and retry installer rollback."
+                    }
+                    $original = [KettleInstaller.NativeFileSystemV1]::RollbackFileHash(
+                        (Join-Path $backup $relative)
+                    )
+                    if ($null -eq $original) {
+                        throw "Installer rollback backup for $relative is missing."
+                    }
+                }
+                $live = [KettleInstaller.NativeFileSystemV1]::RollbackFileHash($destination)
+                if ($live -ceq $original) { continue }
+                if (
+                    $null -ne $live -and
+                    $live -cne [KettleInstaller.NativeFileSystemV1]::RollbackFileHash(
+                        (Join-Path $stage $relative)
+                    )
+                ) {
+                    throw (
+                        "Installer rollback conflict at $destination. Move this file outside " +
+                        "the install folder and leave $TransactionRoot intact. Rerun " +
+                        "install.ps1 from a verified extracted release with -Prefix '" +
+                        $Prefix.Replace("'", "''") + "'."
+                    )
+                }
+                $pending[$index] = $destination
             }
-            $Journal.published = $index
-            Write-KettlePackageJournal `
-                -TransactionRoot $TransactionRoot -Journal $Journal
+            for ($index = [int]$Journal.published - 1; $index -ge 0; $index--) {
+                $record = $records[$index]
+                $destination = $pending[$index]
+                if ($destination -and $record.existed) {
+                    [KettleInstaller.NativeFileSystemV1]::CopyRegularFileAtomic(
+                        (Join-Path $backup $record.relative), $destination, 536870912
+                    )
+                } elseif ($destination) {
+                    [KettleInstaller.NativeFileSystemV1]::DeleteOrdinaryLeaf($destination)
+                }
+                $Journal.published = $index
+                Write-KettlePackageJournal `
+                    -TransactionRoot $TransactionRoot -Journal $Journal
+            }
+        } finally {
+            foreach ($guard in $guards.Values) { $guard.Dispose() }
         }
         [void](Remove-KettleInstallerTemporarySet -Directory $Prefix)
-        $prefixShell = Join-Path $Prefix 'shell-integration'
         if (Test-Path -LiteralPath $prefixShell -PathType Container) {
             [void](Remove-KettleInstallerTemporarySet `
                 -Directory $prefixShell)
@@ -4543,8 +4605,8 @@ function Assert-KettleUpdateArtifactDirectory {
         }
         $markerPath = Join-Path $Directory.FullName `
             '.kettle-update-backup.json'
-        # Uninstall removes the backup marker last, just before the empty directory.
-        if ($Uninstall -and $orphanBackup -and
+        # Cleanup can stop between removing the marker and its empty directory.
+        if ($orphanBackup -and
             -not (Get-ChildItem -LiteralPath $Directory.FullName -Force -ErrorAction Stop)) {
             return
         }
@@ -5931,9 +5993,8 @@ if ($sourceMode -eq 'zip') {
     }
 }
 
-# Generate ownership records before publication so they participate in the
-# same write-ahead rollback transaction as every payload file. A hard kill can
-# never leave a nonempty first-install prefix without its ownership markers.
+# Journal ownership records with the payload so an interrupted first install
+# can roll back even before both markers have been published.
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 if ($sourceMode -eq 'zip') {
     $installChannel = 'stable'
