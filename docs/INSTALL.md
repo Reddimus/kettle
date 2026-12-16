@@ -144,6 +144,7 @@ You can append these options to the install command.
 
 - `-NoPath` skips the `PATH` change.
 - `-WithShellIntegration` adds hooks to your Windows PowerShell profile.
+  Close your profile editor before adding or removing the hooks.
   [Automatic integration](SHELL-INTEGRATION.md#automatic-integration) needs
   no profile edit.
 - `-Prefix "$env:LOCALAPPDATA\Portable\kettle"` installs a separate copy

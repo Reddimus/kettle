@@ -665,6 +665,7 @@ namespace KettleInstaller
 
             public byte[] Bytes { get; private set; }
             public bool Exists { get { return Handle != null; } }
+            public bool Published { get; internal set; }
 
             internal ProfileSnapshot(
                 string path,
@@ -1848,10 +1849,11 @@ namespace KettleInstaller
         private static void PrepareProfileReplacementHold(
             ProfileSnapshot snapshot)
         {
+            // Allow the atomic rename only after staging, without admitting in-place writes.
             SafeFileHandle replacementHold = ReOpenFile(
                 snapshot.Handle,
-                FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                GENERIC_READ | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_DELETE,
                 FILE_FLAG_OPEN_REPARSE_POINT);
             if (replacementHold.IsInvalid)
             {
@@ -1938,7 +1940,7 @@ namespace KettleInstaller
             Thread.Sleep(Timeout.Infinite);
         }
 
-        public static bool PublishProfile(
+        public static void PublishProfile(
             ProfileSnapshot snapshot,
             byte[] bytes,
             bool failBeforeAtomicReplace)
@@ -2025,24 +2027,16 @@ namespace KettleInstaller
                         snapshot.Information.FileAttributes,
                         temporary);
                 }
+                if (snapshot.Exists)
+                {
+                    PrepareProfileReplacementHold(snapshot);
+                }
                 if (failBeforeAtomicReplace)
                 {
                     throw new IOException(
                         "Injected profile publication failure before atomic replacement.");
                 }
-                if (snapshot.Exists)
-                {
-                    // The read handle blocks all writers while bytes and
-                    // metadata are captured and staged. ReOpenFile then keeps
-                    // the same file object pinned without delete sharing, but
-                    // with the share mode required by POSIX replacement.
-                    PrepareProfileReplacementHold(snapshot);
-                }
                 int renameError;
-                // The retained destination handle denies delete sharing.
-                // FileRenameInfoEx POSIX replacement is the single namespace
-                // operation that can replace that held name without first
-                // making the user's profile path disappear.
                 if (!RenameHeldFileAtomic(
                     temporaryHandle,
                     destination,
@@ -2053,12 +2047,13 @@ namespace KettleInstaller
                         (renameError == ERROR_ALREADY_EXISTS ||
                             renameError == 80))
                     {
-                        return false;
+                        return;
                     }
                     throw new Win32Exception(
                         renameError,
                         "Cannot atomically publish the PowerShell profile");
                 }
+                snapshot.Published = true;
                 temporary = null;
                 if (snapshot.Exists)
                 {
@@ -2067,7 +2062,6 @@ namespace KettleInstaller
                         snapshot.Information.FileAttributes,
                         destination);
                 }
-                return true;
             }
             finally
             {
@@ -2765,6 +2759,7 @@ function Invoke-KettleProfileIntegration {
                 $ProfilePath,
                 4MB
             )
+            $reserved = $false
             try {
                 $document = Get-KettleProfileDocument `
                     -Path $ProfilePath -Bytes $snapshot.Bytes
@@ -2833,7 +2828,8 @@ function Invoke-KettleProfileIntegration {
                     throw 'Adding shell integration would exceed the 4 MiB PowerShell profile limit.'
                 }
                 # Persist intent before the atomic rename. A retry may already see the block.
-                if (-not $Remove -and $script:addProfile -and $profilePaths.Add($profilePath)) {
+                $reserved = -not $Remove -and $script:addProfile -and $profilePaths.Add($ProfilePath)
+                if ($reserved) {
                     Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
                 }
                 $failBeforeAtomicReplace = (
@@ -2843,18 +2839,21 @@ function Invoke-KettleProfileIntegration {
                     $env:KETTLE_INSTALLER_TEST_PROFILE_FAIL_BEFORE_REPLACE `
                         -ceq '1'
                 )
-                $published =
-                    [KettleInstaller.NativeFileSystemV1]::PublishProfile(
-                        $snapshot,
-                        $bytes,
-                        $failBeforeAtomicReplace
-                    )
+                [KettleInstaller.NativeFileSystemV1]::PublishProfile(
+                    $snapshot,
+                    $bytes,
+                    $failBeforeAtomicReplace
+                )
                 $chain.Verify()
-                if ($published) {
+                if ($snapshot.Published) {
                     return $true
                 }
             } finally {
                 $snapshot.Dispose()
+                if ($reserved -and -not $snapshot.Published) {
+                    [void]$profilePaths.Remove($ProfilePath)
+                    Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
+                }
             }
         }
         throw 'PowerShell profile changed repeatedly during publication.'

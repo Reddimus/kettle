@@ -1325,22 +1325,29 @@ $retainedProfile =
         $profilePath,
         4194304
 )
-$concurrentWriteRejected = $false
 try {
-    try {
-        [System.IO.File]::WriteAllText(
-            $profilePath,
-            'concurrent replacement must not win during retained publication'
-        )
-    } catch {
-        $concurrentWriteRejected = $true
+    foreach ($phase in @('capture', 'replacement')) {
+        if ($phase -eq 'replacement') {
+            try {
+                [KettleInstaller.NativeFileSystemV1]::PublishProfile(
+                    $retainedProfile, $profileBytesBefore, $true
+                )
+                throw 'profile publication did not stop before replacement'
+            } catch {
+                if ($_.Exception.Message -notlike '*Injected profile publication failure*') { throw }
+            }
+        }
+        try {
+            $writer = [IO.File]::Open($profilePath, 'Open', 'Write', 'ReadWrite, Delete')
+            $writer.Dispose()
+            throw "a concurrent profile write was allowed during $phase"
+        } catch {
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+        }
     }
 } finally {
     $retainedProfile.Dispose()
     [System.IO.File]::SetAttributes($profilePath, $profileAttributesBefore)
-}
-if (-not $concurrentWriteRejected) {
-    throw 'a concurrent PowerShell profile replacement was not blocked'
 }
 Assert-Equal (
     [Convert]::ToBase64String(
@@ -1435,7 +1442,7 @@ try {
         Assert-InstallerRejected -Arguments @{ WithShellIntegration = $true } `
             -MessagePattern '*Injected profile publication failure*' -Label 'profile write ahead'
         $reserved = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
-        Assert-Equal $reserved.ProfilePaths[0] $profilePath 'ownership before profile replacement'
+        Assert-Equal $reserved.ProfilePaths.Count 0 'no ownership after failed profile replacement'
         Assert-Equal ([IO.File]::ReadAllText($profilePath)) $profileUserText 'profile before retry'
         if (Get-ChildItem -LiteralPath (Split-Path $profilePath -Parent) -Force -Filter '.kettle-install-tmp-*') {
             throw 'profile replacement left a read-only temporary copy'
