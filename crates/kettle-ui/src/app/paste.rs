@@ -1409,6 +1409,9 @@ impl App {
         let now = std::time::Instant::now();
         let handled = if let Some(preview) = image_preview.filter(|_| self.cfg.paste_image_preview)
         {
+            if let Some(media) = &self.startup.media {
+                media.availability();
+            }
             ws.media_paste_receipt = Some(crate::window_state::MediaPasteReceiptState::new_image(
                 pane_id,
                 paths[0].clone(),
@@ -1480,7 +1483,10 @@ impl App {
                     original_width: *original_width,
                     original_height: *original_height,
                 },
-                true,
+                self.startup
+                    .media
+                    .as_deref()
+                    .is_some_and(kettle_media::client::WorkerClient::can_request_preview),
             ),
             crate::window_state::MediaPasteReceiptKind::Video {
                 candidate,

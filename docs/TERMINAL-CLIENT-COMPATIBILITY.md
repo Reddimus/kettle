@@ -253,8 +253,9 @@ For Kettle's stable, client-independent path, focus the agent pane and press
 shell-quoted path. The running agent can read that path without needing native
 clipboard-bitmap support. A short-lived thumbnail confirms the image dimensions
 and says the path is on the command line without claiming the client attached
-or opened it. Hover expands the receipt, clicking its body opens the retained
-PNG, and `×` dismisses it. A two-minute hard limit removes even a hovered
+or opened it. Hover expands the receipt. Click to open the retained PNG
+with the macOS or Linux media worker, or to dismiss the receipt without it.
+`×` always dismisses it. A two-minute hard limit removes even a hovered
 receipt. A newer media paste replaces it, and the next keyboard, paste, or
 control input dismisses it because the command line may have changed. Set
 `paste-image-preview = off` to avoid creating or retaining preview pixels
@@ -336,11 +337,8 @@ action.
 
 ## File paste (paths)
 
-Kettle's path-paste channel also works for a video, PDF, or arbitrary binary:
-the agent reads the **file path pasted as text** (`Read`, or for a video
-Kettle's `kettle_video_frames` MCP tool or `kettle video-frames` command,
-which return a labeled contact sheet) rather than receiving bytes over an
-escape sequence.
+Kettle pastes a **file path as text**. The agent can use that path to read
+a video, PDF or other file.
 
 Kettle supports this three ways, all of which paste a shell-quoted path (never
 raw bytes):
@@ -367,10 +365,11 @@ its `/mnt/c/…` (or in-distro `/home/…` for a `\\wsl.localhost\…` share) fo
 the Linux-side agent can open it. A name no quoting can carry exactly is not
 pasted, and a notice says so: one holding a control character (the terminal
 acts on it before the shell sees it), one that is not Unicode, or, for `cmd`,
-one holding `%` or `!`, which `cmd` expands inside double quotes. There is no
-video decoder in either client;
-the path lets the agent read the video's frames with `kettle_video_frames` (full
-MCP) or `kettle video-frames` (any shell).
+one holding `%` or `!`, which `cmd` expands inside double quotes.
+
+On macOS and Linux, Kettle's media worker can turn a video at that path
+into a labeled contact sheet with `kettle_video_frames` (full MCP) or
+`kettle video-frames` (shell). Native Windows builds omit the worker.
 
 An explicit copied or dropped video also gets a short-lived receipt when
 `paste-video-preview` is on. After bounded background validation it shows a

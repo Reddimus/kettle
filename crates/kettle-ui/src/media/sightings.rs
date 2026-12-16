@@ -5,6 +5,7 @@
 //! without exposing its nonce.
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use kettle_core::InlineNonce;
@@ -32,7 +33,8 @@ struct Sighting {
     since: Instant,
     /// `None` once every instance number is spent, which leaves the card
     /// clickable but unnamed to assistive technology.
-    instance: Option<u64>,
+    instance: Option<NonZeroU64>,
+    painted: bool,
 }
 
 /// The cards on screen, as of the last presented frame.
@@ -49,25 +51,28 @@ impl CardSightings {
     /// is forgotten. Says whether the set of cards changed.
     pub(crate) fn note(&mut self, painted: &[PaintedCard], now: Instant) -> bool {
         let before = self.spots.len();
-        self.spots
-            .retain(|spot, _| painted.iter().any(|card| card_spot(card) == *spot));
-        let mut changed = self.spots.len() != before;
         for card in painted {
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                self.spots.entry(card_spot(card))
-            {
-                let instance = self.last.checked_add(1).filter(|n| *n < MAX_CARD_INSTANCE);
+            let sighting = self.spots.entry(card_spot(card)).or_insert_with(|| {
+                let instance = self
+                    .last
+                    .checked_add(1)
+                    .filter(|n| *n < MAX_CARD_INSTANCE)
+                    .and_then(NonZeroU64::new);
                 if let Some(instance) = instance {
-                    self.last = instance;
+                    self.last = instance.get();
                 }
-                entry.insert(Sighting {
+                Sighting {
                     since: now,
                     instance,
-                });
-                changed = true;
-            }
+                    painted: false,
+                }
+            });
+            sighting.painted = true;
         }
-        changed
+        let added = self.spots.len() != before;
+        self.spots
+            .retain(|_, sighting| std::mem::take(&mut sighting.painted));
+        added || self.spots.len() != before
     }
 
     /// The card a press on `card` is for: one on screen there that has been
@@ -91,12 +96,16 @@ impl CardSightings {
 
     /// The instance number of `card`'s placement, if it is on screen.
     pub(crate) fn instance(&self, card: &PaintedCard) -> Option<u64> {
-        self.spots.get(&card_spot(card))?.instance
+        self.spots
+            .get(&card_spot(card))?
+            .instance
+            .map(NonZeroU64::get)
     }
 
     /// The pane and nonce of the placement `instance` names, while it is on
     /// screen. An instance is never reused, so a stale one names nothing.
     pub(crate) fn by_instance(&self, instance: u64) -> Option<(u64, InlineNonce)> {
+        let instance = NonZeroU64::new(instance)?;
         self.spots
             .iter()
             .find(|(_, seen)| seen.instance == Some(instance))
@@ -180,17 +189,18 @@ mod tests {
         let below = card(7, nonce, [40.0, 96.0, 96.0, 48.0]);
         let start = Instant::now();
         let mut sightings = CardSightings::default();
-        sightings.note(&[here, below], start);
+        assert!(sightings.note(&[here, below], start));
+        assert!(!sightings.note(&[below, here, below], start));
         let (first, second) = (
             sightings.instance(&here).unwrap(),
             sightings.instance(&below).unwrap(),
         );
         assert_ne!(first, second);
         assert_eq!(sightings.by_instance(first), Some((7, nonce)));
-        sightings.note(&[below], start);
+        assert!(sightings.note(&[below], start));
         assert_eq!(sightings.by_instance(first), None, "gone");
         assert_eq!(sightings.instance(&below), Some(second), "kept");
-        sightings.note(&[here, below], start);
+        assert!(sightings.note(&[here, below], start));
         let returned = sightings.instance(&here).unwrap();
         assert!(returned != first && returned != second, "never reused");
         assert_eq!(sightings.by_instance(first), None);

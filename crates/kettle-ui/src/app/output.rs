@@ -965,6 +965,7 @@ impl App {
             | UserEvent::NativeFullscreenExited { .. }
             | UserEvent::AccessibilityActivated { .. }
             | UserEvent::RemoteScanReady
+            | UserEvent::PreviewAvailabilityChanged
             | UserEvent::MediaRendered
             | UserEvent::LanePlayback
             | UserEvent::UpdateToastClaimed { .. }
