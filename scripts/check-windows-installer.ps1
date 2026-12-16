@@ -171,6 +171,16 @@ function Assert-InstallerRejected {
     throw "$Label was not rejected"
 }
 
+# Add-Type persists for the life of the process. Isolate the older profile API.
+$staleError = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command {
+    Add-Type -Namespace KettleInstaller -Name NativeFileSystemV1 -MemberDefinition @'
+public class ProfileSnapshot {}
+public static bool PublishProfile(ProfileSnapshot snapshot, byte[] bytes, bool fail) { return true; }
+'@
+    try { & $args[0] -IntegrationTestRoot $args[1] -Prefix 'invalid' } catch { $_.Exception.Message }
+} -Args $installer, $integrationRoot
+if ($staleError -notlike '*restart PowerShell*') { throw "Unexpected stale helper result: $staleError" }
+
 $profileMatrixRoot = Join-Path $tempRoot 'profiles'
 try {
     $atomicProfilePath = Join-Path $profileMatrixRoot `
@@ -1443,6 +1453,15 @@ try {
             -MessagePattern '*Injected profile publication failure*' -Label 'profile write ahead'
         $reserved = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
         Assert-Equal $reserved.ProfilePaths.Count 0 'no ownership after failed profile replacement'
+
+        # An interruption can leave this host registered before its block exists.
+        $otherProfile = Join-Path $integrationRoot 'PowerShell\profile.ps1'
+        $reserved.ProfilePaths = @($profilePath, $otherProfile)
+        [IO.File]::WriteAllText($testUninstallKey, ($reserved | ConvertTo-Json))
+        Assert-InstallerRejected -Arguments @{ WithShellIntegration = $true } `
+            -MessagePattern '*Injected profile publication failure*' -Label 'interrupted profile retry'
+        $retried = [IO.File]::ReadAllText($testUninstallKey) | ConvertFrom-Json
+        Assert-Equal ($retried.ProfilePaths -join '|') $otherProfile 'remaining profile ownership'
         Assert-Equal ([IO.File]::ReadAllText($profilePath)) $profileUserText 'profile before retry'
         if (Get-ChildItem -LiteralPath (Split-Path $profilePath -Parent) -Force -Filter '.kettle-install-tmp-*') {
             throw 'profile replacement left a read-only temporary copy'
@@ -1463,7 +1482,7 @@ try {
     Assert-Equal $registration.InstallLocation $integrationPrefix 'Installed apps path'
     Assert-Equal $registration.DisplayVersion $integrationMarker.version 'Installed apps version'
     Assert-Equal $registration.PathAdded 1 'PATH ownership'
-    Assert-Equal $registration.ProfilePaths[0] $profilePath 'PowerShell profile ownership'
+    Assert-Equal ($registration.ProfilePaths -contains $profilePath) $true 'PowerShell profile ownership'
     if (-not $registration.UninstallString.EndsWith("\install.ps1`" -Uninstall")) {
         throw 'The uninstall command does not quote the saved installer.'
     }

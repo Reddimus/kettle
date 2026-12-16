@@ -63,7 +63,16 @@ if ($PSBoundParameters.ContainsKey('IntegrationTestRoot') -and
     throw 'The integration test root cannot be empty.'
 }
 
-if (-not ('KettleInstaller.NativeFileSystemV1' -as [type])) {
+$nativeFileSystem = 'KettleInstaller.NativeFileSystemV1' -as [type]
+if ($nativeFileSystem) {
+    $snapshotType = $nativeFileSystem.GetNestedType('ProfileSnapshot')
+    if (-not $snapshotType -or -not $snapshotType.GetProperty('Published') -or
+        $nativeFileSystem.GetMethod('PublishProfile').ReturnType -ne [void] -or
+        -not $nativeFileSystem.GetMethod('RollbackFileHash') -or
+        -not $nativeFileSystem.GetMethod('MatchesUpdateFile')) {
+        throw 'Restart PowerShell to load the current Kettle installer.'
+    }
+} else {
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -2786,7 +2795,7 @@ function Invoke-KettleProfileIntegration {
                 $ProfilePath,
                 4MB
             )
-            $reserved = $false
+            $trackProfile = $false
             try {
                 $document = Get-KettleProfileDocument `
                     -Path $ProfilePath -Bytes $snapshot.Bytes
@@ -2818,6 +2827,8 @@ function Invoke-KettleProfileIntegration {
                     if ($block.Present) {
                         return $false
                     }
+                    # A previous attempt may have reserved this path without publishing the block.
+                    $trackProfile = $script:addProfile
                     $newline = $document.Newline
                     $normalizedSnippet = (
                         $Snippet -replace "`r`n|`n|`r", $newline
@@ -2855,8 +2866,7 @@ function Invoke-KettleProfileIntegration {
                     throw 'Adding shell integration would exceed the 4 MiB PowerShell profile limit.'
                 }
                 # Persist intent before the atomic rename. A retry may already see the block.
-                $reserved = -not $Remove -and $script:addProfile -and $profilePaths.Add($ProfilePath)
-                if ($reserved) {
+                if ($trackProfile -and $profilePaths.Add($ProfilePath)) {
                     Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
                 }
                 $failBeforeAtomicReplace = (
@@ -2877,8 +2887,7 @@ function Invoke-KettleProfileIntegration {
                 }
             } finally {
                 $snapshot.Dispose()
-                if ($reserved -and -not $snapshot.Published) {
-                    [void]$profilePaths.Remove($ProfilePath)
+                if ($trackProfile -and -not $snapshot.Published -and $profilePaths.Remove($ProfilePath)) {
                     Set-KettleRegistrationValue ProfilePaths ([string[]]$profilePaths) MultiString
                 }
             }
