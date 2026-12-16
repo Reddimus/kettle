@@ -2044,8 +2044,9 @@ fn publish_windows_update(
     let helper_name = format!(".kettle-update-helper-{transaction_id}.exe");
     let helper_path = install.prefix.join(&helper_name);
 
+    let (source, _) = open_transaction_snapshot(&install.executable)?;
+    copy_file_new_durable(source, &install.prefix, &helper_name)?;
     let result = (|| {
-        copy_file_new_durable(&install.executable, &helper_path)?;
         let (mut helper_file, _) = open_transaction_snapshot(&helper_path)?;
         let helper_size = helper_file.metadata()?.len();
         let helper_sha256 = sha256_open_file(&mut helper_file)?;
@@ -2266,24 +2267,32 @@ fn create_windows_pending_archive(
 }
 
 #[cfg(windows)]
-fn copy_file_new_durable(source: &Path, destination: &Path) -> Result<(), UpdateError> {
-    let (mut source, _) = open_transaction_snapshot(source)?;
-    let mut destination_file = kettle_state::create_private_file_new(destination)?;
+fn copy_file_new_durable(
+    mut source: impl Read,
+    prefix: &Path,
+    name: &str,
+) -> Result<(), UpdateError> {
+    // A restart may reuse the published helper. A crash during the copy
+    // must leave only a separate file that idle cleanup already recognizes.
+    let temporary = format!(".kettle-update-helper-{}.exe", unique_suffix());
+    if temporary == name {
+        return Err(UpdateError::UpdateLocked);
+    }
+    let (parent, path) = anchored_destination(prefix, Path::new(&temporary), false)?;
+    let mut staged = WindowsHeldFile {
+        file: kettle_state::create_private_file_new(&path)?,
+        _parent: parent,
+        path,
+    };
     let result = (|| {
-        std::io::copy(&mut source, &mut destination_file)?;
-        destination_file.flush()?;
-        destination_file.sync_all()?;
-        Ok(())
+        std::io::copy(&mut source, &mut staged.file)?;
+        staged.file.sync_all()?;
+        rename_windows_held_file(&staged, name)
     })();
     if result.is_err() {
-        kettle_state::discard_created_private_file(destination_file, destination);
-        return result;
+        kettle_state::discard_created_private_file(staged.file, &staged.path);
     }
-    drop(destination_file);
-    if let Some(parent) = destination.parent() {
-        sync_parent(parent)?;
-    }
-    Ok(())
+    result
 }
 
 #[cfg(windows)]
@@ -2538,7 +2547,11 @@ fn rollback_helper(
     let installed = prefix.join("kettle.exe");
     let (mut source, _) = open_transaction_snapshot(&installed)?;
     if stage && !path.try_exists()? {
-        copy_file_new_durable(&installed, &path)?;
+        // A concurrent startup can win the rename. Verify its file below.
+        match copy_file_new_durable(&mut source, prefix, &name) {
+            Err(UpdateError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
     }
     let (mut file, _) = open_transaction_snapshot(&path)?;
     if file.metadata()?.len() != source.metadata()?.len()
@@ -12685,6 +12698,30 @@ mod tests {
             recover_transaction(prefix).unwrap();
             assert_eq!(fs::read(prefix.join(exe)).unwrap(), b"prior");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_helper_copy_never_exposes_partial_bytes() {
+        struct InterruptedCopy(PathBuf);
+        impl Read for InterruptedCopy {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0.try_exists()?, "partial helper visible during copy");
+                Err(std::io::Error::other("copy stopped"))
+            }
+        }
+
+        let root = test_tempdir();
+        let prefix = root.path();
+        let name = ".kettle-update-helper-0-456.exe";
+        let path = prefix.join(name);
+        let partial = b"part".as_slice().chain(InterruptedCopy(path.clone()));
+        let error = copy_file_new_durable(partial, prefix, name).unwrap_err();
+        assert!(error.to_string().contains("copy stopped"), "{error}");
+        assert!(fs::read_dir(prefix).unwrap().next().is_none());
+        copy_file_new_durable(b"complete".as_slice(), prefix, name).unwrap();
+        assert!(copy_file_new_durable(b"later".as_slice(), prefix, name).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"complete");
     }
 
     #[cfg(windows)]
